@@ -1,11 +1,152 @@
 import React from 'react';
 import { spokenExercises, type SpokenExercise } from '../content/spokenExercises';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import type { VoiceBookScope } from '../domain/voiceSessionEngine';
+import {
+  Animated,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type LayoutChangeEvent,
+} from 'react-native';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
-import Svg, { Circle, Path } from 'react-native-svg';
+import Svg, { Path } from 'react-native-svg';
 import { BookIcon, KeyboardIcon, LockIcon, PhoneOffIcon, ShuffleIcon } from './Icons';
 import { VoiceOrb } from './VoiceOrb';
-import { useResponsiveLayout } from './ScreenShell';
+import { useReduceMotion, useResponsiveLayout } from './ScreenShell';
+
+export const VOICE_SCOPE_SEGMENTS: readonly {
+  readonly scope: VoiceBookScope;
+  readonly label: string;
+  readonly fullLabel: string;
+  readonly desc: string;
+}[] = [
+  {
+    scope: 'section_only',
+    label: '仅本节',
+    fullLabel: '仅用本节',
+    desc: '严格限定当前小节与选段，未提及会如实告知',
+  },
+  {
+    scope: 'book_only',
+    label: '仅本书',
+    fullLabel: '仅用本书',
+    desc: '可关联当前这本书的其他章节，不串到别的书',
+  },
+  {
+    scope: 'all',
+    label: '允许跨书',
+    fullLabel: '允许跨书',
+    desc: '可参考你书架与知识库中全部公开内容',
+  },
+];
+
+export interface ScopeSegmentedBarProps {
+  value: VoiceBookScope;
+  onChange: (scope: VoiceBookScope) => void;
+  disabled?: boolean;
+  showDescription?: boolean;
+}
+
+export function ScopeSegmentedBar({
+  value,
+  onChange,
+  disabled = false,
+  showDescription = false,
+}: ScopeSegmentedBarProps): React.JSX.Element {
+  const reduceMotion = useReduceMotion();
+  const [trackWidth, setTrackWidth] = React.useState(0);
+  const activeIndex = Math.max(
+    0,
+    VOICE_SCOPE_SEGMENTS.findIndex((item) => item.scope === value)
+  );
+  const activeMeta = VOICE_SCOPE_SEGMENTS[activeIndex] ?? VOICE_SCOPE_SEGMENTS[0]!;
+  const slotWidth = trackWidth > 0 ? trackWidth / VOICE_SCOPE_SEGMENTS.length : 0;
+  const thumbX = React.useRef(new Animated.Value(0)).current;
+  const hasMeasuredRef = React.useRef(false);
+  const useNativeDriver = Platform.OS !== 'web';
+
+  React.useEffect(() => {
+    if (slotWidth <= 0) return;
+    const target = activeIndex * slotWidth;
+    thumbX.stopAnimation();
+    if (!hasMeasuredRef.current || reduceMotion) {
+      hasMeasuredRef.current = true;
+      thumbX.setValue(target);
+      return;
+    }
+    const anim = Animated.spring(thumbX, {
+      toValue: target,
+      damping: 20,
+      stiffness: 260,
+      mass: 0.78,
+      useNativeDriver,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [activeIndex, slotWidth, thumbX, reduceMotion, useNativeDriver]);
+
+  const handleTrackLayout = (e: LayoutChangeEvent) => {
+    const nextWidth = e.nativeEvent.layout.width;
+    if (nextWidth > 0 && Math.abs(nextWidth - trackWidth) > 0.5) {
+      setTrackWidth(nextWidth);
+    }
+  };
+
+  return (
+    <View style={s.scopeWrap}>
+      <View
+        style={[s.scopeTrack, disabled && s.scopeTrackDisabled]}
+        accessibilityRole="radiogroup"
+        accessibilityLabel="依据范围"
+      >
+        <View style={s.scopeInner} onLayout={handleTrackLayout}>
+          {slotWidth > 0 ? (
+            <Animated.View
+              pointerEvents="none"
+              style={[
+                s.scopeThumb,
+                {
+                  width: slotWidth,
+                  transform: [{ translateX: thumbX }],
+                },
+              ]}
+            />
+          ) : null}
+          {VOICE_SCOPE_SEGMENTS.map((item) => {
+            const selected = item.scope === value;
+            return (
+              <Pressable
+                key={item.scope}
+                disabled={disabled}
+                onPress={() => onChange(item.scope)}
+                accessibilityRole="radio"
+                accessibilityState={{ selected, checked: selected, disabled }}
+                accessibilityLabel={item.fullLabel}
+                style={({ pressed }) => [
+                  s.scopeBtn,
+                  selected && slotWidth <= 0 && s.scopeBtnSelectedFallback,
+                  pressed && !disabled && { opacity: 0.76 },
+                ]}
+              >
+                <Text
+                  numberOfLines={1}
+                  style={[s.scopeBtnText, selected && s.scopeBtnTextActive]}
+                >
+                  {item.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+      {showDescription ? (
+        <Text style={s.scopeDescText}>{activeMeta.desc}</Text>
+      ) : null}
+    </View>
+  );
+}
 
 export function KeepCallAwake() {
   const instance = React.useId();
@@ -31,36 +172,6 @@ export function PhoneGlyph({ size = 22, color = '#FFFFFF' }) {
   );
 }
 
-function SoundMark({ size }: { size: number }) {
-  return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: size * .067 }}>
-      {[.26, .55, .88, .62, .32].map((ratio, i) => (
-        <View key={i} style={{ width: size * .115, borderRadius: size,
-          height: ratio * size, backgroundColor: '#fff',
-          boxShadow: '0 2px 7px rgba(180,72,20,.18)' }} />
-      ))}
-    </View>
-  );
-}
-
-/** Fine orbit and four glints around the existing motion-aware Dawn Mist orb. */
-function Orbit({ width }: { width: number }) {
-  return (
-    <View aria-hidden pointerEvents="none" style={[s.orbit, { width, height: width * .83 }]}>
-      <Svg width="100%" height="100%" viewBox="0 0 332 276" fill="none">
-        <Circle cx="166" cy="138" r="127" stroke="#EC8C50" strokeOpacity=".16" strokeWidth="1.2" strokeDasharray="2 7" />
-        <Circle cx="166" cy="138" r="113" stroke="#F6B77B" strokeOpacity=".28" />
-        <Path d="M36 96Q38 106 47 107Q38 109 36 119Q34 109 25 107Q34 106 36 96" fill="#EAA15D"/>
-        <Circle cx="64" cy="212" r="4" fill="#F5BF90" />
-        <Path d="M276 45Q279 59 292 61Q279 63 276 77Q273 63 260 61Q273 59 276 45" fill="#F39A54" />
-        <Circle cx="301" cy="165" r="3.5" fill="#F4B479" />
-        <Circle cx="95" cy="30" r="3" fill="#A2CCC0" />
-        <Path d="M251 222Q252 230 259 231Q252 233 251 240Q249 233 243 231Q249 230 251 222" fill="#67B59E" />
-      </Svg>
-    </View>
-  );
-}
-
 interface Props {
   book: React.ReactNode;
   notices: React.ReactNode;
@@ -70,6 +181,8 @@ interface Props {
   quote: string;
   caption: string;
   scope: string;
+  bookScope: VoiceBookScope;
+  onSelectScope: (scope: VoiceBookScope) => void;
   connected: boolean;
   privateSection: boolean;
   busy: boolean;
@@ -90,7 +203,7 @@ interface Props {
 }
 
 export type DockProps = Pick<Props, 'busy' | 'privateSection' | 'connected' | 'retry' |
-  'onBookScope' | 'scope' | 'onKeyboard' | 'onDial' | 'onCancel'>;
+  'onBookScope' | 'scope' | 'bookScope' | 'onSelectScope' | 'onKeyboard' | 'onDial' | 'onCancel'>;
 
 export function CallDock(p: DockProps) {
   const { width, height } = useResponsiveLayout();
@@ -102,13 +215,18 @@ export function CallDock(p: DockProps) {
     p.connected ? '直接开口就好，想插话时随时说' : '首次连接需要你的 Google API 密钥';
   return (
     <View style={s.dock}>
-      {height >= 655 && <Text style={s.guide} numberOfLines={2}>{hint}</Text>}
+      {height >= 690 && <Text style={s.guide} numberOfLines={2}>{hint}</Text>}
+      <ScopeSegmentedBar
+        value={p.bookScope}
+        onChange={p.onSelectScope}
+        disabled={p.busy}
+      />
       <View style={s.controls}>
         <Pressable onPress={p.onBookScope} disabled={p.busy} accessibilityRole="button"
-          accessibilityLabel={`当前依据范围：${p.scope}，点击调整范围或查看依据`}
+          accessibilityLabel={`查看原文与依据，当前范围：${p.scope}`}
           style={({pressed}) => [s.tool, pressed && s.pressed]}>
           <BookIcon size={19} color="#185647" strokeWidth={1.95} />
-          <Text style={s.toolText} numberOfLines={1}>{p.scope.replace(/^仅用/, '')}</Text>
+          <Text style={s.toolText} numberOfLines={1}>原文</Text>
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel={label}
           accessibilityHint={p.connected ? '通话接通后直接说话，可以随时打断或静音' : undefined}
@@ -180,11 +298,9 @@ export function CallHome(p: Props) {
       <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, s.orb]}>
         <Pressable onPress={p.onDial} disabled={p.busy} onPressIn={p.onPressIn} onPressOut={p.onPressOut}
           accessibilityRole="button" accessibilityLabel={p.busy ? '正在连接语音服务' : '开始对话'}
-          accessibilityHint={p.privateSection ? '设置本节权限' : p.connected ? '开始语音对话' : '连接语音 AI'} style={[s.orb, {height: size * 1.54, width: size * 1.84}]}>
-          <Orbit width={size * 1.84} />
-          <Animated.View pointerEvents="none" style={{ transform: [{ scale: p.scale }] }}>
-            <VoiceOrb state={state} diameter={size} reduceMotion={p.reduceMotion}
-              idleGlyph={<SoundMark size={size * .34} />} />
+          accessibilityHint={p.privateSection ? '设置本节权限' : p.connected ? '开始语音对话' : '连接语音 AI'} style={[s.orb, {height: size * 1.54, width: size * 1.9, overflow: 'visible'}]}>
+          <Animated.View pointerEvents="none" style={{ transform: [{ scale: p.scale }], overflow: 'visible' }}>
+            <VoiceOrb state={state} diameter={size} reduceMotion={p.reduceMotion} />
           </Animated.View>
         </Pressable>
       </View>
@@ -247,4 +363,73 @@ const s = StyleSheet.create({
   toolText: { color: '#315D51', fontSize: 11.5, lineHeight: 16, fontWeight: '600' },
   hangup: { backgroundColor: '#BD4233' },
   pressed: { opacity: .76, transform: [{ scale: .96 }] },
+  scopeWrap: {
+    width: '100%',
+    maxWidth: 340,
+    alignSelf: 'center',
+    gap: 7,
+    paddingTop: 2,
+    paddingBottom: 2,
+  },
+  scopeTrack: {
+    width: '100%',
+    borderRadius: 999,
+    backgroundColor: '#EDEAE2',
+    borderWidth: 0.75,
+    borderColor: 'rgba(25,74,59,0.09)',
+    padding: 3,
+  },
+  scopeTrackDisabled: {
+    opacity: 0.6,
+  },
+  scopeInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    position: 'relative',
+  },
+  scopeThumb: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    borderRadius: 999,
+    backgroundColor: '#FFFFFF',
+    ...(Platform.OS === 'web'
+      ? ({ boxShadow: '0 2px 8px rgba(24,36,30,0.09)' } as object)
+      : {
+          shadowColor: '#18241E',
+          shadowOpacity: 0.08,
+          shadowRadius: 6,
+          shadowOffset: { width: 0, height: 2 },
+          elevation: 2,
+        }),
+  },
+  scopeBtn: {
+    flex: 1,
+    minHeight: 30,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+    zIndex: 1,
+  },
+  scopeBtnSelectedFallback: {
+    backgroundColor: '#FFFFFF',
+  },
+  scopeBtnText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#5A6B64',
+  },
+  scopeBtnTextActive: {
+    color: '#155E4D',
+    fontWeight: '700',
+  },
+  scopeDescText: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: '#5B6D65',
+    textAlign: 'center',
+    paddingHorizontal: 6,
+  },
 });

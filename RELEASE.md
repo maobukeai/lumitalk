@@ -1,6 +1,6 @@
 # Android 构建和发布
 
-5.7.0 的应用 ID 为 `com.lumitalk.app`，版本码为 `50700`。Android 编译目标为 API 37，运行目标为 API 36，最低为 API 24。版本号见 [app.json](app.json) 和 [package.json](package.json)。
+5.8.0 的应用 ID 为 `com.lumitalk.app`，版本码为 `50800`。Android 编译目标为 API 37，运行目标为 API 36，最低为 API 24。版本号见 [app.json](app.json) 和 [package.json](package.json)。
 
 ## 获取和校验发布包
 
@@ -8,16 +8,16 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| `LumiTalk-5.7.0.apk` | 可直接安装的通用 Android 包，包含四种处理器架构 |
-| `LumiTalk-5.7.0.aab` | 用于商店测试和分发的 Android App Bundle |
+| `LumiTalk-5.8.0.apk` | 可直接安装的通用 Android 包，包含四种处理器架构 |
+| `LumiTalk-5.8.0.aab` | 用于商店测试和分发的 Android App Bundle |
 | `SHA256SUMS.txt` | 两份文件的 SHA-256 摘要 |
 
 在下载目录用 PowerShell 对照摘要。安装 Android SDK Build Tools 后，还可以通过 [apksigner](https://developer.android.com/tools/apksigner) 检查 APK 签名。
 
 ```powershell
 Get-Content .\SHA256SUMS.txt
-Get-FileHash -Algorithm SHA256 .\LumiTalk-5.7.0.apk, .\LumiTalk-5.7.0.aab
-& "$env:ANDROID_HOME\build-tools\37.0.0\apksigner.bat" verify --verbose --print-certs .\LumiTalk-5.7.0.apk
+Get-FileHash -Algorithm SHA256 .\LumiTalk-5.8.0.apk, .\LumiTalk-5.8.0.aab
+& "$env:ANDROID_HOME\build-tools\37.0.0\apksigner.bat" verify --verbose --print-certs .\LumiTalk-5.8.0.apk
 ```
 
 本项目 GitHub 发布包的签名证书 SHA-256 为 `1219AA33F692169F75033E5C5B6424A998A4DBA6E3CD35A094A10194C954FA84`。文件摘要随版本变化。通过 [Play App Signing](https://developer.android.com/studio/publish/app-signing) 分发时，请分别核对上传证书和商店分发证书。安装来源的签名不同时可能无法覆盖升级，卸载旧应用前先导出需要保留的数据。

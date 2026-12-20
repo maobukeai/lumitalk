@@ -452,6 +452,29 @@ function verifyDeepConsistency(snapshot: BackupSnapshot): string[] {
 
     switch (ev.sourceType) {
       case 'checkin': {
+        const isCustomCheckin =
+          tuple.length === 4 &&
+          tuple[0] === 'checkin' &&
+          tuple[1] === ev.sourceId &&
+          tuple[2] === 'custom' &&
+          typeof tuple[3] === 'string' &&
+          tuple[3].trim().length > 0;
+        if (isCustomCheckin) {
+          const customTaskId = tuple[3]!.trim();
+          const checkin = checkinMap.get(ev.sourceId);
+          const expectedDim =
+            checkin?.tasks.customCompletions?.[customTaskId]?.dimension;
+          if (expectedDim) {
+            for (const { index, entry } of matchedEntries) {
+              if (entry.dimension !== expectedDim) {
+                issues.push(
+                  `[tables.xp_ledger.${index}.dimension] checkin(custom:${customTaskId}) 维度与当日自定义打卡不匹配：期望 ${expectedDim}，实际为 ${entry.dimension}（疑似备份数据被篡改）`
+                );
+              }
+            }
+          }
+          break;
+        }
         const slot = tuple[2] as CheckinTaskSlot | undefined;
         if (
           tuple.length !== 3 ||

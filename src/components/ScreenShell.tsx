@@ -13,6 +13,8 @@ import {
   Text,
   View,
   useWindowDimensions,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   type RefreshControlProps,
   type StyleProp,
   type TextStyle,
@@ -203,6 +205,8 @@ export interface ScreenShellProps {
   safeEdges?: readonly Edge[];
   footer?: React.ReactNode;
   refreshControl?: React.ReactElement<RefreshControlProps>;
+  onScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
+  scrollEventThrottle?: number;
   style?: StyleProp<ViewStyle>;
   contentContainerStyle?: StyleProp<ViewStyle>;
   testID?: string;
@@ -216,6 +220,8 @@ export function ScreenShell({
   safeEdges = ['top', 'left', 'right'],
   footer,
   refreshControl,
+  onScroll,
+  scrollEventThrottle,
   style,
   contentContainerStyle,
   testID,
@@ -262,6 +268,8 @@ export function ScreenShell({
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
           refreshControl={refreshControl}
+          onScroll={onScroll}
+          scrollEventThrottle={onScroll ? (scrollEventThrottle ?? 200) : undefined}
         >
           <View style={innerStyle}>{children}</View>
         </ScrollView>

@@ -62,11 +62,21 @@ export function ProfileOverview({calls, minutes, read, notes, bookmarks}: Props)
           </Pressable>
         </View>
         <View style={s.stats}>
-          {[[read,'已读小节'],[notes,'读书笔记'],[bookmarks,'书签']].map(([value,label],i) => (
-            <View key={label} style={[s.item,i !== 0 && s.divider]}>
+          {([
+            [read, '已读小节', '/(tabs)/knowledge'],
+            [notes, '读书笔记', '/(tabs)/knowledge?tab=notes'],
+            [bookmarks, '书签', '/(tabs)/knowledge?tab=notes'],
+          ] as const).map(([value, label, href], i) => (
+            <Pressable
+              key={label}
+              accessibilityRole="button"
+              accessibilityLabel={`查看${label}，当前 ${value}`}
+              onPress={() => router.navigate(href as Href)}
+              style={({ pressed }) => [s.item, i !== 0 && s.divider, pressed && s.pressed]}
+            >
               <Text style={s.value}>{value}</Text>
               <Text style={s.label}>{label}</Text>
-            </View>
+            </Pressable>
           ))}
         </View>
       </View>
@@ -83,20 +93,20 @@ export function ProfileOverview({calls, minutes, read, notes, bookmarks}: Props)
   );
 }
 const s = StyleSheet.create({
-  hero: {backgroundColor:'#195D4E',borderRadius:24,overflow:'hidden',marginBottom:13,boxShadow:'0px 6px 16px rgba(21,86,64,.13)'},
-  layer:{position:'absolute',top:0,right:0,width:'45%',maxWidth:166,bottom:68,justifyContent:'flex-end'},
-  art:{width:'100%',aspectRatio:170/138,maxHeight:165,alignSelf:'flex-end'},
-  main:{paddingTop:19,paddingLeft:21,paddingRight:8,paddingBottom:15,gap:5,alignItems:'flex-start',width:'62%',minHeight:132},
-  overline:{fontSize:13,lineHeight:19,fontWeight:'500',color:'#C8E5D8'},
-  head:{fontWeight:'700',fontSize:22,lineHeight:31,color:'#FFFFF9'},
-  dial:{marginTop:5,minHeight:42,flexDirection:'row',gap:5,backgroundColor:'#FFE3B6',borderRadius:22,paddingHorizontal:15,alignItems:'center'},
-  callText:{color:'#194332',fontSize:14,fontWeight:'700'},
-  stats:{backgroundColor:'#154E42',flexDirection:'row',paddingVertical:13,alignItems:'center'},
-  item:{flex:1,alignItems:'center',gap:3},
+  hero: {backgroundColor:'#195D4E',borderRadius:22,overflow:'hidden',marginBottom:10,boxShadow:'0px 6px 16px rgba(21,86,64,.13)'},
+  layer:{position:'absolute',top:0,right:0,width:'45%',maxWidth:160,bottom:58,justifyContent:'flex-end'},
+  art:{width:'100%',aspectRatio:170/138,maxHeight:146,alignSelf:'flex-end'},
+  main:{paddingTop:15,paddingLeft:19,paddingRight:8,paddingBottom:12,gap:4,alignItems:'flex-start',width:'62%',minHeight:112},
+  overline:{fontSize:12.5,lineHeight:18,fontWeight:'500',color:'#C8E5D8'},
+  head:{fontWeight:'700',fontSize:21,lineHeight:29,color:'#FFFFF9'},
+  dial:{marginTop:4,minHeight:38,flexDirection:'row',gap:5,backgroundColor:'#FFE3B6',borderRadius:20,paddingHorizontal:14,alignItems:'center'},
+  callText:{color:'#194332',fontSize:13.5,fontWeight:'700'},
+  stats:{backgroundColor:'#154E42',flexDirection:'row',paddingVertical:10,alignItems:'center'},
+  item:{flex:1,alignItems:'center',gap:2},
   divider:{borderLeftWidth:1,borderLeftColor:'rgba(241,255,241,.14)'},
-  value:{color:'#FFF8EA',fontSize:18,fontWeight:'700',lineHeight:22,fontVariant:['tabular-nums']},
-  label:{color:'#C6E2D4',fontSize:12,lineHeight:17},
-  links:{flexDirection:'row',alignItems:'center',justifyContent:'space-around',paddingHorizontal:4,paddingVertical:13,borderRadius:20,borderWidth:1,borderColor:'#ECF0E8',backgroundColor:'#FFFFFFD9',marginBottom:14},
+  value:{color:'#FFF8EA',fontSize:17,fontWeight:'700',lineHeight:21,fontVariant:['tabular-nums']},
+  label:{color:'#C6E2D4',fontSize:11.5,lineHeight:16},
+  links:{flexDirection:'row',alignItems:'center',justifyContent:'space-around',paddingHorizontal:4,paddingVertical:11,borderRadius:20,borderWidth:1,borderColor:'#ECF0E8',backgroundColor:'#FFFFFFD9',marginBottom:10},
   action:{alignItems:'center',flex:1,gap:7},
   actionName:{color:'#273932',fontWeight:'600',fontSize:12,lineHeight:18},
   icon:{width:41,height:41,borderRadius:16,alignItems:'center',justifyContent:'center'},

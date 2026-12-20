@@ -2,7 +2,11 @@ import { useReadingFollow } from '../../src/components/useReadingFollow';
 import { useSoftKeyboardVisible } from '../../src/components/useSoftKeyboardVisible';
 import { pickReadingExercise } from '../../src/content/spokenExercises';
 import { normalizeHeadingForCompare, sectionReadingContent } from '../../src/domain/readingText';
-import { BookSearch } from '../../src/components/BookSearch';
+import {
+  BookSearch,
+  type BookSearchHitRef,
+  type BookSearchScope,
+} from '../../src/components/BookSearch';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -69,6 +73,12 @@ import {
 } from '../../src/components';
 import type { KnowledgeItem } from '../../src/domain/types';
 import { ReadingNoteEditor } from '../../src/components/ReadingNoteEditor';
+import {
+  WeReadFoliateReader,
+  type WeReadFlatSection,
+} from '../../src/components/reader/WeReadFoliateReader';
+import { ComicReader } from '../../src/components/reader/ComicReader';
+import { isComicBook } from '../../src/components/reader/comicManifest';
 import {
   BOOK_RATES,
   createBookReaderTtsController,
@@ -512,12 +522,16 @@ export default function BookDetailScreen(): React.JSX.Element {
   const params = useLocalSearchParams<{
     id?: string | string[];
     cardId?: string | string[];
+    chapterIndex?: string | string[];
     openToc?: string | string[];
   }>();
   const rawBookId = Array.isArray(params.id) ? params.id[0] : params.id;
   const rawCardId = Array.isArray(params.cardId)
     ? params.cardId[0]
     : params.cardId;
+  const rawChapterIndex = Array.isArray(params.chapterIndex)
+    ? params.chapterIndex[0]
+    : params.chapterIndex;
   const rawOpenToc = Array.isArray(params.openToc)
     ? params.openToc[0]
     : params.openToc;
@@ -551,6 +565,8 @@ export default function BookDetailScreen(): React.JSX.Element {
   const setReaderFontFamily = useAppStore((s) => s.setReaderFontFamily);
   const toggleReaderNightMode = useAppStore((s) => s.toggleReaderNightMode);
   const addReadingNote = useAppStore((s) => s.addReadingNote);
+  const editReadingNote = useAppStore((s) => s.editReadingNote);
+  const deleteReadingNote = useAppStore((s) => s.deleteReadingNote);
   const [editingNote, setEditingNote] = useState<ReadingNoteItem | null>(null);
   const askAboutBookPassage = useAppStore((s) => s.askAboutBookPassage);
   const distillSingleChapter = useAppStore((s) => s.distillSingleChapter);
@@ -602,6 +618,45 @@ export default function BookDetailScreen(): React.JSX.Element {
         '[data-reader-scroll="1"] { scrollbar-width: none !important; } [data-reader-scroll="1"]::-webkit-scrollbar { display: none !important; }';
       document.head.appendChild(scrollEl);
     }
+    const selectionCssId = 'lumitalk-reader-selection-css';
+    if (!document.getElementById(selectionCssId)) {
+      const selEl = document.createElement('style');
+      selEl.id = selectionCssId;
+      selEl.textContent = `
+[data-reader-theme="day"] ::selection {
+  background-color: rgba(240, 152, 78, 0.24) !important;
+  color: #1B2420 !important;
+}
+[data-reader-theme="day"] ::-moz-selection {
+  background-color: rgba(240, 152, 78, 0.24) !important;
+  color: #1B2420 !important;
+}
+[data-reader-theme="sepia"] ::selection {
+  background-color: rgba(214, 128, 62, 0.26) !important;
+  color: #2B2118 !important;
+}
+[data-reader-theme="sepia"] ::-moz-selection {
+  background-color: rgba(214, 128, 62, 0.26) !important;
+  color: #2B2118 !important;
+}
+[data-reader-theme="night"] ::selection {
+  background-color: rgba(242, 156, 86, 0.30) !important;
+  color: #F6F0E4 !important;
+}
+[data-reader-theme="night"] ::-moz-selection {
+  background-color: rgba(242, 156, 86, 0.30) !important;
+  color: #F6F0E4 !important;
+}
+@keyframes lumitalkReaderBubblePop {
+  from { opacity: 0; transform: translateY(4px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+[data-reader-bubble="1"] {
+  animation: lumitalkReaderBubblePop 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+`;
+      document.head.appendChild(selEl);
+    }
   }, []);
 
   const book = useMemo(() => bookShelf.find(item => item.id === rawBookId) ?? null, [bookShelf, rawBookId]);
@@ -636,6 +691,7 @@ export default function BookDetailScreen(): React.JSX.Element {
   // ---- 核心修复：单次初始定位 Ref + 续读滚动位置恢复守卫 ----
   const initialPositionedBookIdRef = useRef<string | null>(null);
   const lastHandledCardIdParamRef = useRef<string | null>(null);
+  const lastHandledChapterIndexParamRef = useRef<string | null>(null);
   const lastHandledOpenTocKeyRef = useRef<string | null>(null);
   const pendingRestoreScrollOffsetRef = useRef<number | null>(null);
   const pendingRestoreCardIdRef = useRef<string | null>(null);
@@ -653,6 +709,22 @@ export default function BookDetailScreen(): React.JSX.Element {
     const hasExplicitCardParamChange =
       paramId.length > 0 && paramId !== lastHandledCardIdParamRef.current;
 
+    const rawChapIdxStr = rawChapterIndex?.trim() || '';
+    const parsedChapterIndex = /^\d+$/.test(rawChapIdxStr)
+      ? Number.parseInt(rawChapIdxStr, 10)
+      : null;
+    const chapterParamKey =
+      parsedChapterIndex !== null ? `${book.id}::${parsedChapterIndex}` : '';
+    const hasExplicitChapterParamChange =
+      chapterParamKey.length > 0 &&
+      chapterParamKey !== lastHandledChapterIndexParamRef.current;
+    const chapterIndexCardId =
+      parsedChapterIndex !== null
+        ? (book.chapters[parsedChapterIndex]?.cards[0]?.id ??
+            flatSections[parsedChapterIndex]?.card.id ??
+            '')
+        : '';
+
     const persisted = useAppStore.getState().readingProgressByBook[book.id];
     const persistedCardId = persisted?.cardId?.trim() || '';
     const persistedOffset =
@@ -668,6 +740,7 @@ export default function BookDetailScreen(): React.JSX.Element {
     ) {
       initialPositionedBookIdRef.current = book.id;
       lastHandledCardIdParamRef.current = paramId;
+      lastHandledChapterIndexParamRef.current = chapterParamKey || null;
       if (paramId === persistedCardId && persistedOffset > 0) {
         pendingRestoreScrollOffsetRef.current = persistedOffset;
         pendingRestoreCardIdRef.current = paramId;
@@ -677,6 +750,25 @@ export default function BookDetailScreen(): React.JSX.Element {
         pendingRestoreCardIdRef.current = null;
       }
       setSelectedCardId(paramId);
+      return;
+    }
+
+    if (
+      hasExplicitChapterParamChange &&
+      chapterIndexCardId.length > 0 &&
+      flatSections.some((sec) => sec.card.id === chapterIndexCardId)
+    ) {
+      initialPositionedBookIdRef.current = book.id;
+      lastHandledChapterIndexParamRef.current = chapterParamKey;
+      if (chapterIndexCardId === persistedCardId && persistedOffset > 0) {
+        pendingRestoreScrollOffsetRef.current = persistedOffset;
+        pendingRestoreCardIdRef.current = chapterIndexCardId;
+        initialRestoreReadyRef.current = false;
+      } else {
+        pendingRestoreScrollOffsetRef.current = null;
+        pendingRestoreCardIdRef.current = null;
+      }
+      setSelectedCardId(chapterIndexCardId);
       return;
     }
 
@@ -691,9 +783,10 @@ export default function BookDetailScreen(): React.JSX.Element {
       return;
     }
 
-    // 首次进入该书：按 URL cardId > 持久化进度 > 续读推荐 > 首节 定位一次
+    // 首次进入该书：按 URL cardId > chapterIndex > 持久化进度 > 续读推荐 > 首节 定位一次
     const candidates = [
       paramId,
+      chapterIndexCardId,
       persistedCardId,
       book.readingContinueCard?.id ?? '',
       book.continueCard?.id ?? '',
@@ -708,6 +801,7 @@ export default function BookDetailScreen(): React.JSX.Element {
 
     initialPositionedBookIdRef.current = book.id;
     lastHandledCardIdParamRef.current = paramId || null;
+    lastHandledChapterIndexParamRef.current = chapterParamKey || null;
 
     if (
       resolvedCardId &&
@@ -723,7 +817,7 @@ export default function BookDetailScreen(): React.JSX.Element {
     }
 
     setSelectedCardId(resolvedCardId);
-  }, [book, rawCardId, flatSections]);
+  }, [book, rawCardId, rawChapterIndex, flatSections]);
 
   const activeSection = useMemo<FlatBookSection | null>(() => {
     if (flatSections.length === 0) return null;
@@ -758,14 +852,36 @@ export default function BookDetailScreen(): React.JSX.Element {
   const [tocOpen, setTocOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchHit, setSearchHit] = useState<{
-    bookId: string; cardId: string; index: number; query: string;
+    bookId: string;
+    cardId: string;
+    index: number;
+    query: string;
+    hits: readonly BookSearchHitRef[];
+    hitIndex: number;
+    scope: BookSearchScope;
   } | null>(null);
-  const located = searchHit && searchHit.bookId === book?.id && searchHit.cardId === activeCard?.id
-    ? searchHit : null;
+  const activeBookSearch =
+    searchHit && searchHit.bookId === book?.id ? searchHit : null;
+  const located =
+    activeBookSearch && activeBookSearch.cardId === activeCard?.id
+      ? activeBookSearch
+      : null;
   const [typographyOpen, setTypographyOpen] = useState(false);
   const keyboardVisible = useSoftKeyboardVisible();
   const [immersiveMode, setImmersiveMode] = useState(false);
   const [bubbleParaIdx, setBubbleParaIdx] = useState<number | null>(null);
+  const [bubbleSelectedText, setBubbleSelectedText] = useState<string | null>(
+    null
+  );
+  const [bubbleLeftOffset, setBubbleLeftOffset] = useState<number | null>(null);
+  const immersiveModeRef = useRef(immersiveMode);
+  immersiveModeRef.current = immersiveMode;
+  const typographyOpenRef = useRef(typographyOpen);
+  typographyOpenRef.current = typographyOpen;
+  const bubbleParaIdxRef = useRef(bubbleParaIdx);
+  bubbleParaIdxRef.current = bubbleParaIdx;
+  const suppressSelectionUntilRef = useRef(0);
+  const lastNativeParaTapTsRef = useRef(0);
   const [scrollWireRatio, setScrollWireRatio] = useState(0);
   const [distilledPanelExpanded, setDistilledPanelExpanded] = useState(false);
   const [noteExpanded, setNoteExpanded] = useState(false);
@@ -1023,6 +1139,7 @@ export default function BookDetailScreen(): React.JSX.Element {
     setAskAiVisible(false);
     setAskAiLoading(false);
     setBubbleParaIdx(null);
+    setBubbleSelectedText(null);
     setScrollWireRatio(0);
     setAskAiSelectedParaIdx(null);
     setAskAiSource(null);
@@ -1414,10 +1531,20 @@ export default function BookDetailScreen(): React.JSX.Element {
     if (audiobookOpen) handleCloseAudiobook();
     setTypographyOpen(false);
     setBubbleParaIdx(null);
+    setBubbleSelectedText(null);
     setSearchOpen(true);
   };
 
-  const locatePassage = (cardId: string, index: number, query: string) => {
+  const locatePassage = (
+    cardId: string,
+    index: number,
+    query: string,
+    meta: {
+      hits: readonly BookSearchHitRef[];
+      hitIndex: number;
+      scope: BookSearchScope;
+    }
+  ) => {
     const section = flatSections.find(entry => entry.card.id === cardId);
     setSearchOpen(false);
     if (!section || !book) {
@@ -1426,7 +1553,38 @@ export default function BookDetailScreen(): React.JSX.Element {
     }
     handleNavigateToSection(section);
     following.restore();
-    setSearchHit({ bookId: book.id, cardId, index, query });
+    setSearchHit({
+      bookId: book.id,
+      cardId,
+      index,
+      query,
+      hits: meta.hits,
+      hitIndex: meta.hitIndex,
+      scope: meta.scope,
+    });
+  };
+
+  const stepSearchHit = (delta: -1 | 1) => {
+    if (!book || !activeBookSearch || activeBookSearch.hits.length === 0) return;
+    const total = activeBookSearch.hits.length;
+    const nextIdx = (activeBookSearch.hitIndex + delta + total) % total;
+    const targetHit = activeBookSearch.hits[nextIdx];
+    if (!targetHit) return;
+    const section = flatSections.find((entry) => entry.card.id === targetHit.cardId);
+    if (!section) {
+      showToast('本书已更新，请重新搜索。', 'warning');
+      return;
+    }
+    if (section.card.id !== activeCard?.id) {
+      handleNavigateToSection(section);
+    }
+    following.restore();
+    setSearchHit({
+      ...activeBookSearch,
+      cardId: targetHit.cardId,
+      index: targetHit.index,
+      hitIndex: nextIdx,
+    });
   };
 
   const handleMarkCurrentSectionRead = async () => {
@@ -1670,21 +1828,249 @@ export default function BookDetailScreen(): React.JSX.Element {
     }
   };
 
-  const handleTapParagraphForAi = (passage: string, paraIdx: number) => {
+  const clearParagraphBubble = useCallback((clearDomSelection = false) => {
+    setBubbleParaIdx(null);
+    setBubbleSelectedText(null);
+    setBubbleLeftOffset(null);
+    if (clearDomSelection && Platform.OS === 'web') {
+      try {
+        (globalThis as { window?: Window }).window
+          ?.getSelection?.()
+          ?.removeAllRanges();
+      } catch {
+        // ignore selection clearing errors
+      }
+    }
+  }, []);
+
+  const handleSelectParagraphForAi = (passage: string, paraIdx: number) => {
     setTypographyOpen(false);
-    if (bubbleParaIdx === paraIdx) {
-      setBubbleParaIdx(null);
-      openAskAiForCurrentCard(passage, paraIdx);
+    setBubbleParaIdx(paraIdx);
+    setBubbleSelectedText(passage);
+  };
+
+  const handleNativeParagraphTap = () => {
+    if (bubbleParaIdx !== null) {
+      clearParagraphBubble();
       return;
     }
-    setBubbleParaIdx(paraIdx);
+    if (typographyOpen) {
+      setTypographyOpen(false);
+      return;
+    }
+    if (!immersiveMode) {
+      lastNativeParaTapTsRef.current = 0;
+      setImmersiveMode(true);
+      return;
+    }
+    const now = Date.now();
+    if (now - lastNativeParaTapTsRef.current <= 320) {
+      lastNativeParaTapTsRef.current = 0;
+      setImmersiveMode(false);
+    } else {
+      lastNativeParaTapTsRef.current = now;
+    }
   };
+
+  // 原生 ScrollView 阅读区才需要挂载旧版 DOM 划选监听；Web 端已由 WeReadFoliateReader 接管
+  useEffect(() => {
+    if (Platform.OS === 'web' || !hasRawSourceText || askAiVisible) return;
+    const doc = (globalThis as { document?: Document }).document;
+    const win = (globalThis as { window?: Window }).window;
+    if (!doc || !win) return;
+
+    let releaseTimer: ReturnType<typeof setTimeout> | null = null;
+    let pointerDown: {
+      x: number;
+      y: number;
+      inArticle: boolean;
+      hadSelectionOrBubble: boolean;
+    } | null = null;
+
+    const findParaEl = (node: Node | null): HTMLElement | null => {
+      if (!node) return null;
+      const el =
+        node.nodeType === 1 ? (node as HTMLElement) : node.parentElement;
+      return el?.closest?.('[data-reader-para-idx]') ?? null;
+    };
+
+    const isInsideInteractive = (target: HTMLElement | null): boolean =>
+      Boolean(
+        target?.closest?.(
+          '[data-reader-bubble="1"], button, a, input, textarea, [role="button"]'
+        )
+      );
+
+    const syncSelectionFromDom = () => {
+      if (Date.now() < suppressSelectionUntilRef.current) return;
+      const sel = win.getSelection?.();
+      if (!sel || sel.isCollapsed) {
+        setBubbleParaIdx(null);
+        setBubbleSelectedText(null);
+        setBubbleLeftOffset(null);
+        return;
+      }
+      const selectedText = sel.toString().replace(/\s+/g, ' ').trim();
+      if (selectedText.length < 2) {
+        setBubbleParaIdx(null);
+        setBubbleSelectedText(null);
+        setBubbleLeftOffset(null);
+        return;
+      }
+      const focusEl = findParaEl(sel.focusNode);
+      const anchorEl = findParaEl(sel.anchorNode);
+      if (!focusEl && !anchorEl) {
+        setBubbleParaIdx(null);
+        setBubbleSelectedText(null);
+        setBubbleLeftOffset(null);
+        return;
+      }
+      const fIdx = focusEl
+        ? Number(focusEl.getAttribute('data-reader-para-idx'))
+        : -1;
+      const aIdx = anchorEl
+        ? Number(anchorEl.getAttribute('data-reader-para-idx'))
+        : -1;
+      const targetIdx = Math.max(
+        Number.isFinite(fIdx) ? fIdx : -1,
+        Number.isFinite(aIdx) ? aIdx : -1
+      );
+      if (targetIdx < 0) return;
+      let nextLeftOffset: number | null = null;
+      try {
+        const targetParaEl =
+          (focusEl && fIdx === targetIdx ? focusEl : anchorEl) ?? focusEl ?? anchorEl;
+        if (targetParaEl && sel.rangeCount > 0) {
+          const rangeRect = sel.getRangeAt(0).getBoundingClientRect();
+          const paraRect = targetParaEl.getBoundingClientRect();
+          if (rangeRect.width > 0 && paraRect.width > 0) {
+            const bubbleEstWidth = 224;
+            const centerX =
+              rangeRect.left + rangeRect.width / 2 - paraRect.left - bubbleEstWidth / 2;
+            const maxLeft = Math.max(0, paraRect.width - bubbleEstWidth);
+            nextLeftOffset = Math.round(Math.max(0, Math.min(maxLeft, centerX)));
+          }
+        }
+      } catch {
+        nextLeftOffset = null;
+      }
+      setTypographyOpen(false);
+      setBubbleParaIdx(targetIdx);
+      setBubbleSelectedText(selectedText);
+      setBubbleLeftOffset(nextLeftOffset);
+    };
+
+    const scheduleSync = () => {
+      if (Date.now() < suppressSelectionUntilRef.current) return;
+      if (releaseTimer) clearTimeout(releaseTimer);
+      releaseTimer = setTimeout(syncSelectionFromDom, 24);
+    };
+
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      // 点击气泡按钮时阻止浏览器清掉当前划选文本，保证 onPress 稳定触发
+      if (target?.closest?.('[data-reader-bubble="1"]')) {
+        event.preventDefault();
+        pointerDown = null;
+        return;
+      }
+      const inArticle =
+        Boolean(target?.closest?.('[data-reader-article="1"]')) &&
+        !isInsideInteractive(target);
+      const sel = win.getSelection?.();
+      const hasDomSel = Boolean(
+        sel && !sel.isCollapsed && sel.toString().trim().length > 0
+      );
+      pointerDown = {
+        x: event.clientX,
+        y: event.clientY,
+        inArticle,
+        hadSelectionOrBubble: hasDomSel || bubbleParaIdxRef.current !== null,
+      };
+    };
+
+    const onClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      const down = pointerDown;
+      pointerDown = null;
+      if (!down || !down.inArticle || isInsideInteractive(target)) return;
+      if (event.detail >= 2) return;
+      const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y);
+      if (moved > 5) return;
+      const sel = win.getSelection?.();
+      const hasDomSel = Boolean(
+        sel && !sel.isCollapsed && sel.toString().trim().length > 0
+      );
+      if (hasDomSel || down.hadSelectionOrBubble) return;
+      if (typographyOpenRef.current) {
+        setTypographyOpen(false);
+        return;
+      }
+      if (!immersiveModeRef.current) {
+        setImmersiveMode(true);
+      }
+    };
+
+    const onDblClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        !target?.closest?.('[data-reader-article="1"]') ||
+        isInsideInteractive(target)
+      ) {
+        return;
+      }
+      if (!immersiveModeRef.current) return;
+      if (releaseTimer) {
+        clearTimeout(releaseTimer);
+        releaseTimer = null;
+      }
+      suppressSelectionUntilRef.current = Date.now() + 400;
+      clearParagraphBubble(true);
+      setImmersiveMode(false);
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && immersiveModeRef.current) {
+        setImmersiveMode(false);
+      }
+    };
+
+    const onSelectionChange = () => {
+      if (Date.now() < suppressSelectionUntilRef.current) return;
+      const sel = win.getSelection?.();
+      if (!sel || sel.isCollapsed || sel.toString().trim().length < 2) {
+        setBubbleParaIdx(null);
+        setBubbleSelectedText(null);
+        setBubbleLeftOffset(null);
+      }
+    };
+
+    doc.addEventListener('mousedown', onMouseDown);
+    doc.addEventListener('mouseup', scheduleSync);
+    doc.addEventListener('click', onClick);
+    doc.addEventListener('dblclick', onDblClick);
+    doc.addEventListener('keydown', onKeyDown);
+    doc.addEventListener('touchend', scheduleSync);
+    doc.addEventListener('keyup', scheduleSync);
+    doc.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      if (releaseTimer) clearTimeout(releaseTimer);
+      doc.removeEventListener('mousedown', onMouseDown);
+      doc.removeEventListener('mouseup', scheduleSync);
+      doc.removeEventListener('click', onClick);
+      doc.removeEventListener('dblclick', onDblClick);
+      doc.removeEventListener('keydown', onKeyDown);
+      doc.removeEventListener('touchend', scheduleSync);
+      doc.removeEventListener('keyup', scheduleSync);
+      doc.removeEventListener('selectionchange', onSelectionChange);
+    };
+  }, [hasRawSourceText, askAiVisible, activeCard?.id, clearParagraphBubble]);
 
   const handleQuickSaveParagraphNote = async (passage: string) => {
     if (!book || !activeCard || !activeChapter) return;
     const clean = passage.trim();
     if (!clean) return;
-    setBubbleParaIdx(null);
+    clearParagraphBubble(true);
     try {
       await addReadingNote({
         bookId: book.id,
@@ -1693,9 +2079,9 @@ export default function BookDetailScreen(): React.JSX.Element {
         chapterTitle: activeChapter.chapterTitle,
         cardId: activeCard.id,
         passage: clean,
-        note: '原文划段摘录',
+        note: '原文划选摘录',
       });
-      showToast('已保存该段到读书笔记', 'success');
+      showToast('已保存选中内容到读书笔记', 'success');
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : '保存读书笔记失败',
@@ -1710,7 +2096,7 @@ export default function BookDetailScreen(): React.JSX.Element {
     setAskAiLoading(false);
     setAskAiSelectedParaIdx(null);
     setAskAiSource(null);
-    setBubbleParaIdx(null);
+    clearParagraphBubble(true);
   };
 
   const handleSaveHighlightAsNote = async (passage: string, note: string) => {
@@ -1918,6 +2304,92 @@ export default function BookDetailScreen(): React.JSX.Element {
     setTypographyOpen(false);
     setImmersiveMode((prev) => !prev);
   };
+
+  const bookReadingNotes = useMemo(
+    () => (book ? readingNotes.filter((n) => n.bookId === book.id) : []),
+    [readingNotes, book]
+  );
+
+  const handleSyncSectionFromEngine = useCallback(
+    (section: WeReadFlatSection, markPreviousCardId?: string | null) => {
+      if (!book) return;
+      if (markPreviousCardId) {
+        void markBookCardRead(book.id, markPreviousCardId);
+      }
+      setSelectedCardId(section.card.id);
+      void saveBookReadingPosition({
+        bookId: book.id,
+        cardId: section.card.id,
+        chapterIndex: section.chapter.chapterIndex,
+        chapterTitle: section.chapter.chapterTitle,
+        scrollOffset: 0,
+        markRead: false,
+      });
+    },
+    [book, markBookCardRead, saveBookReadingPosition]
+  );
+
+  const handleSaveHighlightNoteFromEngine = useCallback(
+    async (input: {
+      cardId: string;
+      passage: string;
+      note: string;
+    }): Promise<ReadingNoteItem | null> => {
+      if (!book) return null;
+      const sec = flatSections.find((s) => s.card.id === input.cardId);
+      const chapter = sec?.chapter ?? activeChapter;
+      if (!chapter) return null;
+      try {
+        return await addReadingNote({
+          bookId: book.id,
+          bookTitle: book.title,
+          chapterIndex: chapter.chapterIndex,
+          chapterTitle: chapter.chapterTitle,
+          cardId: input.cardId,
+          passage: input.passage,
+          note: input.note,
+        });
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : '保存划线笔记失败',
+          'error'
+        );
+        return null;
+      }
+    },
+    [book, flatSections, activeChapter, addReadingNote, showToast]
+  );
+
+  const handleUpdateHighlightNoteFromEngine = useCallback(
+    async (item: ReadingNoteItem, nextNote: string): Promise<void> => {
+      const clean = nextNote.trim();
+      if (!clean || clean === item.note) return;
+      try {
+        await editReadingNote(item.id, clean, item.note);
+        showToast('想法已更新', 'success');
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : '更新想法失败',
+          'error'
+        );
+      }
+    },
+    [editReadingNote, showToast]
+  );
+
+  const handleDeleteHighlightNoteFromEngine = useCallback(
+    async (item: ReadingNoteItem): Promise<void> => {
+      try {
+        await deleteReadingNote(item.id, item.note);
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : '删除划线失败',
+          'error'
+        );
+      }
+    },
+    [deleteReadingNote, showToast]
+  );
 
   // ---- 空状态 ----
   if (!book || !activeCard || !activeChapter) {
@@ -2213,8 +2685,9 @@ export default function BookDetailScreen(): React.JSX.Element {
     );
   };
 
+  const isWebPlatform = Platform.OS === 'web';
   const useFramedWebMobile =
-    Platform.OS === 'web' && rawWindowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
+    isWebPlatform && rawWindowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
   const webTopSafePad = useFramedWebMobile ? 38 : 0;
 
   const effectiveProgressPct = Math.max(0, Math.min(
@@ -2253,7 +2726,7 @@ export default function BookDetailScreen(): React.JSX.Element {
       edges={['top', 'left', 'right', 'bottom']}
       style={[styles.root, { backgroundColor: palette.canvasBg }]}
     >
-      <DawnReaderAmbientBg theme={paperTheme} />
+      {Platform.OS !== 'web' ? <DawnReaderAmbientBg theme={paperTheme} /> : null}
       <SheetModal
         visible={confirmRefineId === activeCard.id && !activeCard.localOnly}
         title="精炼本章的学习要点" nightMode={readerNightMode}
@@ -2294,6 +2767,170 @@ export default function BookDetailScreen(): React.JSX.Element {
         </View>
       </SheetModal>
 
+      {isComicBook(book) ? (
+        <View style={{ flex: 1, minHeight: 0, width: '100%' }}>
+          <ComicReader
+            book={book}
+            flatSections={flatSections}
+            activeCard={activeCard}
+            activeChapter={activeChapter}
+            activeGlobalIndex={activeGlobalIndex}
+            bookmarkedCardIds={bookmarkedCardIdSet}
+            completedCardIds={completedCardIdSet}
+            initialTocOpen={rawOpenToc === '1'}
+            onBack={handleBack}
+            onNavigateSection={handleNavigateToSection}
+            onToggleBookmark={() => void handleToggleBookmark()}
+            onMarkSectionRead={() => void handleMarkCurrentSectionRead()}
+            onShowToast={(msg, type) => showToast(msg, type ?? 'info')}
+          />
+        </View>
+      ) : isWebPlatform ? (
+        <View style={{ flex: 1, minHeight: 0, width: '100%' }}>
+          <WeReadFoliateReader
+            book={book}
+            flatSections={flatSections}
+            activeCard={activeCard}
+            activeChapter={activeChapter}
+            activeGlobalIndex={activeGlobalIndex}
+            readerFontSize={bodyFontSize}
+            readerLineHeight={readerLineHeight}
+            readerFontFamily={readerFontFamily}
+            readerNightMode={readerNightMode}
+            bookmarkedCardIds={bookmarkedCardIdSet}
+            completedCardIds={completedCardIdSet}
+            bookReadingNotes={bookReadingNotes}
+            audiobookOpen={audiobookOpen}
+            audiobookParagraphIndex={audiobookParagraphIndex}
+            audiobookSpeaking={audiobookState === 'playing' || audiobookState === 'paused'}
+            searchLocate={
+              activeBookSearch
+                ? {
+                    cardId: activeBookSearch.cardId,
+                    index: activeBookSearch.index,
+                    query: activeBookSearch.query,
+                    totalHits: activeBookSearch.hits.length,
+                    hitIndex: activeBookSearch.hitIndex,
+                  }
+                : null
+            }
+            initialTocOpen={rawOpenToc === '1'}
+            canRefineChapter={canRefine && showDistillChapterAction}
+            distillingChapter={distillingChapter}
+            onBack={handleBack}
+            onNavigateSection={handleNavigateToSection}
+            onSyncSectionFromEngine={handleSyncSectionFromEngine}
+            onSetFontSize={(sz) => void setReaderFontSize(sz)}
+            onSetLineHeight={(lh) => void setReaderLineHeight(lh)}
+            onSetFontFamily={(ff) => void setReaderFontFamily(ff)}
+            onToggleNightMode={() => void toggleReaderNightMode()}
+            onToggleBookmark={() => void handleToggleBookmark()}
+            onOpenSearch={openBookSearch}
+            onStepSearchHit={stepSearchHit}
+            onClearSearchLocate={() => setSearchHit(null)}
+            onToggleAudiobook={handleToggleAudiobook}
+            onAskAi={(passage, paraIdx) => openAskAiForCurrentCard(passage, paraIdx)}
+            onPractice={(passage, paraIdx) =>
+              void handlePracticeSection(
+                passage,
+                undefined,
+                paraIdx !== null && paraIdx !== undefined ? { index: paraIdx } : undefined
+              )
+            }
+            onSaveHighlightNote={handleSaveHighlightNoteFromEngine}
+            onUpdateHighlightNote={(item, nextNote) =>
+              handleUpdateHighlightNoteFromEngine(item, nextNote)
+            }
+            onDeleteHighlightNote={handleDeleteHighlightNoteFromEngine}
+            onEditNoteInModal={(item) => setEditingNote(item)}
+            onToggleLocalOnly={() =>
+              activeCard.localOnly
+                ? setUnlockSectionId(activeCard.id)
+                : void handleToggleSectionLocalOnly()
+            }
+            onRequestDistillChapter={() =>
+              activeCard.localOnly
+                ? setUnlockSectionId(activeCard.id)
+                : setConfirmRefineId(activeCard.id)
+            }
+            onOpenQuiz={handleOpenQuizForSection}
+            onMarkSectionRead={() => void handleMarkCurrentSectionRead()}
+            onShowToast={(msg, type) => showToast(msg, type ?? 'info')}
+          />
+
+          {readOptions && readableParagraphs.length ? (
+            <RecitationSheet
+              key={activeCard.id}
+              paragraphs={readableParagraphs}
+              night={readerNightMode}
+              localOnly={isCurrentChapterLocalOnly}
+              fromSearch={!!located}
+              startAt={
+                located?.index ??
+                (savedBookProgress?.cardId === activeCard.id
+                  ? savedBookProgress.listeningParagraph ?? 0
+                  : 0)
+              }
+              onListen={startListening}
+              onClose={() => setReadOptions(false)}
+              onRecite={(text, index) => {
+                setReadOptions(false);
+                void handlePracticeSection(text, undefined, { index, recite: true });
+              }}
+              onConnect={() => {
+                setReadOptions(false);
+                setConnectForReading(true);
+              }}
+            />
+          ) : null}
+          <GeminiSetupSheet
+            visible={connectForReading}
+            night={readerNightMode}
+            onClose={() => setConnectForReading(false)}
+            onSaved={() => {
+              setConnectForReading(false);
+              setReadOptions(true);
+            }}
+            onAdvanced={() => {
+              setConnectForReading(false);
+              router.push('/settings');
+            }}
+          />
+          {audiobookOpen && !keyboardVisible ? (
+            <View
+              pointerEvents="box-none"
+              style={[
+                styles.audiobookFloatWrap,
+                { bottom: 56, zIndex: 62, paddingHorizontal: isWide ? 24 : 12 },
+              ]}
+            >
+              <AudiobookBar
+                visible={audiobookOpen}
+                nightMode={readerNightMode}
+                playbackState={audiobookState}
+                chapterTitle={
+                  buffering
+                    ? '正在生成朗读…'
+                    : `${onlineCardRef.current ? 'AI' : '本机'} · ${activeCard.title}`
+                }
+                currentParagraphIndex={audiobookParagraphIndex}
+                totalParagraphs={readableParagraphs.length}
+                rate={audiobookRate}
+                sleepOption={audiobookSleepOption}
+                remainingSleepMinutes={remainingSleepMinutes}
+                onLocate={undefined}
+                freeScroll={false}
+                onTogglePlay={handleAudiobookTogglePlay}
+                onCycleRate={handleAudiobookCycleRate}
+                onCycleSleep={handleAudiobookCycleSleep}
+                onPrevParagraph={() => handleAudiobookStepParagraph(-1)}
+                onNextParagraph={() => handleAudiobookStepParagraph(1)}
+                onClose={handleCloseAudiobook}
+              />
+            </View>
+          ) : null}
+        </View>
+      ) : (
       <Animated.View
         style={[
           styles.depthWrapper,
@@ -2416,22 +3053,6 @@ export default function BookDetailScreen(): React.JSX.Element {
               </View>
             </View>
 
-            {located ? (
-              <View style={[styles.findRow, { backgroundColor: palette.accentSoft }]}>
-                <Pressable onPress={openBookSearch} accessibilityRole="button" accessibilityLabel="返回搜索结果"
-                  style={styles.findAgain}>
-                  <Text numberOfLines={1} style={[styles.findText, { color: palette.accent, flexShrink: 1 }]}>
-                    {located.query}
-                  </Text>
-                  <Text style={[styles.findText, { color: palette.textSecondary }]}>第 {located.index + 1} 段 · 查看结果</Text>
-                </Pressable>
-                <Pressable accessibilityRole="button" accessibilityLabel="退出搜索定位" hitSlop={5}
-                  style={styles.endFind} onPress={() => setSearchHit(null)}>
-                  <Text style={[styles.findText, { color: palette.accent }]}>完成</Text>
-                </Pressable>
-              </View>
-            ) : null}
-
             {/* 2px 朝霞细进度丝 */}
             <View
               style={[
@@ -2496,7 +3117,7 @@ export default function BookDetailScreen(): React.JSX.Element {
                   { color: palette.textSecondary },
                 ]}
               >
-                退出沉浸 · 显示工具栏
+                双击正文或点此退出沉浸
               </Text>
             </Pressable>
           </View>
@@ -2690,23 +3311,74 @@ export default function BookDetailScreen(): React.JSX.Element {
             />
           </Pressable>
 
-          {/* 3. 正文渲染：真实原书默认直接完整展开；轻点段落呼出 5AC1 墨黑微气泡 */}
+          {/* 3. 正文渲染：Web 端拖动划选文字呼出气泡，移动端长按段落呼出气泡，避免单击误触 */}
           {hasRawSourceText ? (
-            <View style={styles.rawTextArticle}>
+            <View
+              style={styles.rawTextArticle}
+              {...(Platform.OS === 'web'
+                ? ({
+                    dataSet: {
+                      readerTheme: paperTheme,
+                      readerArticle: '1',
+                    },
+                  } as Record<string, unknown>)
+                : {})}
+            >
               {displayRawParagraphs.map((paraObj, idx) => {
                 const isSpeaking = audioFollow && audiobookParagraphIndex === idx;
                 const isMatch = located?.index === idx;
                 const isBubbleOpen = bubbleParaIdx === idx && !askAiVisible;
+                const activeBubbleText = (
+                  (isBubbleOpen ? bubbleSelectedText : null)?.trim() ||
+                  paraObj.text
+                ).trim();
                 const isSelected =
-                  (askAiVisible && askAiSelectedParaIdx === idx) || isBubbleOpen || isMatch;
+                  (askAiVisible && askAiSelectedParaIdx === idx) ||
+                  (Platform.OS !== 'web' && isBubbleOpen) ||
+                  isMatch;
                 const headingFontSize =
                   paraObj.headingLevel <= 2
                     ? Math.min(30, bodyFontSize + 4)
                     : Math.min(26, bodyFontSize + 2);
+                const webParaDataAttr =
+                  Platform.OS === 'web'
+                    ? ({ dataSet: { readerParaIdx: String(idx) } } as Record<
+                        string,
+                        unknown
+                      >)
+                    : {};
+                const paraTextNode = (
+                  <Text
+                    selectable
+                    style={[
+                      paraObj.isHeading
+                        ? styles.rawSubheadingText
+                        : styles.rawParagraphText,
+                      {
+                        fontSize: paraObj.isHeading
+                          ? headingFontSize
+                          : bodyFontSize,
+                        lineHeight: paraObj.isHeading
+                          ? Math.round(headingFontSize * 1.42)
+                          : bodyLineHeight,
+                        color: palette.textPrimary,
+                        ...(paraObj.isHeading
+                          ? { fontFamily: titleSerifFont }
+                          : bodyFontFamily
+                            ? { fontFamily: bodyFontFamily }
+                            : {}),
+                      },
+                    ]}
+                  >
+                    {paraObj.text}
+                  </Text>
+                );
+
                 return (
                   <View
                     key={`raw-para-${activeCard.id}-${idx}`}
                     ref={isSpeaking || isMatch ? following.target : undefined}
+                    {...webParaDataAttr}
                     style={[
                       styles.rawParagraphBlock,
                       paraObj.isHeading && styles.rawSubheadingBlock,
@@ -2736,44 +3408,39 @@ export default function BookDetailScreen(): React.JSX.Element {
                       </View>
                     ) : null}
 
-                    <Pressable
-                      onPress={() => handleTapParagraphForAi(paraObj.text, idx)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`轻点第 ${idx + 1} 段问 AI`}
-                      style={({ pressed }) => [
-                        pressed && !isSelected && !isSpeaking
-                          ? { opacity: 0.78 }
-                          : null,
-                      ]}
-                    >
-                      <Text
-                        selectable
-                        style={[
-                          paraObj.isHeading
-                            ? styles.rawSubheadingText
-                            : styles.rawParagraphText,
-                          {
-                            fontSize: paraObj.isHeading
-                              ? headingFontSize
-                              : bodyFontSize,
-                            lineHeight: paraObj.isHeading
-                              ? Math.round(headingFontSize * 1.42)
-                              : bodyLineHeight,
-                            color: palette.textPrimary,
-                            ...(paraObj.isHeading
-                              ? { fontFamily: titleSerifFont }
-                              : bodyFontFamily
-                                ? { fontFamily: bodyFontFamily }
-                                : {}),
-                          },
-                        ]}
+                    {Platform.OS === 'web' ? (
+                      <View>{paraTextNode}</View>
+                    ) : (
+                      <Pressable
+                        onPress={handleNativeParagraphTap}
+                        onLongPress={() =>
+                          handleSelectParagraphForAi(paraObj.text, idx)
+                        }
+                        delayLongPress={320}
+                        accessibilityLabel={`第 ${idx + 1} 段：轻点进入沉浸，长按划选提问或存笔记`}
                       >
-                        {paraObj.text}
-                      </Text>
-                    </Pressable>
+                        {paraTextNode}
+                      </Pressable>
+                    )}
 
                     {isBubbleOpen ? (
-                      <View style={styles.inlineBubbleRow}>
+                      <View
+                        style={[
+                          styles.inlineBubbleRow,
+                          bubbleLeftOffset !== null
+                            ? {
+                                justifyContent: 'flex-start',
+                                paddingLeft: bubbleLeftOffset,
+                              }
+                            : null,
+                        ]}
+                        {...(Platform.OS === 'web'
+                          ? ({ dataSet: { readerBubble: '1' } } as Record<
+                              string,
+                              unknown
+                            >)
+                          : {})}
+                      >
                         <View
                           style={[
                             styles.inlineBubble,
@@ -2782,11 +3449,11 @@ export default function BookDetailScreen(): React.JSX.Element {
                         >
                           <Pressable
                             onPress={() => {
-                              setBubbleParaIdx(null);
-                              openAskAiForCurrentCard(paraObj.text, idx);
+                              clearParagraphBubble(true);
+                              openAskAiForCurrentCard(activeBubbleText, idx);
                             }}
                             accessibilityRole="button"
-                            accessibilityLabel="划段问原文"
+                            accessibilityLabel="针对选中文字问原文"
                             style={({ pressed }) => [
                               styles.inlineBubbleBtn,
                               pressed && { opacity: 0.76 },
@@ -2797,12 +3464,14 @@ export default function BookDetailScreen(): React.JSX.Element {
                             </Text>
                           </Pressable>
 
+                          <View style={styles.inlineBubbleDivider} />
+
                           <Pressable
                             onPress={() =>
-                              void handleQuickSaveParagraphNote(paraObj.text)
+                              void handleQuickSaveParagraphNote(activeBubbleText)
                             }
                             accessibilityRole="button"
-                            accessibilityLabel="保存该段到读书笔记"
+                            accessibilityLabel="保存选中内容到读书笔记"
                             style={({ pressed }) => [
                               styles.inlineBubbleBtn,
                               pressed && { opacity: 0.76 },
@@ -2815,11 +3484,15 @@ export default function BookDetailScreen(): React.JSX.Element {
 
                           <Pressable
                             onPress={() => {
-                              setBubbleParaIdx(null);
-                              void handlePracticeSection(paraObj.text, undefined, { index: idx });
+                              clearParagraphBubble(true);
+                              void handlePracticeSection(
+                                activeBubbleText,
+                                undefined,
+                                { index: idx }
+                              );
                             }}
                             accessibilityRole="button"
-                            accessibilityLabel="用这句开口练"
+                            accessibilityLabel="用选中内容开口练"
                             style={({ pressed }) => [
                               styles.inlineBubbleWarmBtn,
                               {
@@ -3651,6 +4324,124 @@ export default function BookDetailScreen(): React.JSX.Element {
         </View>
       ) : null}
 
+      {/* 8.75 手机友好底部悬浮查找条（单手拇指热区：上一处 / 下一处 / 回列表 / 关闭） */}
+      {activeBookSearch && !searchOpen && !audiobookOpen && !typographyOpen && !keyboardVisible ? (
+        <View
+          pointerEvents="box-none"
+          style={[
+            styles.floatingFindWrap,
+            { bottom: immersiveMode ? 24 : 84 },
+          ]}
+        >
+          <View
+            style={[
+              styles.floatingFindPill,
+              webBlurStyle,
+              {
+                backgroundColor: dockBgColor,
+                borderColor: palette.border,
+              },
+            ]}
+          >
+            <Pressable
+              onPress={openBookSearch}
+              accessibilityRole="button"
+              accessibilityLabel="查看全部搜索结果"
+              style={({ pressed }) => [
+                styles.floatingFindQueryBtn,
+                pressed && { opacity: 0.72 },
+              ]}
+            >
+              <SearchIcon size={14} color={palette.accent} />
+              <Text
+                numberOfLines={1}
+                style={[styles.floatingFindQueryText, { color: palette.textPrimary }]}
+              >
+                {activeBookSearch.query}
+              </Text>
+              <Text
+                style={[
+                  styles.floatingFindCountText,
+                  { color: palette.textSecondary },
+                ]}
+              >
+                {activeBookSearch.hits.length > 0
+                  ? `${activeBookSearch.hitIndex + 1}/${activeBookSearch.hits.length}`
+                  : `第 ${activeBookSearch.index + 1} 段`}
+              </Text>
+            </Pressable>
+
+            <View
+              style={[
+                styles.floatingFindSep,
+                { backgroundColor: palette.border },
+              ]}
+            />
+
+            <View style={styles.floatingFindNavGroup}>
+              <Pressable
+                onPress={() => stepSearchHit(-1)}
+                disabled={activeBookSearch.hits.length <= 1}
+                accessibilityRole="button"
+                accessibilityLabel="上一处搜索结果"
+                style={({ pressed }) => [
+                  styles.floatingFindIconBtn,
+                  activeBookSearch.hits.length <= 1 && { opacity: 0.35 },
+                  pressed && { backgroundColor: palette.accentSoft },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.floatingFindArrow,
+                    { color: palette.textPrimary },
+                  ]}
+                >
+                  ↑
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => stepSearchHit(1)}
+                disabled={activeBookSearch.hits.length <= 1}
+                accessibilityRole="button"
+                accessibilityLabel="下一处搜索结果"
+                style={({ pressed }) => [
+                  styles.floatingFindIconBtn,
+                  activeBookSearch.hits.length <= 1 && { opacity: 0.35 },
+                  pressed && { backgroundColor: palette.accentSoft },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.floatingFindArrow,
+                    { color: palette.textPrimary },
+                  ]}
+                >
+                  ↓
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setSearchHit(null)}
+                accessibilityRole="button"
+                accessibilityLabel="关闭查找条"
+                style={({ pressed }) => [
+                  styles.floatingFindIconBtn,
+                  pressed && { backgroundColor: palette.accentSoft },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.floatingFindArrow,
+                    { color: palette.textSecondary, fontSize: 17 },
+                  ]}
+                >
+                  ×
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      ) : null}
+
       {/* 8.8 5AC1 底部融合胶囊（左侧丝绸阅读囊：目录·听书·Aa + 右侧呼吸朝霞伴读球） */}
       {!immersiveMode && !keyboardVisible ? (
         <View pointerEvents="box-none" style={styles.dock5ac1Wrap}>
@@ -3775,6 +4566,7 @@ export default function BookDetailScreen(): React.JSX.Element {
         </View>
       ) : null}
       </Animated.View>
+      )}
 
       {/* 9. 章节目录抽屉（Web 端锁定在 352×736 手机壳内渲染，原生端走 Modal） */}
       {tocOpen ? (
@@ -4259,9 +5051,19 @@ export default function BookDetailScreen(): React.JSX.Element {
         )
       ) : null}
 
-      {searchOpen ? <BookSearch bookTitle={book.title} sections={flatSections}
-        heading={formatChapterHeading} initialQuery={located?.query ?? ''} night={readerNightMode}
-        onLocate={locatePassage} onClose={() => setSearchOpen(false)} /> : null}
+      {searchOpen ? (
+        <BookSearch
+          bookTitle={book.title}
+          sections={flatSections}
+          currentCardId={activeCard?.id ?? null}
+          heading={formatChapterHeading}
+          initialQuery={activeBookSearch?.query ?? ''}
+          initialScope={activeBookSearch?.scope ?? 'book'}
+          night={readerNightMode}
+          onLocate={locatePassage}
+          onClose={() => setSearchOpen(false)}
+        />
+      ) : null}
 
       {editingNote ? <ReadingNoteEditor key={editingNote.id} item={editingNote}
         night={readerNightMode} onClose={() => setEditingNote(null)} /> : null}
@@ -5068,14 +5870,21 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingVertical: 4,
-    paddingHorizontal: 6,
+    paddingVertical: 5,
+    paddingHorizontal: 7,
     borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 248, 236, 0.14)',
     shadowColor: '#121916',
     shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.22,
-    shadowRadius: 16,
+    shadowOpacity: 0.2,
+    shadowRadius: 18,
     elevation: 6,
+  },
+  inlineBubbleDivider: {
+    width: 1,
+    height: 12,
+    backgroundColor: 'rgba(255, 248, 236, 0.18)',
   },
   inlineBubbleBtn: {
     paddingHorizontal: 9,
@@ -5095,6 +5904,67 @@ const styles = StyleSheet.create({
   inlineBubbleWarmText: {
     color: '#FFFFFF',
     fontSize: 11,
+    fontWeight: '700',
+  },
+  floatingFindWrap: {
+    position: 'absolute',
+    left: 14,
+    right: 14,
+    zIndex: 27,
+    alignItems: 'center',
+  },
+  floatingFindPill: {
+    width: '100%',
+    maxWidth: 440,
+    minHeight: 46,
+    borderRadius: 23,
+    borderWidth: 1,
+    paddingLeft: 14,
+    paddingRight: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    shadowColor: '#16201C',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.14,
+    shadowRadius: 18,
+    elevation: 7,
+  },
+  floatingFindQueryBtn: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 42,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  floatingFindQueryText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  floatingFindCountText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  floatingFindSep: {
+    width: 1,
+    height: 18,
+  },
+  floatingFindNavGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  floatingFindIconBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  floatingFindArrow: {
+    fontSize: 16,
     fontWeight: '700',
   },
   typoPopoverWrap: {

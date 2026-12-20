@@ -2,7 +2,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { deflateRawSync, deflateSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import { createAppServices, type AppServices } from '../../src/application';
-import { AI_QUIZ_BANK, BUILTIN_KNOWLEDGE_BASE } from '../../src/content/knowledgeBase';
+import {
+  seedSampleKnowledgeItems,
+  TEST_SAMPLE_KNOWLEDGE_ITEMS as BUILTIN_KNOWLEDGE_BASE,
+  TEST_SAMPLE_QUIZ_BANK as AI_QUIZ_BANK,
+} from '../helpers/sampleBooks';
 import {
   DYNAMIC_QUIZ_MODES,
   QUIZ_EVAL_LIMITS,
@@ -189,6 +193,7 @@ async function createHarness(options?: {
   });
 
   await services.seed.ensureSeeded();
+  await seedSampleKnowledgeItems(repository);
   return { repository, secretStore, endpointConfigStore, services };
 }
 
@@ -830,20 +835,6 @@ describe('anti-cheat quiz grading & same-day mastery anti-farm lock', () => {
       }
       expect(copiedOpenCount).toBeGreaterThanOrEqual(8);
 
-      for (const bankQ of AI_QUIZ_BANK.filter((q) => q.type === 'open')) {
-        const res = await services.knowledge.submitQuizAttempt({
-          knowledgeId: bankQ.knowledgeId,
-          quizId: bankQ.id,
-          userAnswer: bankQ.sampleAnswer,
-          preferOffline: true,
-          todayDate: today,
-        });
-        expect(res.evaluation.passed).toBe(false);
-        expect(res.evaluation.inconclusive).toBe(false);
-        expect(res.reward.awarded).toBe(false);
-        expect(res.reward.totalXp).toBe(0);
-      }
-
       // 3. 独立高质量作答 -> 正常通过并发 10 XP
       const genuineRes = await services.knowledge.submitQuizAttempt({
         knowledgeId: 'kb-1',
@@ -1072,10 +1063,17 @@ describe('anti-cheat quiz grading & same-day mastery anti-farm lock', () => {
         reviewCount: 2,
         nextReviewAt: '2026-12-22',
       });
+      const kb2ChoiceQ = await services.knowledge.getQuizQuestion({
+        knowledgeId: 'kb-2',
+        mode: 'discriminate',
+        preferOffline: true,
+      });
+      const kb2WrongOptionId = kb2ChoiceQ.options!.find((o) => !o.isCorrect)!.id;
       const wrongChoice = await services.knowledge.submitQuizAttempt({
         knowledgeId: 'kb-2',
-        quizId: 'qz-2',
-        selectedOptionId: 'qz2-o1', // 错误选项
+        quizId: kb2ChoiceQ.id,
+        question: kb2ChoiceQ,
+        selectedOptionId: kb2WrongOptionId, // 错误选项
         todayDate: today,
       });
       expect(wrongChoice.evaluation.passed).toBe(false);
@@ -1094,8 +1092,9 @@ describe('anti-cheat quiz grading & same-day mastery anti-farm lock', () => {
       });
       const wrongOverdue = await services.knowledge.submitQuizAttempt({
         knowledgeId: 'kb-2',
-        quizId: 'qz-2',
-        selectedOptionId: 'qz2-o1',
+        quizId: kb2ChoiceQ.id,
+        question: kb2ChoiceQ,
+        selectedOptionId: kb2WrongOptionId,
         todayDate: today,
       });
       expect(wrongOverdue.item.nextReviewAt).toBe('2026-12-12');
@@ -1317,10 +1316,17 @@ describe('unified study queue, 4-mode dynamic quiz & active learning streak', ()
     });
     try {
       // 未做任何每日打卡，仅完成一次知识抽查
+      const kb2ChoiceQ = await services.knowledge.getQuizQuestion({
+        knowledgeId: 'kb-2',
+        mode: 'discriminate',
+        preferOffline: true,
+      });
+      const kb2RightOptionId = kb2ChoiceQ.options!.find((o) => o.isCorrect)!.id;
       const quizRes = await services.knowledge.submitQuizAttempt({
         knowledgeId: 'kb-2',
-        quizId: 'qz-2',
-        selectedOptionId: 'qz2-o2',
+        quizId: kb2ChoiceQ.id,
+        question: kb2ChoiceQ,
+        selectedOptionId: kb2RightOptionId,
         todayDate: '2026-12-15',
       });
       expect(quizRes.evaluation.passed).toBe(true);
@@ -1405,10 +1411,17 @@ describe('unified study queue, 4-mode dynamic quiz & active learning streak', ()
       expect(before?.nextReviewAt).toBeNull();
 
       // 12 月 16 日对全新卡明确答错（选错选项）
+      const kb2ChoiceQ = await services.knowledge.getQuizQuestion({
+        knowledgeId: 'kb-2',
+        mode: 'discriminate',
+        preferOffline: true,
+      });
+      const kb2WrongOptionId = kb2ChoiceQ.options!.find((o) => !o.isCorrect)!.id;
       const wrongRes = await services.knowledge.submitQuizAttempt({
         knowledgeId: 'kb-2',
-        quizId: 'qz-2',
-        selectedOptionId: 'qz2-o1',
+        quizId: kb2ChoiceQ.id,
+        question: kb2ChoiceQ,
+        selectedOptionId: kb2WrongOptionId,
         todayDate: '2026-12-16',
       });
       expect(wrongRes.evaluation.passed).toBe(false);
@@ -2022,10 +2035,18 @@ describe('v2.5 retest regressions (blaming guard, 206-card deck, refresh isolati
       const today = '2026-12-16';
 
       // 1. 当天先答对 kb-2 -> mastered, nextReviewAt = +3d (2026-12-19), lastReviewedDate = today, +10 XP
+      const kb2ChoiceQ = await services.knowledge.getQuizQuestion({
+        knowledgeId: 'kb-2',
+        mode: 'discriminate',
+        preferOffline: true,
+      });
+      const kb2RightOptionId = kb2ChoiceQ.options!.find((o) => o.isCorrect)!.id;
+      const kb2WrongOptionId = kb2ChoiceQ.options!.find((o) => !o.isCorrect)!.id;
       const passRes = await services.knowledge.submitQuizAttempt({
         knowledgeId: 'kb-2',
-        quizId: 'qz-2',
-        selectedOptionId: 'qz2-o2',
+        quizId: kb2ChoiceQ.id,
+        question: kb2ChoiceQ,
+        selectedOptionId: kb2RightOptionId,
         todayDate: today,
       });
       expect(passRes.evaluation.passed).toBe(true);
@@ -2038,8 +2059,9 @@ describe('v2.5 retest regressions (blaming guard, 206-card deck, refresh isolati
       // 2. 同日再次练习答错 -> 严禁把 nextReviewAt 覆写回明天（2026-12-17），保持 2026-12-19 且标明 alreadyAdvancedToday=true
       const failAfterPassRes = await services.knowledge.submitQuizAttempt({
         knowledgeId: 'kb-2',
-        quizId: 'qz-2',
-        selectedOptionId: 'qz2-o1',
+        quizId: kb2ChoiceQ.id,
+        question: kb2ChoiceQ,
+        selectedOptionId: kb2WrongOptionId,
         todayDate: today,
       });
       expect(failAfterPassRes.evaluation.passed).toBe(false);
@@ -2056,10 +2078,17 @@ describe('v2.5 retest regressions (blaming guard, 206-card deck, refresh isolati
       expect(persistedKb2?.nextReviewAt).toBe('2026-12-19');
 
       // 3. 全新卡 kb-3（lastReviewedDate !== today）首次明确答错 -> 仍正确转为 learning 且安排明天（2026-12-17）复习
+      const kb3ChoiceQ = await services.knowledge.getQuizQuestion({
+        knowledgeId: 'kb-3',
+        mode: 'discriminate',
+        preferOffline: true,
+      });
+      const kb3WrongOptionId = kb3ChoiceQ.options!.find((o) => !o.isCorrect)!.id;
       const brandNewFailRes = await services.knowledge.submitQuizAttempt({
         knowledgeId: 'kb-3',
-        quizId: 'qz-3',
-        selectedOptionId: 'qz3-o1',
+        quizId: kb3ChoiceQ.id,
+        question: kb3ChoiceQ,
+        selectedOptionId: kb3WrongOptionId,
         todayDate: today,
       });
       expect(brandNewFailRes.evaluation.passed).toBe(false);

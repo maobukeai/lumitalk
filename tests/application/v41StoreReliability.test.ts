@@ -38,6 +38,7 @@ import {
   type BookSourceBookItem,
   type BookSourceCatalog,
 } from '../../src/state/useAppStore';
+import { seedSampleKnowledgeItems } from '../helpers/sampleBooks';
 
 function createFixedClock(iso = '2026-12-18T10:00:00.000Z'): () => Date {
   return () => new Date(iso);
@@ -106,7 +107,21 @@ function setupStoreRuntime(options?: {
       })),
   });
 
-  setAppRuntimeForTests(runtime);
+  const origInit = runtime.initialize.bind(runtime);
+  const patchedRuntime = {
+    ...runtime,
+    async initialize() {
+      await origInit();
+      if (!options?.db) {
+        const existing = await repository.knowledgeRepo.listItems();
+        if (existing.length === 0) {
+          await seedSampleKnowledgeItems(repository);
+        }
+      }
+    },
+  };
+
+  setAppRuntimeForTests(patchedRuntime);
   return {
     db,
     repository,

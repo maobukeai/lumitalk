@@ -1,10 +1,95 @@
 import type { GeminiLiveVoiceName } from '../domain/types';
 
-export const voicePalette: Record<GeminiLiveVoiceName, [string, string, string, string, number[]]> = {
-  Aoede: ['柔和', '放松地聊聊日常', '#FCE0C6', '#A44425', [9,18,24,12,7]],
-  Kore: ['清晰', '条理分明地讲观点', '#D9EDE4', '#13634F', [14,9,26,16,11]],
-  Charon: ['沉稳', '准备面试和工作汇报', '#DDE6F9', '#435C93', [7,19,13,21,8]],
-  Puck: ['轻快', '练习破冰和即兴表达', '#FAECC5', '#8B5C08', [15,8,20,26,13]],
-  Fenrir: ['有力', '应对质疑和谈判', '#ECE0F2', '#714586', [10,22,18,26,12]],
+export type VoicePaletteEntry = readonly [
+  tone: string,
+  caption: string,
+  bg: string,
+  ink: string,
+  bars: readonly number[],
+];
+
+/** 精选 5 个更自然拟真的常用官方预置音色（兼容 Gemini 4 Live 与最新 TTS/Live 系列） */
+export const FEATURED_LIVE_VOICES = [
+  'Sulafat',
+  'Zephyr',
+  'Enceladus',
+  'Leda',
+  'Orus',
+] as const;
+export type FeaturedLiveVoiceName = (typeof FEATURED_LIVE_VOICES)[number];
+
+export const DEFAULT_FEATURED_LIVE_VOICE: FeaturedLiveVoiceName = 'Sulafat';
+
+export const featuredVoiceOrder: readonly FeaturedLiveVoiceName[] =
+  FEATURED_LIVE_VOICES;
+
+export const featuredVoicePalette: Record<
+  FeaturedLiveVoiceName,
+  VoicePaletteEntry
+> = {
+  Sulafat: ['温暖', '温暖亲切，像老朋友轻松聊天', '#FCE0C6', '#A44425', [9, 18, 24, 12, 7]],
+  Zephyr: ['清亮', '明快清澈，适合日常表达与破冰', '#D9EDE4', '#13634F', [14, 9, 26, 16, 11]],
+  Enceladus: ['松弛', '柔和带呼吸感，自然近距离对谈', '#DDE6F9', '#435C93', [7, 19, 13, 21, 8]],
+  Leda: ['灵动', '年轻有活力，练习社交与即兴互动', '#FAECC5', '#8B5C08', [15, 8, 20, 26, 13]],
+  Orus: ['沉稳', '稳重笃定，适合面试、汇报与谈判', '#ECE0F2', '#714586', [10, 22, 18, 26, 12]],
 };
-export const voiceOrder: GeminiLiveVoiceName[] = ['Aoede', 'Kore', 'Charon', 'Puck', 'Fenrir'];
+
+export const featuredVoiceGender: Record<FeaturedLiveVoiceName, '女声' | '男声'> = {
+  Sulafat: '女声',
+  Zephyr: '女声',
+  Enceladus: '男声',
+  Leda: '女声',
+  Orus: '男声',
+};
+
+export const featuredVoiceSamples: Record<FeaturedLiveVoiceName, string> = {
+  Sulafat: '放轻松，慢慢说就行，我一直在这儿听着呢。',
+  Zephyr: '嗨，这家店的拿铁闻起来好香，你平时也常来这边吗？',
+  Enceladus: '别给自己太大压力，咱们一步一步理清楚就好。',
+  Leda: '哈哈别太紧张，想到什么就聊什么，我接得住！',
+  Orus: '先说结论吧，这个方案的核心风险和备选预案你怎么看？',
+};
+
+/** 保留旧版 5 个经典音色配色表以完整兼容已有配置与角色自动匹配 */
+export const voicePalette: Record<GeminiLiveVoiceName, VoicePaletteEntry> = {
+  Aoede: ['柔和', '放松地聊聊日常', '#FCE0C6', '#A44425', [9, 18, 24, 12, 7]],
+  Kore: ['清晰', '条理分明地讲观点', '#D9EDE4', '#13634F', [14, 9, 26, 16, 11]],
+  Charon: ['沉稳', '准备面试和工作汇报', '#DDE6F9', '#435C93', [7, 19, 13, 21, 8]],
+  Puck: ['轻快', '练习破冰和即兴表达', '#FAECC5', '#8B5C08', [15, 8, 20, 26, 13]],
+  Fenrir: ['有力', '应对质疑和谈判', '#ECE0F2', '#714586', [10, 22, 18, 26, 12]],
+};
+
+export const voiceOrder: GeminiLiveVoiceName[] = [
+  'Aoede',
+  'Kore',
+  'Charon',
+  'Puck',
+  'Fenrir',
+];
+
+const FALLBACK_CATALOG_PALETTE: VoicePaletteEntry = [
+  '在线音色',
+  '来自 Google 官方在线音色库',
+  '#E2EFE8',
+  '#10614C',
+  [10, 20, 14, 24, 11],
+];
+
+export function getVoicePaletteEntry(voiceId: string): VoicePaletteEntry {
+  const clean = voiceId.trim();
+  if (clean in featuredVoicePalette) {
+    return featuredVoicePalette[clean as FeaturedLiveVoiceName];
+  }
+  if (clean in voicePalette) {
+    return voicePalette[clean as GeminiLiveVoiceName];
+  }
+  return FALLBACK_CATALOG_PALETTE;
+}
+
+export function getVoiceSampleText(voiceId: string, fallback: string): string {
+  const clean = voiceId.trim();
+  if (clean in featuredVoiceSamples) {
+    return featuredVoiceSamples[clean as FeaturedLiveVoiceName];
+  }
+  return fallback;
+}

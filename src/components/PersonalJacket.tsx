@@ -12,11 +12,36 @@ interface JacketProps {
 /** Balance short Chinese titles without splitting a surrogate pair. */
 function layoutTitle(value: string) {
   const full = value.trim().replace(/[《》]/g, '').replace(/\s+/g, ' ') || '无题';
-  const glyphs = Array.from(full.split(/[：:（(]/)[0]?.trim() || full);
+  const glyphs = Array.from(full.split(/[：:（(—-]/)[0]?.trim() || full);
   const latin = glyphs.every((glyph) => glyph.charCodeAt(0) < 128);
-  const max = latin ? 9 : 5;
+  if (latin) {
+    // 英文标题按词换行，避免把单词从中间硬截断
+    const words = glyphs.join('').split(/\s+/).filter(Boolean);
+    const lines: string[] = [];
+    let current = '';
+    for (const w of words) {
+      const candidate = current ? `${current} ${w}` : w;
+      if (candidate.length <= 10 || !current) {
+        current = candidate.slice(0, 11);
+      } else {
+        lines.push(current);
+        current = w.slice(0, 11);
+        if (lines.length === 2) break;
+      }
+    }
+    if (current && lines.length < 3) {
+      lines.push(current);
+    }
+    if (words.join(' ').length > lines.join(' ').length && lines.length > 0) {
+      const last = lines[lines.length - 1]!;
+      lines[lines.length - 1] =
+        last.length >= 10 ? `${last.slice(0, 9)}…` : `${last}…`;
+    }
+    return lines.length > 0 ? lines : ['Book'];
+  }
+  const max = 5;
   const visible = glyphs.length > 3 * max ? [...glyphs.slice(0, 3 * max - 1), '…'] : glyphs;
-  const rows = Math.min(3, Math.ceil(visible.length / (latin ? 9 : 4)));
+  const rows = Math.min(3, Math.ceil(visible.length / 4));
   const width = Math.ceil(visible.length / rows);
   return Array.from({ length: rows }, (_, i) => visible.slice(i * width, (i + 1) * width).join(''));
 }

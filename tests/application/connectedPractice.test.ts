@@ -8,6 +8,7 @@ import { IndexedDbRepository } from '../../src/infrastructure/database/indexedDb
 import {
   createMemoryKeyValueStorage, LocalEndpointConfigStore, MemorySecretStore,
 } from '../../src/infrastructure/storage/secretStore';
+import { seedSampleKnowledgeItems } from '../helpers/sampleBooks';
 
 const time = '2026-12-15T12:00:00Z';
 const sessionId = 'test-phone';
@@ -179,16 +180,18 @@ describe('connected practice in the shipped app', () => {
 
   const confirmedService = {id:endpoint.id, baseUrl:endpoint.baseUrl, model:endpoint.model};
 
-  it('reader requests send just the confirmed excerpt, and compare only uses bundled guides', async () => {
+  it('reader requests send just the confirmed excerpt, and compare never leaks other personal documents', async () => {
     const k = runtime.services.knowledge;
     const { createdItems } = await k.commitDocumentImport({cards:(await importPreview()).cards});
     const first = createdItems[0]!;
+    const second = createdItems[1]!;
     const params = {
       cardId: first.id, bookId: first.bookId, passage: first.rawSourceText!,
       action: 'explain' as const, confirmedService, customQuestion: '打 13912345678 时怎么说？',
     };
     await expect(k.askAboutBookPassage(params)).rejects.toThrow(/仅供本机/);
     await k.setKnowledgeLocalOnly(first.id, false);
+    await k.setKnowledgeLocalOnly(second.id, false);
     await expect(k.askAboutBookPassage({ ...params, confirmedService: undefined })).rejects.toThrow(/已变化/);
     await expect(k.askAboutBookPassage({
       ...params, confirmedService: { ...confirmedService, baseUrl: 'https://other.example' },
@@ -200,16 +203,11 @@ describe('connected practice in the shipped app', () => {
     expect(response.crossBookMatches).toHaveLength(0);
     expect(sent[0]).toContain('朋友说起最近的不顺');
     expect(sent[0]).not.toMatch(/同主题跨书|13800138000|13912345678|私人札记|不应外发文件名|收到别人的反馈/);
-    const card = await runtime.repository.knowledgeRepo.getItem('kb-1');
-    expect(card).toBeTruthy();
     const comparison = await k.askAboutBookPassage({
-      ...params, action: 'compare', cardId: card!.id, bookId: card!.bookId,
-      passage: card!.coreMechanism, customQuestion: first.rawSourceText?.slice(0, 8),
+      ...params, action: 'compare', customQuestion: '和其他观点对比有什么启发？',
     });
-    expect(comparison.crossBookMatches.length).toBeGreaterThan(0);
-    expect(comparison.crossBookMatches.some(m => m.cardId === first.id)).toBe(false);
-    expect(sent[1]).toContain('同主题跨书');
-    expect(sent[1]).not.toMatch(/私人札记|不应外发文件名|先听完对方的描述/);
+    expect(comparison.crossBookMatches).toHaveLength(0);
+    expect(sent[1]).not.toMatch(/私人札记|不应外发文件名|收到别人的反馈/);
     unavailable = true;
     await expect(k.askAboutBookPassage(params)).rejects.toThrow(/没有收到/);
     expect(sent).toHaveLength(3);
@@ -245,6 +243,7 @@ describe('connected practice in the shipped app', () => {
   });
 
   it('does not credit uncited sections or retrieve an arbitrary second book for a scenario', async () => {
+    await seedSampleKnowledgeItems(runtime.repository);
     const c = runtime.services.coach;
     const input = {
       sourceCardId:'kb-4', scenarioId:'sc-sunshine-1', historyTurns:[], confirmedService,

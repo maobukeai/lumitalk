@@ -97,6 +97,9 @@ function WideTopHeader(): React.JSX.Element {
   const router = useRouter();
   const { horizontalPadding, width } = useResponsiveLayout();
   const reduceMotion = useReduceMotion();
+  const hasUpdate = useAppStore(
+    (s) => s.updateCheckStatus === 'available' && s.updateRelease !== null
+  );
   const activeTab = resolveActiveTab(pathname);
   const activeIndex = getTabIndex(activeTab);
   const compactWide = width < 1040;
@@ -217,7 +220,7 @@ function WideTopHeader(): React.JSX.Element {
           <Pressable
             onPress={() => router.push('/settings' as Href)}
             accessibilityRole="button"
-            accessibilityLabel="打开设置"
+            accessibilityLabel={hasUpdate ? '打开设置，有新版本可更新' : '打开设置'}
             style={({ pressed }) => [
               styles.avatarBtn,
               pressed &&
@@ -227,6 +230,7 @@ function WideTopHeader(): React.JSX.Element {
             ]}
           >
             <SettingsIcon color={DAWN_PINE} size={21} />
+            {hasUpdate ? <View style={styles.settingsUpdateDot} /> : null}
           </Pressable>
         </View>
       </View>
@@ -517,6 +521,17 @@ const styles = StyleSheet.create({
   },
   avatarBtnPressedStatic: {
     opacity: 0.85,
+  },
+  settingsUpdateDot: {
+    position: 'absolute',
+    top: 7,
+    right: 7,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#E27A47',
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
   },
   bottomOuter: {
     backgroundColor: DAWN_BG,

@@ -1,5 +1,6 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { seedSampleKnowledgeItems } from '../helpers/sampleBooks';
 import {
   createAppRuntime,
   resetAppRuntimeForTests,
@@ -178,6 +179,7 @@ async function setupTestRuntime(options?: {
     createLLMProvider: options?.createLLMProvider,
   });
   await runtime.initialize();
+  await seedSampleKnowledgeItems(repository);
   setAppRuntimeForTests(runtime);
   resetAppStoreForTests();
   await useAppStore.getState().bootstrap();

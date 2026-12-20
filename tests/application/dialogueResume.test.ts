@@ -6,6 +6,7 @@ import { IndexedDbRepository } from '../../src/infrastructure/database/indexedDb
 import { LocalEndpointConfigStore, MemorySecretStore, createMemoryKeyValueStorage } from '../../src/infrastructure/storage/secretStore';
 import { DIALOGUE_RESUME_KEY, mostRecentBookCall, readDialogue, rememberDialogue } from '../../src/state/dialogueResume';
 import { resetAppStoreForTests, setAppPreferencesStorageForTests, useAppStore } from '../../src/state/useAppStore';
+import { seedSampleKnowledgeItems } from '../helpers/sampleBooks';
 
 const state = useAppStore.getState;
 
@@ -21,6 +22,8 @@ async function open() {
   setAppRuntimeForTests(runtime);
   setAppPreferencesStorageForTests(storage);
   await state().bootstrap();
+  await seedSampleKnowledgeItems(runtime.repository);
+  await state().refreshAll();
   return storage;
 }
 

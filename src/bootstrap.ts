@@ -46,6 +46,7 @@ import {
 import {
   createBrowserLocalStorage,
   createMemoryKeyValueStorage,
+  createWebDefaultSecretStore,
   LocalEndpointConfigStore,
   MemorySecretStore,
   NativeSecureSecretStore,
@@ -95,7 +96,7 @@ export interface AppRuntime {
   readonly offlineCoach: OfflineCoach;
   readonly audioBridge: AudioBridge | null;
   readonly services: AppRuntimeServices;
-  /** 幂等初始化数据库建表与 12 条内置精华知识种子 */
+  /** 幂等初始化数据库建表与版本迁移清理 */
   initialize(): Promise<void>;
   /** 释放资源（测试清理或登出重置） */
   dispose(): Promise<void>;
@@ -307,12 +308,16 @@ export function createDefaultVoiceProviderResolver(params: {
         /^(models\/)?gemini-(?:2\.5|3(?:\.\d)?)-flash(?:-lite|-preview)?$/i.test(
           rawModel
         );
-      const voiceName = resolveGeminiLiveVoiceForScenario({
-        preferredVoiceName: prefs.geminiVoiceName,
-        autoMatchRoleVoice: prefs.autoMatchRoleVoice === true,
-        scenarioRole,
-        dimension,
-      });
+      const customLiveVoiceId = prefs.geminiLiveVoiceId?.trim() || '';
+      const voiceName =
+        prefs.autoMatchRoleVoice !== true && customLiveVoiceId
+          ? customLiveVoiceId
+          : resolveGeminiLiveVoiceForScenario({
+              preferredVoiceName: prefs.geminiVoiceName,
+              autoMatchRoleVoice: prefs.autoMatchRoleVoice === true,
+              scenarioRole,
+              dimension,
+            });
       return {
         provider: new GeminiLiveVoiceProvider({
           apiKey: voiceKey,
@@ -374,7 +379,7 @@ export function createAppRuntime(
     const platformStorage =
       createBrowserLocalStorage() ?? createMemoryKeyValueStorage();
     repository = options.repository ?? new IndexedDbRepository();
-    secretStore = options.secretStore ?? new MemorySecretStore();
+    secretStore = options.secretStore ?? createWebDefaultSecretStore();
     endpointConfigStore =
       options.endpointConfigStore ??
       new LocalEndpointConfigStore({

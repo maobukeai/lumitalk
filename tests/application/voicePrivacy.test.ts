@@ -9,7 +9,10 @@ import {
   type CreateAppRuntimeOptions,
 } from '../../src/bootstrap';
 import { resolveFirstQuizQuestionMeta } from '../../src/application/knowledgeUseCases';
-import { AI_QUIZ_BANK } from '../../src/content/knowledgeBase';
+import {
+  seedSampleKnowledgeItems,
+  TEST_SAMPLE_KNOWLEDGE_ITEMS,
+} from '../helpers/sampleBooks';
 import { buildVoiceSystemInstruction } from '../../src/domain/voiceSessionEngine';
 import type { EndpointConfig, KnowledgeItem } from '../../src/domain/types';
 import { LocalOfflineCoach } from '../../src/infrastructure/ai/offlineCoach';
@@ -138,6 +141,7 @@ async function createPrivacyRuntime(
     clock: createFixedClock(),
   });
   await runtime.initialize();
+  await seedSampleKnowledgeItems(repository);
   return runtime;
 }
 
@@ -1684,6 +1688,7 @@ describe('P0 Voice Privacy, Endpoint Isolation & Pipeline Guarantees', () => {
     });
 
     await runtime.initialize();
+    await seedSampleKnowledgeItems(repository);
     setAppRuntimeForTests(runtime);
     resetAppStoreForTests();
 
@@ -1872,6 +1877,7 @@ describe('P0 Voice Privacy, Endpoint Isolation & Pipeline Guarantees', () => {
     });
 
     await runtime.initialize();
+    await seedSampleKnowledgeItems(repository);
     setAppRuntimeForTests(runtime);
     resetAppStoreForTests();
 
@@ -2000,6 +2006,7 @@ describe('P0 Voice Privacy, Endpoint Isolation & Pipeline Guarantees', () => {
     });
 
     await runtime.initialize();
+    await seedSampleKnowledgeItems(repository);
     setAppRuntimeForTests(runtime);
     resetAppStoreForTests();
 
@@ -3244,10 +3251,19 @@ describe('P0 Voice Privacy, Endpoint Isolation & Pipeline Guarantees', () => {
         lastReviewedDate: '2026-11-26',
       });
 
+      const kb2ChoiceQ = await runtime.services.knowledge.getQuizQuestion({
+        knowledgeId: 'kb-2',
+        mode: 'discriminate',
+        preferOffline: true,
+      });
+      const kb2WrongOptionId = kb2ChoiceQ.options!.find((o) => !o.isCorrect)!.id;
+      const kb2RightOptionId = kb2ChoiceQ.options!.find((o) => o.isCorrect)!.id;
+
       const failRes = await runtime.services.knowledge.submitKnowledgeQuiz({
         knowledgeId: 'kb-2',
-        quizId: 'qz-2',
-        selectedOptionId: 'qz2-o1', // 错误选项
+        quizId: kb2ChoiceQ.id,
+        question: kb2ChoiceQ,
+        selectedOptionId: kb2WrongOptionId, // 错误选项
         todayDate: '2026-12-15',
       });
 
@@ -3262,8 +3278,9 @@ describe('P0 Voice Privacy, Endpoint Isolation & Pipeline Guarantees', () => {
       // 次日（2026-12-16）答对：走短间隔 +3 天（2026-12-19，reviewCount=1），绝不跳 30 天！
       const passNextDay = await runtime.services.knowledge.submitKnowledgeQuiz({
         knowledgeId: 'kb-2',
-        quizId: 'qz-2',
-        selectedOptionId: 'qz2-o2', // 正确选项
+        quizId: kb2ChoiceQ.id,
+        question: kb2ChoiceQ,
+        selectedOptionId: kb2RightOptionId, // 正确选项
         todayDate: '2026-12-16',
       });
       expect(passNextDay.evaluation.passed).toBe(true);
@@ -3271,25 +3288,18 @@ describe('P0 Voice Privacy, Endpoint Isolation & Pipeline Guarantees', () => {
       expect(passNextDay.item.reviewCount).toBe(1);
       expect(passNextDay.item.nextReviewAt).toBe('2026-12-19');
 
-      // (b) 12 张精选抽查入口（AI_QUIZ_BANK）卡片题型标签与点开首题 100% 严格一致
-      expect(AI_QUIZ_BANK.length).toBeGreaterThanOrEqual(12);
-      for (const entry of AI_QUIZ_BANK) {
-        const card = await runtime.repository.knowledgeRepo.getItem(
-          entry.knowledgeId
-        );
+      // (b) 12 张示例知识卡题型标签与点开首题 100% 严格一致
+      expect(TEST_SAMPLE_KNOWLEDGE_ITEMS.length).toBeGreaterThanOrEqual(12);
+      for (const sample of TEST_SAMPLE_KNOWLEDGE_ITEMS) {
+        const card = await runtime.repository.knowledgeRepo.getItem(sample.id);
         expect(card).not.toBeNull();
-        const previewMeta = resolveFirstQuizQuestionMeta(card!, {
-          quizId: entry.id,
-        });
+        const previewMeta = resolveFirstQuizQuestionMeta(card!);
         const actualQuestion = await runtime.services.knowledge.getQuizQuestion(
           {
-            knowledgeId: entry.knowledgeId,
-            quizId: entry.id,
+            knowledgeId: sample.id,
             preferOffline: true,
           }
         );
-        expect(previewMeta.type).toBe(entry.type);
-        expect(actualQuestion.type).toBe(entry.type);
         expect(actualQuestion.type).toBe(previewMeta.type);
         expect(actualQuestion.mode).toBe(previewMeta.mode);
       }

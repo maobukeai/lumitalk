@@ -6,9 +6,12 @@ import { copyTextToClipboard } from '../../src/platform/clipboard';
 import { suggestJacketColor } from '../../src/content/jacketLayout';
 import { ShelfCoverEditor } from '../../src/components/ShelfCoverEditor';
 import { ShelfStart } from '../../src/components/ShelfStart';
-import { guideArt } from '../../src/components/guideArt';
 import { useCoverTransition } from '../../src/components/useCoverTransition';
 import { PersonalJacket } from '../../src/components/PersonalJacket';
+import {
+  isComicBook,
+  resolveComicImageUrlForWeb,
+} from '../../src/components/reader/comicManifest';
 import { prepareSpokenReading } from '../../src/state/prepareSpokenReading';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -55,7 +58,6 @@ import {
   useReduceMotion,
   useResponsiveLayout,
 } from '../../src/components';
-import { AI_QUIZ_BANK } from '../../src/content/knowledgeBase';
 import { SCENARIOS } from '../../src/content/scenarios';
 import {
   DIMENSION_META,
@@ -65,7 +67,6 @@ import {
 import { pickDocument } from '../../src/platform/filePicker';
 import {
   LIBRARY_TOPICS,
-  rankBooksByInterests,
   resolveFirstQuizQuestionMeta,
   useAppStore,
   type BookPrivacyScope,
@@ -200,11 +201,11 @@ interface Study3DBookCoverProps {
   showRibbon?: boolean;
   showSeatShadow?: boolean;
   manageBadge?: boolean;
+  selected?: boolean;
   localOnlyBadge?: boolean;
 }
 
 function Study3DBookCover({
-  guide,
   width,
   height,
   coverUri,
@@ -216,12 +217,38 @@ function Study3DBookCover({
   showRibbon = true,
   showSeatShadow = false,
   manageBadge = false,
+  selected = false,
   localOnlyBadge = false,
 }: Study3DBookCoverProps): React.JSX.Element {
-  const normalizedUri = coverUri?.trim() ?? '';
-  const jacket = guide ? guideArt(title) : undefined;
-  const { imageLoaded, imageFailed, imageOpacity, onLoad, onError } = useCoverTransition(jacket ?? normalizedUri);
-  const showRealImage = (Boolean(jacket) || normalizedUri.length > 0) && !imageFailed;
+  const rawCoverUri = coverUri?.trim() ?? '';
+  const [proxyFallback, setProxyFallback] = useState(false);
+  useEffect(() => {
+    setProxyFallback(false);
+  }, [rawCoverUri]);
+  const normalizedUri =
+    Platform.OS === 'web'
+      ? resolveComicImageUrlForWeb(rawCoverUri, { forceProxy: proxyFallback })
+      : rawCoverUri;
+  const isGenericExternalCover = /gutenberg\.org\/cache\/epub\/\d+\/pg\d+\.cover\./i.test(
+    normalizedUri
+  );
+  const { imageLoaded, imageFailed, imageOpacity, onLoad, onError } = useCoverTransition(normalizedUri);
+  const handleImageError = () => {
+    if (
+      Platform.OS === 'web' &&
+      !proxyFallback &&
+      /^https:\/\//i.test(rawCoverUri)
+    ) {
+      const proxied = resolveComicImageUrlForWeb(rawCoverUri, { forceProxy: true });
+      if (proxied && proxied !== normalizedUri) {
+        setProxyFallback(true);
+        return;
+      }
+    }
+    onError();
+  };
+  const showRealImage =
+    normalizedUri.length > 0 && !imageFailed && !isGenericExternalCover;
   const midColor = darkenHex(coverColor, 0.68);
   const darkColor = darkenHex(coverColor, 0.42);
   const webBoxShadow = angled
@@ -244,6 +271,12 @@ function Study3DBookCover({
         style={[
           styles.studyBookBody,
           { width, height, backgroundColor: coverColor },
+          manageBadge && selected
+            ? {
+                borderWidth: 2,
+                borderColor: INK_GREEN,
+              }
+            : null,
           Platform.OS === 'web'
             ? ({
                 backgroundImage: `linear-gradient(150deg, ${coverColor} 0%, ${midColor} 60%, ${darkColor} 100%)`,
@@ -275,11 +308,11 @@ function Study3DBookCover({
 
           {showRealImage ? (
             <Animated.Image
-              source={jacket ?? { uri: normalizedUri }}
+              source={{ uri: normalizedUri }}
               resizeMode="cover"
               fadeDuration={0}
               onLoad={onLoad}
-              onError={onError}
+              onError={handleImageError}
               style={[
                 StyleSheet.absoluteFill,
                 { width: '100%', height: '100%', opacity: imageOpacity },
@@ -322,8 +355,13 @@ function Study3DBookCover({
         ) : null}
 
         {manageBadge ? (
-          <View style={styles.studyManagePillBadge}>
-            <Text style={styles.studyManagePillBadgeText}>管理</Text>
+          <View
+            style={[
+              styles.studyManageCheckBadge,
+              selected && styles.studyManageCheckBadgeSelected,
+            ]}
+          >
+            {selected ? <CheckIcon size={12} color="#FFFFFF" /> : null}
           </View>
         ) : localOnlyBadge ? (
           <View style={styles.studyLocalLockBadge} accessibilityLabel="仅本机零外发">
@@ -354,7 +392,7 @@ function Study3DBookCover({
 }
 
 type MainTabKey = 'shelf' | 'notes' | 'guides';
-type GuidesSubKey = 'books' | 'quiz' | 'scenarios';
+type GuidesSubKey = 'quiz' | 'scenarios';
 type ImportSourceMode = 'file' | 'paste';
 type ShelfSortKey = 'recent' | 'progress' | 'title';
 
@@ -463,10 +501,7 @@ function mapRouteTabParam(raw?: string): {
   if (val === 'notes' || val === 'cards' || val === 'bookmarks') {
     return { main: 'notes' };
   }
-  if (val === 'guides') {
-    return { main: 'guides', guidesSub: 'books' };
-  }
-  if (val === 'quiz' || val === 'quiz-list') {
+  if (val === 'guides' || val === 'quiz' || val === 'quiz-list') {
     return { main: 'guides', guidesSub: 'quiz' };
   }
   if (val === 'scenarios') {
@@ -585,7 +620,6 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     : params.openImport;
   const reduceMotion = useReduceMotion();
   const { isWide, isCompact, width } = useResponsiveLayout();
-  const isTwoCol = width >= 980;
   const shelfColumns = width >= 1120 ? 5 : width >= 760 ? 4 : 3;
 
   // 3B1 动效：3 段滑块指示条 + 抽屉景深缩放
@@ -613,6 +647,8 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
   const [editingNote, setEditingNote] = useState<(typeof readingNotes)[number] | null>(null);
   const toggleBookCardBookmark = useAppStore((s) => s.toggleBookCardBookmark);
   const saveBookReadingPosition = useAppStore((s) => s.saveBookReadingPosition);
+  const deleteBookFromShelf = useAppStore((s) => s.deleteBookFromShelf);
+  const deleteBooksFromShelf = useAppStore((s) => s.deleteBooksFromShelf);
   const removeFavoriteReply = useAppStore((s) => s.removeFavoriteReply);
   const previewDocumentImport = useAppStore((s) => s.previewDocumentImport);
   const commitDocumentImport = useAppStore((s) => s.commitDocumentImport);
@@ -630,19 +666,31 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
   const initialTabs = mapRouteTabParam(rawTabParam);
   const [mainTab, setMainTab] = useState<MainTabKey>(initialTabs.main);
   const [guidesSubTab, setGuidesSubTab] = useState<GuidesSubKey>(
-    initialTabs.guidesSub ?? 'books'
+    initialTabs.guidesSub ?? 'quiz'
   );
   const [noteView, setNoteView] = useState<'all' | 'notes' | 'bookmarks' | 'saved' | 'review'>('all');
   const [shelfSearch, setShelfSearch] = useState('');
   const [shelfSort, setShelfSort] = useState<ShelfSortKey>('recent');
   const [shelfManageMode, setShelfManageMode] = useState(false);
+  const [selectedManageBookIds, setSelectedManageBookIds] = useState<string[]>([]);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
+  const [batchDeleteNotes, setBatchDeleteNotes] = useState(true);
+  const [batchDeleting, setBatchDeleting] = useState(false);
   const [hiddenBookIds, setHiddenBookIds] = useState<string[]>(() =>
     loadHiddenShelfBookIds()
   );
   const [actionMenuBook, setActionMenuBook] =
     useState<EnhancedBookShelfItem | null>(null);
   const [editingCover, setEditingCover] = useState(false);
-  const closeBookActions = () => { setEditingCover(false); setActionMenuBook(null); };
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleteBookNotes, setDeleteBookNotes] = useState(true);
+  const [deletingBook, setDeletingBook] = useState(false);
+  const closeBookActions = () => {
+    setEditingCover(false);
+    setConfirmingDelete(false);
+    setDeleteBookNotes(true);
+    setActionMenuBook(null);
+  };
   const [pinningBook, setPinningBook] = useState(false);
   const [shufflingStudy, setShufflingStudy] = useState(false);
   const openImportHandledRef = useRef(false);
@@ -796,7 +844,20 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     [shelfLedgeBooks, shelfColumns]
   );
 
-  const isAnySheetOpen = actionMenuBook !== null || importOpen;
+  const selectedManageBookIdSet = useMemo(
+    () => new Set(selectedManageBookIds),
+    [selectedManageBookIds]
+  );
+
+  const selectedManageBooks = useMemo(
+    () => userBooks.filter((b) => selectedManageBookIdSet.has(b.id)),
+    [userBooks, selectedManageBookIdSet]
+  );
+
+  const allVisibleBooksSelected =
+    userBooks.length > 0 && selectedManageBooks.length === userBooks.length;
+
+  const isAnySheetOpen = actionMenuBook !== null || importOpen || batchDeleteOpen;
   const mainTabIndex = mainTab === 'shelf' ? 0 : mainTab === 'notes' ? 1 : 2;
 
   useEffect(() => {
@@ -830,18 +891,24 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     return () => anim.stop();
   }, [isAnySheetOpen, reduceMotion, surfaceDepthAnim]);
 
-  // 3. 精选讲解：12 本晴语原创内置精读
-  const builtinBooks = useMemo(
-    () => bookShelf.filter((b) => b.source === 'builtin'),
-    [bookShelf]
-  );
-
-  const interests = useAppStore(state => state.userInterests);
-  const suggestedGuides = useMemo(() => {
-    const list = rankBooksByInterests([...builtinBooks], interests);
-    return [...list].sort((a, b) => (readingProgressByBook[b.id]?.updatedAt ?? '')
-      .localeCompare(readingProgressByBook[a.id]?.updatedAt ?? ''));
-  }, [builtinBooks, interests, readingProgressByBook]);
+  const quizCandidateCards = useMemo(() => {
+    const seen = new Set<string>();
+    const list: KnowledgeItem[] = [];
+    for (const rec of dailyStudyQueue) {
+      if (!seen.has(rec.item.id)) {
+        seen.add(rec.item.id);
+        list.push(rec.item);
+      }
+    }
+    for (const item of knowledgeItems) {
+      if (list.length >= 12) break;
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        list.push(item);
+      }
+    }
+    return list.slice(0, 12);
+  }, [dailyStudyQueue, knowledgeItems]);
 
   const knowledgeMap = useMemo(() => {
     const map = new Map<string, KnowledgeItem>();
@@ -990,8 +1057,87 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     const next = Array.from(new Set([...hiddenBookIds, book.id]));
     setHiddenBookIds(next);
     persistHiddenShelfBookIds(next);
-    setActionMenuBook(null);
-    showToast(`已将《${book.title}》移出书架（可在管理模式恢复）`, 'info');
+    closeBookActions();
+    showToast(`已隐藏《${book.title}》（保留本机数据，可在管理模式恢复）`, 'info');
+  };
+
+  const handleConfirmDeleteBook = async (book: EnhancedBookShelfItem) => {
+    if (deletingBook) return;
+    setDeletingBook(true);
+    try {
+      await deleteBookFromShelf(book.id, { deleteNotes: deleteBookNotes });
+      setSelectedManageBookIds((prev) => prev.filter((id) => id !== book.id));
+      if (hiddenBookIds.includes(book.id)) {
+        const nextHidden = hiddenBookIds.filter((id) => id !== book.id);
+        setHiddenBookIds(nextHidden);
+        persistHiddenShelfBookIds(nextHidden);
+      }
+      closeBookActions();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : '删除失败，请稍后重试。',
+        'error'
+      );
+    } finally {
+      setDeletingBook(false);
+    }
+  };
+
+  const toggleManageBookSelection = (bookId: string) => {
+    setSelectedManageBookIds((prev) =>
+      prev.includes(bookId)
+        ? prev.filter((id) => id !== bookId)
+        : [...prev, bookId]
+    );
+  };
+
+  const handleToggleSelectAllBooks = () => {
+    if (allVisibleBooksSelected) {
+      setSelectedManageBookIds([]);
+    } else {
+      setSelectedManageBookIds(userBooks.map((b) => b.id));
+    }
+  };
+
+  const handleBatchHideSelectedBooks = () => {
+    if (selectedManageBooks.length === 0) return;
+    const ids = selectedManageBooks.map((b) => b.id);
+    const next = Array.from(new Set([...hiddenBookIds, ...ids]));
+    setHiddenBookIds(next);
+    persistHiddenShelfBookIds(next);
+    setSelectedManageBookIds([]);
+    showToast(
+      `已隐藏选中的 ${ids.length} 本书（保留本机数据，管理模式可恢复）`,
+      'info'
+    );
+  };
+
+  const handleConfirmBatchDeleteBooks = async () => {
+    if (batchDeleting || selectedManageBooks.length === 0) return;
+    const targetIds = selectedManageBooks.map((b) => b.id);
+    setBatchDeleting(true);
+    try {
+      await deleteBooksFromShelf(targetIds, { deleteNotes: batchDeleteNotes });
+      const targetIdSet = new Set(targetIds);
+      if (hiddenBookIds.some((id) => targetIdSet.has(id))) {
+        const nextHidden = hiddenBookIds.filter((id) => !targetIdSet.has(id));
+        setHiddenBookIds(nextHidden);
+        persistHiddenShelfBookIds(nextHidden);
+      }
+      setSelectedManageBookIds([]);
+      setBatchDeleteOpen(false);
+      setBatchDeleteNotes(true);
+      if (userBooks.length <= targetIds.length) {
+        setShelfManageMode(false);
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : '批量删除失败，请稍后重试。',
+        'error'
+      );
+    } finally {
+      setBatchDeleting(false);
+    }
   };
 
   const handleRestoreHiddenBooks = () => {
@@ -1348,12 +1494,8 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     const start = (
       <ShelfStart
         empty={isCompletelyEmptyShelf}
-        books={suggestedGuides}
-        hasProgress={suggestedGuides.some(b => readingProgressByBook[b.id]?.cardId)}
         onImport={handleOpenImportModal}
         onStore={() => router.navigate('/(tabs)/store' as Href)}
-        onRead={book => openBookAtCard(book.id)}
-        onGuides={() => { setMainTab('guides'); setGuidesSubTab('books'); }}
       />
     );
     if (isCompletelyEmptyShelf && !shelfSearch.trim()) return start;
@@ -1568,24 +1710,114 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
 
         {!isCompletelyEmptyShelf && shelfManageMode ? (
           <View style={styles.manageBanner}>
-            <Text style={styles.manageBannerText}>
-              点书封可换封面、置顶、查看目录或移出书架
-            </Text>
-            {hiddenUserBooksCount > 0 ? (
-              <Pressable
-                onPress={handleRestoreHiddenBooks}
-                accessibilityRole="button"
-                accessibilityLabel={`恢复已移出的 ${hiddenUserBooksCount} 本图书`}
-                style={({ pressed }) => [
-                  styles.restoreHiddenBtn,
-                  pressed && styles.tactilePressed,
-                ]}
-              >
-                <Text style={styles.restoreHiddenText}>
-                  恢复({hiddenUserBooksCount})
-                </Text>
-              </Pressable>
-            ) : null}
+            <View style={styles.manageBannerLeft}>
+              {userBooks.length > 0 ? (
+                <Pressable
+                  onPress={handleToggleSelectAllBooks}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: allVisibleBooksSelected }}
+                  accessibilityLabel={allVisibleBooksSelected ? '取消全选' : '全选当前书架图书'}
+                  style={({ pressed }) => [
+                    styles.manageSelectAllBtn,
+                    allVisibleBooksSelected && styles.manageSelectAllBtnActive,
+                    pressed && styles.tactilePressed,
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.manageMiniCheck,
+                      allVisibleBooksSelected && styles.manageMiniCheckActive,
+                    ]}
+                  >
+                    {allVisibleBooksSelected ? (
+                      <CheckIcon size={10} color="#FFFFFF" />
+                    ) : null}
+                  </View>
+                  <Text
+                    style={[
+                      styles.manageSelectAllText,
+                      allVisibleBooksSelected && styles.manageSelectAllTextActive,
+                      WEB_NOWRAP_STYLE,
+                    ]}
+                  >
+                    {allVisibleBooksSelected ? '取消全选' : '全选'}
+                  </Text>
+                </Pressable>
+              ) : null}
+              <Text style={styles.manageBannerText}>
+                {selectedManageBooks.length > 0
+                  ? `已选 ${selectedManageBooks.length} / ${userBooks.length} 本`
+                  : '点书封多选批量操作，长按单本管理'}
+              </Text>
+            </View>
+
+            <View style={styles.manageBannerActions}>
+              {selectedManageBooks.length === 1 ? (
+                <Pressable
+                  onPress={() => setActionMenuBook(selectedManageBooks[0]!)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`打开《${selectedManageBooks[0]!.title}》单本管理`}
+                  style={({ pressed }) => [
+                    styles.manageSecondaryActionBtn,
+                    pressed && styles.tactilePressed,
+                  ]}
+                >
+                  <Text style={[styles.manageSecondaryActionText, WEB_NOWRAP_STYLE]}>
+                    单本管理
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              {selectedManageBooks.length > 0 ? (
+                <>
+                  <Pressable
+                    onPress={handleBatchHideSelectedBooks}
+                    accessibilityRole="button"
+                    accessibilityLabel={`批量隐藏选中的 ${selectedManageBooks.length} 本书`}
+                    style={({ pressed }) => [
+                      styles.manageSecondaryActionBtn,
+                      pressed && styles.tactilePressed,
+                    ]}
+                  >
+                    <Text style={[styles.manageSecondaryActionText, WEB_NOWRAP_STYLE]}>
+                      隐藏 ({selectedManageBooks.length})
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      setBatchDeleteNotes(true);
+                      setBatchDeleteOpen(true);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`批量彻底删除选中的 ${selectedManageBooks.length} 本书`}
+                    style={({ pressed }) => [
+                      styles.manageDangerActionBtn,
+                      pressed && styles.tactilePressed,
+                    ]}
+                  >
+                    <Text style={[styles.manageDangerActionText, WEB_NOWRAP_STYLE]}>
+                      删除 ({selectedManageBooks.length})
+                    </Text>
+                  </Pressable>
+                </>
+              ) : null}
+
+              {hiddenUserBooksCount > 0 ? (
+                <Pressable
+                  onPress={handleRestoreHiddenBooks}
+                  accessibilityRole="button"
+                  accessibilityLabel={`恢复已移出的 ${hiddenUserBooksCount} 本图书`}
+                  style={({ pressed }) => [
+                    styles.restoreHiddenBtn,
+                    pressed && styles.tactilePressed,
+                  ]}
+                >
+                  <Text style={[styles.restoreHiddenText, WEB_NOWRAP_STYLE]}>
+                    恢复({hiddenUserBooksCount})
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
           </View>
         ) : null}
 
@@ -1698,23 +1930,29 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                           } as Record<string, unknown>)
                         : {};
 
+                    const isSelectedForManage =
+                      shelfManageMode && selectedManageBookIdSet.has(book.id);
+
                     return (
                       <Pressable
                         key={book.id}
                         {...webCardAttrs}
                         onPress={() => {
                           if (shelfManageMode) {
-                            setActionMenuBook(book);
+                            toggleManageBookSelection(book.id);
                           } else {
                             openBookAtCard(book.id, targetCardId);
                           }
                         }}
                         onLongPress={() => setActionMenuBook(book)}
                         delayLongPress={320}
-                        accessibilityRole="button"
+                        accessibilityRole={shelfManageMode ? 'checkbox' : 'button'}
+                        accessibilityState={
+                          shelfManageMode ? { checked: isSelectedForManage } : undefined
+                        }
                         accessibilityLabel={
                           shelfManageMode
-                            ? `管理《${book.title}》（${originMeta.label}）`
+                            ? `${isSelectedForManage ? '取消选择' : '选择'}《${book.title}》（${originMeta.label}），长按打开单本管理`
                             : `打开《${book.title}》（${originMeta.label}），阅读进度 ${book.readProgressPercent}%，长按可管理`
                         }
                         style={({ pressed }) => [
@@ -1743,12 +1981,13 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                           coverColor={book.coverColor}
                           coverAccent={book.coverAccent}
                           guide={book.source === 'builtin'}
-                      title={book.title}
+                          title={book.title}
                           progressPercent={book.readProgressPercent}
                           angled
                           showRibbon
                           showSeatShadow
                           manageBadge={shelfManageMode}
+                          selected={isSelectedForManage}
                           localOnlyBadge={!shelfManageMode && showPrivacyLock}
                         />
                       </Pressable>
@@ -1787,8 +2026,10 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                 <View style={styles.shelfLedgeLabelsRow}>
                   {row.map((book) => {
                     const originMeta = getShelfBookOriginMeta(book);
-                    const shortOrigin =
-                      originMeta.kind === 'booksource'
+                    const isComic = isComicBook(book);
+                    const shortOrigin = isComic
+                      ? '漫画'
+                      : originMeta.kind === 'booksource'
                         ? '原书'
                         : originMeta.kind === 'builtin'
                           ? '精读'
@@ -2097,11 +2338,10 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
 
   const renderGuidesTab = () => (
     <View style={styles.sectionStack}>
-      {/* 子分段切换：12 本精选讲解 / AI 抽查 / 情景闯关 */}
+      {/* 子分段切换：读书问答 / 情景闯关 */}
       <View style={styles.guidesSubBar}>
         {(
           [
-            ['books', `精选讲解 (${builtinBooks.length})`],
             ['quiz', '读书问答'],
             ['scenarios', `情景闯关 (${SCENARIOS.length})`],
           ] as const
@@ -2132,87 +2372,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
         })}
       </View>
 
-      {guidesSubTab === 'books' ? (
-        <View
-          style={[styles.bookListGrid, isTwoCol && styles.bookListGridTwoCol]}
-        >
-          {builtinBooks.map((book) => {
-            const savedCardId =
-              readingProgressByBook[book.id]?.cardId ??
-              book.readingContinueCard?.id ??
-              '';
-            return (
-              <View
-                key={book.id}
-                style={isTwoCol ? styles.bookCellHalf : styles.bookCellFull}
-              >
-                <PaperCard
-                  onPress={() => openBookAtCard(book.id, savedCardId)}
-                  accessibilityLabel={`打开精选讲解《${book.title}》`}
-                  style={styles.shelfBookCard}
-                >
-                  <View style={styles.shelfBookRow}>
-                    <Study3DBookCover
-                      width={48}
-                      height={66}
-                      coverUri={book.coverUri}
-                      coverColor={book.coverColor}
-                      coverAccent={book.coverAccent}
-                      guide={book.source === 'builtin'}
-                      title={book.title}
-                      progressPercent={book.masteryPercent}
-                      angled
-                      showRibbon={false}
-                    />
-                    <View style={styles.shelfBookBody}>
-                      <View style={styles.shelfBookTopMeta}>
-                        <Text style={styles.shelfBookCat} numberOfLines={1}>
-                          {book.categoryLabel} · {book.chapters.length} 章
-                        </Text>
-                        <Badge label="原创精读" tone="sage" />
-                      </View>
-                      <Text
-                        {...DAWN_SERIF_WEB_ATTR}
-                        style={styles.shelfBookTitle}
-                        numberOfLines={2}
-                      >
-                        《{book.title}》
-                      </Text>
-                      <View style={styles.shelfProgressWrap}>
-                        <View style={styles.shelfProgressLabelRow}>
-                          <Text style={styles.shelfBookAuthor} numberOfLines={1}>
-                            {book.author}
-                          </Text>
-                          <Text style={styles.masteryPctLabel}>
-                            掌握 {book.masteryPercent}%
-                          </Text>
-                        </View>
-                        <View style={styles.progressTrack}>
-                          <View
-                            style={[
-                              styles.progressFillGreen,
-                              {
-                                width: `${
-                                  book.masteryPercent > 0
-                                    ? Math.max(
-                                        4,
-                                        Math.min(100, book.masteryPercent)
-                                      )
-                                    : 0
-                                }%`,
-                              },
-                            ]}
-                          />
-                        </View>
-                      </View>
-                    </View>
-                  </View>
-                </PaperCard>
-              </View>
-            );
-          })}
-        </View>
-      ) : guidesSubTab === 'quiz' ? (
+      {guidesSubTab === 'quiz' ? (
         <View style={styles.sectionStack}>
           {/* 今日快捷抽查卡片 */}
           {primaryGuideQuizCard ? (
@@ -2274,61 +2434,83 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
             </PaperCard>
           ) : null}
 
-          <PaperCard padded={false} style={styles.listPaper}>
-            {AI_QUIZ_BANK.map((entry, index) => {
-              const linkedKb = knowledgeMap.get(entry.knowledgeId);
-              const dim = linkedKb?.dimension ?? entry.dimension;
-              const firstQuizMeta =
-                getFirstQuizPreviewMeta(entry.knowledgeId, {
-                  quizId: entry.id,
-                  attemptIndex: 0,
-                }) ??
-                resolveFirstQuizQuestionMeta(
-                  linkedKb ?? { id: entry.knowledgeId, reviewCount: 0 },
-                  { quizId: entry.id, attemptIndex: 0 }
-                );
-              return (
-                <Pressable
-                  key={entry.id}
-                  onPress={() =>
-                    router.push({
-                      pathname: '/quiz',
-                      params: { kbId: entry.knowledgeId, quizId: entry.id },
-                    } as unknown as Href)
-                  }
-                  accessibilityRole="button"
-                  accessibilityLabel={`开始抽查：${linkedKb?.title ?? entry.tag}`}
-                  style={({ pressed }) => [
-                    styles.guideEntryRow,
-                    index > 0 && styles.listRowBorder,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <Text style={styles.guideEntryNum}>
-                    {String(index + 1).padStart(2, '0')}
-                  </Text>
-                  <View style={styles.guideEntryCopy}>
-                    <View style={styles.guideEntryMeta}>
-                      <Text style={styles.guideEntryDim}>
-                        {DIMENSION_META[dim].label}
+          {quizCandidateCards.length > 0 ? (
+            <PaperCard padded={false} style={styles.listPaper}>
+              {quizCandidateCards.map((item, index) => {
+                const firstQuizMeta =
+                  getFirstQuizPreviewMeta(item.id, {
+                    attemptIndex: 0,
+                  }) ??
+                  resolveFirstQuizQuestionMeta(item, { attemptIndex: 0 });
+                return (
+                  <Pressable
+                    key={item.id}
+                    onPress={() =>
+                      router.push({
+                        pathname: '/quiz',
+                        params: { kbId: item.id },
+                      } as unknown as Href)
+                    }
+                    accessibilityRole="button"
+                    accessibilityLabel={`开始抽查：${item.title}`}
+                    style={({ pressed }) => [
+                      styles.guideEntryRow,
+                      index > 0 && styles.listRowBorder,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text style={styles.guideEntryNum}>
+                      {String(index + 1).padStart(2, '0')}
+                    </Text>
+                    <View style={styles.guideEntryCopy}>
+                      <View style={styles.guideEntryMeta}>
+                        <Text style={styles.guideEntryDim}>
+                          {item.bookTitle?.trim() || DIMENSION_META[item.dimension].label}
+                        </Text>
+                        <Badge
+                          label={`${firstQuizMeta.typeLabel} · ${firstQuizMeta.tag}`}
+                          tone={firstQuizMeta.type === 'choice' ? 'warm' : 'sage'}
+                        />
+                      </View>
+                      <Text style={styles.guideEntryTitle}>
+                        {item.title}
                       </Text>
-                      <Badge
-                        label={`${firstQuizMeta.typeLabel} · ${firstQuizMeta.tag}`}
-                        tone={firstQuizMeta.type === 'choice' ? 'warm' : 'sage'}
-                      />
+                      <Text style={styles.guideEntrySub} numberOfLines={2}>
+                        {item.summary || item.chapterTitle || '基于你的书中章节动态生成问答'}
+                      </Text>
                     </View>
-                    <Text style={styles.guideEntryTitle}>
-                      {linkedKb?.title ?? entry.tag}
-                    </Text>
-                    <Text style={styles.guideEntrySub} numberOfLines={2}>
-                      {entry.reason}
-                    </Text>
-                  </View>
-                  <ChevronIcon size={16} color={colors.text.muted} />
-                </Pressable>
-              );
-            })}
-          </PaperCard>
+                    <ChevronIcon size={16} color={colors.text.muted} />
+                  </Pressable>
+                );
+              })}
+            </PaperCard>
+          ) : (
+            <View style={styles.emptyCard}>
+              <View style={styles.emptyIconBox}>
+                <BookIcon size={24} color={INK_GREEN} />
+              </View>
+              <Text {...DAWN_SERIF_WEB_ATTR} style={styles.emptyTitle}>
+                还没有可用于出题的书籍
+              </Text>
+              <Text style={styles.emptySub}>
+                导入本地电子书或到书城配置书源并下载图书后，这里会自动为你生成读书问答。
+              </Text>
+              <View style={styles.emptyActionsRow}>
+                <PrimaryButton
+                  label="导入本地图书"
+                  fullWidth={false}
+                  style={styles.emptyBtnPad}
+                  onPress={handleOpenImportModal}
+                />
+                <SecondaryButton
+                  label="去书城"
+                  fullWidth={false}
+                  style={styles.emptyBtnPad}
+                  onPress={() => router.navigate('/(tabs)/store' as Href)}
+                />
+              </View>
+            </View>
+          )}
         </View>
       ) : (
         <PaperCard padded={false} style={styles.listPaper}>
@@ -2465,7 +2647,12 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
               {mainTab === 'shelf' &&
               (userBooks.length > 0 || hiddenUserBooksCount > 0) ? (
                 <Pressable
-                  onPress={() => setShelfManageMode((prev) => !prev)}
+                  onPress={() => {
+                    setShelfManageMode((prev) => {
+                      if (prev) setSelectedManageBookIds([]);
+                      return !prev;
+                    });
+                  }}
                   accessibilityRole="button"
                   accessibilityState={{ selected: shelfManageMode }}
                   accessibilityLabel={
@@ -2538,7 +2725,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                   '笔记',
                   noteCount,
                 ],
-                ['guides', '精读', builtinBooks.length],
+                ['guides', '练习', SCENARIOS.length],
               ] as const
             ).map(([key, label, count]) => {
               const active = mainTab === key;
@@ -2548,7 +2735,10 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                   onPress={() => {
                     setMainTab(key);
                     if (key === 'notes') setNoteView('all');
-                    if (key !== 'shelf') setShelfManageMode(false);
+                    if (key !== 'shelf') {
+                      setShelfManageMode(false);
+                      setSelectedManageBookIds([]);
+                    }
                   }}
                   accessibilityRole="tab"
                   accessibilityState={{ selected: active }}
@@ -2590,27 +2780,260 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
       {editingNote ? <ReadingNoteEditor key={editingNote.id} item={editingNote}
         onClose={() => setEditingNote(null)} /> : null}
 
+      {/* 批量彻底删除二次确认弹窗 */}
+      <SheetModal
+        visible={batchDeleteOpen && selectedManageBooks.length > 0}
+        onClose={() => !batchDeleting && setBatchDeleteOpen(false)}
+        title={`彻底删除选中的 ${selectedManageBooks.length} 本书？`}
+        subtitle="此操作会删除本机数据库中的这些书籍正文，无法撤销"
+        footer={
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <SecondaryButton
+              label="取消"
+              disabled={batchDeleting}
+              style={{ flex: 1 }}
+              onPress={() => setBatchDeleteOpen(false)}
+            />
+            <Pressable
+              onPress={() => void handleConfirmBatchDeleteBooks()}
+              disabled={batchDeleting}
+              accessibilityRole="button"
+              accessibilityLabel={`确认彻底删除选中的 ${selectedManageBooks.length} 本书`}
+              style={({ pressed }) => [
+                {
+                  flex: 1.3,
+                  minHeight: 46,
+                  borderRadius: 23,
+                  backgroundColor: '#C94433',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  paddingHorizontal: 16,
+                },
+                (batchDeleting || pressed) && styles.pressed,
+              ]}
+            >
+              <Text
+                style={{
+                  color: '#FFFFFF',
+                  fontSize: 14,
+                  fontWeight: '700',
+                }}
+              >
+                {batchDeleting
+                  ? '正在删除…'
+                  : `确认彻底删除 (${selectedManageBooks.length})`}
+              </Text>
+            </Pressable>
+          </View>
+        }
+      >
+        {(() => {
+          const totalChapters = selectedManageBooks.reduce(
+            (sum, b) => sum + b.chapters.length,
+            0
+          );
+          const totalCards = selectedManageBooks.reduce(
+            (sum, b) => sum + b.totalCards,
+            0
+          );
+          const selectedBookIds = new Set(selectedManageBooks.map((b) => b.id));
+          const selectedCardIds = new Set(
+            selectedManageBooks.flatMap((b) =>
+              b.chapters.flatMap((ch) => ch.cards.map((c) => c.id))
+            )
+          );
+          const batchNoteCount = readingNotes.filter(
+            (n) => selectedBookIds.has(n.bookId) || selectedCardIds.has(n.cardId)
+          ).length;
+          const previewTitles = selectedManageBooks
+            .slice(0, 5)
+            .map((b) => `《${b.title}》`)
+            .join('、');
+          const titlesSummary =
+            selectedManageBooks.length > 5
+              ? `${previewTitles} 等共 ${selectedManageBooks.length} 本`
+              : previewTitles;
+
+          return (
+            <View style={{ gap: 14, paddingBottom: 4 }}>
+              <Text style={{ fontSize: 14, lineHeight: 22, color: DAWN_INK }}>
+                将从本机永久删除 {titlesSummary}（共 {totalChapters} 章 / {totalCards} 节正文、阅读进度、书签与封面缓存），释放本机存储空间。
+              </Text>
+              <Text style={{ fontSize: 13, lineHeight: 20, color: DAWN_MUTED }}>
+                来自在线书源的图书删除后，书城会恢复为未下载状态，之后仍可随时重新下载。
+              </Text>
+              {batchNoteCount > 0 ? (
+                <Pressable
+                  onPress={() => setBatchDeleteNotes((prev) => !prev)}
+                  disabled={batchDeleting}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: batchDeleteNotes }}
+                  style={({ pressed }) => [
+                    {
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 10,
+                      padding: 12,
+                      borderRadius: 14,
+                      backgroundColor: '#FAF5EF',
+                      borderWidth: 1,
+                      borderColor: CARD_BORDER,
+                    },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <View
+                    style={{
+                      width: 20,
+                      height: 20,
+                      borderRadius: 6,
+                      borderWidth: 1.5,
+                      borderColor: batchDeleteNotes ? '#C94433' : DAWN_MUTED,
+                      backgroundColor: batchDeleteNotes ? '#C94433' : 'transparent',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    {batchDeleteNotes ? <CheckIcon size={13} color="#FFFFFF" /> : null}
+                  </View>
+                  <Text style={{ flex: 1, fontSize: 13.5, color: DAWN_INK }}>
+                    同时删除这 {selectedManageBooks.length} 本书的 {batchNoteCount} 条划线笔记（取消勾选则保留在「笔记」中）
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          );
+        })()}
+      </SheetModal>
+
       {/* 书架管理操作菜单（长按书封或管理模式点击触发） */}
       <SheetModal
         visible={actionMenuBook !== null}
-        onClose={() => !pinningBook && closeBookActions()}
-        title={editingCover ? '自选封面' : actionMenuBook ? `《${actionMenuBook.title}》` : '书架管理'}
-        subtitle={
-          editingCover ? actionMenuBook?.title : actionMenuBook
-            ? `${actionMenuBook.categoryLabel} · ${actionMenuBook.chapters.length} 章 · 阅读进度 ${actionMenuBook.readProgressPercent}%`
-            : undefined
+        onClose={() => !pinningBook && !deletingBook && closeBookActions()}
+        title={
+          editingCover
+            ? '自选封面'
+            : confirmingDelete && actionMenuBook
+              ? `彻底删除《${actionMenuBook.title}》？`
+              : actionMenuBook
+                ? `《${actionMenuBook.title}》`
+                : '书架管理'
         }
-        footer={editingCover ? undefined :
-          <SecondaryButton
-            label="取消"
-            disabled={pinningBook}
-            onPress={() => setActionMenuBook(null)}
-          />
+        subtitle={
+          editingCover
+            ? actionMenuBook?.title
+            : confirmingDelete
+              ? '此操作会删除本机数据库中的本书正文，无法撤销'
+              : actionMenuBook
+                ? `${actionMenuBook.categoryLabel} · ${actionMenuBook.chapters.length} 章 · 阅读进度 ${actionMenuBook.readProgressPercent}%`
+                : undefined
+        }
+        footer={
+          editingCover ? undefined : confirmingDelete && actionMenuBook ? (
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <SecondaryButton
+                label="取消"
+                disabled={deletingBook}
+                style={{ flex: 1 }}
+                onPress={() => setConfirmingDelete(false)}
+              />
+              <Pressable
+                onPress={() => void handleConfirmDeleteBook(actionMenuBook)}
+                disabled={deletingBook}
+                accessibilityRole="button"
+                accessibilityLabel={`确认彻底删除《${actionMenuBook.title}》`}
+                style={({ pressed }) => [
+                  {
+                    flex: 1.25,
+                    minHeight: 46,
+                    borderRadius: 23,
+                    backgroundColor: '#C94433',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    paddingHorizontal: 16,
+                  },
+                  (deletingBook || pressed) && styles.pressed,
+                ]}
+              >
+                <Text
+                  style={{
+                    color: '#FFFFFF',
+                    fontSize: 14,
+                    fontWeight: '700',
+                  }}
+                >
+                  {deletingBook ? '正在删除…' : '确认彻底删除'}
+                </Text>
+              </Pressable>
+            </View>
+          ) : (
+            <SecondaryButton
+              label="取消"
+              disabled={pinningBook}
+              onPress={closeBookActions}
+            />
+          )
         }
       >
         {editingCover && actionMenuBook ? (
           <ShelfCoverEditor key={actionMenuBook.id} book={actionMenuBook} onClose={closeBookActions}/>
-        ) : actionMenuBook ? (
+        ) : confirmingDelete && actionMenuBook ? (() => {
+          const bookCardIds = new Set(
+            actionMenuBook.chapters.flatMap((ch) => ch.cards.map((c) => c.id))
+          );
+          const bookNoteCount = readingNotes.filter(
+            (n) => n.bookId === actionMenuBook.id || bookCardIds.has(n.cardId)
+          ).length;
+          return (
+            <View style={{ gap: 14, paddingBottom: 4 }}>
+              <Text style={{ fontSize: 14, lineHeight: 22, color: DAWN_INK }}>
+                将从本机永久删除《{actionMenuBook.title}》的全部 {actionMenuBook.chapters.length} 章（{actionMenuBook.totalCards} 节）正文、阅读进度、书签与封面缓存，释放本机存储空间。
+              </Text>
+              <Text style={{ fontSize: 13, lineHeight: 20, color: DAWN_MUTED }}>
+                若该书来自在线书源，删除后书城会恢复为未下载状态，之后仍可随时重新下载。
+              </Text>
+              {bookNoteCount > 0 ? (
+                <Pressable
+                  onPress={() => setDeleteBookNotes((prev) => !prev)}
+                  disabled={deletingBook}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: deleteBookNotes }}
+                  style={({ pressed }) => [
+                    {
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 10,
+                      padding: 12,
+                      borderRadius: 14,
+                      backgroundColor: '#FAF5EF',
+                      borderWidth: 1,
+                      borderColor: CARD_BORDER,
+                    },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <View
+                    style={{
+                      width: 20,
+                      height: 20,
+                      borderRadius: 6,
+                      borderWidth: 1.5,
+                      borderColor: deleteBookNotes ? '#C94433' : DAWN_MUTED,
+                      backgroundColor: deleteBookNotes ? '#C94433' : 'transparent',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    {deleteBookNotes ? <CheckIcon size={13} color="#FFFFFF" /> : null}
+                  </View>
+                  <Text style={{ flex: 1, fontSize: 13.5, color: DAWN_INK }}>
+                    同时删除本书的 {bookNoteCount} 条划线笔记（取消勾选则保留在「笔记」中）
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          );
+        })() : actionMenuBook ? (
           <View style={styles.bookActionSheetBody}>
             <View style={styles.bookActionPreviewRow}>
               <View style={styles.bookActionCoverWrap}>
@@ -2756,8 +3179,9 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
 
               <Pressable
                 onPress={() => handleRemoveBookFromShelf(actionMenuBook)}
+                disabled={pinningBook || deletingBook}
                 accessibilityRole="button"
-                accessibilityLabel={`将《${actionMenuBook.title}》移除出书架`}
+                accessibilityLabel={`从书架隐藏《${actionMenuBook.title}》`}
                 style={({ pressed }) => [
                   styles.bookActionRowBtn,
                   styles.bookActionRowBorder,
@@ -2765,9 +3189,31 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                 ]}
               >
                 <View style={styles.bookActionRowCopy}>
-                  <Text style={styles.bookActionRowDanger}>移除出书架</Text>
+                  <Text style={styles.bookActionRowTitle}>从书架隐藏</Text>
                   <Text style={styles.bookActionRowSub}>
-                    从书架视图隐藏（划线笔记保留，管理模式可恢复）
+                    仅从列表隐藏，保留本机正文与笔记（管理模式可恢复）
+                  </Text>
+                </View>
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  setDeleteBookNotes(true);
+                  setConfirmingDelete(true);
+                }}
+                disabled={pinningBook || deletingBook}
+                accessibilityRole="button"
+                accessibilityLabel={`彻底删除《${actionMenuBook.title}》`}
+                style={({ pressed }) => [
+                  styles.bookActionRowBtn,
+                  styles.bookActionRowBorder,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View style={styles.bookActionRowCopy}>
+                  <Text style={styles.bookActionRowDanger}>彻底删除本书</Text>
+                  <Text style={styles.bookActionRowSub}>
+                    从本机删除全部章节正文、进度与封面缓存，释放空间
                   </Text>
                 </View>
               </Pressable>
@@ -3382,6 +3828,27 @@ const styles = StyleSheet.create({
     backgroundColor: '#D6A254',
     zIndex: 2,
   },
+  studyManageCheckBadge: {
+    position: 'absolute',
+    top: -6,
+    right: -6,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.8,
+    borderColor: 'rgba(27,33,30,0.3)',
+    backgroundColor: 'rgba(255,255,255,0.94)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 6,
+    ...(Platform.OS === 'web'
+      ? ({ boxShadow: '0 2px 6px rgba(18,28,24,0.22)' } as unknown as ViewStyle)
+      : {}),
+  },
+  studyManageCheckBadgeSelected: {
+    backgroundColor: INK_GREEN,
+    borderColor: '#FFFFFF',
+  },
   studyManagePillBadge: {
     position: 'absolute',
     top: -4,
@@ -3763,18 +4230,89 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     flexWrap: 'wrap',
-    gap: 8,
+    gap: 10,
     backgroundColor: WARM_ORANGE_SOFT,
     borderWidth: 0.75,
     borderColor: 'rgba(238,120,66,0.28)',
     borderRadius: 14,
     paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingVertical: 9,
+  },
+  manageBannerLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    flexShrink: 1,
+  },
+  manageBannerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  manageSelectAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: 'rgba(25,94,71,0.22)',
+  },
+  manageSelectAllBtnActive: {
+    backgroundColor: INK_GREEN_SOFT_SOLID,
+    borderColor: INK_GREEN,
+  },
+  manageMiniCheck: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 1.4,
+    borderColor: DAWN_SUBTLE,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  manageMiniCheckActive: {
+    backgroundColor: INK_GREEN,
+    borderColor: INK_GREEN,
+  },
+  manageSelectAllText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: DAWN_INK,
+  },
+  manageSelectAllTextActive: {
+    color: INK_GREEN,
+  },
+  manageSecondaryActionBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: CARD_BORDER,
+  },
+  manageSecondaryActionText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: DAWN_INK,
+  },
+  manageDangerActionBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    backgroundColor: '#C94433',
+  },
+  manageDangerActionText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
   manageBannerText: {
-    flex: 1,
-    minWidth: 160,
-    fontSize: 11,
+    fontSize: 12,
     color: '#9C420E',
     lineHeight: 16,
   },

@@ -33,6 +33,7 @@ import {
   type ContinueLearningState,
   type LibraryStats,
 } from '../../src/state/useAppStore';
+import { seedSampleKnowledgeItems } from '../helpers/sampleBooks';
 
 function createFixedClock(iso = '2026-12-17T09:00:00.000Z'): () => Date {
   return () => new Date(iso);
@@ -81,7 +82,7 @@ function createDisconnectableOfflineProvider(
 
 function setupStoreRuntime(options?: {
   resolveVoiceProvider?: CreateAppRuntimeOptions['resolveVoiceProvider'];
-}): { spokenTexts: string[] } {
+}): { spokenTexts: string[]; repository: SqliteRepository } {
   const db = new DatabaseSync(':memory:');
   const repository = new SqliteRepository(createNodeSqliteDriver(db));
   const secretStore = new MemorySecretStore();
@@ -122,7 +123,7 @@ function setupStoreRuntime(options?: {
   });
 
   setAppRuntimeForTests(runtime);
-  return { spokenTexts };
+  return { spokenTexts, repository };
 }
 
 // ---------------------------------------------------------------------------
@@ -300,49 +301,53 @@ afterEach(async () => {
 });
 
 describe('v3.0 成长图书馆 Store 响应式接线与回归校验', () => {
-  it('1. bootstrap() 自动构建 12 本内置精选书（192 张知识卡）、有效 continueLearning 与准确 libraryStats', async () => {
-    setupStoreRuntime();
+  it('1. bootstrap() 默认不再灌入内置书，导入用户书后自动构建书架、有效 continueLearning 与准确 libraryStats', async () => {
+    const { repository } = setupStoreRuntime();
 
     await useAppStore.getState().bootstrap('2026-12-17');
-    const state = useAppStore.getState();
+    const emptyState = useAppStore.getState();
 
-    // 验证重导出常量完整性
-    expect(BUILTIN_BOOKS).toHaveLength(12);
+    expect(BUILTIN_BOOKS).toHaveLength(0);
     expect(LIBRARY_TOPICS).toHaveLength(6);
+    expect(emptyState.initialized).toBe(true);
+    expect(emptyState.bookShelf).toHaveLength(0);
+    expect(emptyState.libraryStats.totalCards).toBe(0);
+    expect(emptyState.libraryStats.totalBooks).toBe(0);
+    expect(emptyState.continueLearning).toBeNull();
+
+    await seedSampleKnowledgeItems(repository);
+    await useAppStore.getState().refreshAll('2026-12-17');
+    const state = useAppStore.getState();
 
     const shelf: BookShelfItem[] = state.bookShelf;
     const stats: LibraryStats = state.libraryStats;
     const continueState: ContinueLearningState | null = state.continueLearning;
 
-    expect(state.initialized).toBe(true);
-    expect(shelf).toHaveLength(12);
-    expect(shelf.every((b) => b.source === 'builtin')).toBe(true);
+    expect(shelf.length).toBeGreaterThanOrEqual(4);
+    expect(shelf.every((b) => b.source === 'user')).toBe(true);
 
     const totalCardsInShelf = shelf.reduce((sum, b) => sum + b.totalCards, 0);
-    expect(totalCardsInShelf).toBe(192);
-    expect(stats.totalCards).toBe(192);
-    expect(stats.totalBooks).toBe(12);
+    expect(totalCardsInShelf).toBe(12);
+    expect(stats.totalCards).toBe(12);
+    expect(stats.totalBooks).toBe(shelf.length);
     expect(stats.learnedCards).toBe(0);
     expect(stats.bookmarkedCount).toBe(0);
 
     expect(continueState).not.toBeNull();
-    expect(continueState!.book.id).toBe('book-nvc');
     expect(continueState!.chapter).not.toBeNull();
     const firstChapter: BookChapterSummary = continueState!.chapter!;
     expect(firstChapter.chapterId).toBeTruthy();
     expect(continueState!.card).not.toBeNull();
 
-    // 验证 getBookById 正常检索与无效 ID 兜底
     const nvcBook = state.getBookById('book-nvc');
     expect(nvcBook?.title).toBe('非暴力沟通');
     expect(nvcBook?.chapters).toHaveLength(4);
     expect(state.getBookById('book-does-not-exist')).toBeNull();
 
-    // 验证筛选知识列表不影响全量书架与统计，且收藏卡片与收藏金句均同步到 libraryStats.bookmarkedCount
     await useAppStore.getState().setKnowledgeFilter({ dimension: 'empathy' });
-    expect(useAppStore.getState().knowledgeItems.length).toBe(32);
-    expect(useAppStore.getState().bookShelf).toHaveLength(12);
-    expect(useAppStore.getState().libraryStats.totalCards).toBe(192);
+    expect(useAppStore.getState().knowledgeItems.length).toBe(3);
+    expect(useAppStore.getState().bookShelf).toHaveLength(shelf.length);
+    expect(useAppStore.getState().libraryStats.totalCards).toBe(12);
 
     await useAppStore.getState().toggleKnowledgeBookmark('kb-1');
     expect(useAppStore.getState().libraryStats.bookmarkedCount).toBe(1);
@@ -360,15 +365,14 @@ describe('v3.0 成长图书馆 Store 响应式接线与回归校验', () => {
   });
 
   it('2. markCardStudied 立即更新 lastStudiedCardId 与 continueLearning 指向最近学习的书目', async () => {
-    setupStoreRuntime();
+    const { repository } = setupStoreRuntime();
 
     await useAppStore.getState().bootstrap('2026-12-17');
+    await seedSampleKnowledgeItems(repository);
+    await useAppStore.getState().refreshAll('2026-12-17');
     const initialShelf = useAppStore.getState().bookShelf;
-    expect(useAppStore.getState().continueLearning?.book.id).toBe('book-nvc');
 
-    // 选择第 3 本书的第 2 章某张知识卡
-    const targetBook = initialShelf[2]!;
-    expect(targetBook.id).not.toBe('book-nvc');
+    const targetBook = initialShelf.find((b) => b.id !== initialShelf[0]!.id && b.chapters.length >= 2)!;
     const targetChapter = targetBook.chapters[1]!;
     const targetCard = targetChapter.cards[0]!;
 
@@ -383,7 +387,6 @@ describe('v3.0 成长图书馆 Store 响应式接线与回归校验', () => {
     );
     expect(afterMark.continueLearning!.card?.id).toBe(targetCard.id);
 
-    // 刷新知识库后依然记住最近学习位置
     await useAppStore.getState().reloadKnowledge();
     expect(useAppStore.getState().continueLearning?.book.id).toBe(
       targetBook.id
@@ -394,7 +397,7 @@ describe('v3.0 成长图书馆 Store 响应式接线与回归校验', () => {
     setupStoreRuntime();
 
     await useAppStore.getState().bootstrap('2026-12-17');
-    expect(useAppStore.getState().bookShelf).toHaveLength(12);
+    expect(useAppStore.getState().bookShelf).toHaveLength(0);
 
     // 构造 2 章长文档：第一章超过 2400 字（会拆成 2 张学习卡），第二章 1 张学习卡 -> 共 3 张卡但仅 2 个真实章节
     const ch1PartA =
@@ -445,11 +448,9 @@ describe('v3.0 成长图书馆 Store 响应式接线与回归校验', () => {
     expect(committed.bookId).toBe(preview.bookId);
 
     const afterImport = useAppStore.getState();
-    expect(afterImport.bookShelf).toHaveLength(13);
-    expect(afterImport.libraryStats.totalBooks).toBe(13);
-    expect(afterImport.libraryStats.totalCards).toBe(
-      192 + preview.cards.length
-    );
+    expect(afterImport.bookShelf).toHaveLength(1);
+    expect(afterImport.libraryStats.totalBooks).toBe(1);
+    expect(afterImport.libraryStats.totalCards).toBe(preview.cards.length);
 
     const importedBook = afterImport.getBookById(committed.bookId!);
     expect(importedBook).not.toBeNull();
@@ -472,7 +473,7 @@ describe('v3.0 成长图书馆 Store 响应式接线与回归校验', () => {
       spokenTexts
     );
 
-    setupStoreRuntime({
+    const { repository } = setupStoreRuntime({
       resolveVoiceProvider: async () => ({
         provider: voiceHarness.provider,
         endpointId: null,
@@ -480,6 +481,8 @@ describe('v3.0 成长图书馆 Store 响应式接线与回归校验', () => {
     });
 
     await useAppStore.getState().bootstrap('2026-12-17');
+    await seedSampleKnowledgeItems(repository);
+    await useAppStore.getState().refreshAll('2026-12-17');
 
     await useAppStore.getState().startVoiceSession({
       voiceMode: 'doc_quiz',
@@ -499,11 +502,6 @@ describe('v3.0 成长图书馆 Store 响应式接线与回归校验', () => {
 
     expect(activeState.voiceOpeningPrompt).toBeTruthy();
     expect(activeState.voiceOpeningPrompt!).toContain('非暴力沟通');
-    // 包含真实生活开场情景（第一章《非暴力沟通》的 practiceScenario 或真实情景引导）
-    const nvcChapter1Scenario = BUILTIN_BOOKS.find(
-      (b) => b.id === 'book-nvc'
-    )!.chapters[0]!.practiceScenario;
-    expect(activeState.voiceOpeningPrompt!).toContain(nvcChapter1Scenario);
 
     // 离线模式下首条转写同步呈现开场情景，且绝不重复追加
     expect(activeState.voiceTranscript).toHaveLength(1);

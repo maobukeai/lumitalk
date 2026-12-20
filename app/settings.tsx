@@ -1,4 +1,6 @@
 import { summarizeValidatedBackup } from '../src/application/settingsUseCases';
+import { getCuratedVideoQuality, getVideoSourceAccess } from '../src/application/videoSourceAccess';
+import { fetchVideoSourceCatalog } from '../src/infrastructure/video/m3uPlaylistClient';
 import { hasCallContent, countVoiceSessionAudios } from '../src/domain/practiceHistory';
 import { DataPrivacy } from '../src/components/DataPrivacy';
 import { backupFileName, backupSizeInBytes, saveMobileBackup } from '../src/platform/backupFile';
@@ -20,7 +22,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { liveDestination, serviceAddressIssue } from '../src/domain/serviceAddress';
 import { GeminiSetupSheet, GoogleServiceNotice, checkLiveConnection } from '../src/components/GeminiSetupSheet';
-import { getAppRuntime } from '../src/bootstrap';
+import { ModelPickerSheet } from '../src/components/ModelPickerSheet';
+import { getAppRuntime, resolveEnvDefaultBookSource } from '../src/bootstrap';
 import { isGoogleVoiceEndpoint } from '../src/infrastructure/voice/googleNarration';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import type { ExportBackupResult } from '../src/application';
@@ -57,10 +60,22 @@ import {
   GEMINI_LIVE_VOICE_OPTIONS,
   normalizeTtsRate,
 } from '../src/domain/speechFormatting';
+import { getVoicePaletteEntry } from '../src/content/voicePalette';
 import type {
   BackupSnapshot,
   BookSourceAuthType,
+  BookSourceMediaKind,
 } from '../src/domain/types';
+import {
+  MEDIA_KIND_TABS,
+  getCuratedPresetsByMediaKind,
+  groupCuratedPresets,
+  isAdultCuratedSource,
+  matchesCuratedSourceQuery,
+  isUnavailableCuratedSource,
+  resolveSourceMediaKind,
+  type CuratedSourcePreset,
+} from '../src/content/curatedBookSources';
 import {
   LEGACY_BACKUP_READING_STATE_WARNING,
   USER_INTEREST_OPTIONS,
@@ -204,7 +219,7 @@ const LIGHT_BACKUP_NOTICE = '文件未加密。用轻量备份恢复会覆盖现
 const BACKUP_AUDIO_SCOPE_NOTICE =
   '可迁移的短录音会写入文件。仅存在原设备的录音无法在新设备回放。';
 
-const SECRET_LOCATION = Platform.OS === 'web' ? '刷新后失效' : '设备安全存储';
+const SECRET_LOCATION = Platform.OS === 'web' ? '本机浏览器存储' : '设备安全存储';
 
 const LARGE_JSON_PREVIEW_CHAR_LIMIT = 16_000;
 
@@ -410,7 +425,11 @@ function buildEndpointTestSignature(fields: {
 
 export default function SettingsScreen(): React.JSX.Element {
   const router = useRouter();
-  const { section } = useLocalSearchParams<{ section?: string }>();
+  const { section, sourceTab, market } = useLocalSearchParams<{
+    section?: string;
+    sourceTab?: string;
+    market?: string;
+  }>();
   const tab = section === 'books' ? 2 : section === 'data' ? 3 : section === 'text' ? 1 : 0;
   const [setup, setSetup] = useState(false);
   const [advanced, setAdvanced] = useState(false);
@@ -464,6 +483,8 @@ export default function SettingsScreen(): React.JSX.Element {
   const clearEndpointApiKey = useAppStore((s) => s.clearEndpointApiKey);
   const saveVoicePreferences = useAppStore((s) => s.saveVoicePreferences);
   const testEndpointConnection = useAppStore((s) => s.testEndpointConnection);
+  const listAvailableModels = useAppStore((s) => s.listAvailableModels);
+  const switchEndpointModel = useAppStore((s) => s.switchEndpointModel);
   const selectBookSource = useAppStore((s) => s.selectBookSource);
   const loadBookSourceCatalog = useAppStore((s) => s.loadBookSourceCatalog);
   const getCoverUriForCatalogBook = useAppStore(
@@ -529,15 +550,32 @@ export default function SettingsScreen(): React.JSX.Element {
   const [showVoiceKey, setShowVoiceKey] = useState<boolean>(false);
   const [savingVoice, setSavingVoice] = useState<boolean>(false);
   const [removingVoice, setRemovingVoice] = useState<boolean>(false);
+  const [modelPickerTarget, setModelPickerTarget] = useState<
+    'voice_quick' | 'voice_form' | 'text_form' | null
+  >(null);
 
-  // 板块 3：私有在线书源管理表单与交互状态
+  // 板块 3：私有在线书源管理表单与交互状态（支持书籍 / 漫画 / 影视主源分区）
+  const [sourceMediaTab, setSourceMediaTab] =
+    useState<BookSourceMediaKind>(sourceTab === 'video' ? 'video' : 'book');
+  const [presetCategoryFilter, setPresetCategoryFilter] = useState<string>('all');
+  const [presetSearchQuery, setPresetSearchQuery] = useState<string>('');
+  const [sourceMarketOpen, setSourceMarketOpen] = useState(sourceTab === 'video' && market === '1');
+  useEffect(() => {
+    if (sourceTab !== 'video') return;
+    setSourceMediaTab('video');
+    setPresetCategoryFilter('all');
+    setPresetSearchQuery('');
+    if (market === '1') setSourceMarketOpen(true);
+  }, [sourceTab, market]);
+  const [customSourceFormOpen, setCustomSourceFormOpen] = useState<boolean>(false);
+  const [addingPresetId, setAddingPresetId] = useState<string | null>(null);
   const [editingBookSourceId, setEditingBookSourceId] = useState<string | null>(
     null
   );
   const [bookSourceName, setBookSourceName] = useState<string>('');
   const [bookSourceUrl, setBookSourceUrl] = useState<string>('');
   const [bookSourceAuthType, setBookSourceAuthType] =
-    useState<BookSourceAuthType>('bearer');
+    useState<BookSourceAuthType>(sourceTab === 'video' ? 'none' : 'bearer');
   const [bookSourceUsername, setBookSourceUsername] = useState<string>('');
   const [bookSourceSecretDraft, setBookSourceSecretDraft] =
     useState<string>('');
@@ -751,6 +789,23 @@ export default function SettingsScreen(): React.JSX.Element {
 
   const sharedConnection = Boolean(activeEndpoint && activeEndpoint.id === voiceEndpoint?.id);
   const canReuseTextKey = isEditingSavedTextEndpoint && activeEndpointHasApiKey && !sharedConnection;
+  const canReuseTextHostKey = Boolean(
+    activeEndpoint &&
+      activeEndpointHasApiKey &&
+      !sharedConnection &&
+      !apiKeyDraft.trim() &&
+      activeEndpoint.providerId === providerId &&
+      activeEndpoint.baseUrl.trim() === baseUrl.trim() &&
+      activeEndpoint.requiresApiKey === requiresApiKey
+  );
+  const canReuseVoiceHostKey = Boolean(
+    voiceEndpoint &&
+      hasVoiceApiKey &&
+      !voiceApiKeyDraft.trim() &&
+      voiceEndpoint.providerId === (voiceProviderId || GEMINI_LIVE_TEMPLATE.id) &&
+      voiceEndpoint.baseUrl.trim() === voiceBaseUrl.trim() &&
+      (voiceEndpoint.wsBaseUrl ?? '').trim() === voiceWsBaseUrl.trim()
+  );
   const busyText = testingText || savingText;
   const submitText = async (test: boolean) => {
     if (textRequest.current || busyText) return;
@@ -850,6 +905,154 @@ export default function SettingsScreen(): React.JSX.Element {
     }
   };
 
+  const openVoiceQuickModelPicker = () => {
+    if (!configured || !voiceEndpoint) {
+      showToast('请先连接 Google 语音或填写语音密钥。', 'warning');
+      return;
+    }
+    setModelPickerTarget('voice_quick');
+  };
+
+  const openVoiceFormModelPicker = () => {
+    const cleanUrl = voiceBaseUrl.trim();
+    if (!cleanUrl) {
+      showToast('请先填写 Gemini Live Base URL。', 'warning');
+      return;
+    }
+    if (voiceDestination.issue) {
+      showToast(voiceDestination.issue, 'warning');
+      return;
+    }
+    if (!canReuseVoiceHostKey && !voiceApiKeyDraft.trim()) {
+      showToast('请先填写语音 API 密钥后再获取可用模型。', 'warning');
+      return;
+    }
+    setModelPickerTarget('voice_form');
+  };
+
+  const openTextFormModelPicker = () => {
+    const cleanUrl = baseUrl.trim();
+    const draftKey = apiKeyDraft.trim();
+    const issue = serviceAddressIssue(
+      cleanUrl,
+      'text',
+      requiresApiKey || Boolean(draftKey) || canReuseTextHostKey
+    );
+    if (issue) {
+      showToast(issue, 'warning');
+      return;
+    }
+    if (requiresApiKey && !canReuseTextHostKey && !draftKey) {
+      showToast('请先填写该服务的 API 密钥后再获取可用模型。', 'warning');
+      return;
+    }
+    setModelPickerTarget('text_form');
+  };
+
+  const modelPickerCanApplyDirectly =
+    modelPickerTarget === 'voice_quick'
+      ? Boolean(voiceEndpoint)
+      : modelPickerTarget === 'voice_form'
+        ? Boolean(canReuseVoiceHostKey && voiceEndpoint)
+        : modelPickerTarget === 'text_form'
+          ? Boolean(canReuseTextHostKey && activeEndpoint)
+          : false;
+
+  const modelPickerHost = useMemo(() => {
+    const rawUrl =
+      modelPickerTarget === 'voice_quick'
+        ? voiceEndpoint?.baseUrl ?? ''
+        : modelPickerTarget === 'voice_form'
+          ? voiceBaseUrl
+          : modelPickerTarget === 'text_form'
+            ? baseUrl
+            : '';
+    try {
+      return rawUrl.trim() ? new URL(rawUrl.trim()).host : '';
+    } catch {
+      return '';
+    }
+  }, [modelPickerTarget, voiceEndpoint?.baseUrl, voiceBaseUrl, baseUrl]);
+
+  const loadModelsForPicker = (signal: AbortSignal) => {
+    if (modelPickerTarget === 'voice_quick' && voiceEndpoint) {
+      return listAvailableModels({
+        channel: 'voice',
+        endpointId: voiceEndpoint.id,
+        providerId: voiceEndpoint.providerId,
+        baseUrl: voiceEndpoint.baseUrl,
+        wsBaseUrl: voiceEndpoint.wsBaseUrl ?? '',
+        requiresApiKey: voiceEndpoint.requiresApiKey,
+        signal,
+      });
+    }
+    if (modelPickerTarget === 'voice_form') {
+      const draftKey = voiceApiKeyDraft.trim();
+      return listAvailableModels({
+        channel: 'voice',
+        providerId: voiceProviderId || GEMINI_LIVE_TEMPLATE.id,
+        baseUrl: voiceBaseUrl.trim(),
+        wsBaseUrl: voiceWsBaseUrl.trim(),
+        requiresApiKey: true,
+        ...(canReuseVoiceHostKey && voiceEndpoint && !draftKey
+          ? { endpointId: voiceEndpoint.id }
+          : { apiKey: draftKey || null }),
+        signal,
+      });
+    }
+    const draftKey = apiKeyDraft.trim();
+    return listAvailableModels({
+      channel: 'text',
+      providerId,
+      baseUrl: baseUrl.trim(),
+      requiresApiKey,
+      ...(canReuseTextHostKey && activeEndpoint && !draftKey
+        ? { endpointId: activeEndpoint.id }
+        : { apiKey: draftKey || null }),
+      signal,
+    });
+  };
+
+  const applyPickedModel = async (pickedModelId: string) => {
+    if (modelPickerTarget === 'voice_quick' && voiceEndpoint) {
+      await switchEndpointModel({
+        endpointId: voiceEndpoint.id,
+        channel: 'voice',
+        model: pickedModelId,
+      });
+      setVoiceModelName(pickedModelId);
+      return;
+    }
+    if (modelPickerTarget === 'voice_form') {
+      if (canReuseVoiceHostKey && voiceEndpoint) {
+        await switchEndpointModel({
+          endpointId: voiceEndpoint.id,
+          channel: 'voice',
+          model: pickedModelId,
+        });
+        setVoiceModelName(pickedModelId);
+        return;
+      }
+      setVoiceModelName(pickedModelId);
+      showToast(`已填入语音模型 ${pickedModelId}，点击「保存语音设置」后生效`, 'info');
+      return;
+    }
+    if (modelPickerTarget === 'text_form') {
+      clearConnectionTestStatus();
+      if (canReuseTextHostKey && activeEndpoint) {
+        await switchEndpointModel({
+          endpointId: activeEndpoint.id,
+          channel: 'text',
+          model: pickedModelId,
+        });
+        setModelName(pickedModelId);
+        return;
+      }
+      setModelName(pickedModelId);
+      showToast(`已填入文字模型 ${pickedModelId}，点击「验证并保存」或「仅保存」后生效`, 'info');
+    }
+  };
+
   const handleSaveVoiceOnly = async () => {
     const cleanUrl = voiceBaseUrl.trim();
     const cleanWs = voiceWsBaseUrl.trim();
@@ -915,6 +1118,8 @@ export default function SettingsScreen(): React.JSX.Element {
   // ---- 板块 2：声音与朗读入口摘要（完整配置已独立至 /speech-settings） ----
   const selectedGeminiVoiceName =
     voicePreferences.geminiVoiceName ?? DEFAULT_GEMINI_LIVE_VOICE;
+  const selectedCustomLiveVoiceId =
+    voicePreferences.geminiLiveVoiceId?.trim() || null;
   const autoMatchRoleVoice = voicePreferences.autoMatchRoleVoice === true;
   const autoSpeakReplies = voicePreferences.autoSpeakReplies !== false;
   const selectedTtsRate = normalizeTtsRate(voicePreferences.ttsRate);
@@ -923,8 +1128,12 @@ export default function SettingsScreen(): React.JSX.Element {
       selectedTtsRate === 1
         ? '1.0x'
         : `${Number(selectedTtsRate.toFixed(2))}x`;
+    const activeVoiceLabel = selectedCustomLiveVoiceId
+      ? `${selectedCustomLiveVoiceId}（${getVoicePaletteEntry(selectedCustomLiveVoiceId)[0]}）`
+      : GEMINI_LIVE_VOICE_OPTIONS.find(voice => voice.id === selectedGeminiVoiceName)?.label ??
+        '默认音色';
     const parts = [
-      GEMINI_LIVE_VOICE_OPTIONS.find(voice => voice.id === selectedGeminiVoiceName)?.label ?? '默认音色',
+      activeVoiceLabel,
       rateLabel,
       autoMatchRoleVoice ? '自动匹配角色' : '固定音色',
     ];
@@ -933,6 +1142,7 @@ export default function SettingsScreen(): React.JSX.Element {
     }
     return parts.join('  ·  ');
   }, [
+    selectedCustomLiveVoiceId,
     selectedGeminiVoiceName,
     selectedTtsRate,
     autoMatchRoleVoice,
@@ -943,6 +1153,7 @@ export default function SettingsScreen(): React.JSX.Element {
 
   const handleSelectBookSourceForEdit = (source: BookSourceSummary) => {
     clearBookSourceTestStatus();
+    setSourceMediaTab(resolveSourceMediaKind(source));
     setEditingBookSourceId(source.id);
     setBookSourceName(source.name);
     setBookSourceUrl(source.catalogUrl);
@@ -950,23 +1161,112 @@ export default function SettingsScreen(): React.JSX.Element {
     setBookSourceUsername(source.username ?? '');
     setBookSourceSecretDraft('');
     setShowBookSourceSecret(false);
+    setCustomSourceFormOpen(true);
   };
 
-  const handleStartNewBookSource = () => {
+  const handleStartNewBookSource = (kind = sourceMediaTab) => {
     clearBookSourceTestStatus();
     setEditingBookSourceId(null);
     setBookSourceName('');
     setBookSourceUrl('');
-    setBookSourceAuthType('bearer');
+    setBookSourceAuthType(kind === 'video' ? 'none' : 'bearer');
     setBookSourceUsername('');
     setBookSourceSecretDraft('');
     setShowBookSourceSecret(false);
   };
 
+  const handleQuickAddCuratedPreset = async (preset: CuratedSourcePreset) => {
+    if (addingPresetId || savingBookSource) return;
+    // 自建模板先填入表单供用户替换域名和账密，并自动关闭源市场弹窗展开表单
+    if (preset.adapterStatus === 'template') {
+      setEditingBookSourceId(null);
+      setBookSourceName(preset.name);
+      setBookSourceUrl(preset.catalogUrl);
+      setBookSourceAuthType(preset.authType);
+      setBookSourceUsername('');
+      setBookSourceSecretDraft('');
+      setShowBookSourceSecret(false);
+      clearBookSourceTestStatus();
+      setSourceMarketOpen(false);
+      setCustomSourceFormOpen(true);
+      showToast(
+        preset.hint || `已填入「${preset.name}」模板，请补充服务器地址后保存`,
+        'info'
+      );
+      return;
+    }
+    if (preset.adapterStatus !== 'ready') return;
+
+    const existingSame = bookSources.find((s) =>
+      resolveSourceMediaKind(s) === preset.mediaKind && s.catalogUrl.trim() === preset.catalogUrl.trim()
+    );
+    if (existingSame?.enabled) {
+      if (getVideoSourceAccess(existingSame).canBrowse) {
+        setSourceMarketOpen(false);
+        router.push({ pathname: '/video', params: { sourceId: existingSame.id } } as Href);
+      } else if (resolveSourceMediaKind(existingSame) !== 'video') {
+        await handleActivateBookSource(existingSame);
+      } else {
+        showToast(`影视源「${preset.name}」已在你的收藏列表中`, 'info');
+      }
+      return;
+    }
+
+    setAddingPresetId(preset.id);
+    try {
+      if (preset.mediaKind === 'video') {
+        if (existingSame && !getVideoSourceAccess(existingSame).canBrowse) {
+          showToast('已有同地址的片源配置，请检查认证方式。', 'warning');
+          return;
+        }
+        const { items } = await fetchVideoSourceCatalog({
+          catalogUrl: preset.catalogUrl,
+          page: 1,
+          adultSource: preset.adult,
+        });
+        if (items.length === 0) {
+          showToast('该片源暂时没有返回片单，可以稍后重试或换源。', 'warning');
+          return;
+        }
+        const saved = await saveBookSource({
+          ...(existingSame ? { id: existingSame.id } : {}),
+          name: existingSame?.name ?? preset.name,
+          catalogUrl: preset.catalogUrl,
+          mediaKind: 'video',
+          authType: preset.authType,
+          enabled: true,
+        });
+        if (saved) {
+          showToast(`已添加影视源「${saved.name}」，可在影视页浏览`, 'success');
+        }
+        return;
+      }
+      const saved = existingSame ?? await saveBookSource({
+        name: preset.name,
+        catalogUrl: preset.catalogUrl,
+        mediaKind: preset.mediaKind,
+        authType: preset.authType,
+        enabled: false,
+      });
+      if (!saved) return;
+      const catalog = await loadBookSourceCatalog(saved.id, { forceRefresh: true });
+      if (!catalog) return;
+      if (catalog.books.length === 0) {
+        showToast('该来源暂时没有返回目录，可以稍后重试或换源。', 'warning');
+        return;
+      }
+      await handleActivateBookSource(saved);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '暂时无法加载该来源，请稍后重试。', 'warning');
+    } finally {
+      setAddingPresetId(null);
+    }
+  };
+
   const handleActivateBookSource = async (source: BookSourceSummary) => {
     clearBookSourceTestStatus();
     if (!source.enabled) {
-      await saveBookSource({
+      const saved = await saveBookSource({
         id: source.id,
         name: source.name,
         catalogUrl: source.catalogUrl,
@@ -976,6 +1276,7 @@ export default function SettingsScreen(): React.JSX.Element {
           : {}),
         enabled: true,
       });
+      if (!saved) return;
     }
     selectBookSource(source.id);
     showToast(`已设为当前启用书源：「${source.name}」`, 'success');
@@ -984,7 +1285,7 @@ export default function SettingsScreen(): React.JSX.Element {
   const handleTestBookSource = async () => {
     const cleanUrl = bookSourceUrl.trim();
     if (!cleanUrl) {
-      showToast('请先填写书源目录地址（catalog.json URL）', 'warning');
+      showToast('请先填写书源目录地址（catalog.json 或 OPDS URL）', 'warning');
       return;
     }
 
@@ -1025,12 +1326,13 @@ export default function SettingsScreen(): React.JSX.Element {
   const handleSaveBookSource = async () => {
     const cleanName = bookSourceName.trim();
     const cleanUrl = bookSourceUrl.trim();
+    const mediaKind = editingBookSource ? resolveSourceMediaKind(editingBookSource) : sourceMediaTab;
     if (!cleanName) {
-      showToast('请填写书源名称（例如「我的在线书架」）', 'warning');
+      showToast('请填写来源名称', 'warning');
       return;
     }
     if (!cleanUrl) {
-      showToast('请填写书源目录地址（catalog.json URL）', 'warning');
+      showToast('请填写来源目录地址', 'warning');
       return;
     }
 
@@ -1050,10 +1352,13 @@ export default function SettingsScreen(): React.JSX.Element {
         ...(editingBookSource ? { id: editingBookSource.id } : {}),
         name: cleanName,
         catalogUrl: cleanUrl,
+        mediaKind,
         authType: bookSourceAuthType,
         ...(cleanUsername !== undefined ? { username: cleanUsername } : {}),
         ...(cleanSecret !== undefined ? { secret: cleanSecret } : {}),
-        enabled: true,
+        enabled: editingBookSource?.enabled ?? (
+          mediaKind !== 'video' || getVideoSourceAccess({ catalogUrl: cleanUrl, authType: bookSourceAuthType, mediaKind }).canBrowse
+        ),
       });
 
       if (saved) {
@@ -1428,6 +1733,9 @@ export default function SettingsScreen(): React.JSX.Element {
   const useNativeDriver = Platform.OS !== 'web';
 
   const [activeCabin, setActiveCabin] = useState<0 | 1 | 2 | 3>(tab);
+  const hasAppUpdateAvailable = useAppStore(
+    (s) => s.updateCheckStatus === 'available' && s.updateRelease !== null
+  );
   const [segTrackWidth, setSegTrackWidth] = useState(0);
   const cabinScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(
     null
@@ -1700,7 +2008,23 @@ export default function SettingsScreen(): React.JSX.Element {
         </View>
 
         <View style={styles.formField}>
-          <Text style={styles.formLabel}>文字模型名称</Text>
+          <View style={styles.fieldLabelRow}>
+            <Text style={styles.formLabel}>文字模型名称</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="获取可用文字模型"
+              disabled={busyText}
+              onPress={openTextFormModelPicker}
+              style={({ pressed }) => [
+                styles.modelFetchChip,
+                busyText && styles.btnDisabled,
+                pressed && { opacity: 0.78 },
+              ]}
+            >
+              <RefreshIcon size={11} color={PINE_GREEN} />
+              <Text style={styles.modelFetchChipText}>获取可用模型</Text>
+            </Pressable>
+          </View>
           <TextInput
             value={modelName}
             editable={!busyText}
@@ -1809,7 +2133,7 @@ export default function SettingsScreen(): React.JSX.Element {
         ) : (
           <View style={styles.noticeBox}>
             <Text style={styles.noticeText}>
-              {Platform.OS === 'web' ? '网页密钥仅在本次打开时有效。' : '密钥保存在设备安全存储中。'}连接测试只发送固定短句，验证通过后保存。备份不含密钥。
+              {Platform.OS === 'web' ? '网页预览密钥保存在当前浏览器中，刷新不丢失，随时可清除。' : '密钥保存在设备安全存储中。'}连接测试只发送固定短句，验证通过后保存。备份不含密钥。
             </Text>
           </View>
         )}
@@ -1915,6 +2239,30 @@ export default function SettingsScreen(): React.JSX.Element {
           </View>
           <Badge label={configured ? '已配置' : '待连接'} tone={configured ? 'sage' : 'neutral'} />
         </View>
+        {configured && voiceEndpoint ? (
+          <View style={styles.modelBar}>
+            <View style={styles.modelBarCopy}>
+              <Text style={styles.modelBarLabel}>当前实时语音模型</Text>
+              <Text style={styles.modelBarValue} numberOfLines={1} ellipsizeMode="middle">
+                {voiceEndpoint.model}
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="获取可用实时语音模型并切换"
+              disabled={checking || savingVoice}
+              onPress={openVoiceQuickModelPicker}
+              style={({ pressed }) => [
+                styles.modelFetchChip,
+                (checking || savingVoice) && styles.btnDisabled,
+                pressed && { opacity: 0.78 },
+              ]}
+            >
+              <RefreshIcon size={11} color={PINE_GREEN} />
+              <Text style={styles.modelFetchChipText}>获取并切换</Text>
+            </Pressable>
+          </View>
+        ) : null}
         <Text style={styles.cardSubtitle}>
           {configured
             ? '通话会发送麦克风声音和你选中的书摘。检查连接时不会打开麦克风。'
@@ -1984,13 +2332,29 @@ export default function SettingsScreen(): React.JSX.Element {
             voiceDestination.issue && { color: '#A73A25' }]}>
             {voiceDestination.issue || `通话音频和语音密钥将发送给 ${voiceDestination.host}`}
           </Text>
-          <Text style={styles.formLabel}>实时语音模型名称</Text>
+          <View style={styles.fieldLabelRow}>
+            <Text style={styles.formLabel}>实时语音模型名称</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="获取可用实时语音模型"
+              disabled={savingVoice || removingVoice}
+              onPress={openVoiceFormModelPicker}
+              style={({ pressed }) => [
+                styles.modelFetchChip,
+                (savingVoice || removingVoice) && styles.btnDisabled,
+                pressed && { opacity: 0.78 },
+              ]}
+            >
+              <RefreshIcon size={11} color={PINE_GREEN} />
+              <Text style={styles.modelFetchChipText}>获取可用模型</Text>
+            </Pressable>
+          </View>
           <TextInput
             value={voiceModelName}
             onChangeText={value => { setVoiceModelName(value); setVoiceApiKeyDraft(''); setShowVoiceKey(false); }}
             autoCapitalize="none"
             autoCorrect={false}
-            placeholder="gemini-3.1-flash-live-preview"
+            placeholder="gemini-4-live"
             placeholderTextColor="#9AA29C"
             style={[styles.textInput, styles.monoInput, webInputNoOutline]}
           />
@@ -2115,18 +2479,36 @@ export default function SettingsScreen(): React.JSX.Element {
     </View>
   );
 
-  // ---- 舱 2：书源（私有在线书源管理） ----
-  const renderBookSourceCabin = () => (
+  // ---- 舱 2：书源（书籍 / 漫画 / 影视三大主源 + 精选公开源库 + 自定义表单） ----
+  const renderBookSourceCabin = () => {
+    const activeTabMeta =
+      MEDIA_KIND_TABS.find((t) => t.key === sourceMediaTab) ?? MEDIA_KIND_TABS[0]!;
+    const configuredInTab = bookSources.filter(
+      (s) => resolveSourceMediaKind(s) === sourceMediaTab
+    );
+    const tabPresets = getCuratedPresetsByMediaKind(sourceMediaTab);
+    const sourceKindLabel = sourceMediaTab === 'video' ? '影视源' : sourceMediaTab === 'comic' ? '漫画源' : '书源';
+    const bookCountTotal = bookSources.filter(
+      (s) => resolveSourceMediaKind(s) === 'book'
+    ).length;
+    const comicCountTotal = bookSources.filter(
+      (s) => resolveSourceMediaKind(s) === 'comic'
+    ).length;
+    const videoCountTotal = bookSources.filter(
+      (s) => resolveSourceMediaKind(s) === 'video'
+    ).length;
+
+    return (
     <View style={styles.cabinStack}>
       <View style={styles.silkCard}>
         <View style={styles.cardHeadRow}>
           <View style={styles.cardTitleGroup}>
             <View style={styles.voiceTitleRow}>
               <BookIcon size={16} color={PINE_GREEN} />
-              <Text style={styles.cardTitle}>我的书源</Text>
+              <Text style={styles.cardTitle}>内容主源库</Text>
             </View>
             <Text style={styles.cardSubtitle}>
-              连接自己的在线目录，按需添加到书架
+              管理书籍、漫画和影视源，可从源市场添加，也可填写自定义地址。
             </Text>
           </View>
           <View
@@ -2145,28 +2527,113 @@ export default function SettingsScreen(): React.JSX.Element {
                   : styles.miniStatusTextMuted,
               ]}
             >
-              {bookSources.length > 0 ? `已配 ${bookSources.length} 个` : '未配置'}
+              {bookSources.length > 0
+                ? `书 ${bookCountTotal} · 漫 ${comicCountTotal} · 影 ${videoCountTotal}`
+                : '未配置'}
             </Text>
           </View>
         </View>
 
-        {/* 已配置书源列表 */}
-        {bookSources.length === 0 ? null : (
+        {/* 书籍、漫画和影视源切换 */}
+        <View style={styles.mediaKindTabRow}>
+          {MEDIA_KIND_TABS.map((tab) => {
+            const active = sourceMediaTab === tab.key;
+            const count = getCuratedPresetsByMediaKind(tab.key).length;
+            return (
+              <Pressable
+                key={tab.key}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                onPress={() => {
+                  setSourceMediaTab(tab.key);
+                  setPresetCategoryFilter('all');
+                  setPresetSearchQuery('');
+                  setCustomSourceFormOpen(false);
+                  if (tab.key !== sourceMediaTab) handleStartNewBookSource(tab.key);
+                }}
+                style={({ pressed }) => [
+                  styles.mediaKindTabBtn,
+                  active && styles.mediaKindTabBtnActive,
+                  pressed && { opacity: 0.85 },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.mediaKindTabLabel,
+                    active && styles.mediaKindTabLabelActive,
+                  ]}
+                >
+                  {tab.label}
+                </Text>
+                <Text
+                  style={[
+                    styles.mediaKindTabMeta,
+                    active && styles.mediaKindTabMetaActive,
+                  ]}
+                >
+                  {count > 0 ? `${count} 精选` : tab.badge}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {/* 当前主源说明横幅 */}
+        <View
+          style={[
+            styles.mediaKindBanner,
+            sourceMediaTab === 'book' || sourceMediaTab === 'comic'
+              ? styles.mediaKindBannerBook
+              : styles.mediaKindBannerFuture,
+          ]}
+        >
+          <View style={styles.mediaKindBannerTop}>
+            <Text
+              style={[
+                styles.mediaKindBannerTitle,
+                sourceMediaTab === 'book' || sourceMediaTab === 'comic'
+                  ? styles.mediaKindBannerTitleBook
+                  : styles.mediaKindBannerTitleFuture,
+              ]}
+            >
+              {activeTabMeta.label} · {activeTabMeta.badge}
+            </Text>
+            {sourceMediaTab === 'book' || sourceMediaTab === 'comic' ? (
+              <Text style={styles.mediaKindBannerStat}>
+                已配 {configuredInTab.length} 个
+              </Text>
+            ) : (
+              <Text style={styles.mediaKindBannerStat}>
+                已收藏 {configuredInTab.length} 个
+              </Text>
+            )}
+          </View>
+          <Text style={styles.mediaKindBannerDesc}>{activeTabMeta.subtitle}</Text>
+        </View>
+
+        {/* 已配置源列表（按当前主源过滤：书籍 / 漫画 / 影视均支持收藏与管理） */}
+        {configuredInTab.length > 0 ? (
           <View style={styles.bookSourceList}>
-            {bookSources.map((source) => {
-              const isActive = source.id === activeBookSourceId;
+            {configuredInTab.map((source) => {
+              const videoAccess = getVideoSourceAccess(source);
+              const quality = getCuratedVideoQuality(source);
+              const isRetired = isUnavailableCuratedSource(source);
+              const canUseBookSource = sourceMediaTab !== 'video' && !isRetired;
+              const isActive = canUseBookSource && source.id === activeBookSourceId;
               const isEditing = source.id === editingBookSource?.id;
               const isRefreshing = refreshingSourceId === source.id;
               const matchedCovers = countMatchedCoversForSource(source.id);
               const syncTime = formatBookSourceSyncTime(source.lastSyncedAt);
               const syncSummary =
-                typeof source.lastBookCount === 'number' && syncTime
-                  ? `${source.lastBookCount} 本 · ${syncTime}`
-                  : typeof source.lastBookCount === 'number'
-                    ? `${source.lastBookCount} 本`
-                    : syncTime
-                      ? `同步 ${syncTime}`
-                      : '尚未同步';
+                sourceMediaTab === 'video'
+                  ? videoAccess.canBrowse ? '可浏览片单' : '仅收藏'
+                  : typeof source.lastBookCount === 'number' && syncTime
+                    ? `${source.lastBookCount} ${sourceMediaTab === 'comic' ? '部' : '本'} · ${syncTime}`
+                    : typeof source.lastBookCount === 'number'
+                      ? `${source.lastBookCount} ${sourceMediaTab === 'comic' ? '部' : '本'}`
+                      : syncTime
+                        ? `同步 ${syncTime}`
+                        : '尚未同步';
 
               return (
                 <View
@@ -2180,7 +2647,7 @@ export default function SettingsScreen(): React.JSX.Element {
                   <Pressable
                     onPress={() => handleSelectBookSourceForEdit(source)}
                     accessibilityRole="button"
-                    accessibilityLabel={`编辑书源 ${source.name}`}
+                    accessibilityLabel={`编辑源 ${source.name}`}
                     style={styles.bookSourceItemHeader}
                   >
                     <View style={styles.bookSourceTitleRow}>
@@ -2192,6 +2659,32 @@ export default function SettingsScreen(): React.JSX.Element {
                         {source.name}
                       </Text>
                       <View style={styles.bookSourceStatusRow}>
+                        {sourceMediaTab === 'comic' ? (
+                          <View style={styles.amberTinyTag}>
+                            <Text style={styles.amberTinyTagText}>漫画源</Text>
+                          </View>
+                        ) : sourceMediaTab === 'video' ? (
+                          <View style={styles.amberTinyTag}>
+                            <Text style={styles.amberTinyTagText}>影视源</Text>
+                          </View>
+                        ) : null}
+                        {quality ? (
+                          <View style={styles.pineTinyTag}>
+                            <Text style={styles.pineTinyTagText}>
+                              {quality === 'premium' ? '优质' : '高清'}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {isRetired ? (
+                          <View style={styles.neutralTinyTag}>
+                            <Text style={styles.neutralTinyTagText}>已退出精选</Text>
+                          </View>
+                        ) : null}
+                        {videoAccess.adult || isAdultCuratedSource(source) ? (
+                          <View style={styles.amberTinyTag}>
+                            <Text style={styles.amberTinyTagText}>18+</Text>
+                          </View>
+                        ) : null}
                         {isActive ? (
                           <View style={styles.pineTinyTag}>
                             <Text style={styles.pineTinyTagText}>当前启用</Text>
@@ -2223,16 +2716,12 @@ export default function SettingsScreen(): React.JSX.Element {
                         <View style={styles.pineTinyTag}>
                           <Text style={styles.pineTinyTagText}>已存密钥</Text>
                         </View>
-                      ) : source.authType === 'none' ? (
-                        <View style={styles.neutralTinyTag}>
-                          <Text style={styles.neutralTinyTagText}>免密</Text>
-                        </View>
-                      ) : (
+                      ) : source.authType !== 'none' ? (
                         <View style={styles.amberTinyTag}>
                           <Text style={styles.amberTinyTagText}>未填密钥</Text>
                         </View>
-                      )}
-                      {matchedCovers > 0 ? (
+                      ) : null}
+                      {sourceMediaTab === 'book' && matchedCovers > 0 ? (
                         <View style={styles.pineTinyTag}>
                           <Text style={styles.pineTinyTagText}>
                             书封 {matchedCovers}
@@ -2248,20 +2737,32 @@ export default function SettingsScreen(): React.JSX.Element {
                   </Pressable>
 
                   <View style={styles.bookSourceItemActions}>
-                    <Pressable
-                      onPress={() => void handleRefreshBookSourceCatalog(source)}
-                      disabled={isRefreshing || bookSourceLoading}
-                      accessibilityRole="button"
-                      style={({ pressed }) => [
-                        styles.xsSilkBtn,
-                        pressed && { opacity: 0.72 },
-                      ]}
-                    >
-                      <RefreshIcon size={11} color={PINE_GREEN} />
-                      <Text style={styles.xsSilkBtnText}>
-                        {isRefreshing ? '刷新中…' : '刷新目录'}
-                      </Text>
-                    </Pressable>
+                    {videoAccess.canBrowse ? (
+                      <Pressable
+                        onPress={() => router.push({ pathname: '/video', params: { sourceId: source.id } } as Href)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`浏览 ${source.name} 的片单`}
+                        style={styles.xsPineBtn}
+                      >
+                        <Text style={styles.xsPineBtnText}>看片单</Text>
+                      </Pressable>
+                    ) : null}
+                    {canUseBookSource ? (
+                      <Pressable
+                        onPress={() => void handleRefreshBookSourceCatalog(source)}
+                        disabled={isRefreshing || bookSourceLoading}
+                        accessibilityRole="button"
+                        style={({ pressed }) => [
+                          styles.xsSilkBtn,
+                          pressed && { opacity: 0.72 },
+                        ]}
+                      >
+                        <RefreshIcon size={11} color={PINE_GREEN} />
+                        <Text style={styles.xsSilkBtnText}>
+                          {isRefreshing ? '刷新中…' : '刷新目录'}
+                        </Text>
+                      </Pressable>
+                    ) : null}
                     <Pressable
                       onPress={() => handleSelectBookSourceForEdit(source)}
                       accessibilityRole="button"
@@ -2280,7 +2781,7 @@ export default function SettingsScreen(): React.JSX.Element {
                         {isEditing ? '正在编辑' : '编辑'}
                       </Text>
                     </Pressable>
-                    {!isActive ? (
+                    {canUseBookSource && !isActive ? (
                       <Pressable
                         onPress={() => void handleActivateBookSource(source)}
                         accessibilityRole="button"
@@ -2307,50 +2808,146 @@ export default function SettingsScreen(): React.JSX.Element {
               );
             })}
           </View>
-        )}
+        ) : null}
 
-        {/* 添加 / 编辑书源表单 */}
+        {/* 方案 A：源市场入口卡 + 手动自定义添加折叠卡（书籍 / 漫画 / 影视三主源统一体验） */}
+        <>
+          <View style={styles.formSectionDivider} />
+          <View style={styles.sourceActionCardsRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                sourceMediaTab === 'comic'
+                  ? `打开精选漫画源市场（共 ${tabPresets.length} 个）`
+                  : sourceMediaTab === 'video'
+                    ? `打开精选影视源市场（共 ${tabPresets.length} 个）`
+                    : `打开精选书籍源市场（共 ${tabPresets.length} 个）`
+              }
+              onPress={() => {
+                setPresetCategoryFilter('all');
+                setPresetSearchQuery('');
+                setSourceMarketOpen(true);
+              }}
+              style={({ pressed }) => [
+                styles.sourceEntryCard,
+                styles.sourceEntryCardPrimary,
+                pressed && { opacity: 0.85 },
+              ]}
+            >
+              <View style={styles.sourceEntryCardCopy}>
+                <Text style={styles.sourceEntryCardTitle} numberOfLines={1}>
+                  {sourceMediaTab === 'comic'
+                    ? `浏览精选漫画源市场（${tabPresets.length} 个）`
+                    : sourceMediaTab === 'video'
+                      ? `浏览精选影视源市场（${tabPresets.length} 个）`
+                      : `浏览精选书籍源市场（${tabPresets.length} 个）`}
+                </Text>
+                <Text style={styles.sourceEntryCardDesc} numberOfLines={1}>
+                  {sourceMediaTab === 'comic'
+                    ? 'MangaDex 中/日/韩漫、开源全彩漫、极客条漫一键加入'
+                    : sourceMediaTab === 'video'
+                      ? '中文影视、18+ 目录、公开电视及自建模板'
+                      : '中文书库、轻小说、经典与学术源'}
+                </Text>
+              </View>
+              <View style={styles.sourceEntryCtaPill}>
+                <Text style={styles.sourceEntryCtaPillText}>去挑选</Text>
+              </View>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                customSourceFormOpen || editingBookSource
+                  ? '收起自定义添加表单'
+                  : '展开手动添加自定义源表单'
+              }
+              onPress={() => {
+                if (customSourceFormOpen && editingBookSource) {
+                  handleStartNewBookSource();
+                  setCustomSourceFormOpen(false);
+                } else {
+                  setCustomSourceFormOpen((v) => !v);
+                }
+              }}
+              style={({ pressed }) => [
+                styles.sourceEntryCard,
+                (customSourceFormOpen || Boolean(editingBookSource)) &&
+                  styles.sourceEntryCardActive,
+                pressed && { opacity: 0.85 },
+              ]}
+            >
+              <View style={styles.sourceEntryCardCopy}>
+                <Text style={styles.sourceEntryCardTitle} numberOfLines={1}>
+                  {editingBookSource
+                    ? `正在编辑：${editingBookSource.name}`
+                    : '手动添加自定义源 / NAS 自建'}
+                </Text>
+                <Text style={styles.sourceEntryCardDesc} numberOfLines={1}>
+                  {sourceMediaTab === 'comic'
+                    ? '支持 Komga / Kavita / OPDS CBZ / MangaDex / RSS'
+                    : sourceMediaTab === 'video'
+                      ? '可浏览公开 MacCMS，也可收藏其他格式'
+                      : '支持 Calibre-Web / Kavita / OPDS / catalog.json'}
+                </Text>
+              </View>
+              <Text style={styles.sourceEntryToggleText}>
+                {customSourceFormOpen || editingBookSource ? '收起' : '展开'}
+              </Text>
+            </Pressable>
+          </View>
+        </>
+
+        {/* 添加 / 编辑自定义源表单（默认折叠，点「手动添加」或「编辑」时展开） */}
+        {customSourceFormOpen || Boolean(editingBookSource) ? (
+        <>
         <View style={styles.formSectionDivider} />
 
         <View style={styles.bookSourceFormHead}>
           <Text style={styles.bookSourceFormTitle}>
             {editingBookSource
-              ? `编辑书源：${editingBookSource.name}`
-              : '添加书源'}
+              ? `编辑${sourceKindLabel}：${editingBookSource.name}`
+              : `自定义添加${sourceKindLabel}`}
           </Text>
           {editingBookSource ? (
             <GhostButton
-              label="新建书源"
+              label={`新建${sourceKindLabel}`}
               tone="warm"
               icon={<PlusIcon size={12} color={DAWN_DEEP} />}
-              onPress={handleStartNewBookSource}
+              onPress={() => handleStartNewBookSource()}
             />
           ) : (
-            <Text style={styles.fieldHintMuted}>支持 catalog.json</Text>
+            <Text style={styles.fieldHintMuted}>
+              {sourceMediaTab === 'comic'
+                ? '支持 OPDS / MangaDex API / RSS / Komga / Kavita'
+                : sourceMediaTab === 'video'
+                  ? '播放适配公开 MacCMS JSON 中的直连线路'
+                  : '支持 catalog.json / OPDS 1.2 & 2.0 / Atom'}
+            </Text>
           )}
         </View>
 
         <View style={styles.formField}>
-          <Text style={styles.formLabel}>书源名称</Text>
+          <Text style={styles.formLabel}>{sourceKindLabel}名称</Text>
           <TextInput
             value={bookSourceName}
-            accessibilityLabel="书源名称"
+            accessibilityLabel={`${sourceKindLabel}名称`}
             onChangeText={(text) => {
               setBookSourceName(text);
               clearBookSourceTestStatus();
             }}
             autoCorrect={false}
-            placeholder="我的在线书架"
+            placeholder={sourceMediaTab === 'video' ? '我的影视源' : '我的在线书架'}
             placeholderTextColor="#9AA29C"
             style={[styles.textInput, webInputNoOutline]}
           />
         </View>
 
         <View style={styles.formField}>
-          <Text style={styles.formLabel}>书源目录地址（catalog.json URL）</Text>
+          <Text style={styles.formLabel}>{sourceKindLabel}目录地址</Text>
           <TextInput
             value={bookSourceUrl}
-            accessibilityLabel="书源目录地址"
+            accessibilityLabel={`${sourceKindLabel}目录地址`}
             onChangeText={(text) => {
               setBookSourceUrl(text);
               setBookSourceSecretDraft('');
@@ -2360,7 +2957,9 @@ export default function SettingsScreen(): React.JSX.Element {
             autoCapitalize="none"
             autoCorrect={false}
             keyboardType="url"
-            placeholder="https://books.example.com/catalog.json"
+            placeholder={sourceMediaTab === 'video'
+              ? 'https://example.com/api.php/provide/vod/'
+              : 'https://books.example.com/catalog.json 或 .../opds'}
             placeholderTextColor="#9AA29C"
             style={[styles.textInput, styles.monoInput, webInputNoOutline]}
           />
@@ -2537,26 +3136,28 @@ export default function SettingsScreen(): React.JSX.Element {
         ) : null}
 
         <View style={styles.actionRow}>
-          <Pressable
-            onPress={() => void handleTestBookSource()}
-            disabled={
-              testingBookSource || savingBookSource || clearingBookSourceSecret
-            }
-            accessibilityRole="button"
-            style={({ pressed }) => [
-              styles.silkBtn,
-              styles.flex1,
-              (testingBookSource ||
-                savingBookSource ||
-                clearingBookSourceSecret) &&
-                styles.btnDisabled,
-              pressed && { transform: [{ scale: 0.97 }] },
-            ]}
-          >
-            <Text style={styles.silkBtnText}>
-              {testingBookSource ? '测试中…' : '测试连接'}
-            </Text>
-          </Pressable>
+          {sourceMediaTab === 'book' || sourceMediaTab === 'comic' ? (
+            <Pressable
+              onPress={() => void handleTestBookSource()}
+              disabled={
+                testingBookSource || savingBookSource || clearingBookSourceSecret
+              }
+              accessibilityRole="button"
+              style={({ pressed }) => [
+                styles.silkBtn,
+                styles.flex1,
+                (testingBookSource ||
+                  savingBookSource ||
+                  clearingBookSourceSecret) &&
+                  styles.btnDisabled,
+                pressed && { transform: [{ scale: 0.97 }] },
+              ]}
+            >
+              <Text style={styles.silkBtnText}>
+                {testingBookSource ? '测试中…' : '测试连接'}
+              </Text>
+            </Pressable>
+          ) : null}
           <Pressable
             onPress={() => void handleSaveBookSource()}
             disabled={
@@ -2574,7 +3175,13 @@ export default function SettingsScreen(): React.JSX.Element {
             ]}
           >
             <Text style={styles.pineBtnText}>
-              {savingBookSource ? '保存中…' : '保存书源'}
+              {savingBookSource
+                ? '保存中…'
+                : sourceMediaTab === 'comic'
+                  ? '保存漫画源'
+                  : sourceMediaTab === 'video'
+                    ? '保存影视源'
+                    : '保存书源'}
             </Text>
           </Pressable>
         </View>
@@ -2615,29 +3222,54 @@ export default function SettingsScreen(): React.JSX.Element {
 
         <View style={styles.noticeBox}>
           <Text style={styles.noticeText}>
-            请填写晴语书源目录的完整链接。仅添加有权使用的内容，访问凭证不写入备份。          </Text>
+            {sourceMediaTab === 'comic'
+              ? '漫画主源已支持双模阅读（国漫/韩漫无间隙条漫 + 日漫右→左单双页对开），兼容 MangaDex、Pepper&Carrot、RSS 条漫与 Komga / Kavita CBZ。'
+              : sourceMediaTab === 'video'
+                ? '支持公开 MacCMS 目录中的 MP4 和 HLS 直连线路。其他格式可以收藏。'
+                : '支持晴语 catalog.json、标准 OPDS 1.2/2.0 与 arXiv Atom PDF 流。仅添加有权使用的内容，访问凭证不写入备份。'}
+          </Text>
         </View>
+        </>
+        ) : null}
 
-        <Pressable
-          onPress={handleOpenOnlineLibrary}
-          accessibilityRole="button"
-          accessibilityLabel="去逛书城"
-          style={({ pressed }) => [
-            styles.bookSourceShortcutBar,
-            pressed && { transform: [{ scale: 0.98 }] },
-          ]}
-        >
-          <View style={styles.bookSourceShortcutCopy}>
-            <Text style={styles.bookSourceShortcutTitle}>去逛书城</Text>
-            <Text style={styles.bookSourceShortcutSub}>
-              挑一本书开始阅读或语音对话
-            </Text>
-          </View>
-          <ChevronIcon size={15} color={PINE_GREEN} />
-        </Pressable>
+        {sourceMediaTab === 'video' ? (
+          <Pressable
+            onPress={() => router.push('/video' as Href)}
+            accessibilityRole="button"
+            style={styles.bookSourceShortcutBar}
+          >
+            <View style={styles.bookSourceShortcutCopy}>
+              <Text style={styles.bookSourceShortcutTitle}>打开影视片单</Text>
+            </View>
+            <ChevronIcon size={15} color={PINE_GREEN} />
+          </Pressable>
+        ) : (
+          <Pressable
+            onPress={handleOpenOnlineLibrary}
+            accessibilityRole="button"
+            accessibilityLabel={sourceMediaTab === 'comic' ? '去书城看漫' : '去逛书城'}
+            style={({ pressed }) => [
+              styles.bookSourceShortcutBar,
+              pressed && { transform: [{ scale: 0.98 }] },
+            ]}
+          >
+            <View style={styles.bookSourceShortcutCopy}>
+              <Text style={styles.bookSourceShortcutTitle}>
+                {sourceMediaTab === 'comic' ? '去书城挑漫' : '去逛书城'}
+              </Text>
+              <Text style={styles.bookSourceShortcutSub}>
+                {sourceMediaTab === 'comic'
+                  ? '浏览已启用的漫画源，一键导入双模看漫'
+                  : '挑一本书开始阅读或语音对话'}
+              </Text>
+            </View>
+            <ChevronIcon size={15} color={PINE_GREEN} />
+          </Pressable>
+        )}
       </View>
     </View>
-  );
+    );
+  };
 
   // ---- 舱 3：备份（本地 11 表 + 阅读数据备份与恢复） ----
   const renderBackupCabin = () => (
@@ -2925,22 +3557,29 @@ export default function SettingsScreen(): React.JSX.Element {
               ) : null}
               {SETTINGS_CABINS.map((tab) => {
                 const active = activeCabin === tab.key;
+                const showUpdateDot = tab.key === 3 && hasAppUpdateAvailable;
                 return (
                   <Pressable
                     key={tab.key}
                     onPress={() => handleSelectCabin(tab.key)}
                     accessibilityRole="tab"
+                    accessibilityLabel={
+                      showUpdateDot ? `${tab.label}，有新版本可更新` : tab.label
+                    }
                     accessibilityState={{ selected: active }}
                     style={styles.segBtn}
                   >
-                    <Text
-                      style={[
-                        styles.segBtnText,
-                        active && styles.segBtnTextActive,
-                      ]}
-                    >
-                      {tab.label}
-                    </Text>
+                    <View style={styles.segLabelWrap}>
+                      <Text
+                        style={[
+                          styles.segBtnText,
+                          active && styles.segBtnTextActive,
+                        ]}
+                      >
+                        {tab.label}
+                      </Text>
+                      {showUpdateDot ? <View style={styles.segUpdateDot} /> : null}
+                    </View>
                   </Pressable>
                 );
               })}
@@ -2981,6 +3620,22 @@ export default function SettingsScreen(): React.JSX.Element {
 
       <GeminiSetupSheet visible={setup} onClose={() => setSetup(false)}
         onAdvanced={() => setAdvanced(true)} />
+      <ModelPickerSheet
+        visible={modelPickerTarget !== null}
+        onClose={() => setModelPickerTarget(null)}
+        channel={modelPickerTarget === 'text_form' ? 'text' : 'voice'}
+        currentModel={
+          modelPickerTarget === 'voice_quick'
+            ? (voiceEndpoint?.model ?? '')
+            : modelPickerTarget === 'voice_form'
+              ? voiceModelName
+              : modelName
+        }
+        endpointHost={modelPickerHost}
+        canApplyDirectly={modelPickerCanApplyDirectly}
+        onLoadModels={loadModelsForPicker}
+        onApplyModel={applyPickedModel}
+      />
       <SheetModal visible={confirmText} title="清除文字密钥？" onClose={() => setConfirmText(false)}>
         <View style={{ gap: 16 }}>
           <Text style={styles.cardSubtitle}>此后需要重新填写文字密钥才能在线问答或生成复盘。语音通话、书架和记录不受影响。</Text>
@@ -3444,6 +4099,285 @@ export default function SettingsScreen(): React.JSX.Element {
           </View>
         )}
       </SheetModal>
+
+      {/* 方案 A：精选源市场弹窗（书籍源 + 漫画源统一按分类/搜索连点加入，不拉长设置页） */}
+      <SheetModal
+        visible={sourceMarketOpen}
+        onClose={() => setSourceMarketOpen(false)}
+        title="精选源市场"
+        subtitle="可连续添加多个来源；待适配或待验证的来源仅收藏"
+        footer={
+          <View style={styles.marketModalFooter}>
+            <Text style={styles.marketModalFooterStat}>
+              已配置 {bookSources.length} 个源（书{' '}
+              {bookSources.filter((s) => resolveSourceMediaKind(s) === 'book').length} · 漫{' '}
+              {bookSources.filter((s) => resolveSourceMediaKind(s) === 'comic').length} · 影{' '}
+              {bookSources.filter((s) => resolveSourceMediaKind(s) === 'video').length}）
+            </Text>
+            <PrimaryButton
+              label="完成"
+              fullWidth={false}
+              onPress={() => setSourceMarketOpen(false)}
+            />
+          </View>
+        }
+      >
+        {(() => {
+          const marketKind: BookSourceMediaKind = sourceMediaTab;
+          const marketPresets = getCuratedPresetsByMediaKind(marketKind);
+          const marketGrouped = groupCuratedPresets(marketPresets).sort(
+            (left, right) => Number(right.items.some((item) => item.adult)) -
+              Number(left.items.some((item) => item.adult))
+          );
+          const marketFiltered = marketPresets.filter((item) =>
+            (presetCategoryFilter === 'all' || item.categoryId === presetCategoryFilter) &&
+            matchesCuratedSourceQuery(item, presetSearchQuery)
+          );
+          const marketUrlSet = new Set(
+            bookSources.map((s) => s.catalogUrl.trim().toLowerCase())
+          );
+          const marketEnvDefault = resolveEnvDefaultBookSource();
+
+          return (
+            <View style={styles.marketModalBody}>
+              {/* 顶部书籍/漫画切换 + 搜索 */}
+              <View style={styles.marketModalTopControls}>
+                <View style={styles.marketKindSegment}>
+                  {(['book', 'comic', 'video'] as const).map((mk) => {
+                    const active = marketKind === mk;
+                    return (
+                      <Pressable
+                        key={mk}
+                        accessibilityRole="tab"
+                        accessibilityState={{ selected: active }}
+                        onPress={() => {
+                          setSourceMediaTab(mk);
+                          setPresetCategoryFilter('all');
+                          if (mk !== sourceMediaTab) {
+                            setCustomSourceFormOpen(false);
+                            handleStartNewBookSource(mk);
+                          }
+                        }}
+                        style={[
+                          styles.marketKindBtn,
+                          active && styles.marketKindBtnActive,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.marketKindBtnText,
+                            active && styles.marketKindBtnTextActive,
+                          ]}
+                        >
+                          {mk === 'book' ? '书籍' : mk === 'comic' ? '漫画' : '影视'} ({getCuratedPresetsByMediaKind(mk).length})
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                <TextInput
+                  value={presetSearchQuery}
+                  onChangeText={setPresetSearchQuery}
+                  placeholder={
+                    marketKind === 'comic'
+                      ? '搜索漫画源（国漫 / 条漫 / 18+）…'
+                      : marketKind === 'video'
+                        ? '搜索影视源（纪录片 / 电影 / 动画 / NASA / Jellyfin / Emby）…'
+                        : '搜索书籍源（小说 / 学术 / 18+）…'
+                  }
+                  placeholderTextColor="#9AA29C"
+                  style={[styles.textInput, styles.curatedSearchInput, webInputNoOutline]}
+                />
+              </View>
+
+              {/* 默认环境 R2 书库置顶条（仅书籍源） */}
+              {marketKind === 'book' && marketEnvDefault &&
+              presetCategoryFilter === 'all' && !presetSearchQuery.trim() ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void handleQuickAddCuratedPreset({
+                      id: 'env-default',
+                      mediaKind: 'book',
+                      categoryId: 'zh_classics',
+                      categoryLabel: '默认书库',
+                      label: marketEnvDefault.name || '我的成长书库',
+                      name: marketEnvDefault.name || '我的成长书库',
+                      catalogUrl: marketEnvDefault.catalogUrl,
+                      authType: 'none',
+                      protocolLabel: '晴语 v1 · 645本',
+                      language: 'zh',
+                      adapterStatus: 'ready',
+                      description: '当前环境预置的个人成长 R2 书库，含 645 本精校中文书籍与高清封面。',
+                      tags: ['默认书库', '高清封面'],
+                    });
+                  }}
+                  style={({ pressed }) => [
+                    styles.envDefaultPresetBar,
+                    pressed && { opacity: 0.85 },
+                  ]}
+                >
+                  <View style={styles.curatedCardCopy}>
+                    <Text style={styles.curatedCardTitle}>
+                      {marketEnvDefault.name || '我的成长书库'}（默认精选）
+                    </Text>
+                    <Text style={styles.curatedCardDesc} numberOfLines={1}>
+                      {marketEnvDefault.catalogUrl}
+                    </Text>
+                  </View>
+                  <View style={styles.pineTinyTag}>
+                    <Text style={styles.pineTinyTagText}>
+                      {marketUrlSet.has(marketEnvDefault.catalogUrl.trim().toLowerCase()) ||
+                      marketUrlSet.has(
+                        `${marketEnvDefault.catalogUrl.trim().replace(/\/+$/, '')}/catalog.json`.toLowerCase()
+                      )
+                        ? '已配置'
+                        : '＋ 启用'}
+                    </Text>
+                  </View>
+                </Pressable>
+              ) : null}
+
+              {/* 分类筛选横排胶囊 */}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.curatedCatRow}
+              >
+                <Pressable
+                  onPress={() => setPresetCategoryFilter('all')}
+                  accessibilityRole="button"
+                  style={[
+                    styles.curatedCatChip,
+                    presetCategoryFilter === 'all' && styles.curatedCatChipActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.curatedCatChipText,
+                      presetCategoryFilter === 'all' && styles.curatedCatChipTextActive,
+                    ]}
+                  >
+                    全部 ({marketPresets.length})
+                  </Text>
+                </Pressable>
+                {marketGrouped.map((grp) => {
+                  const active = presetCategoryFilter === grp.categoryId;
+                  return (
+                    <Pressable
+                      key={grp.categoryId}
+                      onPress={() => setPresetCategoryFilter(grp.categoryId)}
+                      accessibilityRole="button"
+                      style={[
+                        styles.curatedCatChip,
+                        active && styles.curatedCatChipActive,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.curatedCatChipText,
+                          active && styles.curatedCatChipTextActive,
+                        ]}
+                      >
+                        {grp.categoryLabel} ({grp.items.length})
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+
+              {/* 极简单行列表（高信息密度，一屏看 7~8 项） */}
+              <View style={styles.marketCompactList}>
+                {marketFiltered.map((preset, idx) => {
+                  const savedSource = bookSources.find((s) => resolveSourceMediaKind(s) === preset.mediaKind &&
+                    s.catalogUrl.trim() === preset.catalogUrl.trim());
+                  const alreadyAdded = savedSource !== undefined;
+                  const canOpen = savedSource?.enabled === true && getVideoSourceAccess(savedSource).canBrowse;
+                  const isBusy = addingPresetId === preset.id;
+                  const isTemplate = preset.adapterStatus === 'template';
+                  return (
+                    <View
+                      key={preset.id}
+                      style={[
+                        styles.marketRow,
+                        idx > 0 && styles.marketRowDivider,
+                      ]}
+                    >
+                      <View style={styles.marketRowCopy}>
+                        <View style={styles.marketRowTitleLine}>
+                          <Text style={styles.marketRowTitle} numberOfLines={1}>
+                            {preset.label}
+                          </Text>
+                          <View style={styles.neutralTinyTag}>
+                            <Text style={styles.neutralTinyTagText}>
+                              {preset.protocolLabel}
+                            </Text>
+                          </View>
+                          {preset.videoQuality ? (
+                            <View style={styles.pineTinyTag}>
+                              <Text style={styles.pineTinyTagText}>
+                                {preset.videoQuality === 'premium' ? '优质' : '高清'}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {preset.adult ? (
+                            <View style={styles.amberTinyTag}>
+                              <Text style={styles.amberTinyTagText}>18+</Text>
+                            </View>
+                          ) : null}
+                        </View>
+                        <Text style={styles.curatedCardDesc} numberOfLines={1}>
+                          {preset.description}
+                        </Text>
+                      </View>
+                      <Pressable
+                        disabled={isBusy || savingBookSource}
+                        onPress={() => void handleQuickAddCuratedPreset(preset)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${canOpen ? '看片单' : isTemplate ? '填入模板' : alreadyAdded && !savedSource?.enabled ? '启用' : alreadyAdded ? '已添加' : '一键添加'} ${preset.label}`}
+                        style={({ pressed }) => [
+                          alreadyAdded
+                            ? styles.xsSilkBtn
+                            : isTemplate
+                              ? styles.xsWarmBtn
+                              : styles.xsPineBtn,
+                          pressed && { opacity: 0.78 },
+                        ]}
+                      >
+                        <Text
+                          style={
+                            alreadyAdded
+                              ? styles.xsSilkBtnText
+                              : isTemplate
+                                ? styles.xsWarmBtnText
+                                : styles.xsPineBtnText
+                          }
+                        >
+                          {isBusy
+                            ? '处理中…'
+                            : canOpen
+                              ? '看片单'
+                              : alreadyAdded
+                              ? savedSource?.enabled ? '已加入' : '启用'
+                              : isTemplate
+                                ? '填模板'
+                                : '＋ 添加'}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  );
+                })}
+                {marketFiltered.length === 0 ? (
+                  <Text style={styles.marketEmptyHint}>
+                    未找到匹配的精选源，可关闭弹窗后点击「手动添加自定义源」。
+                  </Text>
+                ) : null}
+              </View>
+            </View>
+          );
+        })()}
+      </SheetModal>
     </View>
   );
 }
@@ -3576,6 +4510,20 @@ const styles = StyleSheet.create({
   },
   segBtnTextActive: {
     color: PINE_GREEN,
+  },
+  segLabelWrap: {
+    position: 'relative',
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  segUpdateDot: {
+    position: 'absolute',
+    top: -2,
+    right: -7,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: DAWN_ORANGE,
   },
 
   cabinScroll: {
@@ -3732,6 +4680,50 @@ const styles = StyleSheet.create({
   fieldHintMuted: {
     fontSize: 10.5,
     color: '#838C86',
+  },
+  modelBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    backgroundColor: '#F7F4EE',
+    borderWidth: 1,
+    borderColor: 'rgba(31, 38, 34, 0.08)',
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+  },
+  modelBarCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  modelBarLabel: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: '#737D77',
+  },
+  modelBarValue: {
+    fontFamily: DAWN_MONO_FONT,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: DAWN_INK,
+  },
+  modelFetchChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: PINE_SOFT,
+    borderWidth: 1,
+    borderColor: 'rgba(30, 90, 67, 0.16)',
+  },
+  modelFetchChipText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: PINE_GREEN,
   },
   textInput: {
     borderWidth: 1,
@@ -4507,5 +5499,382 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     color: '#7B4716',
     lineHeight: 16.5,
+  },
+  // 内容主源分组（书籍 / 漫画 / 影视）与精选源库样式
+  mediaKindTabRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 12,
+  },
+  mediaKindTabBtn: {
+    flex: 1,
+    borderRadius: 14,
+    paddingVertical: 9,
+    paddingHorizontal: 10,
+    backgroundColor: '#F5F2EC',
+    borderWidth: 1,
+    borderColor: 'rgba(31, 38, 34, 0.08)',
+    alignItems: 'center',
+    gap: 2,
+  },
+  mediaKindTabBtnActive: {
+    backgroundColor: PINE_GREEN,
+    borderColor: PINE_GREEN,
+  },
+  mediaKindTabLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: DAWN_INK,
+  },
+  mediaKindTabLabelActive: {
+    color: '#FFFFFF',
+  },
+  mediaKindTabMeta: {
+    fontSize: 10.5,
+    color: '#6C756F',
+    fontWeight: '500',
+  },
+  mediaKindTabMetaActive: {
+    color: 'rgba(255,255,255,0.85)',
+  },
+  mediaKindBanner: {
+    marginTop: 10,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    gap: 3,
+    borderWidth: 1,
+  },
+  mediaKindBannerBook: {
+    backgroundColor: PINE_SOFT,
+    borderColor: 'rgba(30, 90, 67, 0.16)',
+  },
+  mediaKindBannerFuture: {
+    backgroundColor: DAWN_SOFT,
+    borderColor: 'rgba(226, 122, 71, 0.24)',
+  },
+  mediaKindBannerTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  mediaKindBannerTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  mediaKindBannerTitleBook: {
+    color: PINE_GREEN,
+  },
+  mediaKindBannerTitleFuture: {
+    color: DAWN_DEEP,
+  },
+  mediaKindBannerStat: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#5A635D',
+  },
+  mediaKindBannerDesc: {
+    fontSize: 11.5,
+    color: '#525C56',
+    lineHeight: 16.5,
+  },
+  videoRoadmapCard: {
+    marginTop: 12,
+    borderRadius: 14,
+    padding: 14,
+    backgroundColor: '#FAF8F4',
+    borderWidth: 1,
+    borderColor: 'rgba(31, 38, 34, 0.08)',
+    gap: 6,
+  },
+  videoRoadmapTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: DAWN_INK,
+  },
+  videoRoadmapDesc: {
+    fontSize: 12,
+    color: '#5F6963',
+    lineHeight: 18,
+  },
+  curatedRepoSection: {
+    gap: 10,
+  },
+  curatedRepoHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  curatedRepoTitleCol: {
+    flex: 1,
+    gap: 2,
+  },
+  envDefaultPresetBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 13,
+    backgroundColor: PINE_SOFT,
+    borderWidth: 1,
+    borderColor: 'rgba(30, 90, 67, 0.2)',
+  },
+  curatedSearchInput: {
+    minHeight: 38,
+    paddingVertical: 7,
+    fontSize: 12.5,
+  },
+  curatedCatRow: {
+    flexDirection: 'row',
+    gap: 6,
+    paddingVertical: 2,
+  },
+  curatedCatChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: '#F3EFE8',
+    borderWidth: 1,
+    borderColor: 'rgba(31, 38, 34, 0.08)',
+  },
+  curatedCatChipActive: {
+    backgroundColor: PINE_GREEN,
+    borderColor: PINE_GREEN,
+  },
+  curatedCatChipText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#4E5852',
+  },
+  curatedCatChipTextActive: {
+    color: '#FFFFFF',
+  },
+  curatedGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  sourceActionCardsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  sourceEntryCard: {
+    flexGrow: 1,
+    flexBasis: 260,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 13,
+    paddingVertical: 12,
+    borderRadius: 14,
+    backgroundColor: '#FAF8F4',
+    borderWidth: 1,
+    borderColor: 'rgba(31, 38, 34, 0.1)',
+  },
+  sourceEntryCardPrimary: {
+    backgroundColor: PINE_SOFT,
+    borderColor: 'rgba(30, 90, 67, 0.25)',
+  },
+  sourceEntryCardActive: {
+    borderColor: PINE_GREEN,
+    backgroundColor: '#F4F8F6',
+  },
+  sourceEntryCardCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+  },
+  sourceEntryCardTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: DAWN_INK,
+  },
+  sourceEntryCardDesc: {
+    fontSize: 11.5,
+    color: '#5E6862',
+  },
+  sourceEntryCtaPill: {
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: PINE_GREEN,
+  },
+  sourceEntryCtaPillText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  sourceEntryToggleText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: PINE_GREEN,
+  },
+  marketModalBody: {
+    gap: 10,
+    paddingBottom: 6,
+  },
+  marketModalTopControls: {
+    gap: 8,
+  },
+  marketKindSegment: {
+    flexDirection: 'row',
+    alignSelf: 'flex-start',
+    padding: 3,
+    borderRadius: 11,
+    backgroundColor: '#F2EEE6',
+    borderWidth: 1,
+    borderColor: 'rgba(31, 38, 34, 0.08)',
+    gap: 4,
+  },
+  marketKindBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  marketKindBtnActive: {
+    backgroundColor: PINE_GREEN,
+  },
+  marketKindBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#4E5852',
+  },
+  marketKindBtnTextActive: {
+    color: '#FFFFFF',
+  },
+  marketCompactList: {
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: 'rgba(31, 38, 34, 0.09)',
+    backgroundColor: '#FAF8F4',
+    overflow: 'hidden',
+  },
+  marketRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  marketRowDivider: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(31, 38, 34, 0.09)',
+  },
+  marketRowCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+  },
+  marketRowTitleLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+  },
+  marketRowTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: DAWN_INK,
+    flexShrink: 1,
+  },
+  marketEmptyHint: {
+    fontSize: 12,
+    color: '#626C66',
+    textAlign: 'center',
+    paddingVertical: 24,
+    paddingHorizontal: 12,
+  },
+  marketModalFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  marketModalFooterStat: {
+    fontSize: 12,
+    color: '#5E6862',
+    flex: 1,
+  },
+  curatedCard: {
+    flexGrow: 1,
+    flexBasis: 260,
+    backgroundColor: '#FAF8F4',
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    borderWidth: 1,
+    borderColor: 'rgba(31, 38, 34, 0.08)',
+    gap: 5,
+  },
+  curatedExpandedScroll: {
+    maxHeight: 420,
+    borderRadius: 12,
+  },
+  curatedExpandedScrollContent: {
+    paddingRight: 2,
+  },
+  curatedToggleMoreBtn: {
+    alignSelf: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: '#F3EFE8',
+    borderWidth: 1,
+    borderColor: 'rgba(31, 38, 34, 0.1)',
+    marginTop: 2,
+  },
+  curatedToggleMoreText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: PINE_GREEN,
+  },
+  curatedCardTop: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  curatedCardCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 4,
+  },
+  curatedCardTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: DAWN_INK,
+  },
+  curatedCardBadgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 4,
+  },
+  curatedCardDesc: {
+    fontSize: 11.5,
+    color: '#5E6862',
+    lineHeight: 16.5,
+  },
+  curatedTagRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 5,
+  },
+  curatedMiniTag: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: 'rgba(31, 38, 34, 0.05)',
+  },
+  curatedMiniTagText: {
+    fontSize: 10,
+    color: '#626C66',
+    fontWeight: '500',
   },
 });

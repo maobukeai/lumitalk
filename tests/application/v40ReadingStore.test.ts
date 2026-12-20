@@ -43,6 +43,7 @@ import {
   type BookSourceCatalog,
   type BookSourceDownloadStage,
 } from '../../src/state/useAppStore';
+import { seedSampleKnowledgeItems } from '../helpers/sampleBooks';
 
 function createFixedClock(iso = '2026-12-18T10:00:00.000Z'): () => Date {
   return () => new Date(iso);
@@ -110,7 +111,21 @@ function setupStoreRuntime(options?: {
       })),
   });
 
-  setAppRuntimeForTests(runtime);
+  const origInit = runtime.initialize.bind(runtime);
+  const patchedRuntime = {
+    ...runtime,
+    async initialize() {
+      await origInit();
+      if (!options?.db) {
+        const existing = await repository.knowledgeRepo.listItems();
+        if (existing.length === 0) {
+          await seedSampleKnowledgeItems(repository);
+        }
+      }
+    },
+  };
+
+  setAppRuntimeForTests(patchedRuntime);
   return {
     db,
     repository,
@@ -741,9 +756,8 @@ describe('v4.0 useAppStore 阅读持久化、隐私/语音隔离、书源清理�
     expect(useAppStore.getState().pendingVoiceClip).toBeNull();
   });
 
-  it('7. findBookImportStatusForCatalogBook 区分内置精读与用户下载原书（内置不阻挡下载），且 4 阶段下载态与 previewDocumentImport 字段完整透传', async () => {
-    const builtinNvc = BUILTIN_BOOKS.find((b) => b.title === '非暴力沟通')!;
-    expect(builtinNvc).toBeDefined();
+  it('7. findBookImportStatusForCatalogBook 在无内置书时正常下载导入原书，且 4 阶段下载态与 previewDocumentImport 字段完整透传', async () => {
+    expect(BUILTIN_BOOKS).toHaveLength(0);
 
     const mdText =
       '# 第一章 观察与评论\n\n当只陈述客观事实时，对方更容易听见你的真实想法，减少情绪对抗。\n\n# 第二章 表达需要与请求\n\n提出具体、正向、可执行的请求，能让关系合作更加轻松。';
@@ -795,12 +809,11 @@ describe('v4.0 useAppStore 阅读持久化、隐私/语音隔离、书源清理�
       authType: 'none',
     });
 
-    // 下载原书前：命中同名内置精读，但 importedBookId 必须为 null（绝不阻挡下载原书）
     const statusBefore = useAppStore
       .getState()
       .findBookImportStatusForCatalogBook(catalogBook, 'src-nvc');
     expect(statusBefore.importedBookId).toBeNull();
-    expect(statusBefore.matchedBuiltinBookId).toBe(builtinNvc.id);
+    expect(statusBefore.matchedBuiltinBookId).toBeNull();
     expect(
       useAppStore.getState().findImportedBookIdForCatalogBook(catalogBook)
     ).toBeNull();
@@ -821,13 +834,12 @@ describe('v4.0 useAppStore 阅读持久化、隐私/语音隔离、书源清理�
 
     expect(downloaded).not.toBeNull();
     expect(downloaded!.alreadyImportedBookId).toBeNull();
-    expect(downloaded!.matchedBuiltinBookId).toBe(builtinNvc.id);
+    expect(downloaded!.matchedBuiltinBookId).toBeNull();
     expect(observedStages).toEqual(
       expect.arrayContaining(['catalog', 'downloading', 'verifying', 'ready'])
     );
     expect(useAppStore.getState().bookSourceDownloadStage).toBe('ready');
 
-    // previewDocumentImport 透传 estimatedAiCalls / warnings / requiresLocalReview / forcedLocalOnly
     const preview = await useAppStore.getState().previewDocumentImport({
       fileName: downloaded!.fileName,
       bytes: downloaded!.bytes,
@@ -851,12 +863,11 @@ describe('v4.0 useAppStore 阅读持久化、隐私/语音隔离、书源清理�
     });
     expect(committed.bookId).toBeTruthy();
 
-    // 导入原书后：importedBookId 指向真实用户原书，matchedBuiltinBookId 依然保留内置精读 ID
     const statusAfter = useAppStore
       .getState()
       .findBookImportStatusForCatalogBook(catalogBook, 'src-nvc');
     expect(statusAfter.importedBookId).toBe(committed.bookId);
-    expect(statusAfter.matchedBuiltinBookId).toBe(builtinNvc.id);
+    expect(statusAfter.matchedBuiltinBookId).toBeNull();
   });
 
   it('8. saveBookSource 改 URL 立即清内存缓存，慢 loadBookSourceCatalog 在改 URL 或删源后绝不回写复活', async () => {

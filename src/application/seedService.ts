@@ -1,19 +1,14 @@
 /**
- * 晴语（LumiTalk）v3.0 首次启动与版本升级幂等种子服务
+ * 晴语（LumiTalk）启动与版本升级幂等清理服务
  *
  * 职责：
- * - 首启在单事务内幂等灌入 `src/content/knowledgeBase.ts` 的全部 192 条内置精选图书知识点（12 本书 × 4 章 × 4 知识点）；
- * - 老用户库升级时（已有 kb-1..kb-12 但缺失图书结构字段或其余 180 张卡）：
- *   仅回填缺失的图书结构字段（bookId/bookTitle/bookAuthor/bookCoverColor/chapterId/chapterIndex/chapterTitle/sectionIndex/sectionTitle/lifeCase），
- *   严禁覆盖用户已产生的 mastery、reviewCount、nextReviewAt、lastReviewedDate、userNote、bookmarked；
- * - 严格剥离 `xpReward` 等非表字段并通过 `KnowledgeItemSchema.strict()` 校验；
+ * - 不再随包灌入任何内置精读图书；
+ * - 老版本升级时，在单事务内自动清理历史遗留的、且无用户批注也未收藏的 `source === 'builtin'` 卡片；
+ * - 若用户曾对某张旧内置卡写过个人笔记（`userNote` 非空）或加入收藏（`bookmarked === true`），严格保留，绝不丢失用户数据；
  * - 初始人际档案默认保持干净（支持按需显式传入选项灌入示例档案）。
  */
 
-import {
-  BUILTIN_KNOWLEDGE_BASE,
-  type BuiltinKnowledgeItem,
-} from '../content/knowledgeBase';
+import type { BuiltinKnowledgeItem } from '../content/knowledgeBase';
 import { CareProfileSchema, KnowledgeItemSchema, LATEST_BACKUP_SCHEMA_VERSION } from '../domain/schemas';
 import type { BackupSnapshot, CareProfile, IsoUtcString, KnowledgeItem } from '../domain/types';
 import { getNowIsoUtc, type AppServiceDeps } from './helpers';
@@ -26,11 +21,12 @@ export interface EnsureSeededOptions {
 export interface SeedResult {
   seededKnowledgeCount: number;
   backfilledKnowledgeCount?: number;
+  removedBuiltinCount?: number;
   totalKnowledgeCount: number;
   seededCareProfileCount: number;
 }
 
-/** 将内容包内置条目转换为严格符合 KnowledgeItemSchema.strict() 的表记录（显式剥离 xpReward 并完整写入图书结构字段） */
+/** 将条目转换为严格符合 KnowledgeItemSchema.strict() 的表记录（显式剥离 xpReward 并完整写入图书结构字段） */
 export function buildBuiltinKnowledgeItem(
   builtin: BuiltinKnowledgeItem,
   timestamp: IsoUtcString
@@ -73,9 +69,7 @@ export function buildBuiltinKnowledgeItem(
 }
 
 /**
- * 针对已存在的老版本内置知识卡（如 v2.x 升级前的 kb-1..kb-12），仅回填缺失的图书结构字段与生活案例，
- * 绝对不改动用户已有的 mastery、reviewCount、nextReviewAt、lastReviewedDate、userNote、bookmarked、localOnly 及时间戳。
- * 若字段已完整则返回 null（零无意义写入）。
+ * 针对已存在的老版本内置知识卡回填缺失的图书结构字段（历史兼容工具函数）。
  */
 export function backfillBuiltinBookMetadataIfMissing(
   existing: KnowledgeItem,
@@ -144,10 +138,19 @@ export function backfillBuiltinBookMetadataIfMissing(
   });
 }
 
+/** 判断一条旧内置卡是否可安全移除（无用户批注且未收藏） */
+export function isRemovableLegacyBuiltinItem(item: KnowledgeItem): boolean {
+  return (
+    item.source === 'builtin' &&
+    item.userNote.trim().length === 0 &&
+    !item.bookmarked
+  );
+}
+
 /**
- * 幂等冷启动/版本升级灌入内置精选图书知识库：
- * - 新库：单事务批量写入全部 192 条精选图书知识点；
- * - 老库：回填已有内置卡缺失的图书结构字段（绝对保留用户学习进度/批注/收藏），并批量补齐尚未入库的内置图书知识点。
+ * 幂等冷启动/版本升级服务：
+ * - 新库：不再写入任何内置图书，知识库默认保持为空；
+ * - 老库：自动清理历史遗留且无用户批注、未收藏的内置卡（保留用户写过笔记或收藏的卡片）。
  */
 export async function seedBuiltinKnowledgeIfNeeded(
   deps: Pick<AppServiceDeps, 'repository' | 'clock'>,
@@ -158,31 +161,14 @@ export async function seedBuiltinKnowledgeIfNeeded(
 
   return deps.repository.runInTransaction(async (tx) => {
     const existingItems = await tx.knowledgeRepo.listItems();
-    const existingById = new Map<string, KnowledgeItem>(
-      existingItems.map((item) => [item.id, item])
-    );
+    const removableIds = existingItems
+      .filter(isRemovableLegacyBuiltinItem)
+      .map((item) => item.id);
 
-    const missingBuiltins: KnowledgeItem[] = [];
-    const backfilledBuiltins: KnowledgeItem[] = [];
-
-    for (const builtin of BUILTIN_KNOWLEDGE_BASE) {
-      const existing = existingById.get(builtin.id);
-      if (!existing) {
-        missingBuiltins.push(buildBuiltinKnowledgeItem(builtin, nowIso));
-      } else {
-        const backfilled = backfillBuiltinBookMetadataIfMissing(
-          existing,
-          builtin
-        );
-        if (backfilled) {
-          backfilledBuiltins.push(backfilled);
-        }
-      }
-    }
-
-    const toUpsert = [...backfilledBuiltins, ...missingBuiltins];
-    if (toUpsert.length > 0) {
-      await tx.knowledgeRepo.upsertItems(toUpsert);
+    let removedBuiltinCount = 0;
+    if (removableIds.length > 0 && tx.knowledgeRepo.deleteItems) {
+      await tx.knowledgeRepo.deleteItems(removableIds);
+      removedBuiltinCount = removableIds.length;
     }
 
     let seededCareProfileCount = 0;
@@ -216,9 +202,10 @@ export async function seedBuiltinKnowledgeIfNeeded(
     }
 
     return {
-      seededKnowledgeCount: missingBuiltins.length,
-      backfilledKnowledgeCount: backfilledBuiltins.length,
-      totalKnowledgeCount: existingItems.length + missingBuiltins.length,
+      seededKnowledgeCount: 0,
+      backfilledKnowledgeCount: 0,
+      removedBuiltinCount,
+      totalKnowledgeCount: Math.max(0, existingItems.length - removedBuiltinCount),
       seededCareProfileCount,
     };
   });
@@ -235,7 +222,7 @@ export function initialLearningSnapshot(now = new Date()): BackupSnapshot {
       daily_checkins: [], thought_records: [], reward_events: [], xp_ledger: [],
       curriculum_progress: [], care_profiles: [], care_notes: [], coach_sessions: [],
       coach_messages: [], voice_sessions: [],
-      knowledge_items: BUILTIN_KNOWLEDGE_BASE.map(item => buildBuiltinKnowledgeItem(item, exportedAt)),
+      knowledge_items: [],
     },
     readingState: {
       readingProgressByBook: {}, readingNotes: [], favoriteReplies: [], userInterests: [],

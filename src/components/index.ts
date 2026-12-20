@@ -19,8 +19,14 @@ export {
   CompassIcon,
   Copy,
   CopyIcon,
+  Download,
+  DownloadIcon,
+  ExternalLink,
+  ExternalLinkIcon,
   Flame,
   FlameIcon,
+  GitHub,
+  GitHubIcon,
   Heart,
   HeartIcon,
   Keyboard,
@@ -168,3 +174,5 @@ export {
   type AudiobookRate,
   type AudiobookSleepOption,
 } from './AudiobookBar';
+
+export { AppUpdateModal } from './AppUpdateModal';

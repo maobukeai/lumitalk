@@ -8,6 +8,7 @@ import {
   DIMENSIONS,
   type CareNoteType,
   type CheckinTaskSlot,
+  type CustomCheckinTask,
   type DailyCheckin,
   type Dimension,
   type DimensionXpTotals,
@@ -44,6 +45,7 @@ export interface StreakSummary {
 
 export type RewardEventTuple =
   | readonly ['checkin', LocalDateString, CheckinTaskSlot]
+  | readonly ['checkin', LocalDateString, 'custom', string]
   | readonly ['thought', string]
   | readonly ['knowledge', string, 'first_learn']
   | readonly ['quiz', string]
@@ -71,6 +73,12 @@ export type RewardActionInput =
       slot: CheckinTaskSlot;
       /** 当 slot === 'action' 时必填；energy/gratitude 固定计入 sunshine */
       actionDimension?: Dimension;
+    }
+  | {
+      type: 'custom_checkin';
+      date: LocalDateString;
+      taskId: string;
+      dimension: Dimension;
     }
   | {
       type: 'thought';
@@ -192,8 +200,29 @@ function fnv1aHash32(input: string): number {
 // ---------------------------------------------------------------------------
 
 /**
+ * 判断自定义打卡项在指定本地自然日是否生效：
+ * - daily：每天
+ * - weekdays：周一至周五
+ * - once：仅 targetDate 当天
+ */
+export function isCustomCheckinTaskDueOnDate(
+  task: Pick<CustomCheckinTask, 'schedule' | 'targetDate'>,
+  date: LocalDateString
+): boolean {
+  const epochDay = parseLocalDateToEpochDay(date);
+  if (task.schedule === 'daily') {
+    return true;
+  }
+  if (task.schedule === 'weekdays') {
+    const weekday = new Date(epochDay * MS_PER_DAY).getUTCDay();
+    return weekday >= 1 && weekday <= 5;
+  }
+  return task.targetDate === date;
+}
+
+/**
  * 判定单日打卡记录是否构成有效打卡：
- * 当日完成任意 1 项微任务或填写至少 1 条有效「三件好事」即算有效。
+ * 当日完成任意 1 项微任务、任意 1 项自定义打卡或填写至少 1 条有效「三件好事」即算有效。
  */
 export function isEffectiveCheckin(checkin: DailyCheckin): boolean {
   const { tasks, goodThings } = checkin;
@@ -201,6 +230,12 @@ export function isEffectiveCheckin(checkin: DailyCheckin): boolean {
     tasks.energy.completed ||
     tasks.action.completed ||
     tasks.gratitude.completed
+  ) {
+    return true;
+  }
+  if (
+    tasks.customCompletions &&
+    Object.values(tasks.customCompletions).some((entry) => entry?.completed)
   ) {
     return true;
   }
@@ -481,6 +516,25 @@ export function calculateReward(action: RewardActionInput): ComputedReward | nul
         sourceType: 'checkin',
         sourceId: action.date,
         grants: [{ dimension, delta: REWARD_XP_CONSTANTS.CHECKIN_SLOT }],
+      };
+    }
+
+    case 'custom_checkin': {
+      parseLocalDateToEpochDay(action.date);
+      const taskId = action.taskId.trim();
+      if (!taskId) {
+        throw new Error('完成自定义打卡时必须提供 taskId');
+      }
+      return {
+        eventKey: buildRewardEventKey(['checkin', action.date, 'custom', taskId]),
+        sourceType: 'checkin',
+        sourceId: action.date,
+        grants: [
+          {
+            dimension: action.dimension,
+            delta: REWARD_XP_CONSTANTS.CHECKIN_SLOT,
+          },
+        ],
       };
     }
 

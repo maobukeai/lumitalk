@@ -27,6 +27,7 @@ export const ACCEPTED_DOCUMENT_EXTENSIONS = [
   '.docx',
   '.pdf',
   '.epub',
+  '.cbz',
 ] as const;
 
 export const ACCEPTED_DOCUMENT_MIME_TYPES = [
@@ -35,9 +36,11 @@ export const ACCEPTED_DOCUMENT_MIME_TYPES = [
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/pdf',
   'application/epub+zip',
+  'application/vnd.comicbook+zip',
+  'application/x-cbz',
 ] as const;
 
-/** 校验文件名是否属于受支持的文档格式（.txt / .md / .markdown / .docx / .pdf / .epub） */
+/** 校验文件名是否属于受支持的文档格式（.txt / .md / .markdown / .docx / .pdf / .epub / .cbz） */
 export function isSupportedDocumentFileName(fileName: string): boolean {
   const lower = fileName.trim().toLowerCase();
   if (!lower) return false;

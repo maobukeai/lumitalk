@@ -201,6 +201,135 @@ export class MemorySecretStore implements SecretStore {
   }
 }
 
+const WEB_SECRETS_STORAGE_KEY = 'lumitalk.web.secrets.v1';
+
+function isLocalhostBrowserOrigin(): boolean {
+  try {
+    const loc = (globalThis as { location?: { hostname?: string } }).location;
+    const host = (loc?.hostname ?? '').trim().toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+function getWebSecretBackend(): Storage | null {
+  try {
+    if (typeof globalThis === 'undefined' || typeof (globalThis as { window?: unknown }).window === 'undefined') {
+      return null;
+    }
+    const g = globalThis as { localStorage?: Storage; sessionStorage?: Storage };
+    // 本机开发预览（localhost）写入 localStorage，刷新或重开标签页均无需重复粘贴；
+    // 非本机 Web 站点仅写入 sessionStorage（刷新保留，关闭标签页自动清除）。
+    if (isLocalhostBrowserOrigin() && g.localStorage) {
+      return g.localStorage;
+    }
+    if (g.sessionStorage) {
+      return g.sessionStorage;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Web 浏览器凭证存储：
+ * - 刷新页面（F5 / Metro 热重载）不丢失已保存的 API Key；
+ * - 独立键存储，绝不进入 IndexedDB 或备份 JSON；
+ * - 隐私模式或受限环境自动降级为内存 Map。
+ */
+export class WebSessionSecretStore implements SecretStore {
+  private readonly fallback = new Map<string, string>();
+  private readonly storage: Storage | null;
+  private readonly storageKey: string;
+
+  constructor(options?: { storage?: Storage | null; storageKey?: string }) {
+    this.storage =
+      options?.storage !== undefined ? options.storage : getWebSecretBackend();
+    this.storageKey = options?.storageKey ?? WEB_SECRETS_STORAGE_KEY;
+  }
+
+  private readMap(): Record<string, string> {
+    if (!this.storage) {
+      return Object.fromEntries(this.fallback.entries());
+    }
+    try {
+      const raw = this.storage.getItem(this.storageKey);
+      if (!raw) return {};
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return {};
+      }
+      const clean: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof v === 'string' && v.trim().length > 0) {
+          clean[k] = v;
+        }
+      }
+      return clean;
+    } catch {
+      return Object.fromEntries(this.fallback.entries());
+    }
+  }
+
+  private writeMap(map: Record<string, string>): void {
+    this.fallback.clear();
+    for (const [k, v] of Object.entries(map)) {
+      this.fallback.set(k, v);
+    }
+    if (!this.storage) return;
+    try {
+      const entries = Object.keys(map);
+      if (entries.length === 0) {
+        this.storage.removeItem(this.storageKey);
+      } else {
+        this.storage.setItem(this.storageKey, JSON.stringify(map));
+      }
+    } catch {
+      // 存储配额满或隐私模式受限时保留内存降级
+    }
+  }
+
+  async getApiKey(endpointId: string): Promise<string | null> {
+    const cleanId = assertValidEndpointId(endpointId);
+    const map = this.readMap();
+    return map[cleanId] ?? null;
+  }
+
+  async setApiKey(endpointId: string, apiKey: string): Promise<void> {
+    const cleanId = assertValidEndpointId(endpointId);
+    const cleanKey = assertValidApiKey(apiKey);
+    const map = this.readMap();
+    map[cleanId] = cleanKey;
+    this.writeMap(map);
+  }
+
+  async deleteApiKey(endpointId: string): Promise<void> {
+    const cleanId = assertValidEndpointId(endpointId);
+    const map = this.readMap();
+    if (cleanId in map) {
+      delete map[cleanId];
+      this.writeMap(map);
+    }
+  }
+
+  async hasApiKey(endpointId: string): Promise<boolean> {
+    const cleanId = assertValidEndpointId(endpointId);
+    const map = this.readMap();
+    return typeof map[cleanId] === 'string' && map[cleanId]!.length > 0;
+  }
+
+  async clearAll(): Promise<void> {
+    this.writeMap({});
+  }
+}
+
+export function createWebDefaultSecretStore(): SecretStore {
+  const backend = getWebSecretBackend();
+  return backend ? new WebSessionSecretStore({ storage: backend }) : new MemorySecretStore();
+}
+
 // ---------------------------------------------------------------------------
 // 3. 非敏感端点配置存储与版本管理（LocalEndpointConfigStore）
 // ---------------------------------------------------------------------------
@@ -755,6 +884,9 @@ export class LocalEndpointConfigStore implements EndpointConfigStore {
         if (validated.data.geminiVoiceName !== undefined) {
           result.geminiVoiceName = validated.data.geminiVoiceName;
         }
+        if (validated.data.geminiLiveVoiceId !== undefined) {
+          result.geminiLiveVoiceId = validated.data.geminiLiveVoiceId;
+        }
         if (validated.data.autoMatchRoleVoice !== undefined) {
           result.autoMatchRoleVoice = validated.data.autoMatchRoleVoice;
         }
@@ -804,6 +936,7 @@ export class LocalEndpointConfigStore implements EndpointConfigStore {
       patch.channel !== undefined ||
       patch.voiceEndpointId !== undefined ||
       patch.geminiVoiceName !== undefined ||
+      patch.geminiLiveVoiceId !== undefined ||
       patch.autoMatchRoleVoice !== undefined ||
       patch.saveCallAudio !== undefined ||
       patch.localTtsVoiceId !== undefined ||
@@ -843,6 +976,14 @@ export class LocalEndpointConfigStore implements EndpointConfigStore {
           : existing?.geminiVoiceName;
       if (nextGeminiVoiceName !== undefined) {
         merged.geminiVoiceName = nextGeminiVoiceName;
+      }
+
+      const nextGeminiLiveVoiceId =
+        patch.geminiLiveVoiceId !== undefined
+          ? patch.geminiLiveVoiceId
+          : existing?.geminiLiveVoiceId;
+      if (nextGeminiLiveVoiceId) {
+        merged.geminiLiveVoiceId = nextGeminiLiveVoiceId;
       }
 
       const nextAutoMatchRoleVoice =

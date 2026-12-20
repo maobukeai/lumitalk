@@ -34,6 +34,13 @@ import {
   resolveEndpointVoiceCapabilities,
   resolveVoiceRoutingDecision,
 } from '../domain/voiceSessionEngine';
+import {
+  fetchAvailableModels,
+  type AvailableModelItem,
+  type FetchAvailableModelsResult,
+  type ModelCatalogChannel,
+  type ModelCatalogSource,
+} from '../infrastructure/ai/modelCatalog';
 import { OpenAICompatibleProvider } from '../infrastructure/ai/openaiProvider';
 import {
   BACKUP_EXPORT_NOTICE,
@@ -157,6 +164,39 @@ export interface VoiceChannelDiagnostic {
 export interface ChannelDiagnostics {
   text: TextChannelDiagnostic;
   voice: VoiceChannelDiagnostic;
+}
+
+export type {
+  AvailableModelItem,
+  FetchAvailableModelsResult,
+  ModelCatalogChannel,
+  ModelCatalogSource,
+};
+
+export interface ListAvailableModelsInput {
+  channel: ModelCatalogChannel;
+  endpointId?: string;
+  providerId?: string;
+  baseUrl?: string;
+  wsBaseUrl?: string;
+  apiKey?: string | null;
+  requiresApiKey?: boolean;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+}
+
+export interface SwitchEndpointModelInput {
+  endpointId: string;
+  channel: ModelCatalogChannel;
+  model: string;
+}
+
+export interface SwitchEndpointModelResult {
+  config: EndpointConfig;
+  rotated: boolean;
+  previousEndpointId: string | null;
+  hasApiKey: boolean;
 }
 
 export interface TestEndpointConnectionInput {
@@ -293,6 +333,12 @@ export interface SettingsUseCases {
   testEndpointConnection(
     input?: TestEndpointConnectionInput
   ): Promise<LLMConnectionTestResult>;
+  listAvailableModels(
+    input: ListAvailableModelsInput
+  ): Promise<FetchAvailableModelsResult>;
+  switchEndpointModel(
+    input: SwitchEndpointModelInput
+  ): Promise<SwitchEndpointModelResult>;
   exportAppBackup(options?: ExportAppBackupOptions): Promise<ExportBackupResult>;
   importAppBackup(
     rawJsonOrSnapshot: string | BackupSnapshot
@@ -347,6 +393,9 @@ function normalizeVoicePreferences(prefs: VoicePreferences): VoicePreferences {
     voiceEndpointId: prefs.voiceEndpointId ?? null,
     allowUserNoteInVoiceTools: prefs.allowUserNoteInVoiceTools ?? false,
     geminiVoiceName: prefs.geminiVoiceName ?? DEFAULT_GEMINI_LIVE_VOICE,
+    ...(prefs.geminiLiveVoiceId
+      ? { geminiLiveVoiceId: prefs.geminiLiveVoiceId }
+      : {}),
     autoMatchRoleVoice: prefs.autoMatchRoleVoice ?? false,
     ...(prefs.saveCallAudio === undefined ? {} : { saveCallAudio: prefs.saveCallAudio }),
     localTtsVoiceId: prefs.localTtsVoiceId ?? null,
@@ -475,6 +524,9 @@ export function createSettingsUseCases(
     if (validated.geminiVoiceName !== undefined) {
       explicitPatch.geminiVoiceName = validated.geminiVoiceName;
     }
+    if (validated.geminiLiveVoiceId !== undefined) {
+      explicitPatch.geminiLiveVoiceId = validated.geminiLiveVoiceId;
+    }
     if (validated.saveCallAudio !== undefined) {
       explicitPatch.saveCallAudio = validated.saveCallAudio;
     }
@@ -574,13 +626,9 @@ export function createSettingsUseCases(
     };
   };
 
-  return {
-    loadSettingsState,
-    getVoiceEndpointState,
-
-    async saveEndpointAndKey(
-      input: SaveEndpointAndKeyInput
-    ): Promise<SaveEndpointAndKeyResult> {
+  const saveEndpointAndKey = async (
+    input: SaveEndpointAndKeyInput
+  ): Promise<SaveEndpointAndKeyResult> => {
       const nowIso = getNowIsoUtc(clock);
       const existing = input.id?.trim()
         ? await deps.endpointConfigStore.getEndpoint(input.id.trim())
@@ -641,11 +689,11 @@ export function createSettingsUseCases(
         previousEndpointId,
         hasApiKey,
       };
-    },
+    };
 
-    async saveVoiceEndpointConfig(
-      input: SaveVoiceEndpointConfigInput
-    ): Promise<SaveVoiceEndpointConfigResult> {
+  const saveVoiceEndpointConfig = async (
+    input: SaveVoiceEndpointConfigInput
+  ): Promise<SaveVoiceEndpointConfigResult> => {
       const currentPrefs = normalizeVoicePreferences(
         await deps.endpointConfigStore.getVoicePreferences()
       );
@@ -767,7 +815,13 @@ export function createSettingsUseCases(
         capabilities,
         voicePreferences: persistedPrefs,
       };
-    },
+    };
+
+  return {
+    loadSettingsState,
+    getVoiceEndpointState,
+    saveEndpointAndKey,
+    saveVoiceEndpointConfig,
 
     async setActiveEndpoint(endpointId: string): Promise<SettingsStateSnapshot> {
       await deps.endpointConfigStore.setActiveEndpoint(endpointId);
@@ -984,6 +1038,167 @@ export function createSettingsUseCases(
         timeoutMs: input?.timeoutMs,
         signal: input?.signal,
       });
+    },
+
+    async listAvailableModels(
+      input: ListAvailableModelsInput
+    ): Promise<FetchAvailableModelsResult> {
+      let targetEndpoint: EndpointConfig | null = null;
+      if (input.endpointId?.trim()) {
+        targetEndpoint = await deps.endpointConfigStore.getEndpoint(
+          input.endpointId.trim()
+        );
+      } else if (!input.baseUrl?.trim()) {
+        targetEndpoint =
+          input.channel === 'voice'
+            ? await deps.endpointConfigStore.getActiveVoiceEndpoint()
+            : await deps.endpointConfigStore.getActiveEndpoint();
+      }
+
+      const baseUrl = input.baseUrl?.trim() || targetEndpoint?.baseUrl || '';
+      const wsBaseUrl =
+        input.wsBaseUrl !== undefined
+          ? input.wsBaseUrl.trim()
+          : (targetEndpoint?.wsBaseUrl ?? '').trim();
+      const providerId =
+        input.providerId?.trim() || targetEndpoint?.providerId || 'custom';
+      const requiresApiKey =
+        input.requiresApiKey ?? targetEndpoint?.requiresApiKey ?? true;
+
+      const fail = (
+        message: string,
+        errorCode: FetchAvailableModelsResult['errorCode'] = 'BAD_REQUEST'
+      ): FetchAvailableModelsResult => ({
+        ok: false,
+        models: [],
+        source: null,
+        latencyMs: 0,
+        message,
+        errorCode,
+      });
+
+      if (!baseUrl) {
+        return fail('请先填写服务地址（Base URL）后再获取可用模型。');
+      }
+
+      if (input.channel === 'voice') {
+        const dest = liveDestination(baseUrl, wsBaseUrl || undefined);
+        if (dest.issue) return fail(dest.issue);
+      } else {
+        const issue = serviceAddressIssue(
+          baseUrl,
+          'text',
+          requiresApiKey || Boolean(input.apiKey?.trim())
+        );
+        if (issue) return fail(issue);
+      }
+
+      const matchingHost = Boolean(
+        targetEndpoint &&
+          targetEndpoint.providerId === providerId &&
+          targetEndpoint.baseUrl.trim() === baseUrl &&
+          targetEndpoint.requiresApiKey === requiresApiKey &&
+          (input.channel !== 'voice' ||
+            (targetEndpoint.wsBaseUrl ?? '').trim() === wsBaseUrl)
+      );
+
+      let apiKey: string | null = null;
+      if (input.apiKey !== undefined) {
+        apiKey = input.apiKey?.trim() || null;
+      } else if (targetEndpoint && matchingHost) {
+        apiKey = await deps.secretStore.getApiKey(targetEndpoint.id);
+      } else if (targetEndpoint) {
+        return fail('服务地址已更改，请重新填写密钥后再获取可用模型。');
+      }
+
+      return fetchAvailableModels({
+        channel: input.channel,
+        providerId,
+        baseUrl,
+        apiKey,
+        requiresApiKey,
+        timeoutMs: input.timeoutMs,
+        signal: input.signal,
+        fetchImpl: input.fetchImpl,
+      });
+    },
+
+    async switchEndpointModel(
+      input: SwitchEndpointModelInput
+    ): Promise<SwitchEndpointModelResult> {
+      const cleanId = input.endpointId.trim();
+      const cleanModel = input.model.trim();
+      if (!cleanModel || cleanModel.length > 160) {
+        throw new Error('模型名称不能为空且不能超过 160 个字符。');
+      }
+      const existing = await deps.endpointConfigStore.getEndpoint(cleanId);
+      if (!existing) {
+        throw new Error('找不到当前服务配置，请刷新设置页后重试。');
+      }
+      const savedKey = await deps.secretStore.getApiKey(existing.id);
+      if (existing.model.trim() === cleanModel) {
+        return {
+          config: existing,
+          rotated: false,
+          previousEndpointId: null,
+          hasApiKey: Boolean(savedKey),
+        };
+      }
+
+      const [activeText, activeVoice] = await Promise.all([
+        deps.endpointConfigStore.getActiveEndpoint(),
+        deps.endpointConfigStore.getActiveVoiceEndpoint(),
+      ]);
+      const isShared = Boolean(
+        activeText &&
+          activeVoice &&
+          activeText.id === activeVoice.id &&
+          existing.id === activeText.id
+      );
+
+      if (input.channel === 'voice') {
+        const res = await saveVoiceEndpointConfig({
+          id: isShared ? undefined : existing.id,
+          providerId: existing.providerId,
+          name: existing.name,
+          baseUrl: existing.baseUrl,
+          wsBaseUrl: existing.wsBaseUrl,
+          model: cleanModel,
+          requiresApiKey: existing.requiresApiKey,
+          capabilities: existing.capabilities,
+          alsoActivateForText: false,
+          ...(savedKey ? { apiKey: savedKey } : {}),
+        });
+        return {
+          config: res.config,
+          rotated: res.rotated,
+          previousEndpointId: res.previousEndpointId,
+          hasApiKey: res.hasApiKey,
+        };
+      }
+
+      const res = await saveEndpointAndKey({
+        id: isShared ? undefined : existing.id,
+        providerId: existing.providerId,
+        name: existing.name,
+        baseUrl: existing.baseUrl,
+        ...(isShared
+          ? {}
+          : existing.wsBaseUrl
+            ? { wsBaseUrl: existing.wsBaseUrl }
+            : {}),
+        model: cleanModel,
+        requiresApiKey: existing.requiresApiKey,
+        isActive: true,
+        capabilities: isShared ? ['text'] : existing.capabilities,
+        ...(savedKey ? { apiKey: savedKey } : {}),
+      });
+      return {
+        config: res.config,
+        rotated: res.rotated,
+        previousEndpointId: res.previousEndpointId,
+        hasApiKey: res.hasApiKey,
+      };
     },
 
     async exportAppBackup(

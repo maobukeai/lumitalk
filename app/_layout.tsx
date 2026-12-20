@@ -16,6 +16,7 @@ import {
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
 import {
+  AppUpdateModal,
   MOBILE_WEB_FRAME_BREAKPOINT,
   MOBILE_WEB_FRAME_MAX_HEIGHT,
   MOBILE_WEB_FRAME_WIDTH,
@@ -147,6 +148,7 @@ function GlobalToastHost(): React.JSX.Element {
 
 export default function RootLayout(): React.JSX.Element {
   const bootstrap = useAppStore((s) => s.bootstrap);
+  const initialized = useAppStore((s) => s.initialized);
   const refreshDateIfNeeded = useAppStore((s) => s.refreshDateIfNeeded);
   const { width: windowWidth } = useWindowDimensions();
   const useFramedWebMobile =
@@ -155,6 +157,18 @@ export default function RootLayout(): React.JSX.Element {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // 应用初始化完成后静默检查一次 GitHub 新版本（Vitest 测试环境跳过真实网络请求）
+  useEffect(() => {
+    if (!initialized) return;
+    if (typeof process !== 'undefined' && process.env && process.env.VITEST) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      void useAppStore.getState().checkForAppUpdate({ manual: false });
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [initialized]);
 
   // 监听前后台切换与窗口焦点变化，跨午夜时自动刷新今日打卡、学习队列与连续记录
   useEffect(() => {
@@ -241,10 +255,12 @@ export default function RootLayout(): React.JSX.Element {
         <Stack.Screen name="coach/session" />
         <Stack.Screen name="care/[id]" />
         <Stack.Screen name="settings" />
+        <Stack.Screen name="video" />
         <Stack.Screen name="speech-settings" />
       </Stack>
       {useFramedWebMobile ? <WebPhoneStatusBar /> : null}
       <GlobalToastHost />
+      <AppUpdateModal />
     </View>
   );
 

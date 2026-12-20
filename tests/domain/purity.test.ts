@@ -25,6 +25,7 @@ describe('domain layer purity & unified exports', () => {
       'schemas.ts',
       'serviceAddress.ts',
       'speechFormatting.ts',
+      'storeCurator.ts',
       'types.ts',
       'voiceSessionEngine.ts',
     ]);

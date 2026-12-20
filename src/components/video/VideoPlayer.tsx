@@ -1,0 +1,680 @@
+import { useEvent, useEventListener } from 'expo';
+import { useVideoPlayer, VideoView, type VideoTrack } from 'expo-video';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { classifyVideoDimensions, HD_QUALITY_ERROR } from '../../infrastructure/video/videoResolution';
+import { colors, radius, spacing, typography } from '../../theme/tokens';
+
+export interface VideoPlayerProps {
+  mediaUrl: string;
+  type: 'hls' | 'progressive';
+  title: string;
+  enforceHd?: boolean;
+  posterUrl?: string | null;
+  isLive?: boolean;
+  initialPositionSec?: number;
+  playbackRate?: number;
+  skipIntroSec?: number;
+  skipOutroSec?: number;
+  aspectMode?: 'contain' | 'cover';
+  hasPrevEpisode?: boolean;
+  hasNextEpisode?: boolean;
+  onPrevEpisode?: () => void;
+  onNextEpisode?: () => void;
+  onPlaybackRateChange?: (rate: number) => void;
+  onTimeSnapshot?: (currentSec: number, durationSec: number) => void;
+  onProgress?: (currentSec: number, durationSec: number) => void;
+  onEnded?: () => void;
+  onSwitchLine?: () => void;
+  hasAlternateLines?: boolean;
+}
+
+const INITIAL_SEEK_THRESHOLD_SEC = 3;
+const PROGRESS_THROTTLE_MS = 3000;
+const OUTRO_MIN_DURATION_SEC = 90;
+const OUTRO_COUNTDOWN_START_SEC = 3;
+const HD_TRACK_DISCOVERY_TIMEOUT_MS = 18_000;
+const HD_TRACK_POLL_INTERVAL_MS = 500;
+
+type HdGate = 'checking' | 'verified' | 'belowHd' | 'unknown';
+
+function classifyTrack(track: VideoTrack | null | undefined) {
+  return track ? classifyVideoDimensions(track.size.width, track.size.height) : 'unknown';
+}
+
+function resolveContentType(mediaUrl: string, type: 'hls' | 'progressive'): 'hls' | 'progressive' {
+  if (type === 'hls' || /\.m3u8(?:\?|$)/i.test(mediaUrl)) {
+    return 'hls';
+  }
+  return 'progressive';
+}
+
+function normalizeRate(rate?: number): number {
+  if (typeof rate === 'number' && Number.isFinite(rate) && rate >= 0.5 && rate <= 4) {
+    return rate;
+  }
+  return 1;
+}
+
+function formatClock(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const hours = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const mm = String(mins).padStart(2, '0');
+  const ss = String(secs).padStart(2, '0');
+  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+export function VideoPlayer(props: VideoPlayerProps) {
+  const [attempt, setAttempt] = useState(0);
+  return (
+    <PlaybackAttempt
+      key={`${props.type}:${props.mediaUrl}:${props.enforceHd === true}:${attempt}`}
+      {...props}
+      onRetry={() => setAttempt((count) => count + 1)}
+    />
+  );
+}
+
+function PlaybackAttempt({
+  mediaUrl,
+  type,
+  title,
+  enforceHd = false,
+  posterUrl,
+  isLive = false,
+  initialPositionSec,
+  playbackRate,
+  skipIntroSec = 0,
+  skipOutroSec = 0,
+  aspectMode = 'contain',
+  hasNextEpisode = false,
+  onNextEpisode,
+  onPlaybackRateChange,
+  onTimeSnapshot,
+  onProgress,
+  onEnded,
+  onSwitchLine,
+  hasAlternateLines = false,
+  onRetry,
+}: VideoPlayerProps & { onRetry: () => void }) {
+  const contentType = resolveContentType(mediaUrl, type);
+  const initialRate = normalizeRate(playbackRate);
+
+  const [introToastText, setIntroToastText] = useState<string | null>(null);
+  const [outroCountdownSec, setOutroCountdownSec] = useState<number | null>(null);
+  const [outroCancelled, setOutroCancelled] = useState(false);
+  const [hdGate, setHdGate] = useState<HdGate>(enforceHd ? 'checking' : 'verified');
+  const hdGateRef = useRef(hdGate);
+  const hadVideoFrameRef = useRef(false);
+  const wasMutedRef = useRef(false);
+
+  const onProgressRef = useRef(onProgress);
+  const onTimeSnapshotRef = useRef(onTimeSnapshot);
+  const onEndedRef = useRef(onEnded);
+  const onNextEpisodeRef = useRef(onNextEpisode);
+  const onPlaybackRateChangeRef = useRef(onPlaybackRateChange);
+  const initialPositionRef = useRef(initialPositionSec);
+  const skipIntroSecRef = useRef(skipIntroSec);
+  const skipOutroSecRef = useRef(skipOutroSec);
+  const hasNextEpisodeRef = useRef(hasNextEpisode);
+  const outroCancelledRef = useRef(outroCancelled);
+
+  const hasSeekedInitialRef = useRef(false);
+  const hasAutoSkippedOutroRef = useRef(false);
+  const outroCountdownActiveRef = useRef(false);
+  const lastProgressSentAtRef = useRef(0);
+  const lastPositionRef = useRef(0);
+  const lastDurationRef = useRef(0);
+
+  onProgressRef.current = onProgress;
+  onTimeSnapshotRef.current = onTimeSnapshot;
+  onEndedRef.current = onEnded;
+  onNextEpisodeRef.current = onNextEpisode;
+  onPlaybackRateChangeRef.current = onPlaybackRateChange;
+  skipIntroSecRef.current = skipIntroSec;
+  skipOutroSecRef.current = skipOutroSec;
+  hasNextEpisodeRef.current = hasNextEpisode;
+  outroCancelledRef.current = outroCancelled;
+
+  const player = useVideoPlayer(
+    {
+      uri: mediaUrl,
+      contentType,
+      metadata: {
+        title,
+        artwork: posterUrl || undefined,
+      },
+    },
+    (instance) => {
+      instance.timeUpdateEventInterval = 1;
+      instance.preservesPitch = true;
+      if (!isLive) {
+        instance.playbackRate = initialRate;
+      }
+      if (enforceHd) {
+        // Adaptive players may only identify their actual decoded track after starting.
+        instance.muted = true;
+      }
+      if (Platform.OS !== 'web') {
+        instance.play();
+      }
+    },
+  );
+
+  const { status } = useEvent(player, 'statusChange', { status: player.status });
+  const playbackError = status === 'error';
+
+  const updateHdGate = useCallback((next: HdGate) => {
+    const previous = hdGateRef.current;
+    if (previous === next || previous === 'belowHd' || previous === 'unknown') return;
+    if (previous === 'verified') wasMutedRef.current = player.muted;
+    hdGateRef.current = next;
+    player.muted = next === 'verified' ? wasMutedRef.current : true;
+    if (next === 'belowHd' || next === 'unknown') player.pause();
+    setHdGate(next);
+  }, [player]);
+
+  const verifyHdTrack = useCallback((track: VideoTrack | null, tracks: VideoTrack[]) => {
+    if (!enforceHd || hdGateRef.current === 'belowHd' || hdGateRef.current === 'unknown') return;
+    const supportedTracks = tracks.filter((candidate) => candidate.isSupported !== false);
+    // A single iOS asset track without a rendition URL has native asset dimensions.
+    // A list of advertised adaptive renditions cannot identify the track in use.
+    const measuredTrack = track ?? (
+      Platform.OS === 'ios' && hadVideoFrameRef.current &&
+      supportedTracks.length === 1 && !supportedTracks[0]?.url ? supportedTracks[0] : null
+    );
+    const quality = classifyTrack(measuredTrack);
+    if (quality === 'hd') {
+      updateHdGate('verified');
+      return;
+    }
+    if ((quality === 'sd' && hdGateRef.current === 'verified') ||
+      (supportedTracks.length > 0 && supportedTracks.every((candidate) => classifyTrack(candidate) === 'sd'))) {
+      updateHdGate('belowHd');
+      return;
+    }
+    updateHdGate('checking');
+  }, [enforceHd, updateHdGate]);
+
+  useEventListener(player, 'videoTrackChange', ({ videoTrack }) => {
+    verifyHdTrack(videoTrack, player.availableVideoTracks);
+  });
+
+  useEventListener(player, 'sourceLoad', ({ availableVideoTracks }) => {
+    verifyHdTrack(player.videoTrack, availableVideoTracks);
+  });
+
+  useEffect(() => {
+    if (!enforceHd || hdGate !== 'checking' || playbackError) return;
+    const verify = () => verifyHdTrack(player.videoTrack, player.availableVideoTracks);
+    verify();
+    const poll = setInterval(verify, HD_TRACK_POLL_INTERVAL_MS);
+    const deadline = setTimeout(() => {
+      verify();
+      if (hdGateRef.current === 'checking') {
+        updateHdGate(classifyTrack(player.videoTrack) === 'sd' ? 'belowHd' : 'unknown');
+      }
+    }, HD_TRACK_DISCOVERY_TIMEOUT_MS);
+    return () => {
+      clearInterval(poll);
+      clearTimeout(deadline);
+    };
+  }, [enforceHd, hdGate, playbackError, player, updateHdGate, verifyHdTrack]);
+
+  useEffect(() => {
+    if (isLive) return;
+    const nextRate = normalizeRate(playbackRate);
+    try {
+      player.playbackRate = nextRate;
+    } catch {
+      // ignore if player is not ready for rate change
+    }
+  }, [player, playbackRate, isLive]);
+
+  useEffect(() => {
+    if (!introToastText) return;
+    const timer = setTimeout(() => {
+      setIntroToastText(null);
+    }, 3000);
+    return () => clearTimeout(timer);
+  }, [introToastText]);
+
+  const triggerOutroAdvance = useCallback(() => {
+    if (hasAutoSkippedOutroRef.current) return;
+    hasAutoSkippedOutroRef.current = true;
+    outroCountdownActiveRef.current = false;
+    setOutroCountdownSec(null);
+
+    if (lastDurationRef.current > 0) {
+      onProgressRef.current?.(lastDurationRef.current, lastDurationRef.current);
+    }
+    if (onNextEpisodeRef.current) {
+      onNextEpisodeRef.current();
+    } else {
+      onEndedRef.current?.();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (outroCountdownSec === null) return;
+    if (outroCountdownSec <= 0) {
+      triggerOutroAdvance();
+      return;
+    }
+    const timer = setTimeout(() => {
+      setOutroCountdownSec((prev) => (prev === null ? null : prev - 1));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [outroCountdownSec, triggerOutroAdvance]);
+
+  useEffect(() => {
+    if (skipOutroSec <= 0 || isLive || !hasNextEpisode) {
+      outroCountdownActiveRef.current = false;
+      setOutroCountdownSec(null);
+    }
+  }, [skipOutroSec, isLive, hasNextEpisode]);
+
+  useEffect(() => {
+    if (status !== 'readyToPlay' || hdGate !== 'verified' || hasSeekedInitialRef.current) return;
+    hasSeekedInitialRef.current = true;
+    if (isLive) return;
+
+    const duration = player.duration;
+    const initPos =
+      typeof initialPositionRef.current === 'number' &&
+      Number.isFinite(initialPositionRef.current)
+        ? Math.max(0, initialPositionRef.current)
+        : 0;
+    const introSec =
+      typeof skipIntroSecRef.current === 'number' && Number.isFinite(skipIntroSecRef.current)
+        ? Math.max(0, skipIntroSecRef.current)
+        : 0;
+
+    if (introSec > 0 && initPos < introSec) {
+      const target =
+        Number.isFinite(duration) && duration > 10
+          ? Math.min(introSec, Math.max(0, duration - 5))
+          : introSec;
+      if (target > 1) {
+        try {
+          player.currentTime = target;
+          setIntroToastText(`已自动跳过片头 ${formatClock(target)}`);
+        } catch {
+          // ignore unseekable stream error
+        }
+      }
+      return;
+    }
+
+    if (initPos > INITIAL_SEEK_THRESHOLD_SEC) {
+      const clamped =
+        Number.isFinite(duration) && duration > 0
+          ? Math.min(initPos, Math.max(0, duration - 2))
+          : initPos;
+      if (clamped > INITIAL_SEEK_THRESHOLD_SEC) {
+        try {
+          player.currentTime = clamped;
+        } catch {
+          // ignore unseekable stream error
+        }
+      }
+    } else if (enforceHd && player.currentTime > 1) {
+      try {
+        player.currentTime = initPos;
+      } catch {
+        // Some streams do not support seeking after validation.
+      }
+    }
+  }, [status, hdGate, isLive, player, enforceHd]);
+
+  useEventListener(player, 'playbackRateChange', ({ playbackRate: nextRate }) => {
+    if (!isLive && Number.isFinite(nextRate) && nextRate > 0) {
+      onPlaybackRateChangeRef.current?.(nextRate);
+    }
+  });
+
+  useEventListener(player, 'timeUpdate', ({ currentTime }) => {
+    if (hdGateRef.current !== 'verified' || !Number.isFinite(currentTime) || currentTime < 0) return;
+    const duration =
+      Number.isFinite(player.duration) && player.duration > 0 ? player.duration : 0;
+    lastPositionRef.current = currentTime;
+    if (duration > 0) lastDurationRef.current = duration;
+
+    onTimeSnapshotRef.current?.(currentTime, duration);
+
+    const now = Date.now();
+    if (now - lastProgressSentAtRef.current >= PROGRESS_THROTTLE_MS) {
+      lastProgressSentAtRef.current = now;
+      onProgressRef.current?.(currentTime, duration);
+    }
+
+    const outroSec = skipOutroSecRef.current;
+    if (
+      !isLive &&
+      outroSec > 0 &&
+      hasNextEpisodeRef.current &&
+      !outroCancelledRef.current &&
+      !hasAutoSkippedOutroRef.current &&
+      duration > OUTRO_MIN_DURATION_SEC
+    ) {
+      const remaining = duration - currentTime;
+      if (remaining <= outroSec && remaining > 0.8) {
+        if (!outroCountdownActiveRef.current) {
+          outroCountdownActiveRef.current = true;
+          setOutroCountdownSec(OUTRO_COUNTDOWN_START_SEC);
+        }
+      } else if (outroCountdownActiveRef.current && remaining > outroSec + 2) {
+        outroCountdownActiveRef.current = false;
+        setOutroCountdownSec(null);
+      }
+    }
+  });
+
+  useEventListener(player, 'playingChange', ({ isPlaying }) => {
+    if (!isPlaying && lastPositionRef.current > 0) {
+      onProgressRef.current?.(lastPositionRef.current, lastDurationRef.current);
+    }
+  });
+
+  useEventListener(player, 'playToEnd', () => {
+    if (hdGateRef.current !== 'verified') return;
+    outroCountdownActiveRef.current = false;
+    setOutroCountdownSec(null);
+    if (lastDurationRef.current > 0) {
+      onProgressRef.current?.(lastDurationRef.current, lastDurationRef.current);
+    } else if (lastPositionRef.current > 0) {
+      onProgressRef.current?.(lastPositionRef.current, lastDurationRef.current);
+    }
+    onEndedRef.current?.();
+  });
+
+  useEffect(() => {
+    return () => {
+      if (lastPositionRef.current > 0) {
+        onProgressRef.current?.(lastPositionRef.current, lastDurationRef.current);
+      }
+    };
+  }, []);
+
+  const handleCancelOutro = useCallback(() => {
+    outroCountdownActiveRef.current = false;
+    setOutroCancelled(true);
+    setOutroCountdownSec(null);
+  }, []);
+
+  const blockedByHd = hdGate === 'belowHd' || hdGate === 'unknown';
+  if (playbackError || blockedByHd) {
+    const errorText = hdGate === 'belowHd'
+      ? HD_QUALITY_ERROR
+      : hdGate === 'unknown'
+        ? '暂时无法确认这条线路的画质，请重试或切换线路。'
+        : '视频暂时无法播放。请重试或切换线路。';
+    return (
+      <View style={[styles.frame, styles.statusPanel]}>
+        <Text accessibilityRole="alert" style={styles.statusText}>
+          {errorText}
+        </Text>
+        <View style={styles.errorActions}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="重试播放"
+            onPress={onRetry}
+            style={styles.retryButton}
+          >
+            <Text style={styles.retryText}>重试播放</Text>
+          </Pressable>
+          {hasAlternateLines && onSwitchLine ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="切换其他线路"
+              onPress={onSwitchLine}
+              style={styles.switchLineButton}
+            >
+              <Text style={styles.switchLineText}>切换其他线路</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+    );
+  }
+
+  const checkingHd = hdGate === 'checking';
+  return (
+    <View style={styles.frame}>
+      <VideoView
+        player={player}
+        nativeControls={!checkingHd}
+        fullscreenOptions={{ enable: !checkingHd }}
+        contentFit={aspectMode}
+        accessibilityLabel={title}
+        accessibilityElementsHidden={checkingHd}
+        importantForAccessibility={checkingHd ? 'no-hide-descendants' : 'auto'}
+        surfaceType={enforceHd && Platform.OS === 'android' ? 'textureView' : undefined}
+        onFirstFrameRender={enforceHd ? () => {
+          hadVideoFrameRef.current = true;
+          verifyHdTrack(player.videoTrack, player.availableVideoTracks);
+        } : undefined}
+        style={[styles.video, checkingHd && styles.hiddenVideo]}
+      />
+
+      {isLive ? (
+        <View pointerEvents="none" style={styles.liveBadge}>
+          <View style={styles.liveDot} />
+          <Text style={styles.liveText}>LIVE</Text>
+        </View>
+      ) : null}
+
+      {introToastText ? (
+        <View pointerEvents="none" style={styles.introToast}>
+          <Text style={styles.introToastText}>{introToastText}</Text>
+        </View>
+      ) : null}
+
+      {outroCountdownSec !== null && outroCountdownSec > 0 ? (
+        <View style={styles.outroCard}>
+          <Text style={styles.outroText}>
+            {`即将跳过片尾 · ${outroCountdownSec}s 后播下一集`}
+          </Text>
+          <View style={styles.outroActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="立即下一集"
+              onPress={triggerOutroAdvance}
+              style={styles.outroPrimaryBtn}
+            >
+              <Text style={styles.outroPrimaryText}>立即下一集</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="取消跳过片尾"
+              onPress={handleCancelOutro}
+              style={styles.outroCancelBtn}
+            >
+              <Text style={styles.outroCancelText}>取消</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+
+      {(checkingHd || status === 'idle' || status === 'loading') && (
+        <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.loadingOverlay]}>
+          {posterUrl ? (
+            <Image
+              source={{ uri: posterUrl }}
+              resizeMode="cover"
+              style={[StyleSheet.absoluteFill, styles.posterBackdrop]}
+            />
+          ) : null}
+          <ActivityIndicator color={colors.bg.surface} />
+          <Text accessibilityLiveRegion="polite" style={styles.statusText}>
+            {checkingHd && status === 'readyToPlay' ? '正在确认高清画质' : '正在加载视频'}
+          </Text>
+        </View>
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  frame: {
+    width: '100%',
+    aspectRatio: 16 / 9,
+    backgroundColor: '#0B0D10',
+    overflow: 'hidden',
+    borderRadius: radius.control,
+    position: 'relative',
+  },
+  video: {
+    width: '100%',
+    height: '100%',
+  },
+  hiddenVideo: {
+    opacity: 0,
+  },
+  loadingOverlay: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: spacing.lg,
+    gap: spacing.sm,
+    backgroundColor: 'rgba(11, 13, 16, 0.56)',
+  },
+  posterBackdrop: {
+    opacity: 0.32,
+  },
+  statusPanel: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: spacing.lg,
+    gap: spacing.md,
+  },
+  statusText: {
+    color: colors.bg.surface,
+    fontSize: typography.size.sm,
+    textAlign: 'center',
+  },
+  errorActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
+  },
+  retryButton: {
+    backgroundColor: colors.bg.surface,
+    paddingHorizontal: spacing.lg,
+    minHeight: 44,
+    justifyContent: 'center',
+    borderRadius: radius.pill,
+  },
+  retryText: {
+    color: colors.text.primary,
+    fontSize: typography.size.sm,
+    fontWeight: '600',
+  },
+  switchLineButton: {
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.28)',
+    paddingHorizontal: spacing.lg,
+    minHeight: 44,
+    justifyContent: 'center',
+    borderRadius: radius.pill,
+  },
+  switchLineText: {
+    color: colors.bg.surface,
+    fontSize: typography.size.sm,
+    fontWeight: '600',
+  },
+  liveBadge: {
+    position: 'absolute',
+    top: spacing.sm,
+    left: spacing.sm,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.status.danger,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+  },
+  liveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: colors.bg.surface,
+  },
+  liveText: {
+    color: colors.bg.surface,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+  },
+  introToast: {
+    position: 'absolute',
+    top: spacing.md,
+    left: spacing.md,
+    backgroundColor: 'rgba(15, 18, 24, 0.84)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs + 2,
+    borderRadius: radius.pill,
+  },
+  introToastText: {
+    color: colors.bg.surface,
+    fontSize: typography.size.xs,
+    fontWeight: '600',
+  },
+  outroCard: {
+    position: 'absolute',
+    right: spacing.md,
+    bottom: 54,
+    backgroundColor: 'rgba(15, 18, 24, 0.92)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.18)',
+    borderRadius: radius.control,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm + 2,
+    gap: spacing.xs + 2,
+    maxWidth: 320,
+  },
+  outroText: {
+    color: colors.bg.surface,
+    fontSize: typography.size.xs,
+    fontWeight: '600',
+  },
+  outroActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: spacing.xs + 2,
+  },
+  outroPrimaryBtn: {
+    backgroundColor: colors.brand.primary,
+    paddingHorizontal: spacing.md,
+    minHeight: 32,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderRadius: radius.pill,
+  },
+  outroPrimaryText: {
+    color: colors.bg.surface,
+    fontSize: typography.size.xs,
+    fontWeight: '600',
+  },
+  outroCancelBtn: {
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
+    paddingHorizontal: spacing.sm + 2,
+    minHeight: 32,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderRadius: radius.pill,
+  },
+  outroCancelText: {
+    color: 'rgba(255, 255, 255, 0.86)',
+    fontSize: typography.size.xs,
+    fontWeight: '600',
+  },
+});

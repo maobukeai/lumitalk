@@ -8,7 +8,10 @@ import { z } from 'zod';
 import {
   BOOK_SOURCE_AUTH_TYPES,
   BOOK_SOURCE_FORMATS,
+  BOOK_SOURCE_MEDIA_KINDS,
   BOOK_SOURCE_PARSE_STATUSES,
+  BOOK_SOURCE_PROTOCOLS,
+  COMIC_READING_HINTS,
   CARE_NOTE_TYPES,
   CHAT_ROLES,
   COACH_SESSION_MODES,
@@ -16,6 +19,7 @@ import {
   CONTENT_GENERATION_SOURCES,
   CURRICULUM_ITEM_TYPES,
   CURRICULUM_STATUSES,
+  CUSTOM_CHECKIN_SCHEDULES,
   DIMENSIONS,
   DOCUMENT_IMPORT_SOURCE_MODES,
   ENDPOINT_CAPABILITIES,
@@ -371,12 +375,41 @@ export const DailyTaskSlotStateSchema = z
   })
   .strict();
 
+export const CustomCheckinScheduleSchema = z.enum(CUSTOM_CHECKIN_SCHEDULES);
+
+export const CustomCheckinTaskSchema = z
+  .object({
+    id: z.string().trim().min(1).max(80),
+    title: z.string().trim().min(1).max(80),
+    dimension: DimensionSchema,
+    schedule: CustomCheckinScheduleSchema,
+    targetDate: LocalDateSchema.nullable().optional(),
+    createdAt: IsoUtcSchema,
+    updatedAt: IsoUtcSchema,
+  })
+  .strict();
+
+export const CustomCheckinCompletionStateSchema = z
+  .object({
+    completed: z.boolean(),
+    completedAt: IsoUtcSchema.nullable().optional(),
+    title: z.string().max(120).nullable().optional(),
+    dimension: DimensionSchema.nullable().optional(),
+  })
+  .strict();
+
 export const DailyTasksPayloadSchema = z
   .object({
     energy: DailyTaskSlotStateSchema,
     action: DailyTaskSlotStateSchema,
     gratitude: DailyTaskSlotStateSchema,
     shownActionIds: z.array(z.string().min(1)).max(100),
+    customCompletions: z
+      .record(z.string().min(1).max(80), CustomCheckinCompletionStateSchema)
+      .refine((rec) => Object.keys(rec).length <= 30, {
+        message: '单日自定义打卡记录数量超限',
+      })
+      .optional(),
   })
   .strict();
 
@@ -1114,6 +1147,7 @@ export const VoicePreferencesSchema = z
     voiceEndpointId: z.string().trim().min(1).max(100).nullable().optional(),
     allowUserNoteInVoiceTools: z.boolean().optional(),
     geminiVoiceName: GeminiLiveVoiceNameSchema.optional(),
+    geminiLiveVoiceId: z.string().trim().min(1).max(120).nullable().optional(),
     autoMatchRoleVoice: z.boolean().optional(),
     saveCallAudio: z.boolean().optional(),
     localTtsVoiceId: z.string().trim().min(1).max(200).nullable().optional(),
@@ -1146,7 +1180,10 @@ export const UpdateMasteryToolArgsSchema = z
 // ---------------------------------------------------------------------------
 
 export const BookSourceAuthTypeSchema = z.enum(BOOK_SOURCE_AUTH_TYPES);
+export const BookSourceProtocolSchema = z.enum(BOOK_SOURCE_PROTOCOLS);
+export const BookSourceMediaKindSchema = z.enum(BOOK_SOURCE_MEDIA_KINDS);
 export const BookSourceFormatSchema = z.enum(BOOK_SOURCE_FORMATS);
+export const ComicReadingHintSchema = z.enum(COMIC_READING_HINTS);
 export const BookSourceParseStatusSchema = z.enum(BOOK_SOURCE_PARSE_STATUSES);
 
 const BOOK_SOURCE_CATALOG_URL_SCHEMA = z
@@ -1204,12 +1241,31 @@ function isSafeBookSourceBasePath(raw: string): boolean {
   return true;
 }
 
+function isSafeExternalBookHttpUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 1000) return false;
+  if (hasPathTraversalOrUnsafeChars(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    if (parsed.username || parsed.password) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** 非敏感私有书源配置校验（严格 .strict()，拒绝包含 token / password / apiKey / secret 等敏感字段） */
 export const BookSourceConfigSchema = z
   .object({
     id: z.string().trim().min(1).max(120),
     name: z.string().trim().min(1).max(120),
     catalogUrl: BOOK_SOURCE_CATALOG_URL_SCHEMA,
+    mediaKind: BookSourceMediaKindSchema.optional(),
     authType: BookSourceAuthTypeSchema,
     username: z.string().trim().max(120).optional(),
     enabled: z.boolean(),
@@ -1248,7 +1304,7 @@ export const BookSourceBookItemSchema = z
       .refine(isSafeBookSourceBookPath, {
         message: '书籍路径非法：禁止包含 .. 路径穿越、反斜杠或非相对协议地址',
       }),
-    sizeBytes: z.number().int().min(0).max(100_000_000),
+    sizeBytes: z.number().int().min(0).max(200_000_000),
     chapterCount: z.number().int().min(0).max(100_000).optional(),
     sha256: z
       .string()
@@ -1258,7 +1314,7 @@ export const BookSourceBookItemSchema = z
       })
       .optional(),
     parseStatus: BookSourceParseStatusSchema.optional(),
-    description: z.string().max(1000).optional(),
+    description: z.string().max(2000).optional(),
     coverColor: z.string().max(32).optional(),
     coverPath: z
       .string()
@@ -1276,6 +1332,25 @@ export const BookSourceBookItemSchema = z
         message: 'coverSha256 必须为 64 位十六进制哈希字符串',
       })
       .optional(),
+    downloadUrl: z
+      .string()
+      .trim()
+      .min(1)
+      .max(1000)
+      .refine(isSafeExternalBookHttpUrl, {
+        message: '书籍下载地址必须为合法 http/https 地址且不含凭证或路径穿越',
+      })
+      .optional(),
+    coverUrl: z
+      .string()
+      .trim()
+      .min(1)
+      .max(1000)
+      .refine(isSafeExternalBookHttpUrl, {
+        message: '封面地址必须为合法 http/https 地址且不含凭证或路径穿越',
+      })
+      .optional(),
+    comicReadingHint: ComicReadingHintSchema.optional(),
   })
   .strict();
 
@@ -1321,6 +1396,7 @@ export const BookSourceCoversIndexSchema = z
 export const BookSourceCatalogSchema = z
   .object({
     schemaVersion: z.literal(1),
+    protocol: BookSourceProtocolSchema.optional(),
     sourceName: z.string().trim().min(1).max(120),
     updatedAt: z.string().trim().min(1).max(64),
     basePath: z
@@ -1348,6 +1424,31 @@ export const BookSourceCatalogSchema = z
           '书源 coversIndexPath 非法：禁止包含 .. 路径穿越、反斜杠或非相对协议地址',
       })
       .optional(),
+    nextPageUrl: z
+      .string()
+      .trim()
+      .min(1)
+      .max(1000)
+      .refine(isSafeExternalBookHttpUrl, {
+        message: '分页下一页地址必须为合法 http/https 地址且不含凭证或路径穿越',
+      })
+      .optional(),
+    searchUrlTemplate: z
+      .string()
+      .trim()
+      .min(1)
+      .max(1000)
+      .refine(
+        (raw) =>
+          isSafeExternalBookHttpUrl(
+            raw.replace(/\{searchTerms\??\}/gi, 'query')
+          ),
+        {
+          message: '搜索模板地址必须为合法 http/https 地址且不含凭证或路径穿越',
+        }
+      )
+      .optional(),
+    totalResults: z.number().int().min(0).max(10_000_000).optional(),
     categories: z.array(BookSourceCategorySchema).max(200),
     books: z.array(BookSourceBookItemSchema).max(50_000),
   })

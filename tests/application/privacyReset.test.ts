@@ -5,6 +5,7 @@ import { IndexedDbRepository } from '../../src/infrastructure/database/indexedDb
 import { LocalEndpointConfigStore, MemorySecretStore, createMemoryKeyValueStorage } from '../../src/infrastructure/storage/secretStore';
 import { clearWebClips } from '../../src/platform/clearLearningCache';
 import { loadWebAudioClipFromIndexedDb, saveWebAudioClipToIndexedDb } from '../../src/platform/voiceClipRecorder.web';
+import { seedSampleKnowledgeItems } from '../helpers/sampleBooks';
 import { resetAppStoreForTests, setAppPreferencesStorageForTests, useAppStore, USER_INTEREST_OPTIONS } from '../../src/state/useAppStore';
 
 afterEach(async () => {
@@ -13,7 +14,7 @@ afterEach(async () => {
   await resetAppRuntimeForTests();
 });
 
-it('leaves the device credentials and original guides intact after clearing personal data and reopening', async () => {
+it('leaves the device credentials intact and clears all learning data including user books on reset', async () => {
   const storage = createMemoryKeyValueStorage();
   const runtime = createAppRuntime({
     platform: 'web', requireConnectedAI: true,
@@ -26,12 +27,14 @@ it('leaves the device credentials and original guides intact after clearing pers
   setAppPreferencesStorageForTests(storage);
   const state = useAppStore.getState;
   await state().bootstrap();
+  expect(state().knowledgeItems).toHaveLength(0);
+  await seedSampleKnowledgeItems(runtime.repository);
+  await state().refreshAll();
+  expect(state().knowledgeItems.length).toBeGreaterThan(0);
   await runtime.secretStore.setApiKey('endpoint-test', 'phone-credential-for-test');
   await state().submitThoughtRecord({
     fact: '工作太忙', feeling: '不安', assumption: '节奏太快', actionableStep: '安排出门时间',
   });
-  const originalGuides = state().knowledgeItems.length;
-  expect(originalGuides).toBeGreaterThan(0);
   await state().toggleUserInterest(USER_INTEREST_OPTIONS[0]!.id);
   await state().setKnowledgeQuery('某次搜索');
   const exported = (await state().exportBackup()).json;
@@ -42,7 +45,7 @@ it('leaves the device credentials and original guides intact after clearing pers
   await state().bootstrap();
   expect(state().recentThoughts).toEqual([]);
   expect(state().knowledgeQuery).toBe('');
-  expect(state().knowledgeItems.length).toBe(originalGuides);
+  expect(state().knowledgeItems).toHaveLength(0);
   expect(state().userInterests).toEqual([]);
   expect((await state().exportBackup()).json).not.toContain('安排出门时间');
   expect(await runtime.secretStore.getApiKey('endpoint-test')).toBe('phone-credential-for-test');

@@ -168,7 +168,7 @@ export function ReaderAskAiSheet(p: ReaderAskAiSheetProps) {
             </View>
             <Text style={[s.copy, { color: muted }]}>{localOnly ?
               '可以直接存笔记。想问 AI 或语音讨论，先允许这一节在线使用。' :
-              '连接后可以请 AI 解释这段话、举例或对比其他精读观点。语音使用独立的连接。'}</Text>
+              '连接后可以请 AI 解释这段话、举例或从不同视角延伸讨论。语音使用独立的连接。'}</Text>
             <Pressable onPress={localOnly ? p.onPermission : p.onSetup}
               accessibilityRole="button" style={({pressed}) => [s.button, { backgroundColor: pale }, pressed && s.dim]}>
               <Text style={[s.bold, { color: green }]}>{localOnly ? '设置本节权限' : '连接文字 AI'}</Text>
@@ -193,8 +193,7 @@ export function ReaderAskAiSheet(p: ReaderAskAiSheetProps) {
             style={[s.field, { color, backgroundColor: card, borderColor: edge }]} />
           <View style={[s.box, { backgroundColor: card }]}>
             <Text style={[s.meta, { color: muted }]}>
-              {action === 'compare' ? '发送选段、问题和最多 3 条内置精读观点。' : '只发送选段和问题。'}
-              {passage.length > 1800 ? '仅取前 1800 字。' : ''}不会带上个人笔记。
+              只发送选段和问题。{passage.length > 1800 ? '仅取前 1800 字。' : ''}不会带上个人笔记。
             </Text>
             <Text style={[s.meta, { color }]}>{host} · {destination?.model}</Text>
             <Pressable accessibilityRole="button" onPress={submit} disabled={blocked}

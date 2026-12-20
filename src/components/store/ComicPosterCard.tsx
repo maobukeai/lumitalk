@@ -1,0 +1,689 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Animated,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type StyleProp,
+  type TextStyle,
+  type ViewStyle,
+} from 'react-native';
+import Svg, { Line, Path, Rect } from 'react-native-svg';
+import type { BookSourceBookItem, ComicReadingHint } from '../../domain/types';
+import { CheckIcon } from '../Icons';
+import { resolveComicImageUrlForWeb } from '../reader/comicManifest';
+import { useCoverTransition } from '../useCoverTransition';
+
+const INK_GREEN = '#195E47';
+const COMIC_SLATE = '#161C1F';
+const COMIC_BORDER = 'rgba(20, 28, 30, 0.10)';
+const CORAL_ACCENT = '#EE7842';
+const GOLD_ACCENT = '#E6B866';
+const MINT_ACCENT = '#69C9A5';
+const DAWN_INK = '#1B211E';
+const DAWN_MUTED = '#5C6661';
+
+const COMIC_POSTER_CSS_ID = 'lumitalk-comic-poster-css';
+
+const WEB_CONTAIN_LAYOUT_STYLE: ViewStyle | null =
+  Platform.OS === 'web'
+    ? ({ contain: 'layout style' } as unknown as ViewStyle)
+    : null;
+
+function ensureComicPosterWebCss(): void {
+  if (Platform.OS !== 'web') return;
+  const doc = (globalThis as { document?: Document }).document;
+  if (!doc || !doc.head || doc.getElementById(COMIC_POSTER_CSS_ID)) return;
+  const styleEl = doc.createElement('style');
+  styleEl.id = COMIC_POSTER_CSS_ID;
+  styleEl.textContent = `
+[data-comic-poster-card="1"] [data-comic-poster-frame="1"] {
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-comic-poster-card="1"]:hover [data-comic-poster-frame="1"] {
+  transform: translateY(-3px) scale(1.015);
+  box-shadow: 0 8px 18px rgba(16, 24, 26, 0.16);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-comic-poster-card="1"] [data-comic-poster-frame="1"] {
+    transition: none !important;
+  }
+  [data-comic-poster-card="1"]:hover [data-comic-poster-frame="1"] {
+    transform: none !important;
+  }
+}
+`;
+  doc.head.appendChild(styleEl);
+}
+
+/** Structurally compatible with `extractComicBadgeMeta` from `storeCurator.ts` */
+export interface ComicBadgeMetaLike {
+  isComic?: boolean;
+  modeLabel?: string;
+  languageLabel?: string | null;
+  statusLabel?: string | null;
+  readingHint?: ComicReadingHint;
+}
+
+export function deriveComicBadgeMeta(
+  book: Pick<BookSourceBookItem, 'format' | 'comicReadingHint' | 'chapterCount' | 'code' | 'id' | 'description'>
+): ComicBadgeMetaLike {
+  const hint = book.comicReadingHint;
+  const modeLabel =
+    hint === 'webtoon'
+      ? '条漫'
+      : hint === 'manga_rtl'
+      ? '日漫 RTL'
+      : hint === 'comic_ltr'
+      ? '欧美 LTR'
+      : '漫画';
+
+  const statusLabel =
+    typeof book.chapterCount === 'number' && book.chapterCount > 0
+      ? `全 ${book.chapterCount} 话`
+      : book.format === 'cbz'
+      ? 'CBZ 单卷'
+      : '在线连载';
+
+  const probe = `${book.code ?? ''} ${book.id ?? ''} ${book.description ?? ''}`.toLowerCase();
+  let languageLabel: string | null = null;
+  if (probe.includes('zh-cn') || probe.includes('zh-hans') || probe.includes('简中') || probe.includes('简体')) {
+    languageLabel = '简中';
+  } else if (probe.includes('zh-hk') || probe.includes('zh-tw') || probe.includes('zh-hant') || probe.includes('繁中') || probe.includes('繁体')) {
+    languageLabel = '繁中';
+  } else if (/\bja\b|\bjp\b|日文/.test(probe)) {
+    languageLabel = '日文';
+  } else if (/\ben\b|英文|english/.test(probe)) {
+    languageLabel = 'EN';
+  }
+
+  return {
+    isComic: book.format === 'comic' || book.format === 'cbz',
+    modeLabel,
+    languageLabel,
+    statusLabel,
+    readingHint: hint,
+  };
+}
+
+function getModeDotColor(modeLabel?: string, hint?: ComicReadingHint): string {
+  if (hint === 'webtoon' || modeLabel === '条漫') return CORAL_ACCENT;
+  if (hint === 'manga_rtl' || modeLabel?.includes('RTL') || modeLabel?.includes('日漫')) return GOLD_ACCENT;
+  if (hint === 'comic_ltr' || modeLabel?.includes('LTR') || modeLabel?.includes('欧美')) return MINT_ACCENT;
+  return '#A6C7BA';
+}
+
+function getFallbackPalette(seedColor?: string, title?: string): { bg: string; accent: string; line: string } {
+  const clean = seedColor?.trim() ?? '';
+  if (/^#[0-9a-fA-F]{6}$/.test(clean)) {
+    return { bg: clean, accent: 'rgba(255,255,255,0.22)', line: 'rgba(255,255,255,0.12)' };
+  }
+  const fallbackPreset = { bg: '#203330', accent: '#69C9A5', line: 'rgba(255,255,255,0.10)' };
+  const presets = [
+    fallbackPreset,
+    { bg: '#262C38', accent: '#E6B866', line: 'rgba(255,255,255,0.10)' },
+    { bg: '#382622', accent: '#EE7842', line: 'rgba(255,255,255,0.10)' },
+    { bg: '#1D2E35', accent: '#79B8D1', line: 'rgba(255,255,255,0.10)' },
+    { bg: '#2F2636', accent: '#C6A3E6', line: 'rgba(255,255,255,0.10)' },
+  ];
+  let hash = 0;
+  const str = title ?? '';
+  for (let i = 0; i < str.length; i += 1) {
+    hash = (hash * 31 + str.charCodeAt(i)) >>> 0;
+  }
+  return presets[hash % presets.length] ?? fallbackPreset;
+}
+
+function renderHighlightedTitle(
+  text: string,
+  query: string | undefined,
+  highlightStyle: TextStyle
+): React.ReactNode {
+  const q = query?.trim() ?? '';
+  if (!q) return text;
+  const idx = text.toLowerCase().indexOf(q.toLowerCase());
+  if (idx === -1) return text;
+  return (
+    <>
+      {text.slice(0, idx)}
+      <Text style={highlightStyle}>{text.slice(idx, idx + q.length)}</Text>
+      {text.slice(idx + q.length)}
+    </>
+  );
+}
+
+/** Graceful illustrated comic panel fallback when cover image is missing or fails */
+function ComicPosterFallback({
+  title,
+  modeLabel,
+  seedColor,
+  compact,
+  width,
+}: {
+  title: string;
+  modeLabel?: string;
+  seedColor?: string;
+  compact: boolean;
+  width: number;
+}): React.JSX.Element {
+  const palette = useMemo(() => getFallbackPalette(seedColor, title), [seedColor, title]);
+  return (
+    <View style={[StyleSheet.absoluteFill, styles.fallbackRoot, { backgroundColor: palette.bg }]}>
+      <Svg
+        width="100%"
+        height="100%"
+        viewBox="0 0 120 180"
+        preserveAspectRatio="xMidYMid slice"
+        style={StyleSheet.absoluteFill}
+      >
+        <Rect x="10" y="10" width="100" height="62" rx="6" stroke={palette.line} strokeWidth="1.5" fill="none" />
+        <Rect x="10" y="80" width="46" height="90" rx="6" stroke={palette.line} strokeWidth="1.5" fill="none" />
+        <Rect x="64" y="80" width="46" height="40" rx="6" stroke={palette.line} strokeWidth="1.5" fill="none" />
+        <Rect x="64" y="128" width="46" height="42" rx="6" stroke={palette.line} strokeWidth="1.5" fill="none" />
+        <Line x1="16" y1="64" x2="104" y2="18" stroke={palette.accent} strokeOpacity="0.24" strokeWidth="1.5" />
+        <Path d="M18 156 L48 102" stroke={palette.accent} strokeOpacity="0.2" strokeWidth="2" />
+      </Svg>
+      <View style={[styles.fallbackContent, compact && styles.fallbackContentCompact]}>
+        {!compact && modeLabel ? (
+          <View style={styles.fallbackKicker}>
+            <Text style={styles.fallbackKickerText} numberOfLines={1}>
+              {modeLabel}
+            </Text>
+          </View>
+        ) : null}
+        <Text
+          numberOfLines={compact ? 2 : 3}
+          style={[
+            styles.fallbackTitle,
+            compact
+              ? styles.fallbackTitleCompact
+              : { fontSize: width >= 150 ? 15 : 13, lineHeight: width >= 150 ? 21 : 18 },
+          ]}
+        >
+          {title}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+export interface ComicPosterCoverProps {
+  width: number;
+  height?: number;
+  coverUri?: string | null;
+  title: string;
+  coverColor?: string;
+  modeLabel?: string;
+  languageLabel?: string | null;
+  statusLabel?: string | null;
+  readingHint?: ComicReadingHint;
+  shelved?: boolean;
+  borderRadius?: number;
+  compact?: boolean;
+  showModeBadge?: boolean;
+  showLangBadge?: boolean;
+  showStatusBadge?: boolean;
+  style?: StyleProp<ViewStyle>;
+  testID?: string;
+}
+
+/**
+ * Pure visual 2:3 comic poster cover (no hardcover 3D spine, no page edge, no ribbon).
+ * Handles Web proxy resolution with one-time `forceProxy: true` retry on image error.
+ */
+function ComicPosterCoverImpl({
+  width,
+  height,
+  coverUri,
+  title,
+  coverColor,
+  modeLabel,
+  languageLabel,
+  statusLabel,
+  readingHint,
+  shelved = false,
+  borderRadius = 12,
+  compact = false,
+  showModeBadge,
+  showLangBadge,
+  showStatusBadge,
+  style,
+  testID,
+}: ComicPosterCoverProps): React.JSX.Element {
+  const resolvedHeight = height ?? Math.round(width * 1.5);
+  const rawCoverUri = coverUri?.trim() ?? '';
+  const [proxyFallback, setProxyFallback] = useState(false);
+
+  useEffect(() => {
+    setProxyFallback(false);
+  }, [rawCoverUri]);
+
+  const normalizedUri =
+    Platform.OS === 'web'
+      ? resolveComicImageUrlForWeb(rawCoverUri, { forceProxy: proxyFallback })
+      : rawCoverUri;
+
+  const { imageLoaded, imageFailed, imageOpacity, onLoad, onError } =
+    useCoverTransition(normalizedUri);
+
+  const handleImageError = () => {
+    if (
+      Platform.OS === 'web' &&
+      !proxyFallback &&
+      /^https:\/\//i.test(rawCoverUri)
+    ) {
+      const proxied = resolveComicImageUrlForWeb(rawCoverUri, { forceProxy: true });
+      if (proxied && proxied !== normalizedUri) {
+        setProxyFallback(true);
+        return;
+      }
+    }
+    onError();
+  };
+
+  const showRealImage = normalizedUri.length > 0 && !imageFailed;
+  const shouldShowMode = (showModeBadge ?? !compact) && Boolean(modeLabel);
+  const shouldShowLang = (showLangBadge ?? !compact) && Boolean(languageLabel);
+  const shouldShowStatus = (showStatusBadge ?? !compact) && Boolean(statusLabel);
+  const modeDotColor = getModeDotColor(modeLabel, readingHint);
+
+  const webFrameAttr =
+    Platform.OS === 'web'
+      ? ({ dataSet: { comicPosterFrame: '1' } } as Record<string, unknown>)
+      : {};
+
+  return (
+    <View
+      testID={testID}
+      {...webFrameAttr}
+      style={[
+        styles.posterFrame,
+        {
+          width,
+          height: resolvedHeight,
+          borderRadius,
+        },
+        Platform.OS === 'web'
+          ? ({
+              boxShadow: '0 4px 12px rgba(16, 24, 26, 0.11)',
+              contain: 'layout style',
+            } as unknown as ViewStyle)
+          : styles.posterNativeShadow,
+        style,
+      ]}
+    >
+      <View style={[styles.posterInnerClip, { borderRadius: Math.max(0, borderRadius - 1) }]}>
+        {!showRealImage || !imageLoaded ? (
+          <ComicPosterFallback
+            title={title}
+            modeLabel={modeLabel}
+            seedColor={coverColor}
+            compact={compact}
+            width={width}
+          />
+        ) : null}
+
+        {showRealImage ? (
+          <Animated.Image
+            source={{ uri: normalizedUri }}
+            resizeMode="cover"
+            fadeDuration={0}
+            onLoad={onLoad}
+            onError={handleImageError}
+            style={[
+              StyleSheet.absoluteFill,
+              { width: '100%', height: '100%', opacity: imageOpacity },
+            ]}
+          />
+        ) : null}
+
+        {shouldShowStatus || (shouldShowLang && shelved) ? (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.bottomScrim,
+              Platform.OS === 'web'
+                ? ({
+                    backgroundImage:
+                      'linear-gradient(180deg, rgba(16,22,25,0) 0%, rgba(16,22,25,0.68) 100%)',
+                  } as unknown as ViewStyle)
+                : styles.bottomScrimNative,
+            ]}
+          />
+        ) : null}
+
+        {shouldShowMode || (shouldShowLang && !shelved) || shelved ? (
+          <View pointerEvents="none" style={[styles.topCornerRow, compact && styles.topCornerRowCompact]}>
+            {shouldShowMode ? (
+              <View style={styles.modePill}>
+                <View style={[styles.modeDot, { backgroundColor: modeDotColor }]} />
+                <Text style={styles.modePillText} numberOfLines={1}>
+                  {modeLabel}
+                </Text>
+              </View>
+            ) : (
+              <View />
+            )}
+
+            {shelved ? (
+              <View style={[styles.shelvedDot, compact && styles.shelvedDotCompact]} accessibilityLabel="已追更">
+                <CheckIcon size={compact ? 8 : 10} color="#FFFFFF" strokeWidth={2.8} />
+              </View>
+            ) : shouldShowLang ? (
+              <View style={styles.langPill}>
+                <Text style={styles.langPillText} numberOfLines={1}>
+                  {languageLabel}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        {shouldShowStatus || (shouldShowLang && shelved) ? (
+          <View pointerEvents="none" style={styles.bottomCornerRow}>
+            {shouldShowStatus ? (
+              <Text style={styles.statusText} numberOfLines={1}>
+                {statusLabel}
+              </Text>
+            ) : (
+              <View />
+            )}
+            {shouldShowLang && shelved ? (
+              <View style={styles.bottomLangTag}>
+                <Text style={styles.bottomLangTagText} numberOfLines={1}>
+                  {languageLabel}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+export const ComicPosterCover = React.memo(ComicPosterCoverImpl);
+ComicPosterCover.displayName = 'ComicPosterCover';
+
+export interface ComicPosterCardProps {
+  book: BookSourceBookItem;
+  coverUri?: string | null;
+  badgeMeta?: ComicBadgeMetaLike;
+  shelved?: boolean;
+  width?: number;
+  height?: number;
+  compact?: boolean;
+  highlightQuery?: string;
+  onPress: () => void;
+  accessibilityLabel?: string;
+  style?: StyleProp<ViewStyle>;
+  testID?: string;
+}
+
+/**
+ * Interactive 2:3 comic poster card with title & author metadata below the poster.
+ * Single outer `<Pressable>` guarantees zero nested interactive elements on Web.
+ */
+function ComicPosterCardImpl({
+  book,
+  coverUri,
+  badgeMeta,
+  shelved = false,
+  width = 138,
+  height,
+  compact = false,
+  highlightQuery,
+  onPress,
+  accessibilityLabel,
+  style,
+  testID,
+}: ComicPosterCardProps): React.JSX.Element {
+  useEffect(() => {
+    ensureComicPosterWebCss();
+  }, []);
+
+  const meta = useMemo(
+    () => badgeMeta ?? deriveComicBadgeMeta(book),
+    [badgeMeta, book]
+  );
+
+  const webCardAttr =
+    Platform.OS === 'web'
+      ? ({ dataSet: { comicPosterCard: '1' } } as Record<string, unknown>)
+      : {};
+
+  const a11yLabel =
+    accessibilityLabel ??
+    `${book.title}${book.author ? `，${book.author}` : ''}${meta.modeLabel ? `，${meta.modeLabel}` : ''}${shelved ? '，已追更' : ''}`;
+
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={a11yLabel}
+      testID={testID}
+      {...webCardAttr}
+      style={({ pressed }) => [
+        styles.cardRoot,
+        { width },
+        WEB_CONTAIN_LAYOUT_STYLE,
+        pressed && styles.cardPressed,
+        style,
+      ]}
+    >
+      <ComicPosterCover
+        width={width}
+        height={height}
+        coverUri={coverUri ?? book.coverUrl ?? null}
+        title={book.title}
+        coverColor={book.coverColor}
+        modeLabel={meta.modeLabel}
+        languageLabel={meta.languageLabel}
+        statusLabel={meta.statusLabel}
+        readingHint={meta.readingHint ?? book.comicReadingHint}
+        shelved={shelved}
+        compact={compact}
+      />
+      <View style={styles.cardMeta}>
+        <Text style={styles.cardTitle} numberOfLines={2}>
+          {renderHighlightedTitle(book.title, highlightQuery, styles.highlightText)}
+        </Text>
+        <Text style={styles.cardAuthor} numberOfLines={1}>
+          {renderHighlightedTitle(book.author || '佚名', highlightQuery, styles.highlightText)}
+        </Text>
+      </View>
+    </Pressable>
+  );
+}
+
+export const ComicPosterCard = React.memo(ComicPosterCardImpl);
+ComicPosterCard.displayName = 'ComicPosterCard';
+
+const styles = StyleSheet.create({
+  posterFrame: {
+    backgroundColor: COMIC_SLATE,
+    borderWidth: 1,
+    borderColor: COMIC_BORDER,
+    padding: 0,
+  },
+  posterNativeShadow: {
+    shadowColor: '#10181A',
+    shadowOpacity: 0.14,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 4,
+  },
+  posterInnerClip: {
+    flex: 1,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  fallbackRoot: {
+    justifyContent: 'flex-end',
+  },
+  fallbackContent: {
+    paddingHorizontal: 10,
+    paddingBottom: 12,
+    gap: 6,
+  },
+  fallbackContentCompact: {
+    paddingHorizontal: 6,
+    paddingBottom: 6,
+    gap: 3,
+  },
+  fallbackKicker: {
+    alignSelf: 'flex-start',
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  fallbackKickerText: {
+    color: '#F4F7F5',
+    fontSize: 9.5,
+    fontWeight: '700',
+    letterSpacing: 0.3,
+  },
+  fallbackTitle: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+    letterSpacing: 0.2,
+  },
+  fallbackTitleCompact: {
+    fontSize: 10,
+    lineHeight: 13,
+  },
+  topCornerRow: {
+    position: 'absolute',
+    top: 7,
+    left: 7,
+    right: 7,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  topCornerRowCompact: {
+    top: 4,
+    left: 4,
+    right: 4,
+  },
+  modePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(20, 27, 30, 0.80)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
+    borderRadius: 999,
+    paddingHorizontal: 6.5,
+    paddingVertical: 2.5,
+    maxWidth: '76%',
+  },
+  modeDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 999,
+    flexShrink: 0,
+  },
+  modePillText: {
+    color: '#F7FAF8',
+    fontSize: 9.5,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+  },
+  langPill: {
+    backgroundColor: 'rgba(250, 248, 244, 0.92)',
+    borderRadius: 6,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    borderWidth: 1,
+    borderColor: 'rgba(20, 27, 30, 0.08)',
+  },
+  langPillText: {
+    color: DAWN_INK,
+    fontSize: 9,
+    fontWeight: '700',
+  },
+  shelvedDot: {
+    width: 18,
+    height: 18,
+    borderRadius: 999,
+    backgroundColor: INK_GREEN,
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  shelvedDotCompact: {
+    width: 14,
+    height: 14,
+  },
+  bottomScrim: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 44,
+  },
+  bottomScrimNative: {
+    backgroundColor: 'rgba(16, 22, 25, 0.42)',
+  },
+  bottomCornerRow: {
+    position: 'absolute',
+    left: 8,
+    right: 8,
+    bottom: 7,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  statusText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.15,
+    flexShrink: 1,
+  },
+  bottomLangTag: {
+    backgroundColor: 'rgba(255, 255, 255, 0.18)',
+    borderRadius: 5,
+    paddingHorizontal: 4.5,
+    paddingVertical: 1.5,
+  },
+  bottomLangTagText: {
+    color: '#F5F7F6',
+    fontSize: 8.5,
+    fontWeight: '700',
+  },
+  cardRoot: {
+    flexDirection: 'column',
+  },
+  cardPressed: {
+    opacity: 0.86,
+  },
+  cardMeta: {
+    paddingTop: 8,
+    gap: 2,
+  },
+  cardTitle: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: DAWN_INK,
+    lineHeight: 18,
+  },
+  cardAuthor: {
+    fontSize: 11.5,
+    color: DAWN_MUTED,
+    lineHeight: 15,
+  },
+  highlightText: {
+    color: INK_GREEN,
+    fontWeight: '700',
+    backgroundColor: 'rgba(25, 94, 71, 0.12)',
+  },
+});

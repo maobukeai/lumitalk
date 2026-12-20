@@ -1,9 +1,9 @@
-import { guideArt } from './guideArt';
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useCoverTransition } from './useCoverTransition';
 import {
   Animated,
   Image,
+  Platform,
   StyleSheet,
   Text,
   View,
@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import type { KnowledgeSource } from '../domain/types';
 import { PersonalJacket } from './PersonalJacket';
+import { resolveComicImageUrlForWeb } from './reader/comicManifest';
 
 export type BookCoverSize = 'sm' | 'md' | 'lg';
 
@@ -151,7 +152,6 @@ function resolveBadgeText(
 ): string | null {
   if (localOnly) return '仅本机';
   if (source === 'user') return '个人书';
-  if (source === 'builtin') return '精读';
   return null;
 }
 
@@ -185,10 +185,35 @@ export function BookCover({
   const badgeText = showBadge ? resolveBadgeText(source, localOnly) : null;
   const cleanTitle = title.trim() || '未命名书目';
   const displayAuthor = compactAuthorText(author);
-  const normalizedCoverUri = coverUri?.trim() || '';
-  const jacket = source === 'builtin' ? guideArt(cleanTitle) : undefined;
-  const { imageLoaded, imageFailed, imageOpacity, onLoad, onError } = useCoverTransition(jacket ?? normalizedCoverUri);
-  const showRealCover = (Boolean(jacket) || normalizedCoverUri.length > 0) && !imageFailed;
+  const rawCoverUri = coverUri?.trim() || '';
+  const [proxyFallback, setProxyFallback] = useState(false);
+  useEffect(() => {
+    setProxyFallback(false);
+  }, [rawCoverUri]);
+  const normalizedCoverUri =
+    Platform.OS === 'web'
+      ? resolveComicImageUrlForWeb(rawCoverUri, { forceProxy: proxyFallback })
+      : rawCoverUri;
+  const isGenericExternalCover = /gutenberg\.org\/cache\/epub\/\d+\/pg\d+\.cover\./i.test(
+    normalizedCoverUri
+  );
+  const { imageLoaded, imageFailed, imageOpacity, onLoad, onError } = useCoverTransition(normalizedCoverUri);
+  const handleImageError = () => {
+    if (
+      Platform.OS === 'web' &&
+      !proxyFallback &&
+      /^https:\/\//i.test(rawCoverUri)
+    ) {
+      const proxied = resolveComicImageUrlForWeb(rawCoverUri, { forceProxy: true });
+      if (proxied && proxied !== normalizedCoverUri) {
+        setProxyFallback(true);
+        return;
+      }
+    }
+    onError();
+  };
+  const showRealCover =
+    normalizedCoverUri.length > 0 && !imageFailed && !isGenericExternalCover;
 
   const containerDimensions: ViewStyle = fluid
     ? {
@@ -234,12 +259,12 @@ export function BookCover({
         >
           <Image
             testID={testID ? `${testID}-image` : undefined}
-            source={jacket ?? { uri: normalizedCoverUri }}
+            source={{ uri: normalizedCoverUri }}
             resizeMode="cover"
             accessibilityLabel={`${cleanTitle} 封面`}
             fadeDuration={0}
             onLoad={onLoad}
-            onError={onError}
+            onError={handleImageError}
             style={styles.coverImage}
           />
 

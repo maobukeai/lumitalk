@@ -27,11 +27,14 @@ import {
   downloadBookBytes,
   fetchCatalog,
   fetchCoversIndex,
+  fetchNextCatalogPage,
   isSameBookSourceOrigin,
+  mergeBookSourceCatalogPages,
   normalizeBookSourceCatalogUrl,
   resolveBookCoverUrl,
-  resolveBookDownloadUrl,
+  resolveBookItemDownloadUrl,
   sanitizeBookSourceErrorMessage,
+  searchOpdsCatalog,
   type BookSourceDownloadProgress,
   type BookSourceFetchLike,
   type BookSourceStore,
@@ -53,6 +56,7 @@ export interface SaveBookSourceInput {
   id?: string;
   name: string;
   catalogUrl: string;
+  mediaKind?: BookSourceConfig['mediaKind'];
   authType: BookSourceAuthType;
   username?: string;
   secret?: string;
@@ -82,6 +86,19 @@ export interface LoadBookSourceCatalogResult {
   fromCache: boolean;
   fetchedAt: string;
   warning?: string;
+}
+
+export interface LoadMoreCatalogResult {
+  catalog: BookSourceCatalog;
+  addedCount: number;
+  hasMore: boolean;
+  fetchedAt: string;
+}
+
+export interface SearchRemoteBookSourceResult {
+  books: BookSourceBookItem[];
+  catalog: BookSourceCatalog;
+  latencyMs: number;
 }
 
 export interface DownloadBookForPreviewInput {
@@ -132,6 +149,15 @@ export interface BookSourceUseCases {
     sourceId: string,
     options?: LoadBookSourceCatalogOptions
   ): Promise<LoadBookSourceCatalogResult>;
+  loadMoreCatalog(
+    sourceId: string,
+    options?: { signal?: AbortSignal }
+  ): Promise<LoadMoreCatalogResult>;
+  searchRemoteCatalog(
+    sourceId: string,
+    query: string,
+    options?: { signal?: AbortSignal }
+  ): Promise<SearchRemoteBookSourceResult>;
   downloadBookForPreview(
     input: DownloadBookForPreviewInput
   ): Promise<DownloadBookForPreviewResult>;
@@ -599,10 +625,16 @@ function isLegacyCatalogWithoutCovers(cached: {
   catalog: BookSourceCatalog;
   coversIndex?: BookSourceCoversIndex | null;
 }): boolean {
+  if (
+    cached.catalog.protocol === 'opds_1_2' ||
+    cached.catalog.protocol === 'opds_2_0'
+  ) {
+    return false;
+  }
   return (
     !cached.catalog.coversBasePath &&
     !cached.coversIndex &&
-    cached.catalog.books.every((b) => !b.coverPath)
+    cached.catalog.books.every((b) => !b.coverPath && !b.coverUrl)
   );
 }
 
@@ -875,10 +907,14 @@ export function createBookSourceUseCases(
       });
 
       // 仅构造严格非敏感配置对象，严禁写入 secret/token/password
+      const resolvedMediaKind = input.mediaKind ?? existing?.mediaKind;
       const candidate: BookSourceConfig = {
         id: cleanId,
         name: input.name.trim(),
         catalogUrl: normalizedCatalogUrl,
+        ...(resolvedMediaKind !== undefined
+          ? { mediaKind: resolvedMediaKind }
+          : {}),
         authType: input.authType,
         ...(cleanUsername !== undefined ? { username: cleanUsername } : {}),
         enabled: input.enabled ?? existing?.enabled ?? true,
@@ -1050,6 +1086,24 @@ export function createBookSourceUseCases(
           fetchImpl: deps.fetchImpl,
         });
 
+        const protocolBadge =
+          catalog.protocol === 'opds_1_2'
+            ? '（OPDS 1.2）'
+            : catalog.protocol === 'opds_2_0'
+              ? '（OPDS 2.0）'
+              : catalog.protocol === 'mangadex_v5'
+                ? '（MangaDex 漫画）'
+                : catalog.protocol === 'peppercarrot_json'
+                  ? '（开源全彩漫）'
+                  : catalog.protocol === 'comic_rss'
+                    ? '（RSS 漫画源）'
+                    : '';
+        const unitLabel =
+          catalog.protocol === 'mangadex_v5' ||
+          catalog.protocol === 'peppercarrot_json' ||
+          catalog.protocol === 'comic_rss'
+            ? '部漫画'
+            : '本书';
         return {
           ok: true,
           ...(cleanSourceId ? { sourceId: cleanSourceId } : {}),
@@ -1057,7 +1111,7 @@ export function createBookSourceUseCases(
           bookCount: catalog.books.length,
           categoryCount: catalog.categories.length,
           latencyMs,
-          message: `连接成功：发现 ${catalog.books.length} 本书（${catalog.categories.length} 个分类）`,
+          message: `连接成功${protocolBadge}：发现 ${catalog.books.length} ${unitLabel}（${catalog.categories.length} 个分类）`,
         };
       } catch (err) {
         const latencyMs = Math.max(0, Date.now() - startedAt);
@@ -1099,11 +1153,18 @@ export function createBookSourceUseCases(
           : null;
 
       const upgradeSessionKey = `${source.id}::${expectedFingerprint}`;
+      const isLegacyCappedOpdsCache =
+        cached !== null &&
+        (cached.catalog.protocol === 'opds_1_2' ||
+          cached.catalog.protocol === 'opds_2_0') &&
+        !cached.catalog.nextPageUrl &&
+        !cached.catalog.searchUrlTemplate &&
+        cached.catalog.books.length <= 18;
       const shouldSilentUpgradeLegacyCovers =
         !options?.forceRefresh &&
         cached !== null &&
         !coverUpgradeCheckedKeys.has(upgradeSessionKey) &&
-        isLegacyCatalogWithoutCovers(cached);
+        (isLegacyCatalogWithoutCovers(cached) || isLegacyCappedOpdsCache);
 
       if (!options?.forceRefresh && cached && !shouldSilentUpgradeLegacyCovers) {
         return {
@@ -1165,16 +1226,21 @@ export function createBookSourceUseCases(
       }
 
       // 若目录携带 coversIndexPath（或携带 coversBasePath 且书目缺 coverPath，或旧缓存升级时探测独立 covers.json，或显式请求 loadCoversIndex），静默拉取并缓存独立封面索引（失败绝不阻断目录加载）
+      // 标准 OPDS 书源自带封面链接，无需探测晴语专属 covers.json
+      const isOpdsCatalog =
+        fetchedCatalog.protocol === 'opds_1_2' ||
+        fetchedCatalog.protocol === 'opds_2_0';
       let fetchedCoversIndex: BookSourceCoversIndex | null = null;
       const shouldTryFetchCoversIndex =
-        options?.loadCoversIndex === true ||
-        (options?.loadCoversIndex !== false &&
-          (Boolean(fetchedCatalog.coversIndexPath?.trim()) ||
-            (Boolean(fetchedCatalog.coversBasePath?.trim()) &&
-              fetchedCatalog.books.some((b) => !b.coverPath)) ||
-            (shouldSilentUpgradeLegacyCovers &&
-              !fetchedCatalog.coversBasePath &&
-              fetchedCatalog.books.every((b) => !b.coverPath))));
+        !isOpdsCatalog &&
+        (options?.loadCoversIndex === true ||
+          (options?.loadCoversIndex !== false &&
+            (Boolean(fetchedCatalog.coversIndexPath?.trim()) ||
+              (Boolean(fetchedCatalog.coversBasePath?.trim()) &&
+                fetchedCatalog.books.some((b) => !b.coverPath)) ||
+              (shouldSilentUpgradeLegacyCovers &&
+                !fetchedCatalog.coversBasePath &&
+                fetchedCatalog.books.every((b) => !b.coverPath)))));
 
       if (shouldTryFetchCoversIndex) {
         fetchedCoversIndex = await fetchCoversIndex({
@@ -1228,6 +1294,147 @@ export function createBookSourceUseCases(
       };
     },
 
+    async loadMoreCatalog(
+      sourceId: string,
+      options?: { signal?: AbortSignal }
+    ): Promise<LoadMoreCatalogResult> {
+      const cleanId = sourceId.trim();
+      const source = await deps.store.getSource(cleanId);
+      if (!source) {
+        throw new Error(`找不到指定的书源配置：${cleanId}`);
+      }
+
+      const expectedFingerprint = buildBookSourceCatalogScopeFingerprint(source);
+      const cached = await deps.store.getCachedCatalog(
+        source.id,
+        expectedFingerprint
+      );
+      if (!cached || cached.scopeFingerprint !== expectedFingerprint) {
+        throw new Error('请先刷新书源目录，再加载更多书目。');
+      }
+
+      const nextPageUrl = cached.catalog.nextPageUrl?.trim();
+      if (!nextPageUrl) {
+        return {
+          catalog: cached.catalog,
+          addedCount: 0,
+          hasMore: false,
+          fetchedAt: cached.fetchedAt,
+        };
+      }
+
+      const secret = await readScopedSecretForSource(source);
+      const snapshotUrl = source.catalogUrl;
+
+      let nextCatalog: BookSourceCatalog;
+      try {
+        const res = await fetchNextCatalogPage({
+          catalogUrl: snapshotUrl,
+          nextPageUrl,
+          authType: source.authType,
+          username: source.username,
+          secret,
+          signal: options?.signal,
+          fetchImpl: deps.fetchImpl,
+        });
+        nextCatalog = res.catalog;
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const safeMsg = sanitizeBookSourceErrorMessage(rawMsg, [
+          secret,
+          source.username && secret ? `${source.username}:${secret}` : null,
+        ]);
+        throw new Error(safeMsg);
+      }
+
+      const latestSource = await deps.store.getSource(source.id);
+      if (
+        !latestSource ||
+        latestSource.catalogUrl !== snapshotUrl ||
+        buildBookSourceCatalogScopeFingerprint(latestSource) !==
+          expectedFingerprint
+      ) {
+        throw new Error(`书源「${source.name}」配置已变更，已放弃旧分页结果。`);
+      }
+
+      const { catalog: mergedCatalog, addedCount } =
+        mergeBookSourceCatalogPages(cached.catalog, nextCatalog);
+      const fetchedAt = getNowIsoUtc(clock);
+
+      await deps.store.saveCachedCatalog({
+        sourceId: latestSource.id,
+        catalog: mergedCatalog,
+        ...(cached.coversIndex ? { coversIndex: cached.coversIndex } : {}),
+        fetchedAt,
+        scopeFingerprint: expectedFingerprint,
+      });
+
+      await deps.store.saveSource({
+        ...latestSource,
+        updatedAt: fetchedAt,
+        lastSyncedAt: fetchedAt,
+        lastBookCount: mergedCatalog.books.length,
+      });
+
+      return {
+        catalog: mergedCatalog,
+        addedCount,
+        hasMore: Boolean(mergedCatalog.nextPageUrl),
+        fetchedAt,
+      };
+    },
+
+    async searchRemoteCatalog(
+      sourceId: string,
+      query: string,
+      options?: { signal?: AbortSignal }
+    ): Promise<SearchRemoteBookSourceResult> {
+      const cleanId = sourceId.trim();
+      const cleanQuery = query.trim();
+      if (!cleanQuery) {
+        throw new Error('请输入要搜索的关键词。');
+      }
+      const source = await deps.store.getSource(cleanId);
+      if (!source) {
+        throw new Error(`找不到指定的书源配置：${cleanId}`);
+      }
+      const expectedFingerprint = buildBookSourceCatalogScopeFingerprint(source);
+      const cached = await deps.store.getCachedCatalog(
+        source.id,
+        expectedFingerprint
+      );
+      const searchUrlTemplate = cached?.catalog.searchUrlTemplate?.trim();
+      if (!searchUrlTemplate) {
+        throw new Error('当前书源暂未提供在线远程搜索接口。');
+      }
+
+      const secret = await readScopedSecretForSource(source);
+      try {
+        const res = await searchOpdsCatalog({
+          catalogUrl: source.catalogUrl,
+          searchUrlTemplate,
+          query: cleanQuery,
+          authType: source.authType,
+          username: source.username,
+          secret,
+          signal: options?.signal,
+          fetchImpl: deps.fetchImpl,
+        });
+        return {
+          books: res.catalog.books,
+          catalog: res.catalog,
+          latencyMs: res.latencyMs,
+        };
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const safeMsg = sanitizeBookSourceErrorMessage(rawMsg, [
+          secret,
+          source.username && secret ? `${source.username}:${secret}` : null,
+        ]);
+        throw new Error(safeMsg);
+      }
+    },
+
     async downloadBookForPreview(
       input: DownloadBookForPreviewInput
     ): Promise<DownloadBookForPreviewResult> {
@@ -1239,10 +1446,10 @@ export function createBookSourceUseCases(
 
       const secret = await readScopedSecretForSource(source);
 
-      const downloadUrl = resolveBookDownloadUrl(
+      const downloadUrl = resolveBookItemDownloadUrl(
         source.catalogUrl,
-        input.catalog.basePath,
-        input.book.path
+        input.catalog,
+        input.book
       );
 
       const { bytes, sha256 } = await downloadBookBytes({

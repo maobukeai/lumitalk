@@ -40,6 +40,7 @@ import {
   type DeviceSpeechSessionHandle,
 } from '../../src/infrastructure/voice/deviceSpeechVoiceProvider';
 import type { KnowledgeItem } from '../../src/domain/types';
+import { seedSampleKnowledgeItems, TEST_SAMPLE_KNOWLEDGE_ITEMS } from '../helpers/sampleBooks';
 
 function createFixedClock(iso = '2026-12-17T09:00:00.000Z'): () => Date {
   return () => new Date(iso);
@@ -264,138 +265,92 @@ function buildTwoChapterLongEpubSample(): Uint8Array {
 }
 
 describe('v3.0 成长图书馆核心业务接线：12 册 192 卡、升级回填、EPUB 真实章节与按章语音陪练', () => {
-  it('1. 完整初始化 12 本精选书与 192 个知识点，保留 kb-1..kb-12 并正确绑定书目与章节', async () => {
-    expect(BUILTIN_BOOKS).toHaveLength(12);
-    expect(BUILTIN_BOOKS.map((b) => b.recommendedOrder)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
-    ]);
-    expect(Object.keys(BUILTIN_BOOK_MAP)).toHaveLength(12);
-    expect(BUILTIN_KNOWLEDGE_BASE).toHaveLength(192);
-    expect(Object.keys(BUILTIN_KNOWLEDGE_MAP)).toHaveLength(192);
-    expect(AI_QUIZ_BANK).toHaveLength(12);
-
-    // 校验 12 张核心锚定卡全部保留并绑定到对应图书与章节
-    expect(FLAGSHIP_BUILTIN_KNOWLEDGE_IDS).toHaveLength(12);
-    for (const id of FLAGSHIP_BUILTIN_KNOWLEDGE_IDS) {
-      const entry = BUILTIN_KNOWLEDGE_MAP[id];
-      expect(entry).toBeTruthy();
-      expect(entry!.bookId).toBeTruthy();
-      expect(BUILTIN_BOOK_MAP[entry!.bookId!]).toBeTruthy();
-      expect(entry!.bookTitle).toBe(BUILTIN_BOOK_MAP[entry!.bookId!]!.title);
-      expect(entry!.chapterId).toBeTruthy();
-      expect(entry!.chapterIndex).toBeGreaterThanOrEqual(1);
-      expect(entry!.chapterTitle).toBeTruthy();
-      expect(entry!.lifeCase).toBeTruthy();
-    }
-    expect(BUILTIN_KNOWLEDGE_MAP['kb-1']!.title).toBe('非暴力沟通四要素');
-    expect(BUILTIN_KNOWLEDGE_MAP['kb-1']!.bookId).toBe('book-nvc');
-    expect(BUILTIN_KNOWLEDGE_MAP['kb-1']!.chapterId).toBe('book-nvc-ch-1');
+  it('1. 移除内置书后默认知识库为空且幂等，不再灌入内置精选书与固定题库', async () => {
+    expect(BUILTIN_BOOKS).toHaveLength(0);
+    expect(Object.keys(BUILTIN_BOOK_MAP)).toHaveLength(0);
+    expect(BUILTIN_KNOWLEDGE_BASE).toHaveLength(0);
+    expect(Object.keys(BUILTIN_KNOWLEDGE_MAP)).toHaveLength(0);
+    expect(AI_QUIZ_BANK).toHaveLength(0);
+    expect(FLAGSHIP_BUILTIN_KNOWLEDGE_IDS).toHaveLength(0);
 
     const { repository, services } = await createTestHarness({ skipSeed: true });
     try {
       const firstSeed = await services.seed.ensureSeeded();
-      expect(firstSeed.seededKnowledgeCount).toBe(192);
-      expect(firstSeed.totalKnowledgeCount).toBe(192);
+      expect(firstSeed.seededKnowledgeCount).toBe(0);
+      expect(firstSeed.removedBuiltinCount).toBe(0);
+      expect(firstSeed.totalKnowledgeCount).toBe(0);
 
       const items = await services.knowledge.listKnowledge();
-      expect(items).toHaveLength(192);
+      expect(items).toHaveLength(0);
 
       const shelf = buildBookShelf(items, BUILTIN_BOOKS);
-      expect(shelf).toHaveLength(12);
-      expect(shelf[0]!.id).toBe('book-nvc');
-      expect(shelf[0]!.chapters).toHaveLength(4);
-      expect(shelf[0]!.totalCards).toBe(16);
-      expect(shelf.reduce((sum, b) => sum + b.totalCards, 0)).toBe(192);
+      expect(shelf).toHaveLength(0);
 
       // 二次调用 seedBuiltinKnowledgeIfNeeded 严格幂等
       const secondSeed = await services.knowledge.seedBuiltinKnowledgeIfNeeded();
       expect(secondSeed.seededKnowledgeCount).toBe(0);
       expect(secondSeed.backfilledKnowledgeCount).toBe(0);
-      expect(secondSeed.totalKnowledgeCount).toBe(192);
+      expect(secondSeed.removedBuiltinCount).toBe(0);
+      expect(secondSeed.totalKnowledgeCount).toBe(0);
     } finally {
       await repository.close?.();
     }
   });
 
-  it('2. 老用户库升级回填：保留已有 kb-1 的 mastered/userNote/bookmarked，补齐图书字段与其余 180 张卡', async () => {
+  it('2. 老用户库升级迁移：清理无用户批注且未收藏的旧内置卡，严格保留带笔记或收藏的旧卡与全部用户导入书', async () => {
     const { repository, services } = await createTestHarness({ skipSeed: true });
     try {
       const legacyTimestamp = '2026-11-20T08:00:00.000Z';
-      // 模拟老版本 v2.x 数据库：仅含 kb-1..kb-12 且完全缺少图书/章节/生活案例字段
-      const legacyItems: KnowledgeItem[] = FLAGSHIP_BUILTIN_KNOWLEDGE_IDS.map(
-        (id) => {
-          const builtin = BUILTIN_KNOWLEDGE_MAP[id]!;
-          const isKb1 = id === 'kb-1';
-          return KnowledgeItemSchema.parse({
-            id: builtin.id,
-            title: builtin.title,
-            dimension: builtin.dimension,
+      const legacyItems: KnowledgeItem[] = TEST_SAMPLE_KNOWLEDGE_ITEMS.slice(0, 4).map(
+        (sample, idx) =>
+          KnowledgeItemSchema.parse({
+            ...sample,
             source: 'builtin',
-            sourceLabel: builtin.sourceLabel,
-            summary: builtin.summary,
-            coreMechanism: builtin.coreMechanism,
-            commonPitfall: builtin.commonPitfall,
-            mantra: builtin.mantra,
-            exampleDialogue: builtin.exampleDialogue,
-            userNote: isKb1 ? '老用户的核心复盘批注：绝对不能被升级覆盖！' : '',
-            mastery: isKb1 ? 'mastered' : 'new',
-            nextReviewAt: isKb1 ? '2026-12-25' : null,
-            reviewCount: isKb1 ? 3 : 0,
-            bookmarked: isKb1,
-            lastReviewedDate: isKb1 ? '2026-12-15' : null,
+            userNote: idx === 0 ? '老用户的核心复盘批注：绝对不能被升级删除！' : '',
+            mastery: idx === 0 ? 'mastered' : 'new',
+            nextReviewAt: idx === 0 ? '2026-12-25' : null,
+            reviewCount: idx === 0 ? 3 : 0,
+            bookmarked: idx === 1,
+            lastReviewedDate: idx === 0 ? '2026-12-15' : null,
             createdAt: legacyTimestamp,
             updatedAt: legacyTimestamp,
-            // 显式模拟老库无图书结构字段
-            bookId: null,
-            bookTitle: '',
-            bookAuthor: '',
-            bookCoverColor: '',
-            chapterId: null,
-            chapterIndex: 0,
-            chapterTitle: '',
-            sectionIndex: 0,
-            sectionTitle: '',
-            lifeCase: '',
-          });
-        }
+          })
       );
+      const userCard = KnowledgeItemSchema.parse({
+        ...TEST_SAMPLE_KNOWLEDGE_ITEMS[4]!,
+        id: 'user-imported-card-1',
+        source: 'user',
+        userNote: '',
+        bookmarked: false,
+      });
 
-      await repository.knowledgeRepo.upsertItems(legacyItems);
-      expect(await services.knowledge.listKnowledge()).toHaveLength(12);
+      await repository.knowledgeRepo.upsertItems([...legacyItems, userCard]);
+      expect(await services.knowledge.listKnowledge()).toHaveLength(5);
 
-      // 执行 v3.0 升级冷启动种子回填
       const upgradeSeed = await services.knowledge.seedBuiltinKnowledgeIfNeeded();
-      expect(upgradeSeed.seededKnowledgeCount).toBe(180);
-      expect(upgradeSeed.backfilledKnowledgeCount).toBe(12);
-      expect(upgradeSeed.totalKnowledgeCount).toBe(192);
+      expect(upgradeSeed.seededKnowledgeCount).toBe(0);
+      expect(upgradeSeed.removedBuiltinCount).toBe(2);
+      expect(upgradeSeed.totalKnowledgeCount).toBe(3);
 
-      const allAfter = await services.knowledge.listKnowledge();
-      expect(allAfter).toHaveLength(192);
+      const remaining = await services.knowledge.listKnowledge();
+      expect(remaining.map((it) => it.id).sort()).toEqual([
+        'kb-1',
+        'kb-2',
+        'user-imported-card-1',
+      ]);
 
-      // 核心断言：kb-1 的用户进度与批注 100% 保留，同时图书结构字段与生活案例全部回填
-      const upgradedKb1 = await repository.knowledgeRepo.getItem('kb-1');
-      expect(upgradedKb1).toBeTruthy();
-      expect(upgradedKb1!.mastery).toBe('mastered');
-      expect(upgradedKb1!.reviewCount).toBe(3);
-      expect(upgradedKb1!.nextReviewAt).toBe('2026-12-25');
-      expect(upgradedKb1!.lastReviewedDate).toBe('2026-12-15');
-      expect(upgradedKb1!.userNote).toBe(
-        '老用户的核心复盘批注：绝对不能被升级覆盖！'
-      );
-      expect(upgradedKb1!.bookmarked).toBe(true);
-      expect(upgradedKb1!.bookId).toBe('book-nvc');
-      expect(upgradedKb1!.bookTitle).toBe('非暴力沟通');
-      expect(upgradedKb1!.bookAuthor).toContain('马歇尔·卢森堡');
-      expect(upgradedKb1!.bookCoverColor).toBe('#C85A28');
-      expect(upgradedKb1!.chapterId).toBe('book-nvc-ch-1');
-      expect(upgradedKb1!.chapterIndex).toBe(1);
-      expect(upgradedKb1!.chapterTitle).toBe('第一章 · 区分观察与评论');
-      expect(upgradedKb1!.lifeCase).toBeTruthy();
+      const keptNoted = await repository.knowledgeRepo.getItem('kb-1');
+      expect(keptNoted?.userNote).toBe('老用户的核心复盘批注：绝对不能被升级删除！');
+      expect(keptNoted?.mastery).toBe('mastered');
+      const keptBookmarked = await repository.knowledgeRepo.getItem('kb-2');
+      expect(keptBookmarked?.bookmarked).toBe(true);
+      expect(await repository.knowledgeRepo.getItem('kb-3')).toBeNull();
+      expect(await repository.knowledgeRepo.getItem('kb-4')).toBeNull();
 
-      // 再次执行应 0 新增 0 回填
+      // 再次执行应 0 新增 0 删除
       const idempotentSeed = await services.seed.ensureSeeded();
       expect(idempotentSeed.seededKnowledgeCount).toBe(0);
-      expect(idempotentSeed.backfilledKnowledgeCount).toBe(0);
+      expect(idempotentSeed.removedBuiltinCount).toBe(0);
     } finally {
       await repository.close?.();
     }
@@ -468,8 +423,9 @@ describe('v3.0 成长图书馆核心业务接线：12 册 192 卡、升级回填
     }
   });
 
-  it('4. 指定《非暴力沟通》第一章发起语音陪练：返回放鸽子开场情景、跨书检索溯源与结构化离线闭环回复', async () => {
+  it('4. 指定《非暴力沟通》第一章发起语音陪练：返回开场情景、跨书检索溯源与结构化离线闭环回复', async () => {
     const { repository, services, spokenTexts } = await createTestHarness();
+    await seedSampleKnowledgeItems(repository);
     try {
       const transcripts: Array<{ role: 'user' | 'assistant'; text: string }> = [];
 
@@ -487,14 +443,12 @@ describe('v3.0 成长图书馆核心业务接线：12 册 192 卡、升级回填
         },
       });
 
-      // 4.1 验证书目/章节元数据、开场情景提示（含好友放鸽子场景）与 systemInstruction
       expect(started.bookTitle).toBe('非暴力沟通');
       expect(started.chapterTitle).toBe('第一章 · 区分观察与评论');
       expect(started.openingPrompt).toBeTruthy();
       expect(started.openingPrompt!).toContain('《非暴力沟通》');
       expect(started.openingPrompt!).toContain('第一章');
-      expect(started.openingPrompt!).toContain('放你鸽子');
-      expect(started.loadedKnowledge.length).toBe(4);
+      expect(started.loadedKnowledge.length).toBeGreaterThanOrEqual(1);
       expect(started.loadedKnowledge.map((c) => c.id)).toContain('kb-1');
 
       expect(started.systemInstruction.length).toBeLessThanOrEqual(
@@ -506,12 +460,9 @@ describe('v3.0 成长图书馆核心业务接线：12 册 192 卡、升级回填
         '🎙️ 现在换你用自己的方式再说一次'
       );
 
-      // 开场白自动推送至语音转写与本机播报
       expect(transcripts[0]?.role).toBe('assistant');
-      expect(transcripts[0]?.text).toContain('放你鸽子');
-      expect(spokenTexts[0]).toContain('放你鸽子');
+      expect(spokenTexts[0]).toBeTruthy();
 
-      // 4.2 离线按章实战首轮回应：包含避坑提醒、自然示范、关联知识引用与重说引导
       const deviceHandle = started.handle as DeviceSpeechSessionHandle;
       const offlineReply = await deviceHandle.submitSpokenText(
         '你怎么总是放我鸽子，根本不重视我们约好的时间！'
@@ -522,7 +473,6 @@ describe('v3.0 成长图书馆核心业务接线：12 册 192 卡、升级回填
       expect(offlineReply).toContain('第一章 · 区分观察与评论');
       expect(offlineReply).toContain('🎙️ 现在换你用自己的方式再说一次');
 
-      // 4.3 search_knowledge_base 跨书检索溯源字段校验
       const searchResult = await services.voice.handleVoiceToolCall(
         {
           id: 'tool-nvc-search',
@@ -542,7 +492,6 @@ describe('v3.0 成长图书馆核心业务接线：12 册 192 卡、升级回填
       expect(topHit.bookTitle).toBe('非暴力沟通');
       expect(topHit.chapterIndex).toBe(1);
       expect(topHit.chapterTitle).toBe('第一章 · 区分观察与评论');
-      expect(String(topHit.lifeCase)).toContain('林夏');
       expect(topHit.citationLabel).toBe(
         '《非暴力沟通》· 第一章 · 区分观察与评论 · 非暴力沟通四要素'
       );

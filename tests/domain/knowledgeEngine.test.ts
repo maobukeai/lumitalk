@@ -30,7 +30,10 @@ import {
   type KnowledgeItem,
   type RadarScores,
 } from '../../src/domain';
-import { AI_QUIZ_BANK, BUILTIN_KNOWLEDGE_BASE } from '../../src/content/knowledgeBase';
+import {
+  TEST_SAMPLE_KNOWLEDGE_ITEMS as BUILTIN_KNOWLEDGE_BASE,
+  TEST_SAMPLE_QUIZ_BANK as AI_QUIZ_BANK,
+} from '../helpers/sampleBooks';
 
 const NOW = '2026-12-15T10:00:00.000Z';
 

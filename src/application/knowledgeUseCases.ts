@@ -79,6 +79,8 @@ import {
   splitDocumentTextIntoChapters,
   type ParsedDocumentChapter,
 } from '../infrastructure/documents/documentParser';
+import { saveComicAssets } from '../infrastructure/storage/comicAssetStore';
+import { parseComicChapterManifest } from '../components/reader/comicManifest';
 import {
   seedBuiltinKnowledgeIfNeeded,
   type SeedResult,
@@ -1686,7 +1688,13 @@ export function createKnowledgeUseCases(
           lowerName.endsWith('.epub') ||
           lowerMime.includes('epub+zip') ||
           lowerName.endsWith('.docx') ||
-          lowerMime.includes('wordprocessingml.document');
+          lowerMime.includes('wordprocessingml.document') ||
+          lowerName.endsWith('.cbz') ||
+          lowerMime === 'application/vnd.comicbook+zip' ||
+          lowerMime === 'application/x-cbz' ||
+          lowerName.endsWith('.comic.json') ||
+          lowerName.endsWith('.comic') ||
+          lowerMime === 'application/vnd.lumitalk.comic+json';
         if (shouldParseBytes) {
           const parsed = await parseDocument({
             fileName: input.fileName,
@@ -1694,6 +1702,16 @@ export function createKnowledgeUseCases(
             bytes: input.bytes,
             maxCharsPerSection,
           });
+          if (
+            parsed.comicAssets &&
+            parsed.comicAssets.length > 0 &&
+            parsed.comicAssetNamespaceId
+          ) {
+            await saveComicAssets(
+              parsed.comicAssetNamespaceId,
+              parsed.comicAssets
+            );
+          }
           for (const w of parsed.warnings) {
             if (!warnings.includes(w)) warnings.push(w);
           }
@@ -1880,8 +1898,25 @@ export function createKnowledgeUseCases(
 
       for (const section of sections) {
         let draft: KnowledgeDraft | null = null;
+        const comicManifest = parseComicChapterManifest(section.rawSourceText);
 
-        if (!forceLocalOnly && activeLlm) {
+        if (comicManifest) {
+          offlineChapterCount += 1;
+          const pageDesc =
+            comicManifest.pages.length > 0
+              ? `共 ${comicManifest.pages.length} 页`
+              : '在线高清流式加载';
+          draft = KnowledgeDraftSchema.parse({
+            title: section.sectionTitle.slice(0, 80) || '漫画章节',
+            dimension: fallbackDimension,
+            sourceLabel: defaultSourceLabel.slice(0, 80),
+            summary: `漫画章节（${pageDesc}），支持国漫/韩漫无间隙竖向条漫与日漫右→左双页翻阅。`,
+            coreMechanism: '双模漫画阅读：无间隙条漫 / 日漫右→左单双页对开',
+            commonPitfall: '点击画面中央可呼出工具栏一键切换阅读模式与方向',
+            mantra: '沉浸看漫',
+            exampleDialogue: `打开「${section.sectionTitle.slice(0, 40)}」即可进入全屏漫画阅读器`,
+          });
+        } else if (!forceLocalOnly && activeLlm) {
           try {
             const messages = buildKnowledgeImportMessages({
               rawText: section.rawSourceText,

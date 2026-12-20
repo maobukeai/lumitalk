@@ -39,6 +39,7 @@ import {
   useAppStore,
   USER_INTEREST_OPTIONS,
 } from '../../src/state/useAppStore';
+import { seedSampleKnowledgeItems } from '../helpers/sampleBooks';
 
 const FIXED_NOW = '2026-12-18T10:00:00.000Z';
 const TODAY = '2026-12-18';
@@ -373,6 +374,7 @@ describe('v5.0 Wave 2 — useAppStore 核心回归测试', () => {
     expect(new Set(pickedScenarioIds).size).toBe(3);
 
     // 4B：存在到期复习卡时连续 2 次换题均真正改变当前展示卡片（dailyStudyQueue[0]）
+    await seedSampleKnowledgeItems(env.repository);
     await env.repository.knowledgeRepo.upsertItem(
       createTestCard({
         id: 'due-review-1',
@@ -419,8 +421,10 @@ describe('v5.0 Wave 2 — useAppStore 核心回归测试', () => {
   });
 
   it('场景 5：兴趣推荐不影响当前对话书 + 兴趣与真实封面随备份完整导出与恢复（旧版备份清空封面防残留）', async () => {
-    setupStoreEnv();
+    const env = setupStoreEnv();
     await useAppStore.getState().bootstrap(TODAY);
+    await seedSampleKnowledgeItems(env.repository);
+    await useAppStore.getState().refreshAll(TODAY);
 
     await useAppStore.getState().selectDialogueBookTarget({
       bookId: 'book-nvc',

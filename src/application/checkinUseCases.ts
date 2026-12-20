@@ -74,6 +74,13 @@ export interface CompleteCheckinSlotResult {
   reward: RewardSettlement;
 }
 
+export interface ToggleCustomCheckinTaskInput {
+  taskId: string;
+  title: string;
+  dimension: Dimension;
+  completed?: boolean;
+}
+
 export interface SwapDailyMicroActionResult {
   checkin: DailyCheckin;
   action: MicroAction | null;
@@ -122,6 +129,13 @@ export interface CheckinUseCases {
   completeCheckinSlot(
     slot: CheckinTaskSlot,
     options?: CompleteCheckinSlotOptions
+  ): Promise<CompleteCheckinSlotResult>;
+  uncompleteCheckinSlot(
+    slot: CheckinTaskSlot,
+    options?: { date?: LocalDateString }
+  ): Promise<DailyCheckin>;
+  toggleCustomCheckinTask(
+    input: ToggleCustomCheckinTaskInput
   ): Promise<CompleteCheckinSlotResult>;
   swapDailyMicroAction(date?: LocalDateString): Promise<SwapDailyMicroActionResult>;
   saveGoodThings(
@@ -444,6 +458,110 @@ export function createCheckinUseCases(
         });
 
         // 3 & 4. 原子抢占 reward_events + 仅首次写 xp_ledger
+        const reward = await applyRewardInTransaction(
+          tx,
+          computedReward,
+          nowIso,
+          idGenerator
+        );
+
+        return { checkin: updatedCheckin, reward };
+      });
+    },
+
+    async uncompleteCheckinSlot(
+      slot: CheckinTaskSlot,
+      _options?: { date?: LocalDateString }
+    ): Promise<DailyCheckin> {
+      const today = resolveTodayLocalDate(clock);
+      const nowIso = getNowIsoUtc(clock);
+
+      return deps.repository.runInTransaction(async (tx) => {
+        const { checkin } = await getOrCreateCheckinInTx(tx, today, nowIso);
+        const currentSlotState = checkin.tasks[slot];
+        if (!currentSlotState.completed) {
+          return checkin;
+        }
+
+        const nextSlotState = {
+          ...currentSlotState,
+          completed: false,
+          completedAt: null,
+        };
+
+        const updatedCheckin = DailyCheckinSchema.parse({
+          ...checkin,
+          tasks: {
+            ...checkin.tasks,
+            [slot]: nextSlotState,
+          },
+          updatedAt: nowIso,
+        });
+
+        await tx.growthRepo.upsertCheckin(updatedCheckin);
+        return updatedCheckin;
+      });
+    },
+
+    async toggleCustomCheckinTask(
+      input: ToggleCustomCheckinTaskInput
+    ): Promise<CompleteCheckinSlotResult> {
+      const taskId = input.taskId.trim();
+      if (!taskId) {
+        throw new Error('自定义打卡 taskId 不能为空');
+      }
+      const today = resolveTodayLocalDate(clock);
+      const nowIso = getNowIsoUtc(clock);
+
+      return deps.repository.runInTransaction(async (tx) => {
+        const { checkin } = await getOrCreateCheckinInTx(tx, today, nowIso);
+        const existingMap = checkin.tasks.customCompletions ?? {};
+        const prev = existingMap[taskId];
+        const nextCompleted =
+          input.completed !== undefined ? input.completed : !prev?.completed;
+        // 同一自然日内首次落库后锁定当日维度，避免同日改维度→撤销→再勾选导致 daily_checkins 与 xp_ledger 维度不一致
+        const lockedDimension: Dimension = prev?.dimension ?? input.dimension;
+
+        const nextMap = {
+          ...existingMap,
+          [taskId]: {
+            completed: nextCompleted,
+            completedAt: nextCompleted ? (prev?.completedAt ?? nowIso) : null,
+            title: input.title.trim().slice(0, 120) || prev?.title || null,
+            dimension: lockedDimension,
+          },
+        };
+
+        const updatedCheckin = DailyCheckinSchema.parse({
+          ...checkin,
+          tasks: {
+            ...checkin.tasks,
+            customCompletions: nextMap,
+          },
+          updatedAt: nowIso,
+        });
+
+        await tx.growthRepo.upsertCheckin(updatedCheckin);
+
+        if (!nextCompleted) {
+          return {
+            checkin: updatedCheckin,
+            reward: {
+              awarded: false,
+              eventKey: null,
+              grants: [],
+              totalXp: 0,
+            },
+          };
+        }
+
+        const computedReward = calculateReward({
+          type: 'custom_checkin',
+          date: today,
+          taskId,
+          dimension: lockedDimension,
+        });
+
         const reward = await applyRewardInTransaction(
           tx,
           computedReward,

@@ -1,14 +1,27 @@
 import { useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useAppStore } from '../state/useAppStore';
-import { ChatIcon, ChevronIcon, LockIcon } from './Icons';
+import {
+  ChatIcon,
+  ChevronIcon,
+  DownloadIcon,
+  ExternalLinkIcon,
+  GitHubIcon,
+  LockIcon,
+} from './Icons';
 import { appVersion, ContentReport, openProjectPage } from './ContentReport';
+import {
+  APP_AUTHOR,
+  GITHUB_REPO_URL,
+  openExternalGitHubUrl,
+} from '../platform/appUpdater';
 import { runtimeLicenses } from '../content/runtimeLicenses';
 import { privacyUrl, releasesUrl } from '../platform/contentReport';
 import { SheetModal } from './ScreenShell';
 
 const practices = [
-  ['谁提供晴语', '晴语 LumiTalk 由 GitHub 项目 maobukeai/lumitalk 维护。晴语没有云端账号，不接入广告或行为分析。可在项目 Issues 询问隐私问题，请勿公开个人资料。'],
+  ['谁提供晴语', `晴语 LumiTalk 由 ${APP_AUTHOR} 创作，并在 GitHub 项目 maobukeai/lumitalk 开源维护。晴语没有云端账号，不接入广告或行为分析。可在项目 Issues 询问隐私问题，请勿公开个人资料。`],
+  ['版本更新', '开启自动检查更新或手动检查更新时，应用会向 GitHub 公开 Releases 接口请求最新版本号和安装包链接，不上传任何学习记录、对话、书摘或密钥。'],
   ['通话和麦克风', '接通后，实时音频、场景和获准使用的书摘会发给语音服务，默认是 Google Gemini Live。自定义中转也会收到音频、文字和凭证，请只连接可信地址。静音暂停发送麦克风音频，挂断会关闭连接。'],
   ['文字与复盘', '你主动使用在线提炼、问答、建议或复盘时，相关文字会发给配置的文字服务。使用前请检查服务商、选中的内容和额度。请避免输入密码、联系方式或他人隐私。'],
   ['图书与朗读', '连接在线书源时，书源服务器会收到目录和图书请求。导入本地文件时默认只在设备处理。自选封面生成本机缩略图，导出的备份会包含这张图。选择在线朗读时，获准使用的朗读文字会发给 Google。仅本机材料需安装离线音色，跟读转写受设备支持情况限制。'],
@@ -21,8 +34,27 @@ const practices = [
   ['内容反馈', '反馈由你主动发起。打开 GitHub 时仅预填功能、问题类别和版本。提交的反馈与 GitHub 账号会公开显示。'],
 ];
 
+function formatShortCheckedTime(iso: string | null): string | null {
+  if (!iso) return null;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+  const dd = String(parsed.getDate()).padStart(2, '0');
+  const hh = String(parsed.getHours()).padStart(2, '0');
+  const min = String(parsed.getMinutes()).padStart(2, '0');
+  return `${mm}-${dd} ${hh}:${min}`;
+}
+
 export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
   const reset = useAppStore(s => s.resetLearningData);
+  const autoCheckUpdates = useAppStore(s => s.autoCheckUpdates);
+  const setAutoCheckUpdates = useAppStore(s => s.setAutoCheckUpdates);
+  const updateCheckStatus = useAppStore(s => s.updateCheckStatus);
+  const updateRelease = useAppStore(s => s.updateRelease);
+  const updateErrorMessage = useAppStore(s => s.updateErrorMessage);
+  const lastUpdateCheckedAt = useAppStore(s => s.lastUpdateCheckedAt);
+  const checkForAppUpdate = useAppStore(s => s.checkForAppUpdate);
+  const openUpdatePrompt = useAppStore(s => s.openUpdatePrompt);
   const [panel, setPanel] = useState<'details' | 'erase' | 'report' | 'licenses' | null>(null);
   const [license, setLicense] = useState<number | null>(null);
   const [confirmation, setConfirmation] = useState('');
@@ -32,6 +64,22 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
     setMessage('');
     void openProjectPage(url).catch(() => setMessage('浏览器暂时不可用，请稍后重试。'));
   };
+  const visitGitHub = (url: string) => {
+    setMessage('');
+    void openExternalGitHubUrl(url).catch(() => setMessage('浏览器暂时不可用，请稍后重试。'));
+  };
+  const hasNewUpdate = updateCheckStatus === 'available' && updateRelease !== null;
+  const isCheckingUpdate = updateCheckStatus === 'checking';
+  const checkedTimeLabel = formatShortCheckedTime(lastUpdateCheckedAt);
+  const updateSubtitle = isCheckingUpdate
+    ? '正在连接 GitHub 检查最新版本…'
+    : hasNewUpdate
+      ? `发现新版本 v${updateRelease.version}，点击下载安装`
+      : updateCheckStatus === 'up_to_date'
+        ? `当前已是最新版 v${appVersion || '5.8.0'}${checkedTimeLabel ? ` · ${checkedTimeLabel} 检查` : ''}`
+        : updateCheckStatus === 'error' || updateCheckStatus === 'no_release'
+          ? updateErrorMessage || '检查未完成，请稍后重试'
+          : `当前版本 v${appVersion || '5.8.0'}${checkedTimeLabel ? ` · 上次 ${checkedTimeLabel}` : ' · 点击检查 GitHub 更新'}`;
   const ready = confirmation.trim() === '清除' && !busy;
   const close = () => {
     if (busy) return;
@@ -62,6 +110,81 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
   return (
     <>
       <View style={s.card}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={hasNewUpdate ? `发现新版本 v${updateRelease.version}，点击更新` : '检查 GitHub 更新'}
+          onPress={() => {
+            if (hasNewUpdate) {
+              openUpdatePrompt();
+            } else if (!isCheckingUpdate) {
+              void checkForAppUpdate({ manual: true });
+            }
+          }}
+          style={({ pressed }) => [s.row, pressed && s.pressed]}
+        >
+          <View style={[s.badge, hasNewUpdate && s.warm]}>
+            <DownloadIcon size={19} color={hasNewUpdate ? '#B85426' : '#15604C'} />
+          </View>
+          <View style={s.copy}>
+            <View style={s.titleRow}>
+              <Text style={s.title}>{hasNewUpdate ? '发现新版本' : '检查更新'}</Text>
+              {hasNewUpdate ? (
+                <View style={s.newPill}>
+                  <Text style={s.newPillText}>v{updateRelease.version}</Text>
+                </View>
+              ) : null}
+            </View>
+            <Text style={s.detail} numberOfLines={2}>{updateSubtitle}</Text>
+          </View>
+          <Text style={[s.actionTag, hasNewUpdate && s.actionTagWarm]}>
+            {isCheckingUpdate ? '检查中' : hasNewUpdate ? '立即更新' : '检查'}
+          </Text>
+        </Pressable>
+        {hasNewUpdate ? (
+          <View style={s.recheckRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="重新检查更新"
+              onPress={() => void checkForAppUpdate({ manual: true })}
+              style={({ pressed }) => [s.recheckBtn, pressed && s.pressed]}
+            >
+              <Text style={s.recheckText}>重新检查</Text>
+            </Pressable>
+          </View>
+        ) : null}
+        <View style={[s.row, s.divider]}>
+          <View style={s.copy}>
+            <Text style={s.title}>启动时自动检查更新</Text>
+            <Text style={s.detail}>仅请求 GitHub 公开版本信息，不上传个人数据</Text>
+          </View>
+          <Switch
+            accessibilityLabel="启动时自动检查更新"
+            value={autoCheckUpdates}
+            onValueChange={(next) => void setAutoCheckUpdates(next)}
+            trackColor={{ false: '#D5DDD8', true: '#7EB9A1' }}
+            thumbColor={autoCheckUpdates ? '#15604C' : '#F4F6F5'}
+          />
+        </View>
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel={`前往作者 ${APP_AUTHOR} 的 GitHub 项目主页`}
+          onPress={() => visitGitHub(GITHUB_REPO_URL)}
+          style={({ pressed }) => [s.row, s.divider, pressed && s.pressed]}
+        >
+          <View style={[s.badge, s.githubBadge]}>
+            <GitHubIcon size={19} color="#1F2925" />
+          </View>
+          <View style={s.copy}>
+            <Text style={s.title}>晴语 LumiTalk · 作者 {APP_AUTHOR}</Text>
+            <Text style={s.detail} numberOfLines={1}>github.com/maobukeai/lumitalk</Text>
+          </View>
+          <View style={s.extWrap}>
+            <Text style={s.linkText}>GitHub</Text>
+            <ExternalLinkIcon size={14} color="#16614F" />
+          </View>
+        </Pressable>
+      </View>
+      <View style={s.card}>
         <Pressable accessibilityRole="button" accessibilityLabel="查看隐私政策" onPress={() => setPanel('details')}
           style={({pressed}) => [s.row, pressed && s.pressed]}>
           <View style={s.badge}><LockIcon size={19} color="#15604C" /></View>
@@ -87,13 +210,18 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
         </Pressable>
       </View>
       <View style={s.footer}>
-        <Text selectable style={s.detail}>晴语 {appVersion ? 'v' + appVersion : ''}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="查看第三方许可" onPress={() => setPanel('licenses')} style={s.link}>
-          <Text style={s.linkText}>第三方许可</Text>
-        </Pressable>
-        <Pressable accessibilityRole="link" accessibilityLabel="在 GitHub 查看版本更新" onPress={() => visit(releasesUrl)} style={s.link}>
-          <Text style={s.linkText}>查看更新</Text><ChevronIcon size={14} color="#16614F"/>
-        </Pressable>
+        <Text selectable style={s.detail}>晴语 {appVersion ? 'v' + appVersion : ''} · 作者 {APP_AUTHOR}</Text>
+        <View style={s.footerLinks}>
+          <Pressable accessibilityRole="button" accessibilityLabel="查看第三方许可" onPress={() => setPanel('licenses')} style={s.link}>
+            <Text style={s.linkText}>第三方许可</Text>
+          </Pressable>
+          <Pressable accessibilityRole="link" accessibilityLabel="前往 GitHub 仓库主页" onPress={() => visitGitHub(GITHUB_REPO_URL)} style={s.link}>
+            <Text style={s.linkText}>GitHub 主页</Text>
+          </Pressable>
+          <Pressable accessibilityRole="link" accessibilityLabel="在 GitHub 查看版本更新" onPress={() => visitGitHub(releasesUrl)} style={s.link}>
+            <Text style={s.linkText}>发布页</Text><ChevronIcon size={14} color="#16614F"/>
+          </Pressable>
+        </View>
         {panel === null && !!message && <Text accessibilityRole="alert" style={s.destructive}>{message}</Text>}
       </View>
       <SheetModal visible={panel === 'licenses'} title="第三方许可" onClose={close}
@@ -133,7 +261,7 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
       <SheetModal visible={panel === 'erase'} title="清除本机学习记录？" onClose={close}>
         <View style={s.section}>
           <Text style={s.body}>将删除导入的书、自选封面、阅读进度、笔记、收藏、兴趣、对话与录音、练习记录、人物档案、打卡和手账。此操作无法撤销。</Text>
-          <Text style={s.body}>保留内置精读、个人设置、AI 密钥、书源连接和目录。原始文档、已导出的备份和其他设备不受影响。</Text>
+          <Text style={s.body}>保留个人设置、AI 密钥、书源连接和目录。原始文档、已导出的备份和其他设备不受影响。</Text>
           <Text style={s.title}>输入「清除」确认</Text>
           <TextInput accessibilityLabel="确认清除学习记录" placeholder="清除" placeholderTextColor="#7E817E"
             autoComplete="off" autoCorrect={false} editable={!busy} value={confirmation}
@@ -156,10 +284,22 @@ const s = StyleSheet.create({
   card: { borderRadius: 21, backgroundColor: '#FFFFFFEC', paddingHorizontal: 17 },
   row: { minHeight: 56, flexDirection:'row', alignItems:'center', paddingVertical: 13, gap: 12 },
   badge: { borderRadius: 14, width: 38, height: 38, backgroundColor: '#E0F1E8', justifyContent:'center', alignItems:'center' },
+  githubBadge: { backgroundColor: '#EEF2F0' },
   copy: { flex:1, gap:3 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' },
+  newPill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: '#FCEEE4' },
+  newPillText: { fontSize: 11, fontWeight: '700', color: '#BF5B2B', fontVariant: ['tabular-nums'] },
+  actionTag: { fontSize: 13, fontWeight: '700', color: '#16614F' },
+  actionTagWarm: { color: '#C05A2B' },
+  recheckRow: { alignItems: 'flex-end', marginTop: -8, paddingBottom: 8 },
+  recheckBtn: { paddingHorizontal: 8, paddingVertical: 3 },
+  recheckText: { fontSize: 12, fontWeight: '600', color: '#586B63' },
+  divider: { borderTopWidth: 1, borderColor: '#E7ECE7' },
+  extWrap: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   license: { borderBottomWidth: 1, borderBottomColor:'#E7ECE7' },
   warm: { backgroundColor: '#FFEAD9' },
-  footer: { flexDirection:'row', flexWrap:'wrap', gap:8, alignItems:'center', justifyContent:'space-between', paddingHorizontal:8 },
+  footer: { flexDirection:'row', flexWrap:'wrap', gap:6, alignItems:'center', justifyContent:'space-between', paddingHorizontal:8 },
+  footerLinks: { flexDirection:'row', flexWrap:'wrap', gap:12, alignItems:'center' },
   link: { flexDirection:'row', alignItems:'center', minHeight:44, gap:4 },
   linkText: { color:'#16614F', fontSize:14, fontWeight:'600' },
   title: { fontSize:15, fontWeight:'600', color:'#1A352D' },

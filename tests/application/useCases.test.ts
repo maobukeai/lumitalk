@@ -14,6 +14,7 @@ import {
 import { COACH_PRESETS } from '../../src/content/coachPresets';
 import { BUILTIN_KNOWLEDGE_BASE } from '../../src/content/knowledgeBase';
 import { SCENARIOS } from '../../src/content/scenarios';
+import { seedSampleKnowledgeItems } from '../helpers/sampleBooks';
 import {
   DynamicScenarioTurnSchema,
   KnowledgeItemSchema,
@@ -76,6 +77,7 @@ async function createTestHarness(options?: {
   llmProvider?: LLMProvider;
   voiceProvider?: VoiceProvider;
   clockIso?: string;
+  skipSampleSeed?: boolean;
 }) {
   const backend = options?.backend ?? 'sqlite';
   const repository: AppRepository =
@@ -113,6 +115,9 @@ async function createTestHarness(options?: {
   });
 
   await services.seed.ensureSeeded();
+  if (!options?.skipSampleSeed) {
+    await seedSampleKnowledgeItems(repository);
+  }
 
   return {
     repository,
@@ -132,11 +137,15 @@ afterEach(async () => {
 // ---------------------------------------------------------------------------
 
 describe('seedService & checkinUseCases', () => {
-  it('首启幂等灌入全部 192 条内置精选图书知识，剥离 xpReward 且不覆盖用户修改', async () => {
-    const { repository, services } = await createTestHarness();
+  it('首启不再灌入内置书，且确保用户已存知识条目的修改不被 ensureSeeded 覆盖', async () => {
+    const { repository, services } = await createTestHarness({ skipSampleSeed: true });
     try {
+      expect(BUILTIN_KNOWLEDGE_BASE).toHaveLength(0);
+      expect(await services.knowledge.listKnowledge()).toHaveLength(0);
+
+      await seedSampleKnowledgeItems(repository);
       const items = await services.knowledge.listKnowledge();
-      expect(items).toHaveLength(BUILTIN_KNOWLEDGE_BASE.length);
+      expect(items).toHaveLength(12);
       for (const item of items) {
         expect(() => KnowledgeItemSchema.parse(item)).not.toThrow();
         expect('xpReward' in (item as unknown as Record<string, unknown>)).toBe(
@@ -150,7 +159,7 @@ describe('seedService & checkinUseCases', () => {
 
       const secondSeed = await services.seed.ensureSeeded();
       expect(secondSeed.seededKnowledgeCount).toBe(0);
-      expect(secondSeed.totalKnowledgeCount).toBe(BUILTIN_KNOWLEDGE_BASE.length);
+      expect(secondSeed.totalKnowledgeCount).toBe(12);
 
       const kb1 = await repository.knowledgeRepo.getItem('kb-1');
       expect(kb1?.userNote).toBe('我的真实沟通体会');
@@ -350,11 +359,18 @@ describe('knowledgeUseCases', () => {
       });
       expect(quizDup.reward.awarded).toBe(false);
 
-      // 选择题抽查（kb-2 / qz-2）
+      // 选择题抽查（kb-2 动态辨析题）
+      const kb2ChoiceQ = await services.knowledge.getQuizQuestion({
+        knowledgeId: 'kb-2',
+        mode: 'discriminate',
+        preferOffline: true,
+      });
+      const kb2RightOptionId = kb2ChoiceQ.options!.find((o) => o.isCorrect)!.id;
       const choiceQuiz = await services.knowledge.submitKnowledgeQuiz({
         knowledgeId: 'kb-2',
-        quizId: 'qz-2',
-        selectedOptionId: 'qz2-o2',
+        quizId: kb2ChoiceQ.id,
+        question: kb2ChoiceQ,
+        selectedOptionId: kb2RightOptionId,
         todayDate: today,
       });
       expect(choiceQuiz.evaluation.passed).toBe(true);
@@ -800,9 +816,7 @@ describe('settingsUseCases & useAppStore', () => {
 
       const exported = await services.settings.exportAppBackup();
       expect(exported.json).not.toContain('sk-old-secret-key');
-      expect(exported.snapshot.tables.knowledge_items.length).toBe(
-        BUILTIN_KNOWLEDGE_BASE.length
-      );
+      expect(exported.snapshot.tables.knowledge_items.length).toBe(12);
       expect(exported.snapshot.tables.daily_checkins.length).toBe(1);
       expect(exported.snapshot.tables.care_profiles.length).toBe(1);
       expect(exported.snapshot.tables.coach_sessions.length).toBe(1);
@@ -1133,7 +1147,7 @@ describe('v2.1 coach AI + knowledge RAG & independent voice endpoint diagnostics
       }
 
       const allItems = await services.knowledge.listKnowledge();
-      expect(allItems.length).toBe(BUILTIN_KNOWLEDGE_BASE.length + 9);
+      expect(allItems.length).toBe(12 + 9);
 
       // 1. 在线复盘：Prompt 候选目录必须包含第 20 张用户自建卡且成功推荐
       const onlineSession = await services.coach.startRoleplaySession({

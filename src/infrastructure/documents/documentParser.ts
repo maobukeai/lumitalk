@@ -14,7 +14,21 @@
  *   `warning` 提示用户转存或粘贴，绝不静默丢字或崩溃。
  */
 
-export type SupportedDocumentFormat = 'txt' | 'md' | 'docx' | 'pdf' | 'epub';
+import type { ComicReadingHint } from '../../domain/types';
+import type { ComicBinaryAssetInput } from '../storage/comicAssetStore';
+import {
+  parseCbzArchiveBytes,
+  parseComicVolumeJsonBytes,
+} from './cbzParser';
+
+export type SupportedDocumentFormat =
+  | 'txt'
+  | 'md'
+  | 'docx'
+  | 'pdf'
+  | 'epub'
+  | 'cbz'
+  | 'comic';
 
 export type ParsedDocumentFormat = SupportedDocumentFormat;
 
@@ -91,6 +105,12 @@ export interface ParsedDocumentResult {
   usedFallbackStreamScan?: boolean;
   /** 是否存在暂不支持的编码滤镜、最新修订对象流解码失败或 DRM 加密风险，要求仅在本地核对原文档 */
   requiresLocalReview?: boolean;
+  /** 本地 .cbz / 图片 EPUB 解析得到的二进制图片资产（待写入 comicAssetStore） */
+  comicAssets?: ComicBinaryAssetInput[];
+  /** 本地漫画资产临时命名空间 ID（入库时重绑到最终 bookId） */
+  comicAssetNamespaceId?: string;
+  /** 漫画推荐排版方向（webtoon / manga_rtl / comic_ltr） */
+  comicLayoutHint?: ComicReadingHint;
 }
 
 // ---------------------------------------------------------------------------
@@ -104,6 +124,21 @@ export function detectDocumentFormat(
   const lowerName = fileName.trim().toLowerCase();
   const lowerMime = (mimeType ?? '').trim().toLowerCase();
 
+  if (
+    lowerName.endsWith('.cbz') ||
+    lowerMime === 'application/vnd.comicbook+zip' ||
+    lowerMime === 'application/x-cbz' ||
+    lowerMime === 'application/cbz'
+  ) {
+    return 'cbz';
+  }
+  if (
+    lowerName.endsWith('.comic.json') ||
+    lowerName.endsWith('.comic') ||
+    lowerMime === 'application/vnd.lumitalk.comic+json'
+  ) {
+    return 'comic';
+  }
   if (
     lowerName.endsWith('.epub') ||
     lowerMime === 'application/epub+zip' ||
@@ -132,7 +167,7 @@ export function detectDocumentFormat(
   }
 
   throw new Error(
-    `暂不支持的文件格式：${fileName || mimeType || '未知格式'}。请上传 .txt、.md、.docx、.pdf 或 .epub 文件。`
+    `暂不支持的文件格式：${fileName || mimeType || '未知格式'}。请上传 .txt、.md、.docx、.pdf、.epub 或 .cbz 文件。`
   );
 }
 
@@ -143,7 +178,7 @@ function toUint8Array(data: Uint8Array | ArrayBuffer): Uint8Array {
 function stripFileExtension(fileName: string): string {
   const base = fileName.trim().replace(/^.*[\\/]/, '');
   const stripped = base
-    .replace(/\.(txt|md|markdown|docx|pdf|epub)$/i, '')
+    .replace(/\.(txt|md|markdown|docx|pdf|epub|cbz|comic\.json|comic)$/i, '')
     .trim();
   return stripped || '导入文档';
 }
@@ -534,7 +569,7 @@ async function inflateZlibBytes(zlibBytes: Uint8Array): Promise<Uint8Array> {
 // 3. .docx 解析（纯 TS ZIP + word/document.xml 段落提取）
 // ---------------------------------------------------------------------------
 
-interface ZipEntry {
+export interface ZipEntry {
   fileName: string;
   compressionMethod: number;
   compressedSize: number;
@@ -556,7 +591,7 @@ function readUint32LE(bytes: Uint8Array, offset: number): number {
   );
 }
 
-function parseZipEntries(bytes: Uint8Array): ZipEntry[] {
+export function parseZipEntries(bytes: Uint8Array): ZipEntry[] {
   const entries: ZipEntry[] = [];
 
   // 1. 优先从末尾定位 EOCD (0x06054b50) 并解析 Central Directory
@@ -634,7 +669,7 @@ function parseZipEntries(bytes: Uint8Array): ZipEntry[] {
   return entries;
 }
 
-async function extractZipEntryBytes(
+export async function extractZipEntryBytes(
   bytes: Uint8Array,
   entry: ZipEntry
 ): Promise<Uint8Array> {
@@ -6758,9 +6793,82 @@ export async function parseDocument(
   }
 
   const bytes = toUint8Array(input.bytes);
+  if (format === 'cbz') {
+    const parsedComic = await parseCbzArchiveBytes(bytes, input.fileName, {
+      parseZipEntries,
+      extractZipEntryBytes,
+    });
+    return {
+      format: 'cbz',
+      title: parsedComic.bookTitle || title,
+      bookTitle: parsedComic.bookTitle,
+      bookAuthor: parsedComic.bookAuthor,
+      coverImageUri: parsedComic.coverImageUri,
+      text: parsedComic.text,
+      charCount: parsedComic.text.length,
+      warnings: parsedComic.warnings,
+      warning: parsedComic.warnings[0],
+      isEmpty: parsedComic.chapters.length === 0,
+      chapters: parsedComic.chapters,
+      totalRealChapters: parsedComic.totalRealChapters,
+      comicAssets: parsedComic.comicAssets,
+      comicAssetNamespaceId: parsedComic.assetNamespaceId,
+      comicLayoutHint: parsedComic.layoutHint,
+    };
+  }
+
+  if (format === 'comic') {
+    const parsedComic = parseComicVolumeJsonBytes(bytes, input.fileName);
+    return {
+      format: 'comic',
+      title: parsedComic.bookTitle || title,
+      bookTitle: parsedComic.bookTitle,
+      bookAuthor: parsedComic.bookAuthor,
+      coverImageUri: parsedComic.coverImageUri,
+      text: parsedComic.text,
+      charCount: parsedComic.text.length,
+      warnings: parsedComic.warnings,
+      warning: parsedComic.warnings[0],
+      isEmpty: parsedComic.chapters.length === 0,
+      chapters: parsedComic.chapters,
+      totalRealChapters: parsedComic.totalRealChapters,
+      comicLayoutHint: parsedComic.layoutHint,
+    };
+  }
+
   if (format === 'epub') {
     const parsed = await parseEpubBytes(bytes, input.fileName);
     const normalized = normalizeNewlines(parsed.text).trim();
+    // 若 EPUB 正文为空（常见于纯图片漫画/绘本 EPUB），自动尝试以漫画图包解析避免误报空书
+    if (normalized.length === 0 && !parsed.requiresLocalReview) {
+      try {
+        const imageComic = await parseCbzArchiveBytes(bytes, input.fileName, {
+          parseZipEntries,
+          extractZipEntryBytes,
+        });
+        if (imageComic.chapters.length > 0) {
+          return {
+            format: 'epub',
+            title: parsed.bookTitle || imageComic.bookTitle || title,
+            bookTitle: parsed.bookTitle || imageComic.bookTitle,
+            bookAuthor: parsed.bookAuthor || imageComic.bookAuthor,
+            coverImageUri: parsed.coverImageUri ?? imageComic.coverImageUri,
+            text: imageComic.text,
+            charCount: imageComic.text.length,
+            warnings: [...parsed.warnings, ...imageComic.warnings],
+            warning: parsed.warnings[0] ?? imageComic.warnings[0],
+            isEmpty: false,
+            chapters: imageComic.chapters,
+            totalRealChapters: imageComic.totalRealChapters,
+            comicAssets: imageComic.comicAssets,
+            comicAssetNamespaceId: imageComic.assetNamespaceId,
+            comicLayoutHint: imageComic.layoutHint,
+          };
+        }
+      } catch {
+        // 非图片型 EPUB，继续返回原始结果
+      }
+    }
     const resolvedTitle = parsed.bookTitle || title;
     const structured =
       parsed.rawChapters.length > 0

@@ -76,6 +76,27 @@ export type MoodScore = 1 | 2 | 3 | 4 | 5;
 export const CHECKIN_TASK_SLOTS = ['energy', 'action', 'gratitude'] as const;
 export type CheckinTaskSlot = (typeof CHECKIN_TASK_SLOTS)[number];
 
+export const CUSTOM_CHECKIN_SCHEDULES = ['daily', 'weekdays', 'once'] as const;
+export type CustomCheckinSchedule = (typeof CUSTOM_CHECKIN_SCHEDULES)[number];
+
+export interface CustomCheckinTask {
+  id: string;
+  title: string;
+  dimension: Dimension;
+  schedule: CustomCheckinSchedule;
+  /** 仅 schedule === 'once' 时使用的目标自然日 YYYY-MM-DD */
+  targetDate?: LocalDateString | null;
+  createdAt: IsoUtcString;
+  updatedAt: IsoUtcString;
+}
+
+export interface CustomCheckinCompletionState {
+  completed: boolean;
+  completedAt?: IsoUtcString | null;
+  title?: string | null;
+  dimension?: Dimension | null;
+}
+
 export const REWARD_SOURCE_TYPES = [
   'checkin',
   'thought',
@@ -227,6 +248,7 @@ export interface DailyTasksPayload {
   action: DailyTaskSlotState;
   gratitude: DailyTaskSlotState;
   shownActionIds: string[];
+  customCompletions?: Record<string, CustomCheckinCompletionState>;
 }
 
 export interface OnceImportantDate {
@@ -862,6 +884,8 @@ export interface VoicePreferences {
   allowUserNoteInVoiceTools?: boolean;
   /** Gemini Live 实时语音默认人声（默认 'Aoede'） */
   geminiVoiceName?: GeminiLiveVoiceName;
+  /** 可选：从 Google 官方音色目录选用的最新 Gemini Live 预置音色 ID（优先级高于默认 5 个经典音色） */
+  geminiLiveVoiceId?: string | null;
   /** 情景对话是否按角色切换声线（默认关闭，全程保持选中的声音） */
   autoMatchRoleVoice?: boolean;
   /** 保留实时通话双方的语音片段用于本机回听，关闭后只保存文字。 */
@@ -896,8 +920,34 @@ export interface VoiceRoutingDecision {
 export const BOOK_SOURCE_AUTH_TYPES = ['none', 'bearer', 'basic'] as const;
 export type BookSourceAuthType = (typeof BOOK_SOURCE_AUTH_TYPES)[number];
 
-export const BOOK_SOURCE_FORMATS = ['epub', 'pdf', 'docx', 'txt', 'md'] as const;
+export const BOOK_SOURCE_PROTOCOLS = [
+  'lumitalk_v1',
+  'opds_1_2',
+  'opds_2_0',
+  'github_epub_tree',
+  'mangadex_v5',
+  'peppercarrot_json',
+  'comic_rss',
+] as const;
+export type BookSourceProtocol = (typeof BOOK_SOURCE_PROTOCOLS)[number];
+
+/** 内容源主分类：书籍（已适配）、漫画（已适配条漫+日漫双模阅读）、影视（预留扩展） */
+export const BOOK_SOURCE_MEDIA_KINDS = ['book', 'comic', 'video'] as const;
+export type BookSourceMediaKind = (typeof BOOK_SOURCE_MEDIA_KINDS)[number];
+
+export const BOOK_SOURCE_FORMATS = [
+  'epub',
+  'pdf',
+  'docx',
+  'txt',
+  'md',
+  'cbz',
+  'comic',
+] as const;
 export type BookSourceFormat = (typeof BOOK_SOURCE_FORMATS)[number];
+
+export const COMIC_READING_HINTS = ['webtoon', 'manga_rtl', 'comic_ltr'] as const;
+export type ComicReadingHint = (typeof COMIC_READING_HINTS)[number];
 
 export const BOOK_SOURCE_PARSE_STATUSES = [
   'ok',
@@ -912,6 +962,8 @@ export interface BookSourceConfig {
   id: string;
   name: string;
   catalogUrl: string;
+  /** 内容主源类型（缺省视为 'book' 书籍，预留 'comic' 漫画与 'video' 影视） */
+  mediaKind?: BookSourceMediaKind;
   authType: BookSourceAuthType;
   username?: string;
   enabled: boolean;
@@ -951,6 +1003,12 @@ export interface BookSourceBookItem {
   coverPath?: string;
   /** v5.0 真实书封 SHA-256（64 位十六进制，用于版本化缓存防陈旧） */
   coverSha256?: string;
+  /** v5.8 OPDS 第三方书源直连下载地址（严格校验 http/https 且无凭证） */
+  downloadUrl?: string;
+  /** v5.8 OPDS 第三方书源封面直连地址（严格校验 http/https 且无凭证） */
+  coverUrl?: string;
+  /** v6.0 漫画默认阅读方向建议（国漫/韩漫条漫 webtoon、日漫右向左 manga_rtl、美漫/欧美左向右 comic_ltr） */
+  comicReadingHint?: ComicReadingHint;
 }
 
 export interface BookSourceCoverEntry {
@@ -969,6 +1027,8 @@ export interface BookSourceCoversIndex {
 
 export interface BookSourceCatalog {
   schemaVersion: 1;
+  /** 协议类型（缺省视为 lumitalk_v1 晴语自有目录协议） */
+  protocol?: BookSourceProtocol;
   sourceName: string;
   updatedAt: string;
   basePath: string;
@@ -976,6 +1036,12 @@ export interface BookSourceCatalog {
   coversBasePath?: string;
   /** v5.0 独立封面索引相对路径（如 `./covers.json`） */
   coversIndexPath?: string;
+  /** v5.9 OPDS 分页下一页链接（严格校验 http/https 且无凭证） */
+  nextPageUrl?: string;
+  /** v5.9 OPDS 远程搜索 URL 模板（含 `{searchTerms}` 占位符，严格校验 http/https） */
+  searchUrlTemplate?: string;
+  /** v5.9 书源声明的总书目数（如 opensearch:totalResults / OPDS 2.0 numberOfItems） */
+  totalResults?: number;
   categories: BookSourceCategory[];
   books: BookSourceBookItem[];
 }

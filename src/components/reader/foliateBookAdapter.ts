@@ -1,0 +1,345 @@
+import {
+  normalizeHeadingForCompare,
+  sectionReadingContent,
+} from '../../domain/readingText';
+import type { KnowledgeItem } from '../../domain/types';
+
+export interface FoliateAdapterChapter {
+  readonly chapterId: string;
+  readonly chapterIndex: number;
+  readonly chapterTitle: string;
+  readonly cards: readonly KnowledgeItem[];
+}
+
+export interface FoliateAdapterSection {
+  readonly card: KnowledgeItem;
+  readonly chapter: FoliateAdapterChapter;
+  readonly globalIndex: number;
+  readonly indexInChapter: number;
+}
+
+export interface FoliateAdapterBookInput {
+  readonly id: string;
+  readonly title: string;
+  readonly author: string;
+  readonly chapters: readonly FoliateAdapterChapter[];
+  readonly sections: readonly FoliateAdapterSection[];
+}
+
+export interface FoliateTocNode {
+  label: string;
+  href: string;
+  subitems: FoliateTocNode[] | null;
+}
+
+export interface FoliateVirtualSection {
+  id: string;
+  linear: 'yes';
+  size: number;
+  load: () => Promise<string>;
+  unload: () => void;
+  createDocument: () => Promise<Document>;
+}
+
+export interface FoliateVirtualBook {
+  dir: 'ltr';
+  metadata: {
+    title: string;
+    author: string;
+    language: string;
+  };
+  toc: FoliateTocNode[];
+  sections: FoliateVirtualSection[];
+  resolveHref: (
+    href: string
+  ) => { index: number; anchor: (doc: Document) => Element | number | null } | null;
+  splitTOCHref: (href?: string) => string[];
+  getTOCFragment: (doc: Document, id: string) => Element | null;
+  destroy: () => void;
+}
+
+function escapeXml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatChapterEyebrow(chapter: FoliateAdapterChapter): string {
+  const title = chapter.chapterTitle.trim();
+  if (/^第\s*[0-9一二三四五六七八九十百千零〇两]+\s*[章回节卷部篇]/.test(title)) {
+    return title;
+  }
+  if (/^(序|前言|引言|导读|导言|后记|结语|尾声|附录|番外|自序|译序)/.test(title)) {
+    return title;
+  }
+  return `第 ${chapter.chapterIndex} 章 · ${title}`;
+}
+
+/**
+ * 将单个 晴语 KnowledgeItem 章节/小节转为标准 EPUB XHTML 文档，
+ * 保留 `id="p-N"` 与 `data-para-idx="N"`，使 foliate-js 排版引擎能够精准联动：
+ * 1) AI 听书逐段高亮与跟随翻页；
+ * 2) 全书搜索结果直达段落并闪烁提示；
+ * 3) 已保存读书笔记的 SVG 波浪线/荧光高亮渲染与回点编辑。
+ */
+export function buildSectionXhtml(
+  section: FoliateAdapterSection,
+  totalSections: number,
+  bookTitle = ''
+): string {
+  const { card, chapter, globalIndex } = section;
+  const titleCandidates = [bookTitle, chapter.chapterTitle, card.title].filter(Boolean);
+  const reading = sectionReadingContent(card, titleCandidates);
+  const hasRawSource = reading.displayed.length > 0;
+  const chapterLine = formatChapterEyebrow(chapter);
+  const titleBase = card.title.split(/\s*·\s*第\s*\d+\s*\//)[0] ?? '';
+  const titleMatchesChapter =
+    normalizeHeadingForCompare(titleBase) ===
+    normalizeHeadingForCompare(chapter.chapterTitle);
+  const eyebrowText = titleMatchesChapter
+    ? `${hasRawSource ? '原文' : '精读'} · 第 ${globalIndex + 1} / ${Math.max(1, totalSections)} 节`
+    : `${chapterLine} · 第 ${globalIndex + 1} / ${Math.max(1, totalSections)} 节`;
+
+  const bodyParts: string[] = [
+    `<div class="lt-kicker">${escapeXml(eyebrowText)}</div>`,
+    `<h1 class="lt-title">${escapeXml(card.title.trim() || chapter.chapterTitle)}</h1>`,
+  ];
+
+  if (hasRawSource) {
+    reading.displayed.forEach((para, idx) => {
+      if (para.isHeading) {
+        const tag = para.headingLevel <= 2 ? 'h2' : 'h3';
+        bodyParts.push(
+          `<${tag} id="p-${idx}" class="lt-subheading" data-para-idx="${idx}">${escapeXml(para.text)}</${tag}>`
+        );
+      } else {
+        bodyParts.push(
+          `<p id="p-${idx}" class="lt-para" data-para-idx="${idx}">${escapeXml(para.text)}</p>`
+        );
+      }
+    });
+  } else {
+    let paraIdx = card.title.trim() ? 1 : 0;
+    if (card.summary?.trim()) {
+      bodyParts.push(
+        `<blockquote id="p-${paraIdx}" class="lt-lead" data-para-idx="${paraIdx}">${escapeXml(card.summary.trim())}</blockquote>`
+      );
+      paraIdx += 1;
+    }
+    if (reading.core.length > 0) {
+      bodyParts.push('<h3 class="lt-subheading">核心原理</h3>');
+      for (const para of reading.core) {
+        bodyParts.push(
+          `<p id="p-${paraIdx}" class="lt-para" data-para-idx="${paraIdx}">${escapeXml(para)}</p>`
+        );
+        paraIdx += 1;
+      }
+    }
+    if (card.lifeCase?.trim()) {
+      bodyParts.push('<h3 class="lt-subheading">生活案例</h3>');
+      bodyParts.push(
+        `<p id="p-${paraIdx}" class="lt-para" data-para-idx="${paraIdx}">${escapeXml(card.lifeCase.trim())}</p>`
+      );
+      paraIdx += 1;
+    }
+    if (card.commonPitfall?.trim()) {
+      bodyParts.push('<h3 class="lt-subheading">常见踩坑</h3>');
+      bodyParts.push(
+        `<p id="p-${paraIdx}" class="lt-para lt-box-warn" data-para-idx="${paraIdx}">${escapeXml(card.commonPitfall.trim())}</p>`
+      );
+      paraIdx += 1;
+    }
+    if (card.exampleDialogue?.trim()) {
+      bodyParts.push('<h3 class="lt-subheading">高情商示范</h3>');
+      bodyParts.push(
+        `<p id="p-${paraIdx}" class="lt-para lt-box-good" data-para-idx="${paraIdx}">${escapeXml(card.exampleDialogue.trim())}</p>`
+      );
+      paraIdx += 1;
+    }
+    if (card.mantra?.trim()) {
+      bodyParts.push('<h3 class="lt-subheading">记忆口诀</h3>');
+      bodyParts.push(
+        `<blockquote id="p-${paraIdx}" class="lt-lead" data-para-idx="${paraIdx}">${escapeXml(card.mantra.trim())}</blockquote>`
+      );
+    }
+  }
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeXml(card.title)}</title>
+  <style>
+    body { margin: 0; padding: 0; }
+    .lt-kicker {
+      font-size: 0.72em;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      margin: 0 0 0.55em;
+      text-indent: 0 !important;
+      opacity: 0.88;
+    }
+    .lt-title {
+      font-size: 1.38em;
+      line-height: 1.36;
+      font-weight: 700;
+      margin: 0 0 1.1em;
+      padding-bottom: 0.65em;
+      border-bottom: 1px solid rgba(128, 128, 128, 0.22);
+      text-indent: 0 !important;
+      letter-spacing: 0.02em;
+    }
+    .lt-subheading {
+      font-size: 1.08em;
+      line-height: 1.45;
+      font-weight: 700;
+      margin: 1.3em 0 0.58em;
+      text-indent: 0 !important;
+      break-after: avoid-column;
+    }
+    .lt-para {
+      margin: 0 0 0.92em;
+      text-align: justify;
+      border-radius: 6px;
+      transition: background-color 0.22s ease;
+    }
+    .lt-lead {
+      margin: 0 0 1.05em;
+      padding: 0.72em 0.95em;
+      border-left: 3px solid currentColor;
+      border-radius: 0 8px 8px 0;
+      background: rgba(128, 128, 128, 0.08);
+      text-indent: 0 !important;
+    }
+    .lt-box-warn, .lt-box-good {
+      padding: 0.72em 0.9em;
+      border-radius: 8px;
+      background: rgba(128, 128, 128, 0.07);
+      text-indent: 0 !important;
+    }
+  </style>
+</head>
+<body>
+${bodyParts.join('\n')}
+</body>
+</html>`;
+}
+
+/**
+ * 构建零 ZIP 开销的 foliate-js 虚拟电子书对象，可直接传入 `foliateView.open(book)`。
+ */
+export function buildVirtualFoliateBook(
+  input: FoliateAdapterBookInput
+): FoliateVirtualBook {
+  const totalSections = input.sections.length;
+  const blobUrls = new Map<string, string>();
+  const xhtmlCache = new Map<string, string>();
+  const sectionIndexById = new Map<string, number>();
+
+  const getXhtml = (sec: FoliateAdapterSection): string => {
+    const cached = xhtmlCache.get(sec.card.id);
+    if (cached) return cached;
+    const built = buildSectionXhtml(sec, totalSections, input.title);
+    xhtmlCache.set(sec.card.id, built);
+    return built;
+  };
+
+  const sections: FoliateVirtualSection[] = input.sections.map((sec, idx) => {
+    sectionIndexById.set(sec.card.id, idx);
+    const reading = sectionReadingContent(sec.card, [
+      input.title,
+      sec.chapter.chapterTitle,
+      sec.card.title,
+    ]);
+    const charTotal = reading.paragraphs.reduce((sum, p) => sum + p.length, 0);
+    const rawLen = Math.max(240, charTotal * 3);
+    return {
+      id: sec.card.id,
+      linear: 'yes',
+      size: rawLen,
+      async load(): Promise<string> {
+        const existing = blobUrls.get(sec.card.id);
+        if (existing) return existing;
+        const xhtml = getXhtml(sec);
+        const blob = new Blob([xhtml], { type: 'application/xhtml+xml;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        blobUrls.set(sec.card.id, url);
+        return url;
+      },
+      unload(): void {
+        const existing = blobUrls.get(sec.card.id);
+        if (existing) {
+          URL.revokeObjectURL(existing);
+          blobUrls.delete(sec.card.id);
+        }
+      },
+      async createDocument(): Promise<Document> {
+        const xhtml = getXhtml(sec);
+        const parser = new DOMParser();
+        return parser.parseFromString(xhtml, 'application/xhtml+xml');
+      },
+    };
+  });
+
+  const toc: FoliateTocNode[] = input.chapters
+    .filter((ch) => ch.cards.length > 0)
+    .map((ch) => ({
+      label: formatChapterEyebrow(ch),
+      href: ch.cards[0]!.id,
+      subitems:
+        ch.cards.length > 1
+          ? ch.cards.map((c) => ({
+              label: c.title,
+              href: c.id,
+              subitems: null,
+            }))
+          : null,
+    }));
+
+  return {
+    dir: 'ltr',
+    metadata: {
+      title: input.title,
+      author: input.author,
+      language: 'zh-CN',
+    },
+    toc,
+    sections,
+    resolveHref(href: string) {
+      if (!href) return null;
+      const hashIdx = href.indexOf('#');
+      const idPart = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
+      const fragPart = hashIdx >= 0 ? href.slice(hashIdx + 1) : '';
+      const index = sectionIndexById.get(idPart);
+      if (index === undefined) return null;
+      return {
+        index,
+        anchor: (doc: Document) =>
+          fragPart ? doc.getElementById(fragPart) ?? 0 : 0,
+      };
+    },
+    splitTOCHref(href?: string): string[] {
+      if (!href) return [];
+      const idx = href.indexOf('#');
+      if (idx < 0) return [href];
+      return [href.slice(0, idx), href.slice(idx + 1)];
+    },
+    getTOCFragment(doc: Document, id: string): Element | null {
+      return id ? doc.getElementById(id) : null;
+    },
+    destroy(): void {
+      for (const url of blobUrls.values()) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      }
+      blobUrls.clear();
+      xhtmlCache.clear();
+    },
+  };
+}

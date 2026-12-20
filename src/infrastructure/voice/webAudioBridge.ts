@@ -409,6 +409,12 @@ export interface WebMediaStreamSourceLike {
   disconnect(): void;
 }
 
+export interface WebGainNodeLike {
+  readonly gain: { value: number };
+  connect(destination: unknown): void;
+  disconnect(): void;
+}
+
 export interface WebAudioContextLike {
   readonly sampleRate: number;
   readonly currentTime: number;
@@ -422,6 +428,7 @@ export interface WebAudioContextLike {
     sampleRate: number
   ): WebAudioBufferLike;
   createBufferSource(): WebAudioBufferSourceLike;
+  createGain?(): WebGainNodeLike;
   createMediaStreamSource(stream: unknown): WebMediaStreamSourceLike;
   createScriptProcessor(
     bufferSize: number,
@@ -479,6 +486,7 @@ interface MicrophoneCaptureInstance {
   ctx: WebAudioContextLike | null;
   source: WebMediaStreamSourceLike | null;
   processor: WebScriptProcessorLike | null;
+  sinkGain: WebGainNodeLike | null;
   stopped: boolean;
 }
 
@@ -503,7 +511,8 @@ export class WebMicrophoneCapture {
   >();
 
   constructor(options?: WebMicrophoneCaptureOptions) {
-    this.bufferSize = options?.bufferSize ?? 4096;
+    // 2048 采样（16kHz 下约 128ms、48kHz 下约 42ms），兼顾低上行延迟与稳定主线程负载
+    this.bufferSize = options?.bufferSize ?? 2048;
     this.createAudioContext =
       options?.audioContextFactory ?? getDefaultAudioContextFactory();
     this.getUserMediaImpl = options?.getUserMedia;
@@ -535,6 +544,15 @@ export class WebMicrophoneCapture {
         // 忽略重复断开
       }
       inst.processor = null;
+    }
+
+    if (inst.sinkGain) {
+      try {
+        inst.sinkGain.disconnect();
+      } catch {
+        // 忽略重复断开
+      }
+      inst.sinkGain = null;
     }
 
     if (inst.source) {
@@ -604,6 +622,7 @@ export class WebMicrophoneCapture {
       ctx: null,
       source: null,
       processor: null,
+      sinkGain: null,
       stopped: false,
     };
     this.captureInstances.set(myGen, inst);
@@ -727,7 +746,16 @@ export class WebMicrophoneCapture {
     };
 
     source.connect(processor);
-    processor.connect(ctx.destination);
+    // 通过静音 GainNode(0) 驱动采集图，防止麦克风直通输出引起音频驱动抢占或回声爆音
+    if (typeof ctx.createGain === 'function') {
+      const zeroGain = ctx.createGain();
+      zeroGain.gain.value = 0;
+      processor.connect(zeroGain);
+      zeroGain.connect(ctx.destination);
+      inst.sinkGain = zeroGain;
+    } else {
+      processor.connect(ctx.destination);
+    }
 
     this.activeCaptureId = myGen;
     this.mediaStream = stream;
@@ -803,23 +831,52 @@ export class WebMicrophoneCapture {
 export interface WebPcm24PlayerOptions {
   sampleRate?: number;
   audioContextFactory?: AudioContextFactory;
+  /** 起播抖动缓冲（秒），默认 0.18s，吸收跨境/代理 WebSocket 抖动防止卡顿断续 */
+  initialBufferLeadSec?: number;
+  /** 发生欠载后自适应扩容上限（秒），默认 0.34s */
+  maxJitterLeadSec?: number;
 }
+
+const DEFAULT_INITIAL_JITTER_LEAD_SEC = 0.18;
+const DEFAULT_MAX_JITTER_LEAD_SEC = 0.34;
+const JITTER_UNDERRUN_STEP_SEC = 0.04;
+const EDGE_FADE_SAMPLES = 48; // 24kHz 下约 2ms，消除断续起播边界 DC 爆音
 
 export class WebPcm24Player {
   private readonly sampleRate: number;
   private readonly createAudioContext: AudioContextFactory;
+  private readonly initialBufferLeadSec: number;
+  private readonly maxJitterLeadSec: number;
   private audioContext: WebAudioContextLike | null = null;
   private activeSources = new Set<WebAudioBufferSourceLike>();
   private nextPlayTime = 0;
+  private hasScheduledInTurn = false;
+  private underrunCount = 0;
 
   constructor(options?: WebPcm24PlayerOptions) {
     this.sampleRate = options?.sampleRate ?? PCM_OUTPUT_SAMPLE_RATE;
     this.createAudioContext =
       options?.audioContextFactory ?? getDefaultAudioContextFactory();
+    this.initialBufferLeadSec =
+      options?.initialBufferLeadSec ?? DEFAULT_INITIAL_JITTER_LEAD_SEC;
+    this.maxJitterLeadSec =
+      options?.maxJitterLeadSec ?? DEFAULT_MAX_JITTER_LEAD_SEC;
   }
 
   get queuedSourceCount(): number {
     return this.activeSources.size;
+  }
+
+  /**
+   * 在用户点击手势内提前唤醒 AudioContext，避免首个音频包到达时上下文仍处于 suspended。
+   * 仅作最佳努力预热，无 Web Audio 环境（如无头测试）下静默忽略，绝不阻断麦克风采集。
+   */
+  prime(): void {
+    try {
+      this.ensureContext();
+    } catch {
+      // 无 Web Audio 环境时静默跳过预热
+    }
   }
 
   private ensureContext(): WebAudioContextLike {
@@ -842,6 +899,20 @@ export class WebPcm24Player {
 
     const floats = pcm16ToFloat32(pcm16);
     const ctx = this.ensureContext();
+    const now = ctx.currentTime;
+    const isGapOrColdStart = this.nextPlayTime <= now + 0.004;
+
+    if (isGapOrColdStart) {
+      if (this.hasScheduledInTurn) {
+        this.underrunCount = Math.min(this.underrunCount + 1, 5);
+      }
+      // 仅在静音起播或欠载恢复边界做 2ms 极短淡入，避免咔哒爆音，同时保持连续帧零失真
+      const fadeLen = Math.min(EDGE_FADE_SAMPLES, floats.length);
+      for (let i = 0; i < fadeLen; i += 1) {
+        floats[i] = floats[i]! * (i / fadeLen);
+      }
+    }
+
     const audioBuffer = ctx.createBuffer(1, floats.length, this.sampleRate);
     audioBuffer.getChannelData(0).set(floats);
 
@@ -849,14 +920,22 @@ export class WebPcm24Player {
     source.buffer = audioBuffer;
     source.connect(ctx.destination);
 
-    const now = ctx.currentTime;
-    const startAt = Math.max(now, this.nextPlayTime);
+    const leadSec = Math.min(
+      this.maxJitterLeadSec,
+      this.initialBufferLeadSec + this.underrunCount * JITTER_UNDERRUN_STEP_SEC
+    );
+    const startAt = isGapOrColdStart ? now + leadSec : this.nextPlayTime;
     const durationSec = floats.length / this.sampleRate;
     this.nextPlayTime = startAt + durationSec;
+    this.hasScheduledInTurn = true;
 
     this.activeSources.add(source);
     source.onended = () => {
       this.activeSources.delete(source);
+      if (this.activeSources.size === 0) {
+        this.hasScheduledInTurn = false;
+        this.underrunCount = 0;
+      }
       try {
         source.disconnect();
       } catch {
@@ -885,6 +964,8 @@ export class WebPcm24Player {
       }
     }
     this.activeSources.clear();
+    this.hasScheduledInTurn = false;
+    this.underrunCount = 0;
     this.nextPlayTime = this.audioContext ? this.audioContext.currentTime : 0;
   }
 
@@ -921,6 +1002,7 @@ export class WebAudioBridge implements AudioBridge {
   async startCapture(
     onPcm16Chunk: (pcm16Base64: string) => void
   ): Promise<AudioCaptureHandle> {
+    this.player.prime();
     this.microphone.setMuted(false);
     return await this.microphone.start(onPcm16Chunk);
   }

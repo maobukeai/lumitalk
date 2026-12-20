@@ -20,8 +20,13 @@ export function useCoverTransition(source: ImageSourcePropType | string) {
 
   const onLoad = () => {
     if (current.current !== imageOpacity) return;
+    if (Platform.OS === 'web') {
+      imageOpacity.setValue(1);
+      setOutcome({ value: imageOpacity, status: 'shown' });
+      return;
+    }
     Animated.timing(imageOpacity, {
-      toValue: 1, duration: 165, useNativeDriver: Platform.OS !== 'web',
+      toValue: 1, duration: 165, useNativeDriver: true,
     }).start(({ finished }) => {
       if (finished && current.current === imageOpacity) {
         setOutcome({ value: imageOpacity, status: 'shown' });

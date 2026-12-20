@@ -1,6 +1,5 @@
 import { MIC_ACCESS_DENIED, requestForegroundMicrophone } from '../../src/platform/microphoneConsent';
 import { copyTextToClipboard } from '../../src/platform/clipboard';
-import { guideArt } from '../../src/components/guideArt';
 import { useCoverTransition } from '../../src/components/useCoverTransition';
 import { ContentReport } from '../../src/components/ContentReport';
 import { CallSummary } from '../../src/components/CallSummary';
@@ -12,9 +11,8 @@ import { textDelivery, type TextDelivery } from '../../src/application/textRefer
 import { sanitizeTextForExternal } from '../../src/domain/knowledgeEngine';
 import { sectionExcerpt } from '../../src/domain/readingText';
 import { voiceScenarioForPreset, exerciseForRole, pickReadingExercise, type SpokenExercise } from '../../src/content/spokenExercises';
-import { DEFAULT_GEMINI_LIVE_VOICE } from '../../src/domain/speechFormatting';
-import { voicePalette } from '../../src/content/voicePalette';
-import { CallDock, CallHome, KeepCallAwake, type DockProps } from '../../src/components/CallHome';
+import { DEFAULT_FEATURED_LIVE_VOICE, getVoicePaletteEntry } from '../../src/content/voicePalette';
+import { CallDock, CallHome, KeepCallAwake, ScopeSegmentedBar, type DockProps } from '../../src/components/CallHome';
 import { GeminiSetupSheet } from '../../src/components/GeminiSetupSheet';
 import { liveMeter } from '../../src/infrastructure/voice/liveMeter';
 import { useLiveCaption } from '../../src/state/liveCaption';
@@ -499,7 +497,6 @@ function splitMiniBookTitle(rawTitle: string): [string, string] {
 }
 
 function DawnMiniBookCover({
-  guide,
   coverUri,
   coverColor = '#195E47',
   title,
@@ -513,10 +510,9 @@ function DawnMiniBookCover({
   localOnly?: boolean;
   compact?: boolean;
 }): React.JSX.Element {
-  const jacket = guide ? guideArt(title) : undefined;
   const uri = coverUri?.trim() || '';
-  const { imageLoaded, imageFailed, imageOpacity, onLoad, onError } = useCoverTransition(jacket ?? uri);
-  const showImage = (Boolean(jacket) || Boolean(uri)) && !imageFailed;
+  const { imageLoaded, imageFailed, imageOpacity, onLoad, onError } = useCoverTransition(uri);
+  const showImage = Boolean(uri) && !imageFailed;
   const [lineA, lineB] = splitMiniBookTitle(title);
   const webTiltStyle =
     Platform.OS === 'web'
@@ -602,7 +598,7 @@ function DawnMiniBookCover({
               ) : null}
             </View>
             <Text style={styles.miniBookFooterMark} numberOfLines={1}>
-              {localOnly ? '本机' : '精读'}
+              {localOnly ? '本机' : '书架'}
             </Text>
           </View>
         ) : null}
@@ -612,7 +608,7 @@ function DawnMiniBookCover({
             style={[StyleSheet.absoluteFill, { backgroundColor: coverColor, opacity: imageOpacity }]}
           >
             <Image
-              source={jacket ?? { uri }}
+              source={{ uri }}
               style={styles.miniBookImg}
               resizeMode="cover"
               fadeDuration={0}
@@ -1090,9 +1086,14 @@ export default function SpeakScreen(): React.JSX.Element {
     string | null
   >(null);
   const [setupChannel, setSetupChannel] = useState<SpeakChannel | null>(null);
-  const homeVoice = useAppStore(s => s.voicePreferences.geminiVoiceName ?? DEFAULT_GEMINI_LIVE_VOICE);
+  const homeVoice = useAppStore(
+    s =>
+      s.voicePreferences.geminiLiveVoiceId?.trim() ||
+      s.voicePreferences.geminiVoiceName ||
+      DEFAULT_FEATURED_LIVE_VOICE
+  );
   const followRole = useAppStore(s => s.voicePreferences.autoMatchRoleVoice === true);
-  const [tone, , tint, ink] = voicePalette[homeVoice];
+  const [tone, , tint, ink] = getVoicePaletteEntry(homeVoice);
   const { fontScale } = useWindowDimensions();
   const showToneName = width >= 355 && (fontScale <= 1.2 || width >= 440);
   const [sectionConsent, setSectionConsent] = useState(false);
@@ -2558,6 +2559,7 @@ export default function SpeakScreen(): React.JSX.Element {
   };
 
   const handleSelectScope = (scope: VoiceBookScope) => {
+    if (scope === voiceBookScope) return;
     setVoiceBookScope(scope);
     showToast(
       scope === 'section_only'
@@ -3661,8 +3663,7 @@ export default function SpeakScreen(): React.JSX.Element {
           <DawnMiniBookCover
             coverUri={activeBook?.coverUri}
             coverColor={activeBook?.coverColor ?? '#195E47'}
-            guide={activeBook?.source === 'builtin'}
-            title={activeBook?.title ?? '晴语精选'}
+            title={activeBook?.title ?? '晴语'}
             localOnly={hasLocalOnlyTarget}
           />
         </Animated.View>
@@ -3893,6 +3894,8 @@ export default function SpeakScreen(): React.JSX.Element {
     .replace(/^[“「]+|[”」]+$/g, '').trim();
   const dockProps: DockProps = {
     scope: getScopeShortLabel(voiceBookScope),
+    bookScope: voiceBookScope,
+    onSelectScope: handleSelectScope,
     connected: isRealtimeVoiceReady && isGeminiLiveMode,
     privateSection: hasLocalOnlyTarget,
     busy: voiceStatus === 'connecting' || isVoiceBusy,
@@ -6222,7 +6225,33 @@ export default function SpeakScreen(): React.JSX.Element {
                 </ScrollView>
               ) : null}
 
-              {filteredUserBooks.length === 0 &&
+              {allPickerBooksCount === 0 ? (
+                <View style={styles.pickerEmptyWrap}>
+                  <Text style={styles.pickerEmptyText}>
+                    书架里还没有书。导入本地电子书或到书城添加书源后，就能围绕书本展开练习。
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 10 }}>
+                    <Pressable
+                      onPress={() => {
+                        closeBookPicker();
+                        router.push('/(tabs)/knowledge?openImport=1' as Href);
+                      }}
+                      style={styles.pickerSelectBtn}
+                    >
+                      <Text style={styles.pickerSelectBtnText}>导入图书</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => {
+                        closeBookPicker();
+                        router.navigate('/(tabs)/store' as Href);
+                      }}
+                      style={styles.pickerSelectBtn}
+                    >
+                      <Text style={styles.pickerSelectBtnText}>去书城</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : filteredUserBooks.length === 0 &&
               filteredBuiltinBooks.length === 0 ? (
                 <View style={styles.pickerEmptyWrap}>
                   <Text style={styles.pickerEmptyText}>
@@ -6396,45 +6425,12 @@ export default function SpeakScreen(): React.JSX.Element {
         }
       >
         <View style={styles.sheetStack}>
-          {/* 1A 首屏置顶：3 档检索范围切换 */}
-          <View style={styles.groundScopeSection}>
-            {SCOPE_OPTIONS.map((opt) => {
-              const selected = voiceBookScope === opt.scope;
-              return (
-                <Pressable
-                  key={opt.scope}
-                  onPress={() => handleSelectScope(opt.scope)}
-                  accessibilityRole="radio"
-                  accessibilityState={{ selected }}
-                  style={({ pressed }) => [
-                    styles.scopeOptionCard,
-                    selected && styles.scopeOptionCardActive,
-                    pressed && styles.btnPressed,
-                  ]}
-                >
-                  <View style={styles.scopeOptionCopy}>
-                    <Text
-                      style={[
-                        styles.scopeOptionTitle,
-                        selected && styles.scopeOptionTitleActive,
-                      ]}
-                    >
-                      {opt.title}
-                    </Text>
-                    <Text style={styles.scopeOptionDesc}>{opt.desc}</Text>
-                  </View>
-                  <View
-                    style={[
-                      styles.scopeRadioOuter,
-                      selected && styles.scopeRadioOuterActive,
-                    ]}
-                  >
-                    {selected ? <CheckIcon size={11} color="#FFFFFF" /> : null}
-                  </View>
-                </Pressable>
-              );
-            })}
-          </View>
+          {/* 方案 A：紧凑三段式滑动胶囊 + 一行当前范围说明 */}
+          <ScopeSegmentedBar
+            value={voiceBookScope}
+            onChange={handleSelectScope}
+            showDescription
+          />
 
           {/* 1A 淡绿当前挂载卡 */}
           <View style={styles.groundMountCard}>
@@ -6449,7 +6445,7 @@ export default function SpeakScreen(): React.JSX.Element {
               />
               <View style={styles.groundSheetBookCopy}>
                 <Text style={styles.groundMountTitle} numberOfLines={1}>
-                  练习依据 · 《{activeBook?.title ?? '晴语精选'}》
+                  {activeBook ? `练习依据 · 《${activeBook.title}》` : '练习依据 · 自由练习'}
                 </Text>
                 <Text style={styles.groundSheetChapter} numberOfLines={1}>
                   {activeChapterTitle}

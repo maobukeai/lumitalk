@@ -63,6 +63,7 @@ import {
   detectAudioMimeFromBytes,
 } from '../../src/infrastructure/voice/nativeAudioBridge';
 import { TurnAudioVoiceProvider } from '../../src/infrastructure/voice/turnAudioVoiceProvider';
+import { seedSampleKnowledgeItems } from '../helpers/sampleBooks';
 import {
   AudioBridgeError,
   base64ToBytes,
@@ -4519,6 +4520,7 @@ describe('v2.6 Voice Edge Cases & Live Resource Isolation Regressions', () => {
       clock: () => new Date('2026-12-16T16:10:00.000Z'),
     });
     await runtime.initialize();
+    await seedSampleKnowledgeItems(repository);
     setAppRuntimeForTests(runtime);
     resetAppStoreForTests();
     setVoiceClipRecorderOverride(mockRecorder);
@@ -4991,6 +4993,7 @@ describe('v2.7 Offline KB RAG, Live Topic/Coaching Sync, Native Playback Recover
       clock: () => new Date('2026-12-17T09:00:00.000Z'),
     });
     await runtime.initialize();
+    await seedSampleKnowledgeItems(repo);
     setAppRuntimeForTests(runtime);
     resetAppStoreForTests();
 

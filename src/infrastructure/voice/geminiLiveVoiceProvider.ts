@@ -199,6 +199,8 @@ export interface GeminiLiveVoiceProviderOptions {
   voiceName?: string;
   connectTimeoutMs?: number;
   awaitSetupComplete?: boolean;
+  /** 极简试听模式：省略工具声明与双路转写，显著降低试听首包延迟 */
+  minimalPreviewMode?: boolean;
   onInterrupt?: () => void;
   webSocketFactory?: VoiceWebSocketFactory;
 }
@@ -346,17 +348,27 @@ function mapGeminiLiveError(
   };
 }
 
-async function decodeWsPayload(data: unknown): Promise<string | null> {
+const sharedUtf8Decoder = new TextDecoder();
+
+function decodeWsPayloadSync(data: unknown): string | null | undefined {
   if (typeof data === 'string') {
     return data;
   }
   if (data instanceof ArrayBuffer) {
-    return new TextDecoder().decode(new Uint8Array(data));
+    return sharedUtf8Decoder.decode(new Uint8Array(data));
   }
   if (ArrayBuffer.isView(data)) {
-    return new TextDecoder().decode(
+    return sharedUtf8Decoder.decode(
       new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
     );
+  }
+  return undefined;
+}
+
+async function decodeWsPayload(data: unknown): Promise<string | null> {
+  const syncText = decodeWsPayloadSync(data);
+  if (syncText !== undefined) {
+    return syncText;
   }
   if (
     data &&
@@ -397,6 +409,7 @@ export class GeminiLiveVoiceProvider implements VoiceProvider {
   private readonly useRealtimeInput: boolean;
   private readonly connectTimeoutMs: number;
   private readonly awaitSetupComplete: boolean;
+  private readonly minimalPreviewMode: boolean;
   private readonly onInterruptHook?: () => void;
   private readonly webSocketFactory: VoiceWebSocketFactory;
 
@@ -411,6 +424,7 @@ export class GeminiLiveVoiceProvider implements VoiceProvider {
     this.useRealtimeInput = /gemini-(?:[3-9][.-]|live-(?!2\.5))/i.test(this.model);
     this.connectTimeoutMs = options.connectTimeoutMs ?? 15_000;
     this.awaitSetupComplete = options.awaitSetupComplete ?? !options.webSocketFactory;
+    this.minimalPreviewMode = options.minimalPreviewMode === true;
     this.onInterruptHook = options.onInterrupt;
     this.webSocketFactory =
       options.webSocketFactory ?? getDefaultWebSocketFactory();
@@ -1102,26 +1116,29 @@ export class GeminiLiveVoiceProvider implements VoiceProvider {
             return;
           }
 
-          const setupPayload: Record<string, unknown> = {
-            setup: {
-              model: this.model,
-              generationConfig: {
-                responseModalities: ['AUDIO'],
-                speechConfig: {
-                  voiceConfig: {
-                    prebuiltVoiceConfig: {
-                      voiceName: this.voiceName,
-                    },
+          const setupBody: Record<string, unknown> = {
+            model: this.model,
+            generationConfig: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: {
+                    voiceName: this.voiceName,
                   },
                 },
               },
-              systemInstruction: {
-                parts: [{ text: config.systemInstruction }],
-              },
-              inputAudioTranscription: {},
-              outputAudioTranscription: {},
-              tools: normalizeGeminiTools(config.tools),
             },
+            systemInstruction: {
+              parts: [{ text: config.systemInstruction }],
+            },
+          };
+          if (!this.minimalPreviewMode) {
+            setupBody.inputAudioTranscription = {};
+            setupBody.outputAudioTranscription = {};
+            setupBody.tools = normalizeGeminiTools(config.tools);
+          }
+          const setupPayload: Record<string, unknown> = {
+            setup: setupBody,
           };
 
           setupSent = true;
@@ -1138,31 +1155,54 @@ export class GeminiLiveVoiceProvider implements VoiceProvider {
         })();
       };
 
+      const dispatchDecodedText = (text: string | null) => {
+        if (!text || closedByClient || config.signal?.aborted) return;
+        if (this.awaitSetupComplete && setupSent && !settledConnect) {
+          try {
+            const maybeSetup = JSON.parse(text) as Record<string, unknown>;
+            if (maybeSetup.error && typeof maybeSetup.error === 'object') {
+              const failure = maybeSetup.error as Record<string, unknown>;
+              failConnect(mapGeminiLiveError(
+                typeof failure.code === 'number' ? failure.code : undefined,
+                typeof failure.message === 'string' ? failure.message : undefined,
+                'CONNECTION_ERROR'
+              ));
+              return;
+            }
+            if ('setupComplete' in maybeSetup) {
+              finishConnect();
+              if (closedByClient || config.signal?.aborted) return;
+            }
+          } catch {
+            // ignore
+          }
+        }
+        handleServerMessage(text);
+      };
+
+      // 严格 FIFO 接收队列：ArrayBuffer/String 零开销同步解包；遇到异步 Blob 时按到达顺序串行派发，杜绝音频帧乱序
+      let rxChain: Promise<void> | null = null;
+
       ws.onmessage = (event) => {
         if (closedByClient || config.signal?.aborted) return;
-        void decodeWsPayload(event.data).then((text) => {
-          if (!text || closedByClient || config.signal?.aborted) return;
-          if (this.awaitSetupComplete && setupSent && !settledConnect) {
-            try {
-              const maybeSetup = JSON.parse(text) as Record<string, unknown>;
-              if (maybeSetup.error && typeof maybeSetup.error === 'object') {
-                const failure = maybeSetup.error as Record<string, unknown>;
-                failConnect(mapGeminiLiveError(
-                  typeof failure.code === 'number' ? failure.code : undefined,
-                  typeof failure.message === 'string' ? failure.message : undefined,
-                  'CONNECTION_ERROR'
-                ));
-                return;
-              }
-              if ('setupComplete' in maybeSetup) {
-                finishConnect();
-                if (closedByClient || config.signal?.aborted) return;
-              }
-            } catch {
-              // ignore
-            }
+        const syncText = decodeWsPayloadSync(event.data);
+        if (syncText !== undefined && rxChain === null) {
+          dispatchDecodedText(syncText);
+          return;
+        }
+        const pendingDecode =
+          syncText !== undefined
+            ? Promise.resolve(syncText)
+            : decodeWsPayload(event.data);
+        const next = (rxChain ?? Promise.resolve()).then(async () => {
+          const text = await pendingDecode;
+          dispatchDecodedText(text);
+        });
+        rxChain = next;
+        void next.finally(() => {
+          if (rxChain === next) {
+            rxChain = null;
           }
-          handleServerMessage(text);
         });
       };
 

@@ -1,8 +1,10 @@
+import { GITHUB_LATEST_RELEASE_URL, GITHUB_REPO_URL } from './appUpdater';
+
 /** Issue drafts are deliberately incapable of accepting a transcript, name, URL,
  * credentials or a free-form description. GitHub requires a separate submission. */
-export const projectUrl = 'https://github.com/maobukeai/lumitalk';
+export const projectUrl = GITHUB_REPO_URL;
 export const privacyUrl = projectUrl + '/blob/main/PRIVACY.md';
-export const releasesUrl = projectUrl + '/releases/latest';
+export const releasesUrl = GITHUB_LATEST_RELEASE_URL;
 
 export const feedbackAreas = {
   voice: '语音对话', text: '文字对话', book: '读书问答', narration: '朗读指导',

@@ -436,7 +436,15 @@ describe('v3.1 private book source protocol core', () => {
     ).rejects.toThrow('鉴权失败：请检查书源访问 Token 或账号密码');
   });
 
-  it('3) blocks >30MB downloads, invalid non-ZIP EPUB bytes, SHA-256 tampering, and ../ path traversal', async () => {
+  it('describes an anonymous catalog denial without asking for a saved credential', async () => {
+    await expect(fetchCatalog({
+      catalogUrl: 'https://api.mangadex.org/manga?limit=10',
+      authType: 'none',
+      fetchImpl: async () => new Response(null, { status: 403 }),
+    })).rejects.toThrow('来源拒绝免登录访问（HTTP 403）');
+  });
+
+  it('3) blocks >200MB downloads, invalid non-ZIP EPUB bytes, SHA-256 tampering, and ../ path traversal', async () => {
     // 3.1 路径穿越与非法协议拦截
     expect(() =>
       resolveBookDownloadUrl(
@@ -501,7 +509,26 @@ describe('v3.1 private book source protocol core', () => {
       )
     ).toBe('http://127.0.0.1:8788/books/sub/001.epub');
 
-    // 3.2 超过 30 MB 拦截（Content-Length 与流式分片双重验证）
+    // 3.2 超过 200 MB 拦截（Content-Length 与流式分片双重验证），同时放行 80 MB 大型插图轻小说预检
+    expect(BOOK_SOURCE_MAX_BOOK_BYTES).toBe(200 * 1024 * 1024);
+
+    const largeAllowedBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
+    const largeAllowedFetch: BookSourceFetchLike = async () =>
+      new Response(largeAllowedBytes, {
+        status: 200,
+        headers: {
+          'content-length': String(largeAllowedBytes.byteLength),
+        },
+      });
+    const allowedResult = await downloadBookBytes({
+      url: 'https://books.example.com/books/light-novel-80mb.epub',
+      format: 'epub',
+      expectedSizeBytes: 80 * 1024 * 1024,
+      authType: 'none',
+      fetchImpl: largeAllowedFetch,
+    });
+    expect(allowedResult.bytes.byteLength).toBe(largeAllowedBytes.byteLength);
+
     const oversizedHeaderFetch: BookSourceFetchLike = async () =>
       new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), {
         status: 200,
@@ -587,6 +614,26 @@ describe('v3.1 private book source protocol core', () => {
           new Response(validEpub.slice(), { status: 200 }),
       })
     ).rejects.toThrow(/SHA-256/);
+  });
+
+  it('reports an EPUB still being generated and allows a later download', async () => {
+    let requests = 0;
+    const fetchImpl: BookSourceFetchLike = async () => {
+      requests += 1;
+      return requests === 1
+        ? new Response('Generating', { status: 202 })
+        : new Response(new Uint8Array(buildValidTestEpubBytes()), { status: 200 });
+    };
+    const params = {
+      url: 'https://books.example.com/books/generating.epub',
+      format: 'epub' as const,
+      authType: 'none' as const,
+      fetchImpl,
+    };
+    await expect(downloadBookBytes(params)).rejects.toThrow('书籍文件正在由书源生成，请稍后再试。');
+    const downloaded = await downloadBookBytes(params);
+    expect(downloaded.bytes.byteLength).toBeGreaterThan(0);
+    expect(requests).toBe(2);
   });
 
   it('4) serves cached catalog offline and falls back to stale cache with Chinese warning when refresh fails', async () => {

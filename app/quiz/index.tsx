@@ -7,7 +7,6 @@ import {
   Badge, BookIcon, CheckIcon, ChevronIcon, LockIcon, MasteryBadge, MicIcon, PrimaryButton,
   RefreshIcon, ScreenShell, SecondaryButton, SheetModal, SparkIcon, SubpageBar,
 } from '../../src/components';
-import { AI_QUIZ_BANK } from '../../src/content/knowledgeBase';
 import { isBoilerplateContentCard } from '../../src/domain/bookMatter';
 import type { DynamicQuizQuestion } from '../../src/domain/knowledgeEngine';
 import { prepareSpokenReading } from '../../src/state/prepareSpokenReading';
@@ -22,7 +21,7 @@ export default function QuizScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ kbId?: string; quizId?: string }>();
   const entryQuiz = shortParam(params.quizId);
-  const entryId = shortParam(params.kbId) ?? AI_QUIZ_BANK.find(q => q.id === entryQuiz)?.knowledgeId;
+  const entryId = shortParam(params.kbId);
   const initialized = useAppStore(s => s.initialized);
   const loading = useAppStore(s => s.loading);
   const bootstrap = useAppStore(s => s.bootstrap);
@@ -199,7 +198,8 @@ export default function QuizScreen() {
       <SubpageBar title="文字自测" onBack={back} right={card ? voiceAction : undefined}/>
       {!card ? (initialized ?
         <View style={s.paper}>
-          <Text style={s.title}>没有找到这节内容</Text>
+          <Text style={s.title}>还没有可用于自测的章节</Text>
+          <Text style={s.body}>先到书架导入本地电子书，或在书城添加书源并下载图书，即可针对任意章节生成自测题。</Text>
           <SecondaryButton label="返回书架" onPress={() => router.dismissTo('/(tabs)/knowledge')} />
         </View> : <ActivityIndicator color={green} />) : (
         <>

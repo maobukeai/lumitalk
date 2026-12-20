@@ -6,6 +6,7 @@ import {
   Easing,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -20,7 +21,10 @@ import {
   CalendarIcon,
   CheckIcon,
   ChevronIcon,
+  DownloadIcon,
+  ExternalLinkIcon,
   GhostButton,
+  GitHubIcon,
   MicIcon,
   MoodPicker,
   PaperCard,
@@ -40,10 +44,21 @@ import {
 import {
   DIMENSIONS,
   DIMENSION_META,
+  isCustomCheckinTaskDueOnDate,
+  type CustomCheckinSchedule,
+  type CustomCheckinTask,
   type Dimension,
-} from '../../src/domain/types';
+} from '../../src/domain';
+import { appVersion } from '../../src/components/ContentReport';
 import {
+  APP_AUTHOR,
+  GITHUB_REPO_URL,
+  openExternalGitHubUrl,
+} from '../../src/platform/appUpdater';
+import {
+  CUSTOM_CHECKIN_TITLE_MAX_LENGTH,
   GOOD_THING_MAX_LENGTH,
+  MAX_CUSTOM_CHECKIN_TASKS,
   USER_INTEREST_OPTIONS,
   useAppStore,
   validateGoodThingsInput,
@@ -86,6 +101,32 @@ function ensureWebDawnProfileCss(): void {
 }
 
 const RELATION_PRESETS = ['心动对象', '挚友', '家人', '同事', '合作伙伴'] as const;
+
+const CUSTOM_CHECKIN_SCHEDULE_OPTIONS: readonly {
+  key: CustomCheckinSchedule;
+  label: string;
+  shortLabel: string;
+}[] = [
+  { key: 'daily', label: '每天', shortLabel: '每天' },
+  { key: 'weekdays', label: '工作日（周一至五）', shortLabel: '工作日' },
+  { key: 'once', label: '仅今天', shortLabel: '仅今天' },
+];
+
+const CUSTOM_CHECKIN_SUGGESTIONS: readonly {
+  title: string;
+  dimension: Dimension;
+}[] = [
+  { title: '大声朗读 5 分钟', dimension: 'expression' },
+  { title: '读完一节并口头复述', dimension: 'cognition' },
+  { title: '汇报前先列 3 点提纲', dimension: 'expression' },
+  { title: '给重要的人发一句问候', dimension: 'care' },
+];
+
+function getCustomScheduleLabel(task: CustomCheckinTask): string {
+  if (task.schedule === 'daily') return '每天';
+  if (task.schedule === 'weekdays') return '工作日';
+  return task.targetDate ? `仅 ${task.targetDate}` : '仅今天';
+}
 
 function parseLocalDateForDisplay(dateStr: string): Date {
   const parts = dateStr.split('-').map((p) => Number(p));
@@ -152,12 +193,25 @@ export default function PersonalCenterScreen(): React.JSX.Element {
 
   const setTodayMood = useAppStore((s) => s.setTodayMood);
   const completeCheckinSlot = useAppStore((s) => s.completeCheckinSlot);
+  const uncompleteCheckinSlot = useAppStore((s) => s.uncompleteCheckinSlot);
+  const customCheckinTasks = useAppStore((s) => s.customCheckinTasks);
+  const addCustomCheckinTask = useAppStore((s) => s.addCustomCheckinTask);
+  const updateCustomCheckinTask = useAppStore((s) => s.updateCustomCheckinTask);
+  const deleteCustomCheckinTask = useAppStore((s) => s.deleteCustomCheckinTask);
+  const toggleCustomCheckinTask = useAppStore((s) => s.toggleCustomCheckinTask);
   const swapDailyMicroAction = useAppStore((s) => s.swapDailyMicroAction);
   const saveGoodThings = useAppStore((s) => s.saveGoodThings);
   const clearGoodThingsError = useAppStore((s) => s.clearGoodThingsError);
   const createCareProfile = useAppStore((s) => s.createCareProfile);
   const selectKnowledge = useAppStore((s) => s.selectKnowledge);
   const showToast = useAppStore((s) => s.showToast);
+  const updateCheckStatus = useAppStore((s) => s.updateCheckStatus);
+  const updateRelease = useAppStore((s) => s.updateRelease);
+  const checkForAppUpdate = useAppStore((s) => s.checkForAppUpdate);
+  const openUpdatePrompt = useAppStore((s) => s.openUpdatePrompt);
+  const hasNewAppUpdate =
+    updateCheckStatus === 'available' && updateRelease !== null;
+  const isCheckingAppUpdate = updateCheckStatus === 'checking';
 
   // 睡前三件好事草稿态 & 展开更多周报趋势态
   const [gratitudeOpen, setGratitudeOpen] = useState(false);
@@ -171,6 +225,16 @@ export default function PersonalCenterScreen(): React.JSX.Element {
   const [goodSavedHint, setGoodSavedHint] = useState<string | null>(null);
   const [savingGood, setSavingGood] = useState(false);
   const lastGoodSyncRef = useRef<{ date: string; key: string } | null>(null);
+
+  // 自定义打卡抽屉态（新建 / 编辑 / 全部管理）
+  const [customEditorOpen, setCustomEditorOpen] = useState(false);
+  const [customManagerOpen, setCustomManagerOpen] = useState(false);
+  const [editingCustomTaskId, setEditingCustomTaskId] = useState<string | null>(null);
+  const [customTitleDraft, setCustomTitleDraft] = useState('');
+  const [customDimDraft, setCustomDimDraft] = useState<Dimension>('expression');
+  const [customScheduleDraft, setCustomScheduleDraft] =
+    useState<CustomCheckinSchedule>('daily');
+  const [savingCustomTask, setSavingCustomTask] = useState(false);
 
   // 新建用心人物档案抽屉态
   const [createOpen, setCreateOpen] = useState(false);
@@ -260,8 +324,82 @@ export default function PersonalCenterScreen(): React.JSX.Element {
   const energyDone = Boolean(todayCheckin?.tasks.energy.completed);
   const actionDone = Boolean(todayCheckin?.tasks.action.completed);
   const gratitudeDone = Boolean(todayCheckin?.tasks.gratitude.completed);
+  const customCompletions = todayCheckin?.tasks.customCompletions;
+  const dueCustomTasks = useMemo(
+    () =>
+      customCheckinTasks.filter((task) => {
+        try {
+          return isCustomCheckinTaskDueOnDate(task, todayDate);
+        } catch {
+          return task.schedule === 'daily';
+        }
+      }),
+    [customCheckinTasks, todayDate]
+  );
+  const customDueCompletedCount = dueCustomTasks.filter((task) =>
+    Boolean(customCompletions?.[task.id]?.completed)
+  ).length;
+  const restCustomCount = Math.max(0, customCheckinTasks.length - dueCustomTasks.length);
+  const checkinTotalCount = 3 + dueCustomTasks.length;
   const checkinCompletedCount =
-    (energyDone ? 1 : 0) + (actionDone ? 1 : 0) + (gratitudeDone ? 1 : 0);
+    (energyDone ? 1 : 0) +
+    (actionDone ? 1 : 0) +
+    (gratitudeDone ? 1 : 0) +
+    customDueCompletedCount;
+
+  const openNewCustomCheckinEditor = () => {
+    setEditingCustomTaskId(null);
+    setCustomTitleDraft('');
+    setCustomDimDraft('expression');
+    setCustomScheduleDraft('daily');
+    setCustomEditorOpen(true);
+  };
+
+  const openEditCustomCheckinEditor = (task: CustomCheckinTask) => {
+    setEditingCustomTaskId(task.id);
+    setCustomTitleDraft(task.title);
+    setCustomDimDraft(task.dimension);
+    setCustomScheduleDraft(task.schedule);
+    setCustomEditorOpen(true);
+  };
+
+  const handleSaveCustomCheckinTask = async () => {
+    if (savingCustomTask) return;
+    setSavingCustomTask(true);
+    try {
+      const saved = editingCustomTaskId
+        ? await updateCustomCheckinTask(editingCustomTaskId, {
+            title: customTitleDraft,
+            dimension: customDimDraft,
+            schedule: customScheduleDraft,
+          })
+        : await addCustomCheckinTask({
+            title: customTitleDraft,
+            dimension: customDimDraft,
+            schedule: customScheduleDraft,
+          });
+      if (saved) {
+        setCustomEditorOpen(false);
+        setEditingCustomTaskId(null);
+      }
+    } finally {
+      setSavingCustomTask(false);
+    }
+  };
+
+  const handleDeleteCustomCheckinTask = async (id: string) => {
+    if (savingCustomTask) return;
+    setSavingCustomTask(true);
+    try {
+      const deleted = await deleteCustomCheckinTask(id);
+      if (deleted && editingCustomTaskId === id) {
+        setCustomEditorOpen(false);
+        setEditingCustomTaskId(null);
+      }
+    } finally {
+      setSavingCustomTask(false);
+    }
+  };
 
   const actionTitle =
     recommendedAction?.title ??
@@ -371,20 +509,22 @@ export default function PersonalCenterScreen(): React.JSX.Element {
 
   const activeGoodError = localGoodError ?? goodThingsError;
 
+  const anySheetOpen = createOpen || customEditorOpen || customManagerOpen;
+
   useEffect(() => {
     if (reduceMotion) {
-      surfaceDepthAnim.setValue(createOpen ? 1 : 0);
+      surfaceDepthAnim.setValue(anySheetOpen ? 1 : 0);
       return;
     }
     const anim = Animated.timing(surfaceDepthAnim, {
-      toValue: createOpen ? 1 : 0,
+      toValue: anySheetOpen ? 1 : 0,
       duration: 380,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: Platform.OS !== 'web',
     });
     anim.start();
     return () => anim.stop();
-  }, [createOpen, reduceMotion, surfaceDepthAnim]);
+  }, [anySheetOpen, reduceMotion, surfaceDepthAnim]);
 
   const surfaceDepthScale = surfaceDepthAnim.interpolate({
     inputRange: [0, 1],
@@ -437,7 +577,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
               { translateY: surfaceDepthY },
             ],
           },
-          createOpen && styles.surfaceDepthWrapOpen,
+          anySheetOpen && styles.surfaceDepthWrapOpen,
         ]}
       >
         <ScreenShell
@@ -462,13 +602,14 @@ export default function PersonalCenterScreen(): React.JSX.Element {
             {!isWide && <Pressable
               onPress={() => router.push('/settings' as Href)}
               accessibilityRole="button"
-              accessibilityLabel="打开设置"
+              accessibilityLabel={hasNewAppUpdate ? '打开设置，有新版本可更新' : '打开设置'}
               style={({ pressed }) => [
                 styles.settingsGearBtn,
                 pressed && styles.tactilePressed,
               ]}
             >
               <SettingsIcon size={19} color="#3A433E" />
+              {hasNewAppUpdate ? <View style={styles.settingsUpdateDot} /> : null}
             </Pressable>}
           </View>
 
@@ -501,7 +642,11 @@ export default function PersonalCenterScreen(): React.JSX.Element {
               </Pressable>
             </View>
 
-            <View style={styles.interestChipsWrap}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.interestChipsScroll}
+            >
               {USER_INTEREST_OPTIONS.map((opt) => {
                 const selected = userInterestSet.has(opt.id);
                 return (
@@ -528,7 +673,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   </Pressable>
                 );
               })}
-            </View>
+            </ScrollView>
           </View>
 
           {/* 4B 可折叠成长舱开关（打卡 · 六维雷达 · 用心档案） */}
@@ -558,40 +703,69 @@ export default function PersonalCenterScreen(): React.JSX.Element {
           {/* 当 showGrowthWidgets === true 时，严格按 4B 顺序呈现 4 块：微行动打卡 → 暖橙思维排雷 → 六维雷达 → 用心档案，其余周报/心情折进底部二级展开 */}
           {showGrowthWidgets ? (
           <View style={styles.growthSectionStack}>
-            {/* 1. 今日微行动打卡（4B 统一右侧圆形勾选槽 + +5 XP） */}
+            {/* 1. 今日微行动打卡（4B 统一右侧圆形勾选槽 + +5 XP，支持自定义与撤销） */}
             <PaperCard style={styles.checkinCard}>
               <View style={styles.panelHeader}>
                 <Text {...DAWN_SERIF_WEB_ATTR} style={styles.panelTitle}>
                   今日微行动打卡
                 </Text>
-                <Badge
-                  label={`${checkinCompletedCount} / 3 已完成`}
-                  tone={checkinCompletedCount === 3 ? 'sage' : 'warm'}
-                />
+                <View style={styles.checkinHeaderRight}>
+                  <Badge
+                    label={`${checkinCompletedCount}/${checkinTotalCount}`}
+                    tone={
+                      checkinCompletedCount === checkinTotalCount ? 'sage' : 'warm'
+                    }
+                  />
+                  <Pressable
+                    onPress={openNewCustomCheckinEditor}
+                    accessibilityRole="button"
+                    accessibilityLabel="新建自定义打卡"
+                    style={({ pressed }) => [
+                      styles.customAddPill,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <PlusIcon size={12} color={INK_GREEN} strokeWidth={2.4} />
+                    <Text style={styles.customAddPillText}>自定义</Text>
+                  </Pressable>
+                </View>
               </View>
 
-              {/* 槽位 1：阳光精力 */}
-              <View style={styles.taskRow}>
+              {/* 槽位 1：阳光精力（轻点整行即可勾选/撤销） */}
+              <Pressable
+                onPress={() => {
+                  if (energyDone) {
+                    void uncompleteCheckinSlot('energy');
+                  } else {
+                    void completeCheckinSlot('energy');
+                  }
+                }}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: energyDone }}
+                accessibilityLabel={
+                  energyDone
+                    ? '撤销快走或晒太阳 15 分钟打卡'
+                    : '完成快走或晒太阳 15 分钟'
+                }
+                style={({ pressed }) => [styles.taskRow, pressed && styles.pressed]}
+              >
                 <View style={styles.taskCopy}>
                   <Text
                     style={[
                       styles.taskTitle,
                       energyDone && styles.taskTitleDone,
                     ]}
-                    numberOfLines={1}
+                    numberOfLines={2}
                   >
                     快走或晒太阳 15 分钟
                   </Text>
-                  <Text style={styles.taskMeta}>阳光心态 · +5 XP</Text>
+                  <Text style={styles.taskMeta}>
+                    {energyDone
+                      ? '阳光心态 · 已完成（点按可撤销）'
+                      : '阳光心态 · +5 XP'}
+                  </Text>
                 </View>
-                <Pressable
-                  onPress={() => {
-                    if (!energyDone) void completeCheckinSlot('energy');
-                  }}
-                  disabled={energyDone}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: energyDone }}
-                  accessibilityLabel="完成快走或晒太阳 15 分钟"
+                <View
                   style={[
                     styles.checkCircle,
                     energyDone && styles.checkCircleDone,
@@ -600,24 +774,37 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   {energyDone ? (
                     <CheckIcon size={12} color="#FFFFFF" strokeWidth={2.6} />
                   ) : null}
-                </Pressable>
-              </View>
+                </View>
+              </Pressable>
 
               {/* 槽位 2：弱项微行动 */}
               <View style={[styles.taskRow, styles.taskRowBorder]}>
                 <View style={styles.taskCopy}>
-                  <Text
-                    style={[
-                      styles.taskTitle,
-                      actionDone && styles.taskTitleDone,
-                    ]}
-                    numberOfLines={1}
+                  <Pressable
+                    onPress={() => {
+                      if (actionDone) {
+                        void uncompleteCheckinSlot('action');
+                      } else {
+                        void completeCheckinSlot('action', recommendedAction?.id);
+                      }
+                    }}
+                    style={({ pressed }) => [pressed && styles.pressed]}
                   >
-                    {actionTitle}
-                  </Text>
+                    <Text
+                      style={[
+                        styles.taskTitle,
+                        actionDone && styles.taskTitleDone,
+                      ]}
+                      numberOfLines={2}
+                    >
+                      {actionTitle}
+                    </Text>
+                  </Pressable>
                   <View style={styles.taskMetaRow}>
                     <Text style={styles.taskMeta}>
-                      {actionDimLabel} · +5 XP
+                      {actionDone
+                        ? `${actionDimLabel} · 已完成（点按可撤销）`
+                        : `${actionDimLabel} · +5 XP`}
                     </Text>
                     {!actionDone ? (
                       <Pressable
@@ -631,18 +818,24 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   </View>
                 </View>
                 <Pressable
+                  hitSlop={10}
                   onPress={() => {
-                    if (!actionDone) {
+                    if (actionDone) {
+                      void uncompleteCheckinSlot('action');
+                    } else {
                       void completeCheckinSlot(
                         'action',
                         recommendedAction?.id
                       );
                     }
                   }}
-                  disabled={actionDone}
                   accessibilityRole="checkbox"
                   accessibilityState={{ checked: actionDone }}
-                  accessibilityLabel={`完成微行动：${actionTitle}`}
+                  accessibilityLabel={
+                    actionDone
+                      ? `撤销微行动：${actionTitle}`
+                      : `完成微行动：${actionTitle}`
+                  }
                   style={[
                     styles.checkCircle,
                     actionDone && styles.checkCircleDone,
@@ -667,7 +860,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                       styles.taskTitle,
                       gratitudeDone && styles.taskTitleDone,
                     ]}
-                    numberOfLines={1}
+                    numberOfLines={2}
                   >
                     睡前三件好事
                   </Text>
@@ -739,6 +932,86 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                     ) : null}
                   </View>
                 </View>
+              ) : null}
+
+              {/* 用户自定义打卡项（今日生效） */}
+              {dueCustomTasks.map((task) => {
+                const done = Boolean(customCompletions?.[task.id]?.completed);
+                const dimLabel = DIMENSION_META[task.dimension].label;
+                const scheduleLabel = getCustomScheduleLabel(task);
+                return (
+                  <View key={task.id} style={[styles.taskRow, styles.taskRowBorder]}>
+                    <View style={styles.taskCopy}>
+                      <Pressable
+                        onPress={() => void toggleCustomCheckinTask(task.id)}
+                        style={({ pressed }) => [pressed && styles.pressed]}
+                      >
+                        <Text
+                          style={[styles.taskTitle, done && styles.taskTitleDone]}
+                          numberOfLines={2}
+                        >
+                          {task.title}
+                        </Text>
+                      </Pressable>
+                      <View style={styles.taskMetaRow}>
+                        <Text style={styles.taskMeta}>
+                          {done
+                            ? `${dimLabel} · ${scheduleLabel} · 已完成`
+                            : `${dimLabel} · +5 XP · ${scheduleLabel}`}
+                        </Text>
+                        <Pressable
+                          onPress={() => openEditCustomCheckinEditor(task)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`编辑自定义打卡：${task.title}`}
+                          style={({ pressed }) => [
+                            styles.customEditLink,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <Text style={styles.customEditLinkText}>编辑</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                    <Pressable
+                      hitSlop={10}
+                      onPress={() => void toggleCustomCheckinTask(task.id)}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: done }}
+                      accessibilityLabel={
+                        done
+                          ? `撤销自定义打卡：${task.title}`
+                          : `完成自定义打卡：${task.title}`
+                      }
+                      style={[
+                        styles.checkCircle,
+                        done && styles.checkCircleDone,
+                      ]}
+                    >
+                      {done ? (
+                        <CheckIcon size={12} color="#FFFFFF" strokeWidth={2.6} />
+                      ) : null}
+                    </Pressable>
+                  </View>
+                );
+              })}
+
+              {/* 已有自定义打卡时展示轻量管理入口（避免与顶栏 + 自定义重复） */}
+              {customCheckinTasks.length > 0 ? (
+                <Pressable
+                  onPress={() => setCustomManagerOpen(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`管理全部自定义打卡，共 ${customCheckinTasks.length} 项`}
+                  style={({ pressed }) => [
+                    styles.customFooterBtn,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.customFooterText}>
+                    管理全部自定义打卡（共 {customCheckinTasks.length} 项
+                    {restCustomCount > 0 ? ` · ${restCustomCount} 项今日休` : ''}）
+                  </Text>
+                  <ChevronIcon size={13} color={INK_GREEN} />
+                </Pressable>
               ) : null}
             </PaperCard>
 
@@ -920,8 +1193,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
               accessibilityRole="button"
               accessibilityState={{ expanded: moreTrendsOpen }}
               style={({ pressed }) => [
-                styles.growthToggleCard,
-                { marginBottom: 0 },
+                styles.moreTrendsCard,
                 pressed && styles.tactilePressed,
               ]}
             >
@@ -1044,6 +1316,85 @@ export default function PersonalCenterScreen(): React.JSX.Element {
             ) : null}
           </View>
         ) : null}
+
+        <View style={styles.aboutCard}>
+          {hasNewAppUpdate ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`发现新版本 v${updateRelease.version}，点击下载`}
+              onPress={openUpdatePrompt}
+              style={({ pressed }) => [
+                styles.aboutUpdateBanner,
+                pressed && styles.pressed,
+              ]}
+            >
+              <DownloadIcon size={15} color="#B85426" strokeWidth={2} />
+              <Text style={styles.aboutUpdateBannerText}>
+                发现新版本 v{updateRelease.version}，点击查看并下载
+              </Text>
+              <ChevronIcon size={14} color="#B85426" />
+            </Pressable>
+          ) : null}
+          <View style={styles.aboutTopRow}>
+            <View style={styles.aboutMeta}>
+              <Text {...DAWN_SERIF_WEB_ATTR} style={styles.aboutTitle}>
+                晴语 LumiTalk {appVersion ? `v${appVersion}` : ''}
+              </Text>
+              <Text style={styles.aboutAuthor}>
+                作者：{APP_AUTHOR} · 开源于 GitHub
+              </Text>
+            </View>
+          </View>
+          <View style={styles.aboutActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={hasNewAppUpdate ? '查看新版本更新' : '检查更新'}
+              onPress={() => {
+                if (hasNewAppUpdate) {
+                  openUpdatePrompt();
+                } else if (!isCheckingAppUpdate) {
+                  void checkForAppUpdate({ manual: true });
+                }
+              }}
+              style={({ pressed }) => [
+                styles.aboutBtn,
+                styles.aboutBtnPrimary,
+                pressed && styles.pressed,
+              ]}
+            >
+              {hasNewAppUpdate ? (
+                <DownloadIcon size={14} color={INK_GREEN} strokeWidth={2.1} />
+              ) : (
+                <RefreshIcon size={14} color={INK_GREEN} />
+              )}
+              <Text style={styles.aboutBtnPrimaryText}>
+                {isCheckingAppUpdate
+                  ? '检查中…'
+                  : hasNewAppUpdate
+                    ? '立即更新'
+                    : '检查更新'}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="link"
+              accessibilityLabel="前往 GitHub 仓库主页"
+              onPress={() => {
+                void openExternalGitHubUrl(GITHUB_REPO_URL).catch(() =>
+                  showToast('浏览器暂时不可用，请手动访问 GitHub。', 'warning')
+                );
+              }}
+              style={({ pressed }) => [
+                styles.aboutBtn,
+                styles.aboutBtnNeutral,
+                pressed && styles.pressed,
+              ]}
+            >
+              <GitHubIcon size={15} color={DAWN_INK} />
+              <Text style={styles.aboutBtnNeutralText}>GitHub 仓库</Text>
+              <ExternalLinkIcon size={13} color={DAWN_MUTED} />
+            </Pressable>
+          </View>
+        </View>
         </ScreenShell>
       </Animated.View>
 
@@ -1168,6 +1519,208 @@ export default function PersonalCenterScreen(): React.JSX.Element {
           />
         </View>
       </SheetModal>
+
+      {/* 新建 / 编辑自定义打卡抽屉 */}
+      <SheetModal
+        visible={customEditorOpen}
+        onClose={() => !savingCustomTask && setCustomEditorOpen(false)}
+        title={editingCustomTaskId ? '编辑自定义打卡' : '新建自定义打卡'}
+        subtitle="完成即可获得 +5 XP，计入对应六维成长雷达。"
+        footer={
+          <View style={styles.modalFooterRow}>
+            {editingCustomTaskId ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="删除该自定义打卡"
+                disabled={savingCustomTask}
+                onPress={() =>
+                  void handleDeleteCustomCheckinTask(editingCustomTaskId)
+                }
+                style={({ pressed }) => [
+                  styles.customDeleteBtn,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={styles.customDeleteBtnText}>删除</Text>
+              </Pressable>
+            ) : (
+              <SecondaryButton
+                label="取消"
+                fullWidth={false}
+                style={styles.modalCancelBtn}
+                disabled={savingCustomTask}
+                onPress={() => setCustomEditorOpen(false)}
+              />
+            )}
+            <PrimaryButton
+              label={editingCustomTaskId ? '保存修改' : '保存打卡'}
+              fullWidth={false}
+              style={styles.modalConfirmBtn}
+              disabled={!customTitleDraft.trim() || savingCustomTask}
+              loading={savingCustomTask}
+              onPress={() => void handleSaveCustomCheckinTask()}
+            />
+          </View>
+        }
+      >
+        <View style={styles.formField}>
+          <Text style={styles.formLabel}>
+            打卡内容（{customTitleDraft.trim().length}/{CUSTOM_CHECKIN_TITLE_MAX_LENGTH}）
+          </Text>
+          <TextInput
+            accessibilityLabel="自定义打卡内容"
+            maxLength={CUSTOM_CHECKIN_TITLE_MAX_LENGTH}
+            value={customTitleDraft}
+            onChangeText={setCustomTitleDraft}
+            placeholder="例如：每天大声朗读 5 分钟"
+            placeholderTextColor={colors.text.muted}
+            returnKeyType="done"
+            onSubmitEditing={() => void handleSaveCustomCheckinTask()}
+            style={styles.textInput}
+          />
+          {!editingCustomTaskId ? (
+            <View style={styles.suggestionWrap}>
+              {CUSTOM_CHECKIN_SUGGESTIONS.map((item) => (
+                <Pressable
+                  key={item.title}
+                  onPress={() => {
+                    setCustomTitleDraft(item.title);
+                    setCustomDimDraft(item.dimension);
+                  }}
+                  style={({ pressed }) => [
+                    styles.suggestionChip,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.suggestionChipText}>{item.title}</Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+        </View>
+
+        <View style={styles.formField}>
+          <Text style={styles.formLabel}>关联成长维度</Text>
+          <View style={styles.chipWrap}>
+            {DIMENSIONS.map((dim) => {
+              const active = customDimDraft === dim;
+              return (
+                <Pressable
+                  key={dim}
+                  onPress={() => setCustomDimDraft(dim)}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: active }}
+                  style={[styles.chip, active && styles.chipActive]}
+                >
+                  <Text
+                    style={[styles.chipText, active && styles.chipTextActive]}
+                  >
+                    {DIMENSION_META[dim].label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+
+        <View style={styles.formField}>
+          <Text style={styles.formLabel}>重复周期</Text>
+          <View style={styles.chipWrap}>
+            {CUSTOM_CHECKIN_SCHEDULE_OPTIONS.map((opt) => {
+              const active = customScheduleDraft === opt.key;
+              return (
+                <Pressable
+                  key={opt.key}
+                  onPress={() => setCustomScheduleDraft(opt.key)}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: active }}
+                  style={[styles.chip, active && styles.chipActive]}
+                >
+                  <Text
+                    style={[styles.chipText, active && styles.chipTextActive]}
+                  >
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      </SheetModal>
+
+      {/* 管理全部自定义打卡抽屉 */}
+      <SheetModal
+        visible={customManagerOpen}
+        onClose={() => setCustomManagerOpen(false)}
+        title={`全部自定义打卡（${customCheckinTasks.length}/${MAX_CUSTOM_CHECKIN_TASKS}）`}
+        subtitle="每日自动重置待打卡状态；历史完成记录与成长经验均会保留。"
+        footer={
+          <PrimaryButton
+            label="新建自定义打卡"
+            disabled={customCheckinTasks.length >= MAX_CUSTOM_CHECKIN_TASKS}
+            onPress={() => {
+              setCustomManagerOpen(false);
+              openNewCustomCheckinEditor();
+            }}
+          />
+        }
+      >
+        {customCheckinTasks.length === 0 ? (
+          <Text style={styles.managerEmptyText}>还没有自定义打卡，点击下方按钮添加一个吧。</Text>
+        ) : (
+          <View style={styles.managerList}>
+            {customCheckinTasks.map((task) => {
+              let dueToday = true;
+              try {
+                dueToday = isCustomCheckinTaskDueOnDate(task, todayDate);
+              } catch {
+                dueToday = task.schedule === 'daily';
+              }
+              return (
+                <View key={task.id} style={styles.managerItem}>
+                  <View style={styles.managerItemCopy}>
+                    <Text style={styles.taskTitle} numberOfLines={1}>
+                      {task.title}
+                    </Text>
+                    <Text style={styles.taskMeta}>
+                      {DIMENSION_META[task.dimension].label} · {getCustomScheduleLabel(task)}
+                      {!dueToday ? ' · 今日休' : ''}
+                    </Text>
+                  </View>
+                  <View style={styles.managerItemActions}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`编辑 ${task.title}`}
+                      onPress={() => {
+                        setCustomManagerOpen(false);
+                        openEditCustomCheckinEditor(task);
+                      }}
+                      style={({ pressed }) => [
+                        styles.managerActionBtn,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text style={styles.managerActionText}>编辑</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`删除 ${task.title}`}
+                      onPress={() => void handleDeleteCustomCheckinTask(task.id)}
+                      style={({ pressed }) => [
+                        styles.managerActionBtn,
+                        styles.managerDeleteBtn,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text style={styles.managerDeleteText}>删除</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        )}
+      </SheetModal>
     </View>
   );
 }
@@ -1223,7 +1776,7 @@ const styles = StyleSheet.create({
   },
   shellContent: {
     paddingTop: 4,
-    paddingBottom: 92,
+    paddingBottom: 108,
   },
   pressed: {
     opacity: 0.8,
@@ -1267,27 +1820,119 @@ const styles = StyleSheet.create({
     flexShrink: 0,
     ...SILK_PILL_SHADOW,
   },
+  settingsUpdateDot: {
+    position: 'absolute',
+    top: 7,
+    right: 7,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: WARM_ORANGE,
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+  },
+  aboutCard: {
+    marginTop: 14,
+    marginBottom: 8,
+    borderRadius: 20,
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    backgroundColor: PAPER_SURFACE,
+    padding: 15,
+    gap: 12,
+    ...SILK_GLASS_SHADOW,
+  },
+  aboutUpdateBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    borderRadius: 12,
+    backgroundColor: '#FBF0E8',
+    borderWidth: 1,
+    borderColor: '#F1D4C2',
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+  },
+  aboutUpdateBannerText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#B85426',
+  },
+  aboutTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  aboutMeta: {
+    flex: 1,
+    gap: 3,
+  },
+  aboutTitle: {
+    fontFamily: DAWN_SERIF,
+    fontSize: 16,
+    fontWeight: '700',
+    color: DAWN_INK,
+  },
+  aboutAuthor: {
+    fontSize: 12.5,
+    color: DAWN_MUTED,
+  },
+  aboutActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+  },
+  aboutBtn: {
+    flex: 1,
+    minHeight: 40,
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+  },
+  aboutBtnPrimary: {
+    backgroundColor: INK_GREEN_SOFT,
+  },
+  aboutBtnPrimaryText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: INK_GREEN,
+  },
+  aboutBtnNeutral: {
+    backgroundColor: '#F3F4F1',
+  },
+  aboutBtnNeutralText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: DAWN_INK,
+  },
 
   interestCard: {
     borderWidth: 0.75,
     borderColor: CARD_BORDER,
     backgroundColor: PAPER_SURFACE,
-    borderRadius: 22,
-    padding: 14,
-    marginBottom: 11,
-    gap: 10,
+    borderRadius: 20,
+    paddingVertical: 12,
+    paddingHorizontal: 13,
+    marginBottom: 10,
+    gap: 8,
+    minWidth: 0,
     ...SILK_GLASS_SHADOW,
   },
   interestHead: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
   },
   interestHeadCopy: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    gap: 1,
   },
   interestTitle: {
     fontFamily: DAWN_SERIF,
@@ -1296,23 +1941,25 @@ const styles = StyleSheet.create({
     color: DAWN_INK,
   },
   interestSub: {
-    fontSize: 12,
+    fontSize: 11.5,
     color: DAWN_SUBTLE,
     lineHeight: 16,
   },
-  interestChipsWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  interestChip: {
-    minHeight: 38,
+  interestChipsScroll: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 8,
+    gap: 7,
+    paddingVertical: 2,
+    paddingRight: 4,
+  },
+  interestChip: {
+    minHeight: 34,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 11,
     paddingVertical: 5,
     borderRadius: radius.pill,
-    backgroundColor: 'rgba(255,255,255,0.88)',
+    backgroundColor: 'rgba(255,255,255,0.9)',
     borderWidth: 0.75,
     borderColor: 'rgba(25,74,59,0.10)',
   },
@@ -1324,7 +1971,7 @@ const styles = StyleSheet.create({
       : {}),
   },
   interestChipText: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '500',
     color: '#4A544F',
   },
@@ -1335,24 +1982,21 @@ const styles = StyleSheet.create({
   pickByInterestBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 40,
-    gap: 3,
-    paddingHorizontal: 11,
+    minHeight: 34,
+    gap: 2,
+    paddingHorizontal: 10,
     borderRadius: radius.pill,
     backgroundColor: INK_GREEN_SOFT,
   },
-  pickByInterestText: { fontSize: 13, fontWeight: '600', color: INK_GREEN },
+  pickByInterestText: { fontSize: 12.5, fontWeight: '600', color: INK_GREEN },
 
-  // 成长工具开关卡片
+  // 成长工具轻量分组行（无白底边框，避免白卡堆砌）
   growthToggleCard: {
-    backgroundColor: PAPER_SURFACE,
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    borderRadius: 18,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    marginBottom: 12,
-    ...SILK_GLASS_SHADOW,
+    backgroundColor: 'transparent',
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    marginTop: 2,
+    marginBottom: 8,
   },
   growthToggleHead: {
     flexDirection: 'row',
@@ -1363,17 +2007,26 @@ const styles = StyleSheet.create({
   growthToggleCopy: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    gap: 1,
   },
   growthToggleMainLabel: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: DAWN_INK,
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: DAWN_MUTED,
   },
   growthToggleSub: {
-    fontSize: 10.5,
+    fontSize: 11.5,
     color: DAWN_SUBTLE,
-    lineHeight: 15.5,
+    lineHeight: 16,
+  },
+  moreTrendsCard: {
+    backgroundColor: PAPER_SURFACE,
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    borderRadius: 18,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    ...SILK_GLASS_SHADOW,
   },
 
   // 成长工具区
@@ -1466,7 +2119,8 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   taskTitle: {
-    fontSize: 13,
+    fontSize: 13.5,
+    lineHeight: 19,
     fontWeight: '600',
     color: DAWN_INK,
   },
@@ -1503,6 +2157,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   checkCircleDone: {
     backgroundColor: INK_GREEN,
@@ -1815,5 +2470,133 @@ const styles = StyleSheet.create({
   },
   modalConfirmBtn: {
     flex: 1.4,
+  },
+  checkinHeaderRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  customAddPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: INK_GREEN_SOFT,
+  },
+  customAddPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: INK_GREEN,
+  },
+  customEditLink: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 6,
+    backgroundColor: '#F3F5F2',
+  },
+  customEditLinkText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#4F635B',
+  },
+  customFooterBtn: {
+    marginTop: 6,
+    paddingTop: 11,
+    paddingBottom: 2,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(25, 74, 59, 0.08)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+  },
+  customFooterText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: INK_GREEN,
+  },
+  customDeleteBtn: {
+    flex: 0.9,
+    minHeight: 46,
+    borderRadius: 15,
+    borderWidth: 1,
+    borderColor: '#EBC8BE',
+    backgroundColor: '#FDF2EE',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  customDeleteBtnText: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: '#AD4730',
+  },
+  suggestionWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+    marginTop: 8,
+  },
+  suggestionChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: '#F4F6F3',
+    borderWidth: 1,
+    borderColor: '#E2E9E4',
+  },
+  suggestionChipText: {
+    fontSize: 12,
+    color: '#3B5248',
+    fontWeight: '500',
+  },
+  managerEmptyText: {
+    fontSize: 13.5,
+    color: DAWN_MUTED,
+    textAlign: 'center',
+    paddingVertical: 20,
+  },
+  managerList: {
+    gap: 10,
+  },
+  managerItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: '#F8FAF7',
+    borderWidth: 1,
+    borderColor: '#E6EDE8',
+  },
+  managerItemCopy: {
+    flex: 1,
+    gap: 3,
+  },
+  managerItemActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  managerActionBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: INK_GREEN_SOFT,
+  },
+  managerActionText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: INK_GREEN,
+  },
+  managerDeleteBtn: {
+    backgroundColor: '#FDF0EC',
+  },
+  managerDeleteText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#AD4730',
   },
 });

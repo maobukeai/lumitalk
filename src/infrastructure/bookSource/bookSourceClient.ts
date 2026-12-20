@@ -4,7 +4,7 @@
  * 安全基线：
  * - 严格禁止路径穿越（.. / 反斜杠 / 跳出 http(s) 协议或基准目录）；
  * - 纯 JS UTF-8 Base64 与纯 TS SHA-256 兜底，兼容 Web / React Native / Node；
- * - 流式读取实时拦截超限体积（目录 <= 5 MB、单书 <= 30 MB）；
+ * - 流式读取实时拦截超限体积（目录 <= 5 MB、单书 <= 200 MB）；
  * - 强制校验 EPUB/DOCX（PK ZIP 魔数）与 PDF（%PDF- 魔数）以及 SHA-256 完整性；
  * - 全链路报错脱敏，绝不泄漏明文 secret 或 Authorization 头。
  */
@@ -14,6 +14,35 @@ import {
   BookSourceCatalogSchema,
   BookSourceCoversIndexSchema,
 } from '../../domain/schemas';
+import {
+  buildCatalogFromOpdsFeeds,
+  looksLikeOpds20Json,
+  looksLikeOpdsXml,
+  mergeBookSourceCatalogPages,
+  parseOpds12AtomXml,
+  parseOpds20Json,
+  synthesizeBookFromOpdsStub,
+  type ParsedOpdsFeed,
+} from './opdsParser';
+import {
+  isGitHubEpubBlobUrl,
+  parseGitHubEpubTreeCatalog,
+  parseGitHubEpubTreeSource,
+} from './githubEpubTreeParser';
+import {
+  buildComicRssVolumePayload,
+  buildPepperCarrotVolumePayload,
+  downloadMangaDexVolumePayload,
+  enhanceMangaDexCatalogUrl,
+  isMangaDexApiUrl,
+  looksLikeMangaDexMangaCollection,
+  looksLikePepperCarrotEpisodes,
+  looksLikeRssOrAtomXml,
+  parseComicRssOrAtomCatalog,
+  parseMangaDexCatalog,
+  parsePepperCarrotCatalog,
+  requiresMangaDexChinese,
+} from './comicSourceParser';
 import type {
   BookSourceAuthType,
   BookSourceBookItem,
@@ -24,10 +53,20 @@ import type {
 
 export const BOOK_SOURCE_MAX_CATALOG_BYTES = 5 * 1024 * 1024;
 export const BOOK_SOURCE_MAX_COVERS_INDEX_BYTES = 2 * 1024 * 1024;
-export const BOOK_SOURCE_MAX_BOOK_BYTES = 30 * 1024 * 1024;
-export const BOOK_SOURCE_CATALOG_TIMEOUT_MS = 15_000;
+export const BOOK_SOURCE_MAX_BOOK_BYTES = 200 * 1024 * 1024;
+export const BOOK_SOURCE_MAX_COMIC_BYTES = 200 * 1024 * 1024;
+export const BOOK_SOURCE_CATALOG_TIMEOUT_MS = 35_000;
 export const BOOK_SOURCE_COVERS_INDEX_TIMEOUT_MS = 10_000;
-export const BOOK_SOURCE_DOWNLOAD_TIMEOUT_MS = 60_000;
+export const BOOK_SOURCE_DOWNLOAD_TIMEOUT_MS = 180_000;
+
+const OPDS_MAX_NAV_SUBFEEDS = 6;
+const OPDS_SUBFEED_CONCURRENCY = 12;
+const OPDS_STUB_SOFT_DEADLINE_RATIO = 0.85;
+const OPDS_AUTO_PREFETCH_DEFAULT_BOOKS = 100;
+const OPDS_AUTO_PREFETCH_NEXT_BATCH_BOOKS = 50;
+const OPDS_AUTO_PREFETCH_MAX_EXTRA_PAGES = 9;
+const OPDS_AUTO_PREFETCH_CONCURRENCY = 5;
+const OPDS_AUTO_PREFETCH_SOFT_BUDGET_MS = 10_000;
 
 export type BookSourceFetchLike = (
   input: string,
@@ -48,11 +87,38 @@ export interface FetchBookSourceCatalogParams {
   timeoutMs?: number;
   signal?: AbortSignal;
   fetchImpl?: BookSourceFetchLike;
+  /** 远程搜索模式：不允许回退跟踪推荐/热门导航子目录，且空结果返回空书单而非抛错 */
+  isSearchRequest?: boolean;
+  /** 直接获取型 OPDS 分页自动预取目标本数（默认 100，设为 0 关闭预取） */
+  autoPrefetchTargetBooks?: number;
 }
 
 export interface FetchBookSourceCatalogResult {
   catalog: BookSourceCatalog;
   latencyMs: number;
+}
+
+export interface FetchNextCatalogPageParams {
+  catalogUrl: string;
+  nextPageUrl: string;
+  authType: BookSourceAuthType;
+  username?: string;
+  secret?: string | null;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  fetchImpl?: BookSourceFetchLike;
+}
+
+export interface SearchOpdsCatalogParams {
+  catalogUrl: string;
+  searchUrlTemplate: string;
+  query: string;
+  authType: BookSourceAuthType;
+  username?: string;
+  secret?: string | null;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  fetchImpl?: BookSourceFetchLike;
 }
 
 export interface FetchBookSourceCoversIndexParams {
@@ -316,18 +382,34 @@ function assertNoTraversal(raw: string, label: string): void {
  *   以及本地服务 (`http://127.0.0.1:8788/catalog.json`)。
  */
 /**
+ * 判断 URL 路径是否属于标准 OPDS / Atom / XML 书源地址（无需自动补全 `/catalog.json`）。
+ */
+export function isExplicitOpdsOrFeedPath(pathname: string): boolean {
+  const lower = pathname.toLowerCase();
+  if (/\/api\.php\/provide\/vod\/?$/i.test(lower)) return true;
+  if (
+    /\.(?:json|opds|xml|atom|rss|php|m3u8?)\/?$/i.test(lower)
+  ) {
+    return true;
+  }
+  return /(?:^|\/)(?:opds|feeds?|atom|rss|catalog|api\/query|api\/opds|api\/v\d+|api\/edge|api\/fs|manga|anime|videos?|shows|items|library\/sections|search|json|zh_cn|zh_tw)(?:\/|$)/i.test(
+    lower
+  );
+}
+
+/**
  * 规范化书源目录地址：
- * - 允许用户仅填写书源根地址或子目录地址（如 `https://xxx.workers.dev`、`https://pub-xxx.r2.dev/`），
- *   自动补全 `/catalog.json`，避免因忘写文件名导致 404；
- * - 若路径已明确指向 `.json` 文件（如 `/catalog.json`、`/v1/index.json`），则原样保留。
+ * - 保留明确指向 `.json` 或 OPDS（`.opds` / `.xml` / `.atom` / `/opds` / `/feeds/...`）的目录地址；
+ * - 其余根地址或子目录地址（如 `https://xxx.workers.dev`、`https://pub-xxx.r2.dev/`）自动补全 `/catalog.json`。
  */
 export function normalizeBookSourceCatalogUrl(rawUrl: string): string {
   const parsed = assertHttpOrHttpsUrl(rawUrl, '书源目录地址');
   if (hasSensitiveCredentialsInUrl(rawUrl) || parsed.hash) {
     throw new Error('目录地址含账号、凭证或锚点。请使用干净的目录链接，在下方单独填写访问凭证。');
   }
-  const lowerPath = parsed.pathname.toLowerCase();
-  if (!lowerPath.endsWith('.json')) {
+  if (parseGitHubEpubTreeSource(parsed)) {
+    assertNoTraversal(rawUrl, 'GitHub 书库目录地址');
+  } else if (!isExplicitOpdsOrFeedPath(parsed.pathname)) {
     const trimmedPath = parsed.pathname.replace(/\/+$/, '');
     parsed.pathname = `${trimmedPath}/catalog.json`;
   }
@@ -410,14 +492,37 @@ export function resolveBookDownloadUrl(
 }
 
 /**
+ * 解析单本书籍的最终下载地址：
+ * - OPDS 第三方书源携带经严格校验的 `book.downloadUrl` 时直接校验并返回；
+ * - 晴语 v1 `catalog.json` 仍走 `resolveBookDownloadUrl` 相对安全目录校验。
+ */
+export function resolveBookItemDownloadUrl(
+  catalogUrl: string,
+  catalog: Pick<BookSourceCatalog, 'basePath'>,
+  book: Pick<BookSourceBookItem, 'path' | 'downloadUrl'>
+): string {
+  const external = book.downloadUrl?.trim();
+  if (external) {
+    assertNoTraversal(external, '书籍下载地址');
+    const parsed = assertHttpOrHttpsUrl(external, '书籍下载地址');
+    if (hasSensitiveCredentialsInUrl(external)) {
+      throw new Error('书籍下载地址禁止包含账号或敏感查询凭证。');
+    }
+    return parsed.toString();
+  }
+  return resolveBookDownloadUrl(catalogUrl, catalog.basePath, book.path);
+}
+
+/**
  * 解析书籍真实封面绝对地址（安全防穿越 + SHA-256 前 8 位内容版本缓存参数 `?v=xxxxxxxx`）：
  * 1. 优先使用 `book.coverPath` + `catalog?.coversBasePath ?? './covers/'`；
  * 2. 其次查找 `coversIndex?.covers[book.code]` + `coversIndex.basePath`；
- * 3. 若未配置封面或路径存在非法穿越/越界，优雅返回 `null`。
+ * 3. 再次使用 OPDS 书源解析出的 `book.coverUrl`（经严格 http/https 与无凭证校验）；
+ * 4. 若未配置封面或路径存在非法穿越/越界，优雅返回 `null`。
  */
 export function resolveBookCoverUrl(
   catalogUrl: string,
-  book: Pick<BookSourceBookItem, 'code' | 'coverPath' | 'coverSha256'>,
+  book: Pick<BookSourceBookItem, 'code' | 'coverPath' | 'coverSha256' | 'coverUrl'>,
   catalog?: Pick<BookSourceCatalog, 'coversBasePath'>,
   coversIndex?: BookSourceCoversIndex | null
 ): string | null {
@@ -441,25 +546,39 @@ export function resolveBookCoverUrl(
     }
   }
 
-  if (!coverPath) {
-    return null;
+  if (coverPath) {
+    try {
+      const resolved = resolveBookDownloadUrl(
+        catalogUrl,
+        coversBasePath ?? './covers/',
+        coverPath
+      );
+      if (coverSha256 && /^[a-fA-F0-9]{8,}$/.test(coverSha256)) {
+        const urlObj = new URL(resolved);
+        urlObj.searchParams.set('v', coverSha256.slice(0, 8).toLowerCase());
+        return urlObj.toString();
+      }
+      return resolved;
+    } catch {
+      return null;
+    }
   }
 
-  try {
-    const resolved = resolveBookDownloadUrl(
-      catalogUrl,
-      coversBasePath ?? './covers/',
-      coverPath
-    );
-    if (coverSha256 && /^[a-fA-F0-9]{8,}$/.test(coverSha256)) {
-      const urlObj = new URL(resolved);
-      urlObj.searchParams.set('v', coverSha256.slice(0, 8).toLowerCase());
-      return urlObj.toString();
+  const externalCover = book.coverUrl?.trim();
+  if (externalCover) {
+    try {
+      assertNoTraversal(externalCover, '书籍封面地址');
+      const parsed = assertHttpOrHttpsUrl(externalCover, '书籍封面地址');
+      if (hasSensitiveCredentialsInUrl(externalCover)) {
+        return null;
+      }
+      return parsed.toString();
+    } catch {
+      return null;
     }
-    return resolved;
-  } catch {
-    return null;
   }
+
+  return null;
 }
 
 /**
@@ -514,11 +633,73 @@ export function buildBookSourceAuthHeaders(params: {
 // 4. 响应流式读取、超时与格式魔数校验
 // ---------------------------------------------------------------------------
 
+function isLocalhostWebPreview(): boolean {
+  if (!isBrowserRuntime()) return false;
+  try {
+    const host = window.location?.hostname?.toLowerCase() ?? '';
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
 function getDefaultFetch(): BookSourceFetchLike {
   if (typeof globalThis.fetch !== 'function') {
     throw new Error('当前运行环境不支持 fetch 网络请求。');
   }
-  return (input, init) => globalThis.fetch(input, init);
+  return async (input, init) => {
+    try {
+      return await globalThis.fetch.call(globalThis, input, init);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isCorsLikeFetchFailure =
+        /failed to fetch|load failed|networkerror when attempting to fetch/i.test(
+          msg
+        );
+      if (
+        isCorsLikeFetchFailure &&
+        isLocalhostWebPreview() &&
+        typeof input === 'string' &&
+        /^https:\/\//i.test(input)
+      ) {
+        try {
+          const target = new URL(input);
+          if (target.origin !== window.location.origin) {
+            const proxyUrl = `${window.location.origin}/__dev_opds_proxy?url=${encodeURIComponent(input)}`;
+            return await globalThis.fetch.call(globalThis, proxyUrl, init);
+          }
+        } catch {
+          // 忽略代理地址构造失败，回抛原始错误
+        }
+      }
+      throw err;
+    }
+  };
+}
+
+function isBrowserRuntime(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof document !== 'undefined' &&
+    typeof navigator !== 'undefined'
+  );
+}
+
+function formatNetworkFetchError(
+  rawMsg: string,
+  purpose: 'catalog' | 'download'
+): string {
+  if (
+    isBrowserRuntime() &&
+    /failed to fetch|load failed|networkerror when attempting to fetch/i.test(
+      rawMsg
+    )
+  ) {
+    return purpose === 'download'
+      ? '浏览器跨域策略（CORS）拦截了该第三方书源的电子书直链下载。请在 Android/iOS 客户端下载阅读，或在自建书源（如 Calibre-Web / Kavita）开启 CORS 响应头。'
+      : '无法连接到书源（可能是网络不可达，或该第三方书源未开启浏览器 CORS 跨域头；Android/iOS 客户端不受此限制）。';
+  }
+  return rawMsg;
 }
 
 function createCombinedAbortSignal(
@@ -659,9 +840,14 @@ async function readResponseBytesWithLimit(
   return bytes;
 }
 
-function assertHttpResponseOk(response: Response): void {
+function assertHttpResponseOk(response: Response, authenticated = false): void {
   if (response.status === 401 || response.status === 403) {
-    throw new Error('鉴权失败：请检查书源访问 Token 或账号密码');
+    throw new Error(authenticated
+      ? '鉴权失败：请检查书源访问 Token 或账号密码'
+      : `来源拒绝免登录访问（HTTP ${response.status}），可以重试或换用其他来源。`);
+  }
+  if (response.status === 429) {
+    throw new Error('来源请求过于频繁（HTTP 429），请稍后重试。');
   }
   if (response.status === 404) {
     throw new Error('目标资源不存在（HTTP 404），请检查书源目录或书籍路径。');
@@ -707,12 +893,22 @@ export function assertBookFormatMagicBytes(
     throw new Error('下载的书籍文件为空，请检查书源文件是否完整。');
   }
 
-  if (format === 'epub' || format === 'docx') {
+  if (format === 'epub' || format === 'docx' || format === 'cbz') {
     const isZip =
       bytes.byteLength >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b;
     if (!isZip) {
       throw new Error(
         `文件格式校验失败：${format.toUpperCase()} 缺少合法 ZIP 文件头（PK），可能已损坏或返回了错误页面。`
+      );
+    }
+    return;
+  }
+
+  if (format === 'comic') {
+    const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes).trimStart();
+    if (!text.startsWith('{') && !text.startsWith('[')) {
+      throw new Error(
+        '文件格式校验失败：在线漫画清单不是合法 JSON 格式，请检查漫画源地址。'
       );
     }
     return;
@@ -770,6 +966,28 @@ function buildSensitiveList(params: {
   return list;
 }
 
+async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const runners = Array.from(
+    { length: Math.min(Math.max(1, concurrency), items.length) },
+    async () => {
+      while (true) {
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= items.length) break;
+        results[idx] = await worker(items[idx]!);
+      }
+    }
+  );
+  await Promise.all(runners);
+  return results;
+}
+
 export async function fetchCatalog(
   params: FetchBookSourceCatalogParams
 ): Promise<FetchBookSourceCatalogResult> {
@@ -784,10 +1002,14 @@ export async function fetchCatalog(
   );
 
   try {
-    const parsedUrl = assertHttpOrHttpsUrl(
-      normalizeBookSourceCatalogUrl(params.catalogUrl),
-      '书源目录地址'
+    const normalizedCatalogUrl = enhanceMangaDexCatalogUrl(
+      normalizeBookSourceCatalogUrl(params.catalogUrl)
     );
+    const parsedUrl = assertHttpOrHttpsUrl(normalizedCatalogUrl, '书源目录地址');
+    const githubSource = parseGitHubEpubTreeSource(parsedUrl);
+    if (githubSource && params.authType !== 'none') {
+      throw new Error('GitHub 公共 EPUB 书库仅支持匿名访问，请选择「无认证」。');
+    }
     if (params.authType !== 'none') assertBookCredentialTransport(parsedUrl);
     const authHeaders = buildBookSourceAuthHeaders({
       authType: params.authType,
@@ -795,45 +1017,472 @@ export async function fetchCatalog(
       secret: params.secret,
     });
 
-    const response = await fetchFn(parsedUrl.toString(), {
-      method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        ...authHeaders,
-      },
-      signal,
-    });
+    const fetchFeedText = async (
+      targetUrl: string
+    ): Promise<{ text: string; contentType: string | null }> => {
+      const targetParsed = assertHttpOrHttpsUrl(targetUrl, '书源目录地址');
+      const sameOrigin = targetParsed.origin === parsedUrl.origin;
+      const headers: Record<string, string> = {
+        Accept: githubSource
+          ? 'application/vnd.github+json'
+          : 'application/json, application/opds+json, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5',
+        ...(sameOrigin ? authHeaders : {}),
+      };
+      const response = await fetchFn(targetParsed.toString(), {
+        method: 'GET',
+        headers,
+        signal,
+        ...(githubSource ? { credentials: 'omit', redirect: 'error' } : {}),
+      });
+      if (githubSource && (response.redirected || (response.url && response.url !== targetParsed.toString()))) {
+        throw new Error('GitHub 书库目录响应跳转到了其他地址。');
+      }
+      if (githubSource && (response.status === 429 || (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0'))) {
+        throw new Error('GitHub 公共目录的匿名访问达到频率上限，请稍后再试。');
+      }
+      assertHttpResponseOk(response, sameOrigin && params.authType !== 'none');
+      const bytes = await readResponseBytesWithLimit(
+        response,
+        BOOK_SOURCE_MAX_CATALOG_BYTES,
+        '书源目录文件'
+      );
+      const contentType =
+        response.headers && typeof response.headers.get === 'function'
+          ? response.headers.get('content-type')
+          : null;
+      return {
+        text: new TextDecoder('utf-8').decode(bytes),
+        contentType,
+      };
+    };
 
-    assertHttpResponseOk(response);
+    const parseOpdsDocument = (
+      docText: string,
+      docUrl: string,
+      contentType: string | null
+    ): ParsedOpdsFeed | null => {
+      if (looksLikeOpdsXml(docText, contentType)) {
+        return parseOpds12AtomXml(docText, docUrl);
+      }
+      try {
+        const parsedJson: unknown = JSON.parse(docText);
+        if (looksLikeOpds20Json(parsedJson)) {
+          return parseOpds20Json(parsedJson as Record<string, unknown>, docUrl);
+        }
+      } catch {
+        // 非 JSON 忽略
+      }
+      return null;
+    };
 
-    const bytes = await readResponseBytesWithLimit(
-      response,
-      BOOK_SOURCE_MAX_CATALOG_BYTES,
-      '书源目录文件'
-    );
+    const resolveOpdsSubFeeds = async (
+      rootFeed: ParsedOpdsFeed,
+      depth: number
+    ): Promise<{
+      feeds: ParsedOpdsFeed[];
+      fallbackBooks: BookSourceBookItem[];
+    }> => {
+      if (rootFeed.books.length > 0 || depth > 2 || signal.aborted) {
+        return { feeds: [rootFeed], fallbackBooks: [] };
+      }
 
-    const text = new TextDecoder('utf-8').decode(bytes);
+      // 优先解析同源单书存根列表（如 Gutenberg search.opds 中的 /ebooks/<id>.opds），不人为限制本页数量
+      const sameOriginStubs = rootFeed.bookDetailLinks.filter((link) => {
+        try {
+          return new URL(link.href).origin === parsedUrl.origin;
+        } catch {
+          return false;
+        }
+      });
+
+      if (sameOriginStubs.length > 0) {
+        const softDeadlineMs = Math.max(
+          10_000,
+          Math.floor(timeoutMs * OPDS_STUB_SOFT_DEADLINE_RATIO)
+        );
+        const collectedStubs: ParsedOpdsFeed[] = [];
+        const fallbackBooks: BookSourceBookItem[] = [];
+        await runWithConcurrency(
+          sameOriginStubs,
+          OPDS_SUBFEED_CONCURRENCY,
+          async (stub) => {
+            if (signal.aborted) return null;
+            const pastSoftDeadline =
+              collectedStubs.length >= 10 &&
+              Date.now() - startedAt >= softDeadlineMs;
+            if (!pastSoftDeadline) {
+              try {
+                const subDoc = await fetchFeedText(stub.href);
+                const parsedSub = parseOpdsDocument(
+                  subDoc.text,
+                  stub.href,
+                  subDoc.contentType
+                );
+                if (parsedSub && parsedSub.books.length > 0) {
+                  collectedStubs.push(parsedSub);
+                  return parsedSub;
+                }
+              } catch {
+                // 单个存根拉取失败时尝试使用存根元数据兜底
+              }
+            }
+            const synthesized = synthesizeBookFromOpdsStub(stub);
+            if (synthesized) {
+              fallbackBooks.push(synthesized);
+            }
+            return null;
+          }
+        );
+        return collectedStubs.length > 0 || fallbackBooks.length > 0
+          ? { feeds: collectedStubs, fallbackBooks }
+          : { feeds: [rootFeed], fallbackBooks: [] };
+      }
+
+      // 远程搜索请求无匹配结果时，严禁跟随通用推荐/热门导航目录返回无关书籍
+      if (params.isSearchRequest) {
+        return { feeds: [rootFeed], fallbackBooks: [] };
+      }
+
+      // 其次按优先级跟随同源导航目录（最多 2 个子目录，如 Popular / New / All Books）
+      const sameOriginNavs = rootFeed.navigationLinks
+        .filter((link) => {
+          try {
+            return new URL(link.href).origin === parsedUrl.origin;
+          } catch {
+            return false;
+          }
+        })
+        .slice(0, OPDS_MAX_NAV_SUBFEEDS);
+
+      if (sameOriginNavs.length === 0) {
+        return { feeds: [rootFeed], fallbackBooks: [] };
+      }
+
+      const collected: ParsedOpdsFeed[] = [];
+      const collectedFallbacks: BookSourceBookItem[] = [];
+      for (const nav of sameOriginNavs) {
+        if (signal.aborted) break;
+        try {
+          const subDoc = await fetchFeedText(nav.href);
+          const subParsed = parseOpdsDocument(
+            subDoc.text,
+            nav.href,
+            subDoc.contentType
+          );
+          if (!subParsed) continue;
+          if (subParsed.books.length > 0) {
+            collected.push(subParsed);
+            if (subParsed.nextPageUrl && !rootFeed.nextPageUrl) {
+              rootFeed.nextPageUrl = subParsed.nextPageUrl;
+            }
+          } else if (depth < 2) {
+            const nested = await resolveOpdsSubFeeds(subParsed, depth + 1);
+            const withBooks = nested.feeds.filter((f) => f.books.length > 0);
+            if (withBooks.length > 0 || nested.fallbackBooks.length > 0) {
+              collected.push(...withBooks);
+              collectedFallbacks.push(...nested.fallbackBooks);
+              if (subParsed.nextPageUrl && !rootFeed.nextPageUrl) {
+                rootFeed.nextPageUrl = subParsed.nextPageUrl;
+              }
+              break;
+            }
+          }
+        } catch {
+          // 单个子目录失败时优雅继续尝试下一个
+        }
+      }
+
+      return collected.length > 0 || collectedFallbacks.length > 0
+        ? { feeds: collected, fallbackBooks: collectedFallbacks }
+        : { feeds: [rootFeed], fallbackBooks: [] };
+    };
+
+    const autoPrefetchOpdsPages = async (
+      initialCatalog: BookSourceCatalog
+    ): Promise<BookSourceCatalog> => {
+      const targetBooks =
+        params.autoPrefetchTargetBooks ?? OPDS_AUTO_PREFETCH_DEFAULT_BOOKS;
+      if (
+        params.isSearchRequest ||
+        targetBooks <= initialCatalog.books.length ||
+        !initialCatalog.nextPageUrl ||
+        signal.aborted
+      ) {
+        return initialCatalog;
+      }
+
+      const checkSameOrigin = (candidateUrl: string): boolean => {
+        try {
+          return new URL(candidateUrl).origin === parsedUrl.origin;
+        } catch {
+          return false;
+        }
+      };
+
+      if (!checkSameOrigin(initialCatalog.nextPageUrl)) {
+        return initialCatalog;
+      }
+
+      const perPage = Math.max(1, initialCatalog.books.length);
+      const extraPagesNeeded = Math.min(
+        OPDS_AUTO_PREFETCH_MAX_EXTRA_PAGES,
+        Math.ceil((targetBooks - initialCatalog.books.length) / perPage)
+      );
+      if (extraPagesNeeded <= 0) {
+        return initialCatalog;
+      }
+
+      const fetchAndBuildPage = async (
+        pageUrl: string
+      ): Promise<BookSourceCatalog | null> => {
+        if (signal.aborted || !checkSameOrigin(pageUrl)) {
+          return null;
+        }
+        try {
+          const doc = await fetchFeedText(pageUrl);
+          const parsedPage = parseOpdsDocument(
+            doc.text,
+            pageUrl,
+            doc.contentType
+          );
+          if (!parsedPage) return null;
+          return buildCatalogFromOpdsFeeds(parsedPage, [parsedPage]);
+        } catch {
+          return null;
+        }
+      };
+
+      let merged: BookSourceCatalog = initialCatalog;
+
+      // 数字 ?page=N 分页快速并发预取路径（例如 opds.wol.moe/zh_CN/allVisit.xml?page=2）
+      let numericNextPageUrl: URL | null = null;
+      let nextPageNum = NaN;
+      try {
+        const probe = new URL(initialCatalog.nextPageUrl);
+        const rawPage = probe.searchParams.get('page');
+        if (rawPage && /^\d+$/.test(rawPage)) {
+          const parsedNum = Number.parseInt(rawPage, 10);
+          if (Number.isSafeInteger(parsedNum) && parsedNum >= 2) {
+            numericNextPageUrl = probe;
+            nextPageNum = parsedNum;
+          }
+        }
+      } catch {
+        numericNextPageUrl = null;
+      }
+
+      if (numericNextPageUrl && Number.isFinite(nextPageNum)) {
+        const candidateUrls: string[] = [];
+        for (let i = 0; i < extraPagesNeeded; i += 1) {
+          const pageUrlObj = new URL(numericNextPageUrl.toString());
+          pageUrlObj.searchParams.set('page', String(nextPageNum + i));
+          const candidateStr = pageUrlObj.toString();
+          if (!checkSameOrigin(candidateStr)) break;
+          candidateUrls.push(candidateStr);
+        }
+
+        const fetchedPages = await runWithConcurrency(
+          candidateUrls,
+          OPDS_AUTO_PREFETCH_CONCURRENCY,
+          async (pageUrl) => {
+            if (
+              signal.aborted ||
+              Date.now() - startedAt >= OPDS_AUTO_PREFETCH_SOFT_BUDGET_MS
+            ) {
+              return null;
+            }
+            return fetchAndBuildPage(pageUrl);
+          }
+        );
+
+        for (const pageCatalog of fetchedPages) {
+          if (!pageCatalog) {
+            // 保留上一页的 nextPageUrl，便于失败页后续重试
+            break;
+          }
+          if (pageCatalog.books.length === 0) {
+            const { nextPageUrl: _drop, ...rest } = merged;
+            merged = rest;
+            break;
+          }
+          const { catalog: nextMerged, addedCount } = mergeBookSourceCatalogPages(
+            merged,
+            pageCatalog
+          );
+          merged = nextMerged;
+          if (
+            addedCount === 0 ||
+            !merged.nextPageUrl ||
+            merged.books.length >= targetBooks ||
+            !checkSameOrigin(merged.nextPageUrl)
+          ) {
+            break;
+          }
+        }
+        return merged;
+      }
+
+      // 非数字 ?page=N 分页（如游标/offset 翻页）顺序预取兜底
+      for (let i = 0; i < extraPagesNeeded; i += 1) {
+        if (
+          signal.aborted ||
+          Date.now() - startedAt >= OPDS_AUTO_PREFETCH_SOFT_BUDGET_MS ||
+          !merged.nextPageUrl ||
+          merged.books.length >= targetBooks ||
+          !checkSameOrigin(merged.nextPageUrl)
+        ) {
+          break;
+        }
+        const pageCatalog = await fetchAndBuildPage(merged.nextPageUrl);
+        if (!pageCatalog) {
+          break;
+        }
+        if (pageCatalog.books.length === 0) {
+          const { nextPageUrl: _drop, ...rest } = merged;
+          merged = rest;
+          break;
+        }
+        const { catalog: nextMerged, addedCount } = mergeBookSourceCatalogPages(
+          merged,
+          pageCatalog
+        );
+        merged = nextMerged;
+        if (addedCount === 0) {
+          break;
+        }
+      }
+
+      return merged;
+    };
+
+    const { text, contentType } = await fetchFeedText(parsedUrl.toString());
+
+    if (githubSource) {
+      let githubTree: unknown;
+      try {
+        githubTree = JSON.parse(text);
+      } catch {
+        throw new Error('GitHub 书库没有返回可识别的 JSON 目录。');
+      }
+      return {
+        catalog: BookSourceCatalogSchema.parse(parseGitHubEpubTreeCatalog(githubTree, githubSource)),
+        latencyMs: Math.max(0, Date.now() - startedAt),
+      };
+    }
+
+    // 1. 优先识别 OPDS 1.2 Atom XML，若未检出电子书则优雅尝试 RSS/Atom 网络条漫源
+    if (looksLikeOpdsXml(text, contentType) || looksLikeRssOrAtomXml(text, contentType)) {
+      if (looksLikeOpdsXml(text, contentType)) {
+        const rootFeed = parseOpds12AtomXml(text, parsedUrl.toString());
+        const resolved = await resolveOpdsSubFeeds(rootFeed, 0);
+        let rawCatalog = buildCatalogFromOpdsFeeds(
+          rootFeed,
+          resolved.feeds,
+          resolved.fallbackBooks
+        );
+        if (rawCatalog.books.length > 0 || params.isSearchRequest) {
+          if (!params.isSearchRequest && rootFeed.books.length > 0) {
+            rawCatalog = await autoPrefetchOpdsPages(rawCatalog);
+          }
+          const validatedOpds = BookSourceCatalogSchema.parse(rawCatalog);
+          return {
+            catalog: validatedOpds,
+            latencyMs: Math.max(0, Date.now() - startedAt),
+          };
+        }
+      }
+      const rssComicCatalog = parseComicRssOrAtomCatalog(
+        text,
+        parsedUrl.toString()
+      );
+      if (rssComicCatalog && rssComicCatalog.books.length > 0) {
+        const validatedRssComic = BookSourceCatalogSchema.parse(rssComicCatalog);
+        return {
+          catalog: validatedRssComic,
+          latencyMs: Math.max(0, Date.now() - startedAt),
+        };
+      }
+      throw new Error(
+        'OPDS / RSS 目录解析完成，但未发现可直接下载的电子书或漫画图片（请检查具体子目录链接）。'
+      );
+    }
+
+    // 2. JSON 格式：支持晴语 v1、OPDS 2.0、MangaDex API v5、Pepper&Carrot 开源漫画
     let rawJson: unknown;
     try {
       rawJson = JSON.parse(text);
     } catch {
-      throw new Error('书源目录 JSON 解析失败：返回内容不是合法的 JSON 格式。');
+      throw new Error(
+        '书源目录解析失败：返回内容既不是合法 JSON（catalog.json / OPDS 2.0 / MangaDex / Pepper&Carrot），也不是标准 OPDS / RSS XML。'
+      );
     }
 
-    const validated = BookSourceCatalogSchema.safeParse(rawJson);
-    if (!validated.success) {
-      const issueSummary = validated.error.issues
-        .slice(0, 3)
-        .map((issue) => `${issue.path.map(String).join('.') || 'catalog'}: ${issue.message}`)
-        .join('；');
-      throw new Error(`书源目录协议校验失败（需符合协议 v1）：${issueSummary}`);
+    if (looksLikeMangaDexMangaCollection(rawJson)) {
+      const mdCatalog = parseMangaDexCatalog(
+        rawJson as Record<string, unknown>,
+        parsedUrl.toString()
+      );
+      const validatedMd = BookSourceCatalogSchema.parse(mdCatalog);
+      return {
+        catalog: validatedMd,
+        latencyMs: Math.max(0, Date.now() - startedAt),
+      };
     }
 
-    const latencyMs = Math.max(0, Date.now() - startedAt);
-    return {
-      catalog: validated.data,
-      latencyMs,
-    };
+    if (looksLikePepperCarrotEpisodes(rawJson, parsedUrl.toString())) {
+      const pcCatalog = parsePepperCarrotCatalog(
+        rawJson as { name: string; total_pages: number; translated_languages?: string[] }[],
+        parsedUrl.toString()
+      );
+      const validatedPc = BookSourceCatalogSchema.parse(pcCatalog);
+      return {
+        catalog: validatedPc,
+        latencyMs: Math.max(0, Date.now() - startedAt),
+      };
+    }
+
+    const validatedV1 = BookSourceCatalogSchema.safeParse(rawJson);
+    if (validatedV1.success) {
+      return {
+        catalog: validatedV1.data,
+        latencyMs: Math.max(0, Date.now() - startedAt),
+      };
+    }
+
+    if (looksLikeOpds20Json(rawJson)) {
+      const rootOpds2 = parseOpds20Json(
+        rawJson as Record<string, unknown>,
+        parsedUrl.toString()
+      );
+      const resolved = await resolveOpdsSubFeeds(rootOpds2, 0);
+      let rawCatalog = buildCatalogFromOpdsFeeds(
+        rootOpds2,
+        resolved.feeds,
+        resolved.fallbackBooks
+      );
+      if (rawCatalog.books.length === 0 && !params.isSearchRequest) {
+        throw new Error(
+          'OPDS 2.0 目录解析完成，但未发现可直接下载的 EPUB / PDF / TXT 书籍。'
+        );
+      }
+      if (!params.isSearchRequest && rootOpds2.books.length > 0) {
+        rawCatalog = await autoPrefetchOpdsPages(rawCatalog);
+      }
+      const validatedOpds2 = BookSourceCatalogSchema.parse(rawCatalog);
+      return {
+        catalog: validatedOpds2,
+        latencyMs: Math.max(0, Date.now() - startedAt),
+      };
+    }
+
+    const issueSummary = validatedV1.error.issues
+      .slice(0, 3)
+      .map(
+        (issue) =>
+          `${issue.path.map(String).join('.') || 'catalog'}: ${issue.message}`
+      )
+      .join('；');
+    throw new Error(`书源目录协议校验失败（需符合协议 v1）：${issueSummary}`);
   } catch (err) {
     if (isTimedOut()) {
       throw new Error('连接书源目录超时，请检查网络或书源地址是否可达。');
@@ -842,7 +1491,12 @@ export async function fetchCatalog(
       throw new Error('已取消拉取书源目录。');
     }
     const rawMsg = err instanceof Error ? err.message : String(err);
-    throw new Error(sanitizeBookSourceErrorMessage(rawMsg, sensitiveValues));
+    throw new Error(
+      sanitizeBookSourceErrorMessage(
+        formatNetworkFetchError(rawMsg, 'catalog'),
+        sensitiveValues
+      )
+    );
   } finally {
     cleanup();
   }
@@ -915,7 +1569,11 @@ export async function downloadBookBytes(
 ): Promise<DownloadBookBytesResult> {
   const sensitiveValues = buildSensitiveList(params);
   const fetchFn = params.fetchImpl ?? getDefaultFetch();
-  const maxBytes = params.maxBytes ?? BOOK_SOURCE_MAX_BOOK_BYTES;
+  const maxBytes =
+    params.maxBytes ??
+    (params.format === 'cbz'
+      ? BOOK_SOURCE_MAX_COMIC_BYTES
+      : BOOK_SOURCE_MAX_BOOK_BYTES);
   const timeoutMs = params.timeoutMs ?? BOOK_SOURCE_DOWNLOAD_TIMEOUT_MS;
 
   if (
@@ -934,6 +1592,10 @@ export async function downloadBookBytes(
 
   try {
     const parsedUrl = assertHttpOrHttpsUrl(params.url, '书籍下载地址');
+    const githubEpub = params.format === 'epub' && isGitHubEpubBlobUrl(parsedUrl);
+    if (githubEpub && params.authType !== 'none') {
+      throw new Error('GitHub 公共 EPUB 下载仅支持匿名访问。');
+    }
     let shouldForwardAuth = params.authType !== 'none';
     if (shouldForwardAuth && params.catalogUrl?.trim()) {
       const sameOrigin = isSameBookSourceOrigin(
@@ -954,15 +1616,94 @@ export async function downloadBookBytes(
         })
       : {};
 
+    // 在线漫画协议（format === 'comic'）：按来源协议动态生成标准化 ComicVolumeDownloadPayload JSON
+    if (params.format === 'comic') {
+      let payloadObj: unknown | null = null;
+      const isRssVolume = parsedUrl.searchParams.has('lumitalk_rss_mode') ||
+        parsedUrl.searchParams.has('lumitalk_rss_idx');
+      if (isMangaDexApiUrl(parsedUrl.toString()) && /\/manga\/[^/]+\/feed/i.test(parsedUrl.pathname)) {
+        payloadObj = await downloadMangaDexVolumePayload({
+          feedUrl: parsedUrl.toString(),
+          chineseOnly: requiresMangaDexChinese(params.catalogUrl),
+          fetchImpl: fetchFn,
+          signal,
+        });
+      } else if (!isRssVolume && /(^|\.)peppercarrot\.com$/i.test(parsedUrl.hostname)) {
+        const cleanUrl = `${parsedUrl.origin}${parsedUrl.pathname}`;
+        const pcRes = await fetchFn(cleanUrl, {
+          method: 'GET',
+          headers: { Accept: 'application/json', ...authHeaders },
+          signal,
+        });
+        assertHttpResponseOk(pcRes, shouldForwardAuth);
+        const pcBytes = await readResponseBytesWithLimit(
+          pcRes,
+          BOOK_SOURCE_MAX_CATALOG_BYTES,
+          '漫画目录文件',
+          params.onProgress
+        );
+        const episodes = JSON.parse(new TextDecoder('utf-8').decode(pcBytes)) as {
+          name: string;
+          total_pages: number;
+          translated_languages?: string[];
+        }[];
+        payloadObj = buildPepperCarrotVolumePayload(episodes, parsedUrl.toString());
+      } else if (isRssVolume) {
+        const cleanRss = new URL(parsedUrl.toString());
+        cleanRss.searchParams.delete('lumitalk_rss_mode');
+        cleanRss.searchParams.delete('lumitalk_rss_idx');
+        const rssRes = await fetchFn(cleanRss.toString(), {
+          method: 'GET',
+          headers: {
+            Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*',
+            ...authHeaders,
+          },
+          signal,
+        });
+        assertHttpResponseOk(rssRes, shouldForwardAuth);
+        const rssBytes = await readResponseBytesWithLimit(
+          rssRes,
+          BOOK_SOURCE_MAX_CATALOG_BYTES,
+          '漫画订阅源',
+          params.onProgress
+        );
+        const rssText = new TextDecoder('utf-8').decode(rssBytes);
+        payloadObj = buildComicRssVolumePayload(rssText, parsedUrl.toString());
+      }
+
+      if (payloadObj) {
+        const encoded = new TextEncoder().encode(JSON.stringify(payloadObj));
+        params.onProgress?.({
+          loadedBytes: encoded.byteLength,
+          totalBytes: encoded.byteLength,
+          ratio: 1,
+        });
+        const sha256 = await computeSha256Hex(encoded);
+        return { bytes: encoded, sha256 };
+      }
+    }
+
     const response = await fetchFn(parsedUrl.toString(), {
       method: 'GET',
       headers: {
         ...authHeaders,
+        ...(githubEpub ? { Accept: 'application/vnd.github.raw+json' } : {}),
       },
       signal,
+      ...(githubEpub ? { credentials: 'omit', redirect: 'error' } : {}),
     });
 
-    assertHttpResponseOk(response);
+    if (githubEpub && (response.redirected || (response.url && response.url !== parsedUrl.toString()))) {
+      throw new Error('GitHub 书籍下载响应跳转到了其他地址。');
+    }
+    if (githubEpub && (response.status === 429 ||
+      (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0'))) {
+      throw new Error('GitHub 匿名访问已达到频率上限，请稍后再试。');
+    }
+    if (response.status === 202) {
+      throw new Error('书籍文件正在由书源生成，请稍后再试。');
+    }
+    assertHttpResponseOk(response, shouldForwardAuth);
 
     const contentType =
       response.headers && typeof response.headers.get === 'function'
@@ -998,10 +1739,87 @@ export async function downloadBookBytes(
       throw new Error('已取消下载书籍文件。');
     }
     const rawMsg = err instanceof Error ? err.message : String(err);
-    throw new Error(sanitizeBookSourceErrorMessage(rawMsg, sensitiveValues));
+    throw new Error(
+      sanitizeBookSourceErrorMessage(
+        formatNetworkFetchError(rawMsg, 'download'),
+        sensitiveValues
+      )
+    );
   } finally {
     cleanup();
   }
+}
+
+export function buildOpdsSearchUrl(
+  searchUrlTemplate: string,
+  query: string,
+  catalogUrl: string
+): string {
+  const cleanQuery = query.trim();
+  if (!cleanQuery) {
+    throw new Error('请输入要搜索的关键词。');
+  }
+  const trimmedTemplate = searchUrlTemplate.trim();
+  if (!trimmedTemplate || !/\{searchTerms\}/i.test(trimmedTemplate)) {
+    throw new Error('当前书源不支持远程搜索模板。');
+  }
+  const rawUrl = trimmedTemplate.replace(
+    /\{searchTerms\}/gi,
+    encodeURIComponent(cleanQuery)
+  );
+  assertNoTraversal(rawUrl, '书源搜索地址');
+  const parsed = assertHttpOrHttpsUrl(rawUrl, '书源搜索地址');
+  if (hasSensitiveCredentialsInUrl(parsed.toString())) {
+    throw new Error('书源搜索地址禁止包含账号或敏感查询凭证。');
+  }
+  if (!isSameBookSourceOrigin(catalogUrl, parsed.toString())) {
+    throw new Error('出于安全限制，书源远程搜索仅允许访问与书源目录同源的地址。');
+  }
+  return parsed.toString();
+}
+
+export async function fetchNextCatalogPage(
+  params: FetchNextCatalogPageParams
+): Promise<FetchBookSourceCatalogResult> {
+  assertNoTraversal(params.nextPageUrl, '分页下一页地址');
+  const nextParsed = assertHttpOrHttpsUrl(params.nextPageUrl, '分页下一页地址');
+  if (hasSensitiveCredentialsInUrl(nextParsed.toString())) {
+    throw new Error('分页下一页地址禁止包含账号或敏感查询凭证。');
+  }
+  if (!isSameBookSourceOrigin(params.catalogUrl, nextParsed.toString())) {
+    throw new Error('出于安全限制，OPDS 分页翻页仅允许访问与原书源同源的链接。');
+  }
+  return fetchCatalog({
+    catalogUrl: nextParsed.toString(),
+    authType: params.authType,
+    username: params.username,
+    secret: params.secret,
+    timeoutMs: params.timeoutMs,
+    signal: params.signal,
+    fetchImpl: params.fetchImpl,
+    autoPrefetchTargetBooks: OPDS_AUTO_PREFETCH_NEXT_BATCH_BOOKS,
+  });
+}
+
+export async function searchOpdsCatalog(
+  params: SearchOpdsCatalogParams
+): Promise<FetchBookSourceCatalogResult> {
+  const searchUrl = buildOpdsSearchUrl(
+    params.searchUrlTemplate,
+    params.query,
+    params.catalogUrl
+  );
+  return fetchCatalog({
+    catalogUrl: searchUrl,
+    authType: params.authType,
+    username: params.username,
+    secret: params.secret,
+    timeoutMs: params.timeoutMs,
+    signal: params.signal,
+    fetchImpl: params.fetchImpl,
+    isSearchRequest: true,
+    autoPrefetchTargetBooks: 0,
+  });
 }
 
 export interface BookSourceClient {
@@ -1010,14 +1828,25 @@ export interface BookSourceClient {
     basePath: string,
     bookPath: string
   ): string;
+  resolveBookItemDownloadUrl(
+    catalogUrl: string,
+    catalog: Pick<BookSourceCatalog, 'basePath'>,
+    book: Pick<BookSourceBookItem, 'path' | 'downloadUrl'>
+  ): string;
   resolveBookCoverUrl(
     catalogUrl: string,
-    book: Pick<BookSourceBookItem, 'code' | 'coverPath' | 'coverSha256'>,
+    book: Pick<BookSourceBookItem, 'code' | 'coverPath' | 'coverSha256' | 'coverUrl'>,
     catalog?: Pick<BookSourceCatalog, 'coversBasePath'>,
     coversIndex?: BookSourceCoversIndex | null
   ): string | null;
   fetchCatalog(
     params: Omit<FetchBookSourceCatalogParams, 'fetchImpl'>
+  ): Promise<FetchBookSourceCatalogResult>;
+  fetchNextCatalogPage(
+    params: Omit<FetchNextCatalogPageParams, 'fetchImpl'>
+  ): Promise<FetchBookSourceCatalogResult>;
+  searchOpdsCatalog(
+    params: Omit<SearchOpdsCatalogParams, 'fetchImpl'>
   ): Promise<FetchBookSourceCatalogResult>;
   fetchCoversIndex(
     params: Omit<FetchBookSourceCoversIndexParams, 'fetchImpl'>
@@ -1033,8 +1862,12 @@ export function createBookSourceClient(options?: {
   const fetchImpl = options?.fetchImpl;
   return {
     resolveBookDownloadUrl,
+    resolveBookItemDownloadUrl,
     resolveBookCoverUrl,
     fetchCatalog: (params) => fetchCatalog({ ...params, fetchImpl }),
+    fetchNextCatalogPage: (params) =>
+      fetchNextCatalogPage({ ...params, fetchImpl }),
+    searchOpdsCatalog: (params) => searchOpdsCatalog({ ...params, fetchImpl }),
     fetchCoversIndex: (params) => fetchCoversIndex({ ...params, fetchImpl }),
     downloadBookBytes: (params) => downloadBookBytes({ ...params, fetchImpl }),
   };
