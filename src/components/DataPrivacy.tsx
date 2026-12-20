@@ -1,0 +1,178 @@
+import { useState } from 'react';
+import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useAppStore } from '../state/useAppStore';
+import { ChatIcon, ChevronIcon, LockIcon } from './Icons';
+import { appVersion, ContentReport, openProjectPage } from './ContentReport';
+import { runtimeLicenses } from '../content/runtimeLicenses';
+import { privacyUrl, releasesUrl } from '../platform/contentReport';
+import { SheetModal } from './ScreenShell';
+
+const practices = [
+  ['谁提供晴语', '晴语 LumiTalk 由 GitHub 项目 maobukeai/lumitalk 维护。晴语没有云端账号，不接入广告或行为分析。可在项目 Issues 询问隐私问题，请勿公开个人资料。'],
+  ['通话和麦克风', '接通后，实时音频、场景和获准使用的书摘会发给语音服务，默认是 Google Gemini Live。自定义中转也会收到音频、文字和凭证，请只连接可信地址。静音暂停发送麦克风音频，挂断会关闭连接。'],
+  ['文字与复盘', '你主动使用在线提炼、问答、建议或复盘时，相关文字会发给配置的文字服务。使用前请检查服务商、选中的内容和额度。请避免输入密码、联系方式或他人隐私。'],
+  ['图书与朗读', '连接在线书源时，书源服务器会收到目录和图书请求。导入本地文件时默认只在设备处理。自选封面生成本机缩略图，导出的备份会包含这张图。选择在线朗读时，获准使用的朗读文字会发给 Google。仅本机材料需安装离线音色，跟读转写受设备支持情况限制。'],
+  ['批注与记录', '语音检索是否使用个人批注，可在语音设置中选择。手账、阅读进度、通话记录和录音存在本机。在「声音与朗读」中关闭「保存通话原声」，之后的通话只保留文字。自行导出的文件可能包含私密内容。'],
+  ['连接凭证', Platform.OS === 'web'
+    ? '网页端的密钥和书源凭证只保留在本次会话内。刷新后需重新填写。请在共用设备上清除网站数据。'
+    : 'AI 密钥和书源凭证存入设备安全存储。要移除这些凭证，请分别在语音、文字和书源设置里断开或清除。'],
+  ['保存与删除', '学习数据留在本机，直到你清除、覆盖或移除应用数据。未加密的导出文件由你保管。清除本机记录不会删除已导出文件、服务商记录、密钥和书源连接。'],
+  ['第三方服务', '连接会向所选服务发送网络请求，包括 IP 地址和必要的验证信息。请只使用可信的加密连接。服务商按各自政策处理和保存数据。请勿使用不宜外传的材料。'],
+  ['内容反馈', '反馈由你主动发起。打开 GitHub 时仅预填功能、问题类别和版本。提交的反馈与 GitHub 账号会公开显示。'],
+];
+
+export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
+  const reset = useAppStore(s => s.resetLearningData);
+  const [panel, setPanel] = useState<'details' | 'erase' | 'report' | 'licenses' | null>(null);
+  const [license, setLicense] = useState<number | null>(null);
+  const [confirmation, setConfirmation] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const visit = (url: string) => {
+    setMessage('');
+    void openProjectPage(url).catch(() => setMessage('浏览器暂时不可用，请稍后重试。'));
+  };
+  const ready = confirmation.trim() === '清除' && !busy;
+  const close = () => {
+    if (busy) return;
+    setLicense(null);
+    setConfirmation('');
+    setMessage('');
+    setPanel(null);
+  };
+  const erase = async () => {
+    if (!ready) return;
+    setBusy(true);
+    try {
+      const outcome = await reset();
+      if (outcome === 'cleared') {
+        setConfirmation('');
+        setMessage('');
+        setPanel(null);
+        onCleared();
+      } else {
+        setMessage(outcome === 'partial' ? '学习记录已移除，部分本机缓存未能清除。请重试。' : '清除未完成，请检查存储空间后重试。');
+      }
+    } catch {
+      setMessage('清除未完成，请稍后重试。');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <View style={s.card}>
+        <Pressable accessibilityRole="button" accessibilityLabel="查看隐私政策" onPress={() => setPanel('details')}
+          style={({pressed}) => [s.row, pressed && s.pressed]}>
+          <View style={s.badge}><LockIcon size={19} color="#15604C" /></View>
+          <View style={s.copy}>
+            <Text style={s.title}>隐私政策</Text>
+            <Text style={s.detail}>语音、书籍和密钥如何使用</Text>
+          </View>
+          <ChevronIcon size={16} color="#6A756E"/>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="反馈 AI 内容" onPress={() => setPanel('report')}
+          style={({pressed}) => [s.row, s.erase, pressed && s.pressed]}>
+          <View style={[s.badge, s.warm]}><ChatIcon size={19} color="#9B4523"/></View>
+          <View style={s.copy}>
+            <Text style={s.title}>反馈 AI 内容</Text>
+            <Text style={s.detail}>标记不当、危险或失实的回复</Text>
+          </View>
+          <ChevronIcon size={16} color="#6A756E"/>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="清除本机学习记录" onPress={() => setPanel('erase')}
+          style={({pressed}) => [s.row, s.erase, pressed && s.pressed]}>
+          <Text style={s.destructive}>清除本机学习记录</Text>
+          <ChevronIcon size={15} color="#AD4730"/>
+        </Pressable>
+      </View>
+      <View style={s.footer}>
+        <Text selectable style={s.detail}>晴语 {appVersion ? 'v' + appVersion : ''}</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="查看第三方许可" onPress={() => setPanel('licenses')} style={s.link}>
+          <Text style={s.linkText}>第三方许可</Text>
+        </Pressable>
+        <Pressable accessibilityRole="link" accessibilityLabel="在 GitHub 查看版本更新" onPress={() => visit(releasesUrl)} style={s.link}>
+          <Text style={s.linkText}>查看更新</Text><ChevronIcon size={14} color="#16614F"/>
+        </Pressable>
+        {panel === null && !!message && <Text accessibilityRole="alert" style={s.destructive}>{message}</Text>}
+      </View>
+      <SheetModal visible={panel === 'licenses'} title="第三方许可" onClose={close}
+        subtitle="感谢这些开源项目。点开条目查看包名、版本和许可原文。">
+        {panel === 'licenses' && runtimeLicenses.map(({ names, text }, i) => {
+          const open = license === i;
+          const first = names[0]?.replace(/@[^@]+$/, '');
+          const label = names.length > 1 ? first + ' 等 ' + names.length + ' 项' : first;
+          return <View key={names.join('-')} style={s.license}>
+            <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }}
+              onPress={() => setLicense(open ? null : i)} style={s.row}>
+              <Text style={[s.title, s.copy]}>{label}</Text>
+              <Text style={s.linkText}>{open ? '收起' : '查看'}</Text>
+            </Pressable>
+            {open && <View style={s.section}>
+              <Text selectable style={s.detail}>{names.join('  ·  ')}</Text>
+              <Text selectable style={s.body}>{text}</Text>
+            </View>}
+          </View>;
+        })}
+      </SheetModal>
+      <SheetModal visible={panel === 'report'} title="反馈 AI 内容" onClose={close}>
+        {panel === 'report' && <ContentReport expanded/>}
+      </SheetModal>
+      <SheetModal visible={panel === 'details'} title="晴语隐私政策" onClose={close}>
+        {practices.map(([heading, body]) => (
+          <View key={heading} style={s.section}>
+            <Text accessibilityRole="header" style={s.title}>{heading}</Text>
+            <Text style={s.body}>{body}</Text>
+          </View>
+        ))}
+        <Pressable accessibilityRole="link" style={s.link} onPress={() => visit(privacyUrl)}>
+          <Text style={s.linkText}>在 GitHub 查看完整隐私政策</Text><ChevronIcon color="#16614F" size={16}/>
+        </Pressable>
+        {!!message && <Text accessibilityRole="alert" style={s.destructive}>{message}</Text>}
+      </SheetModal>
+      <SheetModal visible={panel === 'erase'} title="清除本机学习记录？" onClose={close}>
+        <View style={s.section}>
+          <Text style={s.body}>将删除导入的书、自选封面、阅读进度、笔记、收藏、兴趣、对话与录音、练习记录、人物档案、打卡和手账。此操作无法撤销。</Text>
+          <Text style={s.body}>保留内置精读、个人设置、AI 密钥、书源连接和目录。原始文档、已导出的备份和其他设备不受影响。</Text>
+          <Text style={s.title}>输入「清除」确认</Text>
+          <TextInput accessibilityLabel="确认清除学习记录" placeholder="清除" placeholderTextColor="#7E817E"
+            autoComplete="off" autoCorrect={false} editable={!busy} value={confirmation}
+            onChangeText={setConfirmation} style={s.input}/>
+          {!!message && <Text accessibilityRole="alert" style={s.destructive}>{message}</Text>}
+          <View style={s.buttons}>
+            <Pressable accessibilityRole="button" onPress={close} disabled={busy} style={s.cancel}><Text style={s.title}>取消</Text></Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="永久清除" disabled={!ready}
+              onPress={() => void erase()} style={[s.confirm, !ready && s.disabled]}>
+              <Text style={s.confirmText}>{busy ? '正在清除…' : '永久清除'}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </SheetModal>
+    </>
+  );
+}
+
+const s = StyleSheet.create({
+  card: { borderRadius: 21, backgroundColor: '#FFFFFFEC', paddingHorizontal: 17 },
+  row: { minHeight: 56, flexDirection:'row', alignItems:'center', paddingVertical: 13, gap: 12 },
+  badge: { borderRadius: 14, width: 38, height: 38, backgroundColor: '#E0F1E8', justifyContent:'center', alignItems:'center' },
+  copy: { flex:1, gap:3 },
+  license: { borderBottomWidth: 1, borderBottomColor:'#E7ECE7' },
+  warm: { backgroundColor: '#FFEAD9' },
+  footer: { flexDirection:'row', flexWrap:'wrap', gap:8, alignItems:'center', justifyContent:'space-between', paddingHorizontal:8 },
+  link: { flexDirection:'row', alignItems:'center', minHeight:44, gap:4 },
+  linkText: { color:'#16614F', fontSize:14, fontWeight:'600' },
+  title: { fontSize:15, fontWeight:'600', color:'#1A352D' },
+  detail: { color: '#54655D', fontSize:13 },
+  erase: { borderTopWidth:1, borderColor:'#E7ECE7', justifyContent:'space-between' },
+  destructive: { color: '#A13D29', fontSize:14, fontWeight:'600', lineHeight:21 },
+  section: { gap:9, marginBottom:18 },
+  body: { fontSize:14, lineHeight:23, color:'#465850' },
+  input: { fontSize:16, color:'#192F28', borderWidth:1, borderColor:'#E2DED7', borderRadius:14, minHeight:50, paddingHorizontal:14, marginBottom:6 },
+  buttons: { flexDirection:'row', gap:10 },
+  cancel: { minHeight:48, borderRadius:15, flex:1, alignItems:'center', justifyContent:'center', backgroundColor:'#F3F3EF' },
+  confirm: { minHeight:48, borderRadius:15, flex:1, alignItems:'center', justifyContent:'center', backgroundColor:'#AC422D' },
+  confirmText: { fontWeight:'600', color:'white', fontSize:15 },
+  pressed: { opacity:.7 },
+  disabled: { opacity:.5 },
+});

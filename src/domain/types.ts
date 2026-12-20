@@ -1,0 +1,1001 @@
+/**
+ * 晴语（LumiTalk）v2.2 领域核心类型定义
+ * 纯 TypeScript，严禁引入 React / React Native / SQLite / 网络实现。
+ */
+
+// ---------------------------------------------------------------------------
+// 1. 6 维能力体系与基础枚举
+// ---------------------------------------------------------------------------
+
+export const DIMENSIONS = [
+  'sunshine',
+  'expression',
+  'empathy',
+  'cognition',
+  'charm',
+  'care',
+] as const;
+
+export type Dimension = (typeof DIMENSIONS)[number];
+
+export interface DimensionMeta {
+  readonly key: Dimension;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly description: string;
+}
+
+export const DIMENSION_META: Record<Dimension, DimensionMeta> = {
+  sunshine: {
+    key: 'sunshine',
+    label: '阳光心态',
+    shortLabel: '阳光',
+    description: '每天阳光乐观、精力与情绪稳定',
+  },
+  expression: {
+    key: 'expression',
+    label: '表达逻辑',
+    shortLabel: '表达',
+    description: '说话能力、条理清晰、表达节奏',
+  },
+  empathy: {
+    key: 'empathy',
+    label: '共情情商',
+    shortLabel: '共情',
+    description: '情商、日常沟通、倾听与边界',
+  },
+  cognition: {
+    key: 'cognition',
+    label: '认知洞察',
+    shortLabel: '认知',
+    description: '提高认知能力、实用心理学',
+  },
+  charm: {
+    key: 'charm',
+    label: '魅力互动',
+    shortLabel: '魅力',
+    description: '自然吸引、具体细节夸赞与松弛感',
+  },
+  care: {
+    key: 'care',
+    label: '用心照顾',
+    shortLabel: '照顾',
+    description: '照顾人的能力、细心与体贴',
+  },
+};
+
+/** 本地自然日 YYYY-MM-DD */
+export type LocalDateString = string;
+
+/** ISO-8601 UTC 时间戳 */
+export type IsoUtcString = string;
+
+/** 5 档情绪评分：1 低落 → 5 晴朗 */
+export type MoodScore = 1 | 2 | 3 | 4 | 5;
+
+export const CHECKIN_TASK_SLOTS = ['energy', 'action', 'gratitude'] as const;
+export type CheckinTaskSlot = (typeof CHECKIN_TASK_SLOTS)[number];
+
+export const REWARD_SOURCE_TYPES = [
+  'checkin',
+  'thought',
+  'scenario',
+  'card',
+  'knowledge',
+  'quiz',
+  'roleplay',
+  'voice_session',
+  'care_log',
+] as const;
+export type RewardSourceType = (typeof REWARD_SOURCE_TYPES)[number];
+
+export const CURRICULUM_ITEM_TYPES = ['scenario', 'card'] as const;
+export type CurriculumItemType = (typeof CURRICULUM_ITEM_TYPES)[number];
+
+export const CURRICULUM_STATUSES = [
+  'not_started',
+  'in_progress',
+  'completed',
+] as const;
+export type CurriculumStatus = (typeof CURRICULUM_STATUSES)[number];
+
+export const IMPORTANT_DATE_KINDS = ['once', 'annual'] as const;
+export type ImportantDateKind = (typeof IMPORTANT_DATE_KINDS)[number];
+
+export const CARE_NOTE_TYPES = ['detail', 'action', 'review'] as const;
+export type CareNoteType = (typeof CARE_NOTE_TYPES)[number];
+
+export const COACH_SESSION_MODES = ['roleplay', 'advisor'] as const;
+export type CoachSessionMode = (typeof COACH_SESSION_MODES)[number];
+
+export const COACH_SESSION_STATUSES = [
+  'active',
+  'pending_review',
+  'reviewed',
+  'pending_advice',
+  'answered',
+] as const;
+export type CoachSessionStatus = (typeof COACH_SESSION_STATUSES)[number];
+
+export const CHAT_ROLES = ['user', 'assistant'] as const;
+export type ChatRole = (typeof CHAT_ROLES)[number];
+
+export const KNOWLEDGE_SOURCES = ['builtin', 'user'] as const;
+export type KnowledgeSource = (typeof KNOWLEDGE_SOURCES)[number];
+
+export const MASTERY_LEVELS = ['new', 'learning', 'review', 'mastered'] as const;
+export type MasteryLevel = (typeof MASTERY_LEVELS)[number];
+
+export const VOICE_MODES = ['kb_rag', 'doc_quiz', 'free_talk'] as const;
+export type VoiceMode = (typeof VOICE_MODES)[number];
+
+export const VOICE_CONVERSATION_TOPIC_IDS = [
+  'free_chat',
+  'icebreaker',
+  'dating_coffee',
+  'work_prep',
+  'gentle_refusal',
+  'comfort_empathy',
+] as const;
+
+export type VoiceConversationTopicId =
+  (typeof VOICE_CONVERSATION_TOPIC_IDS)[number];
+
+export interface VoiceConversationTopic {
+  readonly id: VoiceConversationTopicId;
+  readonly title: string;
+  readonly shortLabel: string;
+  readonly openingPrompt: string;
+  readonly coachingFocus: string;
+}
+
+export const VOICE_TRANSPORTS = [
+  'gemini_live',
+  'turn_audio',
+  'device_speech',
+] as const;
+export type VoiceTransport = (typeof VOICE_TRANSPORTS)[number];
+
+export const VOICE_AUDIO_MIME_TYPES = [
+  'audio/pcm',
+  'audio/wav',
+  'audio/mp4',
+  'audio/m4a',
+  'audio/aac',
+  'audio/webm',
+  'audio/mpeg',
+] as const;
+export type VoiceAudioMimeType = (typeof VOICE_AUDIO_MIME_TYPES)[number];
+
+export type VoiceChannelPreference = 'auto' | VoiceTransport;
+
+export const GEMINI_LIVE_VOICE_NAMES = [
+  'Aoede',
+  'Kore',
+  'Puck',
+  'Charon',
+  'Fenrir',
+] as const;
+export type GeminiLiveVoiceName = (typeof GEMINI_LIVE_VOICE_NAMES)[number];
+
+export const VOICE_SESSION_STATUSES = [
+  'active',
+  'pending_review',
+  'reviewed',
+] as const;
+export type VoiceSessionStatus = (typeof VOICE_SESSION_STATUSES)[number];
+
+export const SCENARIO_OPTION_QUALITIES = ['optimal', 'good', 'risky'] as const;
+export type ScenarioOptionQuality = (typeof SCENARIO_OPTION_QUALITIES)[number];
+
+export const QUIZ_QUESTION_TYPES = ['open', 'choice'] as const;
+export type QuizQuestionType = (typeof QUIZ_QUESTION_TYPES)[number];
+
+export const ENDPOINT_CAPABILITIES = [
+  'text',
+  'gemini_live',
+  'turn_audio',
+] as const;
+export type EndpointCapability = (typeof ENDPOINT_CAPABILITIES)[number];
+
+export const CONTENT_GENERATION_SOURCES = ['ai', 'offline_rule'] as const;
+export type ContentGenerationSource =
+  (typeof CONTENT_GENERATION_SOURCES)[number];
+
+export const DOCUMENT_IMPORT_SOURCE_MODES = [
+  'ai',
+  'offline_rule',
+  'mixed',
+] as const;
+export type DocumentImportSourceMode =
+  (typeof DOCUMENT_IMPORT_SOURCE_MODES)[number];
+
+// ---------------------------------------------------------------------------
+// 2. 结构化值对象
+// ---------------------------------------------------------------------------
+
+export interface DailyTaskSlotState {
+  completed: boolean;
+  completedAt?: IsoUtcString | null;
+  actionId?: string | null;
+  title?: string | null;
+  dimension?: Dimension | null;
+}
+
+export interface DailyTasksPayload {
+  energy: DailyTaskSlotState;
+  action: DailyTaskSlotState;
+  gratitude: DailyTaskSlotState;
+  shownActionIds: string[];
+}
+
+export interface OnceImportantDate {
+  id: string;
+  label: string;
+  kind: 'once';
+  /** YYYY-MM-DD */
+  date: LocalDateString;
+}
+
+export interface AnnualImportantDate {
+  id: string;
+  label: string;
+  kind: 'annual';
+  /** MM-DD */
+  monthDay: string;
+}
+
+export type ImportantDate = OnceImportantDate | AnnualImportantDate;
+
+export interface ProsodyMetrics {
+  /** 语速（字/分） */
+  wordsPerMin: number;
+  /** 停顿与节奏反馈 */
+  pauseNote: string;
+  /** 口头禅/填充词计数 */
+  fillerCount: number;
+  /** 松弛度评分（1-5） */
+  relaxationScore: number;
+}
+
+export interface VoiceTranscriptToolCallMeta {
+  id?: string;
+  name: 'search_knowledge_base' | 'update_mastery';
+  args?: Record<string, unknown>;
+  summary?: string;
+  citedKnowledgeIds?: string[];
+}
+
+export interface VoiceTranscriptEntry {
+  role: ChatRole;
+  /** 只有确定由键盘提交的内容才标记。旧记录保持兼容。 */
+  inputSource?: 'typed';
+  text: string;
+  timestamp?: IsoUtcString;
+  toolCall?: VoiceTranscriptToolCallMeta;
+  /** 对话过程中 AI 实时指出的表达/语气/情商改进提示 */
+  coachingTip?: string;
+  /** 录制的原声音频 URI（Web 为压缩音频 Data URL 或 Blob URL；原生为 file://...） */
+  audioUri?: string;
+  /** 录音时长（单位秒，四舍五入至少 1 秒） */
+  audioDurationSec?: number;
+  /** 录音音频 MIME 类型 */
+  audioMimeType?: VoiceAudioMimeType;
+}
+
+export interface RoleplayScores {
+  /** 1..5 */
+  empathy: number;
+  /** 1..5 */
+  relaxation: number;
+  /** 1..5 */
+  clarity: number;
+  /** 1..5 */
+  boundary: number;
+}
+
+export interface RoleplayRewrite {
+  original: string;
+  improved: string;
+  reason: string;
+}
+
+export interface RoleplayReview {
+  scores: RoleplayScores;
+  highlights: string[];
+  rewrites: RoleplayRewrite[];
+  recommendedKnowledgeId?: string | null;
+  recommendedReason?: string | null;
+  source?: ContentGenerationSource;
+  fallbackReason?: string | null;
+}
+
+export interface AdvisorReplies {
+  steady: string;
+  playful: string;
+  boundary: string;
+}
+
+export interface AdvisorResult {
+  citedKnowledgeIds: string[];
+  facts: string[];
+  inferences: string[];
+  replies: AdvisorReplies;
+  psychologyNote: string;
+  nextSignals: string;
+  source?: ContentGenerationSource;
+  fallbackReason?: string | null;
+}
+
+export interface KnowledgeDraft {
+  title: string;
+  dimension: Dimension;
+  sourceLabel: string;
+  summary: string;
+  coreMechanism: string;
+  commonPitfall: string;
+  mantra: string;
+  exampleDialogue: string;
+  userNote?: string;
+}
+
+/** 抽查评语与进阶示范推荐长度上限（供引擎按上限安全截断，满足 QuizEvaluationSchema 严格校验） */
+export const QUIZ_EVAL_LIMITS = {
+  highlightMax: 300,
+  improvedMax: 600,
+} as const;
+
+export interface QuizEvaluation {
+  passed: boolean;
+  matchedPoints: string[];
+  /** 亮点点评（引擎按 QUIZ_EVAL_LIMITS.highlightMax=300 安全截断，Schema 严格上限 500 字） */
+  highlight: string;
+  /** 进阶示范表达（引擎按 QUIZ_EVAL_LIMITS.improvedMax=600 安全截断，Schema 严格上限 600 字） */
+  improved: string;
+  source?: ContentGenerationSource;
+  inconclusive?: boolean;
+  fallbackReason?: string | null;
+  alreadyAdvancedToday?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// 3. 11 张业务表对应实体类型（严格对齐 v2.0 规格第 4.1 节）
+// ---------------------------------------------------------------------------
+
+/** 表 1：daily_checkins */
+export interface DailyCheckin {
+  date: LocalDateString;
+  mood: MoodScore | null;
+  tasks: DailyTasksPayload;
+  goodThings: string[];
+  updatedAt: IsoUtcString;
+}
+
+/** 表 2：thought_records */
+export interface ThoughtRecord {
+  id: string;
+  date: LocalDateString;
+  fact: string;
+  feeling: string;
+  assumption: string;
+  actionableStep: string;
+  createdAt: IsoUtcString;
+}
+
+/** 表 3：reward_events */
+export interface RewardEvent {
+  eventKey: string;
+  sourceType: RewardSourceType;
+  sourceId: string;
+  createdAt: IsoUtcString;
+}
+
+/** 表 4：xp_ledger */
+export interface XpLedgerEntry {
+  id: string;
+  eventKey: string;
+  dimension: Dimension;
+  /** 必须 > 0 */
+  delta: number;
+}
+
+/** 表 5：curriculum_progress */
+export interface CurriculumProgress {
+  itemId: string;
+  itemType: CurriculumItemType;
+  status: CurriculumStatus;
+  attempts: number;
+  activeAttemptId: string | null;
+  lastChoicePath: string[];
+  bookmarked: boolean;
+  updatedAt: IsoUtcString;
+}
+
+/** 表 6：care_profiles */
+export interface CareProfile {
+  id: string;
+  nickname: string;
+  relationship: string;
+  likes: string;
+  dislikesTaboos: string;
+  careDetails: string;
+  recentEvents: string;
+  importantDates: ImportantDate[];
+  archived: boolean;
+  updatedAt: IsoUtcString;
+}
+
+/** 表 7：care_notes */
+export interface CareNote {
+  id: string;
+  profileId: string;
+  noteType: CareNoteType;
+  content: string;
+  createdAt: IsoUtcString;
+}
+
+/** 表 8：coach_sessions */
+export interface CoachSession {
+  id: string;
+  mode: CoachSessionMode;
+  presetId: string | null;
+  title: string;
+  profileId: string | null;
+  isOffline: boolean;
+  endpointId: string | null;
+  context: Record<string, unknown> | null;
+  status: CoachSessionStatus;
+  review: RoleplayReview | null;
+  createdAt: IsoUtcString;
+  updatedAt: IsoUtcString;
+}
+
+/** 表 9：coach_messages */
+export interface CoachMessage {
+  id: string;
+  sessionId: string;
+  turnId: string;
+  seq: number;
+  role: ChatRole;
+  content: string;
+  structured: AdvisorResult | Record<string, unknown> | null;
+  createdAt: IsoUtcString;
+}
+
+/** 表 10：knowledge_items */
+export interface KnowledgeItem {
+  id: string;
+  title: string;
+  dimension: Dimension;
+  source: KnowledgeSource;
+  sourceLabel: string;
+  summary: string;
+  coreMechanism: string;
+  commonPitfall: string;
+  mantra: string;
+  exampleDialogue: string;
+  userNote: string;
+  mastery: MasteryLevel;
+  nextReviewAt: LocalDateString | null;
+  reviewCount: number;
+  bookmarked: boolean;
+  createdAt: IsoUtcString;
+  updatedAt: IsoUtcString;
+  /** 完整未截断原文（v2 新增，默认 ''） */
+  rawSourceText?: string;
+  /** 同文档/同书分章多卡共享分组 ID（v2 新增，默认 null） */
+  sourceGroupId?: string | null;
+  /** 章节标题（v2 新增，默认 ''） */
+  sectionTitle?: string;
+  /** 章节序号（v2 新增，默认 0） */
+  sectionIndex?: number;
+  /** 规范化原文内容哈希，用于重复导入提醒（v2 新增，默认 null） */
+  contentHash?: string | null;
+  /** 最近一次推进掌握度的本地自然日 YYYY-MM-DD（v2 新增，默认 null） */
+  lastReviewedDate?: LocalDateString | null;
+  /** 是否仅限本机使用（v3 新增，默认 false）；为 true 时严禁发送给任何在线模型 */
+  localOnly?: boolean;
+  /** 所属图书 ID（v4 新增，默认 null），如 'book-nvc' 或 'book-user-xxx' */
+  bookId?: string | null;
+  /** 所属图书书名（v4 新增，默认 ''），如 '非暴力沟通' */
+  bookTitle?: string;
+  /** 作者或精读署名（v4 新增，默认 ''） */
+  bookAuthor?: string;
+  /** 书封主色 hex（v4 新增，默认 ''） */
+  bookCoverColor?: string;
+  /** 真实章节 ID（v4 新增，默认 null），长章节拆成多张卡时共享同一 chapterId */
+  chapterId?: string | null;
+  /** 真实 1-based 章节序号（v4 新增，默认 0） */
+  chapterIndex?: number;
+  /** 真实章节标题（v4 新增，默认 ''），如 '第一章 · 区分观察与评论' */
+  chapterTitle?: string;
+  /** 生活案例（v4 新增，默认 ''，<= 800 字） */
+  lifeCase?: string;
+  /** Set only after the model returned validated study notes. Missing on legacy imports. */
+  aiRefinedAt?: IsoUtcString;
+}
+
+/** 表 11：voice_sessions */
+export interface VoiceSession {
+  id: string;
+  voiceMode: VoiceMode;
+  transport: VoiceTransport;
+  endpointId: string | null;
+  loadedKnowledgeIds: string[];
+  citedKnowledgeIds: string[];
+  durationSec: number;
+  prosody: ProsodyMetrics | null;
+  transcript: VoiceTranscriptEntry[];
+  review: RoleplayReview | null;
+  status: VoiceSessionStatus;
+  /** 是否为演示体验会话（演示会话与正式练习分离，严禁发 XP） */
+  isDemo?: boolean;
+  createdAt: IsoUtcString;
+  updatedAt: IsoUtcString;
+}
+
+// ---------------------------------------------------------------------------
+// 4. 11 表备份快照与统计读模型
+// ---------------------------------------------------------------------------
+
+export interface BackupTables {
+  daily_checkins: DailyCheckin[];
+  thought_records: ThoughtRecord[];
+  reward_events: RewardEvent[];
+  xp_ledger: XpLedgerEntry[];
+  curriculum_progress: CurriculumProgress[];
+  care_profiles: CareProfile[];
+  care_notes: CareNote[];
+  coach_sessions: CoachSession[];
+  coach_messages: CoachMessage[];
+  knowledge_items: KnowledgeItem[];
+  voice_sessions: VoiceSession[];
+}
+
+export type BackupSchemaVersion = 1 | 2 | 3 | 4;
+
+export const READER_LINE_HEIGHT_PRESETS = [
+  'compact',
+  'standard',
+  'relaxed',
+] as const;
+export type ReaderLineHeightPreset =
+  (typeof READER_LINE_HEIGHT_PRESETS)[number];
+
+export const READER_FONT_FAMILY_PRESETS = ['sans', 'serif'] as const;
+export type ReaderFontFamilyPreset =
+  (typeof READER_FONT_FAMILY_PRESETS)[number];
+
+/** v5.0 用户 7 大沟通成长兴趣方向 */
+export const USER_INTEREST_IDS = [
+  'empathy', // 高情商沟通
+  'workplace', // 职场表达
+  'intimacy', // 亲密关系
+  'social', // 社交破冰
+  'negotiation', // 谈判与说服
+  'emotion', // 情绪管理
+  'confidence', // 自信表达
+] as const;
+export type UserInterestId = (typeof USER_INTEREST_IDS)[number];
+
+export interface BackupBookReadingProgress {
+  bookId: string;
+  cardId: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  scrollOffset: number;
+  listeningParagraph?: number;
+  completedCardIds: string[];
+  bookmarkedCardIds: string[];
+  updatedAt: IsoUtcString;
+}
+
+export interface BackupReadingNoteItem {
+  id: string;
+  bookId: string;
+  bookTitle: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  cardId: string;
+  passage: string;
+  note: string;
+  createdAt: IsoUtcString;
+}
+
+export interface BackupFavoriteReplyItem {
+  id: string;
+  text: string;
+  source: string;
+  savedAt: IsoUtcString;
+  topicLabel?: string;
+  cardId?: string;
+  rawExcerpt?: string;
+}
+
+export interface BackupReaderPreferences {
+  readerFontSize: number;
+  readerNightMode: boolean;
+  showGrowthWidgets: boolean;
+  readerLineHeight?: ReaderLineHeightPreset;
+  readerFontFamily?: ReaderFontFamilyPreset;
+}
+
+export interface BackupReadingState {
+  readingProgressByBook: Record<string, BackupBookReadingProgress>;
+  readingNotes: BackupReadingNoteItem[];
+  favoriteReplies: BackupFavoriteReplyItem[];
+  readerPreferences?: BackupReaderPreferences;
+  userInterests?: UserInterestId[];
+  bookCoversByBookId?: Record<string, string>;
+  /** Local JPEG thumbnails override, but do not replace, the source artwork. */
+  personalCoversByBookId?: Record<string, string>;
+}
+
+export interface BackupSnapshot {
+  exportVersion: 1;
+  schemaVersion: BackupSchemaVersion;
+  exportedAt: IsoUtcString;
+  tables: BackupTables;
+  readingState?: BackupReadingState;
+}
+
+export type DimensionXpTotals = Record<Dimension, number>;
+export type RadarScores = Record<Dimension, number>;
+
+export interface UpcomingDateReminder {
+  profileId: string;
+  nickname: string;
+  dateId: string;
+  label: string;
+  kind: ImportantDateKind;
+  targetDate: LocalDateString;
+  daysUntil: number;
+}
+
+export interface DailyStudyRecommendation {
+  item: KnowledgeItem;
+  kind: 'new' | 'review';
+  reason: string;
+}
+
+export interface VoiceTrendSummary {
+  totalMinutes: number;
+  sessionCount: number;
+  avgWordsPerMin: number | null;
+  avgRelaxationScore: number | null;
+  dailyMinutes: number[];
+}
+
+// ---------------------------------------------------------------------------
+// 4.5 v3.0 成长图书馆：图书 / 章节 / 书架 / 继续学习读模型
+// ---------------------------------------------------------------------------
+
+/** 图书馆 6 大精选专题（与 6 维能力体系一一对应） */
+export type BookCategory = Dimension;
+
+export interface LibraryTopicMeta {
+  readonly key: BookCategory;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly description: string;
+  readonly coverColor: string;
+  readonly coverAccent: string;
+}
+
+/** 图书目录章节元数据（与精选图书内容包结构兼容） */
+export interface BookCatalogChapterMeta {
+  readonly id: string;
+  readonly index: number;
+  readonly title: string;
+  readonly summary: string;
+  readonly practiceScenario: string;
+}
+
+/** 图书目录元数据（与 CuratedBookDefinition 结构兼容） */
+export interface BookCatalogMeta {
+  readonly id: string;
+  readonly title: string;
+  readonly author: string;
+  readonly subtitle: string;
+  readonly dimension: Dimension;
+  readonly categoryLabel: string;
+  readonly coverColor: string;
+  readonly coverAccent: string;
+  readonly recommendedOrder: number;
+  readonly chapters: readonly BookCatalogChapterMeta[];
+}
+
+/** 单章聚合摘要（长章节拆分的多张知识卡合并在同一章下） */
+export interface BookChapterSummary {
+  chapterId: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  summary: string;
+  practiceScenario: string;
+  cards: KnowledgeItem[];
+  learnedCount: number;
+  masteredCount: number;
+  totalCount: number;
+  progressPercent: number;
+}
+
+/** 书架单本图书读模型 */
+export interface BookShelfItem {
+  id: string;
+  title: string;
+  author: string;
+  subtitle: string;
+  dimension: Dimension;
+  categoryLabel: string;
+  coverColor: string;
+  coverAccent: string;
+  coverUri?: string | null;
+  source: KnowledgeSource;
+  localOnly: boolean;
+  chapters: BookChapterSummary[];
+  totalCards: number;
+  learnedCards: number;
+  masteredCards: number;
+  progressPercent: number;
+  continueChapter: BookChapterSummary | null;
+  continueCard: KnowledgeItem | null;
+  lastUpdatedAt: IsoUtcString;
+  recommendedOrder: number;
+}
+
+/** 「继续学习」入口状态 */
+export interface ContinueLearningState {
+  book: BookShelfItem;
+  chapter: BookChapterSummary | null;
+  card: KnowledgeItem | null;
+  progressPercent: number;
+  label: string;
+}
+
+/** 成长图书馆顶部统计概览 */
+export interface LibraryStats {
+  totalCards: number;
+  dueReviewCount: number;
+  bookmarkedCount: number;
+  totalBooks: number;
+  learnedCards: number;
+}
+
+// ---------------------------------------------------------------------------
+// 5. 内容包结构与非敏感端点配置类型
+// ---------------------------------------------------------------------------
+
+export interface ScenarioOption {
+  id: string;
+  label: string;
+  quality: ScenarioOptionQuality;
+  otherPartyFeeling: string;
+  psychologyPrinciple: string;
+  betterExample: string;
+  xpReward: number;
+  nextNodeId: string | null;
+}
+
+export interface ScenarioNode {
+  id: string;
+  speaker: string;
+  prompt: string;
+  options: ScenarioOption[];
+}
+
+export interface DynamicScenarioTurn {
+  speaker: string;
+  prompt: string;
+  options: ScenarioOption[];
+  source: ContentGenerationSource;
+  citedKnowledgeIds: string[];
+}
+
+export interface ScenarioPack {
+  id: string;
+  dimension: Dimension;
+  title: string;
+  subtitle: string;
+  estimatedMinutes: number;
+  context: string;
+  startNodeId: string;
+  baseXp?: number;
+  nodes: ScenarioNode[];
+}
+
+export interface MicroAction {
+  id: string;
+  dimension: Dimension;
+  title: string;
+  tip: string;
+}
+
+export interface QuizOption {
+  id: string;
+  label: string;
+  isCorrect: boolean;
+  feedback: string;
+}
+
+export interface QuizQuestion {
+  id: string;
+  knowledgeId: string;
+  type: QuizQuestionType;
+  tag: string;
+  reason: string;
+  scenario: string;
+  question: string;
+  sampleAnswer?: string;
+  keyPoints?: string[];
+  options?: QuizOption[];
+}
+
+export interface CoachPreset {
+  id: string;
+  title: string;
+  desc: string;
+  dimension: Dimension;
+  tag: string;
+  offlineAvailable: boolean;
+  opening: string;
+}
+
+/** 非敏感端点配置（严禁包含 API Key / Token） */
+export interface EndpointConfig {
+  id: string;
+  providerId: string;
+  name: string;
+  baseUrl: string;
+  wsBaseUrl?: string;
+  model: string;
+  requiresApiKey: boolean;
+  isActive: boolean;
+  capabilities?: EndpointCapability[];
+  updatedAt: IsoUtcString;
+}
+
+export interface VoicePreferences {
+  channel: VoiceChannelPreference;
+  /** 独立绑定的语音端点 ID，严禁默认复用非 Gemini 文字端点 */
+  voiceEndpointId?: string | null;
+  /** 是否允许语音工具 search_knowledge_base 透传用户个人批注（默认 false） */
+  allowUserNoteInVoiceTools?: boolean;
+  /** Gemini Live 实时语音默认人声（默认 'Aoede'） */
+  geminiVoiceName?: GeminiLiveVoiceName;
+  /** 情景对话是否按角色切换声线（默认关闭，全程保持选中的声音） */
+  autoMatchRoleVoice?: boolean;
+  /** 保留实时通话双方的语音片段用于本机回听，关闭后只保存文字。 */
+  saveCallAudio?: boolean;
+  /** 本地 / 设备 TTS 指定中文语音 ID（null 表示自动优选中文神经语音，默认 null） */
+  localTtsVoiceId?: string | null;
+  /** 语音朗读语速（0.75~1.6，默认 1.0） */
+  ttsRate?: number;
+  /** 收到回复后是否自动朗读（默认 true） */
+  autoSpeakReplies?: boolean;
+}
+
+export type VoiceRoutingBlockedCode =
+  | 'VOICE_ENDPOINT_MISMATCH'
+  | 'VOICE_ENDPOINT_UNCONFIGURED';
+
+/** 统一语音通道与端点路由决策结果 */
+export interface VoiceRoutingDecision {
+  effectiveTransport: VoiceTransport;
+  selectedEndpoint: EndpointConfig | null;
+  blockedReason: string | null;
+  blockedCode: VoiceRoutingBlockedCode | null;
+  statusLabel: string;
+  detail: string;
+  canStartOnline: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// 6. v3.1 私有在线书源协议 v1（非敏感本地偏好，Token 严格隔离于 SecretStore）
+// ---------------------------------------------------------------------------
+
+export const BOOK_SOURCE_AUTH_TYPES = ['none', 'bearer', 'basic'] as const;
+export type BookSourceAuthType = (typeof BOOK_SOURCE_AUTH_TYPES)[number];
+
+export const BOOK_SOURCE_FORMATS = ['epub', 'pdf', 'docx', 'txt', 'md'] as const;
+export type BookSourceFormat = (typeof BOOK_SOURCE_FORMATS)[number];
+
+export const BOOK_SOURCE_PARSE_STATUSES = [
+  'ok',
+  'warning',
+  'drm',
+  'failed',
+] as const;
+export type BookSourceParseStatus = (typeof BOOK_SOURCE_PARSE_STATUSES)[number];
+
+/** 非敏感私有书源配置（严格不含任何 token / password / apiKey / secret 字段） */
+export interface BookSourceConfig {
+  id: string;
+  name: string;
+  catalogUrl: string;
+  authType: BookSourceAuthType;
+  username?: string;
+  enabled: boolean;
+  createdAt: IsoUtcString;
+  updatedAt: IsoUtcString;
+  lastSyncedAt?: IsoUtcString | null;
+  lastBookCount?: number | null;
+  /** 凭据变更版本号（换站/换号/换鉴权/换密时递增，用于强隔离凭据与目录缓存） */
+  credentialRevision?: number;
+  /** 凭据作用域标识（origin|authType|username，用于严格绑定 SecretStore 凭据） */
+  credentialScopeKey?: string;
+}
+
+export interface BookSourceCategory {
+  id: string;
+  label: string;
+  dimension: Dimension;
+}
+
+export interface BookSourceBookItem {
+  id: string;
+  code: string;
+  title: string;
+  author: string;
+  year?: number | null;
+  categoryId: string;
+  dimension: Dimension;
+  format: BookSourceFormat;
+  path: string;
+  sizeBytes: number;
+  chapterCount?: number;
+  sha256?: string;
+  parseStatus?: BookSourceParseStatus;
+  description?: string;
+  coverColor?: string;
+  /** v5.0 真实书封相对安全路径（如 `001.jpg` / `001.png`） */
+  coverPath?: string;
+  /** v5.0 真实书封 SHA-256（64 位十六进制，用于版本化缓存防陈旧） */
+  coverSha256?: string;
+}
+
+export interface BookSourceCoverEntry {
+  path: string;
+  sha256?: string;
+  sizeBytes?: number;
+}
+
+export interface BookSourceCoversIndex {
+  schemaVersion: 1;
+  updatedAt: string;
+  basePath: string;
+  /** key 为书号 code（如 `"001"`） */
+  covers: Record<string, BookSourceCoverEntry>;
+}
+
+export interface BookSourceCatalog {
+  schemaVersion: 1;
+  sourceName: string;
+  updatedAt: string;
+  basePath: string;
+  /** v5.0 封面基准目录（如 `./covers/`） */
+  coversBasePath?: string;
+  /** v5.0 独立封面索引相对路径（如 `./covers.json`） */
+  coversIndexPath?: string;
+  categories: BookSourceCategory[];
+  books: BookSourceBookItem[];
+}
+
+export interface CachedBookSourceCatalog {
+  sourceId: string;
+  catalog: BookSourceCatalog;
+  /** v5.0 可选缓存的独立封面索引 */
+  coversIndex?: BookSourceCoversIndex | null;
+  fetchedAt: IsoUtcString;
+  /** 目录缓存作用域指纹（含归一化 catalogUrl + authType + username + credentialRevision） */
+  scopeFingerprint?: string;
+}
+
+export interface BookSourceTestResult {
+  ok: boolean;
+  sourceId?: string;
+  sourceName?: string;
+  bookCount?: number;
+  categoryCount?: number;
+  latencyMs: number;
+  message: string;
+}

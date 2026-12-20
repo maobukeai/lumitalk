@@ -1,0 +1,359 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AppState,
+  KeyboardAvoidingView,
+  Platform,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from 'react-native';
+import Svg, { Rect } from 'react-native-svg';
+import { Stack, usePathname } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import {
+  SafeAreaProvider,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
+import {
+  MOBILE_WEB_FRAME_BREAKPOINT,
+  MOBILE_WEB_FRAME_MAX_HEIGHT,
+  MOBILE_WEB_FRAME_WIDTH,
+  ToastBanner,
+  useResponsiveLayout,
+} from '../src/components';
+import { useAppStore } from '../src/state/useAppStore';
+
+interface BrowserDocumentLike {
+  visibilityState?: string;
+  addEventListener(event: string, listener: () => void): void;
+  removeEventListener(event: string, listener: () => void): void;
+}
+
+interface BrowserWindowLike {
+  addEventListener(event: string, listener: () => void): void;
+  removeEventListener(event: string, listener: () => void): void;
+}
+
+export function getMsUntilNextLocalMidnight(now: Date = new Date()): number {
+  // 对齐下一个本地午夜 00:00:01（加 1 秒缓冲，避开 23:59:59.999 边界抖动）
+  const nextMidnight = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1,
+    0,
+    0,
+    1,
+    0
+  );
+  return Math.max(1000, nextMidnight.getTime() - now.getTime());
+}
+
+function formatStatusClock(date: Date = new Date()): string {
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function useDarkReadingSurface(): boolean {
+  const pathname = usePathname();
+  const night = useAppStore(s => s.readerNightMode);
+  return night && pathname.startsWith('/book/');
+}
+
+function AppStatusBar() {
+  return <StatusBar style={useDarkReadingSurface() ? 'light' : 'dark'} />;
+}
+
+function WebPhoneStatusBar(): React.JSX.Element {
+  const [clock, setClock] = useState<string>(() => formatStatusClock());
+  const isDarkStatusBar = useDarkReadingSurface();
+  const inkColor = isDarkStatusBar ? '#E9EFEA' : '#1B211E';
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setClock(formatStatusClock());
+    }, 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  return (
+    <View style={styles.webStatusBar} pointerEvents="none">
+      <Text style={[styles.webStatusTime, { color: inkColor }]}>{clock}</Text>
+      <View style={styles.webDynamicIsland}>
+        <View style={styles.webIslandLens}>
+          <View style={styles.webIslandLensGlint} />
+        </View>
+      </View>
+      <View style={styles.webStatusRight}>
+        <Svg width={13} height={9} viewBox="0 0 16 12" fill="none">
+          <Rect x="0" y="7" width="3" height="5" rx="0.8" fill={inkColor} />
+          <Rect x="4.5" y="5" width="3" height="7" rx="0.8" fill={inkColor} />
+          <Rect x="9" y="2.5" width="3" height="9.5" rx="0.8" fill={inkColor} />
+          <Rect x="13.5" y="0" width="2.5" height="12" rx="0.8" fill={inkColor} opacity={0.35} />
+        </Svg>
+        <Svg width={18} height={9} viewBox="0 0 22 12" fill="none">
+          <Rect
+            x="0.8"
+            y="0.8"
+            width="17.5"
+            height="10.4"
+            rx="2.8"
+            stroke={inkColor}
+            strokeWidth={1.3}
+          />
+          <Rect x="2.6" y="2.6" width="12.4" height="6.8" rx="1.4" fill={inkColor} />
+          <Rect x="19.5" y="3.8" width="1.8" height="4.4" rx="0.8" fill={inkColor} opacity={0.5} />
+        </Svg>
+      </View>
+    </View>
+  );
+}
+
+function GlobalToastHost(): React.JSX.Element {
+  const toast = useAppStore((s) => s.toast);
+  const dismissToast = useAppStore((s) => s.dismissToast);
+  const { width: windowWidth } = useWindowDimensions();
+  const { isWide, isCompact } = useResponsiveLayout();
+  const insets = useSafeAreaInsets();
+  const toastId = toast?.id ?? null;
+  const useFramedWebMobile =
+    Platform.OS === 'web' && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
+
+  useEffect(() => {
+    if (toastId === null) return;
+    const timer = setTimeout(() => {
+      dismissToast();
+    }, 2600);
+    return () => clearTimeout(timer);
+  }, [toastId, dismissToast]);
+
+  // 顶部安全区下方悬浮定位：避开桌面顶栏/PageHeader 右侧操作按钮，同时绝不遮挡底部输入区与长按录音按钮
+  const topOffset = isWide
+    ? Math.ceil(insets.top) + 176
+    : useFramedWebMobile
+      ? 48
+      : Math.ceil(insets.top) + (isCompact ? 92 : 86);
+
+  return (
+    <ToastBanner
+      message={toast?.message ?? null}
+      visible={Boolean(toast)}
+      position="top"
+      offset={topOffset}
+    />
+  );
+}
+
+export default function RootLayout(): React.JSX.Element {
+  const bootstrap = useAppStore((s) => s.bootstrap);
+  const refreshDateIfNeeded = useAppStore((s) => s.refreshDateIfNeeded);
+  const { width: windowWidth } = useWindowDimensions();
+  const useFramedWebMobile =
+    Platform.OS === 'web' && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
+
+  useEffect(() => {
+    void bootstrap();
+  }, [bootstrap]);
+
+  // 监听前后台切换与窗口焦点变化，跨午夜时自动刷新今日打卡、学习队列与连续记录
+  useEffect(() => {
+    if (Platform.OS === 'web') {
+      const g = globalThis as {
+        document?: BrowserDocumentLike;
+        window?: BrowserWindowLike;
+      };
+      const handleVisibilityChange = () => {
+        if (
+          !g.document?.visibilityState ||
+          g.document.visibilityState === 'visible'
+        ) {
+          void refreshDateIfNeeded();
+        }
+      };
+      const handleFocus = () => {
+        void refreshDateIfNeeded();
+      };
+
+      g.document?.addEventListener('visibilitychange', handleVisibilityChange);
+      g.window?.addEventListener('focus', handleFocus);
+
+      return () => {
+        g.document?.removeEventListener(
+          'visibilitychange',
+          handleVisibilityChange
+        );
+        g.window?.removeEventListener('focus', handleFocus);
+      };
+    }
+
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        void refreshDateIfNeeded();
+      }
+    });
+
+    return () => {
+      subscription.remove();
+    };
+  }, [refreshDateIfNeeded]);
+
+  // 自动对齐下一个本地午夜（00:00:01 缓冲），即使用户始终停留在前台也能跨日刷新今日打卡与连续记录
+  useEffect(() => {
+    let midnightTimer: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
+
+    const scheduleNextMidnightRefresh = () => {
+      const delayMs = getMsUntilNextLocalMidnight(new Date());
+      midnightTimer = setTimeout(() => {
+        if (disposed) return;
+        void refreshDateIfNeeded();
+        scheduleNextMidnightRefresh();
+      }, delayMs);
+    };
+
+    scheduleNextMidnightRefresh();
+
+    return () => {
+      disposed = true;
+      if (midnightTimer !== null) {
+        clearTimeout(midnightTimer);
+        midnightTimer = null;
+      }
+    };
+  }, [refreshDateIfNeeded]);
+
+  const appContent = (
+    <View style={[styles.root, useFramedWebMobile && styles.webPhoneScreen]}>
+      <AppStatusBar />
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: '#FAF8F4' },
+        }}
+      >
+        <Stack.Screen name="index" />
+        <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="thought" />
+        <Stack.Screen name="knowledge/[id]" />
+        <Stack.Screen name="quiz/index" />
+        <Stack.Screen name="scenario/[id]" />
+        <Stack.Screen name="coach/session" />
+        <Stack.Screen name="care/[id]" />
+        <Stack.Screen name="settings" />
+        <Stack.Screen name="speech-settings" />
+      </Stack>
+      {useFramedWebMobile ? <WebPhoneStatusBar /> : null}
+      <GlobalToastHost />
+    </View>
+  );
+
+  return (
+    <SafeAreaProvider>
+      {useFramedWebMobile ? (
+        <View style={styles.webBackdrop}>
+          <View
+            style={[
+              styles.webPhoneBezel,
+              Platform.OS === 'web'
+                ? ({
+                    backgroundImage:
+                      'linear-gradient(155deg, #3D3935 0%, #1F1D1B 48%, #2F2B28 100%)',
+                    boxShadow:
+                      '0 32px 76px rgba(20, 16, 12, 0.22), 0 8px 20px rgba(20, 16, 12, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
+                  } as Record<string, unknown>)
+                : null,
+            ]}
+          >
+            {appContent}
+          </View>
+        </View>
+      ) : Platform.OS !== 'web' ? (
+        <KeyboardAvoidingView behavior="padding" style={styles.root}>
+          {appContent}
+        </KeyboardAvoidingView>
+      ) : appContent}
+    </SafeAreaProvider>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: '#FAF8F4',
+  },
+  webBackdrop: {
+    flex: 1,
+    backgroundColor: '#F3F4F6',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+  },
+  webPhoneBezel: {
+    width: MOBILE_WEB_FRAME_WIDTH + 16,
+    height: '100%',
+    maxHeight: MOBILE_WEB_FRAME_MAX_HEIGHT + 16,
+    borderRadius: 46,
+    padding: 8,
+    backgroundColor: '#1F1D1B',
+  },
+  webPhoneScreen: {
+    flex: 1,
+    width: '100%',
+    height: '100%',
+    borderRadius: 38,
+    overflow: 'hidden',
+    backgroundColor: '#FAF8F4',
+  },
+  webStatusBar: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 30,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 24,
+    paddingTop: 12,
+    paddingBottom: 4,
+    backgroundColor: 'transparent',
+  },
+  webStatusTime: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#1B211E',
+    fontVariant: ['tabular-nums'],
+  },
+  webDynamicIsland: {
+    width: 78,
+    height: 20,
+    borderRadius: 999,
+    backgroundColor: '#161614',
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    paddingRight: 8,
+  },
+  webIslandLens: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#1F3A30',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  webIslandLensGlint: {
+    width: 2.5,
+    height: 2.5,
+    borderRadius: 1.25,
+    backgroundColor: '#4CC38A',
+    opacity: 0.72,
+  },
+  webStatusRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    opacity: 0.82,
+  },
+});

@@ -1,0 +1,327 @@
+package com.lumitalk.voice
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
+import android.media.audiofx.NoiseSuppressor
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import android.util.Base64
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+
+private const val INPUT_RATE = 16000
+private const val OUTPUT_RATE = 24000
+private const val FRAME_BYTES = INPUT_RATE * 2 / 25 // 40 ms
+private const val MAX_QUEUE_BYTES = OUTPUT_RATE * 2 * 30
+
+/** No audio files or network access. Only an explicit foreground call owns audio focus. */
+class QingyuVoiceModule : Module() {
+  private val lock = Any()
+  private val main = Handler(Looper.getMainLooper())
+  private val reader = LocalReader()
+  @Volatile private var activeId = 0
+  @Volatile private var input: AudioRecord? = null
+  private val effects = mutableListOf<AudioEffect>()
+  private var output: CallOutput? = null
+  private var manager: AudioManager? = null
+  private var focusOwner: Any? = null
+  private var releaseFocus: (() -> Unit)? = null
+  private var routing: CallRouting? = null
+  private var previousMode = AudioManager.MODE_NORMAL
+  private var background = false
+
+  override fun definition() = ModuleDefinition {
+    Name("QingyuVoice")
+    Events("onPcm", "onAudioFailure", "onOutputChange")
+
+    AsyncFunction("localVoiceIds") { promise: expo.modules.kotlin.Promise ->
+      reader.list(appContext.reactContext, promise)
+    }
+    AsyncFunction("readLocal") { id: String, text: String, voice: String, rate: Double, promise: expo.modules.kotlin.Promise ->
+      reader.speak(appContext.reactContext, id, text, voice, rate, promise)
+    }
+    Function("stopLocalReading") { id: String -> reader.stop(id) }
+
+    AsyncFunction("startInput") { id: Int ->
+      reader.stop()
+      synchronized(lock) {
+        check(!background) { "Audio requires an active foreground screen" }
+        try {
+          stopInputLocked()
+          activeId = id
+          if (output == null) openOutputLocked()
+          openInputLocked(id)
+          routing?.let { reportRoute(it, true) }
+        } catch (error: Exception) {
+          closeLocked()
+          throw error
+        }
+      }
+    }
+
+    AsyncFunction("stopInput") { id: Int ->
+      synchronized(lock) {
+        if (activeId == id) stopInputLocked()
+      }
+    }
+    AsyncFunction("setSpeaker") { id: Int, enabled: Boolean ->
+      synchronized(lock) {
+        val route = routing
+        if (activeId != id || route == null) false
+        else runCatching {
+          if (route.refresh(true) == "system" || !route.select(enabled)) false
+          else {
+            reportRoute(route, false)
+            // Some OEMs confirm the selection after the initial return.
+            main.postDelayed({ reportRoute(route, false) }, 700)
+            true
+          }
+        }.getOrDefault(false)
+      }
+    }
+    Function("enqueue") { id: Int, base64: String ->
+      if (activeId == id && base64.isNotEmpty()) {
+        val data = runCatching { Base64.decode(base64, Base64.NO_WRAP) }.getOrNull()
+        val accepted = synchronized(lock) {
+          activeId != id || (data != null && data.isNotEmpty() && data.size % 2 == 0 &&
+            output?.enqueue(data) == true)
+        }
+        if (!accepted) fail(id, "PLAYBACK")
+      }
+    }
+    Function("interrupt") { id: Int ->
+      synchronized(lock) {
+        if (activeId == id) output?.interrupt()
+      }
+    }
+    AsyncFunction("close") { id: Int ->
+      synchronized(lock) {
+        if (activeId == id) closeLocked()
+      }
+    }
+    OnActivityEntersBackground {
+      synchronized(lock) {
+        background = true
+        reader.stop()
+        if (activeId != 0) fail(activeId, "BACKGROUND")
+      }
+    }
+    OnActivityEntersForeground { synchronized(lock) { background = false } }
+    OnDestroy {
+      reader.destroy()
+      synchronized(lock) { closeLocked() }
+    }
+  }
+
+  private fun fail(id: Int, code: String) {
+    synchronized(lock) {
+      if (id == 0 || id != activeId) return
+      closeLocked()
+    }
+    sendEvent("onAudioFailure", mapOf("id" to id, "code" to code))
+  }
+
+  private fun reportRoute(route: CallRouting, checkDevices: Boolean) {
+    synchronized(lock) {
+      if (routing !== route || activeId == 0) return
+      val state = runCatching { route.refresh(checkDevices) }.getOrDefault("system")
+      sendEvent("onOutputChange", mapOf("id" to activeId, "data" to state))
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun openOutputLocked() {
+    val context = requireNotNull(appContext.reactContext)
+    val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    val attributes = AudioAttributes.Builder()
+      .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+      .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+    // The same AudioManager serves consecutive calls. A late focus loss from a
+    // prior call must not close the current one, including after mute/unmute.
+    val owner = Any()
+    val listener = AudioManager.OnAudioFocusChangeListener { change ->
+      if (change < 0) main.post {
+        synchronized(lock) {
+          if (focusOwner === owner && activeId != 0) fail(activeId, "INTERRUPTED")
+        }
+      }
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        .setAudioAttributes(attributes)
+        .setOnAudioFocusChangeListener(listener, main).build()
+      check(audio.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+      releaseFocus = { audio.abandonAudioFocusRequest(request) }
+    } else {
+      check(audio.requestAudioFocus(listener, AudioManager.STREAM_VOICE_CALL,
+        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+      releaseFocus = { audio.abandonAudioFocus(listener) }
+    }
+    focusOwner = owner
+    manager = audio
+    previousMode = audio.mode
+    audio.mode = AudioManager.MODE_IN_COMMUNICATION
+    val route = CallRouting(audio, main, ::reportRoute)
+    routing = route
+    runCatching { route.open() } // Keep system routing on devices without manual selection.
+    output = CallOutput(attributes) { source ->
+      main.post {
+        synchronized(lock) { if (output === source) fail(activeId, "PLAYBACK") }
+      }
+    }
+  }
+
+  @SuppressLint("MissingPermission") // permission is requested through expo-audio before startInput
+  private fun openInputLocked(id: Int) {
+    val channel = AudioFormat.CHANNEL_IN_MONO
+    val format = AudioFormat.ENCODING_PCM_16BIT
+    val minBytes = AudioRecord.getMinBufferSize(INPUT_RATE, channel, format)
+    check(minBytes > 0)
+    val mic = AudioRecord.Builder()
+      .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+      .setAudioFormat(AudioFormat.Builder().setSampleRate(INPUT_RATE)
+        .setEncoding(format).setChannelMask(channel).build())
+      .setBufferSizeInBytes(maxOf(minBytes * 2, FRAME_BYTES * 4)).build()
+    input = mic
+    check(mic.state == AudioRecord.STATE_INITIALIZED)
+    // Some vendors implement these inside VOICE_COMMUNICATION and reject extra effects.
+    listOf(
+      runCatching { AcousticEchoCanceler.create(mic.audioSessionId) }.getOrNull(),
+      runCatching { NoiseSuppressor.create(mic.audioSessionId) }.getOrNull()
+    ).filterNotNull().forEach { effect ->
+      effects.add(effect)
+      runCatching { effect.enabled = true }
+    }
+    mic.startRecording()
+    check(mic.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+    thread(name = "Qingyu-Mic", isDaemon = true) {
+      val bytes = ByteArray(FRAME_BYTES)
+      try {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+        while (input === mic && id == activeId) {
+          val n = mic.read(bytes, 0, bytes.size, AudioRecord.READ_BLOCKING)
+          if (input !== mic || activeId != id) break
+          check(n > 0)
+          sendEvent("onPcm", mapOf("id" to id,
+            "data" to Base64.encodeToString(bytes, 0, n, Base64.NO_WRAP)))
+        }
+      } catch (_: Exception) {
+        if (input === mic && id == activeId) fail(id, "CAPTURE")
+      }
+    }
+  }
+
+  private fun stopInputLocked() {
+    val mic = input
+    input = null
+    runCatching { mic?.stop() }
+    effects.forEach { runCatching { it.release() } }
+    effects.clear()
+    runCatching { mic?.release() }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun closeLocked() {
+    activeId = 0
+    stopInputLocked()
+    output?.release()
+    output = null
+    val audio = manager
+    manager = null
+    routing?.close()
+    routing = null
+    focusOwner = null
+    if (audio != null) runCatching { audio.mode = previousMode }
+    runCatching { releaseFocus?.invoke() }
+    releaseFocus = null
+  }
+}
+
+/** One track for the entire call. A bounded writer handles partial writes off the JS thread. */
+private class CallOutput(attributes: AudioAttributes, onError: (CallOutput) -> Unit) {
+  private class Frame(val bytes: ByteArray, val epoch: Int)
+  private val queue = LinkedBlockingQueue<Frame>(1024)
+  private val pending = AtomicInteger()
+  @Volatile private var epoch = 0
+  @Volatile private var released = false
+  private val track: AudioTrack
+  private val writer: Thread
+
+  init {
+    val channel = AudioFormat.CHANNEL_OUT_MONO
+    val format = AudioFormat.ENCODING_PCM_16BIT
+    val size = AudioTrack.getMinBufferSize(OUTPUT_RATE, channel, format)
+    check(size > 0)
+    track = AudioTrack.Builder().setAudioAttributes(attributes).setAudioFormat(
+      AudioFormat.Builder().setEncoding(format).setSampleRate(OUTPUT_RATE)
+        .setChannelMask(channel).build()
+    ).setTransferMode(AudioTrack.MODE_STREAM)
+      .setBufferSizeInBytes(maxOf(size * 2, OUTPUT_RATE / 5)).build()
+    if (track.state != AudioTrack.STATE_INITIALIZED) {
+      track.release()
+      error("PCM playback unavailable")
+    }
+    writer = thread(name = "Qingyu-Speaker", isDaemon = true) {
+      try {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+        while (!released) {
+          val frame = queue.take()
+          pending.addAndGet(-frame.bytes.size)
+          var offset = 0
+          while (!released && frame.epoch == epoch && offset < frame.bytes.size) {
+            val n = synchronized(track) {
+              if (released || frame.epoch != epoch) return@synchronized 0
+              if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
+              track.write(frame.bytes, offset, frame.bytes.size - offset, AudioTrack.WRITE_NON_BLOCKING)
+            }
+            check(n >= 0)
+            if (n == 0) Thread.sleep(4) else offset += n
+          }
+        }
+      } catch (_: Exception) {
+        if (!released) onError(this)
+      }
+    }
+  }
+
+  fun enqueue(bytes: ByteArray): Boolean {
+    if (released || pending.get() + bytes.size > MAX_QUEUE_BYTES) return false
+    pending.addAndGet(bytes.size)
+    if (queue.offer(Frame(bytes, epoch))) return true
+    pending.addAndGet(-bytes.size)
+    return false
+  }
+
+  fun interrupt() {
+    epoch++
+    while (true) {
+      val removed = queue.poll() ?: break
+      pending.addAndGet(-removed.bytes.size)
+    }
+    synchronized(track) {
+      runCatching { track.pause() }
+      runCatching { track.flush() }
+    }
+  }
+
+  fun release() {
+    released = true
+    writer.interrupt()
+    interrupt()
+    synchronized(track) { runCatching { track.release() } }
+  }
+}

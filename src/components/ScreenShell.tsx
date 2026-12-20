@@ -1,0 +1,1505 @@
+import React, { useContext, useEffect, useRef, useState } from 'react';
+import {
+  AccessibilityInfo,
+  ActivityIndicator,
+  Animated,
+  Easing,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+  type RefreshControlProps,
+  type StyleProp,
+  type TextStyle,
+  type ViewStyle,
+} from 'react-native';
+import {
+  SafeAreaInsetsContext,
+  SafeAreaView,
+  type Edge,
+} from 'react-native-safe-area-context';
+import Svg, { Path } from 'react-native-svg';
+import type { MasteryLevel } from '../domain/types';
+import { colors, elevation, radius, spacing } from '../theme/tokens';
+import { BackIcon } from './Icons';
+
+export const WIDE_BREAKPOINT = 900;
+export const WIDE_MAX_WIDTH = 1140;
+export const NARROW_DETAIL_MAX_WIDTH = 760;
+export const MOBILE_MAX_WIDTH = 590;
+export const MOBILE_WEB_FRAME_WIDTH = 400;
+export const MOBILE_WEB_FRAME_MAX_HEIGHT = 852;
+/** Desktop browsers use the real responsive layout. A framed phone is opt-in for design QA. */
+const previewPhone = Platform.OS === 'web' && typeof location !== 'undefined' &&
+  new URLSearchParams(location.search).get('preview') === 'phone';
+export const MOBILE_WEB_FRAME_BREAKPOINT = previewPhone ? 460 : Number.POSITIVE_INFINITY;
+
+export interface ResponsiveLayoutInfo {
+  width: number;
+  height: number;
+  isWide: boolean;
+  isCompact: boolean;
+  horizontalPadding: number;
+}
+
+export function useResponsiveLayout(): ResponsiveLayoutInfo {
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+
+  if (previewPhone && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT) {
+    const effectiveWidth = Math.min(windowWidth, MOBILE_WEB_FRAME_WIDTH);
+    const effectiveHeight =
+      windowWidth > MOBILE_WEB_FRAME_BREAKPOINT
+        ? Math.min(Math.max(560, windowHeight - 32), MOBILE_WEB_FRAME_MAX_HEIGHT)
+        : windowHeight;
+    const isCompact = effectiveWidth <= 375;
+    return {
+      width: effectiveWidth,
+      height: effectiveHeight,
+      isWide: false,
+      isCompact,
+      horizontalPadding: isCompact ? 14 : 16,
+    };
+  }
+
+  const isWide = windowWidth >= WIDE_BREAKPOINT;
+  const isCompact = windowWidth <= 375;
+  const horizontalPadding = isWide
+    ? Math.min(76, Math.max(24, Math.round(windowWidth * 0.05)))
+    : isCompact
+      ? 14
+      : spacing.page;
+
+  return {
+    width: windowWidth,
+    height: windowHeight,
+    isWide,
+    isCompact,
+    horizontalPadding,
+  };
+}
+
+interface MediaQueryListLike {
+  matches: boolean;
+  addEventListener?: (event: 'change', listener: (e: { matches: boolean }) => void) => void;
+  removeEventListener?: (event: 'change', listener: (e: { matches: boolean }) => void) => void;
+  addListener?: (listener: (e: { matches: boolean }) => void) => void;
+  removeListener?: (listener: (e: { matches: boolean }) => void) => void;
+}
+
+function readWebReduceMotion(): boolean {
+  if (Platform.OS !== 'web') {
+    return false;
+  }
+  const win = (globalThis as { window?: { matchMedia?: (q: string) => MediaQueryListLike } })
+    .window;
+  try {
+    return Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 监听系统「减少动态效果」设置（兼容 Android / iOS AccessibilityInfo 与 Web prefers-reduced-motion）。
+ * 若传入显式 boolean `override`，则直接以该值为准。
+ */
+export function useReduceMotion(override?: boolean): boolean {
+  const [systemReduceMotion, setSystemReduceMotion] = useState<boolean>(() =>
+    readWebReduceMotion(),
+  );
+
+  useEffect(() => {
+    if (override !== undefined) {
+      return;
+    }
+
+    let cancelled = false;
+    let subscription: { remove?: () => void } | undefined;
+
+    if (typeof AccessibilityInfo?.isReduceMotionEnabled === 'function') {
+      AccessibilityInfo.isReduceMotionEnabled()
+        .then((enabled) => {
+          if (!cancelled) {
+            setSystemReduceMotion(Boolean(enabled) || readWebReduceMotion());
+          }
+        })
+        .catch(() => {
+          // 忽略测试环境或不支持平台的读取失败
+        });
+    }
+
+    if (typeof AccessibilityInfo?.addEventListener === 'function') {
+      try {
+        subscription = AccessibilityInfo.addEventListener(
+          'reduceMotionChanged',
+          (enabled: boolean) => {
+            if (!cancelled) {
+              setSystemReduceMotion(Boolean(enabled));
+            }
+          },
+        );
+      } catch {
+        // 忽略测试环境不支持监听的情况
+      }
+    }
+
+    let webMql: MediaQueryListLike | undefined;
+    const handleWebChange = (event: { matches: boolean }): void => {
+      if (!cancelled) {
+        setSystemReduceMotion(Boolean(event.matches));
+      }
+    };
+
+    if (Platform.OS === 'web') {
+      const win = (globalThis as { window?: { matchMedia?: (q: string) => MediaQueryListLike } })
+        .window;
+      try {
+        webMql = win?.matchMedia?.('(prefers-reduced-motion: reduce)');
+        if (webMql) {
+          setSystemReduceMotion(Boolean(webMql.matches));
+          if (typeof webMql.addEventListener === 'function') {
+            webMql.addEventListener('change', handleWebChange);
+          } else if (typeof webMql.addListener === 'function') {
+            webMql.addListener(handleWebChange);
+          }
+        }
+      } catch {
+        // 忽略无 matchMedia 环境
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      subscription?.remove?.();
+      if (webMql) {
+        if (typeof webMql.removeEventListener === 'function') {
+          webMql.removeEventListener('change', handleWebChange);
+        } else if (typeof webMql.removeListener === 'function') {
+          webMql.removeListener(handleWebChange);
+        }
+      }
+    };
+  }, [override]);
+
+  return override !== undefined ? override : systemReduceMotion;
+}
+
+// ---------------------------------------------------------------------------
+// ScreenShell & TwoColLayout
+// ---------------------------------------------------------------------------
+
+export interface ScreenShellProps {
+  children: React.ReactNode;
+  /** 'workspace' 宽屏展开至 1140px，'reading' 宽屏收敛至 760px */
+  maxWidthVariant?: 'workspace' | 'reading';
+  scrollable?: boolean;
+  /** 可滚动时也让内容容器撑满视口高度，便于居中/底对齐排版 */
+  fillContent?: boolean;
+  safeEdges?: readonly Edge[];
+  footer?: React.ReactNode;
+  refreshControl?: React.ReactElement<RefreshControlProps>;
+  style?: StyleProp<ViewStyle>;
+  contentContainerStyle?: StyleProp<ViewStyle>;
+  testID?: string;
+}
+
+export function ScreenShell({
+  children,
+  maxWidthVariant = 'workspace',
+  scrollable = true,
+  fillContent = false,
+  safeEdges = ['top', 'left', 'right'],
+  footer,
+  refreshControl,
+  style,
+  contentContainerStyle,
+  testID,
+}: ScreenShellProps): React.JSX.Element {
+  const { width: windowWidth } = useWindowDimensions();
+  const { isWide, horizontalPadding } = useResponsiveLayout();
+  const webStatusTopPad =
+    Platform.OS === 'web' && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT ? 36 : 0;
+  const maxWidth = isWide
+    ? maxWidthVariant === 'reading'
+      ? NARROW_DETAIL_MAX_WIDTH
+      : WIDE_MAX_WIDTH
+    : MOBILE_MAX_WIDTH;
+
+  const innerStyle: ViewStyle = {
+    width: '100%',
+    maxWidth,
+    alignSelf: 'center',
+    ...(fillContent ? { flexGrow: 1 } : null),
+  };
+
+  return (
+    <SafeAreaView
+      edges={safeEdges}
+      style={[
+        styles.shellRoot,
+        webStatusTopPad > 0 && { paddingTop: webStatusTopPad },
+        style,
+      ]}
+      testID={testID}
+    >
+      {scrollable ? (
+        <ScrollView
+          style={styles.scrollFlex}
+          contentContainerStyle={[
+            styles.scrollContent,
+            {
+              paddingHorizontal: horizontalPadding,
+              paddingTop: isWide ? 28 : 10,
+              paddingBottom: isWide ? 48 : 32,
+            },
+            contentContainerStyle,
+          ]}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={refreshControl}
+        >
+          <View style={innerStyle}>{children}</View>
+        </ScrollView>
+      ) : (
+        <View
+          style={[
+            styles.scrollFlex,
+            {
+              paddingHorizontal: horizontalPadding,
+              paddingTop: isWide ? 28 : 10,
+              paddingBottom: isWide ? 24 : 16,
+            },
+            contentContainerStyle,
+          ]}
+        >
+          <View style={[styles.scrollFlex, innerStyle]}>{children}</View>
+        </View>
+      )}
+      {footer ? <View style={styles.footerWrap}>{footer}</View> : null}
+    </SafeAreaView>
+  );
+}
+
+export interface TwoColLayoutProps {
+  left: React.ReactNode;
+  right: React.ReactNode;
+  /** equal = 1:1, balanced = 1.08:1, heroAside = 1.92:1 */
+  ratio?: 'equal' | 'balanced' | 'heroAside';
+  gap?: number;
+  style?: StyleProp<ViewStyle>;
+  leftStyle?: StyleProp<ViewStyle>;
+  rightStyle?: StyleProp<ViewStyle>;
+}
+
+export function TwoColLayout({
+  left,
+  right,
+  ratio = 'balanced',
+  gap,
+  style,
+  leftStyle,
+  rightStyle,
+}: TwoColLayoutProps): React.JSX.Element {
+  const { isWide } = useResponsiveLayout();
+  const resolvedGap = gap ?? (isWide ? 22 : 16);
+
+  if (!isWide) {
+    return (
+      <View style={[styles.twoColStacked, { gap: resolvedGap }, style]}>
+        <View style={[styles.colBase, leftStyle]}>{left}</View>
+        <View style={[styles.colBase, rightStyle]}>{right}</View>
+      </View>
+    );
+  }
+
+  const leftFlex = ratio === 'heroAside' ? 1.92 : ratio === 'balanced' ? 1.08 : 1;
+  const rightFlex = 1;
+
+  return (
+    <View style={[styles.twoColWide, { gap: resolvedGap }, style]}>
+      <View style={[styles.colBase, { flex: leftFlex }, leftStyle]}>{left}</View>
+      <View style={[styles.colBase, { flex: rightFlex }, rightStyle]}>{right}</View>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// PageHeader & SubpageBar
+// ---------------------------------------------------------------------------
+
+export interface PageHeaderProps {
+  eyebrow?: string;
+  title: string;
+  subtitle?: string;
+  titleAccessory?: React.ReactNode;
+  right?: React.ReactNode;
+  style?: StyleProp<ViewStyle>;
+}
+
+export function PageHeader({
+  eyebrow,
+  title,
+  subtitle,
+  titleAccessory,
+  right,
+  style,
+}: PageHeaderProps): React.JSX.Element {
+  const { isWide } = useResponsiveLayout();
+
+  return (
+    <View style={[styles.pageHeader, isWide && styles.pageHeaderWide, style]}>
+      <View style={styles.pageHeaderCopy}>
+        {eyebrow ? <Text style={styles.eyebrow}>{eyebrow}</Text> : null}
+        <View style={styles.pageTitleRow}>
+          <Text
+            style={[styles.pageTitle, isWide && styles.pageTitleWide]}
+            accessibilityRole="header"
+          >
+            {title}
+          </Text>
+          {titleAccessory ? (
+            <View style={styles.pageTitleAccessory}>{titleAccessory}</View>
+          ) : null}
+        </View>
+        {subtitle ? (
+          <Text style={[styles.pageSubtitle, isWide && styles.pageSubtitleWide]}>
+            {subtitle}
+          </Text>
+        ) : null}
+      </View>
+      {right ? <View style={styles.pageHeaderRight}>{right}</View> : null}
+    </View>
+  );
+}
+
+export interface SubpageBarProps {
+  title: string;
+  onBack: () => void;
+  backLabel?: string;
+  right?: React.ReactNode;
+  style?: StyleProp<ViewStyle>;
+}
+
+export function SubpageBar({
+  title,
+  onBack,
+  backLabel = '返回',
+  right,
+  style,
+}: SubpageBarProps): React.JSX.Element {
+  const { isWide } = useResponsiveLayout();
+
+  return (
+    <View style={[styles.subpageBar, isWide && styles.subpageBarWide, style]}>
+      <Pressable
+        onPress={onBack}
+        accessibilityRole="button"
+        accessibilityLabel={backLabel}
+        style={({ pressed }) => [
+          styles.iconBtn,
+          pressed && styles.iconBtnPressed,
+        ]}
+      >
+        <BackIcon size={20} color={colors.text.primary} />
+      </Pressable>
+      <Text
+        style={[styles.subpageTitle, isWide && styles.subpageTitleWide]}
+        numberOfLines={1}
+        accessibilityRole="header"
+      >
+        {title}
+      </Text>
+      {right ? (
+        <View style={styles.subpageRight}>{right}</View>
+      ) : (
+        <View style={styles.subpagePlaceholder} />
+      )}
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// PaperCard
+// ---------------------------------------------------------------------------
+
+export type PaperCardVariant = 'surface' | 'subtle' | 'warm' | 'sage';
+
+export interface PaperCardProps {
+  children: React.ReactNode;
+  variant?: PaperCardVariant;
+  padded?: boolean;
+  onPress?: () => void;
+  accessibilityLabel?: string;
+  style?: StyleProp<ViewStyle>;
+  testID?: string;
+}
+
+const CARD_VARIANT_STYLES: Record<PaperCardVariant, ViewStyle> = {
+  surface: {
+    backgroundColor: colors.bg.surface,
+    borderColor: colors.border.subtle,
+  },
+  subtle: {
+    backgroundColor: colors.bg.subtle,
+    borderColor: colors.border.subtle,
+  },
+  warm: {
+    backgroundColor: '#FFFBF5',
+    borderColor: 'rgba(232, 131, 58, 0.28)',
+  },
+  sage: {
+    backgroundColor: '#F7FCF9',
+    borderColor: '#DCE9DF',
+  },
+};
+
+export function PaperCard({
+  children,
+  variant = 'surface',
+  padded = true,
+  onPress,
+  accessibilityLabel,
+  style,
+  testID,
+}: PaperCardProps): React.JSX.Element {
+  const { isWide, isCompact } = useResponsiveLayout();
+  const cardPadding = padded ? (isWide ? 22 : isCompact ? 14 : 18) : 0;
+
+  const baseStyle: StyleProp<ViewStyle> = [
+    styles.cardBase,
+    variant !== 'subtle' && styles.cardShadow,
+    CARD_VARIANT_STYLES[variant],
+    { padding: cardPadding },
+    style,
+  ];
+
+  if (onPress) {
+    return (
+      <Pressable
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        testID={testID}
+        style={({ pressed }) => [
+          baseStyle,
+          pressed && styles.cardPressed,
+        ]}
+      >
+        {children}
+      </Pressable>
+    );
+  }
+
+  return (
+    <View style={baseStyle} testID={testID}>
+      {children}
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Buttons: PrimaryButton / SecondaryButton / GhostButton
+// ---------------------------------------------------------------------------
+
+export interface ActionButtonProps {
+  label: string;
+  onPress: () => void;
+  icon?: React.ReactNode;
+  trailingIcon?: React.ReactNode;
+  disabled?: boolean;
+  loading?: boolean;
+  fullWidth?: boolean;
+  pill?: boolean;
+  style?: StyleProp<ViewStyle>;
+  textStyle?: StyleProp<TextStyle>;
+  accessibilityLabel?: string;
+  testID?: string;
+}
+
+export function PrimaryButton({
+  label,
+  onPress,
+  icon,
+  trailingIcon,
+  disabled = false,
+  loading = false,
+  fullWidth = true,
+  pill = false,
+  style,
+  textStyle,
+  accessibilityLabel,
+  testID,
+}: ActionButtonProps): React.JSX.Element {
+  const isDisabled = disabled || loading;
+
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={isDisabled}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityState={{ disabled: isDisabled, busy: loading }}
+      testID={testID}
+      style={({ pressed }) => [
+        styles.btnPrimary,
+        fullWidth && styles.btnFullWidth,
+        pill && styles.btnPill,
+        pressed && !isDisabled && styles.btnPrimaryPressed,
+        isDisabled && styles.btnDisabled,
+        style,
+      ]}
+    >
+      {loading ? (
+        <ActivityIndicator size="small" color="#FFFFFF" />
+      ) : (
+        <>
+          {icon}
+          <Text style={[styles.btnPrimaryText, textStyle]}>{label}</Text>
+          {trailingIcon}
+        </>
+      )}
+    </Pressable>
+  );
+}
+
+export function SecondaryButton({
+  label,
+  onPress,
+  icon,
+  trailingIcon,
+  disabled = false,
+  loading = false,
+  fullWidth = true,
+  pill = false,
+  style,
+  textStyle,
+  accessibilityLabel,
+  testID,
+}: ActionButtonProps): React.JSX.Element {
+  const isDisabled = disabled || loading;
+
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={isDisabled}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityState={{ disabled: isDisabled, busy: loading }}
+      testID={testID}
+      style={({ pressed }) => [
+        styles.btnSecondary,
+        fullWidth && styles.btnFullWidth,
+        pill && styles.btnPill,
+        pressed && !isDisabled && styles.btnSecondaryPressed,
+        isDisabled && styles.btnDisabled,
+        style,
+      ]}
+    >
+      {loading ? (
+        <ActivityIndicator size="small" color={colors.text.primary} />
+      ) : (
+        <>
+          {icon}
+          <Text style={[styles.btnSecondaryText, textStyle]}>{label}</Text>
+          {trailingIcon}
+        </>
+      )}
+    </Pressable>
+  );
+}
+
+export type GhostButtonTone = 'warm' | 'sage' | 'neutral' | 'plain';
+
+export interface GhostButtonProps {
+  label: string;
+  onPress: () => void;
+  icon?: React.ReactNode;
+  trailingIcon?: React.ReactNode;
+  tone?: GhostButtonTone;
+  size?: 'sm' | 'md';
+  disabled?: boolean;
+  style?: StyleProp<ViewStyle>;
+  textStyle?: StyleProp<TextStyle>;
+  accessibilityLabel?: string;
+  testID?: string;
+}
+
+const GHOST_TONE_BG: Record<GhostButtonTone, string> = {
+  warm: colors.brand.primarySoft,
+  sage: colors.brand.accentSoft,
+  neutral: colors.bg.subtle,
+  plain: 'transparent',
+};
+
+const GHOST_TONE_TEXT: Record<GhostButtonTone, string> = {
+  warm: colors.brand.primaryDeep,
+  sage: '#2E6F50',
+  neutral: colors.text.secondary,
+  plain: colors.text.secondary,
+};
+
+export function GhostButton({
+  label,
+  onPress,
+  icon,
+  trailingIcon,
+  tone = 'warm',
+  size = 'sm',
+  disabled = false,
+  style,
+  textStyle,
+  accessibilityLabel,
+  testID,
+}: GhostButtonProps): React.JSX.Element {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityState={{ disabled }}
+      testID={testID}
+      style={({ pressed }) => [
+        styles.btnGhost,
+        size === 'md' ? styles.btnGhostMd : styles.btnGhostSm,
+        { backgroundColor: GHOST_TONE_BG[tone] },
+        pressed && !disabled && styles.btnGhostPressed,
+        disabled && styles.btnDisabled,
+        style,
+      ]}
+    >
+      {icon}
+      <Text
+        style={[
+          styles.btnGhostText,
+          size === 'md' && styles.btnGhostTextMd,
+          { color: GHOST_TONE_TEXT[tone] },
+          textStyle,
+        ]}
+      >
+        {label}
+      </Text>
+      {trailingIcon}
+    </Pressable>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Badge & MasteryBadge
+// ---------------------------------------------------------------------------
+
+export type BadgeTone = 'warm' | 'sage' | 'neutral' | 'warn' | 'danger';
+
+export interface BadgeProps {
+  label: string;
+  tone?: BadgeTone;
+  icon?: React.ReactNode;
+  style?: StyleProp<ViewStyle>;
+  textStyle?: StyleProp<TextStyle>;
+}
+
+const BADGE_PALETTE: Record<BadgeTone, { bg: string; text: string }> = {
+  warm: { bg: colors.brand.primarySoft, text: colors.brand.primaryDeep },
+  sage: { bg: colors.brand.accentSoft, text: '#2D7050' },
+  neutral: { bg: colors.bg.subtle, text: colors.text.secondary },
+  warn: { bg: colors.status.warningSoft, text: '#9C5A14' },
+  danger: { bg: colors.status.dangerSoft, text: colors.status.danger },
+};
+
+export function Badge({
+  label,
+  tone = 'warm',
+  icon,
+  style,
+  textStyle,
+}: BadgeProps): React.JSX.Element {
+  const palette = BADGE_PALETTE[tone];
+  return (
+    <View style={[styles.badge, { backgroundColor: palette.bg }, style]}>
+      {icon}
+      <Text style={[styles.badgeText, { color: palette.text }, textStyle]}>
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+interface MasteryVisualMeta {
+  readonly label: string;
+  readonly bg: string;
+  readonly text: string;
+  readonly dot: string;
+}
+
+const MASTERY_VISUAL_MAP: Record<MasteryLevel, MasteryVisualMeta> = {
+  new: {
+    label: '未学',
+    bg: colors.bg.subtle,
+    text: colors.text.secondary,
+    dot: colors.text.muted,
+  },
+  learning: {
+    label: '学习中',
+    bg: colors.brand.primarySoft,
+    text: colors.brand.primaryDeep,
+    dot: colors.brand.primary,
+  },
+  review: {
+    label: '待复习',
+    bg: colors.status.warningSoft,
+    text: '#9C5A14',
+    dot: colors.status.warning,
+  },
+  mastered: {
+    label: '已内化',
+    bg: colors.brand.accentSoft,
+    text: '#2D7050',
+    dot: colors.brand.accent,
+  },
+};
+
+export interface MasteryBadgeProps {
+  mastery: MasteryLevel;
+  style?: StyleProp<ViewStyle>;
+}
+
+export function MasteryBadge({
+  mastery,
+  style,
+}: MasteryBadgeProps): React.JSX.Element {
+  const meta = MASTERY_VISUAL_MAP[mastery];
+  return (
+    <View style={[styles.masteryPill, { backgroundColor: meta.bg }, style]}>
+      <View style={[styles.masteryDot, { backgroundColor: meta.dot }]} />
+      <Text style={[styles.masteryText, { color: meta.text }]}>{meta.label}</Text>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// ToastBanner
+// ---------------------------------------------------------------------------
+
+export interface ToastBannerProps {
+  message: string | null;
+  visible?: boolean;
+  position?: 'bottom' | 'top';
+  offset?: number;
+  /** 显式覆盖减少动态效果模式；默认自动监听系统设置 */
+  reduceMotion?: boolean;
+  style?: StyleProp<ViewStyle>;
+}
+
+const MOBILE_TAB_BAR_HEIGHT = 64;
+const TOAST_GAP_ABOVE_TAB_BAR = 12;
+
+export function ToastBanner({
+  message,
+  visible,
+  position = 'bottom',
+  offset = 24,
+  reduceMotion,
+  style,
+}: ToastBannerProps): React.JSX.Element | null {
+  const isShown = (visible ?? Boolean(message)) && Boolean(message);
+  const { width, isWide, isCompact } = useResponsiveLayout();
+  const safeInsets = useContext(SafeAreaInsetsContext) ?? {
+    top: 0,
+    bottom: 0,
+    left: 0,
+    right: 0,
+  };
+  const effectiveReduceMotion = useReduceMotion(reduceMotion);
+
+  // 防遮挡定位：
+  // 1) 顶部若偏移量不足以避开桌面 76px 顶栏 + PageHeader（h1 与「安静文字/语音练习/设置」按钮），
+  //    自动收敛为底部悬浮胶囊并抬高至底部导航栏上方，确保 320px~1440px 宽度下均不遮挡导航与标题。
+  // 2) 若调用方显式传入足以避开标题栏的安全 top 偏移，则尊重其顶部定位。
+  const { width: windowWidth } = useWindowDimensions();
+  const useFramedWebMobile =
+    Platform.OS === 'web' && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
+  const safeTopClearance = isWide
+    ? safeInsets.top + 176
+    : useFramedWebMobile
+      ? 44
+      : safeInsets.top + (isCompact ? 56 : 52);
+  const safeBottomClearance = isWide
+    ? Math.max(safeInsets.bottom, 12) + 20
+    : Math.max(safeInsets.bottom, 10) + MOBILE_TAB_BAR_HEIGHT + TOAST_GAP_ABOVE_TAB_BAR;
+
+  const resolvedPosition: 'bottom' | 'top' =
+    position === 'top' ? 'top' : 'bottom';
+  const resolvedOffset =
+    resolvedPosition === 'top'
+      ? Math.max(offset, safeTopClearance)
+      : Math.max(offset, safeBottomClearance);
+
+  const hiddenShift = resolvedPosition === 'bottom' ? 10 : -10;
+  const opacity = useRef(new Animated.Value(0)).current;
+  const translateY = useRef(
+    new Animated.Value(effectiveReduceMotion ? 0 : hiddenShift),
+  ).current;
+  const useNativeDriver = Platform.OS !== 'web';
+
+  useEffect(() => {
+    opacity.stopAnimation();
+    translateY.stopAnimation();
+
+    if (effectiveReduceMotion) {
+      // 减少动态效果模式：取消弹跳位移，改为直接淡显
+      translateY.setValue(0);
+      Animated.timing(opacity, {
+        toValue: isShown ? 1 : 0,
+        duration: 120,
+        easing: Easing.linear,
+        useNativeDriver,
+      }).start();
+      return;
+    }
+
+    Animated.parallel([
+      Animated.timing(opacity, {
+        toValue: isShown ? 1 : 0,
+        duration: 200,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver,
+      }),
+      Animated.timing(translateY, {
+        toValue: isShown ? 0 : hiddenShift,
+        duration: 200,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver,
+      }),
+    ]).start();
+  }, [
+    effectiveReduceMotion,
+    hiddenShift,
+    isShown,
+    opacity,
+    translateY,
+    useNativeDriver,
+  ]);
+
+  if (!message) {
+    return null;
+  }
+
+  const horizontalMargin = isCompact ? 12 : 16;
+  const maxPillWidth = Math.min(480, Math.max(220, width - horizontalMargin * 2));
+
+  return (
+    <View
+      pointerEvents="box-none"
+      style={[
+        styles.toastAnchor,
+        { left: horizontalMargin, right: horizontalMargin },
+        resolvedPosition === 'bottom'
+          ? { bottom: resolvedOffset }
+          : { top: resolvedOffset },
+        style,
+      ]}
+    >
+      <Animated.View
+        pointerEvents="none"
+        accessibilityRole="alert"
+        accessibilityLiveRegion="polite"
+        style={[
+          styles.toastPill,
+          {
+            maxWidth: maxPillWidth,
+            opacity,
+            transform: [{ translateY }],
+          },
+        ]}
+      >
+        <Text style={styles.toastText}>{message}</Text>
+      </Animated.View>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// SheetModal
+// ---------------------------------------------------------------------------
+
+export interface SheetModalProps {
+  visible: boolean;
+  onClose: () => void;
+  title?: string;
+  subtitle?: string;
+  children: React.ReactNode;
+  footer?: React.ReactNode;
+  maxHeightRatio?: number;
+  nightMode?: boolean;
+  scrollRef?: React.Ref<React.ComponentRef<typeof ScrollView>>;
+  testID?: string;
+}
+
+export function SheetModal({
+  visible,
+  onClose,
+  title,
+  subtitle,
+  children,
+  footer,
+  maxHeightRatio = 0.85,
+  nightMode,
+  scrollRef,
+  testID,
+}: SheetModalProps): React.JSX.Element {
+  const insets = useContext(SafeAreaInsetsContext);
+  const bottom = insets?.bottom ?? 0;
+  const { width: windowWidth } = useWindowDimensions();
+  const { isWide, height } = useResponsiveLayout();
+  const reduceMotion = useReduceMotion();
+  const useFramedWebMobile =
+    Platform.OS === 'web' && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
+  const maxPanelHeight = Math.max(300, Math.round(height * maxHeightRatio));
+  const useNativeDriver = Platform.OS !== 'web';
+
+  const backdropOpacity = useRef(new Animated.Value(0)).current;
+  const panelTranslateY = useRef(new Animated.Value(360)).current;
+
+  useEffect(() => {
+    backdropOpacity.stopAnimation();
+    panelTranslateY.stopAnimation();
+    if (!visible) {
+      backdropOpacity.setValue(0);
+      panelTranslateY.setValue(reduceMotion ? 0 : 360);
+      return;
+    }
+    if (reduceMotion) {
+      backdropOpacity.setValue(1);
+      panelTranslateY.setValue(0);
+      return;
+    }
+    backdropOpacity.setValue(0);
+    panelTranslateY.setValue(320);
+    Animated.parallel([
+      Animated.timing(backdropOpacity, {
+        toValue: 1,
+        duration: 240,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver,
+      }),
+      Animated.spring(panelTranslateY, {
+        toValue: 0,
+        damping: 22,
+        stiffness: 240,
+        mass: 0.78,
+        useNativeDriver,
+      }),
+    ]).start();
+  }, [backdropOpacity, panelTranslateY, reduceMotion, useNativeDriver, visible]);
+
+  const sheetContent = (
+    <Animated.View
+      style={[
+        styles.sheetBackdrop,
+        isWide ? styles.sheetBackdropWide : styles.sheetBackdropNarrow,
+        !isWide && Platform.OS !== 'web' && { paddingTop: (insets?.top ?? 0) + 8 },
+        { opacity: backdropOpacity },
+        Platform.OS === 'web'
+          ? ({ backdropFilter: 'blur(4px)' } as Record<string, unknown>)
+          : null,
+      ]}
+      testID={testID}
+    >
+      <Pressable
+        style={StyleSheet.absoluteFill}
+        onPress={onClose}
+        accessibilityRole="button"
+        accessibilityLabel="关闭弹窗"
+      />
+      <Animated.View
+        style={[
+          styles.sheetPanel,
+          isWide ? styles.sheetPanelWide : styles.sheetPanelNarrow,
+          !isWide && bottom > 12 && { paddingBottom: bottom + 12 },
+          nightMode && { backgroundColor: '#1B2422' },
+          {
+            maxHeight: maxPanelHeight,
+            transform: [{ translateY: panelTranslateY }],
+          },
+        ]}
+      >
+        {!isWide ? <View style={[styles.sheetHandle, nightMode && { backgroundColor: '#576861' }]} /> : null}
+        {title ? (
+          <View style={styles.sheetHeaderRow}>
+            <View style={styles.sheetHeaderCopy}>
+              <Text style={[styles.sheetTitle, nightMode && { color: '#F8F6EC' }]} accessibilityRole="header">
+                {title}
+              </Text>
+              {subtitle ? (
+                <Text style={[styles.sheetSubtitle, nightMode && { color: '#BDCDC7' }]}>{subtitle}</Text>
+              ) : null}
+            </View>
+            <Pressable
+              onPress={onClose}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="关闭弹窗"
+              style={({ pressed }) => [
+                styles.sheetCloseCircle,
+                nightMode && { backgroundColor: '#2D3B36' },
+                pressed && { opacity: 0.72, transform: [{ scale: 0.92 }] },
+              ]}
+            >
+              <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
+                <Path
+                  d="M18 6 6 18M6 6l12 12"
+                  stroke={nightMode ? '#D2E3DB' : '#3D4742'}
+                  strokeWidth={2.2}
+                  strokeLinecap="round"
+                />
+              </Svg>
+            </Pressable>
+          </View>
+        ) : null}
+        <ScrollView
+          ref={scrollRef}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={styles.sheetScrollContent}
+        >
+          {children}
+        </ScrollView>
+        {footer ? <View style={styles.sheetFooter}>{footer}</View> : null}
+      </Animated.View>
+    </Animated.View>
+  );
+
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="none"
+      onRequestClose={onClose}
+      statusBarTranslucent
+      navigationBarTranslucent
+    >
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'web' ? undefined : 'padding'}
+        style={styles.modalFlex}
+      >
+        {useFramedWebMobile ? (
+          <View style={styles.webSheetViewportOuter}>
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={onClose}
+              accessibilityRole="button"
+              accessibilityLabel="关闭弹窗"
+            />
+            <View style={styles.webSheetPhoneClip}>{sheetContent}</View>
+          </View>
+        ) : (
+          sheetContent
+        )}
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Styles
+// ---------------------------------------------------------------------------
+
+const styles = StyleSheet.create({
+  shellRoot: {
+    flex: 1,
+    backgroundColor: colors.bg.canvas,
+  },
+  scrollFlex: {
+    flex: 1,
+  },
+  scrollContent: {
+    flexGrow: 1,
+  },
+  footerWrap: {
+    backgroundColor: colors.bg.canvas,
+  },
+  twoColStacked: {
+    flexDirection: 'column',
+  },
+  twoColWide: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+  },
+  colBase: {
+    minWidth: 0,
+  },
+  pageHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 12,
+    marginTop: 4,
+    marginBottom: 18,
+  },
+  pageHeaderWide: {
+    alignItems: 'center',
+    marginBottom: 24,
+  },
+  pageHeaderCopy: {
+    flex: 1,
+    minWidth: 0,
+  },
+  pageHeaderRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexShrink: 0,
+  },
+  eyebrow: {
+    fontSize: 12,
+    letterSpacing: 0.6,
+    color: colors.text.secondary,
+    fontWeight: '500',
+    marginBottom: 2,
+  },
+  pageTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+  },
+  pageTitle: {
+    fontSize: 25,
+    fontWeight: '700',
+    color: colors.text.primary,
+    lineHeight: 33,
+    letterSpacing: 0.2,
+  },
+  pageTitleWide: {
+    fontSize: 30,
+    lineHeight: 38,
+  },
+  pageTitleAccessory: {
+    marginLeft: 8,
+  },
+  pageSubtitle: {
+    fontSize: 13,
+    color: colors.text.secondary,
+    marginTop: 4,
+    lineHeight: 19,
+  },
+  pageSubtitleWide: {
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  subpageBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingTop: 4,
+    paddingBottom: 14,
+  },
+  subpageBarWide: {
+    marginBottom: 8,
+  },
+  iconBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    flexShrink: 0,
+  },
+  iconBtnPressed: {
+    backgroundColor: colors.bg.subtle,
+  },
+  subpageTitle: {
+    flex: 1,
+    fontSize: 17,
+    fontWeight: '600',
+    color: colors.text.primary,
+    textAlign: 'center',
+  },
+  subpageTitleWide: {
+    fontSize: 21,
+  },
+  subpageRight: {
+    minWidth: 44,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+  },
+  subpagePlaceholder: {
+    width: 44,
+    height: 44,
+  },
+  cardBase: {
+    borderWidth: 1,
+    borderRadius: radius.cardLarge,
+    marginBottom: spacing.cardGap,
+  },
+  cardShadow: {
+    shadowColor: elevation.card.shadowColor,
+    shadowOpacity: elevation.card.shadowOpacity,
+    shadowRadius: elevation.card.shadowRadius,
+    shadowOffset: { width: 0, height: elevation.card.shadowOffsetY },
+    elevation: elevation.card.elevation,
+  },
+  cardPressed: {
+    borderColor: '#D9B694',
+    opacity: 0.96,
+  },
+  btnPrimary: {
+    minHeight: 48,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: radius.control,
+    backgroundColor: '#10634F',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  btnPrimaryPressed: {
+    backgroundColor: '#0B503E',
+    transform: [{ scale: 0.985 }],
+  },
+  btnPrimaryText: {
+    color: '#FFFFFF',
+    flexShrink: 1,
+    textAlign:'center',
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  btnSecondary: {
+    minHeight: 46,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    borderRadius: radius.control,
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  btnSecondaryPressed: {
+    backgroundColor: colors.bg.subtle,
+  },
+  btnSecondaryText: {
+    color: colors.text.primary,
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  btnFullWidth: {
+    width: '100%',
+  },
+  btnPill: {
+    borderRadius: radius.pill,
+  },
+  btnDisabled: {
+    opacity: 0.55,
+  },
+  btnGhost: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    borderRadius: 12,
+  },
+  btnGhostSm: {
+    minHeight: 34,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  btnGhostMd: {
+    minHeight: 40,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  btnGhostPressed: {
+    opacity: 0.82,
+  },
+  btnGhostText: {
+    fontSize: 12.5,
+    fontWeight: '500',
+  },
+  btnGhostTextMd: {
+    fontSize: 13.5,
+    fontWeight: '600',
+  },
+  badge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+  },
+  badgeText: {
+    fontSize: 11.5,
+    fontWeight: '500',
+    lineHeight: 16,
+  },
+  masteryPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+  },
+  masteryDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  masteryText: {
+    fontSize: 11,
+    fontWeight: '500',
+    lineHeight: 15,
+  },
+  toastAnchor: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    alignItems: 'center',
+    zIndex: 100,
+  },
+  toastPill: {
+    maxWidth: 320,
+    backgroundColor: 'rgba(26, 33, 30, 0.94)',
+    borderWidth: 0.75,
+    borderColor: 'rgba(251, 248, 243, 0.14)',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: radius.pill,
+    ...(Platform.OS === 'web'
+      ? ({ boxShadow: '0 10px 24px rgba(20, 26, 23, 0.22)' } as Record<
+          string,
+          unknown
+        >)
+      : {
+          shadowColor: '#1A211E',
+          shadowOpacity: 0.2,
+          shadowRadius: 14,
+          shadowOffset: { width: 0, height: 6 },
+          elevation: 6,
+        }),
+  },
+  toastText: {
+    color: '#FAF8F4',
+    fontSize: 12,
+    fontWeight: '500',
+    textAlign: 'center',
+    lineHeight: 17,
+  },
+  modalFlex: {
+    flex: 1,
+  },
+  webSheetViewportOuter: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 22,
+    paddingHorizontal: 24,
+  },
+  webSheetPhoneClip: {
+    width: MOBILE_WEB_FRAME_WIDTH,
+    height: '100%',
+    maxHeight: MOBILE_WEB_FRAME_MAX_HEIGHT,
+    borderRadius: 38,
+    overflow: 'hidden',
+  },
+  sheetBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(18, 22, 19, 0.28)',
+  },
+  sheetBackdropNarrow: {
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+  },
+  sheetBackdropWide: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  sheetPanel: {
+    flexShrink: 1,
+    backgroundColor: colors.bg.surface,
+    shadowColor: '#24211E',
+    shadowOpacity: 0.16,
+    shadowRadius: 28,
+    shadowOffset: { width: 0, height: -8 },
+    elevation: 10,
+  },
+  sheetPanelNarrow: {
+    width: '100%',
+    ...(previewPhone ? { maxWidth: MOBILE_WEB_FRAME_WIDTH } : null),
+    alignSelf: 'center',
+    backgroundColor: Platform.OS === 'android' ? '#FCFBF8' : 'rgba(252, 251, 248, 0.98)',
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: 24,
+  },
+  sheetPanelWide: {
+    width: '100%',
+    maxWidth: 520,
+    borderRadius: 24,
+    padding: 28,
+  },
+  sheetHandle: {
+    width: 38,
+    height: 4,
+    borderRadius: radius.pill,
+    backgroundColor: colors.border.subtle,
+    alignSelf: 'center',
+    marginBottom: 14,
+  },
+  sheetHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginBottom: 12,
+  },
+  sheetHeaderCopy: {
+    flex: 1,
+    minWidth: 0,
+  },
+  sheetCloseCircle: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: 'rgba(0, 0, 0, 0.045)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  sheetTitle: {
+    fontFamily: Platform.OS === 'web' ? 'serif' : undefined,
+    fontSize: 16.5,
+    fontWeight: '700',
+    color: '#1B211E',
+    lineHeight: 22,
+  },
+  sheetSubtitle: {
+    fontSize: 12,
+    color: '#66706A',
+    marginTop: 3,
+    lineHeight: 17,
+  },
+  sheetScrollContent: {
+    paddingBottom: 4,
+  },
+  sheetFooter: {
+    marginTop: 14,
+  },
+});

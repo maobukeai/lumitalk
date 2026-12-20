@@ -1,0 +1,1427 @@
+/**
+ * 晴语（LumiTalk）v3.1 私有在线书源应用层用例
+ *
+ * 职责：
+ * - 管理非敏感书源配置（BookSourceStore）与隔离访问凭证（SecretStore）；
+ * - 测试书源连通性、拉取/缓存目录、离线回退告警；
+ * - 安全下载书籍字节并校验去重（alreadyImportedBookId），无缝衔接 `knowledgeUseCases.previewDocumentImport`。
+ */
+
+import { BookSourceConfigSchema } from '../domain/schemas';
+import type {
+  BookSourceAuthType,
+  BookSourceBookItem,
+  BookSourceCatalog,
+  BookSourceConfig,
+  BookSourceCoversIndex,
+  BookSourceTestResult,
+  Dimension,
+  KnowledgeItem,
+} from '../domain/types';
+import { assertBookCredentialTransport } from '../domain/serviceAddress';
+import {
+  buildBookSourceAuthHeaders,
+  buildBookSourceCatalogScopeFingerprint,
+  buildBookSourceCredentialScopeKey,
+  buildBookSourceSecretId,
+  downloadBookBytes,
+  fetchCatalog,
+  fetchCoversIndex,
+  isSameBookSourceOrigin,
+  normalizeBookSourceCatalogUrl,
+  resolveBookCoverUrl,
+  resolveBookDownloadUrl,
+  sanitizeBookSourceErrorMessage,
+  type BookSourceDownloadProgress,
+  type BookSourceFetchLike,
+  type BookSourceStore,
+} from '../infrastructure/bookSource';
+import { MAX_EPUB_COVER_IMAGE_BYTES } from '../infrastructure/documents/documentParser';
+import type { AppRepository } from '../ports/repository';
+import type { SecretStore } from '../ports/secretStore';
+import {
+  defaultIdGenerator,
+  getNowIsoUtc,
+  type ClockFn,
+  type IdGeneratorFn,
+} from './helpers';
+import type { KnowledgeUseCases } from './knowledgeUseCases';
+
+export type BookSourceListItem = BookSourceConfig & { hasSecret: boolean };
+
+export interface SaveBookSourceInput {
+  id?: string;
+  name: string;
+  catalogUrl: string;
+  authType: BookSourceAuthType;
+  username?: string;
+  secret?: string;
+  clearSecret?: boolean;
+  enabled?: boolean;
+}
+
+export interface TestBookSourceConnectionInput {
+  sourceId?: string;
+  catalogUrl: string;
+  authType: BookSourceAuthType;
+  username?: string;
+  secret?: string;
+  signal?: AbortSignal;
+}
+
+export interface LoadBookSourceCatalogOptions {
+  forceRefresh?: boolean;
+  /** 是否显式拉取独立 covers.json（默认在 catalog 携带 coversIndexPath 或携带 coversBasePath 且缺 coverPath 时自动静默拉取） */
+  loadCoversIndex?: boolean;
+  signal?: AbortSignal;
+}
+
+export interface LoadBookSourceCatalogResult {
+  catalog: BookSourceCatalog;
+  coversIndex?: BookSourceCoversIndex | null;
+  fromCache: boolean;
+  fetchedAt: string;
+  warning?: string;
+}
+
+export interface DownloadBookForPreviewInput {
+  sourceId: string;
+  book: BookSourceBookItem;
+  catalog: BookSourceCatalog;
+  coversIndex?: BookSourceCoversIndex | null;
+  onProgress?: (progress: BookSourceDownloadProgress) => void;
+  signal?: AbortSignal;
+}
+
+export interface DownloadBookForPreviewResult {
+  fileName: string;
+  bytes: Uint8Array;
+  sha256: string;
+  bookTitle: string;
+  bookAuthor: string;
+  dimension: Dimension;
+  alreadyImportedBookId: string | null;
+  matchedPersonalBookId?: string | null;
+  matchedBuiltinBookId?: string | null;
+  coverUri?: string | null;
+}
+
+export interface BookImportStatus {
+  /** 仅当确认是同一书源原书（canonical booksource ID、显式 sourceId+book.id 或已验证的文件/内容 SHA-256 哈希匹配）才非空 */
+  importedBookId: string | null;
+  /** 用户自建同名本地笔记/文档 ID（仅书名相同但不是同一书源原书；绝不能冒充已下载原书） */
+  matchedPersonalBookId: string | null;
+  /** 同名内置原创精读 ID */
+  matchedBuiltinBookId: string | null;
+}
+
+export interface FetchBookCoverDataUriInput {
+  sourceId: string;
+  coverUrl: string;
+  signal?: AbortSignal;
+}
+
+export interface BookSourceUseCases {
+  listBookSources(): Promise<BookSourceListItem[]>;
+  saveBookSource(input: SaveBookSourceInput): Promise<BookSourceListItem>;
+  deleteBookSource(sourceId: string): Promise<void>;
+  testBookSourceConnection(
+    input: TestBookSourceConnectionInput
+  ): Promise<BookSourceTestResult>;
+  loadCatalog(
+    sourceId: string,
+    options?: LoadBookSourceCatalogOptions
+  ): Promise<LoadBookSourceCatalogResult>;
+  downloadBookForPreview(
+    input: DownloadBookForPreviewInput
+  ): Promise<DownloadBookForPreviewResult>;
+  fetchBookCoverDataUri(
+    input: FetchBookCoverDataUriInput
+  ): Promise<string | null>;
+}
+
+export interface DefaultBookSourceSeed {
+  name?: string;
+  catalogUrl: string;
+}
+
+export interface CreateBookSourceUseCasesDeps {
+  store: BookSourceStore;
+  secretStore: SecretStore;
+  repository: AppRepository;
+  knowledgeUseCases?: KnowledgeUseCases;
+  fetchImpl?: BookSourceFetchLike;
+  defaultBookSource?: DefaultBookSourceSeed | null;
+  clock?: ClockFn;
+  idGenerator?: IdGeneratorFn;
+}
+
+function normalizeBookTitle(raw: string | undefined | null): string {
+  return (raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[《》「」『』"'“”‘’]/g, '')
+    .replace(/\s+/g, '');
+}
+
+function deriveDownloadFileName(book: BookSourceBookItem): string {
+  const rawSegments = book.path.split('/').filter((seg) => seg.trim().length > 0);
+  const lastSegment = rawSegments[rawSegments.length - 1]?.trim() ?? '';
+  let decodedName = lastSegment;
+  try {
+    decodedName = decodeURIComponent(lastSegment);
+  } catch {
+    decodedName = lastSegment;
+  }
+
+  const ext = `.${book.format.toLowerCase()}`;
+  const cleanBase =
+    decodedName.replace(/[\\/:*?"<>|\0]/g, '_').trim() ||
+    `${book.code || book.id}${ext}`;
+
+  if (cleanBase.toLowerCase().endsWith(ext)) {
+    return cleanBase;
+  }
+  return `${cleanBase}${ext}`;
+}
+
+function normalizeBookSourceCatalogUrlSafe(rawUrl: string): string {
+  try {
+    return normalizeBookSourceCatalogUrl(rawUrl);
+  } catch {
+    return rawUrl.trim();
+  }
+}
+
+function extractBookSourceOrigin(rawUrl: string): string | null {
+  try {
+    return new URL(normalizeBookSourceCatalogUrl(rawUrl)).origin;
+  } catch {
+    try {
+      return new URL(rawUrl.trim()).origin;
+    } catch {
+      return null;
+    }
+  }
+}
+
+function resolveUserItemBookIdentifier(item: KnowledgeItem): string {
+  if (item.bookId && item.bookId.trim().length > 0) {
+    return item.bookId.trim();
+  }
+  if (item.sourceGroupId && item.sourceGroupId.trim().length > 0) {
+    return item.sourceGroupId.trim();
+  }
+  return item.id;
+}
+
+function isExplicitBookSourceLabel(rawLabel: string): boolean {
+  const trimmed = rawLabel.trim();
+  if (!trimmed) return false;
+  return (
+    /^书源\s*[·・:\-\s]/.test(trimmed) ||
+    trimmed.toLowerCase().includes('booksource')
+  );
+}
+
+function parseBookSourceScopedId(
+  rawId: string
+): { sourceId: string | null; bookId: string } | null {
+  const trimmed = rawId.trim();
+  if (!trimmed.toLowerCase().startsWith('booksource:')) {
+    return null;
+  }
+  const rest = trimmed.slice('booksource:'.length).trim();
+  if (!rest) return null;
+  const sepIndex = rest.indexOf(':');
+  if (sepIndex === -1) {
+    return { sourceId: null, bookId: rest };
+  }
+  const sourcePart = rest.slice(0, sepIndex).trim();
+  const bookPart = rest.slice(sepIndex + 1).trim();
+  if (!bookPart) return null;
+  return {
+    sourceId: sourcePart || null,
+    bookId: bookPart,
+  };
+}
+
+function isFromOtherBookSource(
+  parsed: { sourceId: string | null; bookId: string } | null,
+  cleanSourceId: string
+): boolean {
+  return Boolean(
+    cleanSourceId.length > 0 &&
+      parsed !== null &&
+      parsed.sourceId !== null &&
+      parsed.sourceId !== cleanSourceId
+  );
+}
+
+/**
+ * 比对知识库已有图书，严格区分三类状态：
+ * - `importedBookId`：仅当确认是同一书源原书（规范 `booksource:` ID、显式同书源 provenance+书名/编码/作者、或已验证文件/内容 SHA-256 哈希匹配）才非空；
+ * - `matchedPersonalBookId`：用户自建同名本地笔记/文档 ID（仅书名相同但并非同一书源原书，绝不冒充已下载原书，也不阻挡下载）；
+ * - `matchedBuiltinBookId`：同名内置原创精读 ID（仅作温和提示，绝不阻挡下载）。
+ */
+export function findBookImportStatus(
+  items: readonly KnowledgeItem[],
+  book: Pick<BookSourceBookItem, 'id' | 'title' | 'author'> & {
+    sha256?: string;
+    code?: string;
+  },
+  sourceId?: string
+): BookImportStatus {
+  const cleanBookId = book.id.trim();
+  const cleanSourceId = sourceId?.trim() ?? '';
+  const cleanBookCode = book.code?.trim() ?? '';
+  const bookIdCandidates = new Set<string>();
+  if (cleanBookId.length > 0) {
+    bookIdCandidates.add(cleanBookId);
+    bookIdCandidates.add(`booksource:${cleanBookId}`);
+    if (cleanSourceId.length > 0) {
+      bookIdCandidates.add(`booksource:${cleanSourceId}:${cleanBookId}`);
+    }
+  }
+
+  const normalizedTargetSha256 = book.sha256?.trim().toLowerCase() ?? '';
+  const normalizedTargetTitle = normalizeBookTitle(book.title);
+  const normalizedTargetAuthor = normalizeBookTitle(book.author);
+
+  const userItems: KnowledgeItem[] = [];
+  const builtinItems: KnowledgeItem[] = [];
+  for (const item of items) {
+    if (item.source === 'user') {
+      userItems.push(item);
+    } else if (item.source === 'builtin') {
+      builtinItems.push(item);
+    }
+  }
+
+  // 1. 查找同名内置原创精读（仅作温和提示，绝不阻挡原书下载）
+  let matchedBuiltinBookId: string | null = null;
+  if (normalizedTargetTitle.length > 0) {
+    let builtinFallback: string | null = null;
+    for (const item of builtinItems) {
+      const itemTitle = normalizeBookTitle(item.bookTitle);
+      if (!itemTitle || itemTitle !== normalizedTargetTitle) {
+        continue;
+      }
+      if (item.bookId && item.bookId.trim().length > 0) {
+        matchedBuiltinBookId = item.bookId.trim();
+        break;
+      }
+      if (!builtinFallback) {
+        builtinFallback = item.sourceGroupId?.trim() || item.id;
+      }
+    }
+    if (!matchedBuiltinBookId && builtinFallback) {
+      matchedBuiltinBookId = builtinFallback;
+    }
+  }
+
+  // 2. 严格判定 importedBookId（仅强证据：规范书源 ID / SHA-256 哈希 / 显式书源 provenance）
+  let importedBookId: string | null = null;
+
+  // 2.1 优先精确匹配规范书源 ID / sourceGroupId / bookId（跨书源 scoped ID 严格跳过）
+  for (const item of userItems) {
+    const rawBookId = item.bookId?.trim() ?? '';
+    const rawGroupId = item.sourceGroupId?.trim() ?? '';
+    const parsedBookId = parseBookSourceScopedId(rawBookId);
+    const parsedGroupId = parseBookSourceScopedId(rawGroupId);
+    if (
+      isFromOtherBookSource(parsedBookId, cleanSourceId) ||
+      isFromOtherBookSource(parsedGroupId, cleanSourceId)
+    ) {
+      continue;
+    }
+    if (rawBookId && bookIdCandidates.has(rawBookId)) {
+      importedBookId = rawBookId;
+      break;
+    }
+    if (rawGroupId && bookIdCandidates.has(rawGroupId)) {
+      importedBookId = resolveUserItemBookIdentifier(item);
+      break;
+    }
+  }
+
+  // 2.2 其次匹配已验证的文件/内容 SHA-256 哈希（contentHash）：优先同源匹配，跳过明确属于另一书源且作者不同的冲突条目
+  if (!importedBookId && normalizedTargetSha256.length > 0) {
+    let hashFallbackId: string | null = null;
+    for (const item of userItems) {
+      const itemHash = item.contentHash?.trim().toLowerCase() ?? '';
+      if (!itemHash || itemHash !== normalizedTargetSha256) {
+        continue;
+      }
+      const rawBookId = item.bookId?.trim() ?? '';
+      const rawGroupId = item.sourceGroupId?.trim() ?? '';
+      const rawLabel = item.sourceLabel?.trim() ?? '';
+      const parsedBookId = parseBookSourceScopedId(rawBookId);
+      const parsedGroupId = parseBookSourceScopedId(rawGroupId);
+      const fromOtherSource =
+        isFromOtherBookSource(parsedBookId, cleanSourceId) ||
+        isFromOtherBookSource(parsedGroupId, cleanSourceId);
+      const itemAuthor = normalizeBookTitle(item.bookAuthor);
+      const hasAuthorConflict =
+        normalizedTargetAuthor.length > 0 &&
+        itemAuthor.length > 0 &&
+        itemAuthor !== normalizedTargetAuthor;
+
+      if (fromOtherSource && hasAuthorConflict) {
+        continue;
+      }
+
+      const resolvedId = resolveUserItemBookIdentifier(item);
+      const isSameSource =
+        cleanSourceId.length > 0 &&
+        ((parsedBookId !== null && parsedBookId.sourceId === cleanSourceId) ||
+          (parsedGroupId !== null && parsedGroupId.sourceId === cleanSourceId) ||
+          rawLabel.includes(cleanSourceId));
+      if (isSameSource) {
+        importedBookId = resolvedId;
+        break;
+      }
+      if (!hashFallbackId) {
+        hashFallbackId = resolvedId;
+      }
+    }
+    if (!importedBookId && hashFallbackId) {
+      importedBookId = hashFallbackId;
+    }
+  }
+
+  // 2.3 最后仅接受显式来自同一书源渠道的记录（普通本地上传笔记与跨书源记录绝不能命中）
+  if (!importedBookId && normalizedTargetTitle.length > 0) {
+    for (const item of userItems) {
+      const itemTitle = normalizeBookTitle(item.bookTitle);
+      if (!itemTitle || itemTitle !== normalizedTargetTitle) {
+        continue;
+      }
+
+      const rawBookId = item.bookId?.trim() ?? '';
+      const rawGroupId = item.sourceGroupId?.trim() ?? '';
+      const rawLabel = item.sourceLabel?.trim() ?? '';
+
+      const parsedBookId = parseBookSourceScopedId(rawBookId);
+      const parsedGroupId = parseBookSourceScopedId(rawGroupId);
+
+      // 当传入 cleanSourceId 时，明确归属另一书源的记录严格跳过，绝不跨源命中
+      if (
+        isFromOtherBookSource(parsedBookId, cleanSourceId) ||
+        isFromOtherBookSource(parsedGroupId, cleanSourceId)
+      ) {
+        continue;
+      }
+
+      // 若已明确携带其他书源书籍 ID（booksource:<sid>:<otherId>），绝不跨书误判
+      if (
+        parsedBookId &&
+        cleanBookId.length > 0 &&
+        parsedBookId.bookId !== cleanBookId
+      ) {
+        continue;
+      }
+      if (
+        parsedGroupId &&
+        cleanBookId.length > 0 &&
+        parsedGroupId.bookId !== cleanBookId
+      ) {
+        continue;
+      }
+
+      const hasSameSourceIdProvenance =
+        cleanSourceId.length > 0 &&
+        (rawLabel.includes(cleanSourceId) ||
+          (parsedBookId !== null && parsedBookId.sourceId === cleanSourceId) ||
+          (parsedGroupId !== null && parsedGroupId.sourceId === cleanSourceId));
+
+      const hasExplicitSourceLabel = isExplicitBookSourceLabel(rawLabel);
+      const matchesCode =
+        cleanBookCode.length > 0 &&
+        (rawLabel.includes(cleanBookCode) ||
+          rawGroupId.includes(cleanBookCode) ||
+          rawBookId.includes(cleanBookCode));
+      const itemAuthor = normalizeBookTitle(item.bookAuthor);
+      const matchesAuthor =
+        normalizedTargetAuthor.length > 0 &&
+        itemAuthor.length > 0 &&
+        itemAuthor === normalizedTargetAuthor;
+      const itemHash = item.contentHash?.trim().toLowerCase() ?? '';
+      const hasNoHashConflict =
+        !normalizedTargetSha256 ||
+        !itemHash ||
+        itemHash === normalizedTargetSha256;
+      const hasNoScopedPrefix =
+        parsedBookId === null && parsedGroupId === null;
+
+      // 当 cleanSourceId 非空时，绝不仅凭 matchesCode（相同书号）跨源命中；
+      // 仅接受同 sourceId provenance，或无 booksource: 前缀的旧版书源记录满足同源标签 + 同作者 + 哈希不冲突
+      const matchedLegacyProvenance =
+        cleanSourceId.length > 0
+          ? hasNoScopedPrefix &&
+            hasExplicitSourceLabel &&
+            matchesAuthor &&
+            hasNoHashConflict
+          : hasExplicitSourceLabel && (matchesCode || matchesAuthor);
+
+      if (hasSameSourceIdProvenance || matchedLegacyProvenance) {
+        importedBookId = resolveUserItemBookIdentifier(item);
+        break;
+      }
+    }
+  }
+
+  // 3. 查找同名用户自建本地笔记/文档（仅书名匹配且不属于已确认的书源原书）
+  let matchedPersonalBookId: string | null = null;
+  if (normalizedTargetTitle.length > 0) {
+    let personalFallback: string | null = null;
+    for (const item of userItems) {
+      const itemTitle = normalizeBookTitle(item.bookTitle);
+      if (!itemTitle || itemTitle !== normalizedTargetTitle) {
+        continue;
+      }
+
+      const resolvedId = resolveUserItemBookIdentifier(item);
+      if (importedBookId && resolvedId === importedBookId) {
+        continue;
+      }
+
+      const rawBookId = item.bookId?.trim() ?? '';
+      const rawGroupId = item.sourceGroupId?.trim() ?? '';
+      const rawLabel = item.sourceLabel?.trim() ?? '';
+      const isBookSourceProvenance =
+        parseBookSourceScopedId(rawBookId) !== null ||
+        parseBookSourceScopedId(rawGroupId) !== null ||
+        isExplicitBookSourceLabel(rawLabel);
+      if (isBookSourceProvenance) {
+        continue;
+      }
+
+      if (rawBookId.length > 0) {
+        matchedPersonalBookId = rawBookId;
+        break;
+      }
+      if (!personalFallback) {
+        personalFallback = resolvedId;
+      }
+    }
+    if (!matchedPersonalBookId && personalFallback) {
+      matchedPersonalBookId = personalFallback;
+    }
+  }
+
+  return {
+    importedBookId,
+    matchedPersonalBookId,
+    matchedBuiltinBookId,
+  };
+}
+
+/** 比对知识库已有图书，检测书源中的书籍是否已由用户实际导入入架（绝不返回 builtin 精读 ID） */
+export function findAlreadyImportedBookId(
+  items: readonly KnowledgeItem[],
+  book: Pick<BookSourceBookItem, 'id' | 'title' | 'author'> & {
+    sha256?: string;
+    code?: string;
+  },
+  sourceId?: string
+): string | null {
+  return findBookImportStatus(items, book, sourceId).importedBookId;
+}
+
+const DEFAULT_ENV_BOOK_SOURCE_ID = 'booksrc-default-env';
+const BOOK_COVER_FETCH_TIMEOUT_MS = 10_000;
+const MAX_COVER_DATA_URI_LENGTH = 512_000;
+const COVER_BASE64_ALPHABET =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function encodeCoverBytesToBase64(bytes: Uint8Array): string {
+  if (bytes.byteLength === 0) return '';
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.byteLength; i += 3) {
+    const b0 = bytes[i]!;
+    const hasB1 = i + 1 < bytes.byteLength;
+    const hasB2 = i + 2 < bytes.byteLength;
+    const b1 = hasB1 ? bytes[i + 1]! : 0;
+    const b2 = hasB2 ? bytes[i + 2]! : 0;
+    const triple = (b0 << 16) | (b1 << 8) | b2;
+    chunks.push(
+      COVER_BASE64_ALPHABET[(triple >>> 18) & 0x3f]!,
+      COVER_BASE64_ALPHABET[(triple >>> 12) & 0x3f]!,
+      hasB1 ? COVER_BASE64_ALPHABET[(triple >>> 6) & 0x3f]! : '=',
+      hasB2 ? COVER_BASE64_ALPHABET[triple & 0x3f]! : '='
+    );
+  }
+  return chunks.join('');
+}
+
+function detectCoverImageMime(
+  bytes: Uint8Array
+): 'image/jpeg' | 'image/png' | 'image/webp' | null {
+  if (
+    bytes.byteLength >= 3 &&
+    bytes[0] === 0xff &&
+    bytes[1] === 0xd8 &&
+    bytes[2] === 0xff
+  ) {
+    return 'image/jpeg';
+  }
+  if (
+    bytes.byteLength >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (
+    bytes.byteLength >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function isLegacyCatalogWithoutCovers(cached: {
+  catalog: BookSourceCatalog;
+  coversIndex?: BookSourceCoversIndex | null;
+}): boolean {
+  return (
+    !cached.catalog.coversBasePath &&
+    !cached.coversIndex &&
+    cached.catalog.books.every((b) => !b.coverPath)
+  );
+}
+
+async function readBoundedCoverBytes(
+  response: Response,
+  maxBytes: number
+): Promise<Uint8Array | null> {
+  const rawLength =
+    response.headers && typeof response.headers.get === 'function'
+      ? response.headers.get('content-length')
+      : null;
+  if (rawLength) {
+    const declared = Number.parseInt(rawLength.trim(), 10);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // ignore cancel error
+      }
+      return null;
+    }
+  }
+
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {
+            // ignore
+          }
+          return null;
+        }
+        chunks.push(value);
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore
+      }
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return merged;
+  }
+
+  const buffer = await response.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  if (bytes.byteLength > maxBytes) {
+    return null;
+  }
+  return bytes;
+}
+
+export function createBookSourceUseCases(
+  deps: CreateBookSourceUseCasesDeps
+): BookSourceUseCases {
+  const clock: ClockFn = deps.clock ?? (() => new Date());
+  const idGenerator: IdGeneratorFn = deps.idGenerator ?? defaultIdGenerator;
+  let defaultSeedAttemptedInMemory = false;
+  const coverUpgradeCheckedKeys = new Set<string>();
+
+  const clearCoverUpgradeCheckedForSource = (sourceId: string): void => {
+    const prefix = `${sourceId}::`;
+    for (const key of coverUpgradeCheckedKeys) {
+      if (key.startsWith(prefix)) {
+        coverUpgradeCheckedKeys.delete(key);
+      }
+    }
+  };
+
+  const ensureDefaultBookSourceSeeded = async (): Promise<void> => {
+    if (defaultSeedAttemptedInMemory) return;
+    const rawUrl = deps.defaultBookSource?.catalogUrl?.trim() ?? '';
+    if (!rawUrl) {
+      defaultSeedAttemptedInMemory = true;
+      return;
+    }
+    defaultSeedAttemptedInMemory = true;
+
+    let normalizedUrl: string;
+    try {
+      normalizedUrl = normalizeBookSourceCatalogUrl(rawUrl);
+    } catch {
+      return;
+    }
+
+    if (deps.store.getSeededDefaultSourceUrl) {
+      const prevSeededUrl = await deps.store.getSeededDefaultSourceUrl();
+      if (prevSeededUrl === normalizedUrl) {
+        return;
+      }
+    } else if (deps.store.hasSeededDefaultSource) {
+      if (await deps.store.hasSeededDefaultSource()) {
+        return;
+      }
+    }
+
+    const existing = await deps.store.listSources();
+    const alreadyConfigured = existing.some((s) => {
+      try {
+        return normalizeBookSourceCatalogUrl(s.catalogUrl) === normalizedUrl;
+      } catch {
+        return s.catalogUrl.trim() === normalizedUrl;
+      }
+    });
+    if (alreadyConfigured) {
+      await deps.store.markDefaultSourceSeeded?.(normalizedUrl);
+      return;
+    }
+
+    try {
+      const nowIso = getNowIsoUtc(clock);
+      const defaultName =
+        deps.defaultBookSource?.name?.trim() || '我的在线书架';
+      const validated = BookSourceConfigSchema.parse({
+        id: DEFAULT_ENV_BOOK_SOURCE_ID,
+        name: defaultName,
+        catalogUrl: normalizedUrl,
+        authType: 'none',
+        enabled: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        lastSyncedAt: null,
+        lastBookCount: null,
+        credentialRevision: 1,
+        credentialScopeKey: buildBookSourceCredentialScopeKey({
+          catalogUrl: normalizedUrl,
+          authType: 'none',
+        }),
+      });
+      await deps.store.saveSource(validated);
+      await deps.store.markDefaultSourceSeeded?.(normalizedUrl);
+    } catch {
+      // 无效的环境变量书源地址静默忽略，不影响正常启动
+    }
+  };
+
+  const readScopedSecretForSource = async (
+    source: BookSourceConfig
+  ): Promise<string | null> => {
+    if (source.authType === 'none') {
+      return null;
+    }
+    const expectedScopeKey = buildBookSourceCredentialScopeKey(source);
+    if (
+      source.credentialScopeKey !== undefined &&
+      source.credentialScopeKey !== expectedScopeKey
+    ) {
+      return null;
+    }
+    const scopedSecret = await deps.secretStore.getApiKey(
+      buildBookSourceSecretId(source.id, source)
+    );
+    if (scopedSecret !== null) {
+      return scopedSecret;
+    }
+    // 仅对尚未写入 credentialScopeKey 的 v3.1 历史书源兼容回退旧键；v4.1 起严禁跨作用域回退
+    if (source.credentialScopeKey === undefined) {
+      return deps.secretStore.getApiKey(buildBookSourceSecretId(source.id));
+    }
+    return null;
+  };
+
+  const hasScopedSecretForSource = async (
+    source: BookSourceConfig
+  ): Promise<boolean> => {
+    const secret = await readScopedSecretForSource(source);
+    return secret !== null && secret.trim().length > 0;
+  };
+
+  return {
+    async listBookSources(): Promise<BookSourceListItem[]> {
+      await ensureDefaultBookSourceSeeded();
+      const sources = await deps.store.listSources();
+      return Promise.all(
+        sources.map(async (source) => {
+          const hasSecret = await hasScopedSecretForSource(source);
+          return {
+            ...source,
+            hasSecret,
+          };
+        })
+      );
+    },
+
+    async saveBookSource(
+      input: SaveBookSourceInput
+    ): Promise<BookSourceListItem> {
+      const cleanId = input.id?.trim() || idGenerator('booksrc');
+      const existing = await deps.store.getSource(cleanId);
+      const rawNowIso = getNowIsoUtc(clock);
+      // 确保编辑同一书源时 updatedAt 严格变化，即使在固定时钟单测下也能区分新旧快照版本
+      const nowIso =
+        existing && existing.updatedAt === rawNowIso
+          ? new Date(Date.parse(rawNowIso) + 1).toISOString()
+          : rawNowIso;
+
+      const normalizedCatalogUrl = normalizeBookSourceCatalogUrl(
+        input.catalogUrl
+      );
+      if (input.authType !== 'none' && !input.clearSecret) {
+        assertBookCredentialTransport(new URL(normalizedCatalogUrl));
+      }
+      const cleanUsername =
+        input.authType === 'basic'
+          ? input.username?.trim() || undefined
+          : undefined;
+      const cleanSecret = input.secret?.trim() ?? '';
+
+      const prevNormalizedCatalogUrl = existing
+        ? normalizeBookSourceCatalogUrlSafe(existing.catalogUrl)
+        : null;
+      const catalogUrlChanged =
+        existing !== null && prevNormalizedCatalogUrl !== normalizedCatalogUrl;
+
+      const prevOrigin = existing
+        ? extractBookSourceOrigin(existing.catalogUrl)
+        : null;
+      const nextOrigin = extractBookSourceOrigin(normalizedCatalogUrl);
+      const originChanged =
+        existing !== null &&
+        (prevOrigin !== null && nextOrigin !== null
+          ? prevOrigin !== nextOrigin
+          : prevNormalizedCatalogUrl !== normalizedCatalogUrl);
+      const usernameChanged =
+        existing !== null &&
+        (existing.username?.trim() ?? '') !== (cleanUsername ?? '');
+      const authTypeChanged =
+        existing !== null && existing.authType !== input.authType;
+      const credentialScopeChanged =
+        originChanged || usernameChanged || authTypeChanged;
+
+      const shouldClearOldSecret =
+        credentialScopeChanged ||
+        input.authType === 'none' ||
+        input.clearSecret === true;
+
+      const shouldInvalidateCache =
+        existing !== null &&
+        (catalogUrlChanged ||
+          usernameChanged ||
+          authTypeChanged ||
+          cleanSecret.length > 0 ||
+          input.clearSecret === true);
+
+      const nextCredentialRevision = existing
+        ? shouldInvalidateCache
+          ? (existing.credentialRevision ?? 0) + 1
+          : (existing.credentialRevision ?? 1)
+        : 1;
+
+      const nextCredentialScopeKey = buildBookSourceCredentialScopeKey({
+        catalogUrl: normalizedCatalogUrl,
+        authType: input.authType,
+        username: cleanUsername,
+      });
+
+      // 仅构造严格非敏感配置对象，严禁写入 secret/token/password
+      const candidate: BookSourceConfig = {
+        id: cleanId,
+        name: input.name.trim(),
+        catalogUrl: normalizedCatalogUrl,
+        authType: input.authType,
+        ...(cleanUsername !== undefined ? { username: cleanUsername } : {}),
+        enabled: input.enabled ?? existing?.enabled ?? true,
+        createdAt: existing?.createdAt ?? nowIso,
+        updatedAt: nowIso,
+        credentialRevision: nextCredentialRevision,
+        credentialScopeKey: nextCredentialScopeKey,
+        ...(catalogUrlChanged || usernameChanged || authTypeChanged
+          ? { lastSyncedAt: null, lastBookCount: null }
+          : {
+              ...(existing?.lastSyncedAt !== undefined
+                ? { lastSyncedAt: existing.lastSyncedAt }
+                : {}),
+              ...(existing?.lastBookCount !== undefined
+                ? { lastBookCount: existing.lastBookCount }
+                : {}),
+            }),
+      };
+
+      const parsed = BookSourceConfigSchema.safeParse(candidate);
+      if (!parsed.success) {
+        const summary = parsed.error.issues
+          .map((i) => `${i.path.map(String).join('.') || '书源配置'}: ${i.message}`)
+          .join('；');
+        throw new Error(
+          sanitizeBookSourceErrorMessage(`保存书源失败：${summary}`, [
+            input.secret,
+          ])
+        );
+      }
+
+      const legacySecretId = buildBookSourceSecretId(cleanId);
+      const nextScopedSecretId = buildBookSourceSecretId(cleanId, parsed.data);
+
+      // 安全核心 A：换站/换号/换鉴权/关闭鉴权/显式清密时，必须先删除旧凭据（作用域键 + 兼容旧键）
+      // 再清旧目录缓存与保存新站点配置，确保中途任意步骤抛错都绝不可能让新站点复用旧凭据。
+      if (shouldClearOldSecret) {
+        if (existing) {
+          await deps.secretStore.deleteApiKey(
+            buildBookSourceSecretId(cleanId, existing)
+          );
+        }
+        await deps.secretStore.deleteApiKey(legacySecretId);
+        if (input.authType === 'none' || input.clearSecret === true) {
+          await deps.secretStore.deleteApiKey(nextScopedSecretId);
+        }
+      }
+
+      // 安全核心 B：目录 URL / Basic 账号 / 鉴权方式 / 密钥任一变更时，先清理旧目录缓存
+      if (shouldInvalidateCache) {
+        await deps.store.clearCachedCatalog(cleanId);
+      }
+      clearCoverUpgradeCheckedForSource(cleanId);
+
+      await deps.store.saveSource(parsed.data);
+
+      // 仅在保存成功且需要凭证时写入新作用域凭据（并同步兼容旧键供存量检查）
+      if (input.authType !== 'none' && input.clearSecret !== true) {
+        if (cleanSecret.length > 0) {
+          await deps.secretStore.setApiKey(nextScopedSecretId, cleanSecret);
+          await deps.secretStore.setApiKey(legacySecretId, cleanSecret);
+        } else if (
+          existing &&
+          !credentialScopeChanged &&
+          existing.credentialScopeKey === undefined
+        ) {
+          // 同作用域平滑升级 v3.1 历史书源凭据至作用域键
+          const legacySecret = await deps.secretStore.getApiKey(legacySecretId);
+          if (legacySecret) {
+            await deps.secretStore.setApiKey(nextScopedSecretId, legacySecret);
+          }
+        }
+      }
+
+      const hasSecret = await hasScopedSecretForSource(parsed.data);
+      return {
+        ...parsed.data,
+        hasSecret,
+      };
+    },
+
+    async deleteBookSource(sourceId: string): Promise<void> {
+      const cleanId = sourceId.trim();
+      if (!cleanId) {
+        throw new Error('书源 ID 不能为空。');
+      }
+      const existing = await deps.store.getSource(cleanId);
+      if (existing) {
+        await deps.secretStore.deleteApiKey(
+          buildBookSourceSecretId(cleanId, existing)
+        );
+      }
+      await deps.secretStore.deleteApiKey(buildBookSourceSecretId(cleanId));
+      await deps.store.deleteSource(cleanId);
+      clearCoverUpgradeCheckedForSource(cleanId);
+    },
+
+    async testBookSourceConnection(
+      input: TestBookSourceConnectionInput
+    ): Promise<BookSourceTestResult> {
+      const startedAt = Date.now();
+      const cleanSourceId = input.sourceId?.trim() || undefined;
+      let resolvedSecret: string | null = null;
+      let resolvedUsername =
+        input.authType === 'basic'
+          ? input.username?.trim() || undefined
+          : undefined;
+
+      try {
+        const normalizedInputUrl = normalizeBookSourceCatalogUrl(
+          input.catalogUrl
+        );
+        const savedSource = cleanSourceId
+          ? await deps.store.getSource(cleanSourceId)
+          : null;
+
+        if (input.authType !== 'none') {
+          const providedSecret = input.secret?.trim() ?? '';
+          if (providedSecret.length > 0) {
+            resolvedSecret = providedSecret;
+            if (
+              input.authType === 'basic' &&
+              !resolvedUsername &&
+              savedSource &&
+              savedSource.authType === 'basic' &&
+              extractBookSourceOrigin(savedSource.catalogUrl) ===
+                extractBookSourceOrigin(normalizedInputUrl)
+            ) {
+              resolvedUsername = savedSource.username;
+            }
+          } else if (cleanSourceId && savedSource) {
+            const savedOrigin = extractBookSourceOrigin(savedSource.catalogUrl);
+            const targetOrigin = extractBookSourceOrigin(normalizedInputUrl);
+            const originChanged =
+              savedOrigin !== null && targetOrigin !== null
+                ? savedOrigin !== targetOrigin
+                : normalizeBookSourceCatalogUrlSafe(savedSource.catalogUrl) !==
+                  normalizedInputUrl;
+
+            const savedUsername = savedSource.username?.trim() ?? '';
+            const usernameChanged =
+              input.authType === 'basic' &&
+              resolvedUsername !== undefined &&
+              resolvedUsername !== savedUsername;
+            const authTypeChanged = savedSource.authType !== input.authType;
+
+            if (originChanged || usernameChanged || authTypeChanged) {
+              return {
+                ok: false,
+                sourceId: cleanSourceId,
+                latencyMs: Math.max(0, Date.now() - startedAt),
+                message: '切换了书源站点或账号，请重新填写该站点的访问凭证',
+              };
+            }
+
+            if (input.authType === 'basic' && !resolvedUsername) {
+              resolvedUsername = savedSource.username;
+            }
+            resolvedSecret = await readScopedSecretForSource(savedSource);
+          }
+        }
+
+        const { catalog, latencyMs } = await fetchCatalog({
+          catalogUrl: normalizedInputUrl,
+          authType: input.authType,
+          username: resolvedUsername,
+          secret: resolvedSecret,
+          signal: input.signal,
+          fetchImpl: deps.fetchImpl,
+        });
+
+        return {
+          ok: true,
+          ...(cleanSourceId ? { sourceId: cleanSourceId } : {}),
+          sourceName: catalog.sourceName,
+          bookCount: catalog.books.length,
+          categoryCount: catalog.categories.length,
+          latencyMs,
+          message: `连接成功：发现 ${catalog.books.length} 本书（${catalog.categories.length} 个分类）`,
+        };
+      } catch (err) {
+        const latencyMs = Math.max(0, Date.now() - startedAt);
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const safeMessage = sanitizeBookSourceErrorMessage(rawMsg, [
+          input.secret,
+          resolvedSecret,
+          resolvedUsername && resolvedSecret
+            ? `${resolvedUsername}:${resolvedSecret}`
+            : null,
+        ]);
+        return {
+          ok: false,
+          ...(cleanSourceId ? { sourceId: cleanSourceId } : {}),
+          latencyMs,
+          message: safeMessage,
+        };
+      }
+    },
+
+    async loadCatalog(
+      sourceId: string,
+      options?: LoadBookSourceCatalogOptions
+    ): Promise<LoadBookSourceCatalogResult> {
+      const cleanId = sourceId.trim();
+      const source = await deps.store.getSource(cleanId);
+      if (!source) {
+        throw new Error(`找不到指定的书源配置：${cleanId}`);
+      }
+
+      const expectedFingerprint = buildBookSourceCatalogScopeFingerprint(source);
+      const rawCached = await deps.store.getCachedCatalog(
+        source.id,
+        expectedFingerprint
+      );
+      const cached =
+        rawCached !== null && rawCached.scopeFingerprint === expectedFingerprint
+          ? rawCached
+          : null;
+
+      const upgradeSessionKey = `${source.id}::${expectedFingerprint}`;
+      const shouldSilentUpgradeLegacyCovers =
+        !options?.forceRefresh &&
+        cached !== null &&
+        !coverUpgradeCheckedKeys.has(upgradeSessionKey) &&
+        isLegacyCatalogWithoutCovers(cached);
+
+      if (!options?.forceRefresh && cached && !shouldSilentUpgradeLegacyCovers) {
+        return {
+          catalog: cached.catalog,
+          coversIndex: cached.coversIndex ?? null,
+          fromCache: true,
+          fetchedAt: cached.fetchedAt,
+        };
+      }
+
+      coverUpgradeCheckedKeys.add(upgradeSessionKey);
+
+      const secret = await readScopedSecretForSource(source);
+
+      const snapshotUrl = source.catalogUrl;
+      const snapshotUpdatedAt = source.updatedAt;
+      let fetchedCatalog: BookSourceCatalog;
+
+      try {
+        const { catalog } = await fetchCatalog({
+          catalogUrl: snapshotUrl,
+          authType: source.authType,
+          username: source.username,
+          secret,
+          signal: options?.signal,
+          fetchImpl: deps.fetchImpl,
+        });
+        fetchedCatalog = catalog;
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const safeMsg = sanitizeBookSourceErrorMessage(rawMsg, [
+          secret,
+          source.username && secret ? `${source.username}:${secret}` : null,
+        ]);
+
+        const latestOnError = await deps.store.getSource(source.id);
+        const stillSameSource =
+          latestOnError !== null &&
+          latestOnError.catalogUrl === snapshotUrl &&
+          latestOnError.updatedAt === snapshotUpdatedAt &&
+          buildBookSourceCatalogScopeFingerprint(latestOnError) ===
+            expectedFingerprint;
+
+        if (stillSameSource && cached) {
+          return {
+            catalog: cached.catalog,
+            coversIndex: cached.coversIndex ?? null,
+            fromCache: true,
+            fetchedAt: cached.fetchedAt,
+            ...(shouldSilentUpgradeLegacyCovers
+              ? {}
+              : {
+                  warning: `在线刷新书源目录失败，已回退本地离线缓存：${safeMsg}`,
+                }),
+          };
+        }
+
+        throw new Error(safeMsg);
+      }
+
+      // 若目录携带 coversIndexPath（或携带 coversBasePath 且书目缺 coverPath，或旧缓存升级时探测独立 covers.json，或显式请求 loadCoversIndex），静默拉取并缓存独立封面索引（失败绝不阻断目录加载）
+      let fetchedCoversIndex: BookSourceCoversIndex | null = null;
+      const shouldTryFetchCoversIndex =
+        options?.loadCoversIndex === true ||
+        (options?.loadCoversIndex !== false &&
+          (Boolean(fetchedCatalog.coversIndexPath?.trim()) ||
+            (Boolean(fetchedCatalog.coversBasePath?.trim()) &&
+              fetchedCatalog.books.some((b) => !b.coverPath)) ||
+            (shouldSilentUpgradeLegacyCovers &&
+              !fetchedCatalog.coversBasePath &&
+              fetchedCatalog.books.every((b) => !b.coverPath))));
+
+      if (shouldTryFetchCoversIndex) {
+        fetchedCoversIndex = await fetchCoversIndex({
+          catalogUrl: snapshotUrl,
+          coversIndexPath: fetchedCatalog.coversIndexPath,
+          authType: source.authType,
+          username: source.username,
+          secret,
+          signal: options?.signal,
+          fetchImpl: deps.fetchImpl,
+        });
+      }
+
+      // 回写缓存与书源元数据前重新核验书源仍存在且地址/版本/作用域未变，防止慢刷新复活已删书源或串站/串号写错目录
+      const latestSource = await deps.store.getSource(source.id);
+      if (
+        !latestSource ||
+        latestSource.catalogUrl !== snapshotUrl ||
+        latestSource.updatedAt !== snapshotUpdatedAt ||
+        buildBookSourceCatalogScopeFingerprint(latestSource) !==
+          expectedFingerprint
+      ) {
+        throw new Error(
+          !latestSource
+            ? `书源「${source.name}」已被删除，已丢弃过期的目录刷新结果。`
+            : `书源「${source.name}」配置已变更，已丢弃过期的目录刷新结果。`
+        );
+      }
+
+      const fetchedAt = getNowIsoUtc(clock);
+      await deps.store.saveCachedCatalog({
+        sourceId: latestSource.id,
+        catalog: fetchedCatalog,
+        ...(fetchedCoversIndex ? { coversIndex: fetchedCoversIndex } : {}),
+        fetchedAt,
+        scopeFingerprint: expectedFingerprint,
+      });
+
+      await deps.store.saveSource({
+        ...latestSource,
+        updatedAt: fetchedAt,
+        lastSyncedAt: fetchedAt,
+        lastBookCount: fetchedCatalog.books.length,
+      });
+
+      return {
+        catalog: fetchedCatalog,
+        coversIndex: fetchedCoversIndex,
+        fromCache: false,
+        fetchedAt,
+      };
+    },
+
+    async downloadBookForPreview(
+      input: DownloadBookForPreviewInput
+    ): Promise<DownloadBookForPreviewResult> {
+      const cleanSourceId = input.sourceId.trim();
+      const source = await deps.store.getSource(cleanSourceId);
+      if (!source) {
+        throw new Error(`找不到指定的书源配置：${cleanSourceId}`);
+      }
+
+      const secret = await readScopedSecretForSource(source);
+
+      const downloadUrl = resolveBookDownloadUrl(
+        source.catalogUrl,
+        input.catalog.basePath,
+        input.book.path
+      );
+
+      const { bytes, sha256 } = await downloadBookBytes({
+        url: downloadUrl,
+        catalogUrl: source.catalogUrl,
+        format: input.book.format,
+        expectedSizeBytes: input.book.sizeBytes,
+        expectedSha256: input.book.sha256,
+        authType: source.authType,
+        username: source.username,
+        secret,
+        onProgress: input.onProgress,
+        signal: input.signal,
+        fetchImpl: deps.fetchImpl,
+      });
+
+      const existingItems = await deps.repository.knowledgeRepo.listItems();
+      const importStatus = findBookImportStatus(
+        existingItems,
+        {
+          ...input.book,
+          sha256: input.book.sha256 ?? sha256,
+        },
+        source.id
+      );
+
+      let resolvedCoversIndex = input.coversIndex ?? null;
+      if (!resolvedCoversIndex && !input.book.coverPath) {
+        try {
+          const expectedFingerprint =
+            buildBookSourceCatalogScopeFingerprint(source);
+          const cachedEntry = await deps.store.getCachedCatalog(
+            source.id,
+            expectedFingerprint
+          );
+          if (cachedEntry?.coversIndex) {
+            resolvedCoversIndex = cachedEntry.coversIndex;
+          }
+        } catch {
+          // 缓存封面索引读取异常不阻断原书下载
+        }
+      }
+
+      const coverUri = resolveBookCoverUrl(
+        source.catalogUrl,
+        input.book,
+        input.catalog,
+        resolvedCoversIndex
+      );
+
+      return {
+        fileName: deriveDownloadFileName(input.book),
+        bytes,
+        sha256,
+        bookTitle: input.book.title,
+        bookAuthor: input.book.author,
+        dimension: input.book.dimension,
+        alreadyImportedBookId: importStatus.importedBookId,
+        matchedPersonalBookId: importStatus.matchedPersonalBookId,
+        matchedBuiltinBookId: importStatus.matchedBuiltinBookId,
+        coverUri,
+      };
+    },
+
+    async fetchBookCoverDataUri(
+      input: FetchBookCoverDataUriInput
+    ): Promise<string | null> {
+      const cleanSourceId = input.sourceId.trim();
+      const cleanCoverUrl = input.coverUrl.trim();
+      if (!cleanSourceId || !cleanCoverUrl) {
+        return null;
+      }
+
+      let parsedCoverUrl: URL;
+      try {
+        parsedCoverUrl = new URL(cleanCoverUrl);
+      } catch {
+        return null;
+      }
+      if (
+        parsedCoverUrl.protocol !== 'http:' &&
+        parsedCoverUrl.protocol !== 'https:'
+      ) {
+        return null;
+      }
+
+      const source = await deps.store.getSource(cleanSourceId);
+      if (!source) {
+        return null;
+      }
+
+      const fetchFn: BookSourceFetchLike | null =
+        deps.fetchImpl ??
+        (typeof globalThis.fetch === 'function'
+          ? (reqUrl, init) => globalThis.fetch(reqUrl, init)
+          : null);
+      if (!fetchFn) {
+        return null;
+      }
+
+      let sameOrigin = false;
+      try {
+        sameOrigin = isSameBookSourceOrigin(
+          source.catalogUrl,
+          parsedCoverUrl.toString()
+        );
+      } catch {
+        sameOrigin = false;
+      }
+
+      let authHeaders: Record<string, string> = {};
+      if (source.authType !== 'none' && sameOrigin) {
+        try { assertBookCredentialTransport(parsedCoverUrl); } catch { return null; }
+        const secret = await readScopedSecretForSource(source);
+        try {
+          authHeaders = buildBookSourceAuthHeaders({
+            authType: source.authType,
+            username: source.username,
+            secret,
+          });
+        } catch {
+          return null;
+        }
+      }
+
+      const controller = new AbortController();
+      const onExternalAbort = () => {
+        controller.abort(input.signal?.reason);
+      };
+      if (input.signal) {
+        if (input.signal.aborted) {
+          return null;
+        }
+        input.signal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+      const timeoutTimer = setTimeout(() => {
+        controller.abort(new Error('timeout'));
+      }, BOOK_COVER_FETCH_TIMEOUT_MS);
+
+      try {
+        const response = await fetchFn(parsedCoverUrl.toString(), {
+          method: 'GET',
+          headers: {
+            Accept: 'image/jpeg, image/png, image/webp, image/*;q=0.8',
+            ...authHeaders,
+          },
+          signal: controller.signal,
+        });
+
+        if (!response.ok) {
+          return null;
+        }
+
+        const bytes = await readBoundedCoverBytes(
+          response,
+          MAX_EPUB_COVER_IMAGE_BYTES
+        );
+        if (!bytes || bytes.byteLength === 0) {
+          return null;
+        }
+
+        const mime = detectCoverImageMime(bytes);
+        if (!mime) {
+          return null;
+        }
+
+        const dataUri = `data:${mime};base64,${encodeCoverBytesToBase64(bytes)}`;
+        if (dataUri.length > MAX_COVER_DATA_URI_LENGTH) {
+          return null;
+        }
+        return dataUri;
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timeoutTimer);
+        if (input.signal) {
+          input.signal.removeEventListener('abort', onExternalAbort);
+        }
+      }
+    },
+  };
+}

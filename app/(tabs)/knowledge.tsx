@@ -1,0 +1,4765 @@
+import { ReadingNoteEditor } from '../../src/components/ReadingNoteEditor';
+import { ReviewSchedule } from '../../src/components/ReviewSchedule';
+import { buildReviewSchedule } from '../../src/domain/knowledgeEngine';
+import { matchingEdition, selectImportSections } from '../../src/application/importSelection';
+import { copyTextToClipboard } from '../../src/platform/clipboard';
+import { suggestJacketColor } from '../../src/content/jacketLayout';
+import { ShelfCoverEditor } from '../../src/components/ShelfCoverEditor';
+import { ShelfStart } from '../../src/components/ShelfStart';
+import { guideArt } from '../../src/components/guideArt';
+import { useCoverTransition } from '../../src/components/useCoverTransition';
+import { PersonalJacket } from '../../src/components/PersonalJacket';
+import { prepareSpokenReading } from '../../src/state/prepareSpokenReading';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Animated,
+  Easing,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+  type TextStyle,
+  type ViewStyle,
+} from 'react-native';
+import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import type {
+  PreviewDocumentCard,
+  PreviewDocumentImportResult,
+} from '../../src/application';
+import {
+  BOOK_COVER_PALETTE,
+  Badge,
+  BookCover,
+  BookIcon,
+  BookmarkIcon,
+  CheckIcon,
+  ChevronIcon,
+  CopyIcon,
+  GhostButton,
+  LockIcon,
+  MicIcon,
+  PaperCard,
+  PlusIcon,
+  PrimaryButton,
+  RefreshIcon,
+  ScreenShell,
+  SearchIcon,
+  SecondaryButton,
+  SheetModal,
+  SparkIcon,
+  useReduceMotion,
+  useResponsiveLayout,
+} from '../../src/components';
+import { AI_QUIZ_BANK } from '../../src/content/knowledgeBase';
+import { SCENARIOS } from '../../src/content/scenarios';
+import {
+  DIMENSION_META,
+  type Dimension,
+  type KnowledgeItem,
+} from '../../src/domain/types';
+import { pickDocument } from '../../src/platform/filePicker';
+import {
+  LIBRARY_TOPICS,
+  rankBooksByInterests,
+  resolveFirstQuizQuestionMeta,
+  useAppStore,
+  type BookPrivacyScope,
+  type EnhancedBookShelfItem,
+} from '../../src/state/useAppStore';
+import { colors, radius, typography } from '../../src/theme/tokens';
+
+// 3B1 墨韵书房 Pro（Study Gallery Pro）局部视觉常量（不改动全局 src/theme/tokens.ts）
+const PAPER_CANVAS = '#FAF8F4';
+const PAPER_SURFACE = Platform.OS === 'android' ? '#FFFEFC' : 'rgba(255, 255, 255, 0.86)';
+const PAPER_SURFACE_SOLID = '#FFFFFF';
+const INK_GREEN = '#195E47';
+const INK_GREEN_DARK = '#144B38';
+const INK_GREEN_SOFT = 'rgba(25, 94, 71, 0.08)';
+const INK_GREEN_SOFT_SOLID = '#E8F4EF';
+const WARM_ORANGE = '#EE7842';
+const WARM_ORANGE_SOFT = '#FFF2E6';
+const CARD_BORDER = 'rgba(25, 74, 59, 0.085)';
+const DAWN_INK = '#1B211E';
+const DAWN_MUTED = '#5C6661';
+const DAWN_SUBTLE = '#66706A';
+const DAWN_SERIF = Platform.OS === 'web' ? 'serif' : typography.fontFamily.serif;
+
+const DAWN_SERIF_WEB_ATTR =
+  Platform.OS === 'web'
+    ? ({ dataSet: { dawnSerif: '1' } } as Record<string, unknown>)
+    : {};
+
+const DAWN_SHELF_CSS_ID = 'lumitalk-dawn-shelf-3b1-css';
+function ensureWebDawnShelfCss(): void {
+  if (Platform.OS !== 'web') return;
+  const doc = (globalThis as { document?: Document }).document;
+  if (!doc || !doc.head) return;
+  if (!doc.getElementById('lumitalk-dawn-serif-css')) {
+    const serifEl = doc.createElement('style');
+    serifEl.id = 'lumitalk-dawn-serif-css';
+    serifEl.textContent = `
+[data-dawn-serif="1"] {
+  font-family: "Songti SC", "STSong", "Source Han Serif SC", "Noto Serif SC", "NSimSun", "SimSun", Georgia, serif !important;
+}
+`;
+    doc.head.appendChild(serifEl);
+  }
+  if (doc.getElementById(DAWN_SHELF_CSS_ID)) return;
+  const styleEl = doc.createElement('style');
+  styleEl.id = DAWN_SHELF_CSS_ID;
+  styleEl.textContent = `
+@keyframes dawn3b1DotBreath {
+  0%, 100% { transform: scale(1); opacity: 0.92; }
+  50% { transform: scale(1.38); opacity: 0.45; }
+}
+@keyframes dawn3b1HeroSheen {
+  0% { transform: translateX(-140%) skewX(-18deg); opacity: 0; }
+  16% { opacity: 0.48; }
+  40% { transform: translateX(220%) skewX(-18deg); opacity: 0; }
+  100% { transform: translateX(220%) skewX(-18deg); opacity: 0; }
+}
+@keyframes dawn3b1Wiggle {
+  0%, 100% { transform: rotate(0); }
+  26% { transform: rotate(-1.35deg); }
+  72% { transform: rotate(1.35deg); }
+}
+@keyframes dawn3b1CardRise {
+  from { opacity: 0; transform: translateY(12px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+[data-dawn3b1-dot="1"] {
+  animation: dawn3b1DotBreath 2.6s ease-in-out infinite;
+}
+[data-dawn3b1-sheen="1"] {
+  animation: dawn3b1HeroSheen 6.8s ease-in-out infinite;
+}
+[data-dawn3b1-wiggle="1"] {
+  animation: dawn3b1Wiggle 0.41s ease-in-out 1;
+}
+[data-dawn3b1-stagger="1"] {
+  animation: dawn3b1CardRise 0.42s cubic-bezier(0.22, 1.12, 0.36, 1) both;
+}
+[data-dawn3b1-book="1"] [data-dawn3b1-3d="angled"] {
+  transform: perspective(380px) rotateY(-10deg) rotateX(1.2deg);
+  transition: transform 0.42s cubic-bezier(0.22, 1.12, 0.36, 1), box-shadow 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-dawn3b1-book="1"]:hover [data-dawn3b1-3d="angled"] {
+  transform: perspective(380px) rotateY(-3deg) rotateX(0deg) translateY(-5px) scale(1.03);
+}
+[data-dawn3b1-book="1"]:hover [data-dawn3b1-shadow="1"] {
+  transform: scaleX(0.84);
+  opacity: 0.52;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-dawn3b1-dot="1"],
+  [data-dawn3b1-sheen="1"],
+  [data-dawn3b1-wiggle="1"],
+  [data-dawn3b1-stagger="1"] {
+    animation: none !important;
+  }
+}
+`;
+  doc.head.appendChild(styleEl);
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '').trim();
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+  return `rgba(25, 94, 71, ${alpha})`;
+}
+
+function darkenHex(hex: string, factor: number): string {
+  const clean = hex.replace('#', '').trim();
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return '#143B2E';
+  const r = Math.max(0, Math.round(parseInt(clean.slice(0, 2), 16) * factor));
+  const g = Math.max(0, Math.round(parseInt(clean.slice(2, 4), 16) * factor));
+  const b = Math.max(0, Math.round(parseInt(clean.slice(4, 6), 16) * factor));
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+}
+
+interface Study3DBookCoverProps {
+  width: number;
+  height: number;
+  coverUri?: string | null;
+  coverColor: string;
+  coverAccent?: string;
+  title: string;
+  guide?: boolean;
+  progressPercent?: number;
+  angled?: boolean;
+  showRibbon?: boolean;
+  showSeatShadow?: boolean;
+  manageBadge?: boolean;
+  localOnlyBadge?: boolean;
+}
+
+function Study3DBookCover({
+  guide,
+  width,
+  height,
+  coverUri,
+  coverColor,
+  coverAccent = '#F3D9A6',
+  title,
+  progressPercent = 0,
+  angled = true,
+  showRibbon = true,
+  showSeatShadow = false,
+  manageBadge = false,
+  localOnlyBadge = false,
+}: Study3DBookCoverProps): React.JSX.Element {
+  const normalizedUri = coverUri?.trim() ?? '';
+  const jacket = guide ? guideArt(title) : undefined;
+  const { imageLoaded, imageFailed, imageOpacity, onLoad, onError } = useCoverTransition(jacket ?? normalizedUri);
+  const showRealImage = (Boolean(jacket) || normalizedUri.length > 0) && !imageFailed;
+  const midColor = darkenHex(coverColor, 0.68);
+  const darkColor = darkenHex(coverColor, 0.42);
+  const webBoxShadow = angled
+    ? '-6px 11px 18px rgba(18,28,24,0.19), 1px 2px 5px rgba(18,28,24,0.09), inset 3.5px 0 6px rgba(0,0,0,0.28), inset 4.5px 0 1px rgba(255,255,255,0.26)'
+    : '0 8px 16px rgba(18,28,24,0.15), 0 2px 4px rgba(18,28,24,0.07), inset 3px 0 5px rgba(0,0,0,0.26), inset 4px 0 1px rgba(255,255,255,0.24)';
+
+  const web3dAttr =
+    Platform.OS === 'web'
+      ? ({ dataSet: { dawn3b13d: angled ? 'angled' : 'flat' } } as Record<string, unknown>)
+      : {};
+  const webShadowAttr =
+    Platform.OS === 'web'
+      ? ({ dataSet: { dawn3b1Shadow: '1' } } as Record<string, unknown>)
+      : {};
+
+  return (
+    <View style={[styles.studyBookOuter, { width: width + 4 }]}>
+      <View
+        {...web3dAttr}
+        style={[
+          styles.studyBookBody,
+          { width, height, backgroundColor: coverColor },
+          Platform.OS === 'web'
+            ? ({
+                backgroundImage: `linear-gradient(150deg, ${coverColor} 0%, ${midColor} 60%, ${darkColor} 100%)`,
+                boxShadow: webBoxShadow,
+              } as unknown as ViewStyle)
+            : styles.studyBookNativeShadow,
+        ]}
+      >
+        <View
+          pointerEvents="none"
+          style={[
+            styles.studyBookPageEdge,
+            Platform.OS === 'web'
+              ? ({
+                  backgroundImage:
+                    'repeating-linear-gradient(180deg, #F8F2E8 0px, #F8F2E8 1px, #DFD4C3 1px, #DFD4C3 2px)',
+                  boxShadow: '1.5px 1.5px 3px rgba(0,0,0,0.13)',
+                } as unknown as ViewStyle)
+              : null,
+          ]}
+        />
+
+        <View style={styles.studyBookInnerClip}>
+          {!showRealImage || !imageLoaded ? (
+            <PersonalJacket title={title} color={coverColor} accent={coverAccent}
+              imprint={progressPercent > 0 ? `已读 ${progressPercent}%` : undefined}
+            />
+          ) : null}
+
+          {showRealImage ? (
+            <Animated.Image
+              source={jacket ?? { uri: normalizedUri }}
+              resizeMode="cover"
+              fadeDuration={0}
+              onLoad={onLoad}
+              onError={onError}
+              style={[
+                StyleSheet.absoluteFill,
+                { width: '100%', height: '100%', opacity: imageOpacity },
+              ]}
+            />
+          ) : null}
+
+          <View pointerEvents="none" style={styles.studyBookSpineOverlay}>
+            <View style={styles.studyBookSpineDark} />
+            <View style={styles.studyBookSpineLight} />
+          </View>
+
+          {Platform.OS === 'web' ? (
+            <View
+              pointerEvents="none"
+              style={[
+                StyleSheet.absoluteFill,
+                {
+                  backgroundImage:
+                    'linear-gradient(125deg, rgba(255,255,255,0.24) 0%, rgba(255,255,255,0.03) 40%, rgba(0,0,0,0.14) 100%)',
+                } as unknown as ViewStyle,
+              ]}
+            />
+          ) : null}
+        </View>
+
+        {showRibbon ? (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.studyBookRibbon,
+              Platform.OS === 'web'
+                ? ({
+                    backgroundImage: 'linear-gradient(180deg, #F0C77E 0%, #B87B28 100%)',
+                    clipPath: 'polygon(0 0, 100% 0, 100% 100%, 50% 72%, 0 100%)',
+                  } as unknown as ViewStyle)
+                : null,
+            ]}
+          />
+        ) : null}
+
+        {manageBadge ? (
+          <View style={styles.studyManagePillBadge}>
+            <Text style={styles.studyManagePillBadgeText}>管理</Text>
+          </View>
+        ) : localOnlyBadge ? (
+          <View style={styles.studyLocalLockBadge} accessibilityLabel="仅本机零外发">
+            <LockIcon size={8} color="#FFFFFF" />
+          </View>
+        ) : null}
+      </View>
+
+      {showSeatShadow ? (
+        <View
+          {...webShadowAttr}
+          pointerEvents="none"
+          style={[
+            styles.studyBookSeatShadow,
+            { width: Math.round(width * 0.94), height: 7 },
+            Platform.OS === 'web'
+              ? ({
+                  backgroundImage:
+                    'radial-gradient(ellipse at center, rgba(24,30,26,0.28) 0%, rgba(24,30,26,0) 76%)',
+                  transition: 'transform 0.42s cubic-bezier(0.22, 1.12, 0.36, 1), opacity 0.42s ease',
+                } as unknown as ViewStyle)
+              : null,
+          ]}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+type MainTabKey = 'shelf' | 'notes' | 'guides';
+type GuidesSubKey = 'books' | 'quiz' | 'scenarios';
+type ImportSourceMode = 'file' | 'paste';
+type ShelfSortKey = 'recent' | 'progress' | 'title';
+
+const SHELF_SORT_OPTIONS: readonly { key: ShelfSortKey; label: string }[] = [
+  { key: 'recent', label: '最近' },
+  { key: 'progress', label: '进度' },
+  { key: 'title', label: '书名' },
+];
+
+const HIDDEN_SHELF_BOOKS_STORAGE_KEY = 'lumitalk.shelf.hiddenBookIds.v1';
+let memoryHiddenShelfBookIds: string[] = [];
+
+function loadHiddenShelfBookIds(): string[] {
+  try {
+    const ls = (
+      globalThis as {
+        localStorage?: { getItem?: (k: string) => string | null };
+      }
+    ).localStorage;
+    const raw = ls?.getItem?.(HIDDEN_SHELF_BOOKS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const clean = parsed.filter(
+          (id): id is string => typeof id === 'string' && id.trim().length > 0
+        );
+        memoryHiddenShelfBookIds = clean;
+        return clean;
+      }
+    }
+  } catch {
+    // ignore storage errors on native / restricted environments
+  }
+  return [...memoryHiddenShelfBookIds];
+}
+
+function persistHiddenShelfBookIds(ids: readonly string[]): void {
+  memoryHiddenShelfBookIds = [...ids];
+  try {
+    const ls = (
+      globalThis as {
+        localStorage?: { setItem?: (k: string, v: string) => void };
+      }
+    ).localStorage;
+    ls?.setItem?.(HIDDEN_SHELF_BOOKS_STORAGE_KEY, JSON.stringify(ids));
+  } catch {
+    // ignore storage errors on native / restricted environments
+  }
+}
+
+function chunkIntoRows<T>(items: readonly T[], cols: number): T[][] {
+  const safeCols = Math.max(1, cols);
+  const rows: T[][] = [];
+  for (let i = 0; i < items.length; i += safeCols) {
+    rows.push(items.slice(i, i + safeCols));
+  }
+  return rows;
+}
+
+interface PickedLocalFilePayload {
+  bytes: Uint8Array;
+  fileName: string;
+  mimeType?: string;
+}
+
+interface PreviewChapterGroup {
+  key: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  cards: PreviewDocumentCard[];
+}
+
+interface ImportedBookSuccessInfo {
+  bookId: string;
+  bookTitle: string;
+  bookAuthor: string;
+  bookCoverColor: string;
+  bookCoverAccent: string;
+  bookCoverUri?: string | null;
+  categoryLabel: string;
+  totalRealChapters: number;
+  createdCount: number;
+  skippedCount: number;
+  localOnly: boolean;
+}
+
+interface ResolvedBookmarkEntry {
+  key: string;
+  bookId: string;
+  bookTitle: string;
+  cardId: string;
+  chapterTitle: string;
+  sectionTitle: string;
+}
+
+const WEB_NOWRAP_STYLE: TextStyle | undefined =
+  Platform.OS === 'web'
+    ? ({ whiteSpace: 'nowrap' } as unknown as TextStyle)
+    : undefined;
+
+function mapRouteTabParam(raw?: string): {
+  main: MainTabKey;
+  guidesSub?: GuidesSubKey;
+} {
+  const val = (raw ?? '').trim().toLowerCase();
+  if (val === 'notes' || val === 'cards' || val === 'bookmarks') {
+    return { main: 'notes' };
+  }
+  if (val === 'guides') {
+    return { main: 'guides', guidesSub: 'books' };
+  }
+  if (val === 'quiz' || val === 'quiz-list') {
+    return { main: 'guides', guidesSub: 'quiz' };
+  }
+  if (val === 'scenarios') {
+    return { main: 'guides', guidesSub: 'scenarios' };
+  }
+  return { main: 'shelf' };
+}
+
+function resolveCoverAccentForColor(colorHex: string): string {
+  const matched = BOOK_COVER_PALETTE.find(
+    (opt) => opt.coverColor.toLowerCase() === colorHex.toLowerCase()
+  );
+  return matched?.coverAccent ?? '#FCE8D5';
+}
+
+function getPrivacyBadgeMeta(scope: BookPrivacyScope): {
+  label: string;
+  tone: 'neutral' | 'sage' | 'warm';
+} {
+  switch (scope) {
+    case 'all_local':
+      return { label: '仅本机', tone: 'neutral' };
+    case 'partial_local':
+      return { label: '部分本机', tone: 'warm' };
+    case 'public':
+    default:
+      return { label: '公开', tone: 'sage' };
+  }
+}
+
+type ShelfBookOriginKind = 'booksource' | 'personal_note' | 'builtin';
+
+function getShelfBookOriginMeta(
+  book: Pick<EnhancedBookShelfItem, 'id' | 'source'>
+): {
+  kind: ShelfBookOriginKind;
+  label: '书城原书' | '我的笔记' | '晴语精读';
+  tone: 'sage' | 'warm' | 'neutral';
+} {
+  if (book.id.startsWith('booksource:')) {
+    return { kind: 'booksource', label: '书城原书', tone: 'sage' };
+  }
+  if (book.source === 'builtin') {
+    return { kind: 'builtin', label: '晴语精读', tone: 'neutral' };
+  }
+  return { kind: 'personal_note', label: '我的笔记', tone: 'warm' };
+}
+
+function isRiskyWarning(warning: string): boolean {
+  return (
+    warning.includes('PDF_PARTIAL_EXTRACTION_WARNING') ||
+    warning.includes('部分页面未完整解析') ||
+    warning.includes('PDF_FALLBACK_STREAM_SCAN_WARNING') ||
+    warning.includes('兜底全流扫描') ||
+    warning.includes('未能解析该 PDF 的标准页面树结构') ||
+    warning.includes('PDF_UNSUPPORTED_ENCODING_WARNING') ||
+    warning.includes('暂不支持的编码滤镜') ||
+    warning.includes('最新修订对象流解压失败') ||
+    warning.includes('EPUB_DRM_WARNING') ||
+    warning.includes('META-INF/encryption.xml') ||
+    warning.includes('DRM 保护')
+  );
+}
+
+function formatShortDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function groupPreviewCardsByRealChapter(
+  cards: readonly PreviewDocumentCard[]
+): PreviewChapterGroup[] {
+  const map = new Map<string, PreviewChapterGroup>();
+  const ordered: PreviewChapterGroup[] = [];
+
+  for (let i = 0; i < cards.length; i += 1) {
+    const card = cards[i]!;
+    const chIdx =
+      card.chapterIndex && card.chapterIndex > 0 ? card.chapterIndex : i + 1;
+    const chTitle =
+      card.chapterTitle?.trim() || card.sectionTitle?.trim() || `第 ${chIdx} 章`;
+    const key =
+      card.chapterId?.trim() ||
+      (card.chapterIndex && card.chapterIndex > 0
+        ? `ch-${card.chapterIndex}`
+        : `sec-${i}`);
+
+    let group = map.get(key);
+    if (!group) {
+      group = {
+        key,
+        chapterIndex: chIdx,
+        chapterTitle: chTitle,
+        cards: [],
+      };
+      map.set(key, group);
+      ordered.push(group);
+    }
+    group.cards.push(card);
+  }
+
+  return ordered;
+}
+
+export default function ShelfAndNotesScreen(): React.JSX.Element {
+  const router = useRouter();
+  const params = useLocalSearchParams<{
+    tab?: string | string[];
+    openImport?: string | string[];
+  }>();
+  const rawTabParam = Array.isArray(params.tab) ? params.tab[0] : params.tab;
+  const rawOpenImportParam = Array.isArray(params.openImport)
+    ? params.openImport[0]
+    : params.openImport;
+  const reduceMotion = useReduceMotion();
+  const { isWide, isCompact, width } = useResponsiveLayout();
+  const isTwoCol = width >= 980;
+  const shelfColumns = width >= 1120 ? 5 : width >= 760 ? 4 : 3;
+
+  // 3B1 动效：3 段滑块指示条 + 抽屉景深缩放
+  const segIndexAnim = useRef(new Animated.Value(0)).current;
+  const surfaceDepthAnim = useRef(new Animated.Value(0)).current;
+  const [segTrackWidth, setSegTrackWidth] = useState<number>(0);
+
+  useEffect(() => {
+    ensureWebDawnShelfCss();
+  }, []);
+
+  const initialized = useAppStore((s) => s.initialized);
+  const loading = useAppStore((s) => s.loading);
+  const bootstrap = useAppStore((s) => s.bootstrap);
+  const todayDate = useAppStore((s) => s.todayDate);
+
+  const bookShelf = useAppStore((s) => s.bookShelf);
+  const readingProgressByBook = useAppStore((s) => s.readingProgressByBook);
+  const readingNotes = useAppStore((s) => s.readingNotes);
+  const favoriteReplies = useAppStore((s) => s.favoriteReplies);
+  const knowledgeItems = useAppStore((s) => s.knowledgeItems);
+  const dailyStudyQueue = useAppStore((s) => s.dailyStudyQueue);
+  const curriculumProgress = useAppStore((s) => s.curriculumProgress);
+
+  const [editingNote, setEditingNote] = useState<(typeof readingNotes)[number] | null>(null);
+  const toggleBookCardBookmark = useAppStore((s) => s.toggleBookCardBookmark);
+  const saveBookReadingPosition = useAppStore((s) => s.saveBookReadingPosition);
+  const removeFavoriteReply = useAppStore((s) => s.removeFavoriteReply);
+  const previewDocumentImport = useAppStore((s) => s.previewDocumentImport);
+  const commitDocumentImport = useAppStore((s) => s.commitDocumentImport);
+  const shuffleTodayStudyCard = useAppStore((s) => s.shuffleTodayStudyCard);
+  const getFirstQuizPreviewMeta = useAppStore(
+    (s) => s.getFirstQuizPreviewMeta
+  );
+  const setVoiceMode = useAppStore((s) => s.setVoiceMode);
+  const selectKnowledge = useAppStore((s) => s.selectKnowledge);
+  const selectDialogueBookTarget = useAppStore(
+    (s) => s.selectDialogueBookTarget
+  );
+  const showToast = useAppStore((s) => s.showToast);
+
+  const initialTabs = mapRouteTabParam(rawTabParam);
+  const [mainTab, setMainTab] = useState<MainTabKey>(initialTabs.main);
+  const [guidesSubTab, setGuidesSubTab] = useState<GuidesSubKey>(
+    initialTabs.guidesSub ?? 'books'
+  );
+  const [noteView, setNoteView] = useState<'all' | 'notes' | 'bookmarks' | 'saved' | 'review'>('all');
+  const [shelfSearch, setShelfSearch] = useState('');
+  const [shelfSort, setShelfSort] = useState<ShelfSortKey>('recent');
+  const [shelfManageMode, setShelfManageMode] = useState(false);
+  const [hiddenBookIds, setHiddenBookIds] = useState<string[]>(() =>
+    loadHiddenShelfBookIds()
+  );
+  const [actionMenuBook, setActionMenuBook] =
+    useState<EnhancedBookShelfItem | null>(null);
+  const [editingCover, setEditingCover] = useState(false);
+  const closeBookActions = () => { setEditingCover(false); setActionMenuBook(null); };
+  const [pinningBook, setPinningBook] = useState(false);
+  const [shufflingStudy, setShufflingStudy] = useState(false);
+  const openImportHandledRef = useRef(false);
+
+  // 本地导入抽屉状态（严格保留 bytes/fileName/mimeType，默认零外发本地即时阅读）
+  const [importOpen, setImportOpen] = useState(false);
+  const [importSourceMode, setImportSourceMode] =
+    useState<ImportSourceMode>('file');
+  const [pickedLocalFile, setPickedLocalFile] =
+    useState<PickedLocalFilePayload | null>(null);
+  const [importTitle, setImportTitle] = useState('');
+  const [importAuthor, setImportAuthor] = useState('');
+  const [importDim, setImportDim] = useState<Dimension>('empathy');
+  const [manualColor, setManualColor] = useState<string | null>(null);
+  const [importRawText, setImportRawText] = useState('');
+  const [pickerNotice, setPickerNotice] = useState<string | null>(null);
+  const activeText = useAppStore((s) => s.activeEndpoint);
+  const hasTextKey = useAppStore((s) => s.activeEndpointHasApiKey);
+  const canRefine = Boolean(activeText && (!activeText.requiresApiKey || hasTextKey));
+  const serviceHost = useMemo(() => {
+    if (!activeText) return '';
+    try { return new URL(activeText.baseUrl).host; } catch { return activeText.name; }
+  }, [activeText]);
+  const [localOnly, setLocalOnly] = useState(true);
+  const [completedSections, setCompletedSections] = useState(0);
+  const [refineError, setRefineError] = useState('');
+  const importJob = useRef<AbortController | null>(null);
+  const reopenAfterSettings = useRef(false);
+  useFocusEffect(React.useCallback(() => {
+    if (reopenAfterSettings.current) {
+      reopenAfterSettings.current = false;
+      setImportOpen(true);
+    }
+    return () => { importJob.current?.abort(); };
+  }, []));
+  const [localOnlyLockedByRisk, setLocalOnlyLockedByRisk] = useState(false);
+  const [pickingFile, setPickingFile] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [committing, setCommitting] = useState(false);
+  const [importPreview, setImportPreview] =
+    useState<PreviewDocumentImportResult | null>(null);
+  const [skipDuplicates, setSkipDuplicates] = useState(true);
+  const [importedSuccess, setImportedSuccess] =
+    useState<ImportedBookSuccessInfo | null>(null);
+
+  useEffect(() => {
+    if (!initialized && !loading) {
+      void bootstrap();
+    }
+  }, [initialized, loading, bootstrap]);
+
+  useEffect(() => {
+    if (!rawTabParam) return;
+    const mapped = mapRouteTabParam(rawTabParam);
+    setMainTab(mapped.main);
+    if (mapped.guidesSub) {
+      setGuidesSubTab(mapped.guidesSub);
+    }
+  }, [rawTabParam]);
+
+  // 接线 ?openImport=1 自动拉起本地图书导入弹窗（单次进入仅触发一次）
+  useEffect(() => {
+    if (rawOpenImportParam === '1') {
+      if (!openImportHandledRef.current) {
+        openImportHandledRef.current = true;
+        setMainTab('shelf');
+        setImportedSuccess(null);
+        setImportOpen(true);
+      }
+    } else {
+      openImportHandledRef.current = false;
+    }
+  }, [rawOpenImportParam]);
+
+  const hiddenBookIdSet = useMemo(
+    () => new Set(hiddenBookIds),
+    [hiddenBookIds]
+  );
+
+  const allUserBooks = useMemo(
+    () => bookShelf.filter((b) => b.source === 'user'),
+    [bookShelf]
+  );
+
+  const importCoverColor = useMemo(() =>
+    manualColor ?? suggestJacketColor(allUserBooks.filter(book => !hiddenBookIdSet.has(book.id)), BOOK_COVER_PALETTE),
+    [manualColor, allUserBooks, hiddenBookIdSet]
+  );
+
+  const hiddenUserBooksCount = useMemo(
+    () => allUserBooks.filter((b) => hiddenBookIdSet.has(b.id)).length,
+    [allUserBooks, hiddenBookIdSet]
+  );
+
+  // 1. 我的书架：仅展示用户真实下载/导入且未移出的图书，支持最近阅读 / 阅读进度 / 书名排序
+  const userBooks = useMemo(() => {
+    const list = allUserBooks.filter((b) => !hiddenBookIdSet.has(b.id));
+    const q = shelfSearch.trim().toLowerCase();
+    const filtered = q
+      ? list.filter(
+          (b) =>
+            b.title.toLowerCase().includes(q) ||
+            b.author.toLowerCase().includes(q) ||
+            b.categoryLabel.toLowerCase().includes(q)
+        )
+      : list;
+    return [...filtered].sort((a, b) => {
+      if (shelfSort === 'progress') {
+        if (b.readProgressPercent !== a.readProgressPercent) {
+          return b.readProgressPercent - a.readProgressPercent;
+        }
+        if (b.readCardsCount !== a.readCardsCount) {
+          return b.readCardsCount - a.readCardsCount;
+        }
+      } else if (shelfSort === 'title') {
+        const cmp = a.title.localeCompare(b.title, 'zh-Hans-CN');
+        if (cmp !== 0) return cmp;
+      }
+      const timeA =
+        readingProgressByBook[a.id]?.updatedAt || a.lastUpdatedAt || '';
+      const timeB =
+        readingProgressByBook[b.id]?.updatedAt || b.lastUpdatedAt || '';
+      if (timeA !== timeB) return timeB.localeCompare(timeA);
+      return a.id.localeCompare(b.id);
+    });
+  }, [allUserBooks, hiddenBookIdSet, shelfSearch, shelfSort, readingProgressByBook]);
+
+  // 3B1 墨韵书房 Pro：「正在精读」主卡书（仅非管理态 & 非搜索态抽离为顶部大卡，与下方搁板自动错开零重复）
+  const activeHeroBook = useMemo<EnhancedBookShelfItem | null>(() => {
+    if (shelfManageMode || shelfSearch.trim().length > 0) return null;
+    if (userBooks.length === 0) return null;
+    // 默认取最近读过排在首位的书作为「正在精读」主书
+    const byRecent = [...userBooks].sort((a, b) => {
+      const timeA =
+        readingProgressByBook[a.id]?.updatedAt || a.lastUpdatedAt || '';
+      const timeB =
+        readingProgressByBook[b.id]?.updatedAt || b.lastUpdatedAt || '';
+      if (timeA !== timeB) return timeB.localeCompare(timeA);
+      return a.id.localeCompare(b.id);
+    });
+    return byRecent[0] ?? userBooks[0] ?? null;
+  }, [shelfManageMode, shelfSearch, userBooks, readingProgressByBook]);
+
+  const shelfLedgeBooks = useMemo(() => {
+    if (!activeHeroBook) return userBooks;
+    return userBooks.filter((b) => b.id !== activeHeroBook.id);
+  }, [userBooks, activeHeroBook]);
+
+  const shelfBookRows = useMemo(
+    () => chunkIntoRows(shelfLedgeBooks, shelfColumns),
+    [shelfLedgeBooks, shelfColumns]
+  );
+
+  const isAnySheetOpen = actionMenuBook !== null || importOpen;
+  const mainTabIndex = mainTab === 'shelf' ? 0 : mainTab === 'notes' ? 1 : 2;
+
+  useEffect(() => {
+    if (reduceMotion) {
+      segIndexAnim.setValue(mainTabIndex);
+      return;
+    }
+    const anim = Animated.spring(segIndexAnim, {
+      toValue: mainTabIndex,
+      damping: 20,
+      stiffness: 240,
+      mass: 0.72,
+      useNativeDriver: Platform.OS !== 'web',
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [mainTabIndex, reduceMotion, segIndexAnim]);
+
+  useEffect(() => {
+    if (reduceMotion) {
+      surfaceDepthAnim.setValue(isAnySheetOpen ? 1 : 0);
+      return;
+    }
+    const anim = Animated.timing(surfaceDepthAnim, {
+      toValue: isAnySheetOpen ? 1 : 0,
+      duration: 380,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: Platform.OS !== 'web',
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [isAnySheetOpen, reduceMotion, surfaceDepthAnim]);
+
+  // 3. 精选讲解：12 本晴语原创内置精读
+  const builtinBooks = useMemo(
+    () => bookShelf.filter((b) => b.source === 'builtin'),
+    [bookShelf]
+  );
+
+  const interests = useAppStore(state => state.userInterests);
+  const suggestedGuides = useMemo(() => {
+    const list = rankBooksByInterests([...builtinBooks], interests);
+    return [...list].sort((a, b) => (readingProgressByBook[b.id]?.updatedAt ?? '')
+      .localeCompare(readingProgressByBook[a.id]?.updatedAt ?? ''));
+  }, [builtinBooks, interests, readingProgressByBook]);
+
+  const knowledgeMap = useMemo(() => {
+    const map = new Map<string, KnowledgeItem>();
+    for (const item of knowledgeItems) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [knowledgeItems]);
+
+  // 聚合所有已打书签的章节（来源 readingProgressByBook[bookId].bookmarkedCardIds）
+  const resolvedBookmarks = useMemo<ResolvedBookmarkEntry[]>(() => {
+    const entries: ResolvedBookmarkEntry[] = [];
+    const shelfById = new Map<string, EnhancedBookShelfItem>();
+    for (const b of bookShelf) {
+      shelfById.set(b.id, b);
+    }
+    for (const [bookId, prog] of Object.entries(readingProgressByBook)) {
+      const ids = prog.bookmarkedCardIds ?? [];
+      if (ids.length === 0) continue;
+      const book = shelfById.get(bookId);
+      for (const cardId of ids) {
+        let chapterTitle = '';
+        let sectionTitle = '';
+        if (book) {
+          for (const ch of book.chapters) {
+            const card = ch.cards.find((c) => c.id === cardId);
+            if (card) {
+              chapterTitle = ch.chapterTitle;
+              sectionTitle = card.sectionTitle?.trim() || card.title;
+              break;
+            }
+          }
+        }
+        if (!sectionTitle) {
+          const kb = knowledgeMap.get(cardId);
+          chapterTitle = kb?.chapterTitle?.trim() || prog.chapterTitle || '';
+          sectionTitle = kb?.sectionTitle?.trim() || kb?.title || '已收藏章节';
+        }
+        entries.push({
+          key: `${bookId}:${cardId}`,
+          bookId,
+          bookTitle: book?.title || knowledgeMap.get(cardId)?.bookTitle || '我的图书',
+          cardId,
+          chapterTitle: chapterTitle || '章节书签',
+          sectionTitle,
+        });
+      }
+    }
+    return entries;
+  }, [readingProgressByBook, bookShelf, knowledgeMap]);
+
+  const reviewPlan = useMemo(() => buildReviewSchedule(
+    knowledgeItems, todayDate, dailyStudyQueue.filter(r => r.kind === 'review').map(r => r.item.id)
+  ), [dailyStudyQueue, knowledgeItems, todayDate]);
+  const reviewCount = reviewPlan.due.length + reviewPlan.upcoming.length;
+  const noteCount = readingNotes.length + resolvedBookmarks.length + favoriteReplies.length;
+
+  const scenarioProgressMap = useMemo(() => {
+    const map = new Map<string, { attempts: number; completed: boolean }>();
+    for (const prog of curriculumProgress) {
+      if (prog.itemType === 'scenario') {
+        map.set(prog.itemId, {
+          attempts: prog.attempts,
+          completed: prog.status === 'completed' || prog.attempts > 0,
+        });
+      }
+    }
+    return map;
+  }, [curriculumProgress]);
+
+  const primaryGuideQuizCard = useMemo(() => {
+    const reviewRec = dailyStudyQueue.find((r) => r.kind === 'review')?.item;
+    const newRec = dailyStudyQueue.find((r) => r.kind === 'new')?.item;
+    return reviewRec ?? newRec ?? knowledgeItems[0] ?? null;
+  }, [dailyStudyQueue, knowledgeItems]);
+
+  const openBookAtCard = (
+    bookId: string,
+    cardId?: string | null,
+    options?: { openToc?: boolean }
+  ) => {
+    const cleanCard = cardId?.trim() || '';
+    const queryParts: string[] = [];
+    if (cleanCard) {
+      queryParts.push(`cardId=${encodeURIComponent(cleanCard)}`);
+    }
+    if (options?.openToc) {
+      queryParts.push('openToc=1');
+    }
+    const href = (
+      queryParts.length > 0
+        ? `/book/${encodeURIComponent(bookId)}?${queryParts.join('&')}`
+        : `/book/${encodeURIComponent(bookId)}`
+    ) as Href;
+    router.push(href);
+  };
+
+  const resolveBookTargetCard = (book: EnhancedBookShelfItem) => {
+    const savedProg = readingProgressByBook[book.id];
+    const cardId =
+      savedProg?.cardId?.trim() ||
+      book.readingContinueCard?.id ||
+      book.practiceCard?.id ||
+      book.continueCard?.id ||
+      book.chapters[0]?.cards[0]?.id ||
+      '';
+    const chapterIndex =
+      typeof savedProg?.chapterIndex === 'number' && savedProg.chapterIndex > 0
+        ? savedProg.chapterIndex
+        : book.readingContinueChapter?.chapterIndex ||
+          book.chapters[0]?.chapterIndex ||
+          1;
+    const chapterTitle =
+      savedProg?.chapterTitle?.trim() ||
+      book.readingContinueChapter?.chapterTitle?.trim() ||
+      book.chapters[0]?.chapterTitle ||
+      '第 1 章';
+    const scrollOffset = savedProg?.scrollOffset;
+    return { cardId, chapterIndex, chapterTitle, scrollOffset };
+  };
+
+  const handlePinBookToTop = async (book: EnhancedBookShelfItem) => {
+    if (pinningBook) return;
+    setPinningBook(true);
+    try {
+      const { cardId, chapterIndex, chapterTitle, scrollOffset } =
+        resolveBookTargetCard(book);
+      if (cardId) {
+        await saveBookReadingPosition({
+          bookId: book.id,
+          cardId,
+          chapterIndex,
+          chapterTitle,
+          scrollOffset,
+        });
+      }
+      setShelfSort('recent');
+      setActionMenuBook(null);
+      showToast(`已将《${book.title}》置顶为当前继续阅读`, 'success');
+    } finally {
+      setPinningBook(false);
+    }
+  };
+
+  const handleRemoveBookFromShelf = (book: EnhancedBookShelfItem) => {
+    const next = Array.from(new Set([...hiddenBookIds, book.id]));
+    setHiddenBookIds(next);
+    persistHiddenShelfBookIds(next);
+    setActionMenuBook(null);
+    showToast(`已将《${book.title}》移出书架（可在管理模式恢复）`, 'info');
+  };
+
+  const handleRestoreHiddenBooks = () => {
+    setHiddenBookIds([]);
+    persistHiddenShelfBookIds([]);
+    showToast('已恢复所有移出书架的图书', 'success');
+  };
+
+  const handleOpenVoicePracticeForBook = async (
+    book: EnhancedBookShelfItem
+  ) => {
+    const { cardId, chapterTitle } = resolveBookTargetCard(book);
+    const matchedChapter =
+      book.chapters.find((ch) => ch.cards.some((c) => c.id === cardId)) ??
+      book.chapters[0];
+    setVoiceMode('doc_quiz');
+    if (cardId) selectKnowledge(cardId);
+    await selectDialogueBookTarget(
+      {
+        bookId: book.id,
+        bookTitle: book.title,
+        chapterId: matchedChapter?.chapterId ?? null,
+        chapterTitle: chapterTitle || matchedChapter?.chapterTitle || null,
+        cardId: cardId || null,
+      },
+      'section_only'
+    );
+    router.navigate({ pathname: '/(tabs)', params: { channel: 'voice', fresh: String(Date.now()) } } as Href);
+  };
+
+  const handleOpenVoicePracticeForCard = async (item: KnowledgeItem) => {
+    const target = await prepareSpokenReading(item.id);
+    if (target) router.navigate(target as Href);
+  };
+
+  const handleCopyFavoriteReply = async (text: string) => {
+    const ok = await copyTextToClipboard(text);
+    showToast(ok ? '已复制到剪贴板' : '当前环境不支持自动复制，请长按文本复制', ok ? 'success' : 'info');
+  };
+
+  // --- 本地导入流程（严格保留 bytes/fileName/mimeType 绝不压平纯文本） ---
+  const resetImportModal = () => {
+    setImportSourceMode('file');
+    setPickedLocalFile(null);
+    setImportTitle('');
+    setImportAuthor('');
+    setImportDim('empathy');
+    setManualColor(null);
+    setImportRawText('');
+    setPickerNotice(null);
+    setLocalOnly(true);
+    setLocalOnlyLockedByRisk(false);
+    setImportPreview(null);
+    setSkipDuplicates(true);
+    setImportedSuccess(null);
+  };
+
+  const handleOpenImportModal = () => {
+    setImportedSuccess(null);
+    setImportOpen(true);
+  };
+
+  const handleCloseImportModal = () => {
+    if (pickingFile || previewing || committing) return;
+    setImportOpen(false);
+    resetImportModal();
+    setRefineError('');
+  };
+
+  const runPreviewForLocalFile = async (
+    file: PickedLocalFilePayload,
+    options?: {
+      bookTitle?: string;
+      bookAuthor?: string;
+      bookCoverColor?: string;
+      dimension?: Dimension;
+    }
+  ) => {
+    setLocalOnly(true);
+    setRefineError('');
+    setPreviewing(true);
+    setPickerNotice(null);
+    try {
+      // 关键修复：直接传 bytes + fileName + mimeType，不传压平的 rawText，完整保留 parsedChapters 与同名章节！
+      const preview = await previewDocumentImport({
+        bytes: file.bytes,
+        fileName: file.fileName,
+        mimeType: file.mimeType,
+        title: options?.bookTitle?.trim() || undefined,
+        bookTitle: options?.bookTitle?.trim() || undefined,
+        bookAuthor: options?.bookAuthor?.trim() || undefined,
+        bookCoverColor: options?.bookCoverColor || importCoverColor,
+        dimension: options?.dimension ?? importDim,
+        localOnly: true,
+      });
+
+      const risky =
+        preview.requiresLocalReview === true ||
+        preview.forcedLocalOnly === true ||
+        preview.warnings.some(isRiskyWarning);
+
+      setLocalOnlyLockedByRisk(risky);
+
+      if (!options?.bookTitle && preview.bookTitle) {
+        setImportTitle(preview.bookTitle);
+      }
+      if (
+        !options?.bookAuthor &&
+        preview.bookAuthor &&
+        preview.bookAuthor !== '我的导入'
+      ) {
+        setImportAuthor(preview.bookAuthor);
+      }
+
+      if (preview.cards.length === 0) {
+        setImportPreview(null);
+        setPickerNotice(
+          preview.warnings[0] ||
+            '未能从该文件中提取到可阅读正文（可能是扫描版 PDF 或加密 EPUB），请核对文件后重试。'
+        );
+        return;
+      }
+
+      setImportPreview(preview);
+      setSkipDuplicates(Boolean(matchingEdition(preview.cards, allUserBooks, hiddenBookIdSet)));
+    } catch {
+      setPickerNotice('暂时无法解析，请检查文件格式或改用粘贴正文。');
+    } finally {
+      setPreviewing(false);
+    }
+  };
+
+  const handlePickLocalFile = async () => {
+    if (pickingFile || previewing || committing) return;
+    setPickingFile(true);
+    setPickerNotice(null);
+    setImportedSuccess(null);
+    try {
+      const picked = await pickDocument();
+      if (picked.status === 'cancelled') {
+        return;
+      }
+      if (
+        picked.status === 'unsupported_format' ||
+        picked.status === 'unavailable'
+      ) {
+        setPickerNotice(picked.message);
+        showToast(picked.message, 'warning');
+        return;
+      }
+
+      const payload: PickedLocalFilePayload = {
+        bytes: picked.bytes,
+        fileName: picked.fileName,
+        mimeType: picked.mimeType,
+      };
+      setImportSourceMode('file');
+      setPickedLocalFile(payload);
+      setLocalOnly(true);
+      setLocalOnlyLockedByRisk(false);
+      setImportPreview(null);
+
+      await runPreviewForLocalFile(payload, {
+        bookTitle: importTitle,
+        bookAuthor: importAuthor,
+        bookCoverColor: importCoverColor,
+        dimension: importDim,
+      });
+    } catch {
+      // Store already shows error toast
+    } finally {
+      setPickingFile(false);
+    }
+  };
+
+  const handleGeneratePreview = async () => {
+    if (pickingFile || previewing || committing) return;
+    setLocalOnly(true);
+    setRefineError('');
+    if (importSourceMode === 'file' && !pickedLocalFile) {
+      await handlePickLocalFile();
+      return;
+    }
+    if (importSourceMode === 'file' && pickedLocalFile) {
+      await runPreviewForLocalFile(pickedLocalFile, {
+        bookTitle: importTitle,
+        bookAuthor: importAuthor,
+        bookCoverColor: importCoverColor,
+        dimension: importDim,
+      });
+      return;
+    }
+
+    const content = importRawText.trim();
+    if (!content) {
+      showToast('请先选择本地电子书文件，或粘贴读书笔记正文', 'warning');
+      return;
+    }
+
+    setPreviewing(true);
+    try {
+      const cleanTitle = importTitle.trim() || undefined;
+      const cleanAuthor = importAuthor.trim() || undefined;
+      const preview = await previewDocumentImport({
+        title: cleanTitle,
+        bookTitle: cleanTitle,
+        bookAuthor: cleanAuthor,
+        bookCoverColor: importCoverColor,
+        rawText: content,
+        dimension: importDim,
+        localOnly: true,
+      });
+      if (!preview.cards.length) {
+        showToast('没有识别到可读段落，请检查粘贴的正文。', 'warning');
+        return;
+      }
+      const risky =
+        preview.requiresLocalReview === true ||
+        preview.forcedLocalOnly === true ||
+        preview.warnings.some(isRiskyWarning);
+      setLocalOnlyLockedByRisk(risky);
+      setImportPreview(preview);
+      setSkipDuplicates(Boolean(matchingEdition(preview.cards, allUserBooks, hiddenBookIdSet)));
+    } catch {
+      // The store displays the parser error, keep the text editable.
+    } finally {
+      setPreviewing(false);
+    }
+  };
+
+  const handleCommitImport = async () => {
+    if (!importPreview || committing || importJob.current || !willImportCount) return;
+    const effectiveLocal =
+      localOnlyLockedByRisk ||
+      importPreview.forcedLocalOnly === true ||
+      importPreview.requiresLocalReview === true
+        ? true
+        : localOnly;
+
+    if (!effectiveLocal && (!canRefine || !activeText)) {
+      reopenAfterSettings.current = true;
+      setImportOpen(false);
+      router.push('/settings?section=text' as Href);
+      return;
+    }
+    const job = new AbortController();
+    importJob.current = job;
+    setCompletedSections(0);
+    setRefineError('');
+    setCommitting(true);
+    try {
+      const res = await commitDocumentImport({
+        cards: importPreview.cards,
+        sourceGroupId: importPreview.sourceGroupId,
+        bookId: importPreview.bookId,
+        bookTitle: importPreview.bookTitle,
+        bookAuthor: importPreview.bookAuthor,
+        bookCoverColor: importPreview.bookCoverColor || importCoverColor,
+        bookCoverUri: importPreview.bookCoverUri ?? undefined,
+        skipDuplicates,
+        localOnly: true,
+        onlineRefinement: !effectiveLocal && activeText ? {
+          endpointId: activeText.id,
+          baseUrl: activeText.baseUrl,
+          model: activeText.model,
+          sectionHashes: importHashes,
+          signal: job.signal,
+          onProgress: setCompletedSections,
+        } : undefined,
+      });
+      const targetBookId = res.bookId || importPreview.bookId;
+      if (targetBookId && hiddenBookIds.includes(targetBookId)) {
+        const nextHidden = hiddenBookIds.filter((id) => id !== targetBookId);
+        setHiddenBookIds(nextHidden);
+        persistHiddenShelfBookIds(nextHidden);
+      }
+      if (res.createdItems.length > 0 && targetBookId) {
+        const resolvedColor = importPreview.bookCoverColor || importCoverColor;
+        const topicMeta = LIBRARY_TOPICS.find((t) => t.key === importDim);
+        const successPayload: ImportedBookSuccessInfo = {
+          bookId: targetBookId,
+          bookTitle: importPreview.bookTitle,
+          bookAuthor: importPreview.bookAuthor,
+          bookCoverColor: resolvedColor,
+          bookCoverAccent: resolveCoverAccentForColor(resolvedColor),
+          bookCoverUri: importPreview.bookCoverUri ?? null,
+          categoryLabel: topicMeta?.label ?? DIMENSION_META[importDim].label,
+          totalRealChapters: importPreview.totalRealChapters,
+          createdCount: res.createdItems.length,
+          skippedCount: res.skippedCount,
+          localOnly: effectiveLocal,
+        };
+        resetImportModal();
+        setImportedSuccess(successPayload);
+        setMainTab('shelf');
+      } else {
+        resetImportModal();
+        setImportOpen(false);
+      }
+    } catch {
+      if (!effectiveLocal) {
+        setLocalOnly(true);
+        setRefineError(job.signal.aborted
+          ? '已停止发送。可直接保存到本机，重新精炼会从头开始。'
+          : '精炼未完成。可先保存到本机，稍后在阅读时按章精炼。');
+      } else {
+        setRefineError('保存未完成，请检查设备剩余空间后重试。');
+      }
+    } finally {
+      importJob.current = null;
+      setCommitting(false);
+    }
+  };
+
+  const previewChapterGroups = useMemo(() => {
+    if (!importPreview) return [];
+    return groupPreviewCardsByRealChapter(importPreview.cards);
+  }, [importPreview]);
+
+  const matchedEdition = useMemo(
+    () => matchingEdition(importPreview?.cards ?? [], allUserBooks, hiddenBookIdSet),
+    [importPreview, allUserBooks, hiddenBookIdSet]
+  );
+  const uniqueSections = useMemo(
+    () => selectImportSections(importPreview?.cards ?? [], true), [importPreview]
+  );
+  const duplicateCount = (importPreview?.cards.length ?? 0) - uniqueSections.length;
+  const retained = useMemo(() => new Set(uniqueSections), [uniqueSections]);
+  const importHashes = useMemo(
+    () => (skipDuplicates ? uniqueSections : importPreview?.cards ?? []).map(card => card.contentHash),
+    [importPreview, uniqueSections, skipDuplicates]
+  );
+  const willImportCount = importHashes.length;
+  const importingOnline = committing && !localOnly;
+  const previewWarnings = importPreview?.warnings ?? [];
+  const previewHasAnyRiskOrWarning = Boolean(
+    previewWarnings.length > 0 ||
+      importPreview?.requiresLocalReview ||
+      importPreview?.forcedLocalOnly ||
+      localOnlyLockedByRisk
+  );
+
+  const isCompletelyEmptyShelf = allUserBooks.length === 0;
+
+  // ---------------------------------------------------------------------------
+  // 渲染 3 个主分段视图
+  // ---------------------------------------------------------------------------
+
+  const renderShelfTab = () => {
+    const heroTarget = activeHeroBook
+      ? resolveBookTargetCard(activeHeroBook)
+      : null;
+
+    const start = (
+      <ShelfStart
+        empty={isCompletelyEmptyShelf}
+        books={suggestedGuides}
+        hasProgress={suggestedGuides.some(b => readingProgressByBook[b.id]?.cardId)}
+        onImport={handleOpenImportModal}
+        onStore={() => router.navigate('/(tabs)/store' as Href)}
+        onRead={book => openBookAtCard(book.id)}
+        onGuides={() => { setMainTab('guides'); setGuidesSubTab('books'); }}
+      />
+    );
+    if (isCompletelyEmptyShelf && !shelfSearch.trim()) return start;
+    return (
+      <View style={styles.sectionStack}>
+        {/* 3B1 正在精读主卡（左 3D 书封 + 右标题/进度条/继续阅读 & 开口练双钮，与下方搁板零重复） */}
+        {activeHeroBook && heroTarget ? (
+          <View
+            {...(Platform.OS === 'web'
+              ? ({ dataSet: { dawn3b1Book: '1' } } as Record<string, unknown>)
+              : {})}
+            style={styles.heroReadingCard}
+          >
+            {Platform.OS === 'web' ? (
+              <View
+                pointerEvents="none"
+                style={[
+                  StyleSheet.absoluteFill,
+                  {
+                    backgroundImage: `radial-gradient(circle at 14% 20%, ${hexToRgba(activeHeroBook.coverColor, 0.13)}, transparent 66%)`,
+                  } as unknown as ViewStyle,
+                ]}
+              />
+            ) : null}
+            {Platform.OS === 'web' && !reduceMotion ? (
+              <View
+                pointerEvents="none"
+                {...({ dataSet: { dawn3b1Sheen: '1' } } as Record<string, unknown>)}
+                style={styles.heroSheenOverlay}
+              />
+            ) : null}
+
+            <View style={styles.heroReadingRow}>
+              <Pressable
+                onPress={() =>
+                  openBookAtCard(activeHeroBook.id, heroTarget.cardId)
+                }
+                onLongPress={() => setActionMenuBook(activeHeroBook)}
+                delayLongPress={320}
+                accessibilityRole="button"
+                accessibilityLabel={`继续阅读《${activeHeroBook.title}》`}
+                style={({ pressed }) => [
+                  styles.heroCoverWrap,
+                  pressed && styles.tactilePressed,
+                ]}
+              >
+                <Study3DBookCover
+                  width={isWide ? 126 : isCompact ? 72 : 91}
+                  height={isWide ? 178 : isCompact ? 101 : 128}
+                  coverUri={activeHeroBook.coverUri}
+                  coverColor={activeHeroBook.coverColor}
+                  coverAccent={activeHeroBook.coverAccent}
+                  guide={activeHeroBook.source === 'builtin'}
+                  title={activeHeroBook.title}
+                  progressPercent={activeHeroBook.readProgressPercent}
+                  angled
+                  showRibbon
+                  localOnlyBadge={
+                    getShelfBookOriginMeta(activeHeroBook).kind !== 'booksource' &&
+                    getShelfBookOriginMeta(activeHeroBook).kind !== 'builtin' &&
+                    activeHeroBook.privacyScope !== 'public'
+                  }
+                />
+              </Pressable>
+
+              <View style={styles.heroCopyCol}>
+                <View style={styles.heroTopMetaRow}>
+                  <View style={styles.heroLiveKicker}>
+                    <View
+                      {...(Platform.OS === 'web'
+                        ? ({ dataSet: { dawn3b1Dot: '1' } } as Record<string, unknown>)
+                        : {})}
+                      style={styles.heroBreathDot}
+                    />
+                    <Text style={styles.heroLiveKickerText}>
+                      {readingProgressByBook[activeHeroBook.id] ? '最近阅读' : '从这里开始'}
+                    </Text>
+                  </View>
+                  <Text style={styles.heroPctText}>
+                    {activeHeroBook.readProgressPercent > 0
+                      ? `已读 ${activeHeroBook.readProgressPercent}%`
+                      : '刚入架'}
+                  </Text>
+                </View>
+
+                <Text
+                  {...DAWN_SERIF_WEB_ATTR}
+                  style={styles.heroBookTitle}
+                  numberOfLines={1}
+                >
+                  《{activeHeroBook.title}》
+                </Text>
+
+                <Text style={styles.heroChapterText} numberOfLines={1}>
+                  {heroTarget.chapterTitle.trim().replace(/[《》]/g, '') ===
+                  activeHeroBook.title.trim().replace(/[《》]/g, '')
+                    ? `${activeHeroBook.author ? `${activeHeroBook.author} · ` : ''}共 ${activeHeroBook.chapters.length} 章`
+                    : heroTarget.chapterTitle}
+                </Text>
+
+                <View style={styles.heroProgressTrack}>
+                  <View
+                    style={[
+                      styles.progressFillGreen,
+                      {
+                        width: `${
+                          activeHeroBook.readProgressPercent > 0
+                            ? Math.max(
+                                6,
+                                Math.min(100, activeHeroBook.readProgressPercent)
+                              )
+                            : 0
+                        }%`,
+                      },
+                    ]}
+                  />
+                </View>
+
+                <View style={styles.heroActionsRow}>
+                  <Pressable
+                    onPress={() =>
+                      openBookAtCard(activeHeroBook.id, heroTarget.cardId)
+                    }
+                    accessibilityRole="button"
+                    accessibilityLabel={`继续阅读《${activeHeroBook.title}》`}
+                    style={({ pressed }) => [
+                      styles.heroReadBtn,
+                      pressed && styles.tactilePressed,
+                    ]}
+                  >
+                    <Text style={[styles.heroReadBtnText, WEB_NOWRAP_STYLE]}>
+                      {readingProgressByBook[activeHeroBook.id] ? '继续阅读' : '开始阅读'}
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() =>
+                      void handleOpenVoicePracticeForBook(activeHeroBook)
+                    }
+                    accessibilityRole="button"
+                    accessibilityLabel={`用《${activeHeroBook.title}》开口练`}
+                    style={({ pressed }) => [
+                      styles.heroSpeakBtn,
+                      pressed && styles.tactilePressed,
+                    ]}
+                  >
+                    <MicIcon size={10} color="#FFFFFF" />
+                    <Text style={[styles.heroSpeakBtnText, WEB_NOWRAP_STYLE]}>
+                      开口练
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            </View>
+          </View>
+        ) : null}
+
+        {/* 空书架时隐藏排序条；有书时展示「最近 / 进度 / 书名」+「去书城 ›」轻条 */}
+        {!isCompletelyEmptyShelf ? (
+          <View style={styles.shelfToolbarRow}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.sortPillRow}
+              style={styles.sortScrollFlex}
+            >
+              {SHELF_SORT_OPTIONS.map((opt) => {
+                const active = shelfSort === opt.key;
+                return (
+                  <Pressable
+                    key={opt.key}
+                    onPress={() => setShelfSort(opt.key)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    accessibilityLabel={`按${opt.label}排序`}
+                    style={({ pressed }) => [
+                      styles.sortPill,
+                      active && styles.sortPillActive,
+                      pressed && styles.tactilePressed,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.sortPillText,
+                        active && styles.sortPillTextActive,
+                        WEB_NOWRAP_STYLE,
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            <Pressable
+              onPress={() => router.navigate('/(tabs)/store' as Href)}
+              accessibilityRole="button"
+              accessibilityLabel="去书城挑书"
+              style={({ pressed }) => [
+                styles.goStoreCompactBtn,
+                pressed && styles.tactilePressed,
+              ]}
+            >
+              <Text style={[styles.goStoreCompactText, WEB_NOWRAP_STYLE]}>
+                去书城
+              </Text>
+              <ChevronIcon size={10.5} color={INK_GREEN} />
+            </Pressable>
+          </View>
+        ) : null}
+
+        {!isCompletelyEmptyShelf && shelfManageMode ? (
+          <View style={styles.manageBanner}>
+            <Text style={styles.manageBannerText}>
+              点书封可换封面、置顶、查看目录或移出书架
+            </Text>
+            {hiddenUserBooksCount > 0 ? (
+              <Pressable
+                onPress={handleRestoreHiddenBooks}
+                accessibilityRole="button"
+                accessibilityLabel={`恢复已移出的 ${hiddenUserBooksCount} 本图书`}
+                style={({ pressed }) => [
+                  styles.restoreHiddenBtn,
+                  pressed && styles.tactilePressed,
+                ]}
+              >
+                <Text style={styles.restoreHiddenText}>
+                  恢复({hiddenUserBooksCount})
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+
+        {userBooks.length > 6 || shelfSearch.length > 0 ? (
+          <View style={styles.searchBox}>
+            <SearchIcon size={14} color={DAWN_SUBTLE} />
+            <TextInput
+              value={shelfSearch}
+              onChangeText={setShelfSearch}
+              placeholder="在书房中搜索书名或作者…"
+              placeholderTextColor="#8A928E"
+              style={styles.searchInput}
+            />
+            {shelfSearch.length > 0 ? (
+              <Pressable
+                onPress={() => setShelfSearch('')}
+                style={styles.clearBtn}
+              >
+                <Text style={styles.clearBtnText}>清空</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+
+        {userBooks.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <View style={styles.emptyIconBox}>
+              <BookIcon size={24} color={INK_GREEN} />
+            </View>
+            <Text {...DAWN_SERIF_WEB_ATTR} style={styles.emptyTitle}>
+              {shelfSearch.trim()
+                ? '书房中未找到匹配图书'
+                : hiddenUserBooksCount > 0
+                  ? '当前书架图书已移出'
+                  : '你的私人书房还没有放书'}
+            </Text>
+            <Text style={styles.emptySub}>
+              {shelfSearch.trim()
+                ? '清空搜索词即可查看书架中的全部藏书。'
+                : hiddenUserBooksCount > 0
+                  ? `已移出 ${hiddenUserBooksCount} 本藏书，可随时恢复显示，或前往书城添加新书。`
+                  : '去书城挑一本喜欢的书随时阅读与对话，也可以直接导入本机 EPUB / PDF / DOCX / Markdown / TXT。'}
+            </Text>
+            <View style={styles.emptyActionsRow}>
+              {shelfSearch.trim() ? (
+                <GhostButton
+                  label="清空搜索"
+                  onPress={() => setShelfSearch('')}
+                />
+              ) : hiddenUserBooksCount > 0 ? (
+                <>
+                  <PrimaryButton
+                    label={`恢复全部图书 (${hiddenUserBooksCount})`}
+                    fullWidth={false}
+                    style={styles.emptyBtnPad}
+                    onPress={handleRestoreHiddenBooks}
+                  />
+                  <SecondaryButton
+                    label="去书城挑书"
+                    fullWidth={false}
+                    style={styles.emptyBtnPad}
+                    onPress={() => router.navigate('/(tabs)/store' as Href)}
+                  />
+                </>
+              ) : (
+                <>
+                  <PrimaryButton
+                    label="去书城挑书"
+                    fullWidth={false}
+                    style={styles.emptyBtnPad}
+                    onPress={() => router.navigate('/(tabs)/store' as Href)}
+                  />
+                  <SecondaryButton
+                    label="导入本地图书"
+                    fullWidth={false}
+                    style={styles.emptyBtnPad}
+                    onPress={handleOpenImportModal}
+                  />
+                </>
+              )}
+            </View>
+          </View>
+        ) : shelfLedgeBooks.length === 0 ? (
+          start
+        ) : (
+          <View style={styles.shelfLedgeStack}>
+            {shelfBookRows.map((row, rowIdx) => (
+              <View key={`shelf-row-${rowIdx}`} style={styles.shelfLedgeGroup}>
+                {/* 3D 精装立体书立于柔纸细檐搁板之上 */}
+                <View style={styles.shelfLedgeBooksRow}>
+                  {row.map((book, colIdx) => {
+                    const { cardId: targetCardId } = resolveBookTargetCard(book);
+                    const originMeta = getShelfBookOriginMeta(book);
+                    const showPrivacyLock =
+                      originMeta.kind !== 'booksource' &&
+                      originMeta.kind !== 'builtin' &&
+                      book.privacyScope !== 'public';
+                    const itemIndex = rowIdx * shelfColumns + colIdx;
+                    const webCardAttrs =
+                      Platform.OS === 'web'
+                        ? ({
+                            dataSet: {
+                              dawn3b1Book: '1',
+                              ...(shelfManageMode && !reduceMotion
+                                ? { dawn3b1Wiggle: '1' }
+                                : !reduceMotion
+                                  ? { dawn3b1Stagger: '1' }
+                                  : {}),
+                            },
+                          } as Record<string, unknown>)
+                        : {};
+
+                    return (
+                      <Pressable
+                        key={book.id}
+                        {...webCardAttrs}
+                        onPress={() => {
+                          if (shelfManageMode) {
+                            setActionMenuBook(book);
+                          } else {
+                            openBookAtCard(book.id, targetCardId);
+                          }
+                        }}
+                        onLongPress={() => setActionMenuBook(book)}
+                        delayLongPress={320}
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          shelfManageMode
+                            ? `管理《${book.title}》（${originMeta.label}）`
+                            : `打开《${book.title}》（${originMeta.label}），阅读进度 ${book.readProgressPercent}%，长按可管理`
+                        }
+                        style={({ pressed }) => [
+                          styles.shelfLedgeBookCell,
+                          Platform.OS === 'web' &&
+                          !shelfManageMode &&
+                          !reduceMotion
+                            ? ({
+                                animationDelay: `${Math.min(itemIndex, 8) * 38}ms`,
+                              } as unknown as ViewStyle)
+                            : null,
+                          Platform.OS === 'web' &&
+                          shelfManageMode &&
+                          !reduceMotion
+                            ? ({
+                                animationDelay: `${(colIdx % 3) * 80}ms`,
+                              } as unknown as ViewStyle)
+                            : null,
+                          pressed && styles.tactilePressed,
+                        ]}
+                      >
+                        <Study3DBookCover
+                          width={68}
+                          height={92}
+                          coverUri={book.coverUri}
+                          coverColor={book.coverColor}
+                          coverAccent={book.coverAccent}
+                          guide={book.source === 'builtin'}
+                      title={book.title}
+                          progressPercent={book.readProgressPercent}
+                          angled
+                          showRibbon
+                          showSeatShadow
+                          manageBadge={shelfManageMode}
+                          localOnlyBadge={!shelfManageMode && showPrivacyLock}
+                        />
+                      </Pressable>
+                    );
+                  })}
+
+                  {row.length < shelfColumns
+                    ? Array.from({ length: shelfColumns - row.length }).map(
+                        (_, emptyIdx) => (
+                          <View
+                            key={`shelf-filler-${rowIdx}-${emptyIdx}`}
+                            style={styles.shelfLedgeBookCell}
+                          />
+                        )
+                      )
+                    : null}
+                </View>
+
+                {/* 3B1 柔纸细檐搁板（强化 6px 渐隐立体投影） */}
+                <View
+                  pointerEvents="none"
+                  style={[
+                    styles.paperLedgeBar,
+                    Platform.OS === 'web'
+                      ? ({
+                          backgroundImage:
+                            'linear-gradient(180deg, rgba(235,227,214,0.96) 0%, rgba(212,200,180,0.68) 56%, rgba(232,224,210,0.16) 100%)',
+                          boxShadow:
+                            '0 6px 14px rgba(72,58,42,0.16), inset 0 1px 0 rgba(255,255,255,0.85)',
+                        } as unknown as ViewStyle)
+                      : null,
+                  ]}
+                />
+
+                {/* 搁板下方对齐书名 + 来源微胶囊 + 阅读百分比 */}
+                <View style={styles.shelfLedgeLabelsRow}>
+                  {row.map((book) => {
+                    const originMeta = getShelfBookOriginMeta(book);
+                    const shortOrigin =
+                      originMeta.kind === 'booksource'
+                        ? '原书'
+                        : originMeta.kind === 'builtin'
+                          ? '精读'
+                          : '笔记';
+                    return (
+                      <View
+                        key={`label-${book.id}`}
+                        style={styles.shelfLedgeLabelCell}
+                      >
+                        <Text
+                          {...DAWN_SERIF_WEB_ATTR}
+                          style={styles.coverTileTitle}
+                          numberOfLines={1}
+                        >
+                          {book.title}
+                        </Text>
+                        <View style={styles.shelfLabelMetaRow}>
+                          <View
+                            style={[
+                              styles.coverTileOriginPill,
+                              originMeta.kind === 'booksource'
+                                ? styles.coverTileOriginPillBookSource
+                                : originMeta.kind === 'builtin'
+                                  ? styles.coverTileOriginPillBuiltin
+                                  : styles.coverTileOriginPillPersonal,
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.coverTileOriginText,
+                                originMeta.kind === 'booksource'
+                                  ? styles.coverTileOriginTextBookSource
+                                  : originMeta.kind === 'builtin'
+                                    ? styles.coverTileOriginTextBuiltin
+                                    : styles.coverTileOriginTextPersonal,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {shortOrigin}
+                            </Text>
+                          </View>
+                          <Text style={styles.coverTileMeta} numberOfLines={1}>
+                            {book.readProgressPercent > 0
+                              ? `${book.readProgressPercent}%`
+                              : '未开始'}
+                          </Text>
+                        </View>
+                      </View>
+                    );
+                  })}
+
+                  {row.length < shelfColumns
+                    ? Array.from({ length: shelfColumns - row.length }).map(
+                        (_, emptyIdx) => (
+                          <View
+                            key={`label-filler-${rowIdx}-${emptyIdx}`}
+                            style={styles.shelfLedgeLabelCell}
+                          />
+                        )
+                      )
+                    : null}
+                </View>
+              </View>
+            ))}
+          </View>
+        )}
+      </View>
+    );
+  };
+
+  const renderNotesTab = () => (
+    <View style={styles.sectionStack}>
+      <View style={styles.notesSummaryRow}>
+        {([
+          ['notes', '划线笔记', readingNotes.length],
+          ['bookmarks', '章节书签', resolvedBookmarks.length],
+          ['saved', 'AI 收藏', favoriteReplies.length],
+          ['review', '复习计划', reviewCount],
+        ] as const).map(([key, title, count]) => {
+          const selected = noteView === key;
+          return <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected }}
+            accessibilityLabel={title + '，' + count + ' 项'}
+            accessibilityHint={selected ? '再点一次查看全部' : '仅查看这一类'}
+            onPress={() => setNoteView(selected ? 'all' : key)}
+            style={({ pressed }) => [styles.notesSummaryPill, selected && styles.notesSelected, pressed && styles.pressed]}>
+            <Text style={[styles.notesSummaryValue, key === 'review' && styles.notesSummaryWarm,
+              selected && styles.notesOn]}>{count}</Text>
+            <Text style={[styles.notesSummaryLabel, selected && styles.notesOn]}>{title}</Text>
+          </Pressable>;
+        })}
+      </View>
+      {noteView !== 'all' ? (
+        <Pressable accessibilityRole="button" accessibilityLabel="查看全部记录" onPress={() => setNoteView('all')} hitSlop={6}
+          style={styles.clearNoteView}><Text style={styles.clearNoteText}>查看全部记录</Text></Pressable>
+      ) : null}
+
+      {(noteView === 'review' || (noteView === 'all' && reviewCount > 0)) && (
+        <ReviewSchedule due={reviewPlan.due} upcoming={reviewPlan.upcoming} today={todayDate}
+          onOpen={item => router.push({ pathname: '/knowledge/[id]', params: { id: item.id } } as Href)}
+          onQuiz={item => {
+            selectKnowledge(item.id);
+            router.push({ pathname: '/quiz', params: { kbId: item.id } } as Href);
+          }}
+          onSpeak={item => void handleOpenVoicePracticeForCard(item)} />
+      )}
+
+      {(noteView === 'notes' || (noteView === 'all' && (readingNotes.length > 0 || !noteCount))) && (
+        <View style={styles.subSectionBlock}>
+          <View style={styles.subSectionHead}>
+            <Text style={styles.subSectionTitle}>划线笔记</Text>
+            <Text style={styles.subSectionMeta}>
+              原文与想法
+            </Text>
+          </View>
+
+          {readingNotes.length === 0 ? (
+            <PaperCard style={styles.compactEmptyCard}>
+              <Text style={styles.compactEmptyText}>
+                在书里选一段话，记下你的想法。点这里的笔记，就能回到原文。
+              </Text>
+            </PaperCard>
+          ) : (
+            <View style={styles.cardsStack}>
+              {readingNotes.map((note) => (
+                <PaperCard key={note.id} style={styles.noteCard}>
+                  <View style={styles.noteHeaderRow}>
+                    <Text style={styles.noteBookMeta} numberOfLines={1}>
+                      《{note.bookTitle}》 · {note.chapterTitle}
+                    </Text>
+                    <Text style={styles.noteTime}>
+                      {formatShortDate(note.createdAt)}
+                    </Text>
+                  </View>
+
+                  <View style={styles.passageQuoteBox}>
+                    <Text style={styles.passageQuoteText} numberOfLines={4}>
+                      “{note.passage}”
+                    </Text>
+                  </View>
+
+                  {note.note.trim().length > 0 ? (
+                    <Text style={styles.noteBodyText}>{note.note}</Text>
+                  ) : null}
+
+                  <View style={styles.noteActionsRow}>
+                    <Pressable
+                      onPress={() => openBookAtCard(note.bookId, note.cardId)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`跳回《${note.bookTitle}》${note.chapterTitle}`}
+                      style={({ pressed }) => [
+                        styles.noteJumpBtn,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text style={styles.noteJumpBtnText}>跳回原章节 ›</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => setEditingNote(note)}
+                      accessibilityRole="button"
+                      accessibilityLabel="编辑这条划线笔记"
+                      style={({ pressed }) => [
+                        styles.noteDeleteBtn,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text style={styles.noteEditText}>编辑笔记</Text>
+                    </Pressable>
+                  </View>
+                </PaperCard>
+              ))}
+            </View>
+          )}
+        </View>
+
+      )}
+      {(noteView === 'bookmarks' || (noteView === 'all' && resolvedBookmarks.length > 0)) && (
+        <View style={styles.subSectionBlock}>
+          <View style={styles.subSectionHead}>
+            <Text style={styles.subSectionTitle}>章节书签</Text>
+            <Text style={styles.subSectionMeta}>
+              已收藏 {resolvedBookmarks.length} 处
+            </Text>
+          </View>
+
+          {resolvedBookmarks.length === 0 ? (
+            <PaperCard style={styles.compactEmptyCard}>
+              <Text style={styles.compactEmptyText}>
+                暂无章节书签，阅读时点击右上角书签图标即可标记重点小节。
+              </Text>
+            </PaperCard>
+          ) : (
+            <PaperCard padded={false} style={styles.listPaper}>
+              {resolvedBookmarks.map((bm, idx) => (
+                <View
+                  key={bm.key}
+                  style={[styles.listRow, idx > 0 && styles.listRowBorder]}
+                >
+                  <Pressable
+                    onPress={() => openBookAtCard(bm.bookId, bm.cardId)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`打开书签：《${bm.bookTitle}》${bm.sectionTitle}`}
+                    style={({ pressed }) => [
+                      styles.listRowMain,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <BookmarkIcon size={15} filled color={WARM_ORANGE} />
+                    <View style={styles.listRowCopy}>
+                      <Text style={styles.listRowTitle} numberOfLines={1}>
+                        {bm.sectionTitle}
+                      </Text>
+                      <Text style={styles.listRowSub} numberOfLines={1}>
+                        《{bm.bookTitle}》 · {bm.chapterTitle}
+                      </Text>
+                    </View>
+                    <ChevronIcon size={15} color={colors.text.muted} />
+                  </Pressable>
+                  <Pressable
+                    onPress={() =>
+                      void toggleBookCardBookmark(bm.bookId, bm.cardId)
+                    }
+                    accessibilityRole="button"
+                    accessibilityLabel={`取消《${bm.bookTitle}》书签`}
+                    style={styles.inlineRemoveBtn}
+                  >
+                    <Text style={styles.inlineRemoveText}>移除</Text>
+                  </Pressable>
+                </View>
+              ))}
+            </PaperCard>
+          )}
+        </View>
+
+      )}
+      {(noteView === 'saved' || (noteView === 'all' && favoriteReplies.length > 0)) ? (
+        <View style={styles.subSectionBlock}>
+          <View style={styles.subSectionHead}>
+            <Text style={styles.subSectionTitle}>AI 收藏</Text>
+            <Text style={styles.subSectionMeta}>
+              喜欢的回复和示范
+            </Text>
+          </View>
+
+          <View style={styles.cardsStack}>
+            {!favoriteReplies.length && <PaperCard style={styles.compactEmptyCard}>
+              <Text style={styles.compactEmptyText}>在对话或复盘中点收藏，就能把喜欢的表达留在这里。</Text>
+            </PaperCard>}
+            {favoriteReplies.map((fav) => (
+              <PaperCard key={fav.id} style={styles.noteCard}>
+                <View style={styles.noteHeaderRow}>
+                  <View style={styles.favSourceRow}>
+                    <Badge
+                      label={
+                        fav.source === 'voice'
+                          ? '语音对话'
+                          : fav.source === 'advisor'
+                            ? '回复建议'
+                            : '文字对练'
+                      }
+                      tone={fav.source === 'advisor' ? 'warm' : 'sage'}
+                    />
+                    <Text style={styles.noteBookMeta} numberOfLines={1}>
+                      {fav.topicLabel}
+                    </Text>
+                  </View>
+                  <Text style={styles.noteTime}>
+                    {formatShortDate(fav.savedAt)}
+                  </Text>
+                </View>
+
+                <Text style={styles.noteBodyText}>{fav.text}</Text>
+
+                <View style={styles.noteActionsRow}>
+                  <Pressable
+                    onPress={() => void handleCopyFavoriteReply(fav.text)}
+                    accessibilityRole="button"
+                    accessibilityLabel="复制这条收藏回复"
+                    style={({ pressed }) => [
+                      styles.noteJumpBtn,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <CopyIcon size={13} color={INK_GREEN} />
+                    <Text style={styles.noteJumpBtnText}>复制表达</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => removeFavoriteReply(fav.id)}
+                    accessibilityRole="button"
+                    accessibilityLabel="移除这条收藏回复"
+                    style={({ pressed }) => [
+                      styles.noteDeleteBtn,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text style={styles.noteDeleteText}>移除</Text>
+                  </Pressable>
+                </View>
+              </PaperCard>
+            ))}
+          </View>
+        </View>
+      ) : null}
+
+    </View>
+  );
+
+  const renderGuidesTab = () => (
+    <View style={styles.sectionStack}>
+      {/* 子分段切换：12 本精选讲解 / AI 抽查 / 情景闯关 */}
+      <View style={styles.guidesSubBar}>
+        {(
+          [
+            ['books', `精选讲解 (${builtinBooks.length})`],
+            ['quiz', '读书问答'],
+            ['scenarios', `情景闯关 (${SCENARIOS.length})`],
+          ] as const
+        ).map(([key, label]) => {
+          const active = guidesSubTab === key;
+          return (
+            <Pressable
+              key={key}
+              onPress={() => setGuidesSubTab(key)}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: active }}
+              style={[
+                styles.guidesSubPill,
+                active && styles.guidesSubPillActive,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.guidesSubPillText,
+                  active && styles.guidesSubPillTextActive,
+                  WEB_NOWRAP_STYLE,
+                ]}
+              >
+                {label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {guidesSubTab === 'books' ? (
+        <View
+          style={[styles.bookListGrid, isTwoCol && styles.bookListGridTwoCol]}
+        >
+          {builtinBooks.map((book) => {
+            const savedCardId =
+              readingProgressByBook[book.id]?.cardId ??
+              book.readingContinueCard?.id ??
+              '';
+            return (
+              <View
+                key={book.id}
+                style={isTwoCol ? styles.bookCellHalf : styles.bookCellFull}
+              >
+                <PaperCard
+                  onPress={() => openBookAtCard(book.id, savedCardId)}
+                  accessibilityLabel={`打开精选讲解《${book.title}》`}
+                  style={styles.shelfBookCard}
+                >
+                  <View style={styles.shelfBookRow}>
+                    <Study3DBookCover
+                      width={48}
+                      height={66}
+                      coverUri={book.coverUri}
+                      coverColor={book.coverColor}
+                      coverAccent={book.coverAccent}
+                      guide={book.source === 'builtin'}
+                      title={book.title}
+                      progressPercent={book.masteryPercent}
+                      angled
+                      showRibbon={false}
+                    />
+                    <View style={styles.shelfBookBody}>
+                      <View style={styles.shelfBookTopMeta}>
+                        <Text style={styles.shelfBookCat} numberOfLines={1}>
+                          {book.categoryLabel} · {book.chapters.length} 章
+                        </Text>
+                        <Badge label="原创精读" tone="sage" />
+                      </View>
+                      <Text
+                        {...DAWN_SERIF_WEB_ATTR}
+                        style={styles.shelfBookTitle}
+                        numberOfLines={2}
+                      >
+                        《{book.title}》
+                      </Text>
+                      <View style={styles.shelfProgressWrap}>
+                        <View style={styles.shelfProgressLabelRow}>
+                          <Text style={styles.shelfBookAuthor} numberOfLines={1}>
+                            {book.author}
+                          </Text>
+                          <Text style={styles.masteryPctLabel}>
+                            掌握 {book.masteryPercent}%
+                          </Text>
+                        </View>
+                        <View style={styles.progressTrack}>
+                          <View
+                            style={[
+                              styles.progressFillGreen,
+                              {
+                                width: `${
+                                  book.masteryPercent > 0
+                                    ? Math.max(
+                                        4,
+                                        Math.min(100, book.masteryPercent)
+                                      )
+                                    : 0
+                                }%`,
+                              },
+                            ]}
+                          />
+                        </View>
+                      </View>
+                    </View>
+                  </View>
+                </PaperCard>
+              </View>
+            );
+          })}
+        </View>
+      ) : guidesSubTab === 'quiz' ? (
+        <View style={styles.sectionStack}>
+          {/* 今日快捷抽查卡片 */}
+          {primaryGuideQuizCard ? (
+            <PaperCard variant="warm" style={styles.quickQuizBanner}>
+              <View style={styles.quickQuizBannerHead}>
+                <View style={styles.quickQuizBannerCopy}>
+                  <Text style={styles.quickQuizBannerKicker}>
+                    今日话题 · 开口说说你的理解
+                  </Text>
+                  <Text style={styles.quickQuizBannerTitle} numberOfLines={2}>
+                    {primaryGuideQuizCard.title}
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={async () => {
+                    if (shufflingStudy) return;
+                    setShufflingStudy(true);
+                    try {
+                      await shuffleTodayStudyCard();
+                    } finally {
+                      setShufflingStudy(false);
+                    }
+                  }}
+                  disabled={shufflingStudy}
+                  accessibilityRole="button"
+                  accessibilityLabel="换一道推荐抽查题"
+                  style={({ pressed }) => [
+                    styles.shuffleMiniBtn,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <RefreshIcon size={13} color={WARM_ORANGE} />
+                  <Text style={styles.shuffleMiniText}>
+                    {shufflingStudy ? '切换中…' : '换一题'}
+                  </Text>
+                </Pressable>
+              </View>
+              <View style={styles.quickQuizBannerActions}>
+                <PrimaryButton
+                  label="语音问答"
+                  icon={<MicIcon size={16} color="#FFFFFF" />}
+                  fullWidth={false}
+                  style={styles.bannerBtn}
+                  onPress={() => void handleOpenVoicePracticeForCard(primaryGuideQuizCard)}
+                />
+                <SecondaryButton
+                  label="文字自测"
+                  fullWidth={false}
+                  style={styles.bannerBtn}
+                  onPress={() => {
+                    selectKnowledge(primaryGuideQuizCard.id);
+                    router.push({
+                      pathname: '/quiz',
+                      params: { kbId: primaryGuideQuizCard.id },
+                    } as unknown as Href);
+                  }}
+                />
+              </View>
+            </PaperCard>
+          ) : null}
+
+          <PaperCard padded={false} style={styles.listPaper}>
+            {AI_QUIZ_BANK.map((entry, index) => {
+              const linkedKb = knowledgeMap.get(entry.knowledgeId);
+              const dim = linkedKb?.dimension ?? entry.dimension;
+              const firstQuizMeta =
+                getFirstQuizPreviewMeta(entry.knowledgeId, {
+                  quizId: entry.id,
+                  attemptIndex: 0,
+                }) ??
+                resolveFirstQuizQuestionMeta(
+                  linkedKb ?? { id: entry.knowledgeId, reviewCount: 0 },
+                  { quizId: entry.id, attemptIndex: 0 }
+                );
+              return (
+                <Pressable
+                  key={entry.id}
+                  onPress={() =>
+                    router.push({
+                      pathname: '/quiz',
+                      params: { kbId: entry.knowledgeId, quizId: entry.id },
+                    } as unknown as Href)
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel={`开始抽查：${linkedKb?.title ?? entry.tag}`}
+                  style={({ pressed }) => [
+                    styles.guideEntryRow,
+                    index > 0 && styles.listRowBorder,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.guideEntryNum}>
+                    {String(index + 1).padStart(2, '0')}
+                  </Text>
+                  <View style={styles.guideEntryCopy}>
+                    <View style={styles.guideEntryMeta}>
+                      <Text style={styles.guideEntryDim}>
+                        {DIMENSION_META[dim].label}
+                      </Text>
+                      <Badge
+                        label={`${firstQuizMeta.typeLabel} · ${firstQuizMeta.tag}`}
+                        tone={firstQuizMeta.type === 'choice' ? 'warm' : 'sage'}
+                      />
+                    </View>
+                    <Text style={styles.guideEntryTitle}>
+                      {linkedKb?.title ?? entry.tag}
+                    </Text>
+                    <Text style={styles.guideEntrySub} numberOfLines={2}>
+                      {entry.reason}
+                    </Text>
+                  </View>
+                  <ChevronIcon size={16} color={colors.text.muted} />
+                </Pressable>
+              );
+            })}
+          </PaperCard>
+        </View>
+      ) : (
+        <PaperCard padded={false} style={styles.listPaper}>
+          {SCENARIOS.map((sc, index) => {
+            const prog = scenarioProgressMap.get(sc.id);
+            const attempts = prog?.attempts ?? 0;
+            const completed = prog?.completed ?? false;
+            return (
+              <Pressable
+                key={sc.id}
+                onPress={() => router.push(`/scenario/${sc.id}` as Href)}
+                accessibilityRole="button"
+                accessibilityLabel={`进入情景闯关：${sc.title}`}
+                style={({ pressed }) => [
+                  styles.guideEntryRow,
+                  index > 0 && styles.listRowBorder,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={styles.guideEntryNum}>
+                  {String(index + 1).padStart(2, '0')}
+                </Text>
+                <View style={styles.guideEntryCopy}>
+                  <View style={styles.guideEntryMeta}>
+                    <Text style={styles.guideEntryDim}>
+                      {DIMENSION_META[sc.dimension].label}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.guideEntryDim,
+                        completed && styles.completedText,
+                      ]}
+                    >
+                      约 {sc.estimatedMinutes} 分钟 ·{' '}
+                      {completed ? `通关 ${attempts} 次` : '未开始'}
+                    </Text>
+                  </View>
+                  <Text style={styles.guideEntryTitle}>{sc.title}</Text>
+                  <Text style={styles.guideEntrySub} numberOfLines={2}>
+                    {sc.subtitle}
+                  </Text>
+                </View>
+                <ChevronIcon size={16} color={colors.text.muted} />
+              </Pressable>
+            );
+          })}
+        </PaperCard>
+      )}
+    </View>
+  );
+
+  const heroAuraRgba = activeHeroBook
+    ? hexToRgba(activeHeroBook.coverColor, 0.12)
+    : 'rgba(25, 94, 71, 0.11)';
+  const surfaceDepthScale = surfaceDepthAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 0.955],
+  });
+  const surfaceDepthY = surfaceDepthAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, 8],
+  });
+  const segItemWidth = segTrackWidth > 6 ? (segTrackWidth - 6) / 3 : 0;
+  const segTranslateX = segIndexAnim.interpolate({
+    inputRange: [0, 1, 2],
+    outputRange: [0, segItemWidth, segItemWidth * 2],
+  });
+
+  return (
+    <View style={styles.root}>
+      {/* 3B1 随在读书变幻的朝霞氛围光晕 + 宣纸细点肌理 */}
+      <View
+        pointerEvents="none"
+        style={[
+          StyleSheet.absoluteFill,
+          Platform.OS === 'web'
+            ? ({
+                backgroundImage: `radial-gradient(ellipse 88% 44% at 50% 48%, rgba(255,176,120,0.11) 0%, transparent 68%), radial-gradient(ellipse 94% 50% at 10% 4%, ${heroAuraRgba} 0%, transparent 66%)`,
+                transition: 'background-image 0.65s ease',
+              } as unknown as ViewStyle)
+            : null,
+        ]}
+      />
+      {Platform.OS === 'web' ? (
+        <View
+          pointerEvents="none"
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              opacity: 0.22,
+              backgroundImage:
+                'radial-gradient(rgba(25,40,34,0.07) 0.55px, transparent 0.55px)',
+              backgroundSize: '16px 16px',
+            } as unknown as ViewStyle,
+          ]}
+        />
+      ) : null}
+
+      <Animated.View
+        style={[
+          styles.surfaceDepthWrap,
+          {
+            transform: [
+              { scale: surfaceDepthScale },
+              { translateY: surfaceDepthY },
+            ],
+          },
+          isAnySheetOpen && styles.surfaceDepthWrapOpen,
+        ]}
+      >
+        <ScreenShell
+          safeEdges={isWide ? ['left', 'right'] : ['top', 'left', 'right']}
+          style={styles.shellBg}
+          contentContainerStyle={styles.shellContent}
+        >
+          {/* 3B1 页面顶部栏：「书架」+ 本数轻胶囊 + 管理 / + 导入 */}
+          <View style={[styles.topBar, isWide && styles.topBarWide]}>
+            <View style={styles.topBarTitleGroup}>
+              <Text
+                {...DAWN_SERIF_WEB_ATTR}
+                style={[styles.pageTitle, isWide && styles.pageTitleWide]}
+                accessibilityRole="header"
+              >
+                书架
+              </Text>
+              <View style={styles.bookCountPill}>
+                <Text style={styles.bookCountPillText}>
+                  {userBooks.length} 本
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.topBarActions}>
+              {mainTab === 'shelf' &&
+              (userBooks.length > 0 || hiddenUserBooksCount > 0) ? (
+                <Pressable
+                  onPress={() => setShelfManageMode((prev) => !prev)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: shelfManageMode }}
+                  accessibilityLabel={
+                    shelfManageMode ? '完成书架管理' : '管理书架'
+                  }
+                  style={({ pressed }) => [
+                    styles.headerManageBtn,
+                    shelfManageMode && styles.headerManageBtnActive,
+                    pressed && styles.tactilePressed,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.headerManageText,
+                      shelfManageMode && styles.headerManageTextActive,
+                      WEB_NOWRAP_STYLE,
+                    ]}
+                  >
+                    {shelfManageMode ? '完成' : '管理'}
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              {/* 书架空态时不重复展示第二个导入按钮，非空态或其它分段展示唯一 + 导入 */}
+              {!(mainTab === 'shelf' && isCompletelyEmptyShelf) ? (
+                <Pressable
+                  onPress={handleOpenImportModal}
+                  accessibilityRole="button"
+                  accessibilityLabel="导入图书，支持 TXT、Markdown、DOCX、PDF、EPUB"
+                  style={({ pressed }) => [
+                    styles.headerImportPrimaryBtn,
+                    pressed && styles.tactilePressed,
+                  ]}
+                >
+                  <PlusIcon size={12.5} color="#FFFFFF" />
+                  <Text
+                    style={[styles.headerImportPrimaryText, WEB_NOWRAP_STYLE]}
+                  >
+                    导入
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+
+          {/* 3B1 顶部 3 段丝绒弹簧滑块：书房书架 / 笔记书签 / 精选讲解 */}
+          <View
+            style={styles.segmentWrap}
+            accessibilityRole="tablist"
+            onLayout={(e) => setSegTrackWidth(e.nativeEvent.layout.width)}
+          >
+            {segItemWidth > 0 ? (
+              <Animated.View
+                pointerEvents="none"
+                style={[
+                  styles.segmentSlidingThumb,
+                  {
+                    width: segItemWidth,
+                    transform: [{ translateX: segTranslateX }],
+                  },
+                ]}
+              />
+            ) : null}
+
+            {(
+              [
+                ['shelf', '我的书', userBooks.length],
+                [
+                  'notes',
+                  '笔记',
+                  noteCount,
+                ],
+                ['guides', '精读', builtinBooks.length],
+              ] as const
+            ).map(([key, label, count]) => {
+              const active = mainTab === key;
+              return (
+                <Pressable
+                  key={key}
+                  onPress={() => {
+                    setMainTab(key);
+                    if (key === 'notes') setNoteView('all');
+                    if (key !== 'shelf') setShelfManageMode(false);
+                  }}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                  style={styles.segmentBtn}
+                >
+                  <Text
+                    style={[
+                      styles.segmentLabel,
+                      active && styles.segmentLabelActive,
+                      WEB_NOWRAP_STYLE,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {label}
+                  </Text>
+                  {count > 0 ? (
+                    <Text
+                      style={[
+                        styles.segmentCountInline,
+                        active && styles.segmentCountInlineActive,
+                      ]}
+                    >
+                      {count}
+                    </Text>
+                  ) : null}
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {mainTab === 'shelf'
+            ? renderShelfTab()
+            : mainTab === 'notes'
+              ? renderNotesTab()
+              : renderGuidesTab()}
+        </ScreenShell>
+      </Animated.View>
+
+      {editingNote ? <ReadingNoteEditor key={editingNote.id} item={editingNote}
+        onClose={() => setEditingNote(null)} /> : null}
+
+      {/* 书架管理操作菜单（长按书封或管理模式点击触发） */}
+      <SheetModal
+        visible={actionMenuBook !== null}
+        onClose={() => !pinningBook && closeBookActions()}
+        title={editingCover ? '自选封面' : actionMenuBook ? `《${actionMenuBook.title}》` : '书架管理'}
+        subtitle={
+          editingCover ? actionMenuBook?.title : actionMenuBook
+            ? `${actionMenuBook.categoryLabel} · ${actionMenuBook.chapters.length} 章 · 阅读进度 ${actionMenuBook.readProgressPercent}%`
+            : undefined
+        }
+        footer={editingCover ? undefined :
+          <SecondaryButton
+            label="取消"
+            disabled={pinningBook}
+            onPress={() => setActionMenuBook(null)}
+          />
+        }
+      >
+        {editingCover && actionMenuBook ? (
+          <ShelfCoverEditor key={actionMenuBook.id} book={actionMenuBook} onClose={closeBookActions}/>
+        ) : actionMenuBook ? (
+          <View style={styles.bookActionSheetBody}>
+            <View style={styles.bookActionPreviewRow}>
+              <View style={styles.bookActionCoverWrap}>
+                <BookCover
+                  size="sm"
+                  fluid
+                  coverUri={actionMenuBook.coverUri}
+                  coverColor={actionMenuBook.coverColor}
+                  coverAccent={actionMenuBook.coverAccent}
+                  title={actionMenuBook.title}
+                  author={actionMenuBook.author}
+                  categoryLabel={actionMenuBook.categoryLabel}
+                  source={actionMenuBook.source}
+                  localOnly={actionMenuBook.localOnly}
+                  showBadge={false}
+                />
+              </View>
+              <View style={styles.bookActionInfoCol}>
+                <Text style={styles.bookActionAuthor} numberOfLines={1}>
+                  {actionMenuBook.author || '我的书架'}
+                </Text>
+                <Text style={styles.bookActionProgress}>
+                  已读 {actionMenuBook.readCardsCount} /{' '}
+                  {actionMenuBook.totalCards} 节 · 掌握度{' '}
+                  {actionMenuBook.masteryPercent}%
+                </Text>
+                <View style={styles.bookActionBadgeRow}>
+                  <Badge
+                    label={getShelfBookOriginMeta(actionMenuBook).label}
+                    tone={getShelfBookOriginMeta(actionMenuBook).tone}
+                  />
+                  <Badge
+                    label={getPrivacyBadgeMeta(actionMenuBook.privacyScope).label}
+                    tone={getPrivacyBadgeMeta(actionMenuBook.privacyScope).tone}
+                  />
+                </View>
+              </View>
+            </View>
+
+            <View style={styles.bookActionList}>
+              <Pressable
+                onPress={() => void handlePinBookToTop(actionMenuBook)}
+                disabled={pinningBook}
+                accessibilityRole="button"
+                accessibilityLabel={`置顶继续阅读《${actionMenuBook.title}》`}
+                style={({ pressed }) => [
+                  styles.bookActionRowBtn,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View style={styles.bookActionRowCopy}>
+                  <Text style={styles.bookActionRowTitle}>置顶继续阅读</Text>
+                  <Text style={styles.bookActionRowSub}>
+                    设为首页与书架「最近阅读」首位
+                  </Text>
+                </View>
+                <ChevronIcon size={16} color={INK_GREEN} />
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  const target = actionMenuBook;
+                  const { cardId } = resolveBookTargetCard(target);
+                  setActionMenuBook(null);
+                  openBookAtCard(target.id, cardId, { openToc: true });
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={`查看《${actionMenuBook.title}》章节目录`}
+                style={({ pressed }) => [
+                  styles.bookActionRowBtn,
+                  styles.bookActionRowBorder,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View style={styles.bookActionRowCopy}>
+                  <Text style={styles.bookActionRowTitle}>查看目录</Text>
+                  <Text style={styles.bookActionRowSub}>
+                    直接打开全书章节目录抽屉定位跳转
+                  </Text>
+                </View>
+                <ChevronIcon size={16} color={colors.text.muted} />
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  const target = actionMenuBook;
+                  const { cardId } = resolveBookTargetCard(target);
+                  setActionMenuBook(null);
+                  openBookAtCard(target.id, cardId);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={`立即阅读《${actionMenuBook.title}》`}
+                style={({ pressed }) => [
+                  styles.bookActionRowBtn,
+                  styles.bookActionRowBorder,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View style={styles.bookActionRowCopy}>
+                  <Text style={styles.bookActionRowTitle}>进入阅读</Text>
+                  <Text style={styles.bookActionRowSub}>
+                    从上次停留小节继续沉浸阅读
+                  </Text>
+                </View>
+                <ChevronIcon size={16} color={colors.text.muted} />
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  const target = actionMenuBook;
+                  setActionMenuBook(null);
+                  void handleOpenVoicePracticeForBook(target);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={`用《${actionMenuBook.title}》开口对话`}
+                style={({ pressed }) => [
+                  styles.bookActionRowBtn,
+                  styles.bookActionRowBorder,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View style={styles.bookActionRowCopy}>
+                  <Text style={styles.bookActionRowTitle}>用这本开口对话</Text>
+                  <Text style={styles.bookActionRowSub}>
+                    锁定当前章节进入语音对话
+                  </Text>
+                </View>
+                <ChevronIcon size={16} color={INK_GREEN} />
+              </Pressable>
+
+              {actionMenuBook.source === 'user' && (
+                <Pressable
+                  onPress={() => setEditingCover(true)} disabled={pinningBook}
+                  accessibilityRole="button" accessibilityLabel={`更换《${actionMenuBook.title}》封面`}
+                  style={({ pressed }) => [styles.bookActionRowBtn, styles.bookActionRowBorder, pressed && styles.pressed]}>
+                  <View style={styles.bookActionRowCopy}>
+                    <Text style={styles.bookActionRowTitle}>更换封面</Text>
+                    <Text style={styles.bookActionRowSub}>从本机选图，随时可恢复原封面</Text>
+                  </View>
+                  <ChevronIcon size={16} color={INK_GREEN}/>
+                </Pressable>
+              )}
+
+              <Pressable
+                onPress={() => handleRemoveBookFromShelf(actionMenuBook)}
+                accessibilityRole="button"
+                accessibilityLabel={`将《${actionMenuBook.title}》移除出书架`}
+                style={({ pressed }) => [
+                  styles.bookActionRowBtn,
+                  styles.bookActionRowBorder,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View style={styles.bookActionRowCopy}>
+                  <Text style={styles.bookActionRowDanger}>移除出书架</Text>
+                  <Text style={styles.bookActionRowSub}>
+                    从书架视图隐藏（划线笔记保留，管理模式可恢复）
+                  </Text>
+                </View>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+      </SheetModal>
+
+      {/* 本地导入图书与预览弹窗（直接传 bytes/fileName/mimeType，严禁虚假承诺零截断） */}
+      <SheetModal
+        visible={importOpen}
+        onClose={handleCloseImportModal}
+        title={
+          importedSuccess
+            ? '已加入书架'
+            : importPreview
+              ? `识别 ${importPreview.totalRealChapters} 章 · ${importPreview.cards.length} 节`
+              : '导入图书或笔记'
+        }
+        subtitle={
+          importedSuccess
+            ? `《${importedSuccess.bookTitle}》已整理好，可以开始阅读了。`
+            : importPreview
+              ? previewHasAnyRiskOrWarning
+                ? '有些内容可能缺失，请核对下方提示。'
+                : '预览在本机完成。长章节会分成几个小节。'
+              : '可选 TXT、Markdown、DOCX、PDF 和 EPUB。'
+        }
+        footer={
+          importedSuccess ? (
+            <View style={styles.modalFooterRow}>
+              <SecondaryButton
+                label="留在书架"
+                fullWidth={false}
+                style={styles.modalCancelBtn}
+                onPress={handleCloseImportModal}
+              />
+              <PrimaryButton
+                label="立即阅读"
+                icon={<BookIcon size={16} color="#FFFFFF" />}
+                fullWidth={false}
+                style={styles.modalConfirmBtn}
+                onPress={() => {
+                  const targetBookId = importedSuccess.bookId;
+                  setImportOpen(false);
+                  setImportedSuccess(null);
+                  openBookAtCard(targetBookId);
+                }}
+              />
+            </View>
+          ) : importPreview ? (
+            <View style={styles.modalFooterRow}>
+              <SecondaryButton
+                label={importingOnline ? '停止精炼' : '返回修改'}
+                fullWidth={false}
+                style={styles.modalCancelBtn}
+                disabled={previewing || (committing && !importingOnline)}
+                onPress={() => {
+                  if (importingOnline) {
+                    importJob.current?.abort();
+                    return;
+                  }
+                  setImportPreview(null);
+                  setLocalOnly(true);
+                  setRefineError('');
+                }}
+              />
+              <PrimaryButton
+                label={willImportCount === 0
+                  ? matchedEdition ? '打开已有版本' : '没有新内容'
+                  : localOnly
+                    ? `确认入架 (${willImportCount} 节)`
+                    : !canRefine ? '设置文字 AI' : `确认发送 ${willImportCount} 节`}
+                fullWidth={false}
+                style={styles.modalConfirmBtn}
+                loading={committing}
+                disabled={committing || previewing || (!matchedEdition && !willImportCount)}
+                onPress={() => {
+                  if (matchedEdition && !willImportCount) {
+                    handleCloseImportModal();
+                    openBookAtCard(matchedEdition.id, resolveBookTargetCard(matchedEdition).cardId);
+                  } else void handleCommitImport();
+                }}
+              />
+            </View>
+          ) : (
+            <View style={styles.modalFooterRow}>
+              <SecondaryButton
+                label="取消"
+                fullWidth={false}
+                style={styles.modalCancelBtn}
+                disabled={previewing || pickingFile}
+                onPress={handleCloseImportModal}
+              />
+              <PrimaryButton
+                label={importSourceMode === 'file' && !pickedLocalFile ? '选择文件' : '预览章节'}
+                icon={<SparkIcon size={16} color="#FFFFFF" />}
+                fullWidth={false}
+                style={styles.modalConfirmBtn}
+                loading={previewing}
+                disabled={pickingFile || previewing || (importSourceMode === 'paste' && !importRawText.trim())}
+                onPress={() => void handleGeneratePreview()}
+              />
+            </View>
+          )
+        }
+      >
+        {importedSuccess ? (
+          <View style={styles.importSuccessWrap}>
+            <BookCover
+              size="lg"
+              coverUri={importedSuccess.bookCoverUri}
+              coverColor={importedSuccess.bookCoverColor}
+              coverAccent={importedSuccess.bookCoverAccent}
+              title={importedSuccess.bookTitle}
+              author={importedSuccess.bookAuthor}
+              categoryLabel={importedSuccess.categoryLabel}
+              source="user"
+              localOnly
+              showBadge={false}
+            />
+            <Text style={styles.importSuccessTitle}>
+              《{importedSuccess.bookTitle}》
+            </Text>
+            <Text style={styles.importSuccessMeta}>
+              识别 {importedSuccess.totalRealChapters} 章 · 已入架{' '}
+              {importedSuccess.createdCount} 节
+              {importedSuccess.skippedCount > 0
+                ? `（已跳过 ${importedSuccess.skippedCount} 条重复）`
+                : ''}
+            </Text>
+            <Badge
+              label={importedSuccess.localOnly ? '已存到本机' : 'AI 要点已保存 · 仍受本机保护'}
+              tone="sage"
+            />
+          </View>
+        ) : !importPreview ? (
+          <View style={styles.importFormStack}>
+            {/* 来源模式切换：上传本地电子书 vs 粘贴读书笔记 */}
+            <View style={styles.importModeRow}>
+              <Pressable
+                onPress={() => setImportSourceMode('file')}
+                style={[
+                  styles.importModeChip,
+                  importSourceMode === 'file' && styles.importModeChipActive,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.importModeText,
+                    importSourceMode === 'file' && styles.importModeTextActive,
+                  ]}
+                >
+                  本地文件
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setImportSourceMode('paste')}
+                style={[
+                  styles.importModeChip,
+                  importSourceMode === 'paste' && styles.importModeChipActive,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.importModeText,
+                    importSourceMode === 'paste' && styles.importModeTextActive,
+                  ]}
+                >
+                  粘贴文字 / 读书笔记
+                </Text>
+              </Pressable>
+            </View>
+
+            {importSourceMode === 'file' ? (
+              <View style={styles.uploadBox}>
+                <SecondaryButton
+                  label={
+                    pickingFile || previewing
+                      ? '正在读取并解析章节结构…'
+                      : pickedLocalFile
+                        ? `重新选择文件（当前：${pickedLocalFile.fileName}）`
+                        : '选择本地文件'
+                  }
+                  icon={<BookIcon size={16} color={INK_GREEN} />}
+                  loading={pickingFile || previewing}
+                  onPress={() => void handlePickLocalFile()}
+                />
+                {pickedLocalFile ? (
+                  <Text style={styles.pickedMetaText} numberOfLines={1}>
+                    {pickedLocalFile.fileName}
+                  </Text>
+                ) : null}
+                {pickerNotice ? (
+                  <View style={styles.amberAlertBox} accessibilityRole="alert">
+                    <Text style={styles.amberAlertTitle}>文件解析提示</Text>
+                    <Text style={styles.amberAlertText}>{pickerNotice}</Text>
+                  </View>
+                ) : null}
+              </View>
+            ) : (
+              <View style={styles.formField}>
+                <Text style={styles.formLabel}>正文内容</Text>
+                <TextInput
+                  value={importRawText}
+                  onChangeText={setImportRawText}
+                  multiline
+                  textAlignVertical="top"
+                  placeholder="粘贴电子书章节或读书摘录（支持 # Markdown 标题或「第一章」自动分章）"
+                  placeholderTextColor={colors.text.muted}
+                  style={[styles.textInput, styles.textArea]}
+                />
+              </View>
+            )}
+
+            <View style={styles.formField}>
+              <Text style={styles.formLabel}>书名（留空自动识别）</Text>
+              <TextInput
+                value={importTitle}
+                onChangeText={setImportTitle}
+                placeholder="例如：非暴力沟通 / 掌控谈话"
+                placeholderTextColor={colors.text.muted}
+                style={styles.textInput}
+              />
+            </View>
+
+            <View style={styles.formField}>
+              <Text style={styles.formLabel}>作者（选填）</Text>
+              <TextInput
+                value={importAuthor}
+                onChangeText={setImportAuthor}
+                placeholder="例如：马歇尔·卢森堡"
+                placeholderTextColor={colors.text.muted}
+                style={styles.textInput}
+              />
+            </View>
+
+            <View style={styles.formField}>
+              <Text style={styles.formLabel}>无图书封配色{manualColor ? '' : ' · 已按书架搭配'}</Text>
+              <View style={styles.coverPaletteRow}>
+                {BOOK_COVER_PALETTE.map((opt) => {
+                  const selected =
+                    importCoverColor.toLowerCase() ===
+                    opt.coverColor.toLowerCase();
+                  return (
+                    <Pressable
+                      key={opt.id}
+                      accessibilityLabel={'选用' + opt.label + '书封'}
+                      onPress={() => setManualColor(opt.coverColor)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      style={[
+                        styles.colorSwatch,
+                        selected && styles.colorSwatchActive,
+                      ]}
+                    >
+                      <View
+                        style={[
+                          styles.colorCircle,
+                          { backgroundColor: opt.coverColor },
+                        ]}
+                      >
+                        {selected ? (
+                          <CheckIcon size={11} color="#FFFFFF" />
+                        ) : null}
+                      </View>
+                      <Text style={styles.colorLabel}>{opt.label}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            <View style={styles.formField}>
+              <Text style={styles.formLabel}>归属分类</Text>
+              <View style={styles.dimChipWrap}>
+                {LIBRARY_TOPICS.map((topic) => {
+                  const active = importDim === topic.key;
+                  return (
+                    <Pressable
+                      key={topic.key}
+                      onPress={() => setImportDim(topic.key)}
+                      style={[styles.dimChip, active && styles.dimChipActive]}
+                    >
+                      <Text
+                        style={[
+                          styles.dimChipText,
+                          active && styles.dimChipTextActive,
+                        ]}
+                      >
+                        {topic.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            <Text style={styles.toggleSub}>
+              先在本机解析和查重，预览后可选择是否使用 AI 精炼。
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.previewWrap}>
+            {/* 书封与真实章节概览 */}
+            <View style={styles.previewBookHero}>
+              <BookCover
+                size="sm"
+                coverUri={importPreview.bookCoverUri}
+                coverColor={importPreview.bookCoverColor || importCoverColor}
+                coverAccent={resolveCoverAccentForColor(
+                  importPreview.bookCoverColor || importCoverColor
+                )}
+                title={importPreview.bookTitle}
+                author={importPreview.bookAuthor}
+                categoryLabel={
+                  LIBRARY_TOPICS.find((t) => t.key === importDim)?.label
+                }
+                source="user"
+                localOnly
+                showBadge={false}
+              />
+              <View style={styles.previewBookInfo}>
+                <Text style={styles.previewBookTitle} numberOfLines={2}>
+                  《{importPreview.bookTitle}》
+                </Text>
+                <Text style={styles.previewBookAuthor} numberOfLines={1}>
+                  {importPreview.bookAuthor || '我的导入'}
+                </Text>
+                <View style={styles.previewStatsBadge}>
+                  <Text style={styles.previewStatsBadgeText}>
+                    识别 {importPreview.totalRealChapters} 章 ·{' '}
+                    {importPreview.cards.length} 节正文
+                  </Text>
+                </View>
+              </View>
+            </View>
+
+            <View style={styles.previewModeCard}>
+              <View style={styles.previewModeRow}>
+                <Pressable
+                  accessibilityRole="radio"
+                  accessibilityLabel="仅本机阅读"
+                  accessibilityState={{ checked: localOnly }}
+                  onPress={() => { setLocalOnly(true); setRefineError(''); }}
+                  disabled={committing}
+                  style={[
+                    styles.previewModeChip,
+                    localOnly && styles.previewModeChipGreen,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.previewModeText,
+                      localOnly && styles.previewModeTextGreen,
+                    ]}
+                  >
+                    仅本机阅读
+                  </Text>
+                </Pressable>
+                {!localOnlyLockedByRisk &&
+                !importPreview.forcedLocalOnly &&
+                !importPreview.requiresLocalReview ? (
+                  <Pressable
+                    accessibilityRole="radio"
+                    accessibilityLabel="全书 AI 精炼"
+                    accessibilityState={{ checked: !localOnly }}
+                    onPress={() => { setLocalOnly(false); setRefineError(''); }}
+                    disabled={previewing || committing}
+                    style={[
+                      styles.previewModeChip,
+                      !localOnly && styles.previewModeChipWarm,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.previewModeText,
+                        !localOnly && styles.previewModeTextWarm,
+                      ]}
+                    >
+                      全书 AI 精炼
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+
+              {importingOnline ? (
+                <View style={styles.previewLoadingRow} accessibilityLiveRegion="polite">
+                  <ActivityIndicator size="small" color={INK_GREEN} />
+                  <Text style={styles.previewLoadingText}>
+                    精炼进度 {completedSections} / {willImportCount} 节
+                  </Text>
+                </View>
+              ) : (
+                <Text style={styles.aiEstimateMeta}>
+                  {localOnly
+                    ? '正文留在本机。阅读时也可以单独选择一章精炼。'
+                    : !canRefine
+                      ? '请先连接文字 AI。设置完成后回到这里确认发送。'
+                      : `将向 ${serviceHost}（${activeText?.model}）逐节发送标题和正文。预计调用 ${willImportCount} 次，服务商可能收费。完成后自动入架，后续仍受本机保护。`}
+                </Text>
+              )}
+              {refineError ? <Text style={styles.amberAlertText} accessibilityRole="alert">{refineError}</Text> : null}
+            </View>
+
+            {/* 诚实告警门禁：有 warnings / requiresLocalReview / forcedLocalOnly 时绝不显示零截断承诺！ */}
+            {previewHasAnyRiskOrWarning ? (
+              <View style={styles.amberAlertBox} accessibilityRole="alert">
+                <Text style={styles.amberAlertTitle}>
+                  检测到文档解析提醒（请核对后再入架）
+                </Text>
+                {previewWarnings.map((warn, idx) => (
+                  <Text key={`${warn}-${idx}`} style={styles.amberAlertText}>
+                    • {warn}
+                  </Text>
+                ))}
+                {previewWarnings.length === 0 ? (
+                  <Text style={styles.amberAlertText}>
+                    • 文档触发本机复核保护，已自动锁定为仅本机使用，不向外部 AI 发送正文。
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+
+            {duplicateCount > 0 ? (
+              <View style={styles.dupBox}>
+                <Text style={styles.dupTitle}>
+                  {matchedEdition ? `正文与书架里的《${matchedEdition.title}》相同` : `发现 ${duplicateCount} 节内容与书架或文档内其他小节重复`}
+                </Text>
+                <Text style={styles.dupLabel}>
+                  {!skipDuplicates ? '将完整保留目录和正文。' : !willImportCount
+                    ? '如需单独入架，请关闭下方的跳过选项。'
+                    : `将跳过 ${duplicateCount} 节，保留 ${willImportCount} 节，目录可能不完整。`}
+                </Text>
+                <View style={styles.dupSwitchRow}>
+                  <Text style={styles.dupLabel}>跳过重复章节</Text>
+                  <Switch
+                    accessibilityLabel="跳过重复章节"
+                    value={skipDuplicates}
+                    disabled={committing}
+                    onValueChange={setSkipDuplicates}
+                    trackColor={{
+                      false: colors.border.subtle,
+                      true: INK_GREEN,
+                    }}
+                    thumbColor="#FFFFFF"
+                  />
+                </View>
+              </View>
+            ) : null}
+
+            {/* 按真实章节归组预览（限制首屏展示前 12 章，超长书提示总章数避免弹窗卡顿） */}
+            <View style={styles.chapterPreviewList}>
+              {previewChapterGroups.slice(0, 12).map((group) => (
+                <View key={group.key} style={styles.chapterPreviewItem}>
+                  <View style={styles.chapterPreviewHead}>
+                    <Text style={styles.chapterPreviewIdx}>
+                      {String(group.chapterIndex).padStart(2, '0')}
+                    </Text>
+                    <Text
+                      style={styles.chapterPreviewName}
+                      numberOfLines={1}
+                    >
+                      {group.chapterTitle}
+                    </Text>
+                    <Badge label={skipDuplicates && group.cards.some(card => !retained.has(card))
+                      ? group.cards.every(card => !retained.has(card))
+                        ? '将跳过' : `保留 ${group.cards.filter(card => retained.has(card)).length} 节`
+                      : `${group.cards.length} 节`} tone="neutral" />
+                  </View>
+                </View>
+              ))}
+              {previewChapterGroups.length > 12 ? (
+                <Text style={styles.chapterMoreHint}>
+                  还有 {previewChapterGroups.length - 12} 章未在预览中展示，入架范围以去重选择为准。
+                </Text>
+              ) : null}
+            </View>
+          </View>
+        )}
+      </SheetModal>
+    </View>
+  );
+}
+
+const SILK_GLASS_SHADOW: ViewStyle =
+  Platform.OS === 'web'
+    ? ({
+        backdropFilter: 'blur(22px)',
+        WebkitBackdropFilter: 'blur(22px)',
+        boxShadow:
+          '0 8px 26px rgba(24,36,30,0.045), 0 1px 2px rgba(24,36,30,0.02)',
+      } as unknown as ViewStyle)
+    : {
+        shadowColor: '#18241E',
+        shadowOpacity: 0.06,
+        shadowRadius: 12,
+        shadowOffset: { width: 0, height: 4 },
+        elevation: 2,
+      };
+
+const SILK_PILL_SHADOW: ViewStyle =
+  Platform.OS === 'web'
+    ? ({
+        backdropFilter: 'blur(18px)',
+        WebkitBackdropFilter: 'blur(18px)',
+        boxShadow: '0 4px 12px rgba(24,36,30,0.038)',
+      } as unknown as ViewStyle)
+    : {
+        shadowColor: '#18241E',
+        shadowOpacity: 0.05,
+        shadowRadius: 8,
+        shadowOffset: { width: 0, height: 2 },
+        elevation: 1,
+      };
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: PAPER_CANVAS,
+    position: 'relative',
+    overflow: 'hidden',
+  },
+  surfaceDepthWrap: {
+    flex: 1,
+    minHeight: 0,
+  },
+  surfaceDepthWrapOpen: {
+    borderRadius: 26,
+    overflow: 'hidden',
+  },
+  shellBg: {
+    backgroundColor: 'transparent',
+  },
+  shellContent: {
+    paddingTop: 4,
+    paddingBottom: 92,
+  },
+  pressed: {
+    opacity: 0.8,
+  },
+  tactilePressed: {
+    opacity: 0.9,
+    transform: [{ scale: 0.96 }],
+  },
+
+  // 3B1 3D 精装硬壳书封
+  studyBookOuter: {
+    alignItems: 'center',
+    flexShrink: 0,
+  },
+  studyBookBody: {
+    position: 'relative',
+    borderTopLeftRadius: 3,
+    borderBottomLeftRadius: 3,
+    borderTopRightRadius: 6,
+    borderBottomRightRadius: 6,
+  },
+  studyBookNativeShadow: {
+    shadowColor: '#121C18',
+    shadowOpacity: 0.2,
+    shadowRadius: 10,
+    shadowOffset: { width: -2, height: 6 },
+    elevation: 4,
+  },
+  studyBookInnerClip: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    borderTopLeftRadius: 3,
+    borderBottomLeftRadius: 3,
+    borderTopRightRadius: 6,
+    borderBottomRightRadius: 6,
+    overflow: 'hidden',
+  },
+  studyBookPageEdge: {
+    position: 'absolute',
+    right: -3,
+    top: 2.5,
+    bottom: 2.5,
+    width: 3,
+    borderTopRightRadius: 2,
+    borderBottomRightRadius: 2,
+    backgroundColor: '#F3ECE0',
+  },
+  studyBookSpineOverlay: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: 6,
+    flexDirection: 'row',
+  },
+  studyBookSpineDark: {
+    width: 3.5,
+    height: '100%',
+    backgroundColor: 'rgba(0,0,0,0.22)',
+  },
+  studyBookSpineLight: {
+    width: 1.5,
+    height: '100%',
+    backgroundColor: 'rgba(255,255,255,0.24)',
+  },
+  studyBookRibbon: {
+    position: 'absolute',
+    bottom: -5,
+    right: 7,
+    width: 5,
+    height: 10,
+    backgroundColor: '#D6A254',
+    zIndex: 2,
+  },
+  studyManagePillBadge: {
+    position: 'absolute',
+    top: -4,
+    right: -5,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: radius.pill,
+    backgroundColor: WARM_ORANGE,
+    zIndex: 5,
+    ...(Platform.OS === 'web'
+      ? ({ boxShadow: '0 2px 6px rgba(238,120,66,0.34)' } as unknown as ViewStyle)
+      : {}),
+  },
+  studyManagePillBadgeText: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  studyLocalLockBadge: {
+    position: 'absolute',
+    top: -4,
+    right: -5,
+    width: 17,
+    height: 17,
+    borderRadius: 8.5,
+    backgroundColor: 'rgba(27, 33, 30, 0.84)',
+    borderWidth: 2,
+    borderColor: PAPER_CANVAS,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 5,
+  },
+  studyBookSeatShadow: {
+    height: 4,
+    marginTop: 2,
+    borderRadius: 999,
+    backgroundColor:
+      Platform.OS === 'web' ? 'transparent' : 'rgba(24,30,26,0.12)',
+  },
+
+  // 3B1 顶栏
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 2,
+    marginTop: 0,
+    marginBottom: 8,
+  },
+  topBarWide: {
+    marginTop: 6,
+    marginBottom: 14,
+  },
+  topBarTitleGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  pageTitle: {
+    fontFamily: DAWN_SERIF,
+    fontSize: 22,
+    fontWeight: '700',
+    color: DAWN_INK,
+    letterSpacing: -0.2,
+  },
+  pageTitleWide: {
+    fontSize: 26,
+  },
+  bookCountPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: radius.pill,
+    backgroundColor: INK_GREEN_SOFT,
+  },
+  bookCountPillText: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: INK_GREEN,
+  },
+  topBarActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  headerManageBtn: {
+    height: 32,
+    paddingHorizontal: 10,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.85)',
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...SILK_PILL_SHADOW,
+  },
+  headerManageBtnActive: {
+    backgroundColor: WARM_ORANGE,
+    borderColor: WARM_ORANGE,
+  },
+  headerManageText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#4A544F',
+  },
+  headerManageTextActive: {
+    color: '#FFFFFF',
+  },
+  headerImportPrimaryBtn: {
+    height: 32,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingHorizontal: 12,
+    borderRadius: 16,
+    backgroundColor: INK_GREEN,
+    flexShrink: 0,
+    ...(Platform.OS === 'web'
+      ? ({ boxShadow: '0 4px 12px rgba(25,94,71,0.20)' } as unknown as ViewStyle)
+      : {}),
+  },
+  headerImportPrimaryText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#FFFFFF',
+  },
+
+  // 3B1 顶部 3 段丝绒弹簧滑块
+  segmentWrap: {
+    position: 'relative',
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(25, 74, 59, 0.065)',
+    borderWidth: 0.5,
+    borderColor: 'rgba(25, 74, 59, 0.07)',
+    borderRadius: radius.pill,
+    padding: 3,
+    marginBottom: 11,
+  },
+  segmentSlidingThumb: {
+    position: 'absolute',
+    top: 3,
+    bottom: 3,
+    left: 3,
+    borderRadius: radius.pill,
+    backgroundColor: '#FFFFFF',
+    ...(Platform.OS === 'web'
+      ? ({
+          boxShadow:
+            '0 3px 10px rgba(24,36,30,0.08), 0 1px 2px rgba(24,36,30,0.04)',
+        } as unknown as ViewStyle)
+      : {
+          shadowColor: '#18241E',
+          shadowOpacity: 0.08,
+          shadowRadius: 6,
+          shadowOffset: { width: 0, height: 2 },
+          elevation: 2,
+        }),
+  },
+  segmentBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 6.5,
+    paddingHorizontal: 6,
+    borderRadius: radius.pill,
+    zIndex: 1,
+  },
+  segmentLabel: {
+    fontSize: 11.5,
+    fontWeight: '500',
+    color: '#5E6862',
+  },
+  segmentLabelActive: {
+    color: INK_GREEN,
+    fontWeight: '700',
+  },
+  segmentCountInline: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: '#7A837E',
+  },
+  segmentCountInlineActive: {
+    color: INK_GREEN,
+    opacity: 0.85,
+  },
+
+  sectionStack: {
+    gap: 17,
+    paddingBottom: 16,
+  },
+
+  // 3B1 正在精读主卡（左书右文 + 暖光扫过 + 双钮）
+  heroReadingCard: {
+    minHeight: 169, justifyContent: 'center',
+    backgroundColor: PAPER_SURFACE,
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    borderRadius: 22,
+    padding: 12,
+    position: 'relative',
+    overflow: 'hidden',
+    ...SILK_GLASS_SHADOW,
+  },
+  heroSheenOverlay: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    width: '42%',
+    ...(Platform.OS === 'web'
+      ? ({
+          backgroundImage:
+            'linear-gradient(90deg, transparent, rgba(255,255,255,0.42), transparent)',
+        } as unknown as ViewStyle)
+      : {}),
+  },
+  heroReadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    zIndex: 1,
+  },
+  heroCoverWrap: {
+    paddingLeft: 2,
+    flexShrink: 0,
+  },
+  heroCopyCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 4.5,
+  },
+  heroTopMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  heroLiveKicker: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  heroBreathDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: WARM_ORANGE,
+  },
+  heroLiveKickerText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: INK_GREEN,
+  },
+  heroPctText: {
+    fontSize: 12,
+    color: DAWN_SUBTLE,
+  },
+  heroBookTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: DAWN_INK,
+    lineHeight: 20,
+  },
+  heroChapterText: {
+    fontSize: 13, lineHeight: 21,
+    color: DAWN_MUTED,
+  },
+  heroProgressTrack: {
+    height: 4,
+    borderRadius: radius.pill,
+    backgroundColor: 'rgba(0,0,0,0.06)',
+    overflow: 'hidden',
+    marginTop: 1,
+  },
+  heroActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 2,
+  },
+  heroReadBtn: {
+    minHeight: 42, minWidth: 72, maxWidth: 144, flex:1,
+    paddingHorizontal: 5,
+    borderRadius: radius.pill,
+    backgroundColor: INK_GREEN,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...(Platform.OS === 'web'
+      ? ({ boxShadow: '0 4px 10px rgba(25,94,71,0.20)' } as unknown as ViewStyle)
+      : {}),
+  },
+  heroReadBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#FFFFFF',
+  },
+  heroSpeakBtn: {
+    minHeight: 42, minWidth: 70, maxWidth: 144, flex:1,
+    paddingHorizontal: 5,
+    borderRadius: radius.pill,
+    backgroundColor: '#B15327',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    ...(Platform.OS === 'web'
+      ? ({
+          backgroundImage: 'linear-gradient(135deg, #C85F29, #AB4420)',
+          boxShadow: '0 3px 10px rgba(238,120,66,0.24)',
+        } as unknown as ViewStyle)
+      : {}),
+  },
+  heroSpeakBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#FFFFFF',
+  },
+
+  // 轻排序条 + 去书城 ›
+  shelfToolbarRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 2,
+  },
+  sortScrollFlex: {
+    flex: 1,
+    minWidth: 0,
+  },
+  sortPillRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 1,
+  },
+  sortPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 3.5,
+    borderRadius: radius.pill,
+    backgroundColor: 'rgba(255,255,255,0.84)',
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+  },
+  sortPillActive: {
+    backgroundColor: INK_GREEN,
+    borderColor: INK_GREEN,
+  },
+  sortPillText: {
+    fontSize: 11,
+    fontWeight: '500',
+    color: DAWN_MUTED,
+  },
+  sortPillTextActive: {
+    color: '#FFFFFF',
+    fontWeight: '600',
+  },
+  goStoreCompactBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2.5,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    backgroundColor: INK_GREEN_SOFT_SOLID,
+    flexShrink: 0,
+  },
+  goStoreCompactText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: INK_GREEN,
+  },
+  manageBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+    backgroundColor: WARM_ORANGE_SOFT,
+    borderWidth: 0.75,
+    borderColor: 'rgba(238,120,66,0.28)',
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  manageBannerText: {
+    flex: 1,
+    minWidth: 160,
+    fontSize: 11,
+    color: '#9C420E',
+    lineHeight: 16,
+  },
+  restoreHiddenBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 3.5,
+    borderRadius: radius.pill,
+    backgroundColor: '#FFFFFF',
+  },
+  restoreHiddenText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: INK_GREEN,
+  },
+
+  // 3B1 柔纸细檐搁板书架陈列
+  shelfLedgeStack: {
+    gap: 13,
+    paddingTop: 2,
+  },
+  shelfLedgeGroup: {
+    gap: 0,
+  },
+  shelfLedgeBooksRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 10,
+    paddingHorizontal: 4,
+  },
+  shelfLedgeBookCell: {
+    flex: 1,
+    minWidth: 0,
+    alignItems: 'center',
+    paddingTop: 4,
+  },
+  paperLedgeBar: {
+    height: 6,
+    borderRadius: 999,
+    backgroundColor: '#E5DCCB',
+    marginTop: 0,
+  },
+  shelfLedgeLabelsRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    paddingHorizontal: 4,
+    paddingTop: 7,
+  },
+  shelfLedgeLabelCell: {
+    flex: 1,
+    minWidth: 0,
+    alignItems: 'center',
+    gap: 2.5,
+  },
+  shelfLabelMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  coverTileOriginPill: {
+    paddingHorizontal: 5.5,
+    paddingVertical: 1,
+    borderRadius: radius.pill,
+  },
+  coverTileOriginPillBookSource: {
+    backgroundColor: INK_GREEN_SOFT_SOLID,
+  },
+  coverTileOriginPillPersonal: {
+    backgroundColor: WARM_ORANGE_SOFT,
+  },
+  coverTileOriginPillBuiltin: {
+    backgroundColor: '#EFECE4',
+  },
+  coverTileOriginText: {
+    fontSize: 9.5,
+    fontWeight: '600',
+    lineHeight: 12,
+  },
+  coverTileOriginTextBookSource: {
+    color: INK_GREEN,
+  },
+  coverTileOriginTextPersonal: {
+    color: '#B95419',
+  },
+  coverTileOriginTextBuiltin: {
+    color: '#5B5347',
+  },
+  coverTileTitle: {
+    fontFamily: DAWN_SERIF,
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: DAWN_INK,
+    lineHeight: 15,
+    textAlign: 'center',
+  },
+  coverTileMeta: {
+    fontSize: 9.5,
+    color: DAWN_SUBTLE,
+  },
+  singleBookShelfHintCard: {
+    backgroundColor: PAPER_SURFACE,
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    ...SILK_GLASS_SHADOW,
+  },
+
+  // 书架管理操作菜单样式
+  bookActionSheetBody: {
+    gap: 12,
+  },
+  bookActionPreviewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: PAPER_SURFACE_SOLID,
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    borderRadius: 18,
+    padding: 10,
+  },
+  bookActionCoverWrap: {
+    width: 50,
+    flexShrink: 0,
+  },
+  bookActionInfoCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 4,
+    alignItems: 'flex-start',
+  },
+  bookActionBadgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+  },
+  bookActionAuthor: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: DAWN_INK,
+  },
+  bookActionProgress: {
+    fontSize: 11.5,
+    color: INK_GREEN,
+    fontWeight: '600',
+  },
+  bookActionList: {
+    backgroundColor: PAPER_SURFACE_SOLID,
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    borderRadius: 18,
+    overflow: 'hidden',
+  },
+  bookActionRowBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+  },
+  bookActionRowBorder: {
+    borderTopWidth: 0.75,
+    borderTopColor: 'rgba(25,40,34,0.06)',
+  },
+  bookActionRowCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  bookActionRowTitle: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: DAWN_INK,
+  },
+  bookActionRowDanger: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: '#C94433',
+  },
+  bookActionRowSub: {
+    fontSize: 11,
+    color: DAWN_SUBTLE,
+  },
+
+  searchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: PAPER_SURFACE_SOLID,
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: Platform.OS === 'web' ? 7.5 : 6,
+  },
+  searchInput: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 12.5,
+    color: DAWN_INK,
+    paddingVertical: 0,
+    ...(Platform.OS === 'web'
+      ? ({ outlineStyle: 'none' } as unknown as TextStyle)
+      : {}),
+  },
+  clearBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: radius.pill,
+    backgroundColor: 'rgba(25,40,34,0.06)',
+  },
+  clearBtnText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: DAWN_MUTED,
+  },
+
+  // 精选讲解卡片网格
+  bookListGrid: {
+    gap: 10,
+  },
+  bookListGridTwoCol: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  bookCellFull: {
+    width: '100%',
+  },
+  bookCellHalf: {
+    width: '48.8%',
+  },
+  shelfBookCard: {
+    backgroundColor: PAPER_SURFACE,
+    borderColor: CARD_BORDER,
+    borderRadius: 18,
+    padding: 12,
+    ...SILK_GLASS_SHADOW,
+  },
+  shelfBookRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  shelfBookBody: {
+    flex: 1,
+    minWidth: 0,
+    gap: 4,
+  },
+  shelfBookTopMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  shelfBookCat: {
+    fontSize: 11,
+    color: DAWN_SUBTLE,
+    flex: 1,
+  },
+  shelfBookTitle: {
+    fontFamily: DAWN_SERIF,
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: DAWN_INK,
+    lineHeight: 20,
+  },
+  shelfBookAuthor: {
+    fontSize: 11.5,
+    color: DAWN_MUTED,
+  },
+  shelfProgressWrap: {
+    marginTop: 4,
+    gap: 4,
+  },
+  shelfProgressLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  masteryPctLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: WARM_ORANGE,
+  },
+  progressTrack: {
+    height: 4.5,
+    borderRadius: radius.pill,
+    backgroundColor: 'rgba(0,0,0,0.06)',
+    overflow: 'hidden',
+  },
+  progressFillGreen: {
+    height: '100%',
+    borderRadius: radius.pill,
+    backgroundColor: INK_GREEN,
+  },
+
+  // 空状态
+  emptyCard: {
+    alignItems: 'center',
+    backgroundColor: PAPER_SURFACE,
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    borderRadius: 22,
+    paddingVertical: 28,
+    paddingHorizontal: 18,
+    gap: 8,
+    ...SILK_GLASS_SHADOW,
+  },
+  emptyIconBox: {
+    width: 46,
+    height: 46,
+    borderRadius: 15,
+    backgroundColor: INK_GREEN_SOFT_SOLID,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptyTitle: {
+    fontFamily: DAWN_SERIF,
+    fontSize: 16.5,
+    fontWeight: '700',
+    color: DAWN_INK,
+  },
+  emptySub: {
+    fontSize: 12.5,
+    color: DAWN_MUTED,
+    textAlign: 'center',
+    lineHeight: 19,
+    maxWidth: 320,
+  },
+  emptyActionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 6,
+  },
+  emptyBtnPad: {
+    paddingHorizontal: 16,
+  },
+
+  // 笔记书签分段
+  notesSummaryRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+  },
+  notesSummaryPill: {
+    flexGrow: 1,
+    flexBasis: 60,
+    backgroundColor: '#EDF1EB',
+    borderRadius: 16,
+    paddingVertical: 11,
+    paddingHorizontal: 3,
+    alignItems: 'center',
+    gap: 3,
+  },
+  notesSummaryValue: { fontSize: 19, fontWeight: '700', color: INK_GREEN },
+  notesSummaryWarm: { color: '#A14C21' },
+  notesSummaryLabel: { fontSize: 11, fontWeight: '500', color: '#475D52', textAlign: 'center' },
+  notesSelected: { backgroundColor: INK_GREEN },
+  notesOn: { color: '#FFFFFF' },
+  clearNoteView: { alignSelf: 'flex-end', minHeight: 32, justifyContent: 'center' },
+  clearNoteText: { color: INK_GREEN, fontWeight: '600', fontSize: 13 },
+  subSectionBlock: {
+    gap: 8,
+  },
+  subSectionHead: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 6,
+    paddingHorizontal: 2,
+  },
+  subSectionTitle: {
+    fontFamily: DAWN_SERIF,
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: DAWN_INK,
+  },
+  subSectionMeta: {
+    fontSize: 11,
+    color: DAWN_SUBTLE,
+  },
+  compactEmptyCard: {
+    backgroundColor: PAPER_SURFACE,
+    borderColor: CARD_BORDER,
+    borderRadius: 16,
+    paddingVertical: 14,
+    ...SILK_GLASS_SHADOW,
+  },
+  compactEmptyText: {
+    fontSize: 12,
+    color: DAWN_MUTED,
+    lineHeight: 18.5,
+  },
+  cardsStack: {
+    gap: 8,
+  },
+  noteCard: {
+    backgroundColor: PAPER_SURFACE,
+    borderColor: CARD_BORDER,
+    borderRadius: 18,
+    gap: 8,
+    ...SILK_GLASS_SHADOW,
+  },
+  noteHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  favSourceRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+  },
+  noteBookMeta: {
+    flex: 1,
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: INK_GREEN,
+  },
+  noteTime: {
+    fontSize: 11,
+    color: '#8A928E',
+    flexShrink: 0,
+  },
+  passageQuoteBox: {
+    borderLeftWidth: 2,
+    borderLeftColor: 'rgba(25,94,71,0.45)',
+    paddingLeft: 10,
+    paddingVertical: 2,
+  },
+  passageQuoteText: {
+    fontFamily: DAWN_SERIF,
+    fontSize: 12.5,
+    color: '#2A332F',
+    lineHeight: 19,
+  },
+  noteBodyText: {
+    fontSize: 12,
+    color: '#4A544F',
+    lineHeight: 18.5,
+  },
+  noteActionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  noteJumpBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    backgroundColor: INK_GREEN_SOFT_SOLID,
+  },
+  noteJumpBtnText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: INK_GREEN,
+  },
+  noteEditText: { fontSize: 12, color: INK_GREEN, fontWeight: '600' },
+  noteDeleteBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 10,
+    borderRadius: radius.pill,
+  },
+  noteDeleteText: {
+    fontSize: 11,
+    color: '#8A928E',
+    fontWeight: '600',
+  },
+
+  listPaper: {
+    backgroundColor: PAPER_SURFACE,
+    borderColor: CARD_BORDER,
+    borderRadius: 18,
+    overflow: 'hidden',
+    ...SILK_GLASS_SHADOW,
+  },
+  listRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 9,
+  },
+  listRowBorder: {
+    borderTopWidth: 0.75,
+    borderTopColor: 'rgba(25,40,34,0.055)',
+  },
+  listRowMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    minWidth: 0,
+  },
+  listRowCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  listRowTitle: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: DAWN_INK,
+  },
+  listRowSub: {
+    fontSize: 11,
+    color: DAWN_SUBTLE,
+  },
+  inlineRemoveBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    backgroundColor: 'rgba(25,40,34,0.05)',
+  },
+  inlineRemoveText: {
+    fontSize: 11,
+    color: DAWN_MUTED,
+    fontWeight: '600',
+  },
+
+  // 精选讲解分段
+  guidesSubBar: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  guidesSubPill: {
+    flex: 1,
+    paddingVertical: 6.5,
+    paddingHorizontal: 8,
+    borderRadius: radius.pill,
+    backgroundColor: 'rgba(255,255,255,0.85)',
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    alignItems: 'center',
+  },
+  guidesSubPillActive: {
+    backgroundColor: INK_GREEN,
+    borderColor: INK_GREEN,
+  },
+  guidesSubPillText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: DAWN_MUTED,
+  },
+  guidesSubPillTextActive: {
+    color: '#FFFFFF',
+  },
+  quickQuizBanner: {
+    gap: 10,
+    borderRadius: 20,
+    ...SILK_GLASS_SHADOW,
+  },
+  quickQuizBannerHead: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  quickQuizBannerCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+  },
+  quickQuizBannerKicker: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: WARM_ORANGE,
+  },
+  quickQuizBannerTitle: {
+    fontFamily: DAWN_SERIF,
+    fontSize: 15,
+    fontWeight: '700',
+    color: DAWN_INK,
+  },
+  shuffleMiniBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    backgroundColor: 'rgba(255,255,255,0.85)',
+  },
+  shuffleMiniText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: WARM_ORANGE,
+  },
+  quickQuizBannerActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  bannerBtn: {
+    paddingHorizontal: 14,
+  },
+  guideEntryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    gap: 10,
+  },
+  guideEntryNum: {
+    fontFamily: DAWN_SERIF,
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#8A928E',
+    width: 22,
+  },
+  guideEntryCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+  },
+  guideEntryMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  guideEntryDim: {
+    fontSize: 11,
+    color: DAWN_SUBTLE,
+  },
+  completedText: {
+    color: INK_GREEN,
+    fontWeight: '600',
+  },
+  guideEntryTitle: {
+    fontFamily: DAWN_SERIF,
+    fontSize: 14,
+    fontWeight: '700',
+    color: DAWN_INK,
+  },
+  guideEntrySub: {
+    fontSize: 11.5,
+    color: DAWN_MUTED,
+    lineHeight: 17.5,
+  },
+
+  // 本地导入弹窗
+  modalFooterRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  modalCancelBtn: {
+    flex: 1,
+  },
+  modalConfirmBtn: {
+    flex: 1.5,
+  },
+  importFormStack: {
+    gap: 12,
+  },
+  importModeRow: {
+    flexDirection: 'row',
+    gap: 6,
+    padding: 3,
+    borderRadius: radius.pill,
+    backgroundColor: 'rgba(0,0,0,0.05)',
+  },
+  importModeChip: {
+    flex: 1,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+  },
+  importModeChipActive: {
+    backgroundColor: '#FFFFFF',
+    ...(Platform.OS === 'web'
+      ? ({ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' } as unknown as ViewStyle)
+      : {}),
+  },
+  importModeText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: DAWN_MUTED,
+  },
+  importModeTextActive: {
+    color: INK_GREEN,
+  },
+  uploadBox: {
+    gap: 8,
+  },
+  pickedMetaText: {
+    fontSize: 11.5,
+    color: INK_GREEN,
+  },
+  formField: {
+    gap: 5,
+  },
+  formLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: DAWN_MUTED,
+  },
+  textInput: {
+    borderWidth: 0.75,
+    borderColor: 'rgba(25,74,59,0.12)',
+    backgroundColor: PAPER_SURFACE_SOLID,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    fontSize: 13,
+    color: DAWN_INK,
+    ...(Platform.OS === 'web'
+      ? ({ outlineStyle: 'none' } as unknown as TextStyle)
+      : {}),
+  },
+  textArea: {
+    minHeight: 112,
+  },
+  coverPaletteRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  colorSwatch: {
+    minHeight: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    backgroundColor: '#FFFFFF',
+  },
+  colorSwatchActive: {
+    borderColor: INK_GREEN,
+    backgroundColor: INK_GREEN_SOFT_SOLID,
+  },
+  colorCircle: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  colorLabel: {
+    fontSize: 11.5,
+    color: DAWN_INK,
+  },
+  dimChipWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  dimChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    backgroundColor: '#FFFFFF',
+  },
+  dimChipActive: {
+    backgroundColor: INK_GREEN,
+    borderColor: INK_GREEN,
+  },
+  dimChipText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: DAWN_MUTED,
+  },
+  dimChipTextActive: {
+    color: '#FFFFFF',
+  },
+  toggleSub: {
+    fontSize: 11,
+    color: DAWN_SUBTLE,
+    lineHeight: 16.5,
+  },
+  amberAlertBox: {
+    backgroundColor: colors.status.warningSoft,
+    borderWidth: 1,
+    borderColor: '#EBC89A',
+    borderRadius: 14,
+    padding: 11,
+    gap: 4,
+  },
+  amberAlertTitle: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#8D490E',
+  },
+  amberAlertText: {
+    fontSize: 11.5,
+    color: '#7E4B18',
+    lineHeight: 17,
+  },
+
+  // 预览页
+  previewWrap: {
+    gap: 10,
+  },
+  previewBookHero: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: PAPER_SURFACE_SOLID,
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    borderRadius: 16,
+    padding: 11,
+  },
+  previewBookInfo: {
+    flex: 1,
+    minWidth: 0,
+    gap: 4,
+  },
+  previewBookTitle: {
+    fontFamily: DAWN_SERIF,
+    fontSize: 15.5,
+    fontWeight: '700',
+    color: DAWN_INK,
+  },
+  previewBookAuthor: {
+    fontSize: 12,
+    color: DAWN_MUTED,
+  },
+  previewStatsBadge: {
+    alignSelf: 'flex-start',
+    backgroundColor: INK_GREEN_SOFT_SOLID,
+    paddingHorizontal: 9,
+    paddingVertical: 2.5,
+    borderRadius: radius.pill,
+  },
+  previewStatsBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: INK_GREEN,
+  },
+  previewModeCard: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    borderRadius: 16,
+    padding: 11,
+    gap: 8,
+  },
+  previewModeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  previewModeChip: {
+    flex: 1,
+    minWidth: 110,
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: radius.pill,
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    backgroundColor: PAPER_CANVAS,
+    alignItems: 'center',
+  },
+  previewModeChipGreen: {
+    backgroundColor: INK_GREEN_SOFT_SOLID,
+    borderColor: INK_GREEN,
+  },
+  previewModeChipWarm: {
+    backgroundColor: WARM_ORANGE_SOFT,
+    borderColor: WARM_ORANGE,
+  },
+  previewModeText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: DAWN_MUTED,
+  },
+  previewModeTextGreen: {
+    color: INK_GREEN_DARK,
+  },
+  previewModeTextWarm: {
+    color: '#A64915',
+  },
+  aiEstimateMeta: {
+    fontSize: 13,
+    color: DAWN_MUTED,
+    lineHeight: 20,
+  },
+  previewLoadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  previewLoadingText: {
+    fontSize: 11.5,
+    color: DAWN_MUTED,
+  },
+  dupBox: {
+    backgroundColor: '#F6F2EA',
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    borderRadius: 14,
+    padding: 11,
+    gap: 6,
+  },
+  dupTitle: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: DAWN_INK,
+  },
+  dupSwitchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  dupLabel: {
+    fontSize: 12,
+    color: DAWN_MUTED,
+  },
+  chapterPreviewList: {
+    gap: 6,
+  },
+  chapterPreviewItem: {
+    backgroundColor: PAPER_SURFACE_SOLID,
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  chapterPreviewHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  chapterPreviewIdx: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: INK_GREEN,
+  },
+  chapterPreviewName: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: DAWN_INK,
+  },
+  chapterMoreHint: {
+    fontSize: 11.5,
+    color: DAWN_SUBTLE,
+    textAlign: 'center',
+    marginTop: 4,
+  },
+  importSuccessWrap: {
+    alignItems: 'center',
+    paddingVertical: 14,
+    gap: 10,
+  },
+  importSuccessTitle: {
+    fontFamily: DAWN_SERIF,
+    fontSize: 17,
+    fontWeight: '700',
+    color: DAWN_INK,
+    textAlign: 'center',
+  },
+  importSuccessMeta: {
+    fontSize: 12.5,
+    color: DAWN_MUTED,
+    textAlign: 'center',
+  },
+});

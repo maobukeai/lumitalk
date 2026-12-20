@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="sun" x1="0" y1="0" x2=".38" y2="1">
+      <stop stop-color="#FFB949"/>
+      <stop offset=".58" stop-color="#FF8D43"/>
+      <stop offset="1" stop-color="#FF633E"/>
+    </linearGradient>
+    <linearGradient id="leaf" x1=".1" y1=".1" x2=".85" y2=".9">
+      <stop stop-color="#22B391"/>
+      <stop offset="1" stop-color="#077362"/>
+    </linearGradient>
+    <linearGradient id="ink" x1=".65" y1="0" x2=".3" y2="1">
+      <stop stop-color="#087F6C"/>
+      <stop offset="1" stop-color="#0C4945"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke="#FFA03E" stroke-width="15" stroke-linecap="round">
+    <path d="M128 13V26 M59 34L67 46 M197 34L189 46"/>
+  </g>
+  <path fill="url(#sun)" d="M44 129C44 80 80 47 128 47S212 80 212 129C178 130 149 143 128 162C107 143 78 130 44 129Z"/>
+  <path d="M97 95V107M159 95V107" fill="none" stroke="#49301F" stroke-width="13" stroke-linecap="round"/>
+  <path d="M116 119Q128 132 140 119" fill="none" stroke="#49301F" stroke-width="8.5" stroke-linecap="round"/>
+  <path fill="url(#leaf)" d="M120 177C98 156 62 141 23 141C14 141 9 147 10 156L14 198C15 205 20 209 27 209C33 209 38 209 43 210L42 237C42 244 48 247 54 243L89 218Q106 223 120 232Z"/>
+  <path fill="url(#ink)" d="M233 141C194 141 158 156 136 177V232C164 216 191 209 229 209C236 209 241 205 242 198L246 156C247 147 242 141 233 141Z"/>
+</svg>

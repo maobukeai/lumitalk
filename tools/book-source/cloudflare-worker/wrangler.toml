@@ -1,0 +1,15 @@
+# 晴语（LumiTalk）私有书源 Cloudflare Worker + R2 配置模板
+#
+# 使用前请先执行：
+#   1. npx wrangler r2 bucket create lumitalk-private-books
+#   2. 上传 book-source-dist/ 下的 catalog.json、covers.json、covers/ 与 books/*.epub 到该私有桶（切勿开启桶的公共访问！）
+#   3. npx wrangler secret put BOOK_SOURCE_TOKEN   （设置高强度随机 Bearer Token，绝不写入本文件）
+#   4. npx wrangler deploy
+
+name = "lumitalk-book-source"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[[r2_buckets]]
+binding = "BOOK_BUCKET"
+bucket_name = "lumitalk-private-books"
