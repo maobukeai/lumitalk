@@ -37,6 +37,7 @@ import {
   type ComicReaderPrefs,
 } from './comicManifest';
 import type { WeReadFlatSection } from './WeReadFoliateReader';
+import { FROSTED_GLASS_THEMES } from './frostedGlass';
 
 export interface ComicReaderProps {
   book: EnhancedBookShelfItem;
@@ -293,14 +294,15 @@ export function ComicReader({
     ]
   );
 
-  const bg = prefs.canvasTheme === 'paper' ? '#F5F4F0' : '#0E1012';
-  const fg = prefs.canvasTheme === 'paper' ? '#1A1C1E' : '#F2F4F7';
+  const glass = FROSTED_GLASS_THEMES[prefs.canvasTheme] ?? FROSTED_GLASS_THEMES.paper;
+  const bg = glass.canvas;
+  const fg = glass.ink;
 
   return (
     <View style={[styles.root, { backgroundColor: bg }]}>
       {loading ? (
         <View style={styles.center}>
-          <ActivityIndicator size="large" color="#34D399" />
+          <ActivityIndicator size="large" color={glass.accent} />
           <Text style={[styles.statusText, { color: fg }]}>正在加载漫画分镜…</Text>
         </View>
       ) : errorMsg ? (
@@ -339,22 +341,36 @@ export function ComicReader({
           })}
 
           {pages.length > 0 ? (
-            <View style={styles.endCard}>
-              <Text style={styles.endTitle}>
+            <View
+              style={[
+                styles.endCard,
+                { backgroundColor: glass.glassPillFallback, borderColor: glass.border },
+              ]}
+            >
+              <Text style={[styles.endTitle, { color: glass.muted }]}>
                 本话已读完 · {activeCard.chapterTitle || activeCard.title}
               </Text>
               <View style={styles.endActions}>
                 {prevSection ? (
                   <Pressable
                     onPress={() => onNavigateSection(prevSection)}
-                    style={styles.endBtnSecondary}
+                    style={[
+                      styles.endBtnSecondary,
+                      { borderColor: glass.border, backgroundColor: glass.cardBg },
+                    ]}
                   >
-                    <Text style={styles.endBtnSecondaryText}>上一话</Text>
+                    <Text style={[styles.endBtnSecondaryText, { color: glass.ink }]}>上一话</Text>
                   </Pressable>
                 ) : null}
                 {!isCompleted ? (
-                  <Pressable onPress={onMarkSectionRead} style={styles.endBtnSecondary}>
-                    <Text style={styles.endBtnSecondaryText}>标记已看</Text>
+                  <Pressable
+                    onPress={onMarkSectionRead}
+                    style={[
+                      styles.endBtnSecondary,
+                      { borderColor: glass.border, backgroundColor: glass.cardBg },
+                    ]}
+                  >
+                    <Text style={[styles.endBtnSecondaryText, { color: glass.ink }]}>标记已看</Text>
                   </Pressable>
                 ) : null}
                 {nextSection ? (
@@ -363,14 +379,14 @@ export function ComicReader({
                       onMarkSectionRead();
                       onNavigateSection(nextSection, { markPreviousRead: true });
                     }}
-                    style={styles.endBtnPrimary}
+                    style={[styles.endBtnPrimary, { backgroundColor: glass.accent }]}
                   >
                     <Text style={styles.endBtnPrimaryText} numberOfLines={1}>
                       继续下一话：{nextChapterTitle}
                     </Text>
                   </Pressable>
                 ) : (
-                  <Text style={styles.endMuted}>已是最新收录章节</Text>
+                  <Text style={[styles.endMuted, { color: glass.muted }]}>已是最新收录章节</Text>
                 )}
               </View>
             </View>
@@ -409,20 +425,33 @@ export function ComicReader({
             <View
               style={[
                 styles.pagedEndBar,
-                { bottom: chromeVisible ? 76 : 24 },
+                {
+                  bottom: chromeVisible ? 76 : 24,
+                  backgroundColor: glass.glassPillFallback,
+                  borderColor: glass.border,
+                },
               ]}
             >
               {prevSection ? (
                 <Pressable
                   onPress={() => onNavigateSection(prevSection)}
-                  style={styles.endBtnSecondary}
+                  style={[
+                    styles.endBtnSecondary,
+                    { borderColor: glass.border, backgroundColor: glass.cardBg },
+                  ]}
                 >
-                  <Text style={styles.endBtnSecondaryText}>上一话</Text>
+                  <Text style={[styles.endBtnSecondaryText, { color: glass.ink }]}>上一话</Text>
                 </Pressable>
               ) : null}
               {!isCompleted ? (
-                <Pressable onPress={onMarkSectionRead} style={styles.endBtnSecondary}>
-                  <Text style={styles.endBtnSecondaryText}>标记已看</Text>
+                <Pressable
+                  onPress={onMarkSectionRead}
+                  style={[
+                    styles.endBtnSecondary,
+                    { borderColor: glass.border, backgroundColor: glass.cardBg },
+                  ]}
+                >
+                  <Text style={[styles.endBtnSecondaryText, { color: glass.ink }]}>标记已看</Text>
                 </Pressable>
               ) : null}
               {nextSection ? (
@@ -431,14 +460,14 @@ export function ComicReader({
                     onMarkSectionRead();
                     onNavigateSection(nextSection, { markPreviousRead: true });
                   }}
-                  style={styles.endBtnPrimary}
+                  style={[styles.endBtnPrimary, { backgroundColor: glass.accent }]}
                 >
                   <Text style={styles.endBtnPrimaryText} numberOfLines={1}>
                     继续下一话：{nextChapterTitle}
                   </Text>
                 </Pressable>
               ) : (
-                <Text style={styles.endMuted}>已是最新收录章节</Text>
+                <Text style={[styles.endMuted, { color: glass.muted }]}>已是最新收录章节</Text>
               )}
             </View>
           ) : null}
@@ -447,25 +476,58 @@ export function ComicReader({
 
       {chromeVisible ? (
         <>
-          <View style={styles.topBar}>
-            <Pressable onPress={onBack} style={styles.btn}>
-              <Text style={styles.btnText}>返回</Text>
+          <View
+            style={[
+              styles.topBar,
+              {
+                backgroundColor: glass.glassBarFallback,
+                borderBottomWidth: StyleSheet.hairlineWidth,
+                borderBottomColor: glass.border,
+              },
+            ]}
+          >
+            <Pressable
+              onPress={onBack}
+              style={[styles.btn, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
+            >
+              <Text style={[styles.btnText, { color: glass.ink }]}>返回</Text>
             </Pressable>
             <View style={styles.titleWrap}>
-              <Text style={styles.title} numberOfLines={1}>
+              <Text style={[styles.title, { color: glass.ink }]} numberOfLines={1}>
                 {book.title}
               </Text>
-              <Text style={styles.subTitle} numberOfLines={1}>
+              <Text style={[styles.subTitle, { color: glass.muted }]} numberOfLines={1}>
                 {activeCard.chapterTitle || activeCard.title} · 第 {currentPageIdx + 1}/
                 {Math.max(1, pages.length)} 页
               </Text>
             </View>
-            <Pressable onPress={onToggleBookmark} style={styles.btn}>
-              <Text style={styles.btnText}>{isBookmarked ? '已收藏' : '书签'}</Text>
+            <Pressable
+              onPress={onToggleBookmark}
+              style={[
+                styles.btn,
+                {
+                  backgroundColor: isBookmarked ? glass.accentSoft : glass.cardBg,
+                  borderColor: isBookmarked ? glass.accentBorder : glass.border,
+                  borderWidth: 1,
+                },
+              ]}
+            >
+              <Text style={[styles.btnText, { color: isBookmarked ? glass.accentBright : glass.ink }]}>
+                {isBookmarked ? '已收藏' : '书签'}
+              </Text>
             </Pressable>
           </View>
 
-          <View style={styles.bottomBar}>
+          <View
+            style={[
+              styles.bottomBar,
+              {
+                backgroundColor: glass.glassBottomFallback,
+                borderTopWidth: StyleSheet.hairlineWidth,
+                borderTopColor: glass.border,
+              },
+            ]}
+          >
             <Pressable
               onPress={() =>
                 setPrefs((p) => ({
@@ -473,60 +535,79 @@ export function ComicReader({
                   mode: p.mode === 'webtoon' ? 'single' : 'webtoon',
                 }))
               }
-              style={styles.pill}
+              style={[styles.pill, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
             >
-              <Text style={styles.pillText}>
+              <Text style={[styles.pillText, { color: glass.ink }]}>
                 {prefs.mode === 'webtoon' ? '条漫竖滑' : '单页翻页'}
               </Text>
             </Pressable>
-            {prefs.mode !== 'webtoon' ? (
-              <Pressable
-                onPress={() =>
-                  setPrefs((p) => ({
-                    ...p,
-                    direction: p.direction === 'rtl' ? 'ltr' : 'rtl',
-                  }))
-                }
-                style={styles.pill}
-              >
-                <Text style={styles.pillText}>
-                  {prefs.direction === 'rtl' ? '日漫 右→左' : '左→右'}
-                </Text>
-              </Pressable>
-            ) : null}
-            <Pressable onPress={() => setTocOpen((v) => !v)} style={styles.pill}>
-              <Text style={styles.pillText}>话目录 ({flatSections.length})</Text>
+            <Pressable
+              onPress={() =>
+                setPrefs((p) => ({
+                  ...p,
+                  canvasTheme:
+                    p.canvasTheme === 'paper'
+                      ? 'gray'
+                      : p.canvasTheme === 'gray'
+                        ? 'dark'
+                        : 'paper',
+                }))
+              }
+              style={[styles.pill, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
+            >
+              <Text style={[styles.pillText, { color: glass.ink }]}>{glass.label}</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setTocOpen((v) => !v)}
+              style={[styles.pill, { backgroundColor: glass.accentSoft, borderColor: glass.accentBorder, borderWidth: 1 }]}
+            >
+              <Text style={[styles.pillText, { color: glass.accentBright }]}>
+                目录 ({flatSections.length})
+              </Text>
             </Pressable>
           </View>
         </>
       ) : null}
 
       {tocOpen ? (
-        <View style={styles.tocOverlay}>
+        <View style={[styles.tocOverlay, { backgroundColor: glass.glassDrawerFallback }]}>
           <View style={styles.tocHeader}>
-            <Text style={styles.title}>全部章节（{flatSections.length}）</Text>
-            <Pressable onPress={() => setTocOpen(false)} style={styles.btn}>
-              <Text style={styles.btnText}>关闭</Text>
+            <Text style={[styles.title, { color: glass.ink }]}>全部章节（{flatSections.length}）</Text>
+            <Pressable
+              onPress={() => setTocOpen(false)}
+              style={[styles.btn, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
+            >
+              <Text style={[styles.btnText, { color: glass.ink }]}>关闭</Text>
             </Pressable>
           </View>
           <ScrollView style={styles.flex}>
-            {flatSections.map((sec, idx) => (
-              <Pressable
-                key={sec.card.id}
-                onPress={() => {
-                  setTocOpen(false);
-                  onNavigateSection(sec);
-                }}
-                style={[
-                  styles.tocRow,
-                  sec.card.id === activeCard.id && styles.tocRowActive,
-                ]}
-              >
-                <Text style={styles.tocText} numberOfLines={1}>
-                  {idx + 1}. {sec.card.chapterTitle || sec.card.title}
-                </Text>
-              </Pressable>
-            ))}
+            {flatSections.map((sec, idx) => {
+              const active = sec.card.id === activeCard.id;
+              return (
+                <Pressable
+                  key={sec.card.id}
+                  onPress={() => {
+                    setTocOpen(false);
+                    onNavigateSection(sec);
+                  }}
+                  style={[
+                    styles.tocRow,
+                    { borderBottomColor: glass.border },
+                    active && { backgroundColor: glass.accentSoft, borderRadius: 10 },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.tocText,
+                      { color: active ? glass.accentBright : glass.ink, fontWeight: active ? '700' : '500' },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {idx + 1}. {sec.card.chapterTitle || sec.card.title}
+                  </Text>
+                </Pressable>
+              );
+            })}
           </ScrollView>
         </View>
       ) : null}

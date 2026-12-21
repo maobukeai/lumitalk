@@ -55,46 +55,85 @@ import {
   IconScrollVertical,
   IconSinglePage,
   IconSliders,
+  IconSun,
   IconToc,
   IconZoomIn,
   IconZoomOut,
 } from './ReaderIcons';
+import {
+  clampComicBrightness,
+  clampComicEyeCare,
+  COMIC_ATMOSPHERE_PRESETS,
+  computeComicDimmerOpacity,
+  computeComicEyeCareOpacity,
+  FROSTED_GLASS_SHARED_CSS,
+  FROSTED_GLASS_THEMES,
+  getWebFrostedSurfaceCss,
+  type ComicAtmospherePresetKey,
+  type FrostedGlassTokens,
+} from './frostedGlass';
 
-const COMIC_PREFS_STORAGE_KEY = 'lumitalk.comic.prefs.v1';
+const COMIC_PREFS_STORAGE_KEY_V1 = 'lumitalk.comic.prefs.v1';
+const COMIC_PREFS_STORAGE_KEY = 'lumitalk.comic.prefs.v2';
+const COMIC_VISUAL_STORAGE_KEY = 'lumitalk.comic.visual.v2';
 const COMIC_CSS_ID = 'lumitalk-comic-reader-css';
 
-const CANVAS_THEMES: Record<
-  ComicCanvasTheme,
-  { label: string; bg: string; surface: string; ink: string; muted: string; border: string; accent: string }
-> = {
-  dark: {
-    label: '暗夜影院',
-    bg: '#0D0F12',
-    surface: 'rgba(20, 23, 28, 0.92)',
-    ink: '#F2F4F7',
-    muted: '#9CA3AF',
-    border: 'rgba(255, 255, 255, 0.11)',
-    accent: '#2FA67A',
-  },
-  gray: {
-    label: '中性影灰',
-    bg: '#212429',
-    surface: 'rgba(32, 36, 42, 0.94)',
-    ink: '#F3F4F6',
-    muted: '#A1A8B3',
-    border: 'rgba(255, 255, 255, 0.12)',
-    accent: '#2FA67A',
-  },
-  paper: {
-    label: '柔白画纸',
-    bg: '#F3F2ED',
-    surface: 'rgba(255, 255, 255, 0.94)',
-    ink: '#1A1E21',
-    muted: '#66707A',
-    border: 'rgba(15, 23, 42, 0.11)',
-    accent: '#1E6B50',
-  },
+interface ComicWebTheme {
+  label: string;
+  bg: string;
+  surface: string;
+  ink: string;
+  muted: string;
+  border: string;
+  accent: string;
+  glass: FrostedGlassTokens;
+}
+
+function buildWebComicTheme(key: ComicCanvasTheme): ComicWebTheme {
+  const glass = FROSTED_GLASS_THEMES[key];
+  return {
+    label: glass.label,
+    bg: glass.canvas,
+    surface: glass.glassDrawerFallback,
+    ink: glass.ink,
+    muted: glass.muted,
+    border: glass.border,
+    accent: glass.accent,
+    glass,
+  };
+}
+
+const CANVAS_THEMES: Record<ComicCanvasTheme, ComicWebTheme> = {
+  paper: buildWebComicTheme('paper'),
+  gray: buildWebComicTheme('gray'),
+  dark: buildWebComicTheme('dark'),
 };
+
+function loadComicVisualSettings(): { brightness: number; eyeCare: number } {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { brightness: 100, eyeCare: 0 };
+  }
+  try {
+    const raw = window.localStorage.getItem(COMIC_VISUAL_STORAGE_KEY);
+    if (!raw) return { brightness: 100, eyeCare: 0 };
+    const parsed = JSON.parse(raw) as { brightness?: number; eyeCare?: number };
+    return {
+      brightness: clampComicBrightness(parsed.brightness ?? 100),
+      eyeCare: clampComicEyeCare(parsed.eyeCare ?? 0),
+    };
+  } catch {
+    return { brightness: 100, eyeCare: 0 };
+  }
+}
+
+function saveComicVisualSettings(next: { brightness: number; eyeCare: number }): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(COMIC_VISUAL_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function loadComicPrefsForBook(
   bookId: string,
@@ -114,14 +153,31 @@ function loadComicPrefsForBook(
   try {
     const raw = window.localStorage.getItem(`${COMIC_PREFS_STORAGE_KEY}:${bookId}`);
     const globalRaw = window.localStorage.getItem(COMIC_PREFS_STORAGE_KEY);
-    const parsedGlobal = globalRaw ? (JSON.parse(globalRaw) as Partial<ComicReaderPrefs>) : {};
-    const parsedBook = raw ? (JSON.parse(raw) as Partial<ComicReaderPrefs>) : {};
+    if (raw || globalRaw) {
+      const parsedGlobal = globalRaw ? (JSON.parse(globalRaw) as Partial<ComicReaderPrefs>) : {};
+      const parsedBook = raw ? (JSON.parse(raw) as Partial<ComicReaderPrefs>) : {};
+      return {
+        ...fallback,
+        canvasTheme: parsedGlobal.canvasTheme ?? fallback.canvasTheme,
+        webtoonMaxWidth: parsedGlobal.webtoonMaxWidth ?? fallback.webtoonMaxWidth,
+        dataSaver: parsedGlobal.dataSaver ?? fallback.dataSaver,
+        ...parsedBook,
+      };
+    }
+    const legacyBookRaw = window.localStorage.getItem(`${COMIC_PREFS_STORAGE_KEY_V1}:${bookId}`);
+    const legacyGlobalRaw = window.localStorage.getItem(COMIC_PREFS_STORAGE_KEY_V1);
+    const parsedLegacyGlobal = legacyGlobalRaw
+      ? (JSON.parse(legacyGlobalRaw) as Partial<ComicReaderPrefs>)
+      : {};
+    const parsedLegacyBook = legacyBookRaw
+      ? (JSON.parse(legacyBookRaw) as Partial<ComicReaderPrefs>)
+      : {};
     return {
       ...fallback,
-      canvasTheme: parsedGlobal.canvasTheme ?? fallback.canvasTheme,
-      webtoonMaxWidth: parsedGlobal.webtoonMaxWidth ?? fallback.webtoonMaxWidth,
-      dataSaver: parsedGlobal.dataSaver ?? fallback.dataSaver,
-      ...parsedBook,
+      webtoonMaxWidth: parsedLegacyGlobal.webtoonMaxWidth ?? fallback.webtoonMaxWidth,
+      dataSaver: parsedLegacyGlobal.dataSaver ?? fallback.dataSaver,
+      ...parsedLegacyBook,
+      canvasTheme: 'paper',
     };
   } catch {
     return fallback;
@@ -232,8 +288,6 @@ const COMIC_READER_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
   transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
 }
 .lt-comic-topbar.hidden {
@@ -243,22 +297,21 @@ const COMIC_READER_CSS = `
 }
 .lt-comic-bottombar {
   position: fixed;
-  left: 50%;
-  bottom: 16px;
+  left: 0;
+  right: 0;
+  bottom: 0;
   z-index: 40;
-  width: min(760px, calc(100vw - 24px));
-  transform: translateX(-50%);
-  border-radius: 18px;
-  padding: 12px 16px 10px;
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.32);
+  padding: 12px 16px 12px;
   transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
 }
 .lt-comic-bottombar.hidden {
-  transform: translate(-50%, 130%);
+  transform: translateY(108%);
   opacity: 0;
   pointer-events: none;
+}
+.lt-comic-bottombar-inner {
+  width: min(760px, 100%);
+  margin: 0 auto;
 }
 .lt-comic-icon-btn {
   border: 0;
@@ -266,7 +319,7 @@ const COMIC_READER_CSS = `
   color: inherit;
   width: 36px;
   height: 36px;
-  border-radius: 10px;
+  border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -274,7 +327,7 @@ const COMIC_READER_CSS = `
   transition: background-color 0.16s ease, color 0.16s ease;
 }
 .lt-comic-icon-btn:hover {
-  background: rgba(128, 128, 128, 0.16);
+  background: rgba(128, 128, 128, 0.14);
 }
 .lt-comic-seg {
   position: relative;
@@ -283,7 +336,6 @@ const COMIC_READER_CSS = `
   grid-auto-columns: 1fr;
   padding: 3px;
   border-radius: 12px;
-  background: rgba(128, 128, 128, 0.14);
 }
 .lt-comic-seg-thumb {
   position: absolute;
@@ -312,72 +364,48 @@ const COMIC_READER_CSS = `
   cursor: pointer;
   white-space: nowrap;
 }
-.lt-comic-slider {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 100%;
-  height: 4px;
-  border-radius: 999px;
-  outline: none;
-  cursor: pointer;
-}
-.lt-comic-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: #2FA67A;
-  border: 2px solid #FFFFFF;
-  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
-  cursor: pointer;
-}
 .lt-comic-drawer-backdrop {
   position: fixed;
   inset: 0;
   z-index: 60;
-  background: rgba(0, 0, 0, 0.45);
   display: flex;
 }
 .lt-comic-drawer {
-  width: min(360px, 86vw);
+  width: min(370px, 86vw);
   height: 100%;
   display: flex;
   flex-direction: column;
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
-  box-shadow: 12px 0 36px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
 }
 .lt-comic-popover {
   position: fixed;
   right: 16px;
-  bottom: 112px;
+  bottom: 108px;
   z-index: 55;
-  width: min(350px, calc(100vw - 24px));
-  border-radius: 18px;
+  width: min(376px, calc(100vw - 24px));
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
+  border-radius: 22px;
   padding: 16px;
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
-  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.4);
 }
 .lt-comic-page-badge {
   position: fixed;
   right: 14px;
-  bottom: 12px;
+  bottom: 14px;
   z-index: 30;
-  padding: 4px 10px;
+  padding: 5px 12px;
   border-radius: 999px;
   font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.2px;
-  pointer-events: none;
-  backdrop-filter: blur(10px);
+  cursor: pointer;
+  white-space: nowrap;
 }
 .lt-comic-alt-caption {
   max-width: 680px;
   margin: 10px auto 18px;
   padding: 8px 14px;
-  border-radius: 10px;
+  border-radius: 12px;
   font-size: 12.5px;
   line-height: 1.6;
   text-align: center;
@@ -387,12 +415,13 @@ const COMIC_READER_CSS = `
   max-width: 560px;
   margin: 28px auto 12px;
   padding: 20px;
-  border-radius: 16px;
+  border-radius: 18px;
   text-align: center;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 12px;
+  overflow: hidden;
 }
 .lt-comic-paged-end-bar {
   position: fixed;
@@ -401,18 +430,17 @@ const COMIC_READER_CSS = `
   transform: translateX(-50%);
   width: min(640px, calc(100vw - 24px));
   padding: 10px 14px;
-  border-radius: 16px;
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+  border-radius: 18px;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 10px;
   flex-wrap: wrap;
   cursor: default;
+  overflow: hidden;
   transition: bottom 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
+${FROSTED_GLASS_SHARED_CSS}
 `;
 
 function ensureComicStyleTag(): void {
@@ -609,9 +637,28 @@ export function ComicReader({
   const [prefs, setPrefs] = useState<ComicReaderPrefs>(() =>
     loadComicPrefsForBook(book.id, manifest?.layoutHint, isWideScreen)
   );
+  const [visualState, setVisualState] = useState(() => loadComicVisualSettings());
   const [chromeVisible, setChromeVisible] = useState(true);
   const [tocOpen, setTocOpen] = useState(Boolean(initialTocOpen));
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const updateVisual = useCallback(
+    (patch: Partial<{ brightness: number; eyeCare: number }>) => {
+      setVisualState((prev) => {
+        const next = {
+          brightness:
+            patch.brightness !== undefined
+              ? clampComicBrightness(patch.brightness)
+              : prev.brightness,
+          eyeCare:
+            patch.eyeCare !== undefined ? clampComicEyeCare(patch.eyeCare) : prev.eyeCare,
+        };
+        saveComicVisualSettings(next);
+        return next;
+      });
+    },
+    []
+  );
 
   const [pages, setPages] = useState<ComicPageRef[]>(manifest?.pages ?? []);
   const [measuredDims, setMeasuredDims] = useState<
@@ -1258,18 +1305,54 @@ export function ComicReader({
     };
   }, [activeSpread, effectiveMode, prefs.fit]);
 
+  const glass = theme.glass;
+  const dimmerOpacity = computeComicDimmerOpacity(visualState.brightness);
+  const eyeCareOpacity = computeComicEyeCareOpacity(visualState.eyeCare);
+  const pageProgressPct =
+    enrichedPages.length > 1
+      ? Math.round((Math.min(currentPageIdx, enrichedPages.length - 1) / (enrichedPages.length - 1)) * 100)
+      : enrichedPages.length === 1
+        ? 100
+        : 0;
+
   return (
     <div
       className="lt-comic-root"
-      style={{ backgroundColor: theme.bg, color: theme.ink }}
+      style={{ backgroundColor: glass.canvas, color: glass.ink }}
       data-testid="comic-reader-root"
+      data-reader-theme={prefs.canvasTheme}
     >
-      {/* 顶部悬浮工具栏 */}
+      {/* 亮度与暖黄护眼实时滤镜层（低于磨砂顶底栏与抽屉） */}
+      {dimmerOpacity > 0 ? (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 25,
+            pointerEvents: 'none',
+            backgroundColor: `rgba(0, 0, 0, ${dimmerOpacity})`,
+          }}
+        />
+      ) : null}
+      {eyeCareOpacity > 0 ? (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 26,
+            pointerEvents: 'none',
+            backgroundColor: `rgba(255, 174, 72, ${eyeCareOpacity})`,
+            mixBlendMode: 'multiply',
+          }}
+        />
+      ) : null}
+
+      {/* 顶部悬浮磨砂玻璃工具栏 */}
       <header
-        className={`lt-comic-topbar${chromeVisible ? '' : ' hidden'}`}
+        className={`lt-comic-topbar lt-frosted-grain${chromeVisible ? '' : ' hidden'}`}
         style={{
-          backgroundColor: theme.surface,
-          borderBottom: `1px solid ${theme.border}`,
+          ...getWebFrostedSurfaceCss(glass, 'bar'),
+          borderBottom: `1px solid ${glass.border}`,
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
@@ -1287,6 +1370,7 @@ export function ComicReader({
               style={{
                 fontSize: 14.5,
                 fontWeight: 650,
+                color: glass.ink,
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
@@ -1297,7 +1381,7 @@ export function ComicReader({
             <div
               style={{
                 fontSize: 11.5,
-                color: theme.muted,
+                color: glass.muted,
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
@@ -1308,11 +1392,15 @@ export function ComicReader({
           </div>
         </div>
 
-        {/* 桌面端顶栏快捷双模切换器 */}
+        {/* 桌面端顶栏快捷双模切换器（晶白浮起分段胶囊） */}
         {isWideScreen ? (
           <div
             className="lt-comic-seg"
-            style={{ width: 294 }}
+            style={{
+              width: 294,
+              background: glass.recessedBg,
+              border: `1px solid ${glass.border}`,
+            }}
             role="tablist"
             aria-label="漫画阅读模式"
           >
@@ -1320,7 +1408,8 @@ export function ComicReader({
               className="lt-comic-seg-thumb"
               style={{
                 width: `calc((100% - 6px) / ${modeOptions.length})`,
-                backgroundColor: theme.accent,
+                background: glass.segActiveBg,
+                boxShadow: glass.segActiveShadow,
                 transform: `translateX(${activeModeIndex * 100}%)`,
               }}
             />
@@ -1333,7 +1422,7 @@ export function ComicReader({
                   role="tab"
                   aria-selected={active}
                   className="lt-comic-seg-btn"
-                  style={{ color: active ? '#FFFFFF' : theme.ink }}
+                  style={{ color: active ? glass.segActiveInk : glass.muted }}
                   onClick={() => updatePrefs({ mode: opt.key })}
                 >
                   {opt.icon}
@@ -1527,13 +1616,13 @@ export function ComicReader({
               </div>
             ))}
 
-            {/* 话末无缝切换下一话卡片 */}
+            {/* 话末无缝切换下一话磨砂卡片 */}
             <div
-              className="lt-comic-end-card"
+              className="lt-comic-end-card lt-frosted-grain"
               data-testid="comic-webtoon-end-bar"
               style={{
-                backgroundColor: theme.surface,
-                border: `1px solid ${theme.border}`,
+                ...getWebFrostedSurfaceCss(glass, 'pill'),
+                border: `1px solid ${glass.border}`,
               }}
               onClick={(e) => e.stopPropagation()}
             >
@@ -1677,16 +1766,16 @@ export function ComicReader({
         </div>
       )}
 
-      {/* 翻页 / 双页对开末页无缝衔接工具条（独立于舞台避免嵌套交互元素） */}
+      {/* 翻页 / 双页对开末页无缝衔接磨砂工具条 */}
       {isOnLastPagedSpread ? (
         <div
-          className="lt-comic-paged-end-bar"
+          className="lt-comic-paged-end-bar lt-frosted-grain"
           data-testid="comic-paged-end-bar"
           style={{
             bottom: chromeVisible ? 116 : 24,
-            backgroundColor: theme.surface,
-            border: `1px solid ${theme.border}`,
-            color: theme.ink,
+            ...getWebFrostedSurfaceCss(glass, 'pill'),
+            border: `1px solid ${glass.border}`,
+            color: glass.ink,
           }}
           onClick={(e) => e.stopPropagation()}
         >
@@ -1777,14 +1866,16 @@ export function ComicReader({
         </div>
       ) : null}
 
-      {/* 沉浸态角落微页码角标（工具栏隐藏时依旧一眼可见页码与方向） */}
+      {/* 沉浸态角落磨砂微浮标（工具栏隐藏时点击呼出） */}
       {!chromeVisible && enrichedPages.length > 0 ? (
-        <div
+        <button
+          type="button"
           className="lt-comic-page-badge"
+          onClick={() => setChromeVisible(true)}
           style={{
-            backgroundColor: 'rgba(13, 15, 18, 0.72)',
-            color: '#E5E7EB',
-            border: '1px solid rgba(255,255,255,0.1)',
+            ...getWebFrostedSurfaceCss(glass, 'corner'),
+            color: glass.cornerInk,
+            border: `1px solid ${glass.cornerBorder}`,
           }}
         >
           {pageLabel}
@@ -1793,18 +1884,19 @@ export function ComicReader({
               ? ' · 右→左'
               : ' · 左→右'
             : ' · 条漫'}
-        </div>
+        </button>
       ) : null}
 
-      {/* 底部悬浮进度条与快捷操作栏 */}
+      {/* 底部全宽齐边磨砂玻璃进度条与快捷操作栏 */}
       <footer
-        className={`lt-comic-bottombar${chromeVisible ? '' : ' hidden'}`}
+        className={`lt-comic-bottombar lt-frosted-grain${chromeVisible ? '' : ' hidden'}`}
         style={{
-          backgroundColor: theme.surface,
-          border: `1px solid ${theme.border}`,
+          ...getWebFrostedSurfaceCss(glass, 'bottom'),
+          borderTop: `1px solid ${glass.border}`,
         }}
         onClick={(e) => e.stopPropagation()}
       >
+        <div className="lt-comic-bottombar-inner">
         {/* 进度滑块行（RTL 日漫翻页时翻转滑块视觉方向，符合右→左阅读直觉） */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
           <button
@@ -1816,7 +1908,7 @@ export function ComicReader({
             style={{
               border: 'none',
               background: 'transparent',
-              color: hasPrevChapter ? theme.ink : theme.muted,
+              color: hasPrevChapter ? glass.ink2 : glass.muted,
               opacity: hasPrevChapter ? 1 : 0.4,
               fontSize: 12,
               fontWeight: 600,
@@ -1829,29 +1921,37 @@ export function ComicReader({
 
           <input
             type="range"
-            className="lt-comic-slider"
+            className="lt-frosted-slider"
             min={0}
             max={Math.max(0, enrichedPages.length - 1)}
             value={Math.min(currentPageIdx, Math.max(0, enrichedPages.length - 1))}
             onChange={(e) => jumpToPage(Number(e.target.value))}
             aria-label="漫画页码进度"
-            style={{
-              direction:
-                effectiveMode !== 'webtoon' && prefs.direction === 'rtl'
-                  ? 'rtl'
-                  : 'ltr',
-              background: `rgba(128,128,128,0.28)`,
-            }}
+            style={
+              {
+                flex: 1,
+                direction:
+                  effectiveMode !== 'webtoon' && prefs.direction === 'rtl'
+                    ? 'rtl'
+                    : 'ltr',
+                background: `linear-gradient(90deg, ${glass.accent} ${pageProgressPct}%, ${glass.track} ${pageProgressPct}%)`,
+                '--lt-thumb-color': glass.accent,
+              } as React.CSSProperties
+            }
           />
 
           <span
             style={{
-              fontSize: 12,
-              fontWeight: 600,
+              fontSize: 11.5,
+              fontWeight: 700,
               fontVariantNumeric: 'tabular-nums',
-              minWidth: 58,
+              minWidth: 52,
+              padding: '2px 8px',
+              borderRadius: 999,
               textAlign: 'center',
-              color: theme.muted,
+              background: glass.cardBg,
+              border: `1px solid ${glass.border}`,
+              color: glass.ink,
             }}
           >
             {pageLabel}
@@ -1869,7 +1969,7 @@ export function ComicReader({
             style={{
               border: 'none',
               background: 'transparent',
-              color: hasNextChapter ? theme.ink : theme.muted,
+              color: hasNextChapter ? glass.ink2 : glass.muted,
               opacity: hasNextChapter ? 1 : 0.4,
               fontSize: 12,
               fontWeight: 600,
@@ -1893,12 +1993,20 @@ export function ComicReader({
         >
           {/* 移动端把双模切换放在底栏最顺手位置 */}
           {!isWideScreen ? (
-            <div className="lt-comic-seg" style={{ flex: 1 }}>
+            <div
+              className="lt-comic-seg"
+              style={{
+                flex: 1,
+                background: glass.recessedBg,
+                border: `1px solid ${glass.border}`,
+              }}
+            >
               <div
                 className="lt-comic-seg-thumb"
                 style={{
                   width: `calc((100% - 6px) / ${modeOptions.length})`,
-                  backgroundColor: theme.accent,
+                  background: glass.segActiveBg,
+                  boxShadow: glass.segActiveShadow,
                   transform: `translateX(${activeModeIndex * 100}%)`,
                 }}
               />
@@ -1909,7 +2017,7 @@ export function ComicReader({
                     key={opt.key}
                     type="button"
                     className="lt-comic-seg-btn"
-                    style={{ color: active ? '#FFFFFF' : theme.ink }}
+                    style={{ color: active ? glass.segActiveInk : glass.muted }}
                     onClick={() => updatePrefs({ mode: opt.key })}
                   >
                     {opt.icon}
@@ -1919,7 +2027,7 @@ export function ComicReader({
               })}
             </div>
           ) : (
-            <div style={{ fontSize: 12, color: theme.muted }}>
+            <div style={{ fontSize: 12, color: glass.muted }}>
               {effectiveMode === 'webtoon'
                 ? '无间隙条漫 · 滚动或空格翻屏 · 点画面切换工具栏'
                 : prefs.direction === 'rtl'
@@ -1942,7 +2050,7 @@ export function ComicReader({
               <span
                 style={{
                   fontSize: 11.5,
-                  color: theme.muted,
+                  color: glass.muted,
                   minWidth: 40,
                   textAlign: 'center',
                   fontVariantNumeric: 'tabular-nums',
@@ -1962,15 +2070,16 @@ export function ComicReader({
             </div>
           ) : null}
         </div>
+        </div>
       </footer>
 
-      {/* 看漫偏好设置浮层 */}
+      {/* 看漫磨砂玻璃偏好与亮度浮层 */}
       {settingsOpen ? (
         <div
-          className="lt-comic-popover"
+          className="lt-comic-popover lt-frosted-grain"
           style={{
-            backgroundColor: theme.surface,
-            border: `1px solid ${theme.border}`,
+            ...getWebFrostedSurfaceCss(glass, 'popover'),
+            border: `1px solid ${glass.border}`,
           }}
           onClick={(e) => e.stopPropagation()}
         >
@@ -1982,29 +2091,151 @@ export function ComicReader({
               marginBottom: 14,
             }}
           >
-            <span style={{ fontSize: 14, fontWeight: 700 }}>漫画排版与画布</span>
+            <div>
+              <div style={{ fontSize: 14.5, fontWeight: 700, color: glass.ink }}>
+                漫画排版与磨砂画布
+              </div>
+              <div style={{ fontSize: 11.5, color: glass.muted, marginTop: 2 }}>
+                默认朝霞浅色磨砂，随时切换护眼与阅读模式
+              </div>
+            </div>
             <button
               type="button"
               className="lt-comic-icon-btn"
               onClick={() => setSettingsOpen(false)}
               aria-label="关闭设置"
+              style={{
+                background: glass.cardBg,
+                border: `1px solid ${glass.border}`,
+                width: 32,
+                height: 32,
+              }}
             >
-              <IconClose size={16} />
+              <IconClose size={15} />
             </button>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {/* 一键护眼氛围预设 */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 7 }}>
+              {(['day', 'warm', 'night'] as ComicAtmospherePresetKey[]).map((pKey) => {
+                const p = COMIC_ATMOSPHERE_PRESETS[pKey];
+                const active =
+                  prefs.canvasTheme === p.canvasTheme &&
+                  visualState.brightness === p.brightness &&
+                  visualState.eyeCare === p.eyeCare;
+                return (
+                  <button
+                    key={pKey}
+                    type="button"
+                    onClick={() => {
+                      updatePrefs({ canvasTheme: p.canvasTheme });
+                      updateVisual({ brightness: p.brightness, eyeCare: p.eyeCare });
+                    }}
+                    style={{
+                      border: active
+                        ? `1.5px solid ${glass.accentBorder}`
+                        : `1px solid ${glass.border}`,
+                      background: active ? glass.accentSoft : glass.cardBg,
+                      color: active ? glass.accentBright : glass.ink2,
+                      borderRadius: 11,
+                      padding: '7px 6px',
+                      fontSize: 12,
+                      fontWeight: active ? 700 : 600,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* 亮度与暖黄护眼滑块卡 */}
+            <div
+              style={{
+                borderRadius: 14,
+                padding: '11px 12px',
+                background: glass.cardBg,
+                border: `1px solid ${glass.border}`,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+                  <span style={{ color: glass.ink2, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <IconSun size={14} /> 画面亮度
+                  </span>
+                  <span style={{ color: glass.ink, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                    {visualState.brightness}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  className="lt-frosted-slider"
+                  min={40}
+                  max={100}
+                  value={visualState.brightness}
+                  aria-label="画面亮度"
+                  onChange={(e) => updateVisual({ brightness: Number(e.target.value) })}
+                  style={
+                    {
+                      width: '100%',
+                      background: `linear-gradient(90deg, ${glass.accent} ${((visualState.brightness - 40) / 60) * 100}%, ${glass.track} ${((visualState.brightness - 40) / 60) * 100}%)`,
+                      '--lt-thumb-color': glass.accent,
+                    } as React.CSSProperties
+                  }
+                />
+              </div>
+              <div style={{ height: 1, background: glass.border }} />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+                  <span style={{ color: glass.ink2, fontWeight: 600 }}>暖黄滤蓝光</span>
+                  <span style={{ color: glass.amber, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                    {visualState.eyeCare}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  className="lt-frosted-slider"
+                  min={0}
+                  max={45}
+                  value={visualState.eyeCare}
+                  aria-label="暖黄滤蓝光"
+                  onChange={(e) => updateVisual({ eyeCare: Number(e.target.value) })}
+                  style={
+                    {
+                      width: '100%',
+                      background: `linear-gradient(90deg, ${glass.amber} ${(visualState.eyeCare / 45) * 100}%, ${glass.track} ${(visualState.eyeCare / 45) * 100}%)`,
+                      '--lt-thumb-color': glass.amber,
+                    } as React.CSSProperties
+                  }
+                />
+              </div>
+            </div>
+
             {/* 阅读模式 */}
             <div>
-              <div style={{ fontSize: 12, color: theme.muted, marginBottom: 6 }}>
+              <div style={{ fontSize: 12, color: glass.muted, marginBottom: 6, fontWeight: 600 }}>
                 阅读模式
               </div>
-              <div className="lt-comic-seg" style={{ width: '100%' }}>
+              <div
+                className="lt-comic-seg"
+                style={{
+                  width: '100%',
+                  background: glass.recessedBg,
+                  border: `1px solid ${glass.border}`,
+                }}
+              >
                 <div
                   className="lt-comic-seg-thumb"
                   style={{
                     width: `calc((100% - 6px) / ${modeOptions.length})`,
-                    backgroundColor: theme.accent,
+                    background: glass.segActiveBg,
+                    boxShadow: glass.segActiveShadow,
                     transform: `translateX(${activeModeIndex * 100}%)`,
                   }}
                 />
@@ -2015,7 +2246,7 @@ export function ComicReader({
                       key={opt.key}
                       type="button"
                       className="lt-comic-seg-btn"
-                      style={{ color: active ? '#FFFFFF' : theme.ink }}
+                      style={{ color: active ? glass.segActiveInk : glass.muted }}
                       onClick={() => updatePrefs({ mode: opt.key })}
                     >
                       {opt.label}
@@ -2029,15 +2260,23 @@ export function ComicReader({
             {effectiveMode !== 'webtoon' ? (
               <>
                 <div>
-                  <div style={{ fontSize: 12, color: theme.muted, marginBottom: 6 }}>
+                  <div style={{ fontSize: 12, color: glass.muted, marginBottom: 6, fontWeight: 600 }}>
                     翻页方向
                   </div>
-                  <div className="lt-comic-seg" style={{ width: '100%' }}>
+                  <div
+                    className="lt-comic-seg"
+                    style={{
+                      width: '100%',
+                      background: glass.recessedBg,
+                      border: `1px solid ${glass.border}`,
+                    }}
+                  >
                     <div
                       className="lt-comic-seg-thumb"
                       style={{
                         width: 'calc((100% - 6px) / 2)',
-                        backgroundColor: theme.accent,
+                        background: glass.segActiveBg,
+                        boxShadow: glass.segActiveShadow,
                         transform: `translateX(${prefs.direction === 'rtl' ? 0 : 100}%)`,
                       }}
                     />
@@ -2052,7 +2291,7 @@ export function ComicReader({
                         type="button"
                         className="lt-comic-seg-btn"
                         style={{
-                          color: prefs.direction === dir ? '#FFFFFF' : theme.ink,
+                          color: prefs.direction === dir ? glass.segActiveInk : glass.muted,
                         }}
                         onClick={() => updatePrefs({ direction: dir })}
                       >
@@ -2063,15 +2302,23 @@ export function ComicReader({
                 </div>
 
                 <div>
-                  <div style={{ fontSize: 12, color: theme.muted, marginBottom: 6 }}>
+                  <div style={{ fontSize: 12, color: glass.muted, marginBottom: 6, fontWeight: 600 }}>
                     画面适配
                   </div>
-                  <div className="lt-comic-seg" style={{ width: '100%' }}>
+                  <div
+                    className="lt-comic-seg"
+                    style={{
+                      width: '100%',
+                      background: glass.recessedBg,
+                      border: `1px solid ${glass.border}`,
+                    }}
+                  >
                     <div
                       className="lt-comic-seg-thumb"
                       style={{
                         width: 'calc((100% - 6px) / 3)',
-                        backgroundColor: theme.accent,
+                        background: glass.segActiveBg,
+                        boxShadow: glass.segActiveShadow,
                         transform: `translateX(${
                           (['contain', 'width', 'original'].indexOf(prefs.fit) || 0) * 100
                         }%)`,
@@ -2089,7 +2336,7 @@ export function ComicReader({
                         type="button"
                         className="lt-comic-seg-btn"
                         style={{
-                          color: prefs.fit === fitKey ? '#FFFFFF' : theme.ink,
+                          color: prefs.fit === fitKey ? glass.segActiveInk : glass.muted,
                         }}
                         onClick={() => updatePrefs({ fit: fitKey })}
                       >
@@ -2106,6 +2353,7 @@ export function ComicReader({
                       alignItems: 'center',
                       justifyContent: 'space-between',
                       fontSize: 13,
+                      color: glass.ink,
                       cursor: 'pointer',
                     }}
                   >
@@ -2121,14 +2369,21 @@ export function ComicReader({
             ) : (
               /* 条漫版面宽度 */
               <div>
-                <div style={{ fontSize: 12, color: theme.muted, marginBottom: 6 }}>
+                <div style={{ fontSize: 12, color: glass.muted, marginBottom: 6, fontWeight: 600 }}>
                   条漫版面宽度
                 </div>
-                <div className="lt-comic-seg" style={{ width: '100%' }}>
+                <div
+                  className="lt-comic-seg"
+                  style={{
+                    width: '100%',
+                    background: glass.recessedBg,
+                    border: `1px solid ${glass.border}`,
+                  }}
+                >
                   {(
                     [
                       [720, '紧凑'],
-                      [820, '标准'],
+                      [820, '适中'],
                       [1020, '宽屏'],
                       [0, '铺满'],
                     ] as [number, string][]
@@ -2140,8 +2395,9 @@ export function ComicReader({
                         type="button"
                         className="lt-comic-seg-btn"
                         style={{
-                          backgroundColor: active ? theme.accent : 'transparent',
-                          color: active ? '#FFFFFF' : theme.ink,
+                          background: active ? glass.segActiveBg : 'transparent',
+                          boxShadow: active ? glass.segActiveShadow : 'none',
+                          color: active ? glass.segActiveInk : glass.muted,
                         }}
                         onClick={() => updatePrefs({ webtoonMaxWidth: w })}
                       >
@@ -2153,13 +2409,13 @@ export function ComicReader({
               </div>
             )}
 
-            {/* 画布底色 */}
+            {/* 磨砂玻璃与画布主题（浅色默认置顶） */}
             <div>
-              <div style={{ fontSize: 12, color: theme.muted, marginBottom: 6 }}>
-                阅读画布
+              <div style={{ fontSize: 12, color: glass.muted, marginBottom: 6, fontWeight: 600 }}>
+                磨砂玻璃与画布主题
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
-                {(Object.keys(CANVAS_THEMES) as ComicCanvasTheme[]).map((key) => {
+                {(['paper', 'gray', 'dark'] as ComicCanvasTheme[]).map((key) => {
                   const t = CANVAS_THEMES[key];
                   const active = prefs.canvasTheme === key;
                   return (
@@ -2169,18 +2425,59 @@ export function ComicReader({
                       onClick={() => updatePrefs({ canvasTheme: key })}
                       style={{
                         border: active
-                          ? `1.5px solid ${theme.accent}`
-                          : `1px solid ${theme.border}`,
-                        backgroundColor: t.bg,
-                        color: t.ink,
-                        borderRadius: 10,
-                        padding: '8px 6px',
+                          ? `1.5px solid ${glass.accentBorder}`
+                          : `1px solid ${glass.border}`,
+                        background: active ? glass.accentSoft : glass.cardBg,
+                        color: active ? glass.accentBright : glass.ink,
+                        borderRadius: 14,
+                        padding: '8px 8px 7px',
                         fontSize: 12,
-                        fontWeight: 600,
+                        fontWeight: active ? 700 : 500,
                         cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        gap: 6,
                       }}
                     >
-                      {t.label}
+                      <div
+                        style={{
+                          width: '100%',
+                          height: 32,
+                          borderRadius: 8,
+                          background: t.bg,
+                          border:
+                            key === 'paper'
+                              ? '1px solid rgba(0,0,0,0.10)'
+                              : '1px solid rgba(255,255,255,0.16)',
+                          padding: 6,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between',
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: '74%',
+                            height: 4,
+                            borderRadius: 999,
+                            background:
+                              key === 'paper'
+                                ? 'rgba(30,58,47,0.26)'
+                                : 'rgba(255,255,255,0.28)',
+                          }}
+                        />
+                        <div
+                          style={{
+                            width: '48%',
+                            height: 4,
+                            borderRadius: 999,
+                            background: t.accent,
+                            opacity: 0.85,
+                          }}
+                        />
+                      </div>
+                      <span>{t.label}</span>
                     </button>
                   );
                 })}
@@ -2195,6 +2492,7 @@ export function ComicReader({
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   fontSize: 13,
+                  color: glass.ink,
                   cursor: 'pointer',
                 }}
               >
@@ -2210,32 +2508,33 @@ export function ComicReader({
         </div>
       ) : null}
 
-      {/* 章节目录抽屉 */}
+      {/* 磨砂玻璃章节目录抽屉（非模糊轻遮罩，后方漫图于玻璃边缘自然折射） */}
       {tocOpen ? (
         <div
           className="lt-comic-drawer-backdrop"
+          style={{ background: glass.backdrop }}
           onClick={() => setTocOpen(false)}
         >
           <aside
-            className="lt-comic-drawer"
+            className="lt-comic-drawer lt-frosted-grain"
             style={{
-              backgroundColor: theme.surface,
-              borderRight: `1px solid ${theme.border}`,
+              ...getWebFrostedSurfaceCss(glass, 'sideDrawer'),
+              borderRight: `1px solid ${glass.border}`,
             }}
             onClick={(e) => e.stopPropagation()}
           >
             <div
               style={{
                 padding: '16px 16px 12px',
-                borderBottom: `1px solid ${theme.border}`,
+                borderBottom: `1px solid ${glass.border}`,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
               }}
             >
-              <div>
-                <div style={{ fontSize: 15, fontWeight: 700 }}>{book.title}</div>
-                <div style={{ fontSize: 12, color: theme.muted, marginTop: 2 }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 15, fontWeight: 700, color: glass.ink }}>{book.title}</div>
+                <div style={{ fontSize: 12, color: glass.muted, marginTop: 2 }}>
                   共 {flatSections.length} 话 / 卷
                 </div>
               </div>
@@ -2244,12 +2543,18 @@ export function ComicReader({
                 className="lt-comic-icon-btn"
                 onClick={() => setTocOpen(false)}
                 aria-label="关闭目录"
+                style={{
+                  background: glass.cardBg,
+                  border: `1px solid ${glass.border}`,
+                  width: 32,
+                  height: 32,
+                }}
               >
-                <IconClose size={17} />
+                <IconClose size={15} />
               </button>
             </div>
 
-            <div style={{ flex: 1, overflowY: 'auto', padding: 8 }}>
+            <div style={{ flex: 1, overflowY: 'auto', padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
               {flatSections.map((sec, idx) => {
                 const isActive = sec.card.id === activeCard.id;
                 const done = completedCardIds.has(sec.card.id);
@@ -2265,21 +2570,20 @@ export function ComicReader({
                     style={{
                       width: '100%',
                       textAlign: 'left',
-                      border: 'none',
-                      backgroundColor: isActive
-                        ? 'rgba(47, 166, 122, 0.16)'
-                        : 'transparent',
-                      color: isActive ? theme.accent : theme.ink,
-                      borderRadius: 10,
+                      border: isActive
+                        ? `1.5px solid ${glass.accentBorder}`
+                        : `1px solid ${glass.border}`,
+                      background: isActive ? glass.accentSoft : glass.cardBg,
+                      color: isActive ? glass.accentBright : glass.ink,
+                      borderRadius: 12,
                       padding: '11px 12px',
-                      marginBottom: 2,
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
                       gap: 8,
                       cursor: 'pointer',
-                      fontSize: 13.5,
-                      fontWeight: isActive ? 650 : 450,
+                      fontSize: 13,
+                      fontWeight: isActive ? 700 : 500,
                     }}
                   >
                     <span
@@ -2297,7 +2601,7 @@ export function ComicReader({
                         alignItems: 'center',
                         gap: 6,
                         flexShrink: 0,
-                        color: theme.muted,
+                        color: isActive ? glass.accentBright : glass.muted,
                         fontSize: 11.5,
                       }}
                     >

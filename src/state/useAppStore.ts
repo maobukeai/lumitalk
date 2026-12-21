@@ -144,6 +144,7 @@ import {
   type PrimaryQuizTypeDescriptor,
 } from '../domain/knowledgeEngine';
 import {
+  DEFAULT_VOICE_ORB_STYLE,
   DIMENSION_META,
   READER_FONT_FAMILY_PRESETS,
   READER_LINE_HEIGHT_PRESETS,
@@ -189,6 +190,7 @@ import {
   type VoiceAudioMimeType,
   type VoiceConversationTopicId,
   type VoiceMode,
+  type VoiceOrbStyle,
   type VoicePreferences,
   type VoiceSession,
   type VoiceTranscriptEntry,
@@ -199,7 +201,9 @@ import {
   isPersonalCoverUri,
   isSafeBookCoverUri,
   KnowledgeItemSchema,
+  VoiceOrbStylePreferenceSchema,
 } from '../domain/schemas';
+import { DEFAULT_FEATURED_LIVE_VOICE } from '../content/voicePalette';
 import {
   DEFAULT_GEMINI_LIVE_VOICE,
   DEFAULT_TTS_RATE,
@@ -222,9 +226,11 @@ import {
   type BackupValidationResult,
 } from '../infrastructure/backup/backupSerializer';
 import {
+  buildBookSourceCatalogScopeFingerprint,
   resolveBookCoverUrl,
   sanitizeBookSourceErrorMessage,
 } from '../infrastructure/bookSource';
+import { isComicProtocol } from '../domain/storeCurator';
 import type { ExpoSqliteSyncLike } from '../infrastructure/database/sqliteRepository';
 import {
   parseDocument,
@@ -682,6 +688,18 @@ export interface BookSourceCatalogEntry {
   warning?: string;
 }
 
+interface BookSourceCatalogStatus {
+  loading: boolean;
+  loadingMore: boolean;
+  error: string | null;
+}
+
+interface BookSourceCatalogPage {
+  catalog: BookSourceCatalog;
+  addedCount: number;
+  hasMore: boolean;
+}
+
 export interface BookDownloadProgressState {
   sourceId: string;
   bookId: string;
@@ -766,6 +784,7 @@ export type {
   UserInterestId,
   UserInterestOption,
   VoiceBookScope,
+  VoiceOrbStyle,
   WeeklyGrowthReport,
 };
 
@@ -1119,6 +1138,7 @@ export interface AppStoreState {
   readerFontSize: number;
   readerNightMode: boolean;
   showGrowthWidgets: boolean;
+  voiceOrbStyle: VoiceOrbStyle;
   /** v4.1 持久化阅读器行距与字体预设 */
   readerLineHeight: ReaderLineHeightPreset;
   readerFontFamily: ReaderFontFamilyPreset;
@@ -1257,6 +1277,7 @@ export interface AppStoreState {
   bookSources: BookSourceSummary[];
   activeBookSourceId: string | null;
   bookSourceCatalogs: Record<string, BookSourceCatalogEntry>;
+  bookSourceCatalogStatusById: Record<string, BookSourceCatalogStatus>;
   bookSourceLoading: boolean;
   bookSourceLoadingMore: boolean;
   bookSourceError: string | null;
@@ -1317,6 +1338,7 @@ export interface AppStoreState {
   setReaderFontSize(size: number): Promise<void>;
   toggleReaderNightMode(): Promise<void>;
   setShowGrowthWidgets(visible: boolean): Promise<void>;
+  setVoiceOrbStyle(style: VoiceOrbStyle): Promise<void>;
   setReaderLineHeight(preset: ReaderLineHeightPreset): Promise<void>;
   setReaderFontFamily(preset: ReaderFontFamilyPreset): Promise<void>;
   setPendingPracticePassage(
@@ -1603,7 +1625,7 @@ export interface AppStoreState {
   ): Promise<BookSourceCatalog | null>;
   loadMoreBookSourceCatalog(
     sourceId?: string
-  ): Promise<{ catalog: BookSourceCatalog; addedCount: number; hasMore: boolean } | null>;
+  ): Promise<BookSourceCatalogPage | null>;
   searchBookSourceRemote(
     sourceId: string,
     query: string
@@ -1720,7 +1742,7 @@ export const CUSTOM_CHECKIN_TASKS_STORAGE_KEY = 'lumitalk.v5.custom_checkin_task
 export const MAX_CUSTOM_CHECKIN_TASKS = 12;
 export const CUSTOM_CHECKIN_TITLE_MAX_LENGTH = 60;
 const AUTO_UPDATE_CHECK_COOLDOWN_MS = 30 * 60 * 1000;
-const FALLBACK_APP_VERSION = '5.8.0';
+const FALLBACK_APP_VERSION = '5.9.0';
 const VALID_USER_INTEREST_SET = new Set<string>(USER_INTEREST_IDS);
 
 const DEFAULT_READER_FONT_SIZE = 18;
@@ -1862,13 +1884,7 @@ export function setAppPreferencesStorageForTests(
   testPreferencesStorageOverride = storage;
 }
 
-interface StoredReaderPreferences {
-  readerFontSize: number;
-  readerNightMode: boolean;
-  showGrowthWidgets: boolean;
-  readerLineHeight: ReaderLineHeightPreset;
-  readerFontFamily: ReaderFontFamilyPreset;
-}
+type StoredReaderPreferences = Required<BackupReaderPreferences>;
 
 interface StoredAppUpdatePreferences {
   autoCheckUpdates: boolean;
@@ -2062,6 +2078,22 @@ async function writeStoredReadingProgress(
   }
 }
 
+// 外观与排版共用一条记录。读、写及备份只提取允许持久化的字段。
+function readerPrefsSnapshot(
+  prefs: Partial<Record<keyof StoredReaderPreferences, unknown>>
+): StoredReaderPreferences {
+  return {
+    readerFontSize: clampReaderFontSize(
+      typeof prefs.readerFontSize === 'number' ? prefs.readerFontSize : DEFAULT_READER_FONT_SIZE
+    ),
+    readerNightMode: prefs.readerNightMode === true,
+    showGrowthWidgets: prefs.showGrowthWidgets !== false,
+    readerLineHeight: normalizeReaderLineHeight(prefs.readerLineHeight),
+    readerFontFamily: normalizeReaderFontFamily(prefs.readerFontFamily),
+    voiceOrbStyle: VoiceOrbStylePreferenceSchema.parse(prefs.voiceOrbStyle),
+  };
+}
+
 async function readStoredReaderPrefs(): Promise<StoredReaderPreferences | null> {
   try {
     const raw = await getPreferencesStorage().getItem(READER_PREFS_STORAGE_KEY);
@@ -2070,18 +2102,7 @@ async function readStoredReaderPrefs(): Promise<StoredReaderPreferences | null> 
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return null;
     }
-    const obj = parsed as Record<string, unknown>;
-    return {
-      readerFontSize: clampReaderFontSize(
-        typeof obj.readerFontSize === 'number'
-          ? obj.readerFontSize
-          : DEFAULT_READER_FONT_SIZE
-      ),
-      readerNightMode: obj.readerNightMode === true,
-      showGrowthWidgets: obj.showGrowthWidgets !== false,
-      readerLineHeight: normalizeReaderLineHeight(obj.readerLineHeight),
-      readerFontFamily: normalizeReaderFontFamily(obj.readerFontFamily),
-    };
+    return readerPrefsSnapshot(parsed);
   } catch {
     return null;
   }
@@ -2089,14 +2110,15 @@ async function readStoredReaderPrefs(): Promise<StoredReaderPreferences | null> 
 
 async function writeStoredReaderPrefs(
   prefs: StoredReaderPreferences
-): Promise<void> {
+): Promise<boolean> {
   try {
     await getPreferencesStorage().setItem(
       READER_PREFS_STORAGE_KEY,
       JSON.stringify(prefs)
     );
+    return true;
   } catch {
-    // ignore storage quota errors
+    return false;
   }
 }
 
@@ -2873,6 +2895,35 @@ let readingNoteSeq = 0;
 let pendingVoiceClipDiscardSeq = 0;
 let bookSourceTestSeq = 0;
 let bookSourceCatalogLoadSeq = 0;
+let bookSourceSelectionSeq = 0;
+interface BookSourceCatalogRequestScope {
+  epoch: number;
+  scope: string;
+  configVersion: number;
+}
+type BookSourceCatalogRequest = BookSourceCatalogRequestScope & (
+  | { kind: 'load' | 'refresh'; load: Promise<BookSourceCatalog | null> }
+  | { kind: 'page'; load: Promise<BookSourceCatalogPage | null> }
+);
+const bookSourceCatalogRequests = new Map<string, BookSourceCatalogRequest>();
+
+function getBookSourceCatalogRequestScope(source: BookSourceSummary): BookSourceCatalogRequestScope {
+  return {
+    epoch: datasetEpoch,
+    scope: buildBookSourceCatalogScopeFingerprint(source),
+    configVersion: getBookSourceConfigVersion(source.id),
+  };
+}
+
+function isCurrentBookSourceCatalogScope(
+  request: BookSourceCatalogRequestScope,
+  source: BookSourceSummary | null | undefined
+): boolean {
+  if (!source || request.epoch !== datasetEpoch) return false;
+  return request.configVersion === getBookSourceConfigVersion(source.id) &&
+    request.scope === buildBookSourceCatalogScopeFingerprint(source);
+}
+
 let bookDownloadRunSeq = 0;
 let activeBookDownloadAbortController: AbortController | null = null;
 let allKnowledgeItemsSnapshot: KnowledgeItem[] = [];
@@ -3054,7 +3105,7 @@ function resolveActiveBookSourceId(
   }
   if (
     currentActiveId &&
-    sources.some((s) => s.id === currentActiveId && isBookKind(s))
+    sources.some((s) => s.id === currentActiveId && s.enabled && s.mediaKind !== 'video')
   ) {
     return currentActiveId;
   }
@@ -3239,6 +3290,7 @@ function createInitialDataState() {
     readerFontSize: DEFAULT_READER_FONT_SIZE,
     readerNightMode: false,
     showGrowthWidgets: true,
+    voiceOrbStyle: DEFAULT_VOICE_ORB_STYLE,
     readerLineHeight: DEFAULT_READER_LINE_HEIGHT,
     readerFontFamily: DEFAULT_READER_FONT_FAMILY,
     readingNotes: [] as ReadingNoteItem[],
@@ -3362,6 +3414,7 @@ function createInitialDataState() {
       voiceEndpointId: null,
       allowUserNoteInVoiceTools: false,
       geminiVoiceName: DEFAULT_GEMINI_LIVE_VOICE,
+      geminiLiveVoiceId: DEFAULT_FEATURED_LIVE_VOICE,
       autoMatchRoleVoice: false,
       localTtsVoiceId: null,
       ttsRate: DEFAULT_TTS_RATE,
@@ -3372,6 +3425,7 @@ function createInitialDataState() {
     bookSources: [] as BookSourceSummary[],
     activeBookSourceId: null as string | null,
     bookSourceCatalogs: {} as Record<string, BookSourceCatalogEntry>,
+    bookSourceCatalogStatusById: {} as Record<string, BookSourceCatalogStatus>,
     bookSourceLoading: false,
     bookSourceLoadingMore: false,
     bookSourceError: null as string | null,
@@ -3391,6 +3445,30 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     toastCounter += 1;
     // 单全局提示槽位：新提示立即替换旧提示，绝不重复堆叠
     set({ toast: { id: toastCounter, type, message: cleaned } });
+  };
+
+  // 切换时立即更新预览，异步存储按点击顺序写入，避免慢写回覆盖后续选择。
+  let readerPrefsWrites = Promise.resolve();
+  let lastSavedStyle: VoiceOrbStyle | undefined;
+  const updateReaderPrefs = (patch: Partial<StoredReaderPreferences>) => {
+    lastSavedStyle ??= get().voiceOrbStyle;
+    set(patch);
+    const prefs = readerPrefsSnapshot(get());
+    const write = readerPrefsWrites.then(async () => {
+      const saved = await writeStoredReaderPrefs(prefs);
+      if (readerPrefsWrites !== write) {
+        if (saved) lastSavedStyle = prefs.voiceOrbStyle;
+        return;
+      }
+      const fallback = lastSavedStyle;
+      lastSavedStyle = undefined;
+      if (!saved && fallback && prefs.voiceOrbStyle !== fallback) {
+        set({ voiceOrbStyle: fallback });
+        pushToast('语音球样式未能保存，请检查设备存储空间。', 'warning');
+      }
+    });
+    readerPrefsWrites = write;
+    return write;
   };
 
   // Commit the full note collection once per edit. A quota failure must keep
@@ -7738,6 +7816,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     async refreshAll(date) {
       const capturedEpoch = datasetEpoch;
+      const pendingPrefs = readerPrefsWrites;
       const services = getServices();
       lastObservedWallDate = resolveTodayLocalDate();
       if (date !== undefined) {
@@ -7793,7 +7872,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         services.settings.getChannelDiagnostics(),
         services.bookSource.listBookSources(),
         readStoredReadingProgress(),
-        readStoredReaderPrefs(),
+        pendingPrefs.then(readStoredReaderPrefs),
         readStoredReadingNotes(),
         readStoredFavoriteReplies(),
         readStoredUserInterests(),
@@ -7834,26 +7913,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         storedFavoriteReplies !== null
           ? storedFavoriteReplies
           : currentState.favoriteReplies;
-      const hydratedReaderFontSize =
-        storedReaderPrefs !== null
-          ? storedReaderPrefs.readerFontSize
-          : currentState.readerFontSize;
-      const hydratedReaderNightMode =
-        storedReaderPrefs !== null
-          ? storedReaderPrefs.readerNightMode
-          : currentState.readerNightMode;
-      const hydratedShowGrowthWidgets =
-        storedReaderPrefs !== null
-          ? storedReaderPrefs.showGrowthWidgets
-          : currentState.showGrowthWidgets;
-      const hydratedReaderLineHeight =
-        storedReaderPrefs !== null
-          ? storedReaderPrefs.readerLineHeight
-          : currentState.readerLineHeight;
-      const hydratedReaderFontFamily =
-        storedReaderPrefs !== null
-          ? storedReaderPrefs.readerFontFamily
-          : currentState.readerFontFamily;
       const hydratedUserInterests =
         storedUserInterests !== null
           ? storedUserInterests.interests
@@ -7905,11 +7964,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         favoriteReplies: hydratedFavoriteReplies,
         knowledgeItems,
         readingProgressByBook: hydratedReadingProgress,
-        readerFontSize: hydratedReaderFontSize,
-        readerNightMode: hydratedReaderNightMode,
-        showGrowthWidgets: hydratedShowGrowthWidgets,
-        readerLineHeight: hydratedReaderLineHeight,
-        readerFontFamily: hydratedReaderFontFamily,
+        ...(pendingPrefs === readerPrefsWrites ? storedReaderPrefs : null),
         readingNotes: hydratedReadingNotes,
         userInterests: hydratedUserInterests,
         hasCompletedInterestOnboarding: hydratedCompletedInterestOnboarding,
@@ -8714,69 +8769,28 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       await writeStoredReadingProgress(nextMapToPersist);
     },
 
-    async setReaderFontSize(size) {
-      const clamped = clampReaderFontSize(size);
-      set({ readerFontSize: clamped });
-      const latest = get();
-      await writeStoredReaderPrefs({
-        readerFontSize: clamped,
-        readerNightMode: latest.readerNightMode,
-        showGrowthWidgets: latest.showGrowthWidgets,
-        readerLineHeight: latest.readerLineHeight,
-        readerFontFamily: latest.readerFontFamily,
-      });
+    setReaderFontSize(size) {
+      return updateReaderPrefs({ readerFontSize: clampReaderFontSize(size) });
     },
 
-    async toggleReaderNightMode() {
-      const nextMode = !get().readerNightMode;
-      set({ readerNightMode: nextMode });
-      const latest = get();
-      await writeStoredReaderPrefs({
-        readerFontSize: latest.readerFontSize,
-        readerNightMode: nextMode,
-        showGrowthWidgets: latest.showGrowthWidgets,
-        readerLineHeight: latest.readerLineHeight,
-        readerFontFamily: latest.readerFontFamily,
-      });
+    toggleReaderNightMode() {
+      return updateReaderPrefs({ readerNightMode: !get().readerNightMode });
     },
 
-    async setShowGrowthWidgets(visible) {
-      const nextVisible = Boolean(visible);
-      set({ showGrowthWidgets: nextVisible });
-      const latest = get();
-      await writeStoredReaderPrefs({
-        readerFontSize: latest.readerFontSize,
-        readerNightMode: latest.readerNightMode,
-        showGrowthWidgets: nextVisible,
-        readerLineHeight: latest.readerLineHeight,
-        readerFontFamily: latest.readerFontFamily,
-      });
+    setShowGrowthWidgets(visible) {
+      return updateReaderPrefs({ showGrowthWidgets: Boolean(visible) });
     },
 
-    async setReaderLineHeight(preset) {
-      const normalized = normalizeReaderLineHeight(preset);
-      set({ readerLineHeight: normalized });
-      const latest = get();
-      await writeStoredReaderPrefs({
-        readerFontSize: latest.readerFontSize,
-        readerNightMode: latest.readerNightMode,
-        showGrowthWidgets: latest.showGrowthWidgets,
-        readerLineHeight: normalized,
-        readerFontFamily: latest.readerFontFamily,
-      });
+    setVoiceOrbStyle(style) {
+      return updateReaderPrefs({ voiceOrbStyle: VoiceOrbStylePreferenceSchema.parse(style) });
     },
 
-    async setReaderFontFamily(preset) {
-      const normalized = normalizeReaderFontFamily(preset);
-      set({ readerFontFamily: normalized });
-      const latest = get();
-      await writeStoredReaderPrefs({
-        readerFontSize: latest.readerFontSize,
-        readerNightMode: latest.readerNightMode,
-        showGrowthWidgets: latest.showGrowthWidgets,
-        readerLineHeight: latest.readerLineHeight,
-        readerFontFamily: normalized,
-      });
+    setReaderLineHeight(preset) {
+      return updateReaderPrefs({ readerLineHeight: normalizeReaderLineHeight(preset) });
+    },
+
+    setReaderFontFamily(preset) {
+      return updateReaderPrefs({ readerFontFamily: normalizeReaderFontFamily(preset) });
     },
 
     setPendingPracticePassage(item) {
@@ -15031,7 +15045,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     async exportBackup(options) {
-      await noteWrites;
+      await Promise.all([noteWrites, readerPrefsWrites]);
       const state = get();
       const [storedPrefs, dbItems] = await Promise.all([
         readStoredReaderPrefs(),
@@ -15126,6 +15140,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         state.readerFontSize !== DEFAULT_READER_FONT_SIZE ||
         state.readerNightMode !== false ||
         state.showGrowthWidgets !== true ||
+        state.voiceOrbStyle !== DEFAULT_VOICE_ORB_STYLE ||
         state.readerLineHeight !== DEFAULT_READER_LINE_HEIGHT ||
         state.readerFontFamily !== DEFAULT_READER_FONT_FAMILY;
 
@@ -15141,17 +15156,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         readingProgressByBook,
         readingNotes,
         favoriteReplies,
-        ...(hasCustomizedReaderPrefs
-          ? {
-              readerPreferences: {
-                readerFontSize: clampReaderFontSize(state.readerFontSize),
-                readerNightMode: state.readerNightMode === true,
-                showGrowthWidgets: state.showGrowthWidgets !== false,
-                readerLineHeight: normalizeReaderLineHeight(state.readerLineHeight),
-                readerFontFamily: normalizeReaderFontFamily(state.readerFontFamily),
-              },
-            }
-          : {}),
+        ...(hasCustomizedReaderPrefs ? { readerPreferences: readerPrefsSnapshot(state) } : {}),
         ...(safeUserInterestsForBackup.length > 0
           ? { userInterests: safeUserInterestsForBackup }
           : {}),
@@ -15505,6 +15510,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       pendingVoiceClipDiscardSeq += 1;
       bookSourceTestSeq += 1;
       bookSourceCatalogLoadSeq += 1;
+      bookSourceCatalogRequests.clear();
       bookDownloadRunSeq += 1;
       previousStudyQueueForUndo = null;
       skippedDueReviewIds = [];
@@ -15651,6 +15657,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         bookSourceDownloadStage: 'idle',
         bookSourceError: null,
         bookSourceLoading: false,
+        bookSourceLoadingMore: false,
+        bookSourceCatalogStatusById: {},
       });
 
       // 3. 执行原子备份写入；无论成功或失败均确保内存态与当前数据库 100% 一致，绝不混用两套状态
@@ -15710,11 +15718,13 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           const restoredPrefs = res.readingState.readerPreferences;
           let restoredPrefsPatch: Partial<StoredReaderPreferences> = {};
           if (restoredPrefs) {
+            await readerPrefsWrites;
             const curPrefs = get();
             const fullPrefs: StoredReaderPreferences = {
               readerFontSize: clampReaderFontSize(restoredPrefs.readerFontSize),
               readerNightMode: restoredPrefs.readerNightMode === true,
               showGrowthWidgets: restoredPrefs.showGrowthWidgets !== false,
+              voiceOrbStyle: restoredPrefs.voiceOrbStyle ?? curPrefs.voiceOrbStyle,
               readerLineHeight:
                 restoredPrefs.readerLineHeight !== undefined
                   ? normalizeReaderLineHeight(restoredPrefs.readerLineHeight)
@@ -15829,6 +15839,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     selectBookSource(sourceId) {
       const nextId = sourceId?.trim() || null;
+      if (nextId !== get().activeBookSourceId) bookSourceSelectionSeq += 1;
       set({
         activeBookSourceId: nextId,
         bookSourceError: null,
@@ -15859,16 +15870,18 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
       if (shouldInvalidateCatalogCache && targetId) {
         bookSourceCatalogLoadSeq += 1;
+        bookSourceCatalogRequests.delete(targetId);
         clearPrivateBookCoverCacheForSource(targetId);
         set((state) => {
-          if (!state.bookSourceCatalogs[targetId]) {
-            return { bookSourceLoading: true, bookSourceError: null };
-          }
           const nextCatalogs = { ...state.bookSourceCatalogs };
           delete nextCatalogs[targetId];
+          const statuses = { ...state.bookSourceCatalogStatusById };
+          delete statuses[targetId];
           return {
             bookSourceCatalogs: nextCatalogs,
+            bookSourceCatalogStatusById: statuses,
             bookSourceLoading: true,
+            bookSourceLoadingMore: Object.values(statuses).some((status) => status.loadingMore),
             bookSourceError: null,
           };
         });
@@ -15986,7 +15999,17 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
       // v5.3：删除入口即递增书源配置版本号，立刻丢弃在途私有封面请求的迟到写入
       bumpBookSourceConfigVersion(cleanId);
-      set({ bookSourceLoading: true, bookSourceError: null });
+      bookSourceCatalogRequests.delete(cleanId);
+      set((state) => {
+        const statuses = { ...state.bookSourceCatalogStatusById };
+        delete statuses[cleanId];
+        return {
+          bookSourceCatalogStatusById: statuses,
+          bookSourceLoading: true,
+          bookSourceLoadingMore: Object.values(statuses).some((status) => status.loadingMore),
+          bookSourceError: null,
+        };
+      });
       try {
         if (get().bookDownloadProgress?.sourceId === cleanId) {
           bookDownloadRunSeq += 1;
@@ -16089,140 +16112,124 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         set({ bookSourceError: msg, bookSourceLoading: false });
         return null;
       }
-      const capturedEpoch = datasetEpoch;
-      const initialSource =
-        get().bookSources.find((s) => s.id === targetId) ?? null;
-      const expectedCatalogUrl = initialSource?.catalogUrl ?? null;
-      const loadSeq = (bookSourceCatalogLoadSeq += 1);
-
-      const isCatalogLoadStillValid = (): boolean => {
-        if (capturedEpoch !== datasetEpoch) {
-          return false;
+      const initialSource = get().bookSources.find((s) => s.id === targetId);
+      if (!initialSource) return null;
+      const scope = getBookSourceCatalogRequestScope(initialSource);
+      const pending = bookSourceCatalogRequests.get(targetId);
+      if (pending && isCurrentBookSourceCatalogScope(pending, initialSource)) {
+        if (!options?.forceRefresh && pending.kind === 'page') return (await pending.load)?.catalog ?? null;
+        if (pending.kind !== 'page' && (!options?.forceRefresh || pending.kind === 'refresh')) {
+          return pending.load;
         }
-        const latestSource =
-          get().bookSources.find((s) => s.id === targetId) ?? null;
-        if (!latestSource) {
-          return false;
-        }
-        if (
-          expectedCatalogUrl !== null &&
-          latestSource.catalogUrl !== expectedCatalogUrl
-        ) {
-          return false;
-        }
-        return true;
-      };
-
-      set({ bookSourceLoading: true, bookSourceError: null });
-      try {
-        const res = await getServices().bookSource.loadCatalog(
-          targetId,
-          options
-        );
-        const refreshedSources =
-          await getServices().bookSource.listBookSources();
-
-        const refreshedTarget =
-          refreshedSources.find((s) => s.id === targetId) ?? null;
-        if (
-          !isCatalogLoadStillValid() ||
-          !refreshedTarget ||
-          (expectedCatalogUrl !== null &&
-            refreshedTarget.catalogUrl !== expectedCatalogUrl)
-        ) {
-          if (loadSeq === bookSourceCatalogLoadSeq) {
-            set({ bookSourceLoading: false });
-          }
-          return null;
-        }
-
-        const entry: BookSourceCatalogEntry = {
-          catalog: res.catalog,
-          fetchedAt: res.fetchedAt,
-          fromCache: res.fromCache,
-          ...(res.warning !== undefined ? { warning: res.warning } : {}),
-        };
-        set((state) => {
-          const liveTarget =
-            state.bookSources.find((s) => s.id === targetId) ?? null;
-          if (
-            capturedEpoch !== datasetEpoch ||
-            !liveTarget ||
-            (expectedCatalogUrl !== null &&
-              liveTarget.catalogUrl !== expectedCatalogUrl)
-          ) {
-            return loadSeq === bookSourceCatalogLoadSeq
-              ? { bookSourceLoading: false }
-              : {};
-          }
-          const nextCatalogs = {
-            ...state.bookSourceCatalogs,
-            [targetId]: entry,
-          };
-          const nextCoversBySource = {
-            ...state.bookSourceCoversBySourceId,
-            [targetId]: res.coversIndex ?? null,
-          };
-          const allItems =
-            allKnowledgeItemsSnapshot.length > 0
-              ? allKnowledgeItemsSnapshot
-              : state.knowledgeItems;
-          const libraryPatch =
-            allItems.length > 0
-              ? deriveLibraryState(
-                  allItems,
-                  state.todayDate,
-                  state.lastStudiedCardId,
-                  state.favoriteReplies.length,
-                  state.readingProgressByBook,
-                  state.bookCoversByBookId,
-                  {
-                    bookSources: refreshedSources,
-                    bookSourceCatalogs: nextCatalogs,
-                    bookSourceCoversBySourceId: nextCoversBySource,
-                  }
-                )
-              : {};
-          return {
-            bookSources: refreshedSources,
-            activeBookSourceId: resolveActiveBookSourceId(
-              refreshedSources,
-              state.activeBookSourceId,
-              state.activeBookSourceId ? undefined : targetId
-            ),
-            bookSourceCatalogs: nextCatalogs,
-            bookSourceCoversBySourceId: nextCoversBySource,
-            ...libraryPatch,
-            bookSourceError: null,
-            ...(loadSeq === bookSourceCatalogLoadSeq
-              ? { bookSourceLoading: false }
-              : {}),
-          };
-        });
-        if (res.warning) {
-          pushToast(res.warning, 'warning');
-        }
-        return res.catalog;
-      } catch (err) {
-        // 若慢请求期间书源已被删除或更换 URL，直接丢弃过期异常，绝不污染新状态
-        if (!isCatalogLoadStillValid()) {
-          if (loadSeq === bookSourceCatalogLoadSeq) {
-            set({ bookSourceLoading: false });
-          }
-          return null;
-        }
-        const safeMsg = sanitizeBookSourceErrorMessage(
-          extractErrorMessage(err)
-        );
-        set({
-          bookSourceError: safeMsg,
-          ...(loadSeq === bookSourceCatalogLoadSeq
-            ? { bookSourceLoading: false }
-            : {}),
-        });
-        pushToast(safeMsg, 'error');
-        return null;
+        await pending.load;
+        const current = get().bookSources.find((s) => s.id === targetId);
+        if (!isCurrentBookSourceCatalogScope(scope, current)) return null;
+        return get().loadBookSourceCatalog(targetId, options);
       }
+      const loadSeq = (bookSourceCatalogLoadSeq += 1);
+      const selectionSeq = bookSourceSelectionSeq;
+      const shouldReport = () => loadSeq === bookSourceCatalogLoadSeq && selectionSeq === bookSourceSelectionSeq;
+
+      const run = async () => {
+        let error: string | null = null;
+        try {
+          const res = await getServices().bookSource.loadCatalog(
+            targetId,
+            options
+          );
+          const refreshedSources =
+            await getServices().bookSource.listBookSources();
+
+          const refreshedTarget =
+            refreshedSources.find((s) => s.id === targetId) ?? null;
+          const liveTarget = get().bookSources.find((s) => s.id === targetId);
+          if (!refreshedTarget || !isCurrentBookSourceCatalogScope(scope, refreshedTarget) ||
+              !isCurrentBookSourceCatalogScope(scope, liveTarget)) return null;
+
+          const entry: BookSourceCatalogEntry = {
+            catalog: res.catalog,
+            fetchedAt: res.fetchedAt,
+            fromCache: res.fromCache,
+            ...(res.warning !== undefined ? { warning: res.warning } : {}),
+          };
+          set((state) => {
+            const updatedSources = state.bookSources.map((source) => source.id === targetId ? refreshedTarget : source);
+            const nextCatalogs = {
+              ...state.bookSourceCatalogs,
+              [targetId]: entry,
+            };
+            const nextCoversBySource = {
+              ...state.bookSourceCoversBySourceId,
+              [targetId]: res.coversIndex ?? null,
+            };
+            const allItems =
+              allKnowledgeItemsSnapshot.length > 0
+                ? allKnowledgeItemsSnapshot
+                : state.knowledgeItems;
+            const libraryPatch =
+              allItems.length > 0
+                ? deriveLibraryState(
+                    allItems,
+                    state.todayDate,
+                    state.lastStudiedCardId,
+                    state.favoriteReplies.length,
+                    state.readingProgressByBook,
+                    state.bookCoversByBookId,
+                    {
+                      bookSources: updatedSources,
+                      bookSourceCatalogs: nextCatalogs,
+                      bookSourceCoversBySourceId: nextCoversBySource,
+                    }
+                  )
+                : {};
+            return {
+              bookSources: updatedSources,
+              activeBookSourceId: resolveActiveBookSourceId(
+                updatedSources,
+                state.activeBookSourceId,
+                state.activeBookSourceId ? undefined : targetId
+              ),
+              bookSourceCatalogs: nextCatalogs,
+              bookSourceCoversBySourceId: nextCoversBySource,
+              ...libraryPatch,
+            };
+          });
+          if (res.warning && shouldReport()) {
+            pushToast(res.warning, 'warning');
+          }
+          return res.catalog;
+        } catch (err) {
+          const liveTarget = get().bookSources.find((s) => s.id === targetId);
+          if (isCurrentBookSourceCatalogScope(scope, liveTarget)) {
+            error = sanitizeBookSourceErrorMessage(extractErrorMessage(err));
+            if (shouldReport()) pushToast(error, 'error');
+          }
+          return null;
+        } finally {
+          if (bookSourceCatalogRequests.get(targetId)?.load === load) {
+            bookSourceCatalogRequests.delete(targetId);
+            set((state) => ({
+              bookSourceCatalogStatusById: {
+                ...state.bookSourceCatalogStatusById,
+                [targetId]: { loading: false, loadingMore: false, error },
+              },
+              ...(shouldReport() ? { bookSourceError: error } : {}),
+              ...(loadSeq === bookSourceCatalogLoadSeq ? { bookSourceLoading: false } : {}),
+            }));
+          }
+        }
+      };
+      const load = Promise.resolve().then(run);
+      bookSourceCatalogRequests.set(targetId, { ...scope, kind: options?.forceRefresh ? 'refresh' : 'load', load });
+      set((state) => ({
+        bookSourceLoading: true,
+        bookSourceError: null,
+        bookSourceCatalogStatusById: {
+          ...state.bookSourceCatalogStatusById,
+          [targetId]: { loading: true, loadingMore: false, error: null },
+        },
+      }));
+      return load;
     },
 
     async loadMoreBookSourceCatalog(sourceId) {
@@ -16231,69 +16238,87 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         get().activeBookSourceId ||
         get().bookSources.find((s) => s.enabled)?.id ||
         null;
-      if (!targetId) {
-        return null;
+      if (!targetId) return null;
+      const initialSource = get().bookSources.find((s) => s.id === targetId);
+      if (!initialSource) return null;
+      const pending = bookSourceCatalogRequests.get(targetId);
+      if (pending && isCurrentBookSourceCatalogScope(pending, initialSource)) {
+        return pending.kind === 'page' ? pending.load : null;
       }
-      if (get().bookSourceLoadingMore) {
-        return null;
-      }
-      const capturedEpoch = datasetEpoch;
-      const initialSource =
-        get().bookSources.find((s) => s.id === targetId) ?? null;
-      const expectedCatalogUrl = initialSource?.catalogUrl ?? null;
+      const scope = getBookSourceCatalogRequestScope(initialSource);
+      const selectionSeq = bookSourceSelectionSeq;
+      const loadSeq = bookSourceCatalogLoadSeq;
+      const shouldReport = () => selectionSeq === bookSourceSelectionSeq &&
+        loadSeq === bookSourceCatalogLoadSeq && get().activeBookSourceId === targetId;
 
-      set({ bookSourceLoadingMore: true, bookSourceError: null });
-      try {
-        const res = await getServices().bookSource.loadMoreCatalog(targetId);
-        const refreshedSources =
-          await getServices().bookSource.listBookSources();
-        const latestTarget =
-          refreshedSources.find((s) => s.id === targetId) ?? null;
-        if (
-          capturedEpoch !== datasetEpoch ||
-          !latestTarget ||
-          (expectedCatalogUrl !== null &&
-            latestTarget.catalogUrl !== expectedCatalogUrl)
-        ) {
-          set({ bookSourceLoadingMore: false });
+      const run = async () => {
+        let error: string | null = null;
+        try {
+          const res = await getServices().bookSource.loadMoreCatalog(targetId);
+          const refreshedSources = await getServices().bookSource.listBookSources();
+          const refreshedTarget = refreshedSources.find((s) => s.id === targetId);
+          const liveTarget = get().bookSources.find((s) => s.id === targetId);
+          if (!refreshedTarget || !isCurrentBookSourceCatalogScope(scope, refreshedTarget) ||
+              !isCurrentBookSourceCatalogScope(scope, liveTarget)) return null;
+
+          const entry: BookSourceCatalogEntry = {
+            catalog: res.catalog,
+            fetchedAt: res.fetchedAt,
+            fromCache: false,
+          };
+          set((state) => ({
+            bookSources: state.bookSources.map((source) => source.id === targetId ? refreshedTarget : source),
+            bookSourceCatalogs: { ...state.bookSourceCatalogs, [targetId]: entry },
+          }));
+          if (shouldReport()) {
+            if (res.addedCount > 0) {
+              if (initialSource.mediaKind !== 'comic' && !isComicProtocol(res.catalog.protocol)) {
+                pushToast(`已追加 ${res.addedCount} 项（共 ${res.catalog.books.length} 项）`, 'success');
+              }
+            } else {
+              pushToast(res.hasMore ? '当前页没有新增内容，可以继续加载' : '已到达该来源目录末尾', 'info');
+            }
+          }
+          return {
+            catalog: res.catalog,
+            addedCount: res.addedCount,
+            hasMore: res.hasMore,
+          };
+        } catch (err) {
+          const liveTarget = get().bookSources.find((s) => s.id === targetId);
+          if (isCurrentBookSourceCatalogScope(scope, liveTarget)) {
+            error = sanitizeBookSourceErrorMessage(extractErrorMessage(err));
+            if (shouldReport()) pushToast(error, 'error');
+          }
           return null;
+        } finally {
+          if (bookSourceCatalogRequests.get(targetId)?.load === load) {
+            bookSourceCatalogRequests.delete(targetId);
+            set((state) => {
+              const statuses = {
+                ...state.bookSourceCatalogStatusById,
+                [targetId]: { loading: false, loadingMore: false, error },
+              };
+              return {
+                bookSourceCatalogStatusById: statuses,
+                bookSourceLoadingMore: Object.values(statuses).some((status) => status.loadingMore),
+                ...(shouldReport() ? { bookSourceError: error } : {}),
+              };
+            });
+          }
         }
-
-        const entry: BookSourceCatalogEntry = {
-          catalog: res.catalog,
-          fetchedAt: res.fetchedAt,
-          fromCache: false,
-        };
-        set((state) => ({
-          bookSources: refreshedSources,
-          bookSourceCatalogs: {
-            ...state.bookSourceCatalogs,
-            [targetId]: entry,
-          },
-          bookSourceLoadingMore: false,
-          bookSourceError: null,
-        }));
-        if (res.addedCount > 0) {
-          pushToast(
-            `已追加 ${res.addedCount} 本书目（当前共 ${res.catalog.books.length} 本）`,
-            'success'
-          );
-        } else {
-          pushToast('已到达该书源目录末尾', 'info');
-        }
-        return {
-          catalog: res.catalog,
-          addedCount: res.addedCount,
-          hasMore: res.hasMore,
-        };
-      } catch (err) {
-        const safeMsg = sanitizeBookSourceErrorMessage(
-          extractErrorMessage(err)
-        );
-        set({ bookSourceLoadingMore: false, bookSourceError: safeMsg });
-        pushToast(safeMsg, 'error');
-        return null;
-      }
+      };
+      const load = Promise.resolve().then(run);
+      bookSourceCatalogRequests.set(targetId, { ...scope, kind: 'page', load });
+      set((state) => ({
+        bookSourceLoadingMore: true,
+        bookSourceError: null,
+        bookSourceCatalogStatusById: {
+          ...state.bookSourceCatalogStatusById,
+          [targetId]: { loading: false, loadingMore: true, error: null },
+        },
+      }));
+      return load;
     },
 
     async searchBookSourceRemote(sourceId, query) {
@@ -18381,6 +18406,7 @@ export function resetAppStoreForTests(): void {
   pendingVoiceClipDiscardSeq += 1;
   bookSourceTestSeq += 1;
   bookSourceCatalogLoadSeq += 1;
+  bookSourceCatalogRequests.clear();
   bookDownloadRunSeq += 1;
   allKnowledgeItemsSnapshot = [];
   lastObservedWallDate = resolveTodayLocalDate();

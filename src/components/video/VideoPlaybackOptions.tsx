@@ -1,0 +1,583 @@
+import React, { useState } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import Svg, { Path } from 'react-native-svg';
+import { ClockIcon } from '../Icons';
+import { useVideoGlassTokens } from './videoFrostedTheme';
+
+type SleepTimer = 'off' | 'end_of_episode' | '30m' | '60m';
+type AspectMode = 'contain' | 'cover';
+
+export interface VideoPlaybackOptionsProps {
+  isLive: boolean;
+  showEpisodeControls?: boolean;
+  autoNext: boolean;
+  onAutoNext: (enabled: boolean) => void;
+  aspectMode: AspectMode;
+  onAspectMode: (mode: AspectMode) => void;
+  skipIntroSec: number;
+  skipOutroSec: number;
+  onSkipIntro: (sec: number) => void;
+  onSkipOutro: (sec: number) => void;
+  sleepTimer: SleepTimer;
+  sleepRemainingMin: number | null;
+  onSleepTimer: (timer: SleepTimer) => void;
+  getTime: () => { currentSec: number; durationSec: number };
+  onTogglePip?: () => void;
+  pipActive?: boolean;
+  /** 'popover' = 桌面底栏悬浮微窗；'cinema' = 深色视频侧栏；'sheet' = 移动端磨砂抽屉 */
+  surfaceTone?: 'popover' | 'cinema' | 'sheet';
+}
+
+const INTRO_PRESETS = [0, 60, 90, 120] as const;
+const OUTRO_PRESETS = [0, 90, 115, 150] as const;
+const TIMER_OPTIONS: readonly { key: SleepTimer; label: string; short: string }[] = [
+  { key: 'off', label: '关闭', short: '关闭' },
+  { key: 'end_of_episode', label: '播完本集', short: '本集' },
+  { key: '30m', label: '30 分钟', short: '30分' },
+  { key: '60m', label: '60 分钟', short: '60分' },
+];
+
+const PIP_ICON = 'M8 19H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v2M11 12h11v8H11Z';
+
+function skipDisplay(sec: number): string {
+  return sec > 0 ? `${sec} 秒` : '关闭';
+}
+
+export function VideoPlaybackOptions({
+  isLive,
+  showEpisodeControls = true,
+  autoNext,
+  onAutoNext,
+  aspectMode,
+  onAspectMode,
+  skipIntroSec,
+  skipOutroSec,
+  onSkipIntro,
+  onSkipOutro,
+  sleepTimer,
+  sleepRemainingMin,
+  onSleepTimer,
+  getTime,
+  onTogglePip,
+  pipActive,
+  surfaceTone = 'popover',
+}: VideoPlaybackOptionsProps): React.JSX.Element {
+  const glass = useVideoGlassTokens();
+  const [introHint, setIntroHint] = useState('');
+  const [outroHint, setOutroHint] = useState('');
+  const series = !isLive && showEpisodeControls;
+  const isSheet = surfaceTone === 'sheet';
+  const isPopover = surfaceTone === 'popover';
+
+  const palette = isSheet
+    ? {
+        ink: glass.ink,
+        ink2: glass.ink2,
+        muted: glass.muted,
+        cardBg: glass.cardBg,
+        recessedBg: glass.recessedBg,
+        border: glass.border,
+        segActiveBg: glass.segActiveBg,
+        segActiveInk: glass.segActiveInk,
+        segActiveShadow: glass.segActiveShadow,
+        accent: glass.accent,
+        accentBright: glass.accentBright,
+        accentSoft: glass.accentSoft,
+        accentBorder: glass.accentBorder,
+        amber: glass.amber,
+        amberSoft: glass.amberSoft,
+        trackOff: glass.track,
+      }
+    : {
+        ink: '#F2F7F5',
+        ink2: '#D4E0DC',
+        muted: '#9FB0AA',
+        cardBg: 'rgba(255, 255, 255, 0.08)',
+        recessedBg: 'rgba(0, 0, 0, 0.30)',
+        border: 'rgba(255, 255, 255, 0.12)',
+        segActiveBg: 'rgba(46, 164, 120, 0.90)',
+        segActiveInk: '#FFFFFF',
+        segActiveShadow: '0 2px 8px rgba(46, 164, 120, 0.30)',
+        accent: '#2EA478',
+        accentBright: '#6FF0BC',
+        accentSoft: 'rgba(53, 211, 148, 0.22)',
+        accentBorder: 'rgba(111, 240, 188, 0.54)',
+        amber: '#F4C078',
+        amberSoft: 'rgba(244, 192, 120, 0.20)',
+        trackOff: 'rgba(255, 255, 255, 0.22)',
+      };
+
+  const handleUsePlayhead = (kind: 'intro' | 'outro') => {
+    const { currentSec, durationSec } = getTime();
+    const isIntro = kind === 'intro';
+    const seconds = Math.floor(isIntro ? currentSec : durationSec - currentSec);
+    if (!Number.isFinite(seconds) || seconds < 5 || seconds > 600 || (!isIntro && durationSec <= 90)) {
+      const msg = isIntro
+        ? '请先拖到片头结束处（5 秒至 10 分钟）'
+        : '请先拖到片尾开始处（剩余 5 秒至 10 分钟）';
+      if (isIntro) setIntroHint(msg);
+      else setOutroHint(msg);
+      return;
+    }
+    if (isIntro) {
+      setIntroHint('');
+      onSkipIntro(seconds);
+    } else {
+      setOutroHint('');
+      onSkipOutro(seconds);
+    }
+  };
+
+  const sleepSummary =
+    sleepRemainingMin !== null
+      ? `剩余 ${sleepRemainingMin} 分钟`
+      : TIMER_OPTIONS.find((item) => item.key === sleepTimer)?.label ?? '关闭';
+
+  return (
+    <ScrollView
+      style={styles.scroll}
+      contentContainerStyle={[
+        styles.content,
+        isPopover && styles.contentPopover,
+        isSheet && styles.contentSheet,
+      ]}
+      showsVerticalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+    >
+      {/* 1. 画面比例（悬浮微窗里做成单行紧致样式，抽屉里更舒展） */}
+      <View
+        style={[
+          styles.cardRow,
+          isPopover && styles.cardRowCompact,
+          { backgroundColor: palette.cardBg, borderColor: palette.border },
+        ]}
+      >
+        <Text style={[styles.cardTitle, { color: palette.ink }]}>画面比例</Text>
+        <View
+          style={[
+            styles.aspectInlineTrack,
+            { backgroundColor: palette.recessedBg, borderColor: palette.border },
+          ]}
+        >
+          {(
+            [
+              { key: 'contain', label: '适应' },
+              { key: 'cover', label: '铺满' },
+            ] as const
+          ).map((item) => {
+            const active = aspectMode === item.key;
+            return (
+              <Pressable
+                key={item.key}
+                accessibilityRole="button"
+                accessibilityLabel={item.key === 'contain' ? '适应画面' : '铺满裁切'}
+                accessibilityState={{ selected: active }}
+                onPress={() => onAspectMode(item.key)}
+                style={({ pressed }) => [
+                  styles.aspectInlineBtn,
+                  active && {
+                    backgroundColor: palette.segActiveBg,
+                    ...(Platform.OS === 'web'
+                      ? ({ boxShadow: palette.segActiveShadow } as object)
+                      : null),
+                  },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.segmentedText,
+                    { color: active ? palette.segActiveInk : palette.muted },
+                    active && styles.boldText,
+                  ]}
+                >
+                  {item.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      {/* 2. 自动连播下一集 */}
+      {series ? (
+        <Pressable
+          accessibilityRole="switch"
+          accessibilityLabel="自动播放下一集"
+          accessibilityState={{ checked: autoNext }}
+          onPress={() => onAutoNext(!autoNext)}
+          style={({ pressed }) => [
+            styles.cardRow,
+            isPopover && styles.cardRowCompact,
+            { backgroundColor: palette.cardBg, borderColor: palette.border },
+            pressed && styles.pressed,
+          ]}
+        >
+          <View style={styles.cardCopy}>
+            <Text style={[styles.cardTitle, { color: palette.ink }]}>自动连播下一集</Text>
+            {!isPopover ? (
+              <Text style={[styles.cardSub, { color: palette.muted }]}>片尾倒计时自动衔接下一集</Text>
+            ) : null}
+          </View>
+          <View
+            style={[
+              styles.switchTrack,
+              { backgroundColor: autoNext ? palette.accent : palette.trackOff },
+              autoNext && styles.switchTrackOn,
+            ]}
+          >
+            <View style={styles.switchKnob} />
+          </View>
+        </Pressable>
+      ) : null}
+
+      {/* 3. 跳过片头 */}
+      {!isLive ? (
+        <View
+          style={[
+            styles.cardBlock,
+            isPopover && styles.cardBlockCompact,
+            { backgroundColor: palette.cardBg, borderColor: palette.border },
+          ]}
+        >
+          <View style={styles.cardHeaderRow}>
+            <Text style={[styles.cardTitle, { color: palette.ink }]}>跳过片头</Text>
+            <View style={styles.headerRightGroup}>
+              <Text
+                style={[
+                  styles.valueBadge,
+                  { color: skipIntroSec > 0 ? palette.accentBright : palette.muted },
+                ]}
+              >
+                {skipDisplay(skipIntroSec)}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="用当前时间设为片头"
+                onPress={() => handleUsePlayhead('intro')}
+                style={({ pressed }) => [styles.inlineClockBtn, pressed && styles.pressed]}
+              >
+                <ClockIcon size={12} color={palette.accentBright} />
+                <Text style={[styles.inlineClockText, { color: palette.accentBright }]}>取当前</Text>
+              </Pressable>
+            </View>
+          </View>
+          <View style={styles.chipRow}>
+            {INTRO_PRESETS.map((sec) => {
+              const active = skipIntroSec === sec;
+              return (
+                <Pressable
+                  key={sec}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => {
+                    setIntroHint('');
+                    onSkipIntro(sec);
+                  }}
+                  style={({ pressed }) => [
+                    styles.chip,
+                    isPopover && styles.chipCompact,
+                    {
+                      backgroundColor: active ? palette.accentSoft : palette.recessedBg,
+                      borderColor: active ? palette.accentBorder : 'transparent',
+                    },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.chipText,
+                      { color: active ? palette.accentBright : palette.ink2 },
+                      active && styles.boldText,
+                    ]}
+                  >
+                    {sec === 0 ? '关' : `${sec}s`}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          {introHint ? (
+            <Text accessibilityRole="alert" style={[styles.hintText, { color: palette.amber }]}>
+              {introHint}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* 4. 跳过片尾 */}
+      {series ? (
+        <View
+          style={[
+            styles.cardBlock,
+            isPopover && styles.cardBlockCompact,
+            { backgroundColor: palette.cardBg, borderColor: palette.border },
+          ]}
+        >
+          <View style={styles.cardHeaderRow}>
+            <Text style={[styles.cardTitle, { color: palette.ink }]}>跳过片尾</Text>
+            <View style={styles.headerRightGroup}>
+              <Text
+                style={[
+                  styles.valueBadge,
+                  { color: skipOutroSec > 0 ? palette.amber : palette.muted },
+                ]}
+              >
+                {skipDisplay(skipOutroSec)}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="用剩余时间设为片尾"
+                onPress={() => handleUsePlayhead('outro')}
+                style={({ pressed }) => [styles.inlineClockBtn, pressed && styles.pressed]}
+              >
+                <ClockIcon size={12} color={palette.amber} />
+                <Text style={[styles.inlineClockText, { color: palette.amber }]}>取剩余</Text>
+              </Pressable>
+            </View>
+          </View>
+          <View style={styles.chipRow}>
+            {OUTRO_PRESETS.map((sec) => {
+              const active = skipOutroSec === sec;
+              return (
+                <Pressable
+                  key={sec}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => {
+                    setOutroHint('');
+                    onSkipOutro(sec);
+                  }}
+                  style={({ pressed }) => [
+                    styles.chip,
+                    isPopover && styles.chipCompact,
+                    {
+                      backgroundColor: active ? palette.amberSoft : palette.recessedBg,
+                      borderColor: active ? palette.amber : 'transparent',
+                    },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.chipText,
+                      { color: active ? palette.amber : palette.ink2 },
+                      active && styles.boldText,
+                    ]}
+                  >
+                    {sec === 0 ? '关' : `${sec}s`}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          {outroHint ? (
+            <Text accessibilityRole="alert" style={[styles.hintText, { color: palette.amber }]}>
+              {outroHint}
+            </Text>
+          ) : !autoNext ? (
+            <Text style={[styles.hintText, { color: palette.muted }]}>开启自动连播后生效</Text>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* 5. 定时关闭 */}
+      <View style={styles.section}>
+        <View style={styles.cardHeaderRow}>
+          <Text style={[styles.sectionLabel, { color: palette.muted }]}>定时关闭</Text>
+          <Text
+            style={[
+              styles.valueBadge,
+              { color: sleepTimer !== 'off' ? palette.accentBright : palette.muted },
+            ]}
+          >
+            {sleepSummary}
+          </Text>
+        </View>
+        <View style={styles.timerRow}>
+          {TIMER_OPTIONS.map((opt) => {
+            if (isLive && opt.key === 'end_of_episode') return null;
+            const active = sleepTimer === opt.key;
+            return (
+              <Pressable
+                key={opt.key}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => onSleepTimer(opt.key)}
+                style={({ pressed }) => [
+                  styles.timerBtn,
+                  isPopover && styles.chipCompact,
+                  {
+                    backgroundColor: active ? palette.accentSoft : palette.cardBg,
+                    borderColor: active ? palette.accentBorder : palette.border,
+                  },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.chipText,
+                    { color: active ? palette.accentBright : palette.ink2 },
+                    active && styles.boldText,
+                  ]}
+                >
+                  {isPopover ? opt.short : opt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      {/* 6. 画中画悬浮窗（仅在移动端抽屉/侧栏展示，桌面底栏已有独立图标） */}
+      {onTogglePip && !isPopover ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={pipActive ? '退出画中画' : '开启画中画'}
+          onPress={onTogglePip}
+          style={({ pressed }) => [
+            styles.cardRow,
+            { backgroundColor: palette.cardBg, borderColor: palette.border },
+            pressed && styles.pressed,
+          ]}
+        >
+          <View style={styles.pipLead}>
+            <Svg width={17} height={17} viewBox="0 0 24 24" fill="none">
+              <Path
+                d={PIP_ICON}
+                stroke={pipActive ? palette.accentBright : palette.muted}
+                strokeWidth={1.85}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </Svg>
+            <Text style={[styles.cardTitle, { color: palette.ink }]}>画中画悬浮窗</Text>
+          </View>
+          <Text
+            style={[
+              styles.valueBadge,
+              { color: pipActive ? palette.accentBright : palette.muted },
+            ]}
+          >
+            {pipActive ? '退出' : '开启'}
+          </Text>
+        </Pressable>
+      ) : null}
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  scroll: { flexGrow: 0 },
+  content: { paddingHorizontal: 14, paddingTop: 10, paddingBottom: 16, gap: 10 },
+  contentPopover: { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 2, gap: 8 },
+  contentSheet: { paddingHorizontal: 0, paddingTop: 2, paddingBottom: 8, gap: 10 },
+  section: { gap: 6 },
+  sectionLabel: { fontSize: 11.5, fontWeight: '600' },
+  aspectInlineTrack: {
+    flexDirection: 'row',
+    borderRadius: 9,
+    borderWidth: 1,
+    padding: 2,
+    gap: 2,
+  },
+  aspectInlineBtn: {
+    paddingHorizontal: 11,
+    height: 26,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  segmentedText: { fontSize: 11.5, fontWeight: '600' },
+  boldText: { fontWeight: '700' },
+  cardRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  cardRowCompact: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 11,
+  },
+  cardCopy: { flex: 1, minWidth: 0, gap: 2 },
+  cardTitle: { fontSize: 12.5, fontWeight: '600' },
+  cardSub: { fontSize: 11 },
+  cardBlock: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+    gap: 8,
+  },
+  cardBlockCompact: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 11,
+    gap: 6,
+  },
+  cardHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  headerRightGroup: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  inlineClockBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  inlineClockText: { fontSize: 11, fontWeight: '600' },
+  valueBadge: { fontSize: 11.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  switchTrack: {
+    width: 36,
+    height: 20,
+    borderRadius: 999,
+    padding: 2,
+    justifyContent: 'center',
+  },
+  switchTrackOn: { alignItems: 'flex-end' },
+  switchKnob: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: '#FFFFFF',
+  },
+  chipRow: { flexDirection: 'row', gap: 5 },
+  chip: {
+    flex: 1,
+    minWidth: 0,
+    height: 30,
+    borderRadius: 9,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+  },
+  chipCompact: { height: 27, borderRadius: 8 },
+  chipText: { fontSize: 11.5, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  hintText: { fontSize: 11, lineHeight: 15, textAlign: 'center' },
+  timerRow: { flexDirection: 'row', gap: 5 },
+  timerBtn: {
+    flex: 1,
+    minWidth: 0,
+    height: 31,
+    borderRadius: 9,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+  },
+  pipLead: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 },
+  pressed: { opacity: 0.72 },
+});

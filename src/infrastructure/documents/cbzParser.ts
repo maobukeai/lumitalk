@@ -291,16 +291,47 @@ function normalizeFolderChapterTitle(dirPath: string, fallbackIndex: number): st
   return parts[parts.length - 1] || `第 ${fallbackIndex} 话`;
 }
 
+interface ComicZipHelpers {
+  parseZipEntries: (data: Uint8Array) => ZipEntry[];
+  extractZipEntryBytes: (data: Uint8Array, entry: ZipEntry) => Promise<Uint8Array>;
+}
+
+function listComicImageEntries(entries: ZipEntry[]): ZipEntry[] {
+  return entries.filter((entry) => !isIgnorableArchivePath(entry.fileName) && detectImageMimeFromName(entry.fileName))
+    .sort((a, b) => NATURAL_COLLATOR.compare(a.fileName.replace(/\\/g, '/'), b.fileName.replace(/\\/g, '/')));
+}
+
+export async function extractCbzPreview(bytes: Uint8Array, zipHelpers: ComicZipHelpers): Promise<{
+  bytes: Uint8Array;
+  mimeType: string;
+  totalPages: number;
+}> {
+  const entries = listComicImageEntries(zipHelpers.parseZipEntries(bytes));
+  for (const entry of entries.slice(0, MAX_CBZ_PAGES)) {
+    if (entry.uncompressedSize > MAX_SINGLE_IMAGE_BYTES) continue;
+    const mimeType = detectImageMimeFromName(entry.fileName)!;
+    let image: Uint8Array;
+    try {
+      image = await zipHelpers.extractZipEntryBytes(bytes, entry);
+    } catch {
+      continue;
+    }
+    const valid = readImageDimensions(image, mimeType) ?? (
+      mimeType === 'image/bmp' ? image[0] === 0x42 && image[1] === 0x4d :
+      mimeType === 'image/avif' && image[4] === 0x66 && image[5] === 0x74 && image[6] === 0x79 && image[7] === 0x70
+    );
+    if (valid) return { bytes: image, mimeType, totalPages: entries.length };
+  }
+  throw new Error('CBZ 文件中没有可预览的图片页。');
+}
+
 /**
  * 解析 `.cbz` / `.zip` 漫画归档字节流。
  */
 export async function parseCbzArchiveBytes(
   bytes: Uint8Array,
   fileName: string,
-  zipHelpers: {
-    parseZipEntries: (data: Uint8Array) => ZipEntry[];
-    extractZipEntryBytes: (data: Uint8Array, entry: ZipEntry) => Promise<Uint8Array>;
-  }
+  zipHelpers: ComicZipHelpers,
 ): Promise<ParsedComicArchiveResult> {
   const warnings: string[] = [];
   const entries = zipHelpers.parseZipEntries(bytes);
@@ -322,17 +353,7 @@ export async function parseCbzArchiveBytes(
     }
   }
 
-  const imageEntries = entries
-    .filter((entry) => {
-      if (isIgnorableArchivePath(entry.fileName)) return false;
-      return detectImageMimeFromName(entry.fileName) !== null;
-    })
-    .sort((a, b) =>
-      NATURAL_COLLATOR.compare(
-        a.fileName.replace(/\\/g, '/'),
-        b.fileName.replace(/\\/g, '/')
-      )
-    );
+  const imageEntries = listComicImageEntries(entries);
 
   if (imageEntries.length === 0) {
     throw new Error('CBZ 压缩包中未发现可显示的图片页（支持 JPG / PNG / WebP / GIF）。');

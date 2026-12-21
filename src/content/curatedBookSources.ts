@@ -8,6 +8,13 @@
  */
 
 import type { BookSourceAuthType, BookSourceMediaKind } from '../domain/types';
+import { getVerifiedIptvChannels } from '../infrastructure/video/verifiedIptvChannels';
+import { getVideoResolutionTier, type VideoSourceResolution } from '../infrastructure/video/videoResolution';
+import {
+  MANGADEX_KOREAN_ADULT_CATALOG_URL,
+  MANGADEX_MANHUA_CATALOG_URL,
+  resolveManagedMangaDexCatalogUrl,
+} from './managedMangaDexCatalogs';
 
 export type CuratedSourceCategoryId =
   | 'zh_lightnovel'
@@ -15,12 +22,14 @@ export type CuratedSourceCategoryId =
   | 'open_academic'
   | 'book_adult'
   | 'self_hosted_book'
+  | 'comic_mainland'
   | 'comic_cn_global'
   | 'comic_webstrip'
   | 'comic_adult'
   | 'self_hosted_comic'
   | 'video_live_tv'
   | 'video_cn_vod'
+  | 'video_cn_animation'
   | 'video_adult'
   | 'self_hosted_video';
 
@@ -28,6 +37,8 @@ export type CuratedSourceAdapterStatus =
   | 'ready'
   | 'template'
   | 'preview_only';
+
+export type { VideoSourceResolution } from '../infrastructure/video/videoResolution';
 
 export interface CuratedSourcePreset {
   readonly id: string;
@@ -41,8 +52,11 @@ export interface CuratedSourcePreset {
   readonly protocolLabel: string;
   readonly language: 'zh' | 'en' | 'ja' | 'fr' | 'multi';
   readonly adapterStatus: CuratedSourceAdapterStatus;
+  readonly showInMarket?: boolean;
   readonly videoProtocol?: 'mac_cms' | 'm3u_iptv';
   readonly videoQuality?: 'hd' | 'premium';
+  /** Resolutions observed on sample tracks. Individual episodes and lines can vary. */
+  readonly videoResolutions?: readonly VideoSourceResolution[];
   readonly adult?: boolean;
   readonly description: string;
   readonly tags: readonly string[];
@@ -258,8 +272,8 @@ export const CURATED_BOOK_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
     authType: 'none',
     protocolLabel: 'OPDS 1.2 · EPUB',
     language: 'zh',
-    adapterStatus: 'ready',
-    description: '按读者推荐票排序，支持翻页与关键词检索。部分全卷 EPUB 文件较大。',
+    adapterStatus: 'preview_only',
+    description: '推荐榜与其他排行重复较多，抽检为大型全卷 EPUB。',
     tags: ['高分口碑', '简体中文'],
   },
   {
@@ -273,8 +287,8 @@ export const CURATED_BOOK_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
     authType: 'none',
     protocolLabel: 'OPDS 1.2 · EPUB',
     language: 'zh',
-    adapterStatus: 'ready',
-    description: '按收藏量排序的轻小说书单。部分全卷 EPUB 文件较大。',
+    adapterStatus: 'preview_only',
+    description: '收藏榜与其他排行重复较多，抽检为大型全卷 EPUB。',
     tags: ['收藏榜', '简体中文'],
   },
   {
@@ -318,9 +332,70 @@ export const CURATED_BOOK_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
     authType: 'none',
     protocolLabel: 'OPDS 1.2 · EPUB',
     language: 'zh',
-    adapterStatus: 'ready',
-    description: '繁体中文轻小说阅读量排行，支持翻页。部分全卷 EPUB 文件较大。',
+    adapterStatus: 'preview_only',
+    description: '累计排行与现有来源重复较多，抽检为大型全卷 EPUB。',
     tags: ['繁体中文', 'EPUB'],
+  },
+  {
+    id: 'wenku8-zh-cn-new-arrivals',
+    mediaKind: 'book',
+    categoryId: 'zh_lightnovel',
+    categoryLabel: '小说',
+    label: '轻小说文库 · 新作入库',
+    name: '轻小说文库 · 新作入库',
+    catalogUrl: 'https://opds.wol.moe/zh_CN/postDate.xml',
+    authType: 'none',
+    protocolLabel: 'OPDS 1.2 · EPUB',
+    language: 'zh',
+    adapterStatus: 'ready',
+    description: '按作品入库时间浏览简体中文轻小说。',
+    tags: ['简体中文', '新作', 'EPUB'],
+  },
+  {
+    id: 'gutenberg-qing-novels',
+    mediaKind: 'book',
+    categoryId: 'zh_lightnovel',
+    categoryLabel: '小说',
+    label: '古腾堡 · 清代小说',
+    name: '古腾堡清代小说',
+    catalogUrl: 'https://www.gutenberg.org/ebooks/subject/4292.opds',
+    authType: 'none',
+    protocolLabel: 'OPDS 1.2 · EPUB',
+    language: 'zh',
+    adapterStatus: 'ready',
+    description: '古腾堡计划按清代小说主题整理的中文作品，提供 EPUB。',
+    tags: ['繁体中文', '古典小说', 'EPUB'],
+  },
+  {
+    id: 'haodoo-traditional-novels',
+    mediaKind: 'book',
+    categoryId: 'zh_lightnovel',
+    categoryLabel: '小说',
+    label: '好讀 · 繁體中文小說',
+    name: '好讀繁體中文小說',
+    catalogUrl: 'https://raw.githubusercontent.com/haodoo/haodoo-classic/main/Haodoo_Catalog_Table.csv',
+    authType: 'none',
+    protocolLabel: '好讀官方目录 · EPUB',
+    language: 'zh',
+    adapterStatus: 'ready',
+    description: '好讀官方繁體中文書庫，提供武俠、古典、懸疑與多種小說的 EPUB。',
+    tags: ['繁体中文', '武侠', '古典小说', 'EPUB'],
+  },
+
+  {
+    id: 'wikisource-zh-ming-novels',
+    mediaKind: 'book',
+    categoryId: 'zh_lightnovel',
+    categoryLabel: '小说',
+    label: '中文维基文库 · 明代小说',
+    name: '中文维基文库明代小说',
+    catalogUrl: 'https://zh.wikisource.org/w/api.php?action=query&list=categorymembers&cmtitle=Category%3A%E6%98%8E%E6%9C%9D%E5%B0%8F%E8%AA%AA&cmnamespace=0&cmtype=page&cmlimit=24&format=json&formatversion=2&origin=*',
+    authType: 'none',
+    protocolLabel: '维基文库 · EPUB',
+    language: 'zh',
+    adapterStatus: 'ready',
+    description: '从中文维基文库分页浏览明代小说，使用维基媒体的 EPUB 导出阅读正文。',
+    tags: ['繁体中文', '古典小说', '公版书'],
   },
 
   // ---- 中文公版名著 & 经典古籍（古腾堡实测 HTTP 200 + 分页 + 搜书） ----
@@ -598,8 +673,8 @@ export const CURATED_BOOK_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
     authType: 'none',
     protocolLabel: 'OPDS 1.2 · EPUB/PDF',
     language: 'en',
-    adapterStatus: 'ready',
-    description: '来自开放获取图书目录（DOAB）的英文专著，可下载馆藏中的 EPUB 或 PDF 版本。',
+    adapterStatus: 'preview_only',
+    description: '开放获取专著目录，本轮复检的原书下载多次连接失败或超时。',
     tags: ['开放获取', '学术专著', 'DOAB'],
   },
 
@@ -687,13 +762,75 @@ export const CURATED_BOOK_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
   },
 ];
 
+export const MANGADEX_CHINESE_LIBRARY_PRESET: CuratedSourcePreset = {
+  id: 'mangadex-zh-library',
+  mediaKind: 'comic',
+  categoryId: 'comic_cn_global',
+  categoryLabel: '连载与完结',
+  label: 'MangaDex · 中文漫画库',
+  name: 'MangaDex 中文漫画库',
+  catalogUrl: 'https://api.mangadex.org/manga?limit=100&availableTranslatedLanguage[]=zh&availableTranslatedLanguage[]=zh-hk&contentRating[]=safe&contentRating[]=suggestive&hasAvailableChapters=true&order[latestUploadedChapter]=desc',
+  authType: 'none',
+  protocolLabel: 'MangaDex API v5',
+  language: 'zh',
+  adapterStatus: 'ready',
+  description: '合并简体和繁体中文章节目录，包含日漫、韩漫和华语漫画。可分批浏览，也可搜索还没载入的作品。',
+  tags: ['简体中文', '繁体中文', '大目录', '远程搜索'],
+};
+
 export const CURATED_COMIC_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
+  {
+    id: 'manhuazhijia-guoman',
+    mediaKind: 'comic',
+    categoryId: 'comic_mainland',
+    categoryLabel: '国漫直读',
+    label: '漫画之家 · 国漫目录',
+    name: '漫画之家',
+    catalogUrl: 'https://www.manhuazhijia.cc/category?region=%E5%9B%BD%E6%BC%AB',
+    authType: 'none',
+    protocolLabel: '简体中文漫画',
+    language: 'zh',
+    adapterStatus: 'ready',
+    description: '按漫画之家的国漫分类浏览，跟随源站翻页。该分类也可能收录中文译本，章节和页图可在晴语内打开。',
+    tags: ['国漫', '分页浏览', '章节同步'],
+  },
+  {
+    id: 'mihoyo-bh3-official-comics',
+    mediaKind: 'comic',
+    categoryId: 'comic_mainland',
+    categoryLabel: '国漫直读',
+    label: '米哈游 · 崩坏3官方漫画',
+    name: '崩坏3 官方漫画',
+    catalogUrl: 'https://comic.bh3.com/book',
+    authType: 'none',
+    protocolLabel: '官方中文漫画',
+    language: 'zh',
+    adapterStatus: 'ready',
+    description: '崩坏3 专题目录，收录米哈游发布的简体中文主线漫画与外传。',
+    tags: ['国漫', '简体中文', '米哈游', '崩坏'],
+  },
+  {
+    id: 'manhuaku-zh-serials',
+    mediaKind: 'comic',
+    categoryId: 'comic_cn_global',
+    categoryLabel: '连载与完结',
+    label: '漫画库 · 中文连载',
+    name: '漫画库 中文连载',
+    catalogUrl: 'https://www.manhuaku.com.cn/categories?category=3',
+    authType: 'none',
+    protocolLabel: '中文漫画目录',
+    language: 'zh',
+    adapterStatus: 'ready',
+    description: '以国产漫画为主，包含部分中文译本。作品目录可继续翻页，章节和页图在晴语内打开。',
+    tags: ['简体中文', '国漫', '大目录', '连载'],
+  },
+  MANGADEX_CHINESE_LIBRARY_PRESET,
   {
     id: 'mangadex-zh-latest', mediaKind: 'comic', categoryId: 'comic_cn_global', categoryLabel: '连载与完结',
     label: 'MangaDex · 简中最近更新', name: 'MangaDex 简中最近更新',
     catalogUrl: 'https://api.mangadex.org/manga?limit=100&availableTranslatedLanguage[]=zh&contentRating[]=safe&contentRating[]=suggestive&order[latestUploadedChapter]=desc',
     authType: 'none', protocolLabel: 'MangaDex API v5', language: 'zh', adapterStatus: 'ready',
-    description: '按最新章节上传时间排序的简体中文漫画。', tags: ['简体中文', '最近更新'],
+    description: '以日漫等简体中文译本为主，按最新章节上传时间排序。', tags: ['简体中文', '中文译本', '最近更新'],
   },
   {
     id: 'mangadex-zh-hk-latest',
@@ -707,8 +844,8 @@ export const CURATED_COMIC_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
     protocolLabel: 'MangaDex API v5',
     language: 'zh',
     adapterStatus: 'ready',
-    description: '按最新章节上传时间浏览有繁体中文章节的漫画。',
-    tags: ['繁体中文', '最近更新'],
+    description: '以日漫等繁体中文译本为主，按最新章节上传时间排序。',
+    tags: ['繁体中文', '中文译本', '最近更新'],
   },
   {
     id: 'mangadex-zh-adult', mediaKind: 'comic', categoryId: 'comic_adult', categoryLabel: '成人 18+', adult: true,
@@ -748,13 +885,29 @@ export const CURATED_COMIC_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
     adult: true,
     label: 'MangaDex · 成人韩漫（简中）',
     name: 'MangaDex 成人韩漫（简中）',
-    catalogUrl: 'https://api.mangadex.org/manga?limit=100&originalLanguage[]=ko&availableTranslatedLanguage[]=zh&contentRating[]=erotica&contentRating[]=pornographic&hasAvailableChapters=true&order[followedCount]=desc',
+    catalogUrl: MANGADEX_KOREAN_ADULT_CATALOG_URL,
     authType: 'none',
     protocolLabel: 'MangaDex API v5',
     language: 'zh',
     adapterStatus: 'ready',
-    description: '收录有简体中文章节的韩语成人漫画，按关注量排序。',
+    description: '浏览 MangaDex 收录的简中成人韩漫，支持分页和站内可读章节。',
     tags: ['18+', '韩漫', '简体中文'],
+  },
+  {
+    id: 'mangadex-ko-zh-adult-old-list',
+    mediaKind: 'comic',
+    categoryId: 'comic_adult',
+    categoryLabel: '成人 18+',
+    adult: true,
+    label: 'MangaDex · 成人韩漫旧目录',
+    name: 'MangaDex 成人韩漫（简中）',
+    catalogUrl: 'https://api.mangadex.org/manga?limit=100&originalLanguage[]=ko&availableTranslatedLanguage[]=zh&contentRating[]=erotica&contentRating[]=pornographic&hasAvailableChapters=true&order[followedCount]=desc',
+    authType: 'none',
+    protocolLabel: 'MangaDex API v5',
+    language: 'zh',
+    adapterStatus: 'preview_only',
+    description: '早期成人韩漫目录，部分条目缺少站内可读章节。',
+    tags: ['18+', '旧目录'],
   },
   {
     id: 'mangadex-en-adult-latest',
@@ -834,6 +987,7 @@ export const CURATED_COMIC_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
     protocolLabel: 'MangaDex API v5',
     language: 'zh',
     adapterStatus: 'ready',
+    showInMarket: false,
     description: '全球最大开源漫画库 MangaDex 官方开放 API，筛选高关注简体中文连载漫画。',
     tags: ['简体中文', '官方 API', '高清原图'],
     hint: '已填入 MangaDex 简中热门连载漫画源，点击「测试连接」或「保存」即可直连追漫',
@@ -850,7 +1004,7 @@ export const CURATED_COMIC_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
     authType: 'none',
     protocolLabel: 'MangaDex API v5',
     language: 'zh',
-    adapterStatus: 'ready',
+    adapterStatus: 'preview_only',
     description: '筛选简体中文全本已完结的高口碑漫画神作，免追更焦虑。',
     tags: ['已完结', '简体中文', '高口碑'],
     hint: '已填入 MangaDex 简中完结漫画源，保存后即可进入书城看漫',
@@ -868,6 +1022,7 @@ export const CURATED_COMIC_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
     protocolLabel: 'MangaDex API v5',
     language: 'zh',
     adapterStatus: 'ready',
+    showInMarket: false,
     description: '港台繁体中文翻译组热门日漫与单行本高关注榜单。',
     tags: ['繁体中文', '热门榜'],
     hint: '已填入 MangaDex 繁中热门漫画源，保存后即可进入书城看漫',
@@ -877,16 +1032,31 @@ export const CURATED_COMIC_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
     mediaKind: 'comic',
     categoryId: 'comic_cn_global',
     categoryLabel: '连载与完结',
-    label: 'MangaDex · 原创国漫精选',
-    name: 'MangaDex 原创国漫',
-    catalogUrl:
-      'https://api.mangadex.org/manga?limit=100&contentRating[]=safe&contentRating[]=suggestive&originalLanguage[]=zh&originalLanguage[]=zh-hk&availableTranslatedLanguage[]=zh&availableTranslatedLanguage[]=zh-hk&hasAvailableChapters=true&order[followedCount]=desc',
+    label: 'MangaDex · 华语漫画',
+    name: 'MangaDex 华语漫画',
+    catalogUrl: MANGADEX_MANHUA_CATALOG_URL,
     authType: 'none',
     protocolLabel: 'MangaDex API v5',
     language: 'zh',
     adapterStatus: 'ready',
-    description: '按关注量浏览有站内简体或繁体中文章节的原创国漫。',
-    tags: ['原创国漫', '简体中文', '繁体中文'],
+    showInMarket: false,
+    description: '按来源提供的目录浏览有中文章节的华语漫画。',
+    tags: ['华语漫画', '简体中文', '繁体中文'],
+  },
+  {
+    id: 'mangadex-manhua-cn-old-list',
+    mediaKind: 'comic',
+    categoryId: 'comic_cn_global',
+    categoryLabel: '连载与完结',
+    label: 'MangaDex · 原创国漫旧排行',
+    name: 'MangaDex 原创国漫',
+    catalogUrl: 'https://api.mangadex.org/manga?limit=100&contentRating[]=safe&contentRating[]=suggestive&originalLanguage[]=zh&originalLanguage[]=zh-hk&availableTranslatedLanguage[]=zh&availableTranslatedLanguage[]=zh-hk&hasAvailableChapters=true&order[followedCount]=desc',
+    authType: 'none',
+    protocolLabel: 'MangaDex API v5',
+    language: 'zh',
+    adapterStatus: 'preview_only',
+    description: '早期华语漫画排行，部分条目由上游提供外链。',
+    tags: ['旧目录', '原创国漫'],
   },
   {
     id: 'mangadex-manhua-cn-legacy',
@@ -933,6 +1103,7 @@ export const CURATED_COMIC_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
     protocolLabel: 'MangaDex API v5',
     language: 'zh',
     adapterStatus: 'ready',
+    showInMarket: false,
     description: '日本少年、青年与治愈系连载漫画中文热门总榜。',
     tags: ['热门日漫', '中文译本'],
   },
@@ -968,7 +1139,86 @@ export const CURATED_COMIC_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
     tags: ['开源元数据', '评分排行'],
   },
 
+  {
+    id: 'mangadex-zh-slice-of-life',
+    mediaKind: 'comic',
+    categoryId: 'comic_cn_global',
+    categoryLabel: '连载与完结',
+    label: 'MangaDex · 中文日常漫画',
+    name: 'MangaDex 中文日常漫画',
+    catalogUrl: 'https://api.mangadex.org/manga?limit=100&contentRating[]=safe&contentRating[]=suggestive&availableTranslatedLanguage[]=zh&includedTags[]=e5301a23-ebd9-49dd-a0cb-2add944c7fe9&hasAvailableChapters=true&order[latestUploadedChapter]=desc',
+    authType: 'none',
+    protocolLabel: 'MangaDex API v5',
+    language: 'zh',
+    adapterStatus: 'ready',
+    showInMarket: false,
+    description: '从有中文章节的日常类漫画中查看最近更新。',
+    tags: ['中文译本', '日常', '最近更新'],
+  },
+  {
+    id: 'mangadex-zh-fantasy',
+    mediaKind: 'comic',
+    categoryId: 'comic_cn_global',
+    categoryLabel: '连载与完结',
+    label: 'MangaDex · 中文奇幻漫画',
+    name: 'MangaDex 中文奇幻漫画',
+    catalogUrl: 'https://api.mangadex.org/manga?limit=100&contentRating[]=safe&contentRating[]=suggestive&availableTranslatedLanguage[]=zh&includedTags[]=cdc58593-87dd-415e-bbc0-2ec27bf404cc&hasAvailableChapters=true&order[latestUploadedChapter]=desc',
+    authType: 'none',
+    protocolLabel: 'MangaDex API v5',
+    language: 'zh',
+    adapterStatus: 'ready',
+    showInMarket: false,
+    description: '从有中文章节的奇幻漫画中查看最近更新。',
+    tags: ['中文译本', '奇幻', '最近更新'],
+  },
+
   // ---- 开源全彩条漫 & 极客/哲学/科普短漫 ----
+  {
+    id: 'river-543-zh-atom',
+    mediaKind: 'comic',
+    categoryId: 'comic_webstrip',
+    categoryLabel: '条漫',
+    label: 'River 漫画 · 543 生活漫画存档',
+    name: 'River 543 繁中生活漫画',
+    catalogUrl: 'https://rivercomic.blogspot.com/feeds/posts/default/-/River%27s%20543',
+    authType: 'none',
+    protocolLabel: 'Atom · 漫画图片',
+    language: 'zh',
+    adapterStatus: 'ready',
+    description: 'River Comic Studio 在官方博客发布的繁体中文生活短漫与四格旧作。',
+    tags: ['繁体中文', '原创', '生活四格', '作品存档'],
+  },
+  {
+    id: 'maruschai-zh-rss',
+    mediaKind: 'comic',
+    categoryId: 'comic_webstrip',
+    categoryLabel: '条漫',
+    label: '麻甩仔手記 · 香港生活四格',
+    name: '麻甩仔手記繁中四格',
+    catalogUrl: 'https://maruschai.wordpress.com/category/%E9%BA%BB%E7%94%A9%E4%BB%94%E6%89%8B%E8%A8%98/feed/',
+    authType: 'none',
+    protocolLabel: 'RSS · 漫画图片',
+    language: 'zh',
+    adapterStatus: 'ready',
+    showInMarket: false,
+    description: '作者葉子在官方博客公开的香港生活四格，以繁体中文和粤语创作。',
+    tags: ['繁体中文', '香港', '生活四格', '作品存档'],
+  },
+  {
+    id: 'mixflavor-zh-rss',
+    mediaKind: 'comic',
+    categoryId: 'comic_webstrip',
+    categoryLabel: '条漫',
+    label: '綜合口味 · 繁中生活漫画',
+    name: '綜合口味繁中生活漫画',
+    catalogUrl: 'https://blog.mixflavor.com/feed',
+    authType: 'none',
+    protocolLabel: 'RSS · 漫画图片',
+    language: 'zh',
+    adapterStatus: 'preview_only',
+    description: '作者的繁体中文图文订阅目前会对匿名目录请求触发访问验证，暂时退出精选。',
+    tags: ['繁体中文', '作者订阅', '生活四格'],
+  },
   {
     id: 'xkcd-tw-atom',
     mediaKind: 'comic',
@@ -996,6 +1246,7 @@ export const CURATED_COMIC_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
     protocolLabel: 'RSS · 漫画图片',
     language: 'zh',
     adapterStatus: 'ready',
+    showInMarket: false,
     description: '台湾漫画作者心融公开的繁体中文四格作品存档，订阅含完整画页。',
     tags: ['繁体中文', '原创', '四格', '作品存档'],
   },
@@ -1398,7 +1649,55 @@ export const CURATED_COMIC_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
   },
 ];
 
-export const CURATED_VIDEO_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
+const VOD_SAMPLE_RESOLUTIONS: Partial<Record<string, readonly VideoSourceResolution[]>> = {
+  'diyizy-vod': ['1080p', '720p'],
+  'wujin-vod': ['720p'],
+  'baidu-vod': ['1080p'],
+  '360zy-vod': ['1080p'],
+  'niuniu-vod': ['1080p', '720p'],
+  'jszy-vod': ['1080p'],
+  'modu-vod': ['1080p'],
+  'yaya-vod': ['1080p', '720p'],
+  'shandian-vod': ['1080p', '720p'],
+};
+
+const VIDEO_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
+  {
+    id: 'modu-domestic-animation',
+    mediaKind: 'video',
+    categoryId: 'video_cn_animation',
+    categoryLabel: '国漫',
+    label: '魔都资源 · 国产动漫',
+    name: '魔都国漫',
+    catalogUrl: 'https://www.mdzyapi.com/api.php/provide/vod/?ac=detail&t=1',
+    authType: 'none',
+    protocolLabel: 'MacCMS JSON',
+    language: 'zh',
+    adapterStatus: 'ready',
+    videoProtocol: 'mac_cms',
+    videoQuality: 'premium',
+    videoResolutions: ['1080p'],
+    description: '国产动画与连载，目录随源站更新。已核验的样本视频轨为 1080p。',
+    tags: ['国产动漫', '国漫连载'],
+  },
+  {
+    id: 'niuniu-domestic-animation',
+    mediaKind: 'video',
+    categoryId: 'video_cn_animation',
+    categoryLabel: '国漫',
+    label: '牛牛资源 · 国产动漫',
+    name: '牛牛国漫',
+    catalogUrl: 'https://api.niuniuzy.me/api.php/provide/vod/?ac=detail&t=29',
+    authType: 'none',
+    protocolLabel: 'MacCMS JSON',
+    language: 'zh',
+    adapterStatus: 'ready',
+    videoProtocol: 'mac_cms',
+    videoQuality: 'hd',
+    videoResolutions: ['1080p', '720p'],
+    description: '国产动漫专区，抽到 1080p、720p 与宽屏裁切版本。',
+    tags: ['国产动漫', '国漫连载'],
+  },
   // 两页抽查的实际轨道均达到 1280 × 720（含竖屏）才会保留。
   ...([
     ['diyizy-vod', '第一资源', 'caiji.diyizy.net', 'hd'],
@@ -1412,7 +1711,7 @@ export const CURATED_VIDEO_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
     ['jinying-vod', '金鹰资源', 'jinyingzy.com', null],
     ['niuniu-vod', '牛牛资源', 'api.niuniuzy.me', 'hd'],
     ['guangsu-vod', '光速资源', 'api.guangsuapi.com', null],
-    ['jszy-vod', '极速资源', 'jszyapi.com', 'hd'],
+    ['jszy-vod', '极速资源', 'jszyapi.com', 'premium'],
     ['hongniu-vod', '红牛资源', 'www.hongniuzy2.com', null],
     ['modu-vod', '魔都资源', 'www.mdzyapi.com', 'hd'],
     ['maotai-vod', '茅台资源', 'caiji.maotaizy.cc', null],
@@ -1440,11 +1739,14 @@ export const CURATED_VIDEO_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
     language: 'zh',
     adapterStatus: videoQuality ? 'ready' : 'preview_only',
     ...(videoQuality ? { videoProtocol: 'mac_cms' as const, videoQuality } : {}),
+    videoResolutions: VOD_SAMPLE_RESOLUTIONS[id] ?? (videoQuality === 'premium' ? ['1080p'] : undefined),
     ...(adult ? { adult: true } : {}),
     description: videoQuality
       ? adult
         ? '成人点播目录，抽查线路达到高清。'
-        : '综合点播目录，抽查线路达到高清。'
+        : videoQuality === 'premium'
+          ? '两页点播样本均达到 1080p 档。'
+          : '综合点播目录，每部作品的画质随线路变化。'
       : '保留历史目录地址，未通过本轮高清复检。',
     tags: [adult ? '18+' : '中文影视', '采集接口', videoQuality ? '高清点播' : '待复核'],
   })),
@@ -1514,7 +1816,7 @@ export const CURATED_VIDEO_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
     adapterStatus: 'ready',
     videoProtocol: 'm3u_iptv',
     videoQuality: 'premium',
-    description: '中国电视公开直播，已核验线路的视频轨为 1080p 或 4K。',
+    description: '收录多地卫视和地方台。抽测为 1080p，贵州卫视的 4K 线路需 HEVC 解码。',
     tags: ['中国电视', '直播', 'HLS 直连'],
   },
   {
@@ -1531,7 +1833,7 @@ export const CURATED_VIDEO_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
     adapterStatus: 'ready',
     videoProtocol: 'm3u_iptv',
     videoQuality: 'premium',
-    description: '从华语直播目录中筛出的 1080p 与 4K 公开线路。',
+    description: '从华语直播目录筛出的 1080p 文旅、纪实与资讯频道。',
     tags: ['中文频道', 'M3U8', 'HLS 直连'],
   },
   {
@@ -1989,21 +2291,84 @@ export const CURATED_VIDEO_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
   },
 ];
 
+const DEPRIORITIZED_LIVE_PRESETS = new Set([
+  'iptv-tw-public',
+  'iptv-movies',
+  'iptv-animation',
+  'iptv-education-science',
+  'iptv-music',
+]);
+
+export const CURATED_VIDEO_SOURCE_PRESETS: readonly CuratedSourcePreset[] = VIDEO_SOURCE_PRESETS.map((preset) => {
+  if (preset.videoProtocol !== 'm3u_iptv') return preset;
+  const tracks = getVerifiedIptvChannels(new URL(preset.catalogUrl));
+  const videoResolutions: VideoSourceResolution[] = [];
+  for (const [, , width, height] of tracks ?? []) {
+    const resolution = getVideoResolutionTier(width, height);
+    if (resolution && !videoResolutions.includes(resolution)) videoResolutions.push(resolution);
+  }
+  const orderedResolutions: VideoSourceResolution[] = ['4K', '1080p', '720p'];
+  return {
+    ...preset,
+    showInMarket: DEPRIORITIZED_LIVE_PRESETS.has(preset.id) ? false : preset.showInMarket,
+    videoResolutions: orderedResolutions.filter((resolution) => videoResolutions.includes(resolution)),
+  };
+});
+
 export const ALL_CURATED_SOURCE_PRESETS: readonly CuratedSourcePreset[] = [
   ...CURATED_BOOK_SOURCE_PRESETS,
   ...CURATED_COMIC_SOURCE_PRESETS,
   ...CURATED_VIDEO_SOURCE_PRESETS,
 ];
 
-function sourceKey(source: { catalogUrl: string; mediaKind?: BookSourceMediaKind }): string {
-  return `${resolveSourceMediaKind(source)}:${source.catalogUrl.trim().replace(/\/+$/, '')}`;
+const CURATED_SOURCE_CATEGORIES = new Map<CuratedSourceCategoryId, string>([
+  ['zh_lightnovel', '小说'],
+  ['zh_classics', '综合书库'],
+  ['open_academic', '学术'],
+  ['book_adult', '成人 18+'],
+  ['self_hosted_book', '自建'],
+  ['comic_mainland', '国漫直读'],
+  ['comic_cn_global', '连载与完结'],
+  ['comic_webstrip', '条漫与短篇'],
+  ['comic_adult', '成人 18+'],
+  ['self_hosted_comic', '自建'],
+  ['video_cn_animation', '国漫'],
+  ['video_cn_vod', '电影剧集'],
+  ['video_live_tv', '直播频道'],
+  ['video_adult', '成人 18+'],
+  ['self_hosted_video', '自建'],
+]);
+
+const COMIC_QUICK_START_IDS = [MANGADEX_CHINESE_LIBRARY_PRESET.id, 'manhuaku-zh-serials', 'manhuazhijia-guoman'];
+
+export function getSourceCatalogKey(source: { catalogUrl: string; mediaKind?: BookSourceMediaKind }): string {
+  const kind = resolveSourceMediaKind(source);
+  const rawUrl = source.catalogUrl.trim();
+  try {
+    const url = new URL(rawUrl);
+    const managedCatalogUrl = resolveManagedMangaDexCatalogUrl(url);
+    if (managedCatalogUrl) return `${kind}:${managedCatalogUrl}`;
+    url.pathname = url.pathname.replace(/\/+$/, '');
+    return `${kind}:${url.href}`;
+  } catch {
+    return `${kind}:${rawUrl}`;
+  }
 }
 
-const adultSourceKeys = new Set(ALL_CURATED_SOURCE_PRESETS.filter((preset) => preset.adult).map(sourceKey));
+const adultSourceKeys = new Set(ALL_CURATED_SOURCE_PRESETS.filter((preset) => preset.adult).map(getSourceCatalogKey));
 const unavailableSourceKeys = new Set(ALL_CURATED_SOURCE_PRESETS
-  .filter((preset) => !isOfferedCuratedSource(preset)).map(sourceKey));
+  .filter((preset) => !isSupportedCuratedSource(preset)).map(getSourceCatalogKey));
+const legacyManhuaPreset = CURATED_COMIC_SOURCE_PRESETS.find((preset) => preset.id === 'mangadex-manhua-cn');
+const manhuazhijiaPreset = CURATED_COMIC_SOURCE_PRESETS.find((preset) => preset.id === 'manhuazhijia-guoman');
 
-function isOfferedCuratedSource(preset: CuratedSourcePreset): boolean {
+export function getSourceDisplayName(source: { catalogUrl: string; name: string; mediaKind?: BookSourceMediaKind }): string {
+  if (source.name === '漫画之家 国漫精选' && manhuazhijiaPreset &&
+      getSourceCatalogKey(source) === getSourceCatalogKey(manhuazhijiaPreset)) return manhuazhijiaPreset.name;
+  if ((source.name !== 'MangaDex 原创国漫' && source.name !== 'MangaDex 华语漫画旧选集') || !legacyManhuaPreset) return source.name;
+  return getSourceCatalogKey(source) === getSourceCatalogKey(legacyManhuaPreset) ? legacyManhuaPreset.name : source.name;
+}
+
+function isSupportedCuratedSource(preset: CuratedSourcePreset): boolean {
   if (preset.adapterStatus === 'template') return true;
   if (preset.adapterStatus !== 'ready') return false;
   if (preset.mediaKind === 'comic') return preset.language === 'zh';
@@ -2011,12 +2376,16 @@ function isOfferedCuratedSource(preset: CuratedSourcePreset): boolean {
   return true;
 }
 
+function isOfferedCuratedSource(preset: CuratedSourcePreset): boolean {
+  return preset.showInMarket !== false && isSupportedCuratedSource(preset);
+}
+
 export function isAdultCuratedSource(source: { catalogUrl: string; mediaKind?: BookSourceMediaKind }): boolean {
-  return adultSourceKeys.has(sourceKey(source));
+  return adultSourceKeys.has(getSourceCatalogKey(source));
 }
 
 export function isUnavailableCuratedSource(source: { catalogUrl: string; mediaKind?: BookSourceMediaKind }): boolean {
-  return unavailableSourceKeys.has(sourceKey(source));
+  return unavailableSourceKeys.has(getSourceCatalogKey(source));
 }
 
 export function matchesCuratedSourceQuery(preset: CuratedSourcePreset, rawQuery: string): boolean {
@@ -2027,8 +2396,10 @@ export function matchesCuratedSourceQuery(preset: CuratedSourcePreset, rawQuery:
     preset.name,
     preset.description,
     preset.categoryLabel,
+    CURATED_SOURCE_CATEGORIES.get(preset.categoryId),
     preset.protocolLabel,
     preset.videoQuality === 'premium' ? '优质 高清' : preset.videoQuality === 'hd' ? '高清' : '',
+    ...(preset.videoResolutions?.flatMap((resolution) => resolution === '4K' ? [resolution, '2160p'] : [resolution]) ?? []),
     preset.adult ? '18+ 18禁 成人 R18' : '',
     ...preset.tags,
   ].join(' ').normalize('NFKC').toLowerCase();
@@ -2038,9 +2409,20 @@ export function matchesCuratedSourceQuery(preset: CuratedSourcePreset, rawQuery:
 export function getCuratedPresetsByMediaKind(
   mediaKind: BookSourceMediaKind
 ): readonly CuratedSourcePreset[] {
-  return ALL_CURATED_SOURCE_PRESETS.filter(
+  const presets = ALL_CURATED_SOURCE_PRESETS.filter(
     (preset) => preset.mediaKind === mediaKind && isOfferedCuratedSource(preset)
   );
+  const quickStart = mediaKind === 'comic' ? getComicQuickStartPresets() : [];
+  const ordered = [...quickStart, ...presets.filter((preset) => !quickStart.includes(preset))];
+  return groupCuratedPresets(ordered).flatMap((group) => group.items);
+}
+
+export function getComicQuickStartPresets(): CuratedSourcePreset[] {
+  return COMIC_QUICK_START_IDS.flatMap((id) => {
+    const preset = CURATED_COMIC_SOURCE_PRESETS.find((candidate) =>
+      candidate.id === id && candidate.adapterStatus === 'ready' && isOfferedCuratedSource(candidate));
+    return preset ? [preset] : [];
+  });
 }
 
 export function groupCuratedPresets(
@@ -2057,12 +2439,19 @@ export function groupCuratedPresets(
     } else {
       map.set(item.categoryId, {
         categoryId: item.categoryId,
-        categoryLabel: item.categoryLabel,
+        categoryLabel: CURATED_SOURCE_CATEGORIES.get(item.categoryId) ?? item.categoryLabel,
         items: [item],
       });
     }
   }
-  return Array.from(map.values());
+  return Array.from(CURATED_SOURCE_CATEGORIES.keys()).flatMap((id) => {
+    const group = map.get(id);
+    if (group?.items[0]?.mediaKind === 'video') {
+      group.items.sort((left, right) =>
+        Number(right.videoQuality === 'premium') - Number(left.videoQuality === 'premium'));
+    }
+    return group ? [group] : [];
+  });
 }
 
 export function resolveSourceMediaKind(

@@ -1,9 +1,12 @@
+const { once } = require('node:events');
 const { getDefaultConfig } = require('expo/metro-config');
 
 const DEV_OPDS_PROXY_PATH = '/__dev_opds_proxy';
 const MAX_PROXY_BYTES = 200 * 1024 * 1024; // 200 MB 支持大型插图轻小说 EPUB、漫画 CBZ 卷与高清图片流式代理
 const MAX_HLS_MANIFEST_BYTES = 4 * 1024 * 1024; // 4 MB HLS .m3u8 播放列表重写上限
 const PROXY_TIMEOUT_MS = 180_000;
+const RATE_LIMIT_HEADERS = ['Retry-After', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Retry-After'];
+const PROXY_EXPOSED_HEADERS = ['Content-Length', 'Content-Range', 'Accept-Ranges', ...RATE_LIMIT_HEADERS].join(', ');
 
 function isDisallowedProxyHost(hostname) {
   const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
@@ -97,7 +100,7 @@ async function handleDevOpdsProxy(req, res) {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, OPTIONS',
       'Access-Control-Allow-Headers': 'Accept, Authorization, Range',
-      'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
+      'Access-Control-Expose-Headers': PROXY_EXPOSED_HEADERS,
     });
     res.end();
     return;
@@ -129,8 +132,10 @@ async function handleDevOpdsProxy(req, res) {
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PROXY_TIMEOUT_MS);
-  const onClientClose = () => controller.abort();
-  req.on('close', onClientClose);
+  const onClientClose = () => {
+    if (!res.writableFinished) controller.abort();
+  };
+  res.once('close', onClientClose);
 
   try {
     const upstreamHeaders = {
@@ -151,6 +156,7 @@ async function handleDevOpdsProxy(req, res) {
       /^bytes=\d*-\d*(?:,\s*\d*-\d*)*$/i.test(req.headers.range.trim())
     ) {
       upstreamHeaders.Range = req.headers.range.trim();
+      upstreamHeaders['Accept-Encoding'] = 'identity';
     }
 
     const upstream = await fetch(parsedTarget.toString(), {
@@ -185,25 +191,31 @@ async function handleDevOpdsProxy(req, res) {
 
     const contentType =
       upstream.headers.get('content-type') || 'application/octet-stream';
+    const contentEncoding = upstream.headers.get('content-encoding')?.trim().toLowerCase();
+    const decodedBody = Boolean(contentEncoding && contentEncoding !== 'identity');
     const respHeaders = {
       'Content-Type': contentType,
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Expose-Headers':
-        'Content-Length, Content-Range, Accept-Ranges',
+      'Access-Control-Expose-Headers': PROXY_EXPOSED_HEADERS,
       'Cache-Control': /^image\//i.test(contentType)
         ? 'public, max-age=3600'
         : 'no-store',
     };
     const contentRange = upstream.headers.get('content-range');
-    if (contentRange) {
+    if (contentRange && !decodedBody) {
       respHeaders['Content-Range'] = contentRange;
     }
     const acceptRanges = upstream.headers.get('accept-ranges');
-    if (acceptRanges) {
+    if (acceptRanges && !decodedBody) {
       respHeaders['Accept-Ranges'] = acceptRanges;
     }
-    if (Number.isFinite(declaredLength) && declaredLength >= 0) {
+    // fetch emits decoded bytes, so a compressed response length cannot frame this response.
+    if (!decodedBody && Number.isFinite(declaredLength) && declaredLength >= 0) {
       respHeaders['Content-Length'] = String(declaredLength);
+    }
+    for (const header of RATE_LIMIT_HEADERS) {
+      const value = upstream.headers.get(header);
+      if (value) respHeaders[header] = value;
     }
 
     if (!upstream.body) {
@@ -275,7 +287,7 @@ async function handleDevOpdsProxy(req, res) {
           res.destroy();
           return;
         }
-        res.write(firstChunk);
+        if (!res.write(firstChunk)) await once(res, 'drain', { signal: controller.signal });
       } else {
         res.writeHead(upstream.status, respHeaders);
       }
@@ -290,7 +302,7 @@ async function handleDevOpdsProxy(req, res) {
           res.destroy();
           return;
         }
-        res.write(Buffer.from(value));
+        if (!res.write(Buffer.from(value))) await once(res, 'drain', { signal: controller.signal });
       }
       res.end();
     } finally {
@@ -299,6 +311,7 @@ async function handleDevOpdsProxy(req, res) {
       } catch {}
     }
   } catch (err) {
+    if (res.destroyed) return;
     if (!res.headersSent) {
       const isAbort = err && err.name === 'AbortError';
       res.writeHead(isAbort ? 504 : 502, {
@@ -310,7 +323,7 @@ async function handleDevOpdsProxy(req, res) {
     }
   } finally {
     clearTimeout(timer);
-    req.off('close', onClientClose);
+    res.off('close', onClientClose);
   }
 }
 

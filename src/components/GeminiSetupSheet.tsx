@@ -4,6 +4,7 @@ import {
   Switch, Text, TextInput, View,
 } from 'react-native';
 import { AI_PROVIDER_TEMPLATE_MAP } from '../content/coachPresets';
+import { DEFAULT_FEATURED_LIVE_VOICE } from '../content/voicePalette';
 import { GeminiLiveVoiceProvider } from '../infrastructure/voice/geminiLiveVoiceProvider';
 import { useAppStore } from '../state/useAppStore';
 import { SheetModal } from './ScreenShell';
@@ -62,7 +63,12 @@ export function GeminiSetupSheet({ visible, onClose, onAdvanced, onSaved, needsT
   const request = useRef<AbortController | null>(null);
   const activeText = useAppStore(s => s.activeEndpoint);
   const savedVoice = useAppStore(s => s.voiceEndpoint);
-  const voice = useAppStore(s => s.voicePreferences.geminiVoiceName);
+  const voice = useAppStore(
+    s =>
+      s.voicePreferences.geminiLiveVoiceId?.trim() ||
+      s.voicePreferences.geminiVoiceName ||
+      DEFAULT_FEATURED_LIVE_VOICE
+  );
   const saveAudio = useAppStore(s => s.voicePreferences.saveCallAudio !== false);
   const hasVoiceKey = useAppStore(s => s.hasVoiceApiKey);
   const mayReuse = needsText && hasVoiceKey && isGoogleVoiceEndpoint(savedVoice);
@@ -135,6 +141,19 @@ export function GeminiSetupSheet({ visible, onClose, onAdvanced, onSaved, needsT
     }
   };
 
+  const isLocalhostWeb =
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(
+      window.location?.origin ?? ''
+    );
+  const keyStorageHint =
+    Platform.OS !== 'web'
+      ? '密钥保存在本机安全存储中。'
+      : isLocalhostWeb
+        ? '本机预览会自动保留密钥，刷新无需重填。'
+        : '网页密钥仅保存在当前标签页会话中，关闭标签页自动清除。';
+
   if (!visible) return null;
   return (
     <SheetModal nightMode={night} title={needsText ? '连接文字 AI' : '连接语音 AI'} visible={visible} onClose={dismiss} maxHeightRatio={0.94}>
@@ -189,7 +208,7 @@ export function GeminiSetupSheet({ visible, onClose, onAdvanced, onSaved, needsT
         <View style={s.note}>
           <LockIcon size={15} color={night ? "#9EBFAF" : "#54716A"} />
           <Text style={[s.description, s.copy]}>
-            {Platform.OS === 'web' ? '网页刷新后需重新填写。' : '密钥保存在本机安全存储中。'}
+            {keyStorageHint}
             {needsText || withText ? '文字验证仅发送固定测试句。' : ''}验证不开麦，可能产生费用。
             {!needsText && (saveAudio ? '原声保存在本机，可在「声音与朗读」中关闭。' : '通话只保留文字。')}
           </Text>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useCoverTransition } from './useCoverTransition';
 import {
   Animated,
@@ -186,17 +186,12 @@ export function BookCover({
   const cleanTitle = title.trim() || '未命名书目';
   const displayAuthor = compactAuthorText(author);
   const rawCoverUri = coverUri?.trim() || '';
-  const [proxyFallback, setProxyFallback] = useState(false);
-  useEffect(() => {
-    setProxyFallback(false);
-  }, [rawCoverUri]);
+  const [proxiedCoverUri, setProxiedCoverUri] = useState<string | null>(null);
+  const proxyFallback = proxiedCoverUri === rawCoverUri;
   const normalizedCoverUri =
     Platform.OS === 'web'
       ? resolveComicImageUrlForWeb(rawCoverUri, { forceProxy: proxyFallback })
       : rawCoverUri;
-  const isGenericExternalCover = /gutenberg\.org\/cache\/epub\/\d+\/pg\d+\.cover\./i.test(
-    normalizedCoverUri
-  );
   const { imageLoaded, imageFailed, imageOpacity, onLoad, onError } = useCoverTransition(normalizedCoverUri);
   const handleImageError = () => {
     if (
@@ -206,14 +201,13 @@ export function BookCover({
     ) {
       const proxied = resolveComicImageUrlForWeb(rawCoverUri, { forceProxy: true });
       if (proxied && proxied !== normalizedCoverUri) {
-        setProxyFallback(true);
+        setProxiedCoverUri(rawCoverUri);
         return;
       }
     }
     onError();
   };
-  const showRealCover =
-    normalizedCoverUri.length > 0 && !imageFailed && !isGenericExternalCover;
+  const showRealCover = normalizedCoverUri.length > 0 && !imageFailed;
 
   const containerDimensions: ViewStyle = fluid
     ? {
@@ -258,6 +252,7 @@ export function BookCover({
           ]}
         >
           <Image
+            key={normalizedCoverUri}
             testID={testID ? `${testID}-image` : undefined}
             source={{ uri: normalizedCoverUri }}
             resizeMode="cover"

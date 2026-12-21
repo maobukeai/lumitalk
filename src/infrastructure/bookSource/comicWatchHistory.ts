@@ -1,4 +1,5 @@
 import { BOOK_SOURCE_PROTOCOLS, type BookSourceProtocol, type ComicReadingHint } from '../../domain/types';
+import { getNativePrefsStorage } from '../storage/nativePrefsStorage';
 
 export type ComicWatchRecord = {
   key: string;
@@ -47,19 +48,18 @@ function makeWatchKey(sourceId: string, bookId: string): string {
   return `${sourceId.trim()}::${bookId.trim()}`;
 }
 
-function getSafeLocalStorage(): Storage | null {
+function getWatchStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
   try {
-    if (typeof globalThis === 'undefined' || !('localStorage' in globalThis)) {
-      return null;
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
+      const storage = globalThis.localStorage;
+      if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
+        return storage;
+      }
     }
-    const storage = globalThis.localStorage;
-    if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') {
-      return null;
-    }
-    return storage;
   } catch {
-    return null;
+    // Access to browser storage can throw in private or restricted contexts.
   }
+  return getNativePrefsStorage();
 }
 
 function sanitizeNonNegInt(value: unknown, fallback = 0): number {
@@ -137,7 +137,7 @@ function sortAndTrim(records: ComicWatchRecord[]): ComicWatchRecord[] {
 }
 
 function readRecords(): ComicWatchRecord[] {
-  const storage = getSafeLocalStorage();
+  const storage = getWatchStorage();
   if (storage) {
     try {
       const raw = storage.getItem(STORAGE_KEY);
@@ -170,7 +170,7 @@ function persistRecords(records: ComicWatchRecord[]): void {
   for (const rec of trimmed) {
     memoryStore.set(rec.key, rec);
   }
-  const storage = getSafeLocalStorage();
+  const storage = getWatchStorage();
   if (storage) {
     try {
       storage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
@@ -289,7 +289,7 @@ export function removeComicWatchRecord(sourceId: string, bookId: string): void {
 
 export function clearComicWatchHistory(): void {
   memoryStore.clear();
-  const storage = getSafeLocalStorage();
+  const storage = getWatchStorage();
   if (storage) {
     try {
       storage.removeItem(STORAGE_KEY);

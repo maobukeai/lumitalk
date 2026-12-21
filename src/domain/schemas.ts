@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { COMIC_LANGUAGE_TAG_PATTERN } from './comicSourceMetadata';
 import {
   BOOK_SOURCE_AUTH_TYPES,
   BOOK_SOURCE_FORMATS,
@@ -20,6 +21,7 @@ import {
   CURRICULUM_ITEM_TYPES,
   CURRICULUM_STATUSES,
   CUSTOM_CHECKIN_SCHEDULES,
+  DEFAULT_VOICE_ORB_STYLE,
   DIMENSIONS,
   DOCUMENT_IMPORT_SOURCE_MODES,
   ENDPOINT_CAPABILITIES,
@@ -36,6 +38,7 @@ import {
   VOICE_AUDIO_MIME_TYPES,
   VOICE_CONVERSATION_TOPIC_IDS,
   VOICE_MODES,
+  VOICE_ORB_STYLES,
   VOICE_SESSION_STATUSES,
   VOICE_TRANSPORTS,
 } from './types';
@@ -656,6 +659,8 @@ function assertUniqueKey<T>(
 
 export const ReaderLineHeightPresetSchema = z.enum(READER_LINE_HEIGHT_PRESETS);
 export const ReaderFontFamilyPresetSchema = z.enum(READER_FONT_FAMILY_PRESETS);
+// 新版本备份中未识别的外观可安全回退，不阻止其余阅读记录恢复。
+export const VoiceOrbStylePreferenceSchema = z.enum(VOICE_ORB_STYLES).catch(DEFAULT_VOICE_ORB_STYLE);
 export const UserInterestIdSchema = z.enum(USER_INTEREST_IDS);
 
 const MAX_BOOK_COVER_HTTP_URL_LENGTH = 2048;
@@ -743,6 +748,7 @@ export const BackupReaderPreferencesSchema = z
     showGrowthWidgets: z.boolean(),
     readerLineHeight: ReaderLineHeightPresetSchema.optional(),
     readerFontFamily: ReaderFontFamilyPresetSchema.optional(),
+    voiceOrbStyle: VoiceOrbStylePreferenceSchema.optional(),
   })
   .strict();
 
@@ -1341,6 +1347,11 @@ export const BookSourceBookItemSchema = z
         message: '书籍下载地址必须为合法 http/https 地址且不含凭证或路径穿越',
       })
       .optional(),
+    preview: z.object({
+      url: z.string().trim().min(1).max(1000).refine(isSafeExternalBookHttpUrl),
+      format: BookSourceFormatSchema,
+      sizeBytes: z.number().int().min(0).max(200_000_000),
+    }).strict().optional(),
     coverUrl: z
       .string()
       .trim()
@@ -1351,6 +1362,7 @@ export const BookSourceBookItemSchema = z
       })
       .optional(),
     comicReadingHint: ComicReadingHintSchema.optional(),
+    comicLanguageTag: z.string().trim().regex(COMIC_LANGUAGE_TAG_PATTERN).optional(),
   })
   .strict();
 

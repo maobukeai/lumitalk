@@ -4,9 +4,11 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { ChevronIcon, KeyboardIcon, MicIcon, MicOffIcon, PhoneOffIcon } from './Icons';
 import { useResponsiveLayout } from './ScreenShell';
 import { VoiceOrb, type VoiceOrbState } from './VoiceOrb';
+import type { VoiceOrbStyle } from '../domain/types';
 import Svg, { Path } from 'react-native-svg';
 
 interface InCallHeaderProps {
+  orbStyle: VoiceOrbStyle;
   time: string;
   title: string;
   muted: boolean;
@@ -24,13 +26,14 @@ export function InCallHeader(p: InCallHeaderProps) {
   const panorama = isWide && !p.compact && height >= 560;
   const diameter = panorama ? Math.min(204, Math.round(height * 0.244)) :
     small ? (isWide ? 76 : 44) : 85;
-  const label = p.hasError ? '连接中断' : p.muted ? '麦克风已关' :
-    p.state === 'speaking' ? '晴语正在说' : p.state === 'thinking' ? '正在思考' : '正在听你说';
+  const label = p.hasError ? '连接中断' : p.state === 'paused' ? '已暂停收音' :
+    p.state === 'connecting' ? '正在连接' : p.state === 'speaking' ? '晴语正在说' :
+    p.state === 'thinking' ? '正在思考' : p.muted ? '麦克风已关' : '正在听你说';
   return (
     <View style={[s.header, small && !panorama && s.small, panorama && s.large]}>
       <View style={s.voice}>
-        <VoiceOrb state={p.state} diameter={diameter} audioLevel={p.level}
-          reduceMotion={p.reduced} />
+        <VoiceOrb orbStyle={p.orbStyle} state={p.state} diameter={diameter} audioLevel={p.level}
+          reduceMotion={p.reduced} statusLabel="" />
       </View>
       <View style={[s.summary, small && !panorama && {flex:1, alignItems:'flex-start'}]}>
         <View style={s.line}>

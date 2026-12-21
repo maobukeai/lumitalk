@@ -140,6 +140,30 @@ describe('appUpdater constants & semver helpers', () => {
 });
 
 describe('GitHub release parsing & asset selection', () => {
+  function releaseAsset(name: string) {
+    return { name, browser_download_url: `${GITHUB_REPO_URL}/releases/download/v5.9.0/${name}` };
+  }
+
+  it('selects the universal APK regardless of GitHub asset order', () => {
+    const arm64 = releaseAsset('LumiTalk-5.9.0-arm64-v8a.apk');
+    const universal = releaseAsset('LumiTalk-5.9.0-universal.apk');
+    const bundle = releaseAsset('LumiTalk-5.9.0.aab');
+    for (const assets of [[arm64, bundle, universal], [universal, bundle, arm64]]) {
+      const release = parseGitHubRelease(makeReleasePayload({ tag_name: 'v5.9.0', assets }));
+      expect(release?.apkAsset?.downloadUrl).toBe(universal.browser_download_url);
+    }
+  });
+
+  it.each(['arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'])(
+    'never assumes %s support when only a split APK is published',
+    (abi) => {
+      const split = releaseAsset(`LumiTalk-5.9.0-${abi}.apk`);
+      const legacy = releaseAsset('LumiTalk-5.9.0.apk');
+      expect(pickApkAsset([split])).toBeNull();
+      expect(pickApkAsset([split, legacy])?.name).toBe(legacy.name);
+    }
+  );
+
   it('picks universal release APK over debug APK and extracts checksum asset', () => {
     const payload = makeReleasePayload();
     const release = parseGitHubRelease(payload);

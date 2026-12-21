@@ -589,30 +589,28 @@ function extractAuthorsFromEntry(entryXml: string): string {
 
 function pickBestCoverFromLinks(
   links: readonly XmlLinkTag[],
-  baseUrl: string
+  baseUrl: string,
+  imageCollection = false
 ): string | null {
   let bestUrl: string | null = null;
   let bestScore = -1;
 
   for (const link of links) {
-    const relLower = link.rel.toLowerCase();
+    const relations = link.rel.toLowerCase().split(/\s+/);
     const typeLower = link.type.toLowerCase();
-    const isImageRel =
-      relLower === 'http://opds-spec.org/image' ||
-      relLower === 'http://opds-spec.org/image/thumbnail' ||
-      relLower === 'http://opds-spec.org/thumbnail' ||
-      relLower === 'x-stanza-cover-image' ||
-      relLower === 'x-stanza-cover-image-thumbnail';
+    const isFullCover = relations.some((rel) => /^https?:\/\/opds-spec\.org\/image$/.test(rel) || rel === 'cover');
+    const isStanzaCover = relations.includes('x-stanza-cover-image');
+    const isThumbnail = relations.some((rel) =>
+      /^https?:\/\/opds-spec\.org\/(?:image\/)?thumbnail$/.test(rel) ||
+      rel === 'x-stanza-cover-image-thumbnail' || rel === 'thumbnail'
+    );
     const isImageType = typeLower.startsWith('image/');
-    if (!isImageRel && !isImageType) continue;
+    if (!isFullCover && !isStanzaCover && !isThumbnail && !isImageType && !(imageCollection && !typeLower)) continue;
 
     const resolved = resolveSafeOpdsUrl(link.href, baseUrl);
     if (!resolved) continue;
 
-    let score = 10;
-    if (relLower === 'http://opds-spec.org/image') score = 100;
-    else if (relLower === 'x-stanza-cover-image') score = 90;
-    else if (relLower.includes('thumbnail')) score = 60;
+    const score = isFullCover ? 100 : isStanzaCover ? 90 : isThumbnail ? 60 : 10;
     if (score > bestScore) {
       bestScore = score;
       bestUrl = resolved;
@@ -623,7 +621,8 @@ function pickBestCoverFromLinks(
 
 function pickBestAcquisitionFromLinks(
   links: readonly XmlLinkTag[],
-  baseUrl: string
+  baseUrl: string,
+  sample = false
 ): { url: string; format: BookSourceFormat; sizeBytes: number; score: number } | null {
   let best: {
     url: string;
@@ -634,7 +633,13 @@ function pickBestAcquisitionFromLinks(
 
   for (const link of links) {
     const relLower = link.rel.toLowerCase();
+    const isSample = relLower.split(/\s+/).some((relation) =>
+      relation === 'preview' || relation === 'sample' ||
+      /^https?:\/\/opds-spec\.org\/acquisition\/sample$/.test(relation)
+    );
+    if (isSample !== sample) continue;
     const isAcquisition =
+      isSample ||
       relLower.includes('opds-spec.org/acquisition') ||
       relLower === 'acquisition' ||
       relLower === 'enclosure' ||
@@ -649,10 +654,9 @@ function pickBestAcquisitionFromLinks(
     const detected = detectBookFormat(link.type, resolved, link.title);
     if (!detected) continue;
 
-    // 免费开放获取优先于借阅/样章
+    // 正文和样章分别选取，防止仅有试读的条目被当成完整原书。
     let score = detected.score;
     if (relLower.includes('open-access')) score += 5;
-    if (relLower.includes('sample') || relLower.includes('preview')) score -= 30;
     if (relLower.includes('buy')) score -= 40;
 
     if (!best || score > best.score) {
@@ -671,6 +675,13 @@ function pickBestAcquisitionFromLinks(
     }
   }
   return best;
+}
+
+function pickOpdsPreview(links: readonly XmlLinkTag[], baseUrl: string): BookSourceBookItem['preview'] {
+  const selected = pickBestAcquisitionFromLinks(links, baseUrl, true);
+  return selected && selected.url.length <= 1000
+    ? { url: selected.url, format: selected.format, sizeBytes: selected.sizeBytes }
+    : undefined;
 }
 
 export function looksLikeOpdsXml(
@@ -804,6 +815,7 @@ export function parseOpds12AtomXml(
         `${title} ${subjectLabels.join(' ')} ${description ?? ''}`
       );
       const coverUrl = pickBestCoverFromLinks(links, feedUrl);
+      const preview = pickOpdsPreview(links, feedUrl);
 
       // 优先使用晴语维度归类，确保书城分类条简洁清晰
       const defaultCat = DIMENSION_DEFAULT_CATEGORY[dimension];
@@ -836,6 +848,7 @@ export function parseOpds12AtomXml(
         format: acquisition.format,
         path: `opds/${code}.${acquisition.format}`,
         downloadUrl: acquisition.url,
+        ...(preview ? { preview } : {}),
         sizeBytes: acquisition.sizeBytes,
         parseStatus: 'ok',
         ...(description ? { description } : {}),
@@ -1101,10 +1114,11 @@ export function parseOpds20Json(
     const links = parseOpds20Links(pubRec.links);
     const acquisition = pickBestAcquisitionFromLinks(links, feedUrl);
     if (!acquisition) continue;
+    const preview = pickOpdsPreview(links, feedUrl);
 
     const imageLinks = parseOpds20Links(pubRec.images);
     const coverUrl =
-      pickBestCoverFromLinks(imageLinks, feedUrl) ??
+      pickBestCoverFromLinks(imageLinks, feedUrl, true) ??
       pickBestCoverFromLinks(links, feedUrl);
 
     const author = extractOpds20Author(pubMeta.author) || '佚名';
@@ -1145,6 +1159,7 @@ export function parseOpds20Json(
       format: acquisition.format,
       path: `opds/${code}.${acquisition.format}`,
       downloadUrl: acquisition.url,
+      ...(preview ? { preview } : {}),
       sizeBytes: acquisition.sizeBytes,
       parseStatus: 'ok',
       ...(description ? { description } : {}),

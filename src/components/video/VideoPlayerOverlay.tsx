@@ -1,0 +1,1298 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Animated,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type GestureResponderEvent,
+} from 'react-native';
+import Svg, { Circle, Path, Rect } from 'react-native-svg';
+import { BackIcon, ExternalLinkIcon, SettingsIcon } from '../Icons';
+import { formatClockHHMM } from '../reader/frostedGlass';
+import type { VideoPlayerDisplayControls } from './videoPlayerTypes';
+import { formatPlaybackRateLabel, getCinemaGlassStyle } from './videoFrostedTheme';
+
+const MINT = '#35D394';
+const MINT_TEXT = '#6FF0BC';
+const AMBER = '#F4C078';
+const FADE_DELAY_MS = 3200;
+const RATES = [2, 1.5, 1.25, 1, 0.75, 0.5] as const;
+
+export type PlayerPane = 'speed' | 'settings' | 'episodes' | 'lines' | 'volume' | 'detail' | null;
+
+const glyphs = {
+  play: 'M7 4.6a1.1 1.1 0 0 1 1.68-.93l12 7.4a1.1 1.1 0 0 1 0 1.86l-12 7.4A1.1 1.1 0 0 1 7 19.4Z',
+  pause: 'M6 4h4v16H6zM14 4h4v16h-4z',
+  next: 'M5 5.3 15.8 12 5 18.7ZM17 5h2.2v14H17Z',
+  expand: 'M9 4H4v5M15 4h5v5M20 15v5h-5M4 15v5h5',
+  collapse: 'M4 9h5V4M15 4v5h5M20 15h-5v5M9 20v-5H4',
+  mute: 'M3 9v6h4l5 4V5L7 9H3ZM16 9l6 6M22 9l-6 6',
+  sound: 'M3 9v6h4l5 4V5L7 9H3ZM15.7 8.7a4.7 4.7 0 0 1 0 6.6M18.5 5.9a8.6 8.6 0 0 1 0 12.2',
+  close: 'M5 5l14 14M5 19 19 5',
+  pip: 'M20 11V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h5M12 13h10v7H12z',
+  lockClosed: 'M8 11V7a4 4 0 0 1 8 0v4',
+  lockOpen: 'M8 11V7a4 4 0 0 1 7.6-1.7',
+};
+
+function SymbolIcon({
+  name,
+  size = 18,
+  color = '#FFFFFF',
+}: {
+  name: keyof typeof glyphs;
+  size?: number;
+  color?: string;
+}) {
+  const solid = name === 'play' || name === 'pause' || name === 'next';
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill={solid ? color : 'none'}>
+      <Path
+        d={glyphs[name]}
+        stroke={solid ? 'none' : color}
+        strokeWidth={1.95}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+
+function WideTheaterIcon({ active, size = 17 }: { active: boolean; size?: number }) {
+  const stroke = active ? MINT_TEXT : '#FFFFFF';
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Rect x={3} y={5} width={18} height={14} rx={2.2} stroke={stroke} strokeWidth={1.9} />
+      {!active ? <Path d="M15 5v14" stroke={stroke} strokeWidth={1.9} /> : null}
+    </Svg>
+  );
+}
+
+function LockIcon({ locked, size = 16 }: { locked: boolean; size?: number }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Rect
+        x={5}
+        y={11}
+        width={14}
+        height={10}
+        rx={2.2}
+        stroke="#FFFFFF"
+        strokeWidth={1.9}
+      />
+      <Path
+        d={locked ? glyphs.lockClosed : glyphs.lockOpen}
+        stroke="#FFFFFF"
+        strokeWidth={1.9}
+        strokeLinecap="round"
+      />
+    </Svg>
+  );
+}
+
+function MoreDotsIcon({ size = 18 }: { size?: number }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="#FFFFFF">
+      <Circle cx={5} cy={12} r={1.8} />
+      <Circle cx={12} cy={12} r={1.8} />
+      <Circle cx={19} cy={12} r={1.8} />
+    </Svg>
+  );
+}
+
+export function formatVideoTime(seconds: number): string {
+  const value = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+  const hours = Math.floor(value / 3600);
+  const minutes = String(Math.floor(value / 60) % 60).padStart(2, '0');
+  const secs = String(value % 60).padStart(2, '0');
+  return (hours ? hours + ':' : '') + minutes + ':' + secs;
+}
+
+interface TimelineTrackProps {
+  value: number;
+  maximum: number;
+  onPreview: (value: number | null) => void;
+  onCommit: (value: number) => void;
+  introFraction?: number | null;
+  outroFraction?: number | null;
+}
+
+function TimelineTrack({
+  value,
+  maximum,
+  onPreview,
+  onCommit,
+  introFraction,
+  outroFraction,
+}: TimelineTrackProps) {
+  const widthRef = useRef(0);
+  const draft = useRef<number | null>(null);
+  const [hoverFrac, setHoverFrac] = useState<number | null>(null);
+  const fraction = maximum > 0 ? Math.max(0, Math.min(1, value / maximum)) : 0;
+  const percent = `${fraction * 100}%` as const;
+
+  const preview = (next: number) => {
+    draft.current = next;
+    onPreview(next);
+  };
+  const end = (commit: boolean) => {
+    if (draft.current === null) return;
+    if (commit) onCommit(draft.current);
+    draft.current = null;
+    onPreview(null);
+  };
+  const move = (event: GestureResponderEvent) => {
+    if (widthRef.current > 0) {
+      const ratio = Math.min(1, Math.max(0, event.nativeEvent.locationX / widthRef.current));
+      preview(ratio * maximum);
+    }
+  };
+
+  const webTrackProps = Platform.OS === 'web' ? ({ dataSet: { txTrack: '1' } } as object) : {};
+  const webRailProps = Platform.OS === 'web' ? ({ dataSet: { txRail: '1' } } as object) : {};
+  const webThumbProps = Platform.OS === 'web' ? ({ dataSet: { txThumb: '1' } } as object) : {};
+  const hoverSec = hoverFrac !== null && maximum > 0 ? hoverFrac * maximum : null;
+  const clampedTipPct =
+    hoverFrac !== null ? Math.max(7, Math.min(93, hoverFrac * 100)) : 50;
+
+  return (
+    <View
+      {...webTrackProps}
+      style={styles.trackHit}
+      onLayout={(event) => {
+        widthRef.current = event.nativeEvent.layout.width;
+      }}
+      onPointerMove={
+        Platform.OS === 'web'
+          ? (event) => {
+              const target = event.currentTarget as unknown as HTMLElement | null;
+              const rect = target?.getBoundingClientRect?.();
+              const clientX = (event.nativeEvent as unknown as { clientX?: number }).clientX;
+              if (rect && rect.width > 0 && typeof clientX === 'number' && maximum > 0) {
+                const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+                setHoverFrac(ratio);
+              }
+            }
+          : undefined
+      }
+      onPointerLeave={Platform.OS === 'web' ? () => setHoverFrac(null) : undefined}
+    >
+      {hoverSec !== null ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.hoverTip,
+            getCinemaGlassStyle('pill'),
+            { left: `${clampedTipPct}%` as unknown as number },
+          ]}
+        >
+          <Text style={styles.hoverTipText}>{formatVideoTime(hoverSec)}</Text>
+        </View>
+      ) : null}
+
+      <View {...webRailProps} pointerEvents="none" style={styles.rail}>
+        <View style={[styles.fill, { width: percent }]} />
+        {introFraction !== null &&
+        introFraction !== undefined &&
+        introFraction > 0 &&
+        introFraction < 0.5 ? (
+          <View style={[styles.skipDot, styles.introDot, { left: `${introFraction * 100}%` }]} />
+        ) : null}
+        {outroFraction !== null &&
+        outroFraction !== undefined &&
+        outroFraction > 0.5 &&
+        outroFraction < 1 ? (
+          <View style={[styles.skipDot, styles.outroDot, { left: `${outroFraction * 100}%` }]} />
+        ) : null}
+        <View
+          {...webThumbProps}
+          style={[
+            styles.thumb,
+            { left: percent },
+            Platform.OS === 'web'
+              ? ({
+                  boxShadow:
+                    '0 0 0 3px rgba(53, 211, 148, 0.28), 0 2px 6px rgba(0, 0, 0, 0.45)',
+                } as object)
+              : null,
+          ]}
+        />
+      </View>
+
+      {Platform.OS === 'web' ? (
+        <input
+          type="range"
+          min={0}
+          max={maximum || 1}
+          step={0.1}
+          value={value}
+          disabled={maximum <= 0}
+          aria-label="播放进度"
+          aria-valuetext={formatVideoTime(value)}
+          onChange={(event) => preview(event.currentTarget.valueAsNumber)}
+          onPointerUp={() => end(true)}
+          onKeyUp={() => end(true)}
+          onPointerCancel={() => end(false)}
+          onBlur={() => end(true)}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            margin: 0,
+            cursor: 'pointer',
+            opacity: 0,
+          }}
+        />
+      ) : (
+        <View
+          style={StyleSheet.absoluteFill}
+          accessible
+          accessibilityRole="adjustable"
+          accessibilityLabel="播放进度"
+          accessibilityValue={{ min: 0, max: maximum, now: value, text: formatVideoTime(value) }}
+          accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+          onAccessibilityAction={(event) => {
+            const amount = 10 * (event.nativeEvent.actionName === 'increment' ? 1 : -1);
+            onCommit(Math.min(maximum, Math.max(0, value + amount)));
+          }}
+          onStartShouldSetResponder={() => maximum > 0}
+          onResponderGrant={move}
+          onResponderMove={move}
+          onResponderRelease={() => end(true)}
+          onResponderTerminate={() => end(false)}
+        />
+      )}
+    </View>
+  );
+}
+
+function VerticalVolumeTrack({
+  value,
+  onChange,
+  onToggleMute,
+  muted,
+}: {
+  value: number;
+  onChange: (next: number) => void;
+  onToggleMute: () => void;
+  muted: boolean;
+}) {
+  const heightRef = useRef(96);
+  const pct = Math.round((muted ? 0 : value) * 100);
+
+  const handleTouch = (event: GestureResponderEvent) => {
+    const h = heightRef.current || 96;
+    const ratio = 1 - Math.min(1, Math.max(0, event.nativeEvent.locationY / h));
+    onChange(Number(ratio.toFixed(2)));
+  };
+
+  return (
+    <View style={styles.volPopInner}>
+      <Text style={styles.volPctText}>{pct}</Text>
+      <View
+        style={styles.volTrackArea}
+        onLayout={(e) => {
+          if (e.nativeEvent.layout.height > 0) heightRef.current = e.nativeEvent.layout.height;
+        }}
+        onStartShouldSetResponder={() => true}
+        onResponderGrant={handleTouch}
+        onResponderMove={handleTouch}
+      >
+        <View pointerEvents="none" style={styles.volRail}>
+          <View style={[styles.volFill, { height: `${pct}%` }]} />
+        </View>
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={muted ? '取消静音' : '静音'}
+        onPress={onToggleMute}
+        style={({ pressed }) => [styles.volMuteBtn, pressed && styles.pressed]}
+      >
+        <Text style={[styles.volMuteText, muted && { color: MINT_TEXT }]}>
+          {muted ? '恢复' : '静音'}
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
+interface OverlayProps {
+  controls: VideoPlayerDisplayControls | null;
+  title: string;
+  isLive: boolean;
+  hasEpisodes: boolean;
+  hasLines: boolean;
+  activeLineLabel?: string | null;
+  fullScreen: boolean;
+  wideTheater?: boolean;
+  onToggleWideTheater?: () => void;
+  showBackButton?: boolean;
+  /** 手机竖屏下由外部视频下方磨砂抽屉承接倍速/线路/设置/选集 */
+  useExternalPane?: boolean;
+  playbackRate: number;
+  skipIntroSec?: number;
+  skipOutroSec?: number;
+  hasActiveTimer?: boolean;
+  pane: PlayerPane;
+  onPane: (pane: PlayerPane) => void;
+  onBack: () => void;
+  onFullScreen: () => void;
+  onSelectRate: (rate: number) => void;
+  onEpisodes: () => void;
+  onPrevious?: () => void;
+  onNext?: () => void;
+  onPip?: () => void;
+  onExternal?: () => void;
+  children?: React.ReactNode;
+  toast: string | null;
+  initialPosition: number;
+  timelineRef: React.Ref<VideoTimeline>;
+}
+
+export interface VideoTimeline {
+  update: (currentSec: number, durationSec: number) => void;
+}
+
+export function VideoPlayerOverlay({
+  controls,
+  title,
+  isLive,
+  hasEpisodes,
+  hasLines,
+  activeLineLabel,
+  fullScreen,
+  wideTheater = false,
+  onToggleWideTheater,
+  showBackButton = true,
+  useExternalPane = false,
+  playbackRate,
+  skipIntroSec = 0,
+  skipOutroSec = 0,
+  hasActiveTimer = false,
+  pane,
+  onPane,
+  onBack,
+  onFullScreen,
+  onSelectRate,
+  onEpisodes,
+  onNext,
+  onPip,
+  onExternal,
+  children,
+  toast,
+  initialPosition,
+  timelineRef,
+}: OverlayProps): React.JSX.Element {
+  const [size, setSize] = useState({ width: 640, height: 360 });
+  const [visible, setVisible] = useState(true);
+  const [scrub, setScrub] = useState<number | null>(null);
+  const [time, setTime] = useState({ currentSec: initialPosition, durationSec: 0 });
+  const [screenLocked, setScreenLocked] = useState(false);
+  const [clockText, setClockText] = useState(() => formatClockHHMM());
+  const opacity = useRef(new Animated.Value(1)).current;
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const ready = Boolean(controls?.ready);
+  const playing = Boolean(controls?.playing);
+  const small = size.width < 560 || size.height < 280;
+  const dragging = scrub !== null;
+  const internalPaneActive = Boolean(pane && pane !== 'detail' && !useExternalPane);
+  const autoHide = playing && !dragging && !internalPaneActive && ready && !screenLocked;
+  const resolution = controls?.resolution;
+  const quality = resolution ? `${Math.min(resolution.width, resolution.height)}P` : null;
+  const current = scrub ?? time.currentSec;
+  const duration = time.durationSec;
+  const muted = Boolean(controls?.muted || controls?.volume === 0);
+  const settingsActive = skipIntroSec > 0 || skipOutroSec > 0 || hasActiveTimer;
+
+  useEffect(() => {
+    if (!fullScreen) {
+      setScreenLocked(false);
+      return;
+    }
+    setClockText(formatClockHHMM());
+    const id = setInterval(() => setClockText(formatClockHHMM()), 30_000);
+    return () => clearInterval(id);
+  }, [fullScreen]);
+
+  React.useImperativeHandle(
+    timelineRef,
+    () => ({
+      update(currentSec, durationSec) {
+        if (isLive) return;
+        setTime((previous) => {
+          const nextDuration =
+            Number.isFinite(durationSec) && durationSec > 0 ? durationSec : previous.durationSec;
+          return previous.currentSec === currentSec && previous.durationSec === nextDuration
+            ? previous
+            : { currentSec, durationSec: nextDuration };
+        });
+      },
+    }),
+    [isLive]
+  );
+
+  const reveal = useCallback(() => {
+    setVisible(true);
+    if (timer.current) clearTimeout(timer.current);
+    if (autoHide) timer.current = setTimeout(() => setVisible(false), FADE_DELAY_MS);
+  }, [autoHide]);
+
+  useEffect(() => {
+    reveal();
+    return () => {
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, [reveal, fullScreen, internalPaneActive, playing]);
+
+  useEffect(() => {
+    const animation = Animated.timing(opacity, {
+      toValue: visible && !screenLocked ? 1 : 0,
+      duration: visible ? 140 : 210,
+      useNativeDriver: Platform.OS !== 'web',
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [opacity, visible, screenLocked]);
+
+  const togglePane = (target: PlayerPane) => {
+    reveal();
+    onPane(pane === target ? null : target);
+  };
+
+  const close = () => onPane(null);
+  const webCtrlProps = Platform.OS === 'web' ? ({ dataSet: { txCtrl: '1' } } as object) : {};
+  const webGrainProps = Platform.OS === 'web' ? ({ dataSet: { videoFrostedGrain: '1' } } as object) : {};
+  const cinemaDockStyle = getCinemaGlassStyle('dock');
+  const cinemaPopoverStyle = getCinemaGlassStyle('popover');
+  const cinemaPaneStyle = getCinemaGlassStyle('pane');
+  const cinemaOrbStyle = getCinemaGlassStyle('orb');
+  const cinemaPillStyle = getCinemaGlassStyle('pill');
+
+  const introFraction = !isLive && duration > 0 && skipIntroSec > 0 ? skipIntroSec / duration : null;
+  const outroFraction =
+    !isLive && duration > 0 && skipOutroSec > 0 && duration > skipOutroSec
+      ? (duration - skipOutroSec) / duration
+      : null;
+
+  const qualityLabel = quality ?? (activeLineLabel ? activeLineLabel.slice(0, 5) : '超清');
+  const rateText = Math.abs(playbackRate - 1) < 0.01 ? '倍速' : formatPlaybackRateLabel(playbackRate);
+  const rateActive = Math.abs(playbackRate - 1) >= 0.01;
+  const showEpisodesInBar = hasEpisodes && (fullScreen || wideTheater);
+
+  const handleSurfacePress = () => {
+    if (internalPaneActive) {
+      close();
+      return;
+    }
+    if (screenLocked) {
+      reveal();
+      return;
+    }
+    if (!small && Platform.OS === 'web' && controls?.togglePlayback) {
+      // Desktop Tencent Video / iQIYI standard: clicking the video toggles Play/Pause directly!
+      controls.togglePlayback();
+      reveal();
+    } else if (visible) {
+      setVisible(false);
+    } else {
+      reveal();
+    }
+  };
+
+  return (
+    <View
+      pointerEvents="box-none"
+      style={StyleSheet.absoluteFill}
+      onLayout={({ nativeEvent }) =>
+        setSize({ width: nativeEvent.layout.width, height: nativeEvent.layout.height })
+      }
+      onPointerMove={(event) => {
+        if (event.nativeEvent.pointerType === 'mouse' && !internalPaneActive) reveal();
+      }}
+    >
+      {/* Video Surface Tap/Click Target */}
+      {ready && !controls?.outroCountdownActive && !internalPaneActive ? (
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={handleSurfacePress}
+          accessibilityLabel={small ? (visible ? '隐藏播放控件' : '显示播放控件') : playing ? '暂停播放' : '继续播放'}
+          accessibilityRole="button"
+        />
+      ) : null}
+
+      {/* Fullscreen Left Lock Screen Button */}
+      {fullScreen && !controls?.outroCountdownActive && (visible || screenLocked) ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={screenLocked ? '解锁屏幕' : '锁定全屏防误触'}
+          onPress={() => setScreenLocked((prev) => !prev)}
+          style={({ pressed }) => [styles.lockBtn, cinemaPillStyle, pressed && styles.pressed]}
+        >
+          <LockIcon locked={screenLocked} size={16} />
+        </Pressable>
+      ) : null}
+
+      {/* CENTER PAUSED PLAY ORB: ONLY rendered when PAUSED — ZERO obstruction over faces while playing! */}
+      {ready && controls && !playing && !screenLocked && !internalPaneActive && !controls.outroCountdownActive ? (
+        <Pressable
+          testID="video-center-paused-play"
+          accessibilityRole="button"
+          accessibilityLabel="继续播放"
+          onPress={() => {
+            controls.togglePlayback();
+            reveal();
+          }}
+          style={({ pressed }) => [styles.pausedPlayOrb, cinemaOrbStyle, pressed && styles.pressed]}
+        >
+          <View style={styles.playTriangleShift}>
+            <SymbolIcon name="play" size={small ? 24 : 28} />
+          </View>
+        </Pressable>
+      ) : null}
+
+      {/* Main Whisper-Clean HUD (Top Gradient + Borderless Silk Bottom Console) */}
+      {!controls?.outroCountdownActive ? (
+        <Animated.View
+          pointerEvents={visible && !screenLocked ? 'box-none' : 'none'}
+          style={[StyleSheet.absoluteFill, { opacity }]}
+          accessibilityElementsHidden={!visible || screenLocked}
+          importantForAccessibility={visible && !screenLocked ? 'auto' : 'no-hide-descendants'}
+        >
+          {/* Floating Rounded Frosted Top Capsules (4.0 Liquid Glass) */}
+          <View pointerEvents="box-none" style={[styles.topBar, !small && styles.topBarWide]}>
+            <View
+              {...webGrainProps}
+              testID="video-hud-top-capsule"
+              style={[styles.topTitleCapsule, !small && styles.topTitleCapsuleWide, cinemaPillStyle]}
+            >
+              {showBackButton || fullScreen || small ? (
+                <Pressable
+                  {...webCtrlProps}
+                  accessibilityRole="button"
+                  accessibilityLabel={fullScreen ? '退出全屏' : '返回影视'}
+                  onPress={onBack}
+                  style={({ pressed }) => [styles.topCapsuleBackBtn, pressed && styles.pressed]}
+                >
+                  <BackIcon color="#FFFFFF" size={small ? 16 : 18} strokeWidth={2.3} />
+                </Pressable>
+              ) : null}
+              <Text
+                numberOfLines={1}
+                pointerEvents="none"
+                style={[styles.topTitle, !small && styles.topTitleWide]}
+              >
+                {title}
+              </Text>
+            </View>
+
+            <View pointerEvents="box-none" style={styles.topRight}>
+              {quality ? (
+                <View style={[styles.topQualityCapsule, cinemaPillStyle]}>
+                  <View style={styles.topQualityDot} />
+                  <Text style={styles.topQualityText}>{quality}</Text>
+                </View>
+              ) : null}
+              {fullScreen ? (
+                <View style={[styles.topQualityCapsule, cinemaPillStyle]}>
+                  <Text style={styles.clockText}>{clockText}</Text>
+                </View>
+              ) : null}
+              {onExternal ? (
+                <Pressable
+                  {...webCtrlProps}
+                  accessibilityRole="button"
+                  accessibilityLabel="独立页打开"
+                  onPress={onExternal}
+                  style={({ pressed }) => [styles.topCircleCapsule, cinemaPillStyle, pressed && styles.pressed]}
+                >
+                  <ExternalLinkIcon size={15} color="#FFFFFF" />
+                </Pressable>
+              ) : null}
+              {small ? (
+                <Pressable
+                  {...webCtrlProps}
+                  accessibilityRole="button"
+                  accessibilityLabel="播放设置"
+                  onPress={() => togglePane('settings')}
+                  style={({ pressed }) => [styles.topCircleCapsule, cinemaPillStyle, pressed && styles.pressed]}
+                >
+                  <MoreDotsIcon size={16} />
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+
+          {/* Floating Rounded Frosted Bottom Dock Capsule (4.0 Liquid Glass) */}
+          {ready && controls ? (
+            <View
+              {...webGrainProps}
+              testID="video-hud-bottom-dock"
+              pointerEvents="box-none"
+              style={[
+                styles.bottomDock,
+                !small && styles.bottomDockWide,
+                cinemaDockStyle,
+              ]}
+            >
+              <View pointerEvents="box-none" style={styles.bottomDockContent}>
+                {/* Row 1: Sleek 3.5px -> 5.5px Progress Track */}
+                {!isLive ? (
+                  <View style={styles.timelineWrap}>
+                    {scrub !== null ? (
+                      <View style={[styles.scrubBubble, cinemaPillStyle]}>
+                        <Text style={styles.hoverTipText}>{formatVideoTime(scrub)}</Text>
+                      </View>
+                    ) : null}
+                    <TimelineTrack
+                      value={current}
+                      maximum={duration}
+                      introFraction={introFraction}
+                      outroFraction={outroFraction}
+                      onPreview={setScrub}
+                      onCommit={(seconds) => {
+                        controls.seekTo(seconds);
+                        setTime({ currentSec: seconds, durationSec: duration });
+                      }}
+                    />
+                  </View>
+                ) : null}
+
+                {/* Row 2: Crisp Rounded Glass Controls */}
+                <View pointerEvents="box-none" style={styles.barRow}>
+                  {/* Left: Play/Pause | Next | 02:52 / 07:37 */}
+                  <View pointerEvents="box-none" style={styles.barLeft}>
+                    <Pressable
+                      {...webCtrlProps}
+                      accessibilityRole="button"
+                      accessibilityLabel={playing ? '暂停' : '播放'}
+                      onPress={() => {
+                        controls.togglePlayback();
+                        reveal();
+                      }}
+                      style={({ pressed }) => [styles.borderlessIconBtn, pressed && styles.pressed]}
+                    >
+                      <SymbolIcon name={playing ? 'pause' : 'play'} size={small ? 17 : 18} />
+                    </Pressable>
+
+                    {hasEpisodes ? (
+                      <Pressable
+                        {...webCtrlProps}
+                        accessibilityRole="button"
+                        accessibilityLabel="下一集"
+                        disabled={!onNext}
+                        onPress={() => {
+                          reveal();
+                          onNext?.();
+                        }}
+                        style={({ pressed }) => [
+                          styles.borderlessIconBtn,
+                          !onNext && styles.disabled,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <SymbolIcon name="next" size={small ? 16 : 17} />
+                      </Pressable>
+                    ) : null}
+
+                    {isLive ? (
+                      <View style={styles.liveWrap}>
+                        <View style={styles.liveDot} />
+                        <Text style={styles.liveText}>直播</Text>
+                      </View>
+                    ) : (
+                      <Text numberOfLines={1} style={[styles.timeText, !small && styles.timeTextWide]}>
+                        {formatVideoTime(current)}
+                        <Text style={styles.timeDim}>
+                          {' / '}
+                          {duration > 0 ? formatVideoTime(duration) : '--:--'}
+                        </Text>
+                      </Text>
+                    )}
+                  </View>
+
+                  {/* Right: 选集 · 1080P · 倍速 · 🔊 · ⚙ · PiP · 宽屏 · 全屏 */}
+                  <View pointerEvents="box-none" style={styles.barRight}>
+                    {showEpisodesInBar ? (
+                      <Pressable
+                        {...webCtrlProps}
+                        accessibilityRole="button"
+                        accessibilityLabel="选集"
+                        onPress={() => {
+                          reveal();
+                          onEpisodes();
+                        }}
+                        style={({ pressed }) => [styles.txTextBtn, pressed && styles.pressed]}
+                      >
+                        <Text style={[styles.txText, pane === 'episodes' && styles.txTextActive]}>
+                          选集
+                        </Text>
+                      </Pressable>
+                    ) : null}
+
+                    {hasLines || quality ? (
+                      <Pressable
+                        {...webCtrlProps}
+                        accessibilityRole="button"
+                        accessibilityLabel="清晰度与播放线路"
+                        onPress={() => togglePane('lines')}
+                        style={({ pressed }) => [styles.txTextBtn, pressed && styles.pressed]}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.txText,
+                            small && styles.txTextSmall,
+                            pane === 'lines' && styles.txTextActive,
+                          ]}
+                        >
+                          {qualityLabel}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+
+                    {!isLive ? (
+                      <Pressable
+                        {...webCtrlProps}
+                        accessibilityRole="button"
+                        accessibilityLabel="播放倍速"
+                        testID="video-bar-speed-btn"
+                        onPress={() => togglePane('speed')}
+                        style={({ pressed }) => [styles.txTextBtn, pressed && styles.pressed]}
+                      >
+                        <Text
+                          style={[
+                            styles.txText,
+                            small && styles.txTextSmall,
+                            (rateActive || pane === 'speed') && styles.txTextActive,
+                          ]}
+                        >
+                          {rateText}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+
+                    {!small ? (
+                      <Pressable
+                        {...webCtrlProps}
+                        accessibilityRole="button"
+                        accessibilityLabel="调节音量"
+                        testID="video-bar-volume-btn"
+                        onPress={() => togglePane('volume')}
+                        style={({ pressed }) => [styles.borderlessIconBtn, pressed && styles.pressed]}
+                      >
+                        <SymbolIcon
+                          name={muted ? 'mute' : 'sound'}
+                          size={18}
+                          color={pane === 'volume' ? MINT_TEXT : '#FFFFFF'}
+                        />
+                      </Pressable>
+                    ) : null}
+
+                    {!small ? (
+                      <Pressable
+                        {...webCtrlProps}
+                        accessibilityRole="button"
+                        accessibilityLabel="播放设置"
+                        testID="video-bar-settings-btn"
+                        onPress={() => togglePane('settings')}
+                        style={({ pressed }) => [styles.borderlessIconBtn, pressed && styles.pressed]}
+                      >
+                        <SettingsIcon
+                          size={17}
+                          color={pane === 'settings' ? MINT_TEXT : '#FFFFFF'}
+                          strokeWidth={1.9}
+                        />
+                        {settingsActive ? <View style={styles.settingsDot} /> : null}
+                      </Pressable>
+                    ) : null}
+
+                    {!small && onPip ? (
+                      <Pressable
+                        {...webCtrlProps}
+                        accessibilityRole="button"
+                        accessibilityLabel={controls.pictureInPictureActive ? '退出画中画' : '画中画'}
+                        onPress={() => {
+                          reveal();
+                          onPip();
+                        }}
+                        style={({ pressed }) => [styles.borderlessIconBtn, pressed && styles.pressed]}
+                      >
+                        <SymbolIcon
+                          name="pip"
+                          size={17}
+                          color={controls.pictureInPictureActive ? MINT_TEXT : '#FFFFFF'}
+                        />
+                      </Pressable>
+                    ) : null}
+
+                    {!small && !fullScreen && onToggleWideTheater ? (
+                      <Pressable
+                        {...webCtrlProps}
+                        accessibilityRole="button"
+                        accessibilityLabel={wideTheater ? '展开右侧选集栏' : '切换宽屏剧场'}
+                        testID="video-bar-wide-btn"
+                        onPress={() => {
+                          reveal();
+                          onToggleWideTheater();
+                        }}
+                        style={({ pressed }) => [styles.borderlessIconBtn, pressed && styles.pressed]}
+                      >
+                        <WideTheaterIcon active={wideTheater} size={17} />
+                      </Pressable>
+                    ) : null}
+
+                    <Pressable
+                      {...webCtrlProps}
+                      accessibilityRole="button"
+                      accessibilityLabel={fullScreen ? '退出全屏' : '全屏'}
+                      onPress={() => {
+                        reveal();
+                        onFullScreen();
+                      }}
+                      style={({ pressed }) => [styles.borderlessIconBtn, pressed && styles.pressed]}
+                    >
+                      <SymbolIcon name={fullScreen ? 'collapse' : 'expand'} size={small ? 16 : 17} />
+                    </Pressable>
+                  </View>
+                </View>
+              </View>
+            </View>
+          ) : null}
+        </Animated.View>
+      ) : null}
+
+      {/* ================================================================
+          ANCHORED FLOATING FROSTED POPOVERS (Tencent Video / iQIYI Standard!)
+          Only 'episodes' opens a right drawer; Speed / Lines / Volume / Settings
+          float compactly right above the bottom bar without walling off the video!
+          ================================================================ */}
+      {internalPaneActive ? (
+        <View style={styles.popoverOverlay} accessibilityViewIsModal>
+          <Pressable
+            onPress={close}
+            style={StyleSheet.absoluteFill}
+            accessibilityRole="button"
+            accessibilityLabel="收起浮层"
+          />
+
+          {pane === 'episodes' ? (
+            <View
+              testID="video-cinema-episodes-drawer"
+              style={[
+                styles.sideDrawer,
+                cinemaPaneStyle,
+                { width: Math.min(340, Math.max(240, size.width - 40)) },
+              ]}
+            >
+              {children}
+            </View>
+          ) : pane === 'speed' ? (
+            <View
+              testID="video-popover-speed"
+              style={[styles.floatingPopover, styles.speedPopover, cinemaPopoverStyle]}
+            >
+              {RATES.map((rate) => {
+                const active = Math.abs(rate - playbackRate) < 0.01;
+                return (
+                  <Pressable
+                    key={rate}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => {
+                      onSelectRate(rate);
+                      close();
+                    }}
+                    style={({ pressed }) => [
+                      styles.popItem,
+                      active && styles.popItemActive,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text style={[styles.popItemText, active && styles.popItemTextActive]}>
+                      {formatPlaybackRateLabel(rate)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : pane === 'volume' && controls ? (
+            <View
+              testID="video-popover-volume"
+              style={[styles.floatingPopover, styles.volumePopover, cinemaPopoverStyle]}
+            >
+              <VerticalVolumeTrack
+                value={controls.volume}
+                muted={muted}
+                onChange={(nextVol) => controls.setVolume(nextVol)}
+                onToggleMute={controls.toggleMute}
+              />
+            </View>
+          ) : pane === 'lines' ? (
+            <View
+              testID="video-popover-lines"
+              style={[styles.floatingPopover, styles.linesPopover, cinemaPopoverStyle]}
+            >
+              <Text style={styles.popHeaderLabel}>画质与线路</Text>
+              {children}
+            </View>
+          ) : pane === 'settings' ? (
+            <View
+              testID="video-popover-settings"
+              style={[
+                styles.floatingPopover,
+                styles.settingsPopover,
+                cinemaPopoverStyle,
+                { maxHeight: Math.max(210, size.height - 86) },
+              ]}
+            >
+              <View style={styles.settingsPopHeader}>
+                <Text style={styles.settingsPopTitle}>播放设置</Text>
+                <Text style={styles.settingsPopSub}>按剧集自动记忆</Text>
+              </View>
+              {children}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* Transient Bottom-Left Cinema Toast (Never blocks face or corner watermarks!) */}
+      {toast && !internalPaneActive ? (
+        <View pointerEvents="none" style={[styles.toastPill, cinemaPillStyle]}>
+          <View style={styles.toastDot} />
+          <Text accessibilityLiveRegion="polite" numberOfLines={1} style={styles.toastText}>
+            {toast}
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  topBar: {
+    position: 'absolute',
+    top: 8,
+    left: 8,
+    right: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  topBarWide: { top: 14, left: 14, right: 14 },
+  topTitleCapsule: {
+    position: 'relative',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 32,
+    paddingLeft: 8,
+    paddingRight: 12,
+    borderRadius: 999,
+    maxWidth: '72%',
+    overflow: 'hidden',
+  },
+  topTitleCapsuleWide: {
+    height: 36,
+    paddingLeft: 10,
+    paddingRight: 14,
+  },
+  topCapsuleBackBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: -2,
+    zIndex: 1,
+  },
+  topRight: { flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 0 },
+  topQualityCapsule: {
+    height: 30,
+    paddingHorizontal: 11,
+    borderRadius: 999,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  topQualityDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#3EE09F' },
+  topQualityText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: MINT_TEXT,
+    fontVariant: ['tabular-nums'],
+  },
+  topCircleCapsule: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  topTitle: { flexShrink: 1, fontSize: 12, fontWeight: '700', color: 'rgba(255,255,255,0.96)', zIndex: 1 },
+  topTitleWide: { fontSize: 13 },
+  clockText: { fontSize: 11.5, fontWeight: '700', color: 'rgba(255,255,255,0.90)', fontVariant: ['tabular-nums'] },
+  lockBtn: {
+    position: 'absolute',
+    left: 14,
+    top: '50%',
+    marginTop: -20,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 24,
+  },
+  pausedPlayOrb: {
+    position: 'absolute',
+    left: '50%',
+    top: '50%',
+    marginLeft: -32,
+    marginTop: -32,
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 22,
+  },
+  playTriangleShift: { marginLeft: 3 },
+  bottomDock: {
+    position: 'absolute',
+    left: 8,
+    right: 8,
+    bottom: 8,
+    borderRadius: 16,
+    paddingHorizontal: 10,
+    paddingTop: 6,
+    paddingBottom: 7,
+    overflow: 'hidden',
+  },
+  bottomDockWide: {
+    left: 14,
+    right: 14,
+    bottom: 14,
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    paddingTop: 7,
+    paddingBottom: 8,
+  },
+  bottomDockContent: {
+    gap: 2,
+    zIndex: 1,
+  },
+  timelineWrap: { position: 'relative' },
+  trackHit: { height: 18, justifyContent: 'center', position: 'relative' },
+  rail: {
+    height: 3.5,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255, 255, 255, 0.28)',
+    position: 'relative',
+  },
+  fill: { height: '100%', borderRadius: 999, backgroundColor: MINT },
+  skipDot: {
+    position: 'absolute',
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+    top: -1,
+    marginLeft: -2.5,
+  },
+  introDot: { backgroundColor: 'rgba(255, 255, 255, 0.85)' },
+  outroDot: { backgroundColor: AMBER },
+  thumb: {
+    position: 'absolute',
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 2.5,
+    borderColor: MINT,
+    marginLeft: -6,
+    top: -4.25,
+    opacity: 0.94,
+  },
+  hoverTip: {
+    position: 'absolute',
+    bottom: 24,
+    marginLeft: -24,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+    zIndex: 10,
+  },
+  scrubBubble: {
+    position: 'absolute',
+    alignSelf: 'center',
+    bottom: 24,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    zIndex: 10,
+  },
+  hoverTipText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  barRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  barLeft: { flexDirection: 'row', alignItems: 'center', gap: 2, flex: 1, minWidth: 0 },
+  barRight: { flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 },
+  borderlessIconBtn: {
+    position: 'relative',
+    width: 30,
+    height: 30,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  txTextBtn: {
+    height: 30,
+    paddingHorizontal: 8,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  txText: {
+    color: 'rgba(255, 255, 255, 0.94)',
+    fontSize: 12.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  txTextSmall: { fontSize: 11.5 },
+  txTextActive: { color: MINT_TEXT, fontWeight: '700' },
+  settingsDot: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#3EE09F',
+  },
+  timeText: {
+    color: 'rgba(255, 255, 255, 0.94)',
+    fontSize: 11.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    marginLeft: 4,
+  },
+  timeTextWide: { fontSize: 12 },
+  timeDim: { color: 'rgba(255, 255, 255, 0.56)' },
+  liveWrap: { flexDirection: 'row', alignItems: 'center', gap: 5, marginLeft: 5 },
+  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#FA7759' },
+  liveText: { fontSize: 11.5, fontWeight: '700', color: '#FFFFFF' },
+  popoverOverlay: {
+    ...StyleSheet.absoluteFill,
+    zIndex: 32,
+  },
+  sideDrawer: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    overflow: 'hidden',
+    zIndex: 35,
+  },
+  floatingPopover: {
+    position: 'absolute',
+    bottom: 84,
+    borderRadius: 18,
+    padding: 7,
+    zIndex: 35,
+  },
+  speedPopover: {
+    right: 132,
+    width: 106,
+    gap: 2,
+  },
+  volumePopover: {
+    right: 112,
+    width: 48,
+    paddingVertical: 11,
+    paddingHorizontal: 6,
+  },
+  linesPopover: {
+    right: 174,
+    width: 186,
+    padding: 8,
+    gap: 3,
+  },
+  settingsPopover: {
+    right: 14,
+    width: 296,
+    padding: 13,
+    borderRadius: 20,
+    gap: 9,
+  },
+  popHeaderLabel: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: 'rgba(255, 255, 255, 0.56)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  popItem: {
+    height: 32,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+  },
+  popItemActive: { backgroundColor: 'rgba(53, 211, 148, 0.24)' },
+  popItemText: {
+    color: 'rgba(255, 255, 255, 0.90)',
+    fontSize: 12,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  popItemTextActive: { color: MINT_TEXT, fontWeight: '700' },
+  volPopInner: { alignItems: 'center', gap: 8 },
+  volPctText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  volTrackArea: { width: 28, height: 92, alignItems: 'center', justifyContent: 'center' },
+  volRail: {
+    width: 4.5,
+    height: '100%',
+    borderRadius: 999,
+    backgroundColor: 'rgba(255, 255, 255, 0.26)',
+    overflow: 'hidden',
+    justifyContent: 'flex-end',
+  },
+  volFill: { width: '100%', borderRadius: 999, backgroundColor: MINT },
+  volMuteBtn: { paddingVertical: 2, paddingHorizontal: 4 },
+  volMuteText: { color: 'rgba(255, 255, 255, 0.70)', fontSize: 10.5, fontWeight: '600' },
+  settingsPopHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  settingsPopTitle: { fontSize: 12.5, fontWeight: '700', color: '#FFFFFF' },
+  settingsPopSub: { fontSize: 11, color: 'rgba(255, 255, 255, 0.56)' },
+  toastPill: {
+    position: 'absolute',
+    left: 14,
+    bottom: 84,
+    maxWidth: '82%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    borderRadius: 999,
+    paddingHorizontal: 13,
+    paddingVertical: 6,
+    zIndex: 25,
+  },
+  toastDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#3EE09F' },
+  toastText: { fontSize: 12, fontWeight: '600', color: 'rgba(255, 255, 255, 0.96)' },
+  disabled: { opacity: 0.35 },
+  pressed: { opacity: 0.68 },
+});

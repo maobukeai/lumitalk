@@ -22,6 +22,7 @@ import {
   type VoiceProviderResolutionInput,
   type VoiceProviderResolver,
 } from './application';
+import { GOOGLE_CHAT_MODEL } from './content/googleModels';
 import { archiveAbandonedCalls } from './application/archiveVoice';
 import { resolveGeminiLiveVoiceForScenario } from './domain/speechFormatting';
 import { liveDestination } from './domain/serviceAddress';
@@ -41,8 +42,8 @@ import { IndexedDbRepository } from './infrastructure/database/indexedDbReposito
 import {
   createExpoSqliteDriver,
   SqliteRepository,
-  type ExpoSqliteSyncLike,
 } from './infrastructure/database/sqliteRepository';
+import { getNativePrefsStorage } from './infrastructure/storage/nativePrefsStorage';
 import {
   createBrowserLocalStorage,
   createMemoryKeyValueStorage,
@@ -50,7 +51,6 @@ import {
   LocalEndpointConfigStore,
   MemorySecretStore,
   NativeSecureSecretStore,
-  type KeyValueStorage,
 } from './infrastructure/storage/secretStore';
 import {
   tryLoadNativeSecureStore,
@@ -171,45 +171,6 @@ export function detectRuntimePlatform(): RuntimePlatform {
 }
 
 /**
- * 原生端轻量非敏感配置存储：独立写入 `lumitalk_prefs.db`，
- * 既确保端点偏好跨重启持久化，又保证主库 `lumitalk_v2.db` 严格只含 11 张业务表。
- */
-function createNativePrefsKeyValueStorage(): KeyValueStorage {
-  const db = tryLoadNativeSqliteDb('lumitalk_prefs.db');
-  if (!db || typeof (db as ExpoSqliteSyncLike).execSync !== 'function') {
-    return createMemoryKeyValueStorage();
-  }
-
-  const syncDb = db as ExpoSqliteSyncLike;
-  try {
-    syncDb.execSync(
-      'CREATE TABLE IF NOT EXISTS app_kv_prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL);'
-    );
-  } catch {
-    return createMemoryKeyValueStorage();
-  }
-
-  return {
-    getItem(key: string): string | null {
-      const row = syncDb.getFirstSync<{ value: string }>(
-        'SELECT value FROM app_kv_prefs WHERE key = ?;',
-        [key]
-      );
-      return row?.value ?? null;
-    },
-    setItem(key: string, value: string): void {
-      syncDb.runSync(
-        'INSERT INTO app_kv_prefs (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;',
-        [key, value]
-      );
-    },
-    removeItem(key: string): void {
-      syncDb.runSync('DELETE FROM app_kv_prefs WHERE key = ?;', [key]);
-    },
-  };
-}
-
-/**
  * 严格判定端点是否声明支持指定在线语音协议（复用领域层唯一权威能力解析，阻断纯文字端点密钥发往 Google）。
  */
 export function endpointSupportsVoiceTransport(
@@ -305,7 +266,7 @@ export function createDefaultVoiceProviderResolver(params: {
         !rawModel ||
         /^models\/gemini-live-2\.5-flash$/i.test(rawModel) ||
         /^gemini-live-2\.5-flash$/i.test(rawModel) ||
-        /^(models\/)?gemini-(?:2\.5|3(?:\.\d)?)-flash(?:-lite|-preview)?$/i.test(
+        /^(models\/)?gemini-(?:2\.5|3(?:\.\d)?|4(?:\.\d)?)-flash(?:-lite|-preview)?$/i.test(
           rawModel
         );
       const customLiveVoiceId = prefs.geminiLiveVoiceId?.trim() || '';
@@ -347,8 +308,8 @@ export function createDefaultVoiceProviderResolver(params: {
     const turnAudioModel =
       isGeminiProviderId(endpoint.providerId) &&
       (!rawTurnModel || /native-audio|live/i.test(rawTurnModel))
-        ? 'gemini-2.5-flash'
-        : rawTurnModel || 'gemini-2.5-flash';
+        ? GOOGLE_CHAT_MODEL
+        : rawTurnModel || GOOGLE_CHAT_MODEL;
     return {
       provider: new TurnAudioVoiceProvider({
         apiKey: voiceKey,
@@ -416,7 +377,7 @@ export function createAppRuntime(
         : new MemorySecretStore();
     }
 
-    const platformStorage = createNativePrefsKeyValueStorage();
+    const platformStorage = getNativePrefsStorage() ?? createMemoryKeyValueStorage();
     endpointConfigStore =
       options.endpointConfigStore ??
       new LocalEndpointConfigStore({

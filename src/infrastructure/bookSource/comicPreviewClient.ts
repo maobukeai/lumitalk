@@ -5,15 +5,44 @@
  * - `mangadex_v5`：调用 `/manga/{id}/feed`（支持 offset/limit 分页），单话阅读时按需调用 `/at-home/server/{chapterId}`
  * - `peppercarrot_json`：拉取 `episodes.json` 分页预览，单话阅读时即时构建官方高清/省流分镜页链
  * - `comic_rss`：复用 RSS/Atom 提取器解析条漫篇章并即时返回单篇图片页链
+ * - `bh3_html`：读取崩坏3 官方完整章节目录和每话原图
+ * - `manhuazhijia_html`：读取分页国漫目录、作品章节和所选章节的原图
+ * - `manhuaku_html`：读取分页中文目录、完整章节清单和所选章节的原图
  *
  * 安全与性能：
  * - 严格仅允许公网 HTTPS URL（禁止账号密码、敏感查询参数、路径穿越及本机/内网地址）；
- * - 8 秒超时 AbortController 保护；
+ * - 8 秒请求超时保护，包括 MangaDex 章节目录连续翻页；
  * - 模块级 LRU 内存缓存（章节预览最多 30 条；单话页链最多 40 条，10 分钟 TTL 遵循 MangaDex 15 分钟节点时效）。
  */
 
-import type { ComicPageRef } from '../../components/reader/comicManifest';
+import {
+  clearMangaDexChapterPagesCache,
+  resolveMangaDexChapterPagesCached as resolveSharedMangaDexPages,
+  type ComicPageRef,
+} from '../../components/reader/comicManifest';
 import { hasSensitiveCredentialsInUrl } from '../../domain/serviceAddress';
+import { resolveMangaDexDevApiUrl } from './mangaDexWebTransport';
+import { resolveMainlandComicDevUrl } from './mainlandComicWebTransport';
+import {
+  buildBh3ChaptersUrl,
+  buildBh3ChapterUrl,
+  parseBh3ComicChapters,
+  parseBh3ComicPages,
+  resolveBh3PreviewBookId,
+} from './bh3ComicSource';
+import {
+  buildManhuakuChapterUrl,
+  parseManhuakuChapters,
+  parseManhuakuEntryChapter,
+  parseManhuakuPages,
+  resolveManhuakuWork,
+} from './manhuakuComicSource';
+import {
+  buildManhuazhijiaChapterUrl,
+  parseManhuazhijiaPages,
+  parseManhuazhijiaWorkPage,
+  resolveManhuazhijiaPreviewWork,
+} from './manhuazhijiaComicSource';
 import type {
   BookSourceBookItem,
   BookSourceCatalog,
@@ -28,6 +57,7 @@ import {
   MANGADEX_CHINESE_LANGUAGES,
   requiresMangaDexChinese,
   resolveMangaDexChapterPages,
+  selectComicRssItem,
 } from './comicSourceParser';
 
 export const COMIC_PREVIEW_TIMEOUT_MS = 8_000;
@@ -35,6 +65,7 @@ export const COMIC_PREVIEW_CACHE_MAX = 30;
 const COMIC_PREVIEW_MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
 const COMIC_PREVIEW_MAX_CHAPTERS = 60;
 const COMIC_PREVIEW_LIMIT_CAP = 100;
+const MANGADEX_PREVIEW_PAGE_BUDGET = 4;
 const ONLINE_PAGES_CACHE_MAX = 40;
 const ONLINE_PAGES_CACHE_TTL_MS = 10 * 60 * 1000;
 const RAW_FEED_CACHE_MAX = 15;
@@ -49,6 +80,7 @@ export interface ComicPreviewChapter {
   volume?: string;
   language?: string;
   pagesCount?: number;
+  scanlationCredit?: string;
 }
 
 export interface ComicChapterPreviewResult {
@@ -68,6 +100,7 @@ export interface FetchComicChapterPreviewParams {
   limit?: number;
   signal?: AbortSignal;
   fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
+  forceRefresh?: boolean;
 }
 
 export interface ResolveOnlineComicChapterPagesParams {
@@ -78,6 +111,7 @@ export interface ResolveOnlineComicChapterPagesParams {
   dataSaver?: boolean;
   signal?: AbortSignal;
   fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
+  forceRefresh?: boolean;
 }
 
 const previewLruCache = new Map<string, ComicChapterPreviewResult>();
@@ -171,10 +205,19 @@ function setCachedRawFeed(url: string, text: string): void {
   }
 }
 
+/** 复用已通过目录解析的匿名 RSS 或 Pepper&Carrot 源。 */
+export function rememberPublicComicFeed(url: string, text: string): void {
+  const validated = validatePublicHttpsPreviewUrl(url);
+  if (validated && text.length <= COMIC_PREVIEW_MAX_RESPONSE_BYTES) {
+    setCachedRawFeed(validated.toString(), text);
+  }
+}
+
 export function clearComicPreviewCache(): void {
   previewLruCache.clear();
   onlinePagesCache.clear();
   rawFeedCache.clear();
+  clearMangaDexChapterPagesCache();
 }
 
 function isDisallowedHost(hostname: string): boolean {
@@ -226,20 +269,15 @@ export function validatePublicHttpsPreviewUrl(rawUrl: string): URL | null {
   return parsed;
 }
 
-function resolveRequestUrl(targetUrl: string, hasCustomFetch: boolean): string {
+function resolvePreviewRelayUrl(targetUrl: string): string | null {
   if (
-    !hasCustomFetch &&
     typeof window !== 'undefined' &&
     window.location &&
     /^(?:localhost|127\.0\.0\.1|\[::1\])$/i.test(window.location.hostname)
   ) {
     return `${window.location.origin}/__dev_opds_proxy?url=${encodeURIComponent(targetUrl)}`;
   }
-  return targetUrl;
-}
-
-function isAbortError(err: unknown): boolean {
-  return err instanceof Error && err.name === 'AbortError';
+  return null;
 }
 
 function createAbortError(message = '章节预览请求已取消。'): Error {
@@ -263,37 +301,28 @@ function normalizePagination(offset?: number, limit?: number): { offset: number;
 async function fetchTextWithTimeout(params: {
   url: string;
   accept: string;
+  publicOnly?: boolean;
   signal?: AbortSignal;
+  timeoutMs?: number;
   fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
 }): Promise<string> {
   const validated = validatePublicHttpsPreviewUrl(params.url);
   if (!validated) {
     throw new Error('预览地址不符合安全规范（仅允许无凭证的公网 HTTPS 地址）。');
   }
-  if (params.signal?.aborted) {
-    throw createAbortError();
-  }
-
-  const controller = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, COMIC_PREVIEW_TIMEOUT_MS);
-
-  const onExternalAbort = () => controller.abort();
-  params.signal?.addEventListener('abort', onExternalAbort, { once: true });
-
-  const hasCustomFetch = typeof params.fetchImpl === 'function';
+  const requestUrl = validated.toString();
   const fetchFn = params.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  const requestUrl = resolveRequestUrl(validated.toString(), hasCustomFetch);
-
-  try {
-    const response = await fetchFn(requestUrl, {
+  return withComicRequestTimeout(async (signal) => {
+    const options: RequestInit = {
       method: 'GET',
       headers: { Accept: params.accept },
-      signal: controller.signal,
-    });
+      signal,
+      ...(params.publicOnly ? { credentials: 'omit', redirect: 'error' } : {}),
+    };
+    const relay = params.fetchImpl ? undefined : validated.origin === 'https://api.mangadex.org'
+      ? resolveMangaDexDevApiUrl(requestUrl, options)
+      : resolveMainlandComicDevUrl(requestUrl, options) ?? (params.publicOnly ? null : resolvePreviewRelayUrl(requestUrl));
+    const response = await fetchFn(relay ?? requestUrl, relay ? { ...options, credentials: 'omit' } : options);
     if (!response.ok) {
       throw new Error(`在线章节预览请求失败（HTTP ${response.status}）。`);
     }
@@ -312,25 +341,51 @@ async function fetchTextWithTimeout(params: {
       throw new Error('在线章节目录体积超出安全上限，请直接进入阅读。');
     }
     return text;
-  } catch (err) {
-    if (timedOut) {
-      throw new Error('获取在线章节预览超时，请稍后重试。');
-    }
-    if (params.signal?.aborted) {
-      throw createAbortError();
-    }
-    throw err;
+  }, {
+    signal: params.signal,
+    timeoutMs: params.timeoutMs,
+    timeoutMessage: '获取在线章节预览超时，请稍后重试。',
+  });
+}
+
+async function withComicRequestTimeout<T>(
+  request: (signal: AbortSignal) => Promise<T>,
+  { signal, timeoutMs = COMIC_PREVIEW_TIMEOUT_MS, timeoutMessage }: {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    timeoutMessage: string;
+  },
+): Promise<T> {
+  if (signal?.aborted) throw createAbortError();
+  if (timeoutMs <= 0) throw new Error(timeoutMessage);
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const interrupted = new Promise<never>((_, reject) => {
+    const interrupt = (error: Error) => {
+      reject(error);
+      controller.abort();
+    };
+    timer = setTimeout(() => interrupt(new Error(timeoutMessage)), timeoutMs);
+    onAbort = () => interrupt(createAbortError());
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([interrupted, request(controller.signal)]);
   } finally {
     clearTimeout(timer);
-    params.signal?.removeEventListener('abort', onExternalAbort);
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
   }
 }
 
-function detectPreviewProtocol(
+export function detectComicPreviewProtocol(
   book: BookSourceBookItem,
   source: Pick<BookSourceConfig, 'catalogUrl'>,
   catalog?: Pick<BookSourceCatalog, 'protocol'> | null
 ): BookSourceProtocol | null {
+  if (resolveBh3PreviewBookId(source.catalogUrl, book.downloadUrl)) return 'bh3_html';
+  if (resolveManhuakuWork(source.catalogUrl, book)) return 'manhuaku_html';
+  if (resolveManhuazhijiaPreviewWork(source.catalogUrl, book.downloadUrl)) return 'manhuazhijia_html';
   if (
     catalog?.protocol === 'mangadex_v5' ||
     catalog?.protocol === 'peppercarrot_json' ||
@@ -358,8 +413,8 @@ function detectPreviewProtocol(
   }
   if (
     downloadLower.includes('lumitalk_rss_') ||
-    /\.(?:xml|rss|atom)(?:\?|$)/i.test(catalogLower) ||
-    /\/(?:rss|feed)\/?(?:\?|$)/i.test(catalogLower)
+    (!catalog?.protocol && (/\.(?:xml|rss|atom)(?:\?|$)/i.test(catalogLower) ||
+      /\/(?:rss|feed)\/?(?:\?|$)/i.test(catalogLower)))
   ) {
     return 'comic_rss';
   }
@@ -393,16 +448,36 @@ function synthesizeChapters(
   };
 }
 
+function readMangaDexScanlationCredit(relationships: unknown): string {
+  if (!Array.isArray(relationships)) return '';
+  const names = new Set<string>();
+  for (const relationship of relationships) {
+    if (relationship?.type !== 'scanlation_group') continue;
+    const name: unknown = relationship.attributes?.name;
+    if (typeof name !== 'string') continue;
+    const cleanName = name.trim().replace(/\s+/g, ' ');
+    if (cleanName) names.add(cleanName);
+  }
+  return [...names].join('、');
+}
+
 function parseMangaDexPreviewChapters(
   rawList: Record<string, unknown>[],
   limit: number,
-  indexBase = 0
+  indexBase: number,
+  preferredLanguages: readonly string[]
 ): ComicPreviewChapter[] {
   const readable = rawList.filter((ch) => {
     const attrs = ch.attributes as Record<string, unknown> | undefined;
     const pages = typeof attrs?.pages === 'number' ? attrs.pages : 0;
-    return pages > 0 && !attrs?.externalUrl;
+    return typeof ch.id === 'string' && ch.id.trim().length > 0 && pages > 0 && !attrs?.externalUrl;
   });
+
+  const score = (attrs: Record<string, unknown>) => {
+    const languageRank = preferredLanguages.indexOf(String(attrs.translatedLanguage ?? ''));
+    const priority = languageRank < 0 ? 0 : preferredLanguages.length - languageRank;
+    return priority + (typeof attrs.pages === 'number' ? Math.min(attrs.pages, 99) / 100 : 0);
+  };
 
   const deduped = new Map<string, Record<string, unknown>>();
   for (const ch of readable) {
@@ -417,15 +492,7 @@ function parseMangaDexPreviewChapters(
       continue;
     }
     const prevAttrs = (prev.attributes as Record<string, unknown>) ?? {};
-    const prevLang = String(prevAttrs.translatedLanguage ?? '');
-    const curLang = String(attrs.translatedLanguage ?? '');
-    const prevScore =
-      (prevLang === 'zh' ? 30 : prevLang === 'zh-hk' ? 20 : 10) +
-      (typeof prevAttrs.pages === 'number' ? Math.min(prevAttrs.pages, 99) / 100 : 0);
-    const curScore =
-      (curLang === 'zh' ? 30 : curLang === 'zh-hk' ? 20 : 10) +
-      (typeof attrs.pages === 'number' ? Math.min(attrs.pages, 99) / 100 : 0);
-    if (curScore > prevScore) {
+    if (score(attrs) > score(prevAttrs)) {
       deduped.set(chNum, ch);
     }
   }
@@ -459,6 +526,7 @@ function parseMangaDexPreviewChapters(
       typeof attrs.pages === 'number' && attrs.pages > 0
         ? attrs.pages
         : undefined;
+    const scanlationCredit = readMangaDexScanlationCredit(ch.relationships);
     const rawTitle =
       typeof attrs.title === 'string' && attrs.title.trim()
         ? attrs.title.trim()
@@ -476,6 +544,7 @@ function parseMangaDexPreviewChapters(
       ...(volume ? { volume } : {}),
       ...(language ? { language } : {}),
       ...(pagesCount !== undefined ? { pagesCount } : {}),
+      ...(scanlationCredit ? { scanlationCredit } : {}),
     };
   });
 }
@@ -513,15 +582,17 @@ async function fetchMangaDexPreview(
     : readRatings(validatePublicHttpsPreviewUrl(params.source.catalogUrl));
   const ratings = selectedRatings.length ? selectedRatings : ['safe', 'suggestive'];
 
-  const buildFeedUrl = (langs: readonly string[]) => {
+  const buildFeedUrl = (langs: readonly string[], cursor: number, pageSize: number) => {
     const url = new URL(
       `https://api.mangadex.org/manga/${encodeURIComponent(mangaId)}/feed`
     );
-    url.searchParams.set('limit', String(limit));
-    if (offset > 0) {
-      url.searchParams.set('offset', String(offset));
+    url.searchParams.set('limit', String(pageSize));
+    if (cursor > 0) {
+      url.searchParams.set('offset', String(cursor));
     }
     url.searchParams.set('order[chapter]', 'asc');
+    url.searchParams.set('includeExternalUrl', '0');
+    url.searchParams.append('includes[]', 'scanlation_group');
     for (const rating of ratings) url.searchParams.append('contentRating[]', rating);
     for (const lang of langs) {
       url.searchParams.append('translatedLanguage[]', lang);
@@ -538,71 +609,63 @@ async function fetchMangaDexPreview(
     : [];
   const chineseLangs = requestedLangs.filter(isMangaDexChineseLanguage);
   const preferredLangs: readonly string[] = chineseOnly
-    ? chineseLangs.length ? chineseLangs : MANGADEX_CHINESE_LANGUAGES
+    ? [...new Set([...chineseLangs, ...MANGADEX_CHINESE_LANGUAGES])]
     : requestedLangs;
-  const parseChapters = (data: Record<string, unknown>[]) => parseMangaDexPreviewChapters(
-    chineseOnly ? data.filter((row) => {
-      const attrs = row.attributes as Record<string, unknown> | undefined;
-      return isMangaDexChineseLanguage(attrs?.translatedLanguage);
-    }) : data,
-    limit,
-    offset
-  );
+  const deadline = Date.now() + COMIC_PREVIEW_TIMEOUT_MS;
+  const loadWindow = async (languages: readonly string[]) => {
+    let chapters: ComicPreviewChapter[] = [];
+    let nextOffset = offset;
+    let totalCount = 0;
+    let hasMoreChapters = false;
+    for (let page = 0; page < MANGADEX_PREVIEW_PAGE_BUDGET; page += 1) {
+      const text = await fetchTextWithTimeout({
+        url: buildFeedUrl(languages, nextOffset, limit),
+        accept: 'application/json',
+        timeoutMs: deadline - Date.now(),
+        signal,
+        fetchImpl,
+      });
+      const parsed = JSON.parse(text) as { data?: unknown; total?: unknown };
+      const rows = Array.isArray(parsed.data)
+        ? parsed.data.filter((row): row is Record<string, unknown> => row !== null && typeof row === 'object')
+        : [];
+      const rawRowCount = Array.isArray(parsed.data) ? parsed.data.length : 0;
+      nextOffset += rawRowCount;
+      const upstreamTotal = typeof parsed.total === 'number' && Number.isFinite(parsed.total) && parsed.total >= 0
+        ? parsed.total
+        : undefined;
+      totalCount = Math.max(nextOffset, upstreamTotal ?? 0);
+      hasMoreChapters = rawRowCount > 0 &&
+        (upstreamTotal !== undefined ? nextOffset < upstreamTotal : rawRowCount >= limit);
+      const eligible = chineseOnly ? rows.filter((row) => {
+        const attrs = row.attributes as Record<string, unknown> | undefined;
+        return isMangaDexChineseLanguage(attrs?.translatedLanguage);
+      }) : rows;
+      chapters = parseMangaDexPreviewChapters(eligible, limit, offset, languages);
+      if (!hasMoreChapters && offset === 0) totalCount = chapters.length;
+      if (chapters.length > 0 || !hasMoreChapters) break;
+    }
+    return { chapters, totalCount, hasMoreChapters, nextOffset };
+  };
 
-  const text = await fetchTextWithTimeout({
-    url: buildFeedUrl(preferredLangs),
-    accept: 'application/json',
-    signal,
-    fetchImpl,
-  });
-  const json = JSON.parse(text) as { data?: unknown; total?: unknown };
-  let rawData = Array.isArray(json.data)
-    ? (json.data as Record<string, unknown>[])
-    : [];
-  let chapters = parseChapters(rawData);
-  let total =
-    typeof json.total === 'number' && Number.isFinite(json.total) && json.total >= 0
-      ? json.total
-      : offset + rawData.length;
-
-  const fallbackLangs = chineseOnly ? MANGADEX_CHINESE_LANGUAGES : [...MANGADEX_CHINESE_LANGUAGES, 'en'];
-  if (chapters.length === 0 && offset === 0 && preferredLangs.length > 0 &&
-      !fallbackLangs.every((lang) => preferredLangs.includes(lang))) {
-    const fbText = await fetchTextWithTimeout({
-      url: buildFeedUrl(fallbackLangs),
-      accept: 'application/json',
-      signal,
-      fetchImpl,
-    });
-    const fbJson = JSON.parse(fbText) as { data?: unknown; total?: unknown };
-    rawData = Array.isArray(fbJson.data)
-      ? (fbJson.data as Record<string, unknown>[])
-      : [];
-    chapters = parseChapters(rawData);
-    total =
-      typeof fbJson.total === 'number' &&
-      Number.isFinite(fbJson.total) &&
-      fbJson.total >= 0
-        ? fbJson.total
-        : offset + rawData.length;
+  let window = await loadWindow(preferredLangs);
+  const fallbackLangs = [...MANGADEX_CHINESE_LANGUAGES, 'en'];
+  if (!chineseOnly && !window.chapters.length && !window.hasMoreChapters && offset === 0 &&
+    preferredLangs.length > 0 && !fallbackLangs.every((lang) => preferredLangs.includes(lang))) {
+    window = await loadWindow(fallbackLangs);
   }
-
-  const totalCount = Math.max(offset + chapters.length, total);
-  const nextOffsetCandidate = offset + rawData.length;
-  const hasMoreChapters = rawData.length > 0 && nextOffsetCandidate < total;
+  const { chapters, totalCount, hasMoreChapters, nextOffset } = window;
   const note =
-    chapters.length === 0
-      ? '暂无站内可读章节（可能为外链跳转章节）。'
-      : hasMoreChapters
-        ? `当前预览 ${chapters.length} 话，共 ${totalCount} 条章节记录，支持按需加载更多章节与图片。`
-        : '在线按需加载图片，几乎不占本机空间。';
+    hasMoreChapters ? '可继续加载更多站内章节。' : chapters.length === 0
+      ? (chineseOnly ? '暂无站内可读的中文章节。' : '暂无站内可读章节。')
+      : '在线按需加载图片。';
 
   return {
     chapters,
     totalCount,
     isOnlineStream: true,
     hasMoreChapters,
-    ...(hasMoreChapters ? { nextOffset: nextOffsetCandidate } : {}),
+    ...(hasMoreChapters ? { nextOffset } : {}),
     note,
   };
 }
@@ -637,8 +700,9 @@ async function fetchPepperCarrotEpisodesList(params: {
   episodesUrl: string;
   signal?: AbortSignal;
   fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
+  forceRefresh?: boolean;
 }): Promise<PepperCarrotEpisodeRaw[]> {
-  let text = getCachedRawFeed(params.episodesUrl);
+  let text = params.forceRefresh ? null : getCachedRawFeed(params.episodesUrl);
   if (text === null) {
     text = await fetchTextWithTimeout({
       url: params.episodesUrl,
@@ -687,53 +751,37 @@ async function fetchPepperCarrotPreview(
   const singleEp = parsedDownload?.searchParams.get('lumitalk_pc_ep');
   const episodesUrl = resolvePepperCarrotEpisodesUrl(book, source);
 
-  try {
-    const episodes = await fetchPepperCarrotEpisodesList({
-      episodesUrl,
-      signal,
-      fetchImpl,
-    });
-    const valid = singleEp ? episodes.filter((episode) => episode.name === singleEp) : episodes;
-    const sliced = valid.slice(offset, offset + limit);
-    const chapters: ComicPreviewChapter[] = sliced.map((ep, idx) => {
-      const epNum = ep.name.match(/^ep(\d+)/i)?.[1] ?? String(offset + idx + 1).padStart(2, '0');
-      const numLabel = String(Number.parseInt(epNum, 10) || offset + idx + 1);
-      const slug = ep.name.replace(/^ep\d+_?/i, '').replace(/[-_]+/g, ' ').trim();
-      return {
-        index: offset + idx,
-        id: ep.name,
-        title: `第 ${numLabel} 话 · ${slug || ep.name}`,
-        chapterNumber: numLabel,
-        language: 'cn',
-        pagesCount: ep.total_pages,
-      };
-    });
-
-    const nextOffsetCandidate = offset + chapters.length;
-    const hasMoreChapters = nextOffsetCandidate < valid.length;
+  const episodes = await fetchPepperCarrotEpisodesList({
+    episodesUrl,
+    signal,
+    fetchImpl,
+    forceRefresh: params.forceRefresh,
+  });
+  const valid = singleEp ? episodes.filter((episode) => episode.name === singleEp) : episodes;
+  const chapters: ComicPreviewChapter[] = valid.slice(offset, offset + limit).map((ep, idx) => {
+    const epNum = ep.name.match(/^ep(\d+)/i)?.[1] ?? String(offset + idx + 1).padStart(2, '0');
+    const numLabel = String(Number.parseInt(epNum, 10) || offset + idx + 1);
+    const slug = ep.name.replace(/^ep\d+_?/i, '').replace(/[-_]+/g, ' ').trim();
     return {
-      chapters,
-      totalCount: valid.length,
-      isOnlineStream: true,
-      hasMoreChapters,
-      ...(hasMoreChapters ? { nextOffset: nextOffsetCandidate } : {}),
-      note: '官方 CC-BY 全彩图源，在线按需加载图片。',
+      index: offset + idx,
+      id: ep.name,
+      title: `第 ${numLabel} 话 · ${slug || ep.name}`,
+      chapterNumber: numLabel,
+      language: 'cn',
+      pagesCount: ep.total_pages,
     };
-  } catch (err) {
-    if (isAbortError(err)) {
-      throw err;
-    }
-    if (book.chapterCount && book.chapterCount > 0) {
-      return synthesizeChapters(book.chapterCount, {
-        isOnlineStream: true,
-        idPrefix: book.id,
-        offset,
-        limit,
-        note: '当前使用目录话数生成预览，点击后将在线拉取完整分镜。',
-      });
-    }
-    throw err;
-  }
+  });
+
+  const nextOffsetCandidate = offset + chapters.length;
+  const hasMoreChapters = nextOffsetCandidate < valid.length;
+  return {
+    chapters,
+    totalCount: valid.length,
+    isOnlineStream: true,
+    hasMoreChapters,
+    ...(hasMoreChapters ? { nextOffset: nextOffsetCandidate } : {}),
+    note: valid.length ? '官方 CC-BY 全彩图源，在线按需加载图片。' : '暂无可读的简体中文章节。',
+  };
 }
 
 function resolveComicRssFeedUrl(
@@ -748,6 +796,8 @@ function resolveComicRssFeedUrl(
     const clean = new URL(parsedDownload.toString());
     clean.searchParams.delete('lumitalk_rss_mode');
     clean.searchParams.delete('lumitalk_rss_idx');
+    clean.searchParams.delete('lumitalk_rss_item');
+    clean.searchParams.delete('lumitalk_rss_book');
     return clean.toString();
   }
   return source.catalogUrl;
@@ -757,8 +807,9 @@ async function fetchComicRssXmlCached(params: {
   feedUrl: string;
   signal?: AbortSignal;
   fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
+  forceRefresh?: boolean;
 }): Promise<string> {
-  const cached = getCachedRawFeed(params.feedUrl);
+  const cached = params.forceRefresh ? null : getCachedRawFeed(params.feedUrl);
   if (cached !== null) return cached;
   const xmlText = await fetchTextWithTimeout({
     url: params.feedUrl,
@@ -783,31 +834,16 @@ async function fetchComicRssPreview(
       throw new Error('预览地址不符合安全规范（仅允许无凭证的公网 HTTPS 地址）。');
     }
   }
-  const singleIdx = parsedDownload?.searchParams.get('lumitalk_rss_idx');
-  if (singleIdx !== null && singleIdx !== undefined) {
-    return {
-      chapters: offset > 0
-        ? []
-        : [
-            {
-              index: 0,
-              id: book.id,
-              title: book.title,
-              chapterNumber: '1',
-            },
-          ],
-      totalCount: 1,
-      isOnlineStream: true,
-      hasMoreChapters: false,
-      note: 'RSS 单篇短漫，点开即可浏览原图。',
-    };
-  }
-
   const feedUrl = resolveComicRssFeedUrl(book, source);
-  const xmlText = await fetchComicRssXmlCached({ feedUrl, signal, fetchImpl });
+  const xmlText = await fetchComicRssXmlCached({ feedUrl, signal, fetchImpl, forceRefresh: params.forceRefresh });
 
   const { items } = extractRssOrAtomComicItems(xmlText, feedUrl);
-  const sliced = items.slice(offset, offset + limit);
+  const isSingle = parsedDownload?.searchParams.has('lumitalk_rss_idx') ||
+    parsedDownload?.searchParams.has('lumitalk_rss_item');
+  const selected = isSingle && parsedDownload ? selectComicRssItem(items, parsedDownload, book.id) : undefined;
+  if (isSingle && !selected) throw new Error('此篇漫画已移出订阅目录，请刷新后选择仍可阅读的篇目。');
+  const available = selected ? [selected] : items;
+  const sliced = available.slice(offset, offset + limit);
   const chapters: ComicPreviewChapter[] = sliced.map((item, idx) => ({
     index: offset + idx,
     id: item.id,
@@ -817,15 +853,42 @@ async function fetchComicRssPreview(
   }));
 
   const nextOffsetCandidate = offset + chapters.length;
-  const hasMoreChapters = nextOffsetCandidate < items.length;
+  const hasMoreChapters = nextOffsetCandidate < available.length;
   return {
     chapters,
-    totalCount: items.length,
+    totalCount: available.length,
     isOnlineStream: true,
     hasMoreChapters,
     ...(hasMoreChapters ? { nextOffset: nextOffsetCandidate } : {}),
     note: 'RSS 条漫在线直读，点击篇章即可展开。',
   };
+}
+
+async function fetchBh3ChaptersForPreview(
+  url: string,
+  bookId: string,
+  options: Pick<FetchComicChapterPreviewParams, 'signal' | 'fetchImpl' | 'forceRefresh'>,
+) {
+  const cached = options.forceRefresh ? null : getCachedRawFeed(url);
+  const text = cached ?? await fetchTextWithTimeout({
+    url, accept: 'application/json', publicOnly: true, signal: options.signal, fetchImpl: options.fetchImpl,
+  });
+  const chapters = parseBh3ComicChapters(text, bookId);
+  if (cached === null && chapters.length) setCachedRawFeed(url, text);
+  return chapters;
+}
+
+async function fetchManhuazhijiaWork(
+  url: string,
+  options: Pick<FetchComicChapterPreviewParams, 'signal' | 'fetchImpl' | 'forceRefresh'>,
+) {
+  const cached = options.forceRefresh ? null : getCachedRawFeed(url);
+  const html = cached ?? await fetchTextWithTimeout({
+    url, accept: 'text/html', publicOnly: true, signal: options.signal, fetchImpl: options.fetchImpl,
+  });
+  const detail = parseManhuazhijiaWorkPage(html, url);
+  if (cached === null) setCachedRawFeed(url, html);
+  return detail;
 }
 
 /**
@@ -837,12 +900,12 @@ export async function fetchComicChapterPreviewList(
   const { book, source, catalog } = params;
   const { offset, limit } = normalizePagination(params.offset, params.limit);
   const cacheKey = `${source.id}|${source.catalogUrl}|${book.id}|${book.downloadUrl ?? book.path}|o=${offset}|l=${limit}`;
-  const cached = getCachedPreview(cacheKey);
+  const cached = params.forceRefresh ? null : getCachedPreview(cacheKey);
   if (cached) {
     return cached;
   }
 
-  const protocol = detectPreviewProtocol(book, source, catalog);
+  const protocol = detectComicPreviewProtocol(book, source, catalog);
   let result: ComicChapterPreviewResult;
 
   if (protocol === 'mangadex_v5') {
@@ -851,6 +914,55 @@ export async function fetchComicChapterPreviewList(
     result = await fetchPepperCarrotPreview({ ...params, offset, limit });
   } else if (protocol === 'comic_rss') {
     result = await fetchComicRssPreview({ ...params, offset, limit });
+  } else if (protocol === 'manhuaku_html') {
+    const work = resolveManhuakuWork(source.catalogUrl, book);
+    if (!work) throw new Error('漫画库作品地址无效。');
+    const cachedDetail = params.forceRefresh ? null : getCachedRawFeed(work.url);
+    const options = { accept: 'text/html', publicOnly: true, signal: params.signal, fetchImpl: params.fetchImpl } as const;
+    const detail = cachedDetail ?? await fetchTextWithTimeout({ ...options, url: work.url });
+    const chapterUrl = parseManhuakuEntryChapter(detail, work);
+    const cachedReader = params.forceRefresh ? null : getCachedRawFeed(chapterUrl);
+    const reader = cachedReader ?? await fetchTextWithTimeout({ ...options, url: chapterUrl });
+    const entries = parseManhuakuChapters(reader, work);
+    if (cachedDetail === null) setCachedRawFeed(work.url, detail);
+    if (cachedReader === null) setCachedRawFeed(chapterUrl, reader);
+    const chapters: ComicPreviewChapter[] = entries.slice(offset, offset + limit).map((entry, index) => ({
+      ...entry,
+      index: offset + index,
+      language: 'zh',
+    }));
+    const nextOffset = offset + chapters.length;
+    const hasMoreChapters = nextOffset < entries.length;
+    result = {
+      chapters,
+      totalCount: entries.length,
+      isOnlineStream: true,
+      hasMoreChapters,
+      ...(hasMoreChapters ? { nextOffset } : {}),
+    };
+  } else if (protocol === 'bh3_html' || protocol === 'manhuazhijia_html') {
+    const bh3BookId = protocol === 'bh3_html' ? resolveBh3PreviewBookId(source.catalogUrl, book.downloadUrl) : null;
+    const url = bh3BookId ? buildBh3ChaptersUrl(bh3BookId) :
+      resolveManhuazhijiaPreviewWork(source.catalogUrl, book.downloadUrl);
+    if (!url) throw new Error('漫画作品地址无效。');
+    const entries = bh3BookId
+      ? await fetchBh3ChaptersForPreview(url, bh3BookId, params)
+      : (await fetchManhuazhijiaWork(url, params)).chapters;
+    const language = bh3BookId ? 'zh-cn' : book.comicLanguageTag;
+    const chapters: ComicPreviewChapter[] = entries.slice(offset, offset + limit).map((entry, index) => ({
+      ...entry,
+      index: offset + index,
+      ...(language ? { language } : {}),
+    }));
+    const nextOffset = offset + chapters.length;
+    const hasMoreChapters = nextOffset < entries.length;
+    result = {
+      chapters,
+      totalCount: entries.length,
+      isOnlineStream: true,
+      hasMoreChapters,
+      ...(hasMoreChapters ? { nextOffset } : {}),
+    };
   } else if (book.chapterCount && book.chapterCount > 0) {
     result = synthesizeChapters(book.chapterCount, {
       isOnlineStream: book.format !== 'cbz',
@@ -872,13 +984,7 @@ export async function fetchComicChapterPreviewList(
     };
   }
 
-  // 合成兜底（未成功联网拉取到真实 episodes.json 时）不写入缓存，便于下次重试
-  const shouldCache =
-    !(
-      protocol === 'peppercarrot_json' &&
-      result.note?.includes('目录话数生成预览')
-    );
-  if (shouldCache) {
+  if (result.chapters.length > 0) {
     setCachedPreview(cacheKey, result);
   }
 
@@ -893,39 +999,29 @@ export async function resolveMangaDexChapterPagesCached(params: {
   dataSaver?: boolean;
   signal?: AbortSignal;
   fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
+  forceRefresh?: boolean;
 }): Promise<ComicPageRef[]> {
-  const cleanId = params.chapterId.trim();
-  const cacheKey = `mangadex_v5|${cleanId}|ds=${params.dataSaver ? 1 : 0}`;
-  const cached = getCachedPages(cacheKey);
-  if (cached) return cached;
-
-  const hasCustomFetch = typeof params.fetchImpl === 'function';
-  const proxyAwareFetch: ((input: string, init?: RequestInit) => Promise<Response>) | undefined =
-    hasCustomFetch
-      ? params.fetchImpl
-      : (input, init) => {
-          const target = resolveRequestUrl(input, false);
-          return globalThis.fetch(target, init);
-        };
-
-  const pages = await resolveMangaDexChapterPages({
-    chapterId: cleanId,
-    dataSaver: params.dataSaver,
+  const pages = await resolveSharedMangaDexPages({
+    chapterId: params.chapterId,
+    dataSaver: params.dataSaver ?? false,
     signal: params.signal,
-    fetchImpl: proxyAwareFetch,
+    forceRefresh: params.forceRefresh,
+    resolver: ({ chapterId, dataSaver }) => withComicRequestTimeout(
+      (signal) => resolveMangaDexChapterPages({ chapterId, dataSaver, signal, fetchImpl: params.fetchImpl }),
+      { timeoutMessage: '获取 MangaDex 图片线路超时，请重试。' },
+    ),
   });
-  setCachedPages(cacheKey, pages);
   return clonePageRefs(pages);
 }
 
 /**
- * 在线漫画单话即时按需拉页（零整本下载），支持 MangaDex / Pepper&Carrot / RSS 条漫。
+ * 在线漫画单话即时按需拉页，无需下载整本漫画。
  */
 export async function resolveOnlineComicChapterPages(
   params: ResolveOnlineComicChapterPagesParams
 ): Promise<ComicPageRef[]> {
   const protocol =
-    params.protocol ?? detectPreviewProtocol(params.book, params.source, null);
+    params.protocol ?? detectComicPreviewProtocol(params.book, params.source, null);
   if (!protocol) {
     throw new Error('该漫画源暂不支持在线即时流式阅读。');
   }
@@ -940,12 +1036,54 @@ export async function resolveOnlineComicChapterPages(
       dataSaver: params.dataSaver,
       signal: params.signal,
       fetchImpl: params.fetchImpl,
+      forceRefresh: params.forceRefresh,
     });
   }
 
-  const cacheKey = `${protocol}|${params.source.id}|${params.book.id}|${params.chapter.id}|ds=${params.dataSaver ? 1 : 0}`;
-  const cached = getCachedPages(cacheKey);
+  const cacheKey = `${protocol}|${params.source.id}|${params.source.catalogUrl}|${params.book.id}|${params.book.downloadUrl ?? params.book.path}|${params.chapter.id}|ds=${params.dataSaver ? 1 : 0}`;
+  const cached = params.forceRefresh ? null : getCachedPages(cacheKey);
   if (cached) return cached;
+
+  if (protocol === 'manhuaku_html') {
+    const work = resolveManhuakuWork(params.source.catalogUrl, params.book);
+    if (!work) throw new Error('漫画库作品地址无效。');
+    const url = buildManhuakuChapterUrl(work, params.chapter.id);
+    const cachedHtml = params.forceRefresh ? null : getCachedRawFeed(url);
+    const html = cachedHtml ?? await fetchTextWithTimeout({
+      url, accept: 'text/html', publicOnly: true, signal: params.signal, fetchImpl: params.fetchImpl,
+    });
+    const pages = parseManhuakuPages(html, work);
+    setCachedPages(cacheKey, pages);
+    return clonePageRefs(pages);
+  }
+
+  if (protocol === 'bh3_html') {
+    const bookId = resolveBh3PreviewBookId(params.source.catalogUrl, params.book.downloadUrl);
+    if (!bookId) throw new Error('崩坏3 漫画作品地址无效。');
+    const url = buildBh3ChapterUrl(bookId, params.chapter.id);
+    const html = await fetchTextWithTimeout({
+      url, accept: 'text/html', publicOnly: true, signal: params.signal, fetchImpl: params.fetchImpl,
+    });
+    const pages = parseBh3ComicPages(html, bookId, params.chapter.id);
+    setCachedPages(cacheKey, pages);
+    return clonePageRefs(pages);
+  }
+
+  if (protocol === 'manhuazhijia_html') {
+    const workUrl = resolveManhuazhijiaPreviewWork(params.source.catalogUrl, params.book.downloadUrl);
+    if (!workUrl) throw new Error('漫画之家作品地址无效。');
+    const { work, chapters } = await fetchManhuazhijiaWork(workUrl, params);
+    if (!chapters.some((chapter) => chapter.id === params.chapter.id)) {
+      throw new Error('漫画之家未在当前作品中找到该章节。');
+    }
+    const url = buildManhuazhijiaChapterUrl(params.chapter.id);
+    const html = await fetchTextWithTimeout({
+      url, accept: 'text/html', publicOnly: true, signal: params.signal, fetchImpl: params.fetchImpl,
+    });
+    const pages = parseManhuazhijiaPages(html, work);
+    setCachedPages(cacheKey, pages);
+    return clonePageRefs(pages);
+  }
 
   if (protocol === 'peppercarrot_json') {
     const episodesUrl = resolvePepperCarrotEpisodesUrl(params.book, params.source);
@@ -953,6 +1091,7 @@ export async function resolveOnlineComicChapterPages(
       episodesUrl,
       signal: params.signal,
       fetchImpl: params.fetchImpl,
+      forceRefresh: params.forceRefresh,
     });
     const target =
       episodes.find((ep) => ep.name === params.chapter.id) ??
@@ -961,8 +1100,7 @@ export async function resolveOnlineComicChapterPages(
         return epNum && params.chapter.chapterNumber
           ? Number.parseInt(epNum, 10) === Number.parseInt(params.chapter.chapterNumber, 10)
           : false;
-      }) ??
-      episodes[params.chapter.index];
+      });
     if (!target) {
       throw new Error('未找到对应的 Pepper&Carrot 漫画章节。');
     }
@@ -991,25 +1129,17 @@ export async function resolveOnlineComicChapterPages(
       feedUrl,
       signal: params.signal,
       fetchImpl: params.fetchImpl,
+      forceRefresh: params.forceRefresh,
     });
     const { items } = extractRssOrAtomComicItems(xmlText, feedUrl);
     if (items.length === 0) {
       throw new Error('该 RSS 漫画源暂未提取到可显示的漫画图片。');
     }
-    let targetItem = items.find((item) => item.id === params.chapter.id);
-    if (!targetItem && params.book.downloadUrl) {
-      const parsedDownload = validatePublicHttpsPreviewUrl(params.book.downloadUrl);
-      const singleIdxRaw = parsedDownload?.searchParams.get('lumitalk_rss_idx');
-      if (singleIdxRaw !== null && singleIdxRaw !== undefined) {
-        const idx = Number.parseInt(singleIdxRaw, 10);
-        if (Number.isFinite(idx) && idx >= 0 && idx < items.length) {
-          targetItem = items[idx];
-        }
-      }
-    }
-    if (!targetItem) {
-      targetItem = items[params.chapter.index] ?? items[0];
-    }
+    const selection = params.book.downloadUrl ? validatePublicHttpsPreviewUrl(params.book.downloadUrl) : null;
+    const isSingle = selection?.searchParams.has('lumitalk_rss_idx') || selection?.searchParams.has('lumitalk_rss_item');
+    const targetItem = isSingle && selection
+      ? selectComicRssItem(items, selection, params.book.id)
+      : items.find((item) => item.id === params.chapter.id);
     if (!targetItem || targetItem.images.length === 0) {
       throw new Error('该章节暂无可显示的条漫图片。');
     }

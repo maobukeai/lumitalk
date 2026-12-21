@@ -9,6 +9,7 @@
  * - 全链路报错脱敏，绝不泄漏明文 secret 或 Authorization 头。
  */
 
+import { resolveManagedMangaDexCatalogUrl } from '../../content/managedMangaDexCatalogs';
 import { assertBookCredentialTransport, hasSensitiveCredentialsInUrl } from '../../domain/serviceAddress';
 import {
   BookSourceCatalogSchema,
@@ -29,6 +30,24 @@ import {
   parseGitHubEpubTreeCatalog,
   parseGitHubEpubTreeSource,
 } from './githubEpubTreeParser';
+import { isHaodooCatalogUrl, parseHaodooCatalog } from './haodooCatalogParser';
+import {
+  buildBh3ChaptersUrl,
+  buildBh3ChapterUrl,
+  isBh3CatalogUrl,
+  parseBh3ComicCatalog,
+  parseBh3ComicChapters,
+  parseBh3ComicPages,
+  parseBh3ComicTitle,
+  readBh3BookId,
+} from './bh3ComicSource';
+import { isManhuakuCatalogUrl, parseManhuakuCatalog } from './manhuakuComicSource';
+import { isManhuazhijiaCatalogUrl, parseManhuazhijiaCatalog } from './manhuazhijiaComicSource';
+import type { ComicVolumeDownloadChapter, ComicVolumeDownloadPayload } from '../documents/cbzParser';
+import { resolveMangaDexDevApiUrl } from './mangaDexWebTransport';
+import { resolveMainlandComicDevUrl } from './mainlandComicWebTransport';
+import { getChineseWikisourceCategory, parseChineseWikisourceCatalog } from './wikisourceCatalogParser';
+import { rememberPublicComicFeed } from './comicPreviewClient';
 import {
   buildComicRssVolumePayload,
   buildPepperCarrotVolumePayload,
@@ -407,9 +426,12 @@ export function normalizeBookSourceCatalogUrl(rawUrl: string): string {
   if (hasSensitiveCredentialsInUrl(rawUrl) || parsed.hash) {
     throw new Error('目录地址含账号、凭证或锚点。请使用干净的目录链接，在下方单独填写访问凭证。');
   }
+  const managedCatalogUrl = resolveManagedMangaDexCatalogUrl(parsed);
+  if (managedCatalogUrl) return managedCatalogUrl;
   if (parseGitHubEpubTreeSource(parsed)) {
     assertNoTraversal(rawUrl, 'GitHub 书库目录地址');
-  } else if (!isExplicitOpdsOrFeedPath(parsed.pathname)) {
+  } else if (!isBh3CatalogUrl(parsed) && !isManhuazhijiaCatalogUrl(parsed) && !isManhuakuCatalogUrl(parsed) &&
+    !isHaodooCatalogUrl(parsed) && !isExplicitOpdsOrFeedPath(parsed.pathname)) {
     const trimmedPath = parsed.pathname.replace(/\/+$/, '');
     parsed.pathname = `${trimmedPath}/catalog.json`;
   }
@@ -499,7 +521,7 @@ export function resolveBookDownloadUrl(
 export function resolveBookItemDownloadUrl(
   catalogUrl: string,
   catalog: Pick<BookSourceCatalog, 'basePath'>,
-  book: Pick<BookSourceBookItem, 'path' | 'downloadUrl'>
+  book: Pick<BookSourceBookItem, 'path' | 'downloadUrl'> & Partial<Pick<BookSourceBookItem, 'id'>>
 ): string {
   const external = book.downloadUrl?.trim();
   if (external) {
@@ -507,6 +529,10 @@ export function resolveBookItemDownloadUrl(
     const parsed = assertHttpOrHttpsUrl(external, '书籍下载地址');
     if (hasSensitiveCredentialsInUrl(external)) {
       throw new Error('书籍下载地址禁止包含账号或敏感查询凭证。');
+    }
+    if (parsed.searchParams.has('lumitalk_rss_idx') && !parsed.searchParams.has('lumitalk_rss_item') &&
+        book.id && /^rss-\d+-[a-zA-Z0-9_-]+$/.test(book.id)) {
+      parsed.searchParams.set('lumitalk_rss_book', book.id);
     }
     return parsed.toString();
   }
@@ -518,7 +544,7 @@ export function resolveBookItemDownloadUrl(
  * 1. 优先使用 `book.coverPath` + `catalog?.coversBasePath ?? './covers/'`；
  * 2. 其次查找 `coversIndex?.covers[book.code]` + `coversIndex.basePath`；
  * 3. 再次使用 OPDS 书源解析出的 `book.coverUrl`（经严格 http/https 与无凭证校验）；
- * 4. 若未配置封面或路径存在非法穿越/越界，优雅返回 `null`。
+ * 4. 所有已声明地址均不可用时返回 `null`。
  */
 export function resolveBookCoverUrl(
   catalogUrl: string,
@@ -560,7 +586,7 @@ export function resolveBookCoverUrl(
       }
       return resolved;
     } catch {
-      return null;
+      // A malformed relative path must not hide a separately supplied public cover.
     }
   }
 
@@ -648,6 +674,10 @@ function getDefaultFetch(): BookSourceFetchLike {
     throw new Error('当前运行环境不支持 fetch 网络请求。');
   }
   return async (input, init) => {
+    const backend = resolveMangaDexDevApiUrl(input, init) ?? resolveMainlandComicDevUrl(input, init);
+    if (backend) {
+      return globalThis.fetch.call(globalThis, backend, { ...init, credentials: 'omit' });
+    }
     try {
       return await globalThis.fetch.call(globalThis, input, init);
     } catch (err) {
@@ -660,7 +690,8 @@ function getDefaultFetch(): BookSourceFetchLike {
         isCorsLikeFetchFailure &&
         isLocalhostWebPreview() &&
         typeof input === 'string' &&
-        /^https:\/\//i.test(input)
+        /^https:\/\//i.test(input) &&
+        !isMangaDexApiUrl(input)
       ) {
         try {
           const target = new URL(input);
@@ -1007,9 +1038,28 @@ export async function fetchCatalog(
     );
     const parsedUrl = assertHttpOrHttpsUrl(normalizedCatalogUrl, '书源目录地址');
     const githubSource = parseGitHubEpubTreeSource(parsedUrl);
-    if (githubSource && params.authType !== 'none') {
+    const haodooSource = isHaodooCatalogUrl(parsedUrl);
+    const bh3Source = isBh3CatalogUrl(parsedUrl);
+    const manhuakuSource = isManhuakuCatalogUrl(parsedUrl);
+    const manhuazhijiaSource = isManhuazhijiaCatalogUrl(parsedUrl);
+    const chineseWikisource = getChineseWikisourceCategory(parsedUrl);
+    const anonymousGitHub = Boolean(githubSource) || haodooSource;
+    if (anonymousGitHub && params.authType !== 'none') {
       throw new Error('GitHub 公共 EPUB 书库仅支持匿名访问，请选择「无认证」。');
     }
+    if (chineseWikisource && params.authType !== 'none') {
+      throw new Error('中文维基文库的公开小说目录仅支持匿名访问。');
+    }
+    if (bh3Source && params.authType !== 'none') {
+      throw new Error('崩坏3 官方漫画目录仅支持匿名访问。');
+    }
+    if (manhuakuSource && params.authType !== 'none') {
+      throw new Error('漫画库的公开目录仅支持匿名访问。');
+    }
+    if (manhuazhijiaSource && params.authType !== 'none') {
+      throw new Error('漫画之家公开漫画目录仅支持匿名访问。');
+    }
+    const publicCatalog = anonymousGitHub || Boolean(chineseWikisource) || bh3Source || manhuakuSource || manhuazhijiaSource;
     if (params.authType !== 'none') assertBookCredentialTransport(parsedUrl);
     const authHeaders = buildBookSourceAuthHeaders({
       authType: params.authType,
@@ -1023,21 +1073,22 @@ export async function fetchCatalog(
       const targetParsed = assertHttpOrHttpsUrl(targetUrl, '书源目录地址');
       const sameOrigin = targetParsed.origin === parsedUrl.origin;
       const headers: Record<string, string> = {
-        Accept: githubSource
+        Accept: bh3Source || manhuakuSource || manhuazhijiaSource ? 'text/html' : haodooSource ? 'text/csv, text/plain;q=0.9' : githubSource
           ? 'application/vnd.github+json'
-          : 'application/json, application/opds+json, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5',
+          : chineseWikisource ? 'application/json'
+            : 'application/json, application/opds+json, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5',
         ...(sameOrigin ? authHeaders : {}),
       };
       const response = await fetchFn(targetParsed.toString(), {
         method: 'GET',
         headers,
         signal,
-        ...(githubSource ? { credentials: 'omit', redirect: 'error' } : {}),
+        ...(publicCatalog ? { credentials: 'omit', redirect: 'error' } : {}),
       });
-      if (githubSource && (response.redirected || (response.url && response.url !== targetParsed.toString()))) {
+      if (anonymousGitHub && (response.redirected || (response.url && response.url !== targetParsed.toString()))) {
         throw new Error('GitHub 书库目录响应跳转到了其他地址。');
       }
-      if (githubSource && (response.status === 429 || (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0'))) {
+      if (anonymousGitHub && (response.status === 429 || (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0'))) {
         throw new Error('GitHub 公共目录的匿名访问达到频率上限，请稍后再试。');
       }
       assertHttpResponseOk(response, sameOrigin && params.authType !== 'none');
@@ -1357,6 +1408,34 @@ export async function fetchCatalog(
 
     const { text, contentType } = await fetchFeedText(parsedUrl.toString());
 
+    if (bh3Source) {
+      return {
+        catalog: BookSourceCatalogSchema.parse(parseBh3ComicCatalog(text)),
+        latencyMs: Math.max(0, Date.now() - startedAt),
+      };
+    }
+
+    if (manhuakuSource) {
+      return {
+        catalog: BookSourceCatalogSchema.parse(parseManhuakuCatalog(text, parsedUrl)),
+        latencyMs: Math.max(0, Date.now() - startedAt),
+      };
+    }
+
+    if (manhuazhijiaSource) {
+      return {
+        catalog: BookSourceCatalogSchema.parse(parseManhuazhijiaCatalog(text, parsedUrl)),
+        latencyMs: Math.max(0, Date.now() - startedAt),
+      };
+    }
+
+    if (haodooSource) {
+      return {
+        catalog: BookSourceCatalogSchema.parse(parseHaodooCatalog(text)),
+        latencyMs: Math.max(0, Date.now() - startedAt),
+      };
+    }
+
     if (githubSource) {
       let githubTree: unknown;
       try {
@@ -1397,6 +1476,7 @@ export async function fetchCatalog(
       );
       if (rssComicCatalog && rssComicCatalog.books.length > 0) {
         const validatedRssComic = BookSourceCatalogSchema.parse(rssComicCatalog);
+        if (params.authType === 'none') rememberPublicComicFeed(parsedUrl.toString(), text);
         return {
           catalog: validatedRssComic,
           latencyMs: Math.max(0, Date.now() - startedAt),
@@ -1417,6 +1497,11 @@ export async function fetchCatalog(
       );
     }
 
+    if (chineseWikisource) {
+      const catalog = BookSourceCatalogSchema.parse(parseChineseWikisourceCatalog(rawJson, parsedUrl));
+      return { catalog, latencyMs: Math.max(0, Date.now() - startedAt) };
+    }
+
     if (looksLikeMangaDexMangaCollection(rawJson)) {
       const mdCatalog = parseMangaDexCatalog(
         rawJson as Record<string, unknown>,
@@ -1435,6 +1520,7 @@ export async function fetchCatalog(
         parsedUrl.toString()
       );
       const validatedPc = BookSourceCatalogSchema.parse(pcCatalog);
+      if (params.authType === 'none') rememberPublicComicFeed(parsedUrl.toString(), text);
       return {
         catalog: validatedPc,
         latencyMs: Math.max(0, Date.now() - startedAt),
@@ -1564,6 +1650,42 @@ export async function fetchCoversIndex(
   }
 }
 
+async function downloadBh3VolumePayload(
+  bookUrl: string,
+  bookId: string,
+  fetchFn: BookSourceFetchLike,
+  signal: AbortSignal
+): Promise<ComicVolumeDownloadPayload> {
+  const readText = async (url: string, accept: string): Promise<string> => {
+    if (signal.aborted) throw new Error('已取消下载漫画清单。');
+    const response = await fetchFn(url, {
+      method: 'GET', headers: { Accept: accept }, signal, credentials: 'omit', redirect: 'error',
+    });
+    assertHttpResponseOk(response, false);
+    const bytes = await readResponseBytesWithLimit(response, BOOK_SOURCE_MAX_CATALOG_BYTES, '崩坏3 漫画清单');
+    return new TextDecoder('utf-8').decode(bytes);
+  };
+  const entries = parseBh3ComicChapters(await readText(buildBh3ChaptersUrl(bookId), 'application/json'), bookId);
+  if (!entries.length) throw new Error('这部崩坏3 漫画暂无可阅读章节。');
+  const workHtml = await readText(bookUrl, 'text/html');
+  const chapters: ComicVolumeDownloadChapter[] = [];
+  const concurrency = 3;
+  for (let offset = 0; offset < entries.length; offset += concurrency) {
+    const batch = await Promise.all(entries.slice(offset, offset + concurrency).map(async (entry) => {
+      const html = await readText(buildBh3ChapterUrl(bookId, entry.id), 'text/html');
+      return { chapterTitle: entry.title, pages: parseBh3ComicPages(html, bookId, entry.id) };
+    }));
+    chapters.push(...batch);
+  }
+  return {
+    kind: 'lumitalk_comic_volume_v1',
+    title: parseBh3ComicTitle(workHtml),
+    author: '米哈游',
+    layoutHint: 'comic_ltr',
+    chapters,
+  };
+}
+
 export async function downloadBookBytes(
   params: DownloadBookBytesParams
 ): Promise<DownloadBookBytesResult> {
@@ -1596,6 +1718,10 @@ export async function downloadBookBytes(
     if (githubEpub && params.authType !== 'none') {
       throw new Error('GitHub 公共 EPUB 下载仅支持匿名访问。');
     }
+    const bh3BookId = params.format === 'comic' ? readBh3BookId(parsedUrl) : null;
+    if (bh3BookId && params.authType !== 'none') {
+      throw new Error('崩坏3 官方漫画仅支持匿名访问。');
+    }
     let shouldForwardAuth = params.authType !== 'none';
     if (shouldForwardAuth && params.catalogUrl?.trim()) {
       const sameOrigin = isSameBookSourceOrigin(
@@ -1621,7 +1747,9 @@ export async function downloadBookBytes(
       let payloadObj: unknown | null = null;
       const isRssVolume = parsedUrl.searchParams.has('lumitalk_rss_mode') ||
         parsedUrl.searchParams.has('lumitalk_rss_idx');
-      if (isMangaDexApiUrl(parsedUrl.toString()) && /\/manga\/[^/]+\/feed/i.test(parsedUrl.pathname)) {
+      if (bh3BookId) {
+        payloadObj = await downloadBh3VolumePayload(parsedUrl.toString(), bh3BookId, fetchFn, signal);
+      } else if (isMangaDexApiUrl(parsedUrl.toString()) && /\/manga\/[^/]+\/feed/i.test(parsedUrl.pathname)) {
         payloadObj = await downloadMangaDexVolumePayload({
           feedUrl: parsedUrl.toString(),
           chineseOnly: requiresMangaDexChinese(params.catalogUrl),
@@ -1652,6 +1780,8 @@ export async function downloadBookBytes(
         const cleanRss = new URL(parsedUrl.toString());
         cleanRss.searchParams.delete('lumitalk_rss_mode');
         cleanRss.searchParams.delete('lumitalk_rss_idx');
+        cleanRss.searchParams.delete('lumitalk_rss_item');
+        cleanRss.searchParams.delete('lumitalk_rss_book');
         const rssRes = await fetchFn(cleanRss.toString(), {
           method: 'GET',
           headers: {

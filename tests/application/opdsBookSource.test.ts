@@ -1,12 +1,15 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, vi } from 'vitest';
-import { createBookSourceUseCases } from '../../src/application/bookSourceUseCases';
+import { createBookSourceUseCases, type RemoteBookPreviewInput } from '../../src/application/bookSourceUseCases';
 import {
   ALL_CURATED_SOURCE_PRESETS,
   CURATED_BOOK_SOURCE_PRESETS,
   CURATED_COMIC_SOURCE_PRESETS,
   MEDIA_KIND_TABS,
   getCuratedPresetsByMediaKind,
+  getComicQuickStartPresets,
+  getSourceCatalogKey,
+  getSourceDisplayName,
   groupCuratedPresets,
   isAdultCuratedSource,
   isUnavailableCuratedSource,
@@ -15,6 +18,7 @@ import {
 import { resolveComicImageUrlForWeb } from '../../src/components/reader/comicManifest';
 import { BookSourceConfigSchema } from '../../src/domain/schemas';
 import {
+  buildBookSourceCatalogScopeFingerprint,
   fetchCatalog,
   fetchNextCatalogPage,
   isExplicitOpdsOrFeedPath,
@@ -273,6 +277,120 @@ describe('OPDS 1.2 / 2.0 第三方书源支持与安全隔离', () => {
         res.catalog
       )
     ).toBe('https://komga.example.com/api/v1/books/101/thumbnail');
+  });
+
+  it('uses a valid remote cover when a relative cover path is rejected', () => {
+    const catalogUrl = 'https://books.example.net/public/catalog.json';
+    const coverUrl = 'https://images.example.net/editions/novel.jpg';
+    expect(resolveBookCoverUrl(catalogUrl, { code: '1', coverPath: '../invalid.jpg', coverUrl })).toBe(coverUrl);
+    expect(resolveBookCoverUrl(catalogUrl, {
+      code: '1',
+      coverPath: '../invalid.jpg',
+      coverUrl: 'https://images.example.net/editions/novel.jpg?token=do-not-send',
+    })).toBeNull();
+  });
+
+  it('resolves named OPDS cover relations and images explicitly listed without a MIME type', () => {
+    const feedUrl = 'https://books.example.net/opds/library';
+    const atom = `<feed xmlns="http://www.w3.org/2005/Atom"><title>小说</title><entry>
+      <id>urn:book:cover</id><title>一部小说</title>
+      <link rel="http://opds-spec.org/acquisition/open-access" type="application/epub+zip" href="book.epub" />
+      <link rel="alternate https://opds-spec.org/image" href="covers/main.webp" />
+    </entry></feed>`;
+    expect(parseOpds12AtomXml(atom, feedUrl).books[0]?.coverUrl).toBe('https://books.example.net/opds/covers/main.webp');
+
+    const opds = {
+      metadata: { title: '小说' },
+      publications: [{
+        metadata: { title: '另一部小说' },
+        links: [{ rel: 'http://opds-spec.org/acquisition/open-access', href: 'another.epub', type: 'application/epub+zip' }],
+        images: [{ href: '/covers/another.jpg' }],
+      }],
+    };
+    expect(parseOpds20Json(opds, feedUrl).books[0]?.coverUrl).toBe('https://books.example.net/covers/another.jpg');
+  });
+
+  it('keeps OPDS trials separate from full files and excludes sample-only publications from full reading', () => {
+    const sampleUrl = 'https://cdn.example/reading/sample.txt';
+    const entry = `<entry><id>urn:preview:1</id><title>试读小说</title>
+      <link href="/full.epub" rel="http://opds-spec.org/acquisition/open-access" type="application/epub+zip" />
+      <link href="${sampleUrl}" rel="http://opds-spec.org/acquisition/sample" type="text/plain" />
+    </entry>`;
+    const parsed = parseOpds12AtomXml(`<feed xmlns="http://www.w3.org/2005/Atom"><title>目录</title>${entry}
+      <entry><id>urn:preview:2</id><title>仅有节选</title><link href="${sampleUrl}" rel="preview" type="text/plain" /></entry>
+      </feed>`, 'https://source.example/catalog.opds');
+    expect(parsed.books).toHaveLength(1);
+    expect(parsed.books[0]).toMatchObject({
+      downloadUrl: 'https://source.example/full.epub',
+      preview: { url: sampleUrl, format: 'txt', sizeBytes: 0 },
+    });
+
+    const json = parseOpds20Json({ metadata: { title: '目录' }, publications: [{
+      metadata: { title: '另一部小说' },
+      links: [
+        { href: '/full.epub', rel: 'http://opds-spec.org/acquisition', type: 'application/epub+zip' },
+        { href: sampleUrl, rel: ['alternate', 'preview'], type: 'text/plain' },
+      ],
+    }] }, 'https://source.example/catalog.opds');
+    expect(json.books[0]?.preview?.url).toBe(sampleUrl);
+    expect(json.books[0]?.downloadUrl).toBe('https://source.example/full.epub');
+  });
+
+  it('opens real preview text without importing or forwarding source credentials to an external trial', async () => {
+    const store = new LocalBookSourceStore({ storage: createMemoryKeyValueStorage() });
+    const repo = new SqliteRepository(createNodeSqliteDriver(new DatabaseSync(':memory:')));
+    await repo.initialize();
+    const sourceUrl = 'https://source.example/books.opds';
+    const fullUrl = 'https://source.example/full.md';
+    const sampleUrl = 'https://cdn.example/sample.txt';
+    const requests: { url: string; auth: string | null }[] = [];
+    let sampleOffline = false;
+    let fullText = `# 关于本书\n\n这里是书籍介绍。\n\n# 目錄\n\n${'本文目录及页码。'.repeat(25)}\n\n# 第一回\n\n这是原书中的真实正文。`;
+    const uc = createBookSourceUseCases({ store, repository: repo, secretStore: new MemorySecretStore(),
+      fetchImpl: async (url, options) => {
+        requests.push({ url, auth: new Headers(options?.headers).get('authorization') });
+        if (url === sampleUrl && sampleOffline) return new Response(null, { status: 503 });
+        return new Response(url === sampleUrl
+          ? '你读到了出版社提供的真实试读。'
+          : fullText);
+      },
+    });
+    try {
+      const saved = await uc.saveBookSource({ name: '测试源', catalogUrl: sourceUrl, authType: 'bearer', secret: 'test-source-key' });
+      const book = {
+        id: 'novel', code: 'novel', title: '测试小说', author: '作者', categoryId: 'novels',
+        dimension: 'cognition', format: 'md', path: 'full.md', sizeBytes: 0, downloadUrl: fullUrl,
+        preview: { url: sampleUrl, format: 'txt', sizeBytes: 0 },
+      } as const;
+      const input: RemoteBookPreviewInput = { sourceId: saved.id, book, catalog: {
+        schemaVersion: 1, sourceName: '测试源', updatedAt: '2026-12-21', basePath: './', categories: [], books: [book],
+      } };
+      expect(await uc.previewRemoteBook(input)).toMatchObject({
+        text: '你读到了出版社提供的真实试读。', fromPublisherSample: true,
+      });
+      expect(requests).toEqual([{ url: sampleUrl, auth: null }]);
+      sampleOffline = true;
+      expect(await uc.previewRemoteBook(input)).toMatchObject({
+        text: '这是原书中的真实正文。', chapterTitle: '第一回', fromPublisherSample: false,
+      });
+      expect(requests.slice(1)).toEqual([
+        { url: sampleUrl, auth: null }, { url: fullUrl, auth: 'Bearer test-source-key' },
+      ]);
+      expect(await repo.knowledgeRepo.listItems()).toEqual([]);
+      const abort = new AbortController();
+      abort.abort();
+      await expect(uc.previewRemoteBook({ ...input, signal: abort.signal })).rejects.toMatchObject({ name: 'AbortError' });
+      expect(requests).toHaveLength(3);
+      fullText = [
+        'The Project Gutenberg eBook of Example',
+        'Release date and redistribution information.',
+        '*** START OF THE PROJECT GUTENBERG EBOOK EXAMPLE ***',
+        '这段正文紧接在发布说明之后。',
+      ].join('\n\n');
+      expect(await uc.previewRemoteBook(input)).toMatchObject({ text: '这段正文紧接在发布说明之后。' });
+    } finally {
+      await repo.close();
+    }
   });
 
   it('BookSourceUseCases 完整跑通 OPDS 测试连接、保存、加载目录、免探测 covers.json 与跨站下载零凭证泄漏', async () => {
@@ -573,18 +691,27 @@ describe('OPDS 1.2 / 2.0 第三方书源支持与安全隔离', () => {
 
     for (const { key } of MEDIA_KIND_TABS) {
       const presets = ALL_CURATED_SOURCE_PRESETS.filter((preset) => preset.mediaKind === key);
-      expect(groupCuratedPresets(presets)).toHaveLength(key === 'book' ? 5 : 4);
+      expect(groupCuratedPresets(presets)).toHaveLength(5);
       const offered = getCuratedPresetsByMediaKind(key);
-      expect(offered).toEqual(presets.filter((preset) => !isUnavailableCuratedSource(preset)));
+      expect(new Set(offered)).toEqual(new Set(presets.filter((preset) =>
+        preset.showInMarket !== false && !isUnavailableCuratedSource(preset))));
       expect(offered.some((preset) => preset.adapterStatus === 'ready')).toBe(true);
       if (key === 'comic') expect(offered.filter((preset) => preset.adapterStatus === 'ready')
         .every((preset) => preset.language === 'zh')).toBe(true);
       if (key === 'video') expect(offered.filter((preset) => preset.adapterStatus === 'ready')
         .every((preset) => preset.videoQuality === 'hd' || preset.videoQuality === 'premium')).toBe(true);
     }
-    for (const group of groupCuratedPresets(ALL_CURATED_SOURCE_PRESETS)) {
-      expect(group.items.every((item) => item.categoryLabel === group.categoryLabel)).toBe(true);
-    }
+    expect(groupCuratedPresets(getCuratedPresetsByMediaKind('book')).map((group) => group.categoryLabel))
+      .toEqual(['小说', '综合书库', '学术', '成人 18+', '自建']);
+    expect(groupCuratedPresets(getCuratedPresetsByMediaKind('comic')).map((group) => group.categoryLabel))
+      .toEqual(['国漫直读', '连载与完结', '条漫与短篇', '成人 18+', '自建']);
+    expect(groupCuratedPresets(getCuratedPresetsByMediaKind('video')).map((group) => group.categoryLabel))
+      .toEqual(['国漫', '电影剧集', '直播频道', '成人 18+', '自建']);
+    expect(getCuratedPresetsByMediaKind('comic').slice(0, 3).map((preset) => preset.id))
+      .toEqual(['manhuazhijia-guoman', 'mihoyo-bh3-official-comics', 'mangadex-zh-library']);
+    expect(getComicQuickStartPresets().map((preset) => preset.id))
+      .toEqual(['mangadex-zh-library', 'manhuaku-zh-serials', 'manhuazhijia-guoman']);
+    expect(getCuratedPresetsByMediaKind('comic').some((preset) => preset.id === 'mixflavor-zh-rss')).toBe(false);
     for (const preset of CURATED_COMIC_SOURCE_PRESETS.filter((item) => item.id.startsWith('mangadex-'))) {
       const ratings = new URL(preset.catalogUrl).searchParams.getAll('contentRating[]');
       if (preset.adult) {
@@ -626,6 +753,22 @@ describe('OPDS 1.2 / 2.0 第三方书源支持与安全隔离', () => {
     expect(parsedArxiv.searchUrlTemplate).toContain('search_query=all:{searchTerms}');
   });
 
+  it('hides overlapping comic listings without disabling the existing catalog URLs', () => {
+    const offeredIds = new Set(getCuratedPresetsByMediaKind('comic').map((preset) => preset.id));
+    const hiddenIds = [
+      'mangadex-manhua-cn', 'mangadex-zh-ongoing', 'mangadex-zh-hk', 'mangadex-manga-ja',
+      'mangadex-zh-slice-of-life', 'mangadex-zh-fantasy', 'maruschai-zh-rss', 'heartmelt-four-panel-zh-rss',
+    ];
+    for (const id of hiddenIds) {
+      const preset = CURATED_COMIC_SOURCE_PRESETS.find((entry) => entry.id === id)!;
+      expect(preset.adapterStatus).toBe('ready');
+      expect(offeredIds.has(id)).toBe(false);
+      expect(isUnavailableCuratedSource({ catalogUrl: preset.catalogUrl, mediaKind: 'comic' })).toBe(false);
+    }
+    const unsupported = CURATED_COMIC_SOURCE_PRESETS.find((entry) => entry.id === 'mixflavor-zh-rss')!;
+    expect(isUnavailableCuratedSource({ catalogUrl: unsupported.catalogUrl, mediaKind: 'comic' })).toBe(true);
+  });
+
   it('finds the adult book and comic collections in ordinary market search and marks their saved configurations', () => {
     for (const [kind, adultCategory] of [['book', 'book_adult'], ['comic', 'comic_adult']] as const) {
       const visible = getCuratedPresetsByMediaKind(kind);
@@ -641,6 +784,79 @@ describe('OPDS 1.2 / 2.0 第三方书源支持与安全隔离', () => {
     }
     expect(getCuratedPresetsByMediaKind('comic').filter((preset) =>
       matchesCuratedSourceQuery(preset, '简中 18+')).some((preset) => preset.id === 'mangadex-zh-adult')).toBe(true);
+  });
+
+  it('matches the same source across market entries without folding catalog path or query case', () => {
+    const url = 'https://source.example/Novel?page=ABC';
+    const key = getSourceCatalogKey({ catalogUrl: url });
+    expect(getSourceCatalogKey({ catalogUrl: 'https://SOURCE.example/Novel/?page=ABC' })).toBe(key);
+    expect(getSourceCatalogKey({ catalogUrl: 'https://source.example/novel?page=ABC' })).not.toBe(key);
+    expect(getSourceCatalogKey({ catalogUrl: 'https://source.example/Novel?page=abc' })).not.toBe(key);
+    expect(getSourceCatalogKey({ catalogUrl: url, mediaKind: 'comic' })).not.toBe(key);
+  });
+
+  it('relabels the former Mainland sample without changing a saved custom name or source availability', () => {
+    const old = CURATED_COMIC_SOURCE_PRESETS.find((preset) => preset.id === 'mangadex-manhua-cn')!;
+    expect(getSourceDisplayName({ ...old, name: 'MangaDex 原创国漫' })).toBe('MangaDex 华语漫画');
+    expect(getSourceDisplayName({ ...old, name: 'MangaDex 华语漫画旧选集' })).toBe('MangaDex 华语漫画');
+    expect(getSourceDisplayName({ ...old, name: '我的漫画选集' })).toBe('我的漫画选集');
+    expect(isUnavailableCuratedSource(old)).toBe(false);
+  });
+
+  it.each([
+    {
+      id: 'mangadex-manhua-cn',
+      ids: [
+        '6e5ddee5-eccb-48cc-b6bb-43488cc9791f', '37ca4917-8d4a-46e9-8396-47c556d4fb20',
+        'de5b27de-30bb-4bd2-9b17-62b7d5dc71d9', '9e2c2f6f-8fc7-462c-adc6-b3f104b392bf',
+        '9e1673f2-3122-4799-a60f-59f4c5952c6e', '64a8eb5b-aa6a-45d0-922a-daadb4904d68',
+      ],
+      languages: ['zh', 'zh-hk'],
+      ratings: ['safe', 'suggestive'],
+      adult: false,
+    },
+    {
+      id: 'mangadex-ko-zh-adult',
+      ids: [
+        'a4a670a6-f924-49f7-a63d-2ec87db46852', '41cbe80b-fcf6-44ad-8d49-dacd252743f1',
+        '34b9a98e-bee2-40ca-9e75-46af9b8610f7', '8b05f953-a61f-4352-bb3b-de88dbc241fc',
+      ],
+      languages: ['zh'],
+      ratings: ['erotica', 'pornographic'],
+      adult: true,
+    },
+  ])('opens the full $id stock listing and preserves custom subsets', async ({ id, ids, languages, ratings, adult }) => {
+    const preset = CURATED_COMIC_SOURCE_PRESETS.find((entry) => entry.id === id)!;
+    const legacyUrl = new URL(preset.catalogUrl);
+    for (const workId of ids) legacyUrl.searchParams.append('ids[]', workId);
+    legacyUrl.searchParams.sort();
+    const legacySource = {
+      id: 'saved-source', catalogUrl: legacyUrl.href, authType: 'none' as const, mediaKind: 'comic' as const,
+    };
+
+    const catalogUrl = normalizeBookSourceCatalogUrl(legacySource.catalogUrl);
+    expect(catalogUrl).toBe(preset.catalogUrl);
+    expect(getSourceCatalogKey(legacySource)).toBe(getSourceCatalogKey(preset));
+    expect(isAdultCuratedSource(legacySource)).toBe(adult);
+    expect(buildBookSourceCatalogScopeFingerprint(legacySource)).not.toContain('ids');
+
+    const customized = new URL(legacyUrl);
+    customized.searchParams.delete('ids[]');
+    customized.searchParams.append('ids[]', ids[0]!);
+    expect(normalizeBookSourceCatalogUrl(customized.href)).toBe(customized.href);
+    expect(getSourceCatalogKey({ ...legacySource, catalogUrl: customized.href })).not.toBe(getSourceCatalogKey(preset));
+
+    const fetchImpl = vi.fn<BookSourceFetchLike>(async () => new Response(JSON.stringify({
+      result: 'ok', response: 'collection', limit: 1, offset: 0, total: 2,
+      data: [{ id: ids[0], type: 'manga', attributes: { title: { zh: '样本漫画' }, availableTranslatedLanguages: ['zh'] } }],
+    }), { headers: { 'content-type': 'application/json' } }));
+    const { catalog } = await fetchCatalog({ ...legacySource, fetchImpl });
+    const requested = new URL(fetchImpl.mock.calls[0]![0]);
+    expect(requested.searchParams.has('ids[]')).toBe(false);
+    expect(requested.searchParams.getAll('availableTranslatedLanguage[]')).toEqual(languages);
+    expect(requested.searchParams.getAll('contentRating[]')).toEqual(ratings);
+    expect(catalog.books[0]?.id).toBe(`md-${ids[0]}`);
+    expect(new URL(catalog.nextPageUrl!).searchParams.get('offset')).toBe('1');
   });
 
   it('小分页直接获取型 OPDS 目录自动并发预取 100 本（含顺序合并与末页收敛），并支持继续翻页', async () => {

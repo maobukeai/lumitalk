@@ -12,6 +12,7 @@
  */
 
 import { hasSensitiveCredentialsInUrl } from '../../domain/serviceAddress';
+import { getKnownComicSourceMetadata, normalizeComicLanguageTag } from '../../domain/comicSourceMetadata';
 import type {
   BookSourceBookItem,
   BookSourceCatalog,
@@ -25,6 +26,7 @@ import type {
 } from '../documents/cbzParser';
 import type { ComicPageRef } from '../../components/reader/comicManifest';
 import { decodeXmlEntities } from './opdsParser';
+import { resolveMangaDexDevApiUrl } from './mangaDexWebTransport';
 
 const COMIC_COVER_PALETTE = [
   '#2F5D50',
@@ -307,7 +309,7 @@ export function parseMangaDexCatalog(
     } else if (origLang === 'ko') {
       categoryId = ensureCat('comic-manhwa-ko', '韩国条漫（竖屏）', 'sunshine');
     } else if (origLang === 'zh' || origLang === 'zh-hk') {
-      categoryId = ensureCat('comic-manhua-zh', '原创国漫（条漫）', 'expression');
+      categoryId = ensureCat('comic-manhua-zh', '华语漫画', 'expression');
     } else {
       categoryId = ensureCat('comic-global', '精选漫画', 'cognition');
     }
@@ -387,6 +389,7 @@ export async function downloadMangaDexVolumePayload(params: {
   signal?: AbortSignal;
 }): Promise<ComicVolumeDownloadPayload> {
   const parsed = new URL(params.feedUrl);
+  parsed.searchParams.set('includeExternalUrl', '0');
   const chineseOnly = params.chineseOnly || requiresMangaDexChinese(params.feedUrl);
   const preferredLanguages = parsed.searchParams.getAll('translatedLanguage[]');
   if (chineseOnly) {
@@ -466,6 +469,7 @@ export async function downloadMangaDexVolumePayload(params: {
       `https://api.mangadex.org/manga/${encodeURIComponent(mangaId)}/feed`
     );
     for (const language of fallbackLanguages) fallbackUrl.searchParams.append('translatedLanguage[]', language);
+    fallbackUrl.searchParams.set('includeExternalUrl', '0');
     for (const rating of parsed.searchParams.getAll('contentRating[]')) {
       fallbackUrl.searchParams.append('contentRating[]', rating);
     }
@@ -565,6 +569,13 @@ export async function downloadMangaDexVolumePayload(params: {
   };
 }
 
+let mangaDexImageRetryAt = 0;
+
+function mangaDexImageRateLimitError(now: number): Error {
+  const remaining = Math.max(1, Math.ceil((mangaDexImageRetryAt - now) / 1000));
+  return new Error(`MangaDex 图片线路请求过于频繁，请约 ${remaining} 秒后重试（HTTP 429）。`);
+}
+
 /**
  * 实时向 MangaDex `/at-home/server/{chapterId}` 请求本话图片页列表（遵循官方 15 分钟节点时效规范）。
  */
@@ -578,35 +589,33 @@ export async function resolveMangaDexChapterPages(params: {
   if (!cleanId) {
     throw new Error('MangaDex 章节 ID 无效。');
   }
+  if (Date.now() < mangaDexImageRetryAt) throw mangaDexImageRateLimitError(Date.now());
   const url = `https://api.mangadex.org/at-home/server/${encodeURIComponent(cleanId)}`;
   const fetchFn = params.fetchImpl ?? globalThis.fetch.bind(globalThis);
 
-  let response: Response;
-  try {
-    response = await fetchFn(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: params.signal,
-    });
-  } catch (err) {
-    // Web 本地预览 CORS 兜底代理
-    if (
-      typeof window !== 'undefined' &&
-      window.location &&
-      /^(?:localhost|127\.0\.0\.1|\[::1\])$/i.test(window.location.hostname)
-    ) {
-      const proxyUrl = `${window.location.origin}/__dev_opds_proxy?url=${encodeURIComponent(url)}`;
-      response = await fetchFn(proxyUrl, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        signal: params.signal,
-      });
-    } else {
-      throw err;
-    }
-  }
+  const options: RequestInit = {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal: params.signal,
+  };
+  const relay = params.fetchImpl ? undefined : resolveMangaDexDevApiUrl(url, options);
+  const response = await fetchFn(relay ?? url, relay ? { ...options, credentials: 'omit' } : options);
 
   if (!response.ok) {
+    if (response.status === 429) {
+      const now = Date.now();
+      const resetAt = Number(response.headers.get('x-ratelimit-retry-after')) * 1000;
+      const retryAfter = response.headers.get('retry-after');
+      const standardReset = retryAfter && /^\d+$/.test(retryAfter)
+        ? now + Number(retryAfter) * 1000
+        : retryAfter ? Date.parse(retryAfter) : 0;
+      mangaDexImageRetryAt = Math.max(
+        mangaDexImageRetryAt,
+        Number.isFinite(resetAt) && resetAt > now ? resetAt :
+          Number.isFinite(standardReset) && standardReset > now ? standardReset : now + 15_000,
+      );
+      throw mangaDexImageRateLimitError(now);
+    }
     throw new Error(`获取 MangaDex 章节图片节点失败（HTTP ${response.status}）。`);
   }
 
@@ -743,6 +752,7 @@ export function parsePepperCarrotCatalog(
       coverUrl: firstBuilt.coverUrl,
       downloadUrl: `${cleanBaseUrl}?lumitalk_pc_mode=all`,
       comicReadingHint: 'comic_ltr',
+      comicLanguageTag: 'zh-cn',
     });
   }
 
@@ -767,6 +777,7 @@ export function parsePepperCarrotCatalog(
       coverUrl: built.coverUrl,
       downloadUrl: `${cleanBaseUrl}?lumitalk_pc_ep=${encodeURIComponent(ep.name)}`,
       comicReadingHint: 'comic_ltr',
+      comicLanguageTag: 'zh-cn',
     });
   }
 
@@ -851,6 +862,7 @@ interface ExtractedRssComicItem {
   title: string;
   author: string;
   description?: string;
+  languageTag?: string;
   images: { src: string; alt?: string }[];
 }
 
@@ -864,12 +876,22 @@ function extractTagContent(block: string, tagName: string): string {
   return m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').trim();
 }
 
+function getResizeOriginalUrl(src: string): string | undefined {
+  const url = new URL(src);
+  const resizeOnly = [...url.searchParams].every(([key, value]) =>
+    (key === 'w' || key === 'h') && /^\d+$/.test(value),
+  );
+  if (!resizeOnly || url.hash) return undefined;
+  url.search = '';
+  return url.href;
+}
+
 function extractImagesFromHtmlFragment(
   rawHtml: string,
   baseUrl: string
-): { src: string; alt?: string }[] {
+): { src: string; alt?: string; originalSrc?: string }[] {
   const decoded = decodeXmlEntities(rawHtml);
-  const imgs: { src: string; alt?: string }[] = [];
+  const imgs: { src: string; alt?: string; originalSrc?: string }[] = [];
   const seen = new Set<string>();
   const imgRe = /<img\b([^>]+)>/gi;
   let match: RegExpExecArray | null;
@@ -888,7 +910,12 @@ function extractImagesFromHtmlFragment(
     const titleMatch = attrs.match(/\btitle\s*=\s*["']([^"']+)["']/i);
     const altMatch = attrs.match(/\balt\s*=\s*["']([^"']+)["']/i);
     const alt = decodeXmlEntities(titleMatch?.[1] ?? altMatch?.[1] ?? '').trim();
-    imgs.push({ src: safeSrc, ...(alt ? { alt } : {}) });
+    const rawOriginal = attrs.match(/(?:^|\s)data-orig-file\s*=\s*["']([^"']+)["']/i)?.[1];
+    const publishedOriginal = rawOriginal ? resolveSafeComicHttpUrl(rawOriginal, baseUrl) : undefined;
+    const originalSrc = publishedOriginal && publishedOriginal === getResizeOriginalUrl(safeSrc)
+      ? publishedOriginal
+      : undefined;
+    imgs.push({ src: safeSrc, ...(alt ? { alt } : {}), ...(originalSrc ? { originalSrc } : {}) });
   }
   return imgs;
 }
@@ -910,11 +937,22 @@ export function looksLikeRssOrAtomXml(
   return /^<\?xml\b|^<rss\b|^<feed\b/i.test(head) && /<(?:rss|feed)\b/i.test(head);
 }
 
+function getXmlLanguage(attributes: string): string | undefined {
+  const raw = attributes.match(/(?:^|\s)xml:lang\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+  return normalizeComicLanguageTag(raw?.[1] ?? raw?.[2]);
+}
+
+function getLanguageElement(xml: string): string | undefined {
+  const withoutContent = xml.replace(/<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->/g, '');
+  return normalizeComicLanguageTag(extractTagContent(withoutContent, 'language'));
+}
+
 export function extractRssOrAtomComicItems(
   xmlText: string,
   feedUrl: string
 ): {
   feedTitle: string;
+  collectionLabel: string;
   items: ExtractedRssComicItem[];
 } {
   const headerSlice = xmlText.split(/<(?:item|entry)\b/i)[0] ?? xmlText.slice(0, 2000);
@@ -923,20 +961,26 @@ export function extractRssOrAtomComicItems(
     rawFeedTitle.replace(/<[^>]+>/g, '') || new URL(feedUrl).hostname,
     100
   );
+  const metadata = getKnownComicSourceMetadata(new URL(feedUrl));
+  const headerAttributes = headerSlice.match(/<(?:feed|rss)\b([^>]*)>/i)?.[1] ?? '';
+  const channelAttributes = headerSlice.match(/<channel\b([^>]*)>/i)?.[1] ?? '';
+  const feedLanguageTag = getLanguageElement(headerSlice) ?? getXmlLanguage(channelAttributes) ??
+    getXmlLanguage(headerAttributes) ?? metadata?.languageTag;
 
   const items: ExtractedRssComicItem[] = [];
-  const blockRe = /<(item|entry)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+  const blockRe = /<(item|entry)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
   let match: RegExpExecArray | null;
   let idx = 0;
   while ((match = blockRe.exec(xmlText)) !== null && items.length < 60) {
-    const body = match[2] ?? '';
+    const body = match[3] ?? '';
     const titleRaw = decodeXmlEntities(extractTagContent(body, 'title'))
       .replace(/<[^>]+>/g, '')
       .trim();
-    const idRaw =
+    const idRaw = decodeXmlEntities(
       extractTagContent(body, 'guid') ||
       extractTagContent(body, 'id') ||
-      `${feedUrl}#${idx}`;
+      extractTagContent(body, 'link')
+    ).trim();
     const authorRaw =
       decodeXmlEntities(
         extractTagContent(body, 'name') ||
@@ -955,59 +999,88 @@ export function extractRssOrAtomComicItems(
 
     const images: { src: string; alt?: string }[] = [];
     const seenImg = new Set<string>();
+    const publishedOriginals = new Set<string>();
     for (const chunk of htmlChunks) {
-      for (const img of extractImagesFromHtmlFragment(chunk, feedUrl)) {
-        if (!seenImg.has(img.src)) {
-          seenImg.add(img.src);
-          images.push(img);
+      for (const { src, alt, originalSrc } of extractImagesFromHtmlFragment(chunk, feedUrl)) {
+        const duplicate = seenImg.has(src) || (originalSrc !== undefined && seenImg.has(originalSrc));
+        seenImg.add(src);
+        if (originalSrc) {
+          seenImg.add(originalSrc);
+          publishedOriginals.add(originalSrc);
         }
+        if (!duplicate) images.push({ src, ...(alt ? { alt } : {}) });
       }
     }
 
-    // 兼容 <enclosure type="image/..." url="..."> / <media:content url="...">
+    // 封面缩略图不算漫画正文页。
     const mediaRe =
-      /<(?:enclosure|media:content|media:thumbnail)\b[^>]*\burl\s*=\s*["']([^"']+)["'][^>]*>/gi;
+      /<(?:enclosure|media:content)\b[^>]*\burl\s*=\s*["']([^"']+)["'][^>]*>/gi;
     let mm: RegExpExecArray | null;
     while ((mm = mediaRe.exec(body)) !== null) {
       const safe = resolveSafeComicHttpUrl(mm[1], feedUrl);
-      if (safe && !seenImg.has(safe) && /\.(?:jpg|jpeg|png|webp|gif)(?:\?|$)/i.test(safe)) {
-        seenImg.add(safe);
-        images.push({ src: safe });
-      }
+      if (!safe || seenImg.has(safe) || !/\.(?:jpg|jpeg|png|webp|gif)(?:\?|$)/i.test(safe)) continue;
+      // WordPress can repeat the inline page as original media or a different resize of it.
+      const originalSrc = publishedOriginals.size > 0 ? getResizeOriginalUrl(safe) : undefined;
+      if (originalSrc && publishedOriginals.has(originalSrc)) continue;
+      seenImg.add(safe);
+      images.push({ src: safe });
     }
 
     if (images.length > 0) {
+      const languageTag = getXmlLanguage(match[2] ?? '') ?? getLanguageElement(body) ?? feedLanguageTag;
       items.push({
-        id: idRaw.trim(),
+        id: idRaw || images[0]!.src,
         title: clampText(titleRaw || `${feedTitle} #${idx + 1}`, 180),
         author: clampText(authorRaw, 120),
         description: images[0]?.alt ? clampText(images[0].alt, 600) : undefined,
+        languageTag,
         images,
       });
     }
     idx += 1;
   }
 
-  return { feedTitle, items };
+  return { feedTitle, collectionLabel: metadata?.archived ? '作品合集' : '最新合集', items };
+}
+
+function comicRssLegacySuffix(id: string): string {
+  return id.slice(-36).replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+export function selectComicRssItem(
+  items: readonly ExtractedRssComicItem[],
+  selection: URL,
+  legacyBookId?: string
+): ExtractedRssComicItem | undefined {
+  const itemId = selection.searchParams.get('lumitalk_rss_item');
+  if (itemId) return items.find((item) => item.id === itemId);
+
+  const legacySuffix = (legacyBookId ?? selection.searchParams.get('lumitalk_rss_book'))?.match(/^rss-\d+-(.+)$/)?.[1];
+  if (legacySuffix) return items.find((item) => comicRssLegacySuffix(item.id) === legacySuffix);
+
+  const index = selection.searchParams.get('lumitalk_rss_idx');
+  return index !== null && /^\d+$/.test(index) ? items[Number(index)] : undefined;
 }
 
 export function parseComicRssOrAtomCatalog(
   xmlText: string,
   feedUrl: string
 ): BookSourceCatalog | null {
-  const { feedTitle, items } = extractRssOrAtomComicItems(xmlText, feedUrl);
+  const { feedTitle, collectionLabel, items } = extractRssOrAtomComicItems(xmlText, feedUrl);
   if (items.length === 0) return null;
 
   const baseFeedUrl = new URL(feedUrl);
   const books: BookSourceBookItem[] = [];
 
-  // 第一本提供「最新合集」，一次导入就能连续翻看全部最新漫画
+  // 合集持续使用原有标识，避免刷新后丢失阅读进度。
   const collectionUrl = new URL(baseFeedUrl.toString());
   collectionUrl.searchParams.set('lumitalk_rss_mode', 'all');
+  const languages = new Set(items.map((item) => item.languageTag));
+  const collectionLanguage = languages.size > 1 ? 'mul' : items[0]?.languageTag;
   books.push({
     id: `rss-collection-${encodeURIComponent(baseFeedUrl.hostname)}`,
     code: 'ALL',
-    title: `${feedTitle} · 最新合集（${items.length} 篇）`,
+    title: `${feedTitle} · ${collectionLabel}（${items.length} 篇）`,
     author: feedTitle,
     categoryId: 'rss-comic-collection',
     dimension: 'cognition',
@@ -1015,19 +1088,21 @@ export function parseComicRssOrAtomCatalog(
     path: `rss/${baseFeedUrl.hostname}-collection.comic.json`,
     sizeBytes: 0,
     chapterCount: items.length,
-    description: `一键收录 ${feedTitle} 最新 ${items.length} 篇条漫，每篇独立分话，支持条漫竖滑与单页/双页翻阅。`,
+    description: `收录 ${feedTitle} 订阅中的 ${items.length} 篇漫画，每篇独立分话。`,
     coverColor: '#355270',
     coverUrl: items[0]?.images[0]?.src,
     downloadUrl: collectionUrl.toString(),
     comicReadingHint: 'webtoon',
+    ...(collectionLanguage ? { comicLanguageTag: collectionLanguage } : {}),
   });
 
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i]!;
     const itemUrl = new URL(baseFeedUrl.toString());
     itemUrl.searchParams.set('lumitalk_rss_idx', String(i));
+    if (item.id.length <= 250) itemUrl.searchParams.set('lumitalk_rss_item', item.id);
     books.push({
-      id: `rss-${i}-${item.id.slice(-36).replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+      id: `rss-${i}-${comicRssLegacySuffix(item.id)}`,
       code: `#${String(i + 1).padStart(2, '0')}`,
       title: item.title,
       author: item.author,
@@ -1042,6 +1117,7 @@ export function parseComicRssOrAtomCatalog(
       coverUrl: item.images[0]?.src,
       downloadUrl: itemUrl.toString(),
       comicReadingHint: 'webtoon',
+      ...(item.languageTag ? { comicLanguageTag: item.languageTag } : {}),
     });
   }
 
@@ -1053,7 +1129,7 @@ export function parseComicRssOrAtomCatalog(
     basePath: './',
     totalResults: books.length,
     categories: [
-      { id: 'rss-comic-collection', label: '最新合集', dimension: 'cognition' },
+      { id: 'rss-comic-collection', label: collectionLabel, dimension: 'cognition' },
       { id: 'rss-comic-items', label: '单篇短漫', dimension: 'sunshine' },
     ],
     books,
@@ -1065,12 +1141,15 @@ export function buildComicRssVolumePayload(
   downloadUrl: string
 ): ComicVolumeDownloadPayload {
   const parsed = new URL(downloadUrl);
+  const selection = new URL(downloadUrl);
   const mode = parsed.searchParams.get('lumitalk_rss_mode');
   const idxParam = parsed.searchParams.get('lumitalk_rss_idx');
   parsed.searchParams.delete('lumitalk_rss_mode');
   parsed.searchParams.delete('lumitalk_rss_idx');
+  parsed.searchParams.delete('lumitalk_rss_item');
+  parsed.searchParams.delete('lumitalk_rss_book');
 
-  const { feedTitle, items } = extractRssOrAtomComicItems(
+  const { feedTitle, collectionLabel, items } = extractRssOrAtomComicItems(
     xmlText,
     parsed.toString()
   );
@@ -1081,7 +1160,7 @@ export function buildComicRssVolumePayload(
   if (mode === 'all' || idxParam === null) {
     return {
       kind: 'lumitalk_comic_volume_v1',
-      title: `${feedTitle} · 最新合集`,
+      title: `${feedTitle} · ${collectionLabel}`,
       author: feedTitle,
       coverUrl: items[0]?.images[0]?.src,
       layoutHint: 'webtoon',
@@ -1098,11 +1177,8 @@ export function buildComicRssVolumePayload(
     };
   }
 
-  const targetIdx = Math.max(
-    0,
-    Math.min(items.length - 1, Number.parseInt(idxParam, 10) || 0)
-  );
-  const target = items[targetIdx]!;
+  const target = selectComicRssItem(items, selection);
+  if (!target) throw new Error('此篇漫画已移出订阅目录，请刷新后选择仍可阅读的篇目。');
   return {
     kind: 'lumitalk_comic_volume_v1',
     title: target.title,

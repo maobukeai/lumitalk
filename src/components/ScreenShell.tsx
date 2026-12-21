@@ -940,9 +940,12 @@ export interface SheetModalProps {
   onClose: () => void;
   title?: string;
   subtitle?: string;
+  toolbar?: React.ReactNode;
   children: React.ReactNode;
   footer?: React.ReactNode;
   maxHeightRatio?: number;
+  /** Keep the toolbar in place when filtering reduces the results. */
+  keepHeightOnFilter?: boolean;
   nightMode?: boolean;
   scrollRef?: React.Ref<React.ComponentRef<typeof ScrollView>>;
   testID?: string;
@@ -953,9 +956,11 @@ export function SheetModal({
   onClose,
   title,
   subtitle,
+  toolbar,
   children,
   footer,
   maxHeightRatio = 0.85,
+  keepHeightOnFilter = false,
   nightMode,
   scrollRef,
   testID,
@@ -968,6 +973,10 @@ export function SheetModal({
   const useFramedWebMobile =
     Platform.OS === 'web' && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
   const maxPanelHeight = Math.max(300, Math.round(height * maxHeightRatio));
+  const [retainedHeight, setRetainedHeight] = useState(0);
+  useEffect(() => {
+    if (!visible || !keepHeightOnFilter) setRetainedHeight(0);
+  }, [visible, keepHeightOnFilter]);
   const useNativeDriver = Platform.OS !== 'web';
 
   const backdropOpacity = useRef(new Animated.Value(0)).current;
@@ -1025,9 +1034,14 @@ export function SheetModal({
         accessibilityLabel="关闭弹窗"
       />
       <Animated.View
+        onLayout={keepHeightOnFilter && visible ? ({ nativeEvent }) => {
+          const measured = nativeEvent.layout.height;
+          setRetainedHeight((previous) => Math.max(previous, measured));
+        } : undefined}
         style={[
           styles.sheetPanel,
           isWide ? styles.sheetPanelWide : styles.sheetPanelNarrow,
+          keepHeightOnFilter && { minHeight: Math.min(retainedHeight, maxPanelHeight) },
           !isWide && bottom > 12 && { paddingBottom: bottom + 12 },
           nightMode && { backgroundColor: '#1B2422' },
           {
@@ -1069,6 +1083,7 @@ export function SheetModal({
             </Pressable>
           </View>
         ) : null}
+        {toolbar ? <View style={styles.sheetToolbar}>{toolbar}</View> : null}
         <ScrollView
           ref={scrollRef}
           showsVerticalScrollIndicator={false}
@@ -1506,6 +1521,9 @@ const styles = StyleSheet.create({
   },
   sheetScrollContent: {
     paddingBottom: 4,
+  },
+  sheetToolbar: {
+    marginBottom: 10,
   },
   sheetFooter: {
     marginTop: 14,

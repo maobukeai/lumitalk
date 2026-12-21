@@ -16,6 +16,7 @@ import type { BookSourceCatalog, KnowledgeItem } from '../../src/domain/types';
 import { LocalOfflineCoach } from '../../src/infrastructure/ai/offlineCoach';
 import {
   BOOK_SOURCE_MAX_BOOK_BYTES,
+  buildBookSourceCatalogScopeFingerprint,
   buildBookSourceSecretId,
   computeSha256Hex,
   computeSha256HexSync,
@@ -27,6 +28,7 @@ import {
   resolveBookDownloadUrl,
   type BookSourceFetchLike,
 } from '../../src/infrastructure/bookSource';
+import { MANHUAZHIJIA_CATALOG_URL } from '../../src/infrastructure/bookSource/manhuazhijiaComicSource';
 import {
   createNodeSqliteDriver,
   SqliteRepository,
@@ -702,6 +704,80 @@ describe('v3.1 private book source protocol core', () => {
     expect(fallback.warning).toBeDefined();
     expect(fallback.warning).toContain('离线缓存');
     expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes the saved bundled comic catalog to its browsable source directory', async () => {
+    const store = new LocalBookSourceStore({ storage: createMemoryKeyValueStorage() });
+    const db = new DatabaseSync(':memory:');
+    const repository = new SqliteRepository(createNodeSqliteDriver(db));
+    await repository.initialize();
+    const fetchImpl = vi.fn<BookSourceFetchLike>(async () => new Response(`
+      <a class="comics-card" href="/comic/yirenzhixia"><p class="title">一人之下</p></a>
+      <a class="comics-card" href="/comic/new-series"><p class="title">新连载</p></a>
+      <a class="page-btn" href="/category?region=%E5%9B%BD%E6%BC%AB&amp;page=2">下一页</a>
+    `, { headers: { 'Content-Type': 'text/html' } }));
+    const useCases = createBookSourceUseCases({ store, repository, secretStore: new MemorySecretStore(), fetchImpl });
+    const source = await useCases.saveBookSource({
+      id: 'manhuazhijia-saved', name: '漫画之家 国漫精选', catalogUrl: MANHUAZHIJIA_CATALOG_URL,
+      authType: 'none', mediaKind: 'comic', enabled: true,
+    });
+    await store.saveCachedCatalog({
+      sourceId: source.id,
+      catalog: {
+        schemaVersion: 1, protocol: 'manhuazhijia_html', sourceName: '漫画之家 · 国漫精选',
+        updatedAt: '2026-01-01T00:00:00Z', basePath: './', totalResults: 1,
+        categories: [], books: [],
+      },
+      fetchedAt: '2026-01-01T00:00:00Z',
+      scopeFingerprint: buildBookSourceCatalogScopeFingerprint(source),
+    });
+
+    const refreshed = await useCases.loadCatalog(source.id);
+    expect(refreshed.fromCache).toBe(false);
+    expect(refreshed.catalog.sourceName).toBe('漫画之家');
+    expect(refreshed.catalog.books.map(({ id }) => id)).toEqual(['manhuazhijia-yirenzhixia', 'manhuazhijia-new-series']);
+    expect(refreshed.catalog.nextPageUrl).toContain('page=2');
+    expect((await useCases.loadCatalog(source.id)).fromCache).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('previews Wikisource EPUB prose after skipping its generated cover and chapter navigation', async () => {
+    const title = '文库例书';
+    const body = '古人行於山道，見道路崎嶇，遂選擇清晨出發。';
+    const cover = '<h1>文库例书</h1><p>以2026年12月21日从维基文库导出</p>';
+    const editionAbout = '<h1>关于</h1><p>About this digital edition</p>';
+    const chapter = '<p>目錄</p><p>文库例书</p><p>全書始</p><p>第一回</p><p>下一回▶</p>';
+    const editions = [
+      [{ name: title, text: cover }, { name: title, text: '<p>这是一段书目导航。</p>' },
+        { name: '第一回', text: `${chapter}<p>${body}</p>` }, { name: '关于', text: editionAbout }],
+      [{ name: title, text: cover }, { name: title, text: `<p>${body}</p>` }, { name: '关于', text: editionAbout }],
+    ];
+    const storage = createMemoryKeyValueStorage();
+    const store = new LocalBookSourceStore({ storage });
+    const repository = new SqliteRepository(createNodeSqliteDriver(new DatabaseSync(':memory:')));
+    await repository.initialize();
+    try {
+      for (const sections of editions) {
+        const manifest = sections.map((_, i) =>
+          `<item id="file${i}" href="${i}.xhtml" media-type="application/xhtml+xml" />`).join('');
+        const spine = sections.map((_, i) => `<itemref idref="file${i}" />`).join('');
+        const bytes = buildZipBytes([
+          { name: 'mimetype', content: 'application/epub+zip' },
+          { name: 'META-INF/container.xml', content: '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>' },
+          { name: 'book.opf', content: `<package><manifest>${manifest}</manifest><spine>${spine}</spine></package>` },
+          ...sections.map((section, i) => ({ name: `${i}.xhtml`,
+            content: `<html><head><title>${section.name}</title></head><body>${section.text}</body></html>` })),
+        ]);
+        const source = createBookSourceUseCases({ store, repository, secretStore: new MemorySecretStore(),
+          fetchImpl: async () => createStreamResponse([bytes], { 'content-type': 'application/epub+zip' }) });
+        const saved = await source.saveBookSource({ name: '文库小说', catalogUrl: 'https://books.example.com/catalog.json', authType: 'none' });
+        const catalog = createSampleCatalog(bytes, await computeSha256Hex(bytes));
+        const preview = await source.previewRemoteBook({ sourceId: saved.id, catalog, book: catalog.books[0]! });
+        expect(preview.text).toBe(body);
+      }
+    } finally {
+      await repository.close();
+    }
   });
 
   it('5) completes end-to-end flow via AppRuntime: fetch catalog -> download EPUB -> previewDocumentImport & commitDocumentImport -> deduplicate on second check', async () => {

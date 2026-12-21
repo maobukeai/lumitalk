@@ -3,7 +3,8 @@
 [CmdletBinding()]
 param(
     [string]$Apk = (Join-Path $PSScriptRoot '../android/app/build/outputs/apk/release/app-release-unsigned.apk'),
-    [string]$Bundle = (Join-Path $PSScriptRoot '../android/app/build/outputs/bundle/release/app-release.aab')
+    [string]$Bundle = (Join-Path $PSScriptRoot '../android/app/build/outputs/bundle/release/app-release.aab'),
+    [string]$Arm64Apk = (Join-Path $PSScriptRoot '../android/app/build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk')
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -33,9 +34,14 @@ function Assert-LumiElfAlignment([byte[]]$Bytes, [string]$Name) {
     if ($loads -eq 0) { throw "Missing ELF load segment in $Name" }
 }
 
-function Get-LumiArchiveContents([string]$File, [string]$Prefix) {
+# AAB resources use different paths and encodings. The two APKs, however,
+# must share all packaged assets, compiled resources and application code.
+$sharedEntries = '^(assets/(index\.android\.bundle|app\.config)|lib/[^/]+/[^/]+\.so)$'
+$apkResources = '^(assets/.+|res/.+|resources\.arsc|classes\d*\.dex)$'
+function Get-LumiArchiveContents([string]$File, [string]$Prefix, [string[]]$ExpectedAbis) {
     $archive = [IO.Compression.ZipFile]::OpenRead([IO.Path]::GetFullPath($File))
-    $hashes = @{}
+    # Resource names compressed by aapt can differ only by case.
+    $hashes = [hashtable]::new([StringComparer]::Ordinal)
     $abis = @{}
     try {
         foreach ($entry in $archive.Entries) {
@@ -45,8 +51,21 @@ function Get-LumiArchiveContents([string]$File, [string]$Prefix) {
             }
             if (-not $path.StartsWith($Prefix, [StringComparison]::Ordinal)) { continue }
             $name = $path.Substring($Prefix.Length)
-            if ($name -notmatch '^(assets/(index\.android\.bundle|app\.config)|lib/[^/]+/[^/]+\.so)$') { continue }
+            if ($name.EndsWith('/')) { continue }
+            if ($name -clike 'lib/*') {
+                if ($name -cnotmatch '^lib/([^/]+)/[^/]+\.so$' -or $Matches[1] -cnotin $ExpectedAbis) {
+                    throw "Unexpected native entry $name in $File"
+                }
+            }
             if ($hashes.ContainsKey($name)) { throw "Duplicate Android entry $name" }
+            if ($name -cnotmatch $sharedEntries) {
+                if ($Prefix -ne '' -or $name -cnotmatch $apkResources) { continue }
+                $stream = $entry.Open()
+                $sha = [System.Security.Cryptography.SHA256]::Create()
+                try { $hashes[$name] = [Convert]::ToHexString($sha.ComputeHash($stream)) }
+                finally { $sha.Dispose(); $stream.Dispose() }
+                continue
+            }
             if ($entry.Length -le 0 -or $entry.Length -gt 128MB) { throw "Review the size of $name" }
             $reader = [IO.BinaryReader]::new($entry.Open())
             try { $bytes = $reader.ReadBytes([int]$entry.Length) } finally { $reader.Dispose() }
@@ -66,8 +85,8 @@ function Get-LumiArchiveContents([string]$File, [string]$Prefix) {
             $hashes[$name] = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($bytes))
         }
     } finally { $archive.Dispose() }
-    foreach ($abi in @('arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64')) {
-        if (-not $abis.ContainsKey($abi)) { throw "Missing $abi" }
+    foreach ($abi in $ExpectedAbis) {
+        if (-not $abis.ContainsKey($abi)) { throw "Missing $abi in $File" }
     }
     foreach ($asset in @('assets/index.android.bundle', 'assets/app.config')) {
         if (-not $hashes.ContainsKey($asset)) { throw "Missing $asset" }
@@ -75,10 +94,18 @@ function Get-LumiArchiveContents([string]$File, [string]$Prefix) {
     return $hashes
 }
 
-$packageEntries = Get-LumiArchiveContents $Apk ''
-$bundleEntries = Get-LumiArchiveContents $Bundle 'base/'
-if ($packageEntries.Count -ne $bundleEntries.Count) { throw 'APK and AAB contain different entry counts.' }
-foreach ($name in $packageEntries.Keys) {
-    if ($packageEntries[$name] -ne $bundleEntries[$name]) { throw "APK and AAB differ in $name" }
+function Assert-LumiMatchingContents([hashtable]$Universal, [hashtable]$Other, [string]$Include, [string]$Label) {
+    $names = @($Universal.Keys -cmatch $Include)
+    if ($names.Count -ne $Other.Count) { throw "Universal APK and $Label contain different entry counts." }
+    foreach ($name in $names) {
+        if ($Universal[$name] -cne $Other[$name]) { throw "Universal APK and $Label differ in $name" }
+    }
+    Write-Output "Verified $($names.Count) matching entries in $Label, including 16 KiB ELF checks."
 }
-Write-Output "Verified $($packageEntries.Count) matching native and app entries, including 16 KiB ELF checks."
+
+$allAbis = @('arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64')
+$packageEntries = Get-LumiArchiveContents $Apk '' $allAbis
+$bundleEntries = Get-LumiArchiveContents $Bundle 'base/' $allAbis
+Assert-LumiMatchingContents $packageEntries $bundleEntries $sharedEntries 'AAB'
+$arm64Entries = Get-LumiArchiveContents $Arm64Apk '' @('arm64-v8a')
+Assert-LumiMatchingContents $packageEntries $arm64Entries '^(?!lib/)|^lib/arm64-v8a/' 'arm64-v8a APK'

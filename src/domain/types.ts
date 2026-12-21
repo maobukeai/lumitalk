@@ -588,6 +588,10 @@ export const READER_FONT_FAMILY_PRESETS = ['sans', 'serif'] as const;
 export type ReaderFontFamilyPreset =
   (typeof READER_FONT_FAMILY_PRESETS)[number];
 
+export const VOICE_ORB_STYLES = ['sunset', 'tide', 'sunny'] as const;
+export type VoiceOrbStyle = (typeof VOICE_ORB_STYLES)[number];
+export const DEFAULT_VOICE_ORB_STYLE: VoiceOrbStyle = 'sunset';
+
 /** v5.0 用户 7 大沟通成长兴趣方向 */
 export const USER_INTEREST_IDS = [
   'empathy', // 高情商沟通
@@ -640,6 +644,7 @@ export interface BackupReaderPreferences {
   showGrowthWidgets: boolean;
   readerLineHeight?: ReaderLineHeightPreset;
   readerFontFamily?: ReaderFontFamilyPreset;
+  voiceOrbStyle?: VoiceOrbStyle;
 }
 
 export interface BackupReadingState {
@@ -925,9 +930,14 @@ export const BOOK_SOURCE_PROTOCOLS = [
   'opds_1_2',
   'opds_2_0',
   'github_epub_tree',
+  'haodoo_csv',
+  'wikisource_zh_category',
   'mangadex_v5',
   'peppercarrot_json',
   'comic_rss',
+  'bh3_html',
+  'manhuazhijia_html',
+  'manhuaku_html',
 ] as const;
 export type BookSourceProtocol = (typeof BOOK_SOURCE_PROTOCOLS)[number];
 
@@ -1005,10 +1015,14 @@ export interface BookSourceBookItem {
   coverSha256?: string;
   /** v5.8 OPDS 第三方书源直连下载地址（严格校验 http/https 且无凭证） */
   downloadUrl?: string;
+  /** 发行方单独提供的试读文件。原书下载地址保持独立。 */
+  preview?: { url: string; format: BookSourceFormat; sizeBytes: number };
   /** v5.8 OPDS 第三方书源封面直连地址（严格校验 http/https 且无凭证） */
   coverUrl?: string;
   /** v6.0 漫画默认阅读方向建议（国漫/韩漫条漫 webtoon、日漫右向左 manga_rtl、美漫/欧美左向右 comic_ltr） */
   comicReadingHint?: ComicReadingHint;
+  /** 发布方声明或已验证的漫画内容语言标签。 */
+  comicLanguageTag?: string;
 }
 
 export interface BookSourceCoverEntry {

@@ -1,5 +1,6 @@
 import { hasSensitiveCredentialsInUrl } from '../../domain/serviceAddress';
 import { decodeXmlEntities } from '../bookSource/opdsParser';
+import type { VideoSourceResolution } from './videoResolution';
 
 export interface MacCmsEpisode {
   id: string;
@@ -36,6 +37,7 @@ export interface MacCmsVideo {
   area?: string | null;
   language?: string | null;
   isLive?: boolean;
+  verifiedLiveResolution?: VideoSourceResolution;
   lines: MacCmsPlaybackLine[];
 }
 
@@ -68,6 +70,8 @@ const MAX_PARENT_FANOUT_CHILDREN = 4;
 const PARENT_FANOUT_DIRECT_THRESHOLD = 2;
 const CATEGORY_CACHE_TTL_MS = 10 * 60 * 1000;
 const CATEGORY_HYDRATE_TIMEOUT_MS = 4_000;
+const OPTIONAL_CATEGORY_DEADLINE_MARGIN_MS = 150;
+const TRANSIENT_CATALOG_STATUSES = new Set([408, 502, 503, 504]);
 const MAC_CMS_VOD_PATH = /(?:^|\/)api\.php\/provide\/vod\/?$/i;
 const UNSAFE_URL_CHARACTERS = /[\s\\<>\u0000-\u001f\u007f]|%(?:00|0a|0d|5c)/i;
 const EXTRA_CREDENTIAL_KEYS = new Set(['pass', 'passwd', 'pwd', 'username', 'apitoken', 'api_token', '_token', 'cookie']);
@@ -361,12 +365,61 @@ export async function readLimitedResponseText(response: Response): Promise<strin
   return new TextDecoder().decode(buffer);
 }
 
-async function readCatalogBody(response: Response): Promise<unknown> {
-  const text = await readLimitedResponseText(response);
+function parseCatalogBody(text: string): unknown {
   try {
     return JSON.parse(text) as unknown;
   } catch {
     throw new Error('影视源未返回可解析的 JSON 目录。');
+  }
+}
+
+/** Retry a lost connection once within the caller's original deadline. */
+export async function fetchVideoCatalogText(params: {
+  url: string;
+  fetchFn: (url: string, init?: RequestInit) => Promise<Response>;
+  signal: AbortSignal;
+  cancelledError: Error;
+  accept: string;
+  proxyOrigin: string | null;
+  sourceLabel: '影视源' | '直播源';
+  isAllowedResponseUrl: (url: string) => boolean;
+}): Promise<string> {
+  const options: RequestInit = {
+    method: 'GET',
+    headers: { Accept: params.accept },
+    credentials: 'omit',
+    redirect: params.proxyOrigin ? 'follow' : 'error',
+    signal: params.signal,
+  };
+  for (let attempt = 0; ; attempt += 1) {
+    if (params.signal.aborted) throw params.cancelledError;
+    let response: Response;
+    try {
+      response = await params.fetchFn(params.url, options);
+    } catch {
+      if (params.signal.aborted) throw params.cancelledError;
+      if (attempt === 0) continue;
+      throw new Error(`无法连接到${params.sourceLabel}，请稍后重试。`);
+    }
+    if (!params.isAllowedResponseUrl(response.url)) {
+      void response.body?.cancel().catch(() => {});
+      throw new Error(`${params.sourceLabel}响应跳转到了其他地址。`);
+    }
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      if (attempt === 0 && TRANSIENT_CATALOG_STATUSES.has(response.status) && !response.headers.has('retry-after')) {
+        continue;
+      }
+      throw new Error(`${params.sourceLabel}请求失败（HTTP ${response.status}）。`);
+    }
+    try {
+      return await readLimitedResponseText(response);
+    } catch (error) {
+      if (params.signal.aborted) throw params.cancelledError;
+      if (!(error instanceof TypeError)) throw error;
+      if (attempt === 0) continue;
+      throw new Error(`${params.sourceLabel}目录传输中断，请稍后重试。`);
+    }
   }
 }
 
@@ -473,7 +526,8 @@ async function hydrateMacCmsCategories(
   adultSource: boolean,
   proxyOrigin: string | null,
   fetchFn: (url: string, init?: RequestInit) => Promise<Response>,
-  signal?: AbortSignal
+  signal: AbortSignal,
+  timeoutMs: number,
 ): Promise<MacCmsCategory[] | null> {
   const cacheKey = getCategoryCacheKey(source);
   const cached = categoryCache.get(cacheKey);
@@ -490,11 +544,17 @@ async function hydrateMacCmsCategories(
   listUrl.searchParams.set('pg', '1');
   const fetchTarget = proxyOrigin ? buildDevProxyUrl(proxyOrigin, listUrl.href) : listUrl.href;
 
+  if (signal.aborted) return null;
   const controller = new AbortController();
-  const onAbort = () => controller.abort();
-  signal?.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), CATEGORY_HYDRATE_TIMEOUT_MS);
-  try {
+  let finish!: (result: null) => void;
+  const cancelled = new Promise<null>((resolve) => { finish = resolve; });
+  const onAbort = () => {
+    finish(null);
+    controller.abort();
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(onAbort, timeoutMs);
+  const load = async () => {
     const response = await fetchFn(fetchTarget, {
       method: 'GET',
       headers: { Accept: 'application/json' },
@@ -505,21 +565,37 @@ async function hydrateMacCmsCategories(
     if (!response.ok || !isAllowedResponseUrl(response.url, source.origin, proxyOrigin)) {
       return null;
     }
-    const payload = await readCatalogBody(response);
+    const payload = parseCatalogBody(await readLimitedResponseText(response));
     const data = asRecord(payload);
     if (!data || (data.code !== 1 && data.code !== '1')) return null;
     const { categories } = parseCategoriesFromClassList(data.class, false);
-    if (categories.length === 0) return null;
+    if (categories.length === 0 || controller.signal.aborted) return null;
     categoryCache.set(cacheKey, { categories, expiresAt: now + CATEGORY_CACHE_TTL_MS });
     return adultSource
       ? categories.map((cat) => ({ ...cat, adult: true }))
       : categories;
+  };
+  try {
+    return await Promise.race([load(), cancelled]);
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
-    signal?.removeEventListener('abort', onAbort);
+    signal.removeEventListener('abort', onAbort);
   }
+}
+
+/** Read the source's class list without requesting playable URLs or paging through titles. */
+export async function fetchMacCmsCategories(
+  params: Pick<MacCmsCatalogParams, 'catalogUrl' | 'signal' | 'fetchImpl'>
+): Promise<MacCmsCategory[] | null> {
+  const source = parseCatalogUrl(params.catalogUrl);
+  if (!source || params.signal?.aborted) return null;
+  return hydrateMacCmsCategories(
+    source, false, params.fetchImpl ? null : getWebDevProxyOrigin(),
+    params.fetchImpl ?? globalThis.fetch.bind(globalThis),
+    params.signal ?? new AbortController().signal, CATEGORY_HYDRATE_TIMEOUT_MS
+  );
 }
 
 export function clearMacCmsCategoryCache(): void {
@@ -557,24 +633,17 @@ async function fetchSingleMacCmsDetailPage(params: {
     ? buildDevProxyUrl(params.proxyOrigin, requestUrl.href)
     : requestUrl.href;
 
-  let response: Response;
-  try {
-    response = await params.fetchFn(fetchTarget, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      credentials: 'omit',
-      redirect: params.proxyOrigin ? 'follow' : 'error',
-      signal: params.signal,
-    });
-  } catch {
-    if (params.signal.aborted) throw params.cancelledError;
-    throw new Error('无法连接到影视源，请稍后重试。');
-  }
-  if (!response.ok) throw new Error(`影视源请求失败（HTTP ${response.status}）。`);
-  if (!isAllowedResponseUrl(response.url, params.source.origin, params.proxyOrigin)) {
-    throw new Error('影视源响应跳转到了其他地址。');
-  }
-  const payload = await readCatalogBody(response);
+  const content = await fetchVideoCatalogText({
+    url: fetchTarget,
+    fetchFn: params.fetchFn,
+    signal: params.signal,
+    cancelledError: params.cancelledError,
+    accept: 'application/json',
+    proxyOrigin: params.proxyOrigin,
+    sourceLabel: '影视源',
+    isAllowedResponseUrl: (url) => isAllowedResponseUrl(url, params.source.origin, params.proxyOrigin),
+  });
+  const payload = parseCatalogBody(content);
   const parsed = parseCatalogPage(payload, params.source, params.page, params.adultSource);
   const payloadRecord = asRecord(payload);
   const hasPayloadClasses = Array.isArray(payloadRecord?.class) && payloadRecord.class.length > 0;
@@ -601,7 +670,7 @@ export async function fetchMacCmsCatalog(params: MacCmsCatalogParams): Promise<M
 
   const query = params.query?.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 100) || undefined;
 
-  const fetchFn = params.fetchImpl ?? fetch;
+  const fetchFn = params.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const proxyOrigin = params.fetchImpl ? null : getWebDevProxyOrigin();
   const adultSource = params.adultSource ?? false;
 
@@ -617,6 +686,7 @@ export async function fetchMacCmsCatalog(params: MacCmsCatalogParams): Promise<M
   };
   const abort = () => interrupt(cancelled);
   params.signal?.addEventListener('abort', abort, { once: true });
+  const deadline = Date.now() + VIDEO_REQUEST_TIMEOUT_MS;
   const timeout = setTimeout(() => interrupt(new Error('影视目录请求超时，请稍后重试。')), VIDEO_REQUEST_TIMEOUT_MS);
 
   const load = async (): Promise<MacCmsCatalogPage> => {
@@ -639,14 +709,18 @@ export async function fetchMacCmsCatalog(params: MacCmsCatalogParams): Promise<M
       parsed.items.length <= PARENT_FANOUT_DIRECT_THRESHOLD
     );
 
-    // Many MacCMS v10 endpoints omit `class` on `ac=detail`; hydrate full category list once via cached `ac=list`.
-    if (!hasPayloadClasses && (!params.fetchImpl || needsParentFanoutCheck)) {
+    // A working detail page is still usable if optional category metadata is slow.
+    const categoryTimeout = needsParentFanoutCheck
+      ? CATEGORY_HYDRATE_TIMEOUT_MS
+      : Math.min(CATEGORY_HYDRATE_TIMEOUT_MS, deadline - Date.now() - OPTIONAL_CATEGORY_DEADLINE_MARGIN_MS);
+    if (!hasPayloadClasses && categoryTimeout > 0 && (!params.fetchImpl || needsParentFanoutCheck)) {
       const hydrated = await hydrateMacCmsCategories(
         source,
         adultSource,
         proxyOrigin,
         fetchFn,
-        controller.signal
+        controller.signal,
+        categoryTimeout,
       );
       if (hydrated && hydrated.length > 0) {
         parsed.categories = hydrated;

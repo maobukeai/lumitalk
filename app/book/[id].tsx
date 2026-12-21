@@ -43,7 +43,7 @@ import { GeminiSetupSheet } from '../../src/components/GeminiSetupSheet';
 import { getAppRuntime } from '../../src/bootstrap';
 import { createGoogleReader } from '../../src/platform/googleReader';
 import { requestNarration } from '../../src/infrastructure/voice/googleNarration';
-import { DEFAULT_GEMINI_LIVE_VOICE } from '../../src/domain/speechFormatting';
+import { DEFAULT_FEATURED_LIVE_VOICE } from '../../src/content/voicePalette';
 import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import {
   AudiobookBar,
@@ -78,6 +78,10 @@ import {
   type WeReadFlatSection,
 } from '../../src/components/reader/WeReadFoliateReader';
 import { ComicReader } from '../../src/components/reader/ComicReader';
+import {
+  buildTintedFrostedTokens,
+  getFrostedSurfaceStyle,
+} from '../../src/components/reader/frostedGlass';
 import { isComicBook } from '../../src/components/reader/comicManifest';
 import {
   BOOK_RATES,
@@ -943,7 +947,12 @@ export default function BookDetailScreen(): React.JSX.Element {
   const [connectForReading, setConnectForReading] = useState(false);
   const [buffering, setBuffering] = useState(false);
   const onlineCardRef = useRef<string | null>(null);
-  const voiceName = useAppStore(s => s.voicePreferences.geminiVoiceName ?? DEFAULT_GEMINI_LIVE_VOICE);
+  const voiceName = useAppStore(
+    s =>
+      s.voicePreferences.geminiLiveVoiceId?.trim() ||
+      s.voicePreferences.geminiVoiceName ||
+      DEFAULT_FEATURED_LIVE_VOICE
+  );
   useFocusEffect(useCallback(() => {
     const pause = () => ttsControllerRef.current?.pause();
     const subscription = AppState.addEventListener('change', state => {
@@ -2701,15 +2710,32 @@ export default function BookDetailScreen(): React.JSX.Element {
     Platform.OS === 'web' ? { readerScroll: '1' } : undefined;
   const titleSerifFont =
     Platform.OS === 'web' ? DAWN_SERIF_FONT_STACK : typography.fontFamily.serif;
+  const readerFrosted = useMemo(
+    () =>
+      buildTintedFrostedTokens({
+        paperBg: palette.canvasBg,
+        isDark: paperTheme === 'night',
+        accent: palette.accent,
+        warm: palette.warm,
+        ink: palette.textPrimary,
+        inkMuted: palette.textMuted,
+      }),
+    [palette.canvasBg, paperTheme, palette.accent, palette.warm, palette.textPrimary, palette.textMuted]
+  );
   const dockBgColor =
-    Platform.OS !== 'web' ? palette.surfaceBg : paperTheme === 'night'
-      ? 'rgba(30, 40, 37, 0.94)'
-      : paperTheme === 'sepia'
-        ? 'rgba(252, 246, 234, 0.93)'
-        : 'rgba(255, 255, 255, 0.91)';
+    Platform.OS !== 'web'
+      ? readerFrosted.glassPillFallback
+      : 'transparent';
   const webBlurStyle =
     Platform.OS === 'web'
-      ? ({ backdropFilter: 'blur(18px)', WebkitBackdropFilter: 'blur(18px)' } as Record<
+      ? (getFrostedSurfaceStyle(readerFrosted, 'pill', true) as Record<
+          string,
+          unknown
+        >)
+      : null;
+  const webDrawerBlurStyle =
+    Platform.OS === 'web'
+      ? (getFrostedSurfaceStyle(readerFrosted, 'drawer', true) as Record<
           string,
           unknown
         >)
@@ -4592,9 +4618,13 @@ export default function BookDetailScreen(): React.JSX.Element {
               style={[
                 styles.tocSheet,
                 styles.tocSheetNarrow,
+                webDrawerBlurStyle,
                 {
-                  backgroundColor: palette.surfaceElevated,
-                  borderColor: palette.border,
+                  backgroundColor:
+                    Platform.OS === 'web'
+                      ? 'transparent'
+                      : readerFrosted.glassDrawerFallback,
+                  borderColor: readerFrosted.border,
                   maxHeight: Math.round(height * 0.82),
                 },
               ]}
@@ -4834,8 +4864,8 @@ export default function BookDetailScreen(): React.JSX.Element {
                   styles.tocSheet,
                   isWide ? styles.tocSheetWide : styles.tocSheetNarrow,
                   {
-                    backgroundColor: palette.surfaceElevated,
-                    borderColor: palette.border,
+                    backgroundColor: readerFrosted.glassDrawerFallback,
+                    borderColor: readerFrosted.border,
                     maxHeight: Math.round(height * 0.86),
                   },
                 ]}

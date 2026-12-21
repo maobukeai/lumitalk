@@ -11,6 +11,7 @@ import { textDelivery, type TextDelivery } from '../../src/application/textRefer
 import { sanitizeTextForExternal } from '../../src/domain/knowledgeEngine';
 import { sectionExcerpt } from '../../src/domain/readingText';
 import { voiceScenarioForPreset, exerciseForRole, pickReadingExercise, type SpokenExercise } from '../../src/content/spokenExercises';
+import { isComicBook } from '../../src/components/reader/comicManifest';
 import { DEFAULT_FEATURED_LIVE_VOICE, getVoicePaletteEntry } from '../../src/content/voicePalette';
 import { CallDock, CallHome, KeepCallAwake, ScopeSegmentedBar, type DockProps } from '../../src/components/CallHome';
 import { GeminiSetupSheet } from '../../src/components/GeminiSetupSheet';
@@ -912,6 +913,7 @@ export default function SpeakScreen(): React.JSX.Element {
   const channelDiagnostics = useAppStore((s) => s.channelDiagnostics);
 
   const voiceCapturePaused = useAppStore((s) => s.voiceCapturePaused);
+  const voiceOrbStyle = useAppStore((s) => s.voiceOrbStyle);
   const interruptedVoiceSession = useAppStore((s) => s.interruptedVoiceSession);
   const voiceMode = useAppStore((s) => s.voiceMode);
   const voiceTopicId = useAppStore((s) => s.voiceTopicId);
@@ -1269,7 +1271,7 @@ export default function SpeakScreen(): React.JSX.Element {
   const userBooks = useMemo(
     () =>
       bookShelf
-        .filter((b) => b.source === 'user')
+        .filter((b) => b.source === 'user' && !isComicBook(b))
         .sort((a, b) => {
           const timeA =
             readingProgressByBook[a.id]?.updatedAt || a.lastUpdatedAt || '';
@@ -1345,7 +1347,7 @@ export default function SpeakScreen(): React.JSX.Element {
   const defaultShelfBook = useMemo<EnhancedBookShelfItem | null>(() => {
     if (userBooks.length > 0) return userBooks[0] ?? null;
     if (builtinBooksRanked.length > 0) return builtinBooksRanked[0] ?? null;
-    return bookShelf[0] ?? null;
+    return bookShelf.find((b) => !isComicBook(b)) ?? null;
   }, [userBooks, builtinBooksRanked, bookShelf]);
 
   // 首次进入首页且尚无选中书籍时，自动原子锁定默认书（优先用户书架，否则内置示例书），绝不覆盖已有选择
@@ -1629,13 +1631,13 @@ export default function SpeakScreen(): React.JSX.Element {
     const candidateId =
       voiceBookId?.trim() || lastScopedBookTarget?.bookId?.trim() || null;
     if (candidateId) {
-      const matched = bookShelf.find((b) => b.id === candidateId);
+      const matched = bookShelf.find((b) => b.id === candidateId && !isComicBook(b));
       if (matched) return matched;
     }
     const candidateTitle =
       voiceBookTitle?.trim() || lastScopedBookTarget?.bookTitle?.trim() || null;
     if (candidateTitle) {
-      const matched = bookShelf.find((b) => b.title === candidateTitle);
+      const matched = bookShelf.find((b) => b.title === candidateTitle && !isComicBook(b));
       if (matched) return matched;
     }
     return defaultShelfBook;
@@ -1732,6 +1734,9 @@ export default function SpeakScreen(): React.JSX.Element {
   }, [matchedBoundPassage?.passage, matchedBoundPassage?.cardId]);
 
   const activeChapterTitle = useMemo(() => {
+    if (!activeBook && !currentDoc && !matchedBoundPassage) {
+      return '';
+    }
     return (
       voiceChapterTitle?.trim() ||
       lastScopedBookTarget?.chapterTitle?.trim() ||
@@ -3679,10 +3684,11 @@ export default function SpeakScreen(): React.JSX.Element {
           </View>
           <View style={styles.sourceBoxChapterRow}>
             <Text style={styles.sourceBoxChapter} numberOfLines={1}>
-              {activeBook &&
-              activeChapterTitle.trim() === activeBook.title.trim()
-                ? '第 1 章 · 本节对话'
-                : activeChapterTitle}
+              {!activeBook
+                ? '点右侧「换书」挑选书籍，或直接自由对话'
+                : activeChapterTitle.trim() === activeBook.title.trim()
+                  ? '第 1 章 · 本节对话'
+                  : activeChapterTitle || '第 1 章'}
             </Text>
           </View>
         </View>
@@ -3907,11 +3913,30 @@ export default function SpeakScreen(): React.JSX.Element {
   };
   const idleFocusStageBlock = (
     <CallHome
+      orbStyle={voiceOrbStyle}
       book={sourceBoxBlock}
       notices={<>
         {boundPassageBannerBlock}
         {interruptedCardBlock}
         {voiceErrorCardBlock}
+        {exercise === 'recite' && !script?.passage.trim() ? (
+          <View style={styles.retryGoalPill}>
+            <Text style={styles.retryGoalText} numberOfLines={2}>
+              朗读指导需要先选一本有正文的书
+            </Text>
+            <Pressable
+              onPress={() => {
+                setBookPickerSelectedBookId(null);
+                setBookPickerOpen(true);
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="去选择有正文的书籍"
+            >
+              <Text style={styles.retryGoalClear}>去选书</Text>
+            </Pressable>
+          </View>
+        ) : null}
         {retryTargetSentence ? (
           <View style={styles.retryGoalPill}>
             <Text style={styles.retryGoalText} numberOfLines={2}>再试一句「{retryTargetSentence}」</Text>
@@ -5258,7 +5283,9 @@ export default function SpeakScreen(): React.JSX.Element {
           <View style={styles.activeTopPanelHeader}>
             <View style={styles.activeTopPanelBookCopy}>
               <Text style={styles.activeTopPanelBookTitle} numberOfLines={1}>
-                《{activeBook?.title || '当前书籍'}》· {activeChapterTitle}
+                {activeBook
+                  ? `《${activeBook.title}》${activeChapterTitle ? ` · ${activeChapterTitle}` : ''}`
+                  : '自由情景对话'}
               </Text>
               <Text style={styles.activeTopPanelChannelText} numberOfLines={1}>
                 {!isEffectiveOfflineChannel
@@ -5373,7 +5400,7 @@ export default function SpeakScreen(): React.JSX.Element {
   );
 
   const liveHeader = (
-    <InCallHeader state={orbState} time={formatTimer(voiceDurationSec)}
+    <InCallHeader orbStyle={voiceOrbStyle} state={orbState} time={formatTimer(voiceDurationSec)}
       title={[activeBook?.title, activeChapterTitle].filter(Boolean).join(' · ') || currentTopicLabel}
       level={orbLevel} muted={voiceMuted || voiceCapturePaused || !voiceMicActive}
       hasError={hasVoiceError} compact={showKeyboardInput || Boolean(isWide && script)} reduced={restMotion}
@@ -5449,9 +5476,10 @@ export default function SpeakScreen(): React.JSX.Element {
             {!isGeminiLiveSession && !interruptedVoiceSession && sourceBoxBlock}
             {interruptedVoiceSession ? interruptedCardBlock : isGeminiLiveSession ? liveHeader : <View style={styles.activeOrbCard}>
               <VoiceOrb
+                orbStyle={voiceOrbStyle}
                 state={orbState}
                 diameter={132}
-                audioLevel={orbLevel}
+                statusLabel=""
                 paused={voiceCapturePaused}
                 reduceMotion={restMotion}
               />
@@ -6448,10 +6476,14 @@ export default function SpeakScreen(): React.JSX.Element {
                   {activeBook ? `练习依据 · 《${activeBook.title}》` : '练习依据 · 自由练习'}
                 </Text>
                 <Text style={styles.groundSheetChapter} numberOfLines={1}>
-                  {activeChapterTitle}
+                  {activeBook
+                    ? activeChapterTitle || '第 1 章'
+                    : '未绑定书籍 · 可随时点「换书」加入依据'}
                 </Text>
                 <View style={styles.groundSheetMetaTags}>
-                  {activeBook?.source === 'builtin' ? (
+                  {!activeBook ? (
+                    <Badge label="自由练习" tone="neutral" />
+                  ) : activeBook.source === 'builtin' ? (
                     <Badge label="内置精选" tone="neutral" />
                   ) : (
                     <Badge label="已入架" tone="sage" />

@@ -16,6 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { matchingParagraphs, sectionReadingContent, type ParagraphHit } from '../domain/readingText';
 import type { KnowledgeItem } from '../domain/types';
 import { SearchIcon } from './Icons';
+import { FROSTED_GLASS_THEMES, getFrostedSurfaceStyle } from './reader/frostedGlass';
 
 export type BookSearchScope = 'book' | 'section';
 
@@ -119,14 +120,14 @@ export function BookSearch<T extends Section>(p: Props<T>) {
     return sections;
   }, [sections, scope, currentCardId]);
 
-  const bg = p.night ? '#13201B' : '#FAF7F1';
-  const surface = p.night ? '#1A2C25' : '#FFFFFF';
-  const fieldBg = p.night ? '#22362F' : '#F0F4EF';
-  const border = p.night ? 'rgba(255,248,236,0.12)' : 'rgba(25,74,59,0.11)';
-  const muted = p.night ? '#A9BEB3' : '#5D6E66';
-  const ink = p.night ? '#F6F0E4' : '#182E27';
-  const green = p.night ? '#8EE3BE' : '#195E47';
-  const greenSoft = p.night ? 'rgba(142,227,190,0.16)' : '#E8F4EF';
+  const glass = p.night ? FROSTED_GLASS_THEMES.dark : FROSTED_GLASS_THEMES.paper;
+  const surface = glass.cardBg;
+  const fieldBg = glass.recessedBg;
+  const border = glass.border;
+  const muted = glass.muted;
+  const ink = glass.ink;
+  const green = glass.accentBright;
+  const greenSoft = glass.accentSoft;
   const matchBg = p.night ? 'rgba(242,156,86,0.34)' : '#FFE4B8';
   const matchInk = p.night ? '#FFE7C4' : '#7C3616';
 
@@ -225,21 +226,27 @@ export function BookSearch<T extends Section>(p: Props<T>) {
     <Modal
       visible
       animationType="fade"
-      transparent={false}
+      transparent={Platform.OS === 'web'}
       statusBarTranslucent
       onRequestClose={p.onClose}
     >
       <View
         style={[
           s.root,
+          getFrostedSurfaceStyle(glass, 'drawer', Platform.OS === 'web') as ViewStyle,
           {
-            backgroundColor: bg,
             paddingTop: Math.max(insets.top, 10),
           },
         ]}
       >
-        {/* 1. 顶部贴顶搜索栏：一行胶囊 + 右侧「取消」，软键盘弹起时把最大空间留给结果列表 */}
-        <View style={[s.headerWrap, { borderBottomColor: border }]}>
+        {/* 1. 顶部贴顶磨砂搜索栏：一行胶囊 + 右侧「取消」，软键盘弹起时把最大空间留给结果列表 */}
+        <View
+          style={[
+            s.headerWrap,
+            getFrostedSurfaceStyle(glass, 'bar', Platform.OS === 'web') as ViewStyle,
+            { borderBottomColor: border },
+          ]}
+        >
           <View style={s.headerInner}>
             <View style={s.topRow}>
               <View

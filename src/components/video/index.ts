@@ -1,4 +1,6 @@
-export { VideoPlayer, type VideoPlayerProps } from './VideoPlayer';
+export { VideoPlayer } from './VideoPlayer';
+export { VideoSuggestions } from './VideoSuggestions';
+export type { VideoFrameResolution, VideoPlayerDisplayControls, VideoPlayerProps } from './videoPlayerTypes';
 
 export {
   VideoListRow,
@@ -17,3 +19,9 @@ export {
   type VideoSeriesPrefsPatch,
   type VideoWatchProgressPayload,
 } from './VideoDetailSheet';
+
+export {
+  VideoGlassThemeContext,
+  useVideoGlassTokens,
+  type VideoGlassThemeKey,
+} from './videoFrostedTheme';

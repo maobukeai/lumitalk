@@ -4,46 +4,46 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
-  TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
-import {
-  BackIcon,
-  CheckIcon,
-  ChevronIcon,
-  ClockIcon,
-  ExternalLinkIcon,
-  SearchIcon,
-} from '../Icons';
+import { BackIcon, CheckIcon, ChevronIcon } from '../Icons';
 import { useResponsiveLayout } from '../ScreenShell';
-import { VideoPlayer } from './VideoPlayer';
-import type { VideoItemLike, VideoWatchHintLike } from './VideoPosterCard';
-
-const CINEMA_BG = '#0B0F12';
-const CINEMA_SURFACE = '#13191E';
-const CINEMA_SURFACE_ALT = '#1A2228';
-const CINEMA_BORDER = 'rgba(255, 255, 255, 0.09)';
-const CINEMA_BORDER_STRONG = 'rgba(255, 255, 255, 0.16)';
-const CINEMA_INK = '#F4F7F5';
-const CINEMA_MUTED = 'rgba(229, 237, 233, 0.68)';
-const CINEMA_SUBTLE = 'rgba(229, 237, 233, 0.48)';
-const ACCENT_GREEN = '#2EA478';
-const ACCENT_GREEN_SOFT = 'rgba(46, 164, 120, 0.18)';
-const AMBER_ACCENT = '#E8A849';
-const AMBER_SOFT = 'rgba(232, 168, 73, 0.16)';
-const LIVE_CORAL = '#E8683C';
-const ADULT_SOFT = 'rgba(217, 75, 61, 0.18)';
-
-const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
-const SKIP_PRESET_SECONDS = [0, 30, 60, 90, 120] as const;
-const EPISODE_PAGE_SIZE = 36;
+import { VideoPlayer, type VideoPlayerDisplayControls } from './VideoPlayer';
+import {
+  VideoPlayerOverlay,
+  formatVideoTime,
+  type PlayerPane,
+  type VideoTimeline,
+} from './VideoPlayerOverlay';
+import { VideoPlaybackOptions } from './VideoPlaybackOptions';
+import {
+  VideoEpisodePanel,
+  VideoMobileEpisodeStrip,
+  formatVideoRemarks,
+  hasMeaningfulVideoText,
+} from './VideoEpisodePanel';
+import { VideoPosterCover, type VideoItemLike, type VideoWatchHintLike } from './VideoPosterCard';
+import {
+  VideoGlassThemeContext,
+  ensureVideoFrostedWebCss,
+  formatPlaybackRateLabel,
+  getVideoCanvasAmbientStyle,
+  getVideoFrostedCardStyle,
+  loadSavedVideoGlassTheme,
+  persistVideoGlassTheme,
+  resolveVideoGlassTokens,
+  type VideoGlassThemeKey,
+} from './videoFrostedTheme';
 
 type SleepTimerOption = 'off' | 'end_of_episode' | '30m' | '60m';
-type ControlPopoverKind = 'rate' | 'skipIntro' | 'skipOutro' | 'sleep' | null;
+
+const MOBILE_SPEED_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 
 export interface VideoSeriesPrefsPatch {
   skipIntroSec?: number;
@@ -63,6 +63,9 @@ export interface VideoWatchProgressPayload {
   positionSec: number;
   durationSec: number;
   rating: 'adult' | 'general' | 'unknown';
+  skipIntroSec?: number;
+  skipOutroSec?: number;
+  playbackRate?: number;
 }
 
 export interface VideoDetailSheetProps {
@@ -71,6 +74,7 @@ export interface VideoDetailSheetProps {
   sourceName?: string;
   sourceId: string;
   enforceHd?: boolean;
+  suggestions?: React.ReactNode;
   watchRecord?: (VideoWatchHintLike & {
     lineId?: string;
     episodeId?: string;
@@ -86,121 +90,128 @@ export interface VideoDetailSheetProps {
   testID?: string;
 }
 
-function SortOrderIcon({ order, color }: { order: 'asc' | 'desc'; color: string }): React.JSX.Element {
+type ViewingSessionProps = VideoDetailSheetProps & { video: VideoItemLike };
+
+export function VideoDetailSheet(props: VideoDetailSheetProps): React.JSX.Element | null {
+  if (!props.visible || !props.video) return null;
   return (
-    <Svg width={13} height={13} viewBox="0 0 24 24" fill="none">
-      <Path
-        d={
-          order === 'asc'
-            ? 'M7 4v16m0 0-3.5-3.5M7 20l3.5-3.5M14 7h6M14 12h4M14 17h2'
-            : 'M7 20V4m0 0L3.5 7.5M7 4l3.5 3.5M14 7h2M14 12h4M14 17h6'
-        }
-        stroke={color}
-        strokeWidth={2}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+    <ViewingSession
+      key={JSON.stringify([props.sourceId, props.video.id])}
+      {...props}
+      video={props.video}
+    />
+  );
+}
+
+function initialEpisode(video: VideoItemLike, record: ViewingSessionProps['watchRecord']) {
+  const lines = video.lines.filter((line) => line.episodes.length > 0);
+  const line = lines.find((entry) => entry.id === record?.lineId) ?? lines[0];
+  const byId = line?.episodes.find((ep) => ep.id === record?.episodeId);
+  const byTitle =
+    record?.episodeTitle && byId?.title !== record.episodeTitle
+      ? line?.episodes.find((ep) => ep.title === record.episodeTitle)
+      : undefined;
+  const episode = byTitle ?? byId ?? line?.episodes[record?.episodeIndex ?? 0] ?? line?.episodes[0];
+  const resume =
+    record &&
+    !video.isLive &&
+    record.positionSec > 3 &&
+    (!record.episodeTitle || episode?.title === record.episodeTitle) &&
+    (record.durationSec <= 0 || record.positionSec < record.durationSec - 2);
+  return {
+    lineId: line?.id ?? '',
+    episodeId: episode?.id ?? '',
+    position: resume ? Math.floor(record.positionSec) : 0,
+  };
+}
+
+function ThemeModeIcon({ isDark, color }: { isDark: boolean; color: string }) {
+  return (
+    <Svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2}>
+      {isDark ? (
+        <Path
+          d="M12 3v2m0 14v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M3 12h2m14 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"
+          strokeLinecap="round"
+        />
+      ) : (
+        <Path
+          d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      )}
     </Svg>
   );
 }
 
-function AspectFrameIcon({ mode, color }: { mode: 'contain' | 'cover'; color: string }): React.JSX.Element {
-  return (
-    <Svg width={13} height={13} viewBox="0 0 24 24" fill="none">
-      <Path
-        d={
-          mode === 'cover'
-            ? 'M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4'
-            : 'M9 4H5v4M15 4h4v4M9 20H5v-4M15 20h4v-4'
-        }
-        stroke={color}
-        strokeWidth={2}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </Svg>
-  );
-}
-
-function SkipForwardIcon({ color }: { color: string }): React.JSX.Element {
-  return (
-    <Svg width={13} height={13} viewBox="0 0 24 24" fill="none">
-      <Path
-        d="M5 6.5 13 12l-8 5.5v-11ZM13 6.5 21 12l-8 5.5v-11Z"
-        stroke={color}
-        strokeWidth={1.85}
-        strokeLinejoin="round"
-      />
-    </Svg>
-  );
-}
-
-function formatSecClock(sec: number): string {
-  const total = Math.max(0, Math.floor(sec));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  const mm = String(m).padStart(2, '0');
-  const ss = String(s).padStart(2, '0');
-  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
-}
-
-function formatShortSec(sec: number): string {
-  if (sec <= 0) return '关';
-  if (sec < 60) return `${sec}秒`;
-  const mins = Math.floor(sec / 60);
-  const rem = sec % 60;
-  return rem === 0 ? `${mins}分` : `${mins}:${String(rem).padStart(2, '0')}`;
-}
-
-function formatRateText(rate: number): string {
-  return Number.isInteger(rate) ? `${rate}x` : `${rate}x`;
-}
-
-export function VideoDetailSheet({
-  visible,
+function ViewingSession({
   video,
   sourceName,
   sourceId,
   enforceHd,
+  suggestions,
   watchRecord,
   onClose,
   onSaveWatchProgress,
   onUpdateSeriesPrefs,
   onOpenFullScreen,
   testID,
-}: VideoDetailSheetProps): React.JSX.Element {
+}: ViewingSessionProps) {
   const insets = useContext(SafeAreaInsetsContext);
-  const { width } = useResponsiveLayout();
-  const isWideTheater = width >= 960;
+  const { width, height } = useResponsiveLayout();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const isFramed = width < windowWidth;
+  const isWide = width >= 900 || (width >= 660 && height < 510);
 
-  const [selectedLineId, setSelectedLineId] = useState<string>('');
-  const [selectedEpisodeId, setSelectedEpisodeId] = useState<string>('');
-  const [playbackRate, setPlaybackRate] = useState<number>(1);
-  const [skipIntroSec, setSkipIntroSec] = useState<number>(0);
-  const [skipOutroSec, setSkipOutroSec] = useState<number>(0);
+  const [glassTheme, setGlassTheme] = useState<VideoGlassThemeKey>(() => loadSavedVideoGlassTheme());
+  const glass = useMemo(() => resolveVideoGlassTokens(glassTheme), [glassTheme]);
+
+  useEffect(() => {
+    ensureVideoFrostedWebCss();
+  }, []);
+
+  const toggleGlassTheme = useCallback(() => {
+    setGlassTheme((prev) => {
+      const next: VideoGlassThemeKey = prev === 'paper' ? 'dark' : 'paper';
+      persistVideoGlassTheme(next);
+      return next;
+    });
+  }, []);
+
+  const [initial] = useState(() => initialEpisode(video, watchRecord));
+  const [selectedLineId, setSelectedLineId] = useState(initial.lineId);
+  const [selectedEpisodeId, setSelectedEpisodeId] = useState(initial.episodeId);
+  const [resumePositionSec, setResumePositionSec] = useState(initial.position);
+  const [playbackRate, setPlaybackRate] = useState(() => {
+    const rate = watchRecord?.playbackRate ?? 1;
+    return rate >= 0.5 && rate <= 2 ? rate : 1;
+  });
+  const [skipIntroSec, setSkipIntroSec] = useState(watchRecord?.skipIntroSec ?? 0);
+  const [skipOutroSec, setSkipOutroSec] = useState(watchRecord?.skipOutroSec ?? 0);
   const [aspectMode, setAspectMode] = useState<'contain' | 'cover'>('contain');
   const [autoNext, setAutoNext] = useState<boolean>(true);
   const [sleepTimer, setSleepTimer] = useState<SleepTimerOption>('off');
   const [sleepDeadlineMs, setSleepDeadlineMs] = useState<number | null>(null);
   const [sleepRemainingMin, setSleepRemainingMin] = useState<number | null>(null);
-  const [activePopover, setActivePopover] = useState<ControlPopoverKind>(null);
-  const [episodeOrder, setEpisodeOrder] = useState<'asc' | 'desc'>('asc');
-  const [episodeSearch, setEpisodeSearch] = useState<string>('');
-  const [activeBucketIndex, setActiveBucketIndex] = useState<number>(0);
-  const [mobileTab, setMobileTab] = useState<'episodes' | 'info'>('episodes');
-  const [synopsisExpanded, setSynopsisExpanded] = useState<boolean>(false);
-  const [resumeTargetEpisodeId, setResumeTargetEpisodeId] = useState<string | null>(null);
-  const [resumePositionSec, setResumePositionSec] = useState<number>(0);
+  const [pane, setPane] = useState<PlayerPane>(null);
+  const [fullScreen, setFullScreen] = useState(false);
+  const [wideTheater, setWideTheater] = useState(false);
+  const [theaterCardHeight, setTheaterCardHeight] = useState<number>(520);
+  const [focusRequest, setFocusRequest] = useState(0);
+  const [displayControls, setDisplayControls] = useState<VideoPlayerDisplayControls | null>(null);
+  const audioRef = useRef({ muted: false, volume: 1 });
+  const stageRef = useRef<React.ComponentRef<typeof View>>(null);
+  const timelineRef = useRef<VideoTimeline>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [localWatchedIds, setLocalWatchedIds] = useState<string[]>([]);
-
-  const timeSnapshotRef = useRef<{ currentSec: number; durationSec: number }>({
-    currentSec: 0,
-    durationSec: 0,
-  });
+  const timeSnapshotRef = useRef({ currentSec: initial.position, durationSec: 0 });
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const initVideoKeyRef = useRef<string>('');
+  const playbackKeyRef = useRef('');
+
+  const handleDisplay = useCallback((controls: VideoPlayerDisplayControls | null) => {
+    if (controls?.ready) audioRef.current = { muted: controls.muted, volume: controls.volume };
+    setDisplayControls(controls);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -208,7 +219,7 @@ export function VideoDetailSheet({
     toastTimerRef.current = setTimeout(() => {
       setToastMessage(null);
       toastTimerRef.current = null;
-    }, 2600);
+    }, 2400);
   }, []);
 
   useEffect(() => {
@@ -217,93 +228,10 @@ export function VideoDetailSheet({
     };
   }, []);
 
-  // Initialize playback & series prefs whenever modal opens or switches to a different video
   useEffect(() => {
-    if (!visible || !video) {
-      initVideoKeyRef.current = '';
-      setActivePopover(null);
-      setSleepTimer('off');
-      setSleepDeadlineMs(null);
-      setSleepRemainingMin(null);
-      return;
-    }
+    if (initial.position > 0) showToast('从 ' + formatVideoTime(initial.position) + ' 续播');
+  }, [initial, showToast]);
 
-    const videoKey = `${sourceId}::${video.id}`;
-    if (initVideoKeyRef.current === videoKey) return;
-    initVideoKeyRef.current = videoKey;
-
-    setSynopsisExpanded(false);
-    setEpisodeSearch('');
-    setActivePopover(null);
-    setMobileTab(video.isLive ? 'info' : 'episodes');
-    setSkipIntroSec(
-      typeof watchRecord?.skipIntroSec === 'number' && watchRecord.skipIntroSec > 0
-        ? Math.floor(watchRecord.skipIntroSec)
-        : 0
-    );
-    setSkipOutroSec(
-      typeof watchRecord?.skipOutroSec === 'number' && watchRecord.skipOutroSec > 0
-        ? Math.floor(watchRecord.skipOutroSec)
-        : 0
-    );
-    setPlaybackRate(
-      typeof watchRecord?.playbackRate === 'number' &&
-        watchRecord.playbackRate >= 0.5 &&
-        watchRecord.playbackRate <= 2
-        ? watchRecord.playbackRate
-        : 1
-    );
-    setLocalWatchedIds(
-      Array.isArray(watchRecord?.watchedEpisodeIds) ? watchRecord.watchedEpisodeIds : []
-    );
-
-    const lines = video.lines;
-    if (lines.length === 0) {
-      setSelectedLineId('');
-      setSelectedEpisodeId('');
-      setResumeTargetEpisodeId(null);
-      setResumePositionSec(0);
-      setActiveBucketIndex(0);
-      return;
-    }
-
-    const savedLine = watchRecord?.lineId
-      ? lines.find((line) => line.id === watchRecord.lineId)
-      : undefined;
-    const chosenLine = savedLine ?? lines[0];
-    if (!chosenLine) return;
-
-    let chosenEpIndex = 0;
-    if (watchRecord) {
-      const byId = watchRecord.episodeId
-        ? chosenLine.episodes.findIndex((ep) => ep.id === watchRecord.episodeId)
-        : -1;
-      if (byId >= 0) {
-        chosenEpIndex = byId;
-      } else if (
-        typeof watchRecord.episodeIndex === 'number' &&
-        watchRecord.episodeIndex >= 0 &&
-        watchRecord.episodeIndex < chosenLine.episodes.length
-      ) {
-        chosenEpIndex = watchRecord.episodeIndex;
-      }
-    }
-
-    const chosenEp = chosenLine.episodes[chosenEpIndex] ?? chosenLine.episodes[0];
-    setSelectedLineId(chosenLine.id);
-    setSelectedEpisodeId(chosenEp?.id ?? '');
-    setActiveBucketIndex(Math.floor(chosenEpIndex / EPISODE_PAGE_SIZE));
-
-    if (watchRecord && chosenEp && !video.isLive && watchRecord.positionSec > 3) {
-      setResumeTargetEpisodeId(chosenEp.id);
-      setResumePositionSec(Math.floor(watchRecord.positionSec));
-    } else {
-      setResumeTargetEpisodeId(null);
-      setResumePositionSec(0);
-    }
-  }, [visible, video, sourceId, watchRecord]);
-
-  // Keep watched IDs synced if parent updates watchRecord while open
   const watchedSet = useMemo(() => {
     const set = new Set<string>(localWatchedIds);
     if (Array.isArray(watchRecord?.watchedEpisodeIds)) {
@@ -313,9 +241,8 @@ export function VideoDetailSheet({
     return set;
   }, [localWatchedIds, watchRecord?.watchedEpisodeIds, watchRecord?.episodeId]);
 
-  // Timed sleep shutdown
   useEffect(() => {
-    if (!visible || !sleepDeadlineMs) {
+    if (!sleepDeadlineMs) {
       setSleepRemainingMin(null);
       return;
     }
@@ -333,26 +260,24 @@ export function VideoDetailSheet({
     tick();
     const timer = setInterval(tick, 15_000);
     return () => clearInterval(timer);
-  }, [visible, sleepDeadlineMs, onClose]);
+  }, [sleepDeadlineMs, onClose]);
 
-  const activeLine = useMemo(() => {
-    if (!video || video.lines.length === 0) return null;
-    return video.lines.find((l) => l.id === selectedLineId) ?? video.lines[0] ?? null;
-  }, [video, selectedLineId]);
-
+  const availableLines = useMemo(
+    () => video.lines.filter((line) => line.episodes.length > 0),
+    [video]
+  );
+  const activeLine =
+    availableLines.find((line) => line.id === selectedLineId) ?? availableLines[0] ?? null;
+  const isLive = Boolean(video.isLive);
   const episodes = activeLine?.episodes ?? [];
-
-  const activeEpisodeIndex = useMemo(() => {
-    if (episodes.length === 0) return -1;
-    const idx = episodes.findIndex((ep) => ep.id === selectedEpisodeId);
-    return idx >= 0 ? idx : 0;
-  }, [episodes, selectedEpisodeId]);
-
-  const activeEpisode = activeEpisodeIndex >= 0 ? episodes[activeEpisodeIndex] ?? null : null;
-
-  const hasPrevEpisode = !video?.isLive && activeEpisodeIndex > 0;
+  const activeEpisodeIndex = episodes.findIndex((ep) => ep.id === selectedEpisodeId);
+  const activeEpisode = episodes[activeEpisodeIndex];
+  const playbackKey = JSON.stringify([selectedLineId, selectedEpisodeId]);
+  playbackKeyRef.current = playbackKey;
+  const hasEpisodes = !isLive && episodes.length > 1;
+  const hasPrevEpisode = hasEpisodes && activeEpisodeIndex > 0;
   const hasNextEpisode =
-    !video?.isLive && activeEpisodeIndex >= 0 && activeEpisodeIndex < episodes.length - 1;
+    hasEpisodes && activeEpisodeIndex >= 0 && activeEpisodeIndex < episodes.length - 1;
 
   const markEpisodeWatchedLocally = useCallback((epId: string) => {
     setLocalWatchedIds((prev) => (prev.includes(epId) ? prev : [...prev, epId]));
@@ -360,55 +285,64 @@ export function VideoDetailSheet({
 
   const selectEpisodeByIndex = useCallback(
     (nextIndex: number) => {
+      setPane(null);
       const ep = episodes[nextIndex];
-      if (!ep) return;
+      if (!ep || nextIndex === activeEpisodeIndex) return;
       setSelectedEpisodeId(ep.id);
-      setResumeTargetEpisodeId(null);
       setResumePositionSec(0);
-      setActiveBucketIndex(Math.floor(nextIndex / EPISODE_PAGE_SIZE));
       timeSnapshotRef.current = { currentSec: 0, durationSec: 0 };
-      markEpisodeWatchedLocally(ep.id);
     },
-    [episodes, markEpisodeWatchedLocally]
+    [episodes, activeEpisodeIndex]
   );
 
   const handleSelectLine = useCallback(
     (lineId: string) => {
-      if (!video) return;
+      setPane(null);
+      if (lineId === activeLine?.id) return;
       const targetLine = video.lines.find((l) => l.id === lineId);
       if (!targetLine || targetLine.episodes.length === 0) return;
       const clampedIndex = Math.max(
         0,
         Math.min(Math.max(0, activeEpisodeIndex), targetLine.episodes.length - 1)
       );
-      const matchedEp = targetLine.episodes[clampedIndex] ?? targetLine.episodes[0];
+      const matchIndex = targetLine.episodes.findIndex((ep) => ep.title === activeEpisode?.title);
+      const targetIndex = matchIndex >= 0 ? matchIndex : clampedIndex;
+      const matchedEp = targetLine.episodes[targetIndex];
+      if (!matchedEp) return;
+      const isSameEpisode =
+        matchIndex >= 0 ||
+        (targetLine.episodes.length === episodes.length && targetIndex === activeEpisodeIndex);
+      const position = isSameEpisode && !video.isLive ? timeSnapshotRef.current.currentSec : 0;
       setSelectedLineId(targetLine.id);
-      if (matchedEp) {
-        setSelectedEpisodeId(matchedEp.id);
-        setActiveBucketIndex(Math.floor(clampedIndex / EPISODE_PAGE_SIZE));
-      }
-      setResumeTargetEpisodeId(null);
-      setResumePositionSec(0);
-      showToast(`已切换线路：${targetLine.label}`);
+      setSelectedEpisodeId(matchedEp.id);
+      setResumePositionSec(Math.floor(position));
+      timeSnapshotRef.current = { currentSec: position, durationSec: 0 };
+      showToast(`已切换至「${targetLine.label}」无缝续播`);
     },
-    [video, activeEpisodeIndex, showToast]
+    [
+      video,
+      activeLine?.id,
+      activeEpisode?.title,
+      activeEpisodeIndex,
+      episodes.length,
+      showToast,
+    ]
   );
 
   const handleCycleLine = useCallback(() => {
-    if (!video || video.lines.length <= 1) return;
-    const currentIdx = video.lines.findIndex((l) => l.id === (activeLine?.id ?? ''));
-    const nextIdx = (Math.max(0, currentIdx) + 1) % video.lines.length;
-    const nextLine = video.lines[nextIdx];
+    if (availableLines.length <= 1) return;
+    const currentIdx = availableLines.findIndex((line) => line.id === activeLine?.id);
+    const nextLine = availableLines[(currentIdx + 1) % availableLines.length];
     if (nextLine) handleSelectLine(nextLine.id);
-  }, [video, activeLine, handleSelectLine]);
+  }, [availableLines, activeLine, handleSelectLine]);
 
   const applyRate = useCallback(
     (rate: number) => {
       setPlaybackRate(rate);
       onUpdateSeriesPrefs?.({ playbackRate: rate });
-      setActivePopover(null);
+      showToast(`已切换为 ${formatPlaybackRateLabel(rate)} 倍速`);
     },
-    [onUpdateSeriesPrefs]
+    [onUpdateSeriesPrefs, showToast]
   );
 
   const applySkipIntro = useCallback(
@@ -416,8 +350,7 @@ export function VideoDetailSheet({
       const clean = Math.max(0, Math.min(600, Math.floor(sec)));
       setSkipIntroSec(clean);
       onUpdateSeriesPrefs?.({ skipIntroSec: clean });
-      setActivePopover(null);
-      showToast(clean > 0 ? `已设片头跳过：${formatSecClock(clean)}` : '已关闭自动跳过片头');
+      showToast(clean > 0 ? `已设为自动跳过片头 ${formatVideoTime(clean)}` : '已关闭自动跳过片头');
     },
     [onUpdateSeriesPrefs, showToast]
   );
@@ -427,8 +360,7 @@ export function VideoDetailSheet({
       const clean = Math.max(0, Math.min(600, Math.floor(sec)));
       setSkipOutroSec(clean);
       onUpdateSeriesPrefs?.({ skipOutroSec: clean });
-      setActivePopover(null);
-      showToast(clean > 0 ? `已设片尾跳过：剩余 ${formatSecClock(clean)}` : '已关闭自动跳过片尾');
+      showToast(clean > 0 ? `已设为自动跳过片尾 ${formatVideoTime(clean)}` : '已关闭自动跳过片尾');
     },
     [onUpdateSeriesPrefs, showToast]
   );
@@ -436,7 +368,6 @@ export function VideoDetailSheet({
   const applySleepTimer = useCallback(
     (opt: SleepTimerOption) => {
       setSleepTimer(opt);
-      setActivePopover(null);
       if (opt === 'off') {
         setSleepDeadlineMs(null);
         setSleepRemainingMin(null);
@@ -456,14 +387,19 @@ export function VideoDetailSheet({
     [showToast]
   );
 
-  const handleTimeSnapshot = useCallback((currentSec: number, durationSec: number) => {
-    timeSnapshotRef.current = { currentSec, durationSec };
-  }, []);
+  const handleTimeSnapshot = useCallback(
+    (currentSec: number, durationSec: number) => {
+      if (playbackKeyRef.current !== playbackKey) return;
+      timeSnapshotRef.current = { currentSec, durationSec };
+      timelineRef.current?.update(currentSec, durationSec);
+    },
+    [playbackKey]
+  );
 
   const handleProgress = useCallback(
     (currentSec: number, durationSec: number) => {
-      timeSnapshotRef.current = { currentSec, durationSec };
-      if (!video || !activeLine || !activeEpisode) return;
+      handleTimeSnapshot(currentSec, durationSec);
+      if (!activeLine || !activeEpisode || video.isLive) return;
       if (currentSec > 3) markEpisodeWatchedLocally(activeEpisode.id);
       if (!onSaveWatchProgress) return;
       onSaveWatchProgress({
@@ -478,6 +414,9 @@ export function VideoDetailSheet({
         positionSec: Math.max(0, Math.floor(currentSec)),
         durationSec: Math.max(0, Math.floor(durationSec)),
         rating: video.rating,
+        skipIntroSec,
+        skipOutroSec,
+        playbackRate,
       });
     },
     [
@@ -488,6 +427,10 @@ export function VideoDetailSheet({
       sourceId,
       onSaveWatchProgress,
       markEpisodeWatchedLocally,
+      handleTimeSnapshot,
+      skipIntroSec,
+      skipOutroSec,
+      playbackRate,
     ]
   );
 
@@ -501,1641 +444,1167 @@ export function VideoDetailSheet({
     if (autoNext && hasNextEpisode) {
       selectEpisodeByIndex(activeEpisodeIndex + 1);
     }
-  }, [sleepTimer, autoNext, hasNextEpisode, activeEpisodeIndex, selectEpisodeByIndex, onClose, showToast]);
+  }, [
+    sleepTimer,
+    autoNext,
+    hasNextEpisode,
+    activeEpisodeIndex,
+    selectEpisodeByIndex,
+    onClose,
+    showToast,
+  ]);
 
-  // Escape key closes theater modal on Web (when not typing in search box)
-  useEffect(() => {
-    if (!visible || Platform.OS !== 'web') return;
-    const win = globalThis as unknown as {
-      addEventListener?: (t: string, fn: (e: KeyboardEvent) => void) => void;
-      removeEventListener?: (t: string, fn: (e: KeyboardEvent) => void) => void;
-    };
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      const target = event.target as HTMLElement | null;
-      const tag = target?.tagName?.toLowerCase() ?? '';
-      if (tag === 'input' || tag === 'textarea' || target?.isContentEditable) return;
-      if (activePopover) {
-        setActivePopover(null);
-      } else {
-        onClose();
+  const toggleFullscreen = useCallback(async () => {
+    setPane(null);
+    if (Platform.OS === 'web') {
+      const stage = stageRef.current as unknown as HTMLElement | null;
+      if (document.fullscreenElement && document.fullscreenElement === stage) {
+        await document.exitFullscreen().catch(() => showToast('请按 Esc 退出全屏'));
+        return;
       }
-    };
-    win.addEventListener?.('keydown', handleKey);
-    return () => {
-      win.removeEventListener?.('keydown', handleKey);
-    };
-  }, [visible, activePopover, onClose]);
-
-  const episodeBuckets = useMemo(() => {
-    if (episodes.length <= EPISODE_PAGE_SIZE) return [];
-    const buckets: { index: number; start: number; end: number; label: string }[] = [];
-    for (let start = 0; start < episodes.length; start += EPISODE_PAGE_SIZE) {
-      const end = Math.min(episodes.length - 1, start + EPISODE_PAGE_SIZE - 1);
-      buckets.push({
-        index: buckets.length,
-        start,
-        end,
-        label: `${start + 1}–${end + 1}`,
-      });
-    }
-    return buckets;
-  }, [episodes.length]);
-
-  const displayedBuckets = useMemo(
-    () => (episodeOrder === 'desc' ? [...episodeBuckets].reverse() : episodeBuckets),
-    [episodeBuckets, episodeOrder]
-  );
-
-  const safeBucketIndex =
-    episodeBuckets.length > 0
-      ? Math.max(0, Math.min(activeBucketIndex, episodeBuckets.length - 1))
-      : 0;
-
-  const normalizedEpQuery = episodeSearch.trim().toLowerCase();
-
-  const visibleEpisodeEntries = useMemo(() => {
-    if (episodes.length === 0) return [];
-    if (normalizedEpQuery) {
-      const matched: { episode: (typeof episodes)[number]; canonicalIndex: number }[] = [];
-      for (let i = 0; i < episodes.length; i += 1) {
-        const ep = episodes[i];
-        if (!ep) continue;
-        const numStr = String(i + 1);
-        if (
-          ep.title.toLowerCase().includes(normalizedEpQuery) ||
-          numStr.includes(normalizedEpQuery)
-        ) {
-          matched.push({ episode: ep, canonicalIndex: i });
+      if (!fullScreen && document.fullscreenEnabled && stage?.requestFullscreen) {
+        try {
+          await stage.requestFullscreen();
+          return;
+        } catch {
+          // Embedded browsers may only permit expanding within the app.
         }
       }
-      return episodeOrder === 'desc' ? matched.reverse() : matched;
     }
+    setFullScreen((expanded) => !expanded);
+  }, [fullScreen, showToast]);
 
-    let sliceStart = 0;
-    let sliceEnd = episodes.length - 1;
-    if (episodeBuckets.length > 0) {
-      const bucket = episodeBuckets[safeBucketIndex];
-      if (bucket) {
-        sliceStart = bucket.start;
-        sliceEnd = bucket.end;
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const onFullScreen = () => {
+      const stage = stageRef.current as unknown as HTMLElement | null;
+      setFullScreen(Boolean(stage && document.fullscreenElement === stage));
+      setPane(null);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        event.key.toLowerCase() !== 'f' ||
+        event.repeat ||
+        event.metaKey ||
+        event.altKey ||
+        event.ctrlKey
+      ) {
+        return;
       }
+      const target = event.target as HTMLElement | null;
+      if (target?.isContentEditable || target?.closest('input, textarea, select')) return;
+      event.preventDefault();
+      void toggleFullscreen();
+    };
+    document.addEventListener('fullscreenchange', onFullScreen);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFullScreen);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [toggleFullscreen]);
+
+  const handleBack = () => {
+    if (pane) setPane(null);
+    else if (fullScreen) void toggleFullscreen();
+    else onClose();
+  };
+
+  const togglePip = displayControls?.togglePictureInPicture;
+  const handlePip = togglePip
+    ? () => {
+        setPane(null);
+        void togglePip().catch(() => showToast('当前环境无法切换画中画'));
+      }
+    : undefined;
+
+  const isMobilePortrait = !isWide && !fullScreen;
+  const useBottomSheet = Boolean(pane && (pane === 'detail' || isMobilePortrait));
+
+  const narrowHeight = Math.min(Math.round((width * 9) / 16), Math.floor(height * 0.44));
+  const sidebarWidth = Math.max(320, Math.min(368, Math.round(width * 0.29)));
+  const rotateCanvas = fullScreen && Platform.OS !== 'web' && height > width;
+  const androidPip = Platform.OS === 'android' && displayControls?.pictureInPictureActive;
+
+  const episodeTitle = activeEpisode?.title.replace(/^第?(\d{4})(\d{2})(\d{2})期/, '$1.$2.$3');
+  const caption = hasEpisodes && episodeTitle ? `${video.title} · ${episodeTitle}` : video.title;
+  const remarksLabel = formatVideoRemarks(video.remarks);
+  const factsText = Array.from(
+    new Set([video.year, video.area, video.category, video.language].filter(hasMeaningfulVideoText))
+  ).join(' · ');
+  const topbarSub = [sourceName, activeLine?.label].filter(Boolean).join(' · ');
+
+  const episodeProps = {
+    video,
+    sourceName,
+    activeLine,
+    activeEpisodeIndex,
+    watchedSet,
+    onSelectEpisode: selectEpisodeByIndex,
+    onSelectLine: handleSelectLine,
+  };
+
+  const renderOverlayPaneContent = () => {
+    if (pane === 'episodes') {
+      return <VideoEpisodePanel {...episodeProps} compact onDismiss={() => setPane(null)} />;
     }
-    const list: { episode: (typeof episodes)[number]; canonicalIndex: number }[] = [];
-    for (let i = sliceStart; i <= sliceEnd; i += 1) {
-      const ep = episodes[i];
-      if (ep) list.push({ episode: ep, canonicalIndex: i });
-    }
-    return episodeOrder === 'desc' ? list.reverse() : list;
-  }, [episodes, normalizedEpQuery, episodeBuckets, safeBucketIndex, episodeOrder]);
-
-  const initialSeekSec =
-    activeEpisode && resumeTargetEpisodeId === activeEpisode.id && !video?.isLive
-      ? resumePositionSec
-      : 0;
-
-  const descriptionText = video?.description?.trim() ?? '';
-  const isLongDescription = descriptionText.length > 110;
-  const topSafePad = Platform.OS === 'web' ? 0 : insets?.top ?? 0;
-  const bottomSafePad = Platform.OS === 'web' ? 0 : insets?.bottom ?? 0;
-
-  const sleepLabel =
-    sleepTimer === 'off'
-      ? '定时'
-      : sleepTimer === 'end_of_episode'
-      ? '播完本集'
-      : sleepRemainingMin
-      ? `${sleepRemainingMin}分后关`
-      : sleepTimer === '30m'
-      ? '30分后关'
-      : '60分后关';
-
-  const renderControlsPopover = () => {
-    if (!activePopover || !video) return null;
-    if (activePopover === 'rate') {
+    if (pane === 'lines') {
       return (
-        <View style={styles.popoverPanel}>
-          <Text style={styles.popoverTitle}>播放倍速</Text>
-          <View style={styles.popoverChipWrap}>
-            {PLAYBACK_RATES.map((rate) => {
-              const active = Math.abs(playbackRate - rate) < 0.01;
-              return (
-                <Pressable
-                  key={String(rate)}
-                  onPress={() => applyRate(rate)}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  style={[styles.popoverChip, active && styles.popoverChipActive]}
-                >
-                  <Text style={[styles.popoverChipText, active && styles.popoverChipTextActive]}>
-                    {formatRateText(rate)}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-      );
-    }
-
-    if (activePopover === 'skipIntro') {
-      return (
-        <View style={styles.popoverPanel}>
-          <Text style={styles.popoverTitle}>自动跳过片头（本剧生效）</Text>
-          <View style={styles.popoverChipWrap}>
-            {SKIP_PRESET_SECONDS.map((sec) => {
-              const active = skipIntroSec === sec;
-              return (
-                <Pressable
-                  key={`intro-${sec}`}
-                  onPress={() => applySkipIntro(sec)}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  style={[styles.popoverChip, active && styles.popoverChipActive]}
-                >
-                  <Text style={[styles.popoverChipText, active && styles.popoverChipTextActive]}>
-                    {sec === 0 ? '关闭' : `${sec}秒`}
-                  </Text>
-                </Pressable>
-              );
-            })}
-            <Pressable
-              onPress={() => {
-                const cur = Math.floor(timeSnapshotRef.current.currentSec);
-                if (cur < 5) {
-                  showToast('请先播放到片头结束位置再点击设置');
-                  return;
-                }
-                applySkipIntro(cur);
-              }}
-              accessibilityRole="button"
-              style={[styles.popoverChip, styles.popoverChipAccent]}
-            >
-              <Text style={styles.popoverChipAccentText}>
-                设当前时间为片头
-                {timeSnapshotRef.current.currentSec >= 5
-                  ? ` (${formatSecClock(timeSnapshotRef.current.currentSec)})`
-                  : ''}
-              </Text>
-            </Pressable>
-          </View>
-        </View>
-      );
-    }
-
-    if (activePopover === 'skipOutro') {
-      const remaining = Math.max(
-        0,
-        Math.floor(timeSnapshotRef.current.durationSec - timeSnapshotRef.current.currentSec)
-      );
-      return (
-        <View style={styles.popoverPanel}>
-          <Text style={styles.popoverTitle}>自动跳过片尾（剩余时间切下一集）</Text>
-          <View style={styles.popoverChipWrap}>
-            {SKIP_PRESET_SECONDS.map((sec) => {
-              const active = skipOutroSec === sec;
-              return (
-                <Pressable
-                  key={`outro-${sec}`}
-                  onPress={() => applySkipOutro(sec)}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  style={[styles.popoverChip, active && styles.popoverChipActive]}
-                >
-                  <Text style={[styles.popoverChipText, active && styles.popoverChipTextActive]}>
-                    {sec === 0 ? '关闭' : `${sec}秒`}
-                  </Text>
-                </Pressable>
-              );
-            })}
-            <Pressable
-              onPress={() => {
-                if (timeSnapshotRef.current.durationSec <= 60 || remaining < 5 || remaining > 600) {
-                  showToast('请先播放至片尾开始处再点击设置');
-                  return;
-                }
-                applySkipOutro(remaining);
-              }}
-              accessibilityRole="button"
-              style={[styles.popoverChip, styles.popoverChipAccent]}
-            >
-              <Text style={styles.popoverChipAccentText}>
-                设剩余时间为片尾
-                {timeSnapshotRef.current.durationSec > 60 && remaining >= 5 && remaining <= 600
-                  ? ` (${formatSecClock(remaining)})`
-                  : ''}
-              </Text>
-            </Pressable>
-          </View>
-        </View>
-      );
-    }
-
-    const sleepOpts: readonly { key: SleepTimerOption; label: string }[] = [
-      { key: 'off', label: '关闭' },
-      { key: 'end_of_episode', label: '播完本集' },
-      { key: '30m', label: '30 分钟' },
-      { key: '60m', label: '60 分钟' },
-    ];
-    return (
-      <View style={styles.popoverPanel}>
-        <Text style={styles.popoverTitle}>定时关闭</Text>
-        <View style={styles.popoverChipWrap}>
-          {sleepOpts.map((opt) => {
-            const active = sleepTimer === opt.key;
+        <View style={styles.popLinesList}>
+          {availableLines.map((line) => {
+            const active = activeLine?.id === line.id;
             return (
               <Pressable
-                key={opt.key}
-                onPress={() => applySleepTimer(opt.key)}
+                key={line.id}
                 accessibilityRole="button"
                 accessibilityState={{ selected: active }}
-                style={[styles.popoverChip, active && styles.popoverChipActive]}
+                onPress={() => handleSelectLine(line.id)}
+                style={({ pressed }) => [
+                  styles.popLineRow,
+                  active && styles.popLineRowActive,
+                  pressed && styles.pressed,
+                ]}
               >
-                <Text style={[styles.popoverChipText, active && styles.popoverChipTextActive]}>
-                  {opt.label}
+                <View style={styles.popLineCopy}>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.popLineTitle, active && styles.popLineTitleActive]}
+                  >
+                    {line.label}
+                  </Text>
+                  <Text style={styles.popLineSub}>共 {line.episodes.length} 项</Text>
+                </View>
+                {active ? <CheckIcon size={14} color="#6FF0BC" /> : null}
+              </Pressable>
+            );
+          })}
+        </View>
+      );
+    }
+    if (pane === 'settings') {
+      return (
+        <VideoPlaybackOptions
+          isLive={isLive}
+          showEpisodeControls={hasEpisodes}
+          autoNext={autoNext}
+          onAutoNext={setAutoNext}
+          aspectMode={aspectMode}
+          onAspectMode={setAspectMode}
+          onTogglePip={handlePip}
+          pipActive={displayControls?.pictureInPictureActive}
+          skipIntroSec={skipIntroSec}
+          onSkipIntro={applySkipIntro}
+          skipOutroSec={skipOutroSec}
+          onSkipOutro={applySkipOutro}
+          sleepTimer={sleepTimer}
+          onSleepTimer={applySleepTimer}
+          sleepRemainingMin={sleepRemainingMin}
+          getTime={() => timeSnapshotRef.current}
+          surfaceTone="popover"
+        />
+      );
+    }
+    return null;
+  };
+
+  const renderBottomSheetBody = () => {
+    if (pane === 'episodes') {
+      return <VideoEpisodePanel {...episodeProps} sheetMode />;
+    }
+
+    if (pane === 'speed') {
+      return (
+        <View style={styles.sheetRateGrid}>
+          {MOBILE_SPEED_RATES.map((rate) => {
+            const active = Math.abs(rate - playbackRate) < 0.01;
+            return (
+              <Pressable
+                key={rate}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => {
+                  applyRate(rate);
+                  setPane(null);
+                }}
+                style={({ pressed }) => [
+                  styles.sheetRateCell,
+                  {
+                    backgroundColor: active ? glass.accentSoft : glass.cardBg,
+                    borderColor: active ? glass.accentBorder : glass.border,
+                    borderWidth: active ? 1.5 : 1,
+                  },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.sheetRateLabel,
+                    { color: active ? glass.accentBright : glass.ink },
+                  ]}
+                >
+                  {formatPlaybackRateLabel(rate)}
+                </Text>
+                {rate === 1 || rate === 2 ? (
+                  <Text style={[styles.sheetRateSub, { color: glass.muted }]}>
+                    {rate === 1 ? '正常' : '极速'}
+                  </Text>
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </View>
+      );
+    }
+
+    if (pane === 'lines') {
+      return (
+        <View style={styles.sheetLinesList}>
+          {availableLines.map((line) => {
+            const active = activeLine?.id === line.id;
+            return (
+              <Pressable
+                key={line.id}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => handleSelectLine(line.id)}
+                style={({ pressed }) => [
+                  styles.sheetLineRow,
+                  {
+                    backgroundColor: active ? glass.accentSoft : glass.cardBg,
+                    borderColor: active ? glass.accentBorder : glass.border,
+                    borderWidth: active ? 1.5 : 1,
+                  },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View style={styles.sheetLineCopy}>
+                  <Text
+                    style={[
+                      styles.sheetLineTitle,
+                      { color: active ? glass.accentBright : glass.ink },
+                    ]}
+                  >
+                    {line.label}
+                  </Text>
+                  <Text style={[styles.sheetLineSub, { color: glass.muted }]}>
+                    共 {line.episodes.length} 项 · 切换自动续播当前进度
+                  </Text>
+                </View>
+                <Text
+                  style={[
+                    styles.sheetLineTag,
+                    { color: active ? glass.accentBright : glass.muted },
+                  ]}
+                >
+                  {active ? '✓ 当前' : '切换'}
                 </Text>
               </Pressable>
             );
           })}
         </View>
-      </View>
-    );
-  };
+      );
+    }
 
-  const renderBingeControlStrip = () => {
-    if (!video || !activeEpisode) return null;
-    return (
-      <View style={styles.controlsWrap}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.controlsRow}
-        >
-          {!video.isLive && episodes.length > 1 ? (
-            <>
-              <Pressable
-                onPress={() => hasPrevEpisode && selectEpisodeByIndex(activeEpisodeIndex - 1)}
-                disabled={!hasPrevEpisode}
-                accessibilityRole="button"
-                accessibilityLabel="上一集"
-                style={({ pressed }) => [
-                  styles.ctrlPill,
-                  !hasPrevEpisode && styles.ctrlPillDisabled,
-                  pressed && hasPrevEpisode && styles.ctrlPillPressed,
-                ]}
-              >
-                <BackIcon
-                  size={13}
-                  color={hasPrevEpisode ? CINEMA_INK : CINEMA_SUBTLE}
-                  strokeWidth={2.2}
-                />
-                <Text
-                  style={[
-                    styles.ctrlPillText,
-                    !hasPrevEpisode && styles.ctrlPillTextDisabled,
-                  ]}
-                >
-                  上一集
-                </Text>
-              </Pressable>
+    if (pane === 'settings') {
+      return (
+        <VideoPlaybackOptions
+          isLive={isLive}
+          showEpisodeControls={hasEpisodes}
+          autoNext={autoNext}
+          onAutoNext={setAutoNext}
+          aspectMode={aspectMode}
+          onAspectMode={setAspectMode}
+          onTogglePip={handlePip}
+          pipActive={displayControls?.pictureInPictureActive}
+          skipIntroSec={skipIntroSec}
+          onSkipIntro={applySkipIntro}
+          skipOutroSec={skipOutroSec}
+          onSkipOutro={applySkipOutro}
+          sleepTimer={sleepTimer}
+          onSleepTimer={applySleepTimer}
+          sleepRemainingMin={sleepRemainingMin}
+          getTime={() => timeSnapshotRef.current}
+          surfaceTone="sheet"
+        />
+      );
+    }
 
-              <Pressable
-                onPress={() => hasNextEpisode && selectEpisodeByIndex(activeEpisodeIndex + 1)}
-                disabled={!hasNextEpisode}
-                accessibilityRole="button"
-                accessibilityLabel="下一集"
-                style={({ pressed }) => [
-                  styles.ctrlPill,
-                  !hasNextEpisode && styles.ctrlPillDisabled,
-                  pressed && hasNextEpisode && styles.ctrlPillPressed,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.ctrlPillText,
-                    !hasNextEpisode && styles.ctrlPillTextDisabled,
-                  ]}
-                >
-                  下一集
-                </Text>
-                <ChevronIcon
-                  size={13}
-                  color={hasNextEpisode ? CINEMA_INK : CINEMA_SUBTLE}
-                  strokeWidth={2.2}
-                />
-              </Pressable>
-            </>
-          ) : null}
+    if (pane === 'detail') {
+      const credits = [
+        ['导演', video.director],
+        ['主演阵容', video.actors],
+        ['语言与地区', [video.language, video.area].filter(hasMeaningfulVideoText).join(' · ')],
+        ['片源线路', sourceName],
+        ['更新时间', video.updatedAt],
+      ].filter(([, v]) => hasMeaningfulVideoText(v));
 
-          {!video.isLive ? (
-            <Pressable
-              onPress={() => setActivePopover((prev) => (prev === 'rate' ? null : 'rate'))}
-              accessibilityRole="button"
-              accessibilityLabel={`倍速设置，当前 ${formatRateText(playbackRate)}`}
-              style={({ pressed }) => [
-                styles.ctrlPill,
-                (playbackRate !== 1 || activePopover === 'rate') && styles.ctrlPillActive,
-                pressed && styles.ctrlPillPressed,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.ctrlPillText,
-                  (playbackRate !== 1 || activePopover === 'rate') && styles.ctrlPillTextActive,
-                ]}
-              >
-                倍速 {formatRateText(playbackRate)}
-              </Text>
-            </Pressable>
-          ) : null}
-
-          {!video.isLive ? (
-            <Pressable
-              onPress={() =>
-                setActivePopover((prev) => (prev === 'skipIntro' ? null : 'skipIntro'))
-              }
-              accessibilityRole="button"
-              accessibilityLabel="设置跳过片头"
-              style={({ pressed }) => [
-                styles.ctrlPill,
-                (skipIntroSec > 0 || activePopover === 'skipIntro') && styles.ctrlPillActive,
-                pressed && styles.ctrlPillPressed,
-              ]}
-            >
-              <SkipForwardIcon
-                color={skipIntroSec > 0 || activePopover === 'skipIntro' ? '#8BE5C1' : CINEMA_MUTED}
-              />
-              <Text
-                style={[
-                  styles.ctrlPillText,
-                  (skipIntroSec > 0 || activePopover === 'skipIntro') && styles.ctrlPillTextActive,
-                ]}
-              >
-                片头 {formatShortSec(skipIntroSec)}
-              </Text>
-            </Pressable>
-          ) : null}
-
-          {!video.isLive && episodes.length > 1 ? (
-            <Pressable
-              onPress={() =>
-                setActivePopover((prev) => (prev === 'skipOutro' ? null : 'skipOutro'))
-              }
-              accessibilityRole="button"
-              accessibilityLabel="设置跳过片尾"
-              style={({ pressed }) => [
-                styles.ctrlPill,
-                (skipOutroSec > 0 || activePopover === 'skipOutro') && styles.ctrlPillActive,
-                pressed && styles.ctrlPillPressed,
-              ]}
-            >
-              <SkipForwardIcon
-                color={skipOutroSec > 0 || activePopover === 'skipOutro' ? '#8BE5C1' : CINEMA_MUTED}
-              />
-              <Text
-                style={[
-                  styles.ctrlPillText,
-                  (skipOutroSec > 0 || activePopover === 'skipOutro') && styles.ctrlPillTextActive,
-                ]}
-              >
-                片尾 {formatShortSec(skipOutroSec)}
-              </Text>
-            </Pressable>
-          ) : null}
-
-          {!video.isLive && episodes.length > 1 ? (
-            <Pressable
-              onPress={() => setAutoNext((prev) => !prev)}
-              accessibilityRole="button"
-              accessibilityState={{ selected: autoNext }}
-              style={({ pressed }) => [
-                styles.ctrlPill,
-                autoNext && styles.ctrlPillActive,
-                pressed && styles.ctrlPillPressed,
-              ]}
-            >
-              <Text style={[styles.ctrlPillText, autoNext && styles.ctrlPillTextActive]}>
-                {autoNext ? '自动连播：开' : '自动连播：关'}
-              </Text>
-            </Pressable>
-          ) : null}
-
-          <Pressable
-            onPress={() => setActivePopover((prev) => (prev === 'sleep' ? null : 'sleep'))}
-            accessibilityRole="button"
-            accessibilityLabel="定时关闭"
-            style={({ pressed }) => [
-              styles.ctrlPill,
-              (sleepTimer !== 'off' || activePopover === 'sleep') && styles.ctrlPillActive,
-              pressed && styles.ctrlPillPressed,
-            ]}
-          >
-            <ClockIcon
-              size={13}
-              color={sleepTimer !== 'off' || activePopover === 'sleep' ? '#8BE5C1' : CINEMA_MUTED}
-              strokeWidth={2}
+      return (
+        <View style={styles.sheetDetailWrap}>
+          <View style={styles.sheetDetailTop}>
+            <VideoPosterCover
+              width={76}
+              height={video.isLive ? 76 : 106}
+              title={video.title}
+              posterUrl={video.posterUrl}
+              rating={video.rating}
+              borderRadius={13}
+              compact
+              resizeMode={video.isLive ? 'contain' : 'cover'}
             />
-            <Text
+            <View style={styles.sheetDetailMeta}>
+              <Text style={[styles.sheetDetailTitle, { color: glass.ink }]}>{video.title}</Text>
+              {factsText ? (
+                <Text style={[styles.sheetDetailSub, { color: glass.muted }]}>{factsText}</Text>
+              ) : null}
+              {remarksLabel ? (
+                <Text style={[styles.sheetDetailStatus, { color: glass.accentBright }]}>
+                  {remarksLabel}
+                </Text>
+              ) : null}
+            </View>
+          </View>
+
+          {hasMeaningfulVideoText(video.description) ? (
+            <View
               style={[
-                styles.ctrlPillText,
-                (sleepTimer !== 'off' || activePopover === 'sleep') && styles.ctrlPillTextActive,
+                styles.sheetDetailBox,
+                { backgroundColor: glass.recessedBg, borderColor: glass.border },
               ]}
             >
-              {sleepLabel}
-            </Text>
-          </Pressable>
+              <Text style={[styles.sheetDetailHeading, { color: glass.ink }]}>剧情梗概</Text>
+              <Text style={[styles.sheetDetailSynopsis, { color: glass.ink2 }]}>
+                {video.description.trim()}
+              </Text>
+            </View>
+          ) : null}
 
-          <Pressable
-            onPress={() => setAspectMode((prev) => (prev === 'contain' ? 'cover' : 'contain'))}
-            accessibilityRole="button"
-            accessibilityLabel={`切换画面比例，当前${aspectMode === 'contain' ? '适应' : '铺满'}`}
-            style={({ pressed }) => [
-              styles.ctrlPill,
-              aspectMode === 'cover' && styles.ctrlPillActive,
-              pressed && styles.ctrlPillPressed,
-            ]}
-          >
-            <AspectFrameIcon
-              mode={aspectMode}
-              color={aspectMode === 'cover' ? '#8BE5C1' : CINEMA_MUTED}
-            />
-            <Text
-              style={[styles.ctrlPillText, aspectMode === 'cover' && styles.ctrlPillTextActive]}
+          {credits.length > 0 ? (
+            <View
+              style={[
+                styles.sheetDetailBox,
+                { backgroundColor: glass.cardBg, borderColor: glass.border },
+              ]}
             >
-              画面：{aspectMode === 'contain' ? '适应' : '铺满'}
-            </Text>
-          </Pressable>
-        </ScrollView>
-
-        {renderControlsPopover()}
-      </View>
-    );
-  };
-
-  const renderSynopsisCard = () => {
-    if (!video) return null;
-    return (
-      <View style={styles.infoCard}>
-        <View style={styles.metaBadgeRow}>
-          {sourceName ? (
-            <View style={styles.metaPillAccent}>
-              <Text style={styles.metaPillAccentText}>{sourceName}</Text>
-            </View>
-          ) : null}
-          {video.category ? (
-            <View style={styles.metaPill}>
-              <Text style={styles.metaPillText}>{video.category}</Text>
-            </View>
-          ) : null}
-          {video.year ? (
-            <View style={styles.metaPill}>
-              <Text style={styles.metaPillText}>{video.year}</Text>
-            </View>
-          ) : null}
-          {video.area ? (
-            <View style={styles.metaPill}>
-              <Text style={styles.metaPillText}>{video.area}</Text>
-            </View>
-          ) : null}
-          {video.language ? (
-            <View style={styles.metaPill}>
-              <Text style={styles.metaPillText}>{video.language}</Text>
-            </View>
-          ) : null}
-          {video.remarks ? (
-            <View style={styles.metaPill}>
-              <Text style={styles.metaPillText}>{video.remarks}</Text>
-            </View>
-          ) : null}
-          {video.updatedAt ? (
-            <View style={styles.metaPill}>
-              <Text style={styles.metaPillText}>更新 {video.updatedAt}</Text>
+              {credits.map(([label, val], idx) => (
+                <View
+                  key={label}
+                  style={[
+                    styles.sheetCreditRow,
+                    idx > 0 && {
+                      borderTopWidth: StyleSheet.hairlineWidth,
+                      borderTopColor: glass.border,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.sheetCreditLabel, { color: glass.muted }]}>{label}</Text>
+                  <Text style={[styles.sheetCreditVal, { color: glass.ink }]}>{val}</Text>
+                </View>
+              ))}
             </View>
           ) : null}
         </View>
+      );
+    }
 
-        {video.director ? (
-          <Text style={styles.creditLine} numberOfLines={1}>
-            <Text style={styles.creditLabel}>导演：</Text>
-            {video.director}
-          </Text>
-        ) : null}
+    return null;
+  };
 
-        {video.actors ? (
-          <Text style={styles.creditLine} numberOfLines={2}>
-            <Text style={styles.creditLabel}>主演：</Text>
-            {video.actors}
-          </Text>
-        ) : null}
+  const bottomSheetMeta =
+    pane === 'episodes'
+      ? { title: `全部选集（共 ${episodes.length} 集）`, sub: '上方视频保持播放，点选集数立即无缝切换' }
+      : pane === 'speed'
+        ? { title: '倍速播放', sub: '上方视频保持播放，点选倍速立即生效' }
+        : pane === 'lines'
+          ? { title: '清晰度与播放线路', sub: '切源自动保留当前进度' }
+          : pane === 'settings'
+            ? { title: '播放设置 · 片头尾与定时', sub: '按剧集独立记忆跳过片头片尾' }
+            : {
+                title: '影片详情与演职员表',
+                sub: [video.title, video.year, video.category]
+                  .filter(hasMeaningfulVideoText)
+                  .join(' · '),
+              };
 
-        {descriptionText ? (
-          <View style={styles.synopsisBlock}>
-            <Text
-              style={styles.synopsisText}
-              numberOfLines={synopsisExpanded ? undefined : 3}
+  const webGrainProps = Platform.OS === 'web' ? ({ dataSet: { videoFrostedGrain: '1' } } as object) : {};
+  const webFrameRimProps = Platform.OS === 'web' ? ({ dataSet: { videoFrameRim: '1' } } as object) : {};
+  const expandedCanvas = rotateCanvas
+    ? { width: height, height: width, transform: [{ rotate: '90deg' }] }
+    : styles.expanded;
+
+  const renderVideoStage = (isDesktopFrame: boolean) => (
+    <View
+      {...(!fullScreen ? webFrameRimProps : {})}
+      ref={stageRef}
+      collapsable={false}
+      testID="video-stage-frame"
+      style={[
+        styles.stage,
+        fullScreen
+          ? styles.expanded
+          : isDesktopFrame
+            ? styles.desktopStageInner
+            : [styles.mobileStage, { height: narrowHeight }],
+      ]}
+    >
+      <View style={[styles.canvas, expandedCanvas]}>
+        {activeEpisode && activeLine ? (
+          <>
+            <VideoPlayer
+              key={playbackKey}
+              integratedControls
+              mediaUrl={activeEpisode.url}
+              enforceHd={enforceHd}
+              type={activeEpisode.contentType}
+              title={caption}
+              posterUrl={video.posterUrl}
+              isLive={isLive}
+              autoPlay
+              showToolbar={false}
+              onDisplayControlsChange={handleDisplay}
+              initialPositionSec={resumePositionSec}
+              initialVolume={audioRef.current.volume}
+              initialMuted={audioRef.current.muted}
+              playbackRate={playbackRate}
+              skipIntroSec={skipIntroSec}
+              skipOutroSec={autoNext && sleepTimer !== 'end_of_episode' ? skipOutroSec : 0}
+              aspectMode={aspectMode}
+              hasPrevEpisode={hasPrevEpisode}
+              hasNextEpisode={hasNextEpisode}
+              onPrevEpisode={
+                hasPrevEpisode ? () => selectEpisodeByIndex(activeEpisodeIndex - 1) : undefined
+              }
+              onNextEpisode={
+                hasNextEpisode ? () => selectEpisodeByIndex(activeEpisodeIndex + 1) : undefined
+              }
+              onPlaybackRateChange={applyRate}
+              onTimeSnapshot={handleTimeSnapshot}
+              onProgress={handleProgress}
+              onEnded={handleEnded}
+              onSwitchLine={availableLines.length > 1 ? handleCycleLine : undefined}
+              hasAlternateLines={availableLines.length > 1}
+            />
+            <VideoPlayerOverlay
+              key={'overlay-' + playbackKey}
+              controls={displayControls}
+              title={caption}
+              isLive={isLive}
+              hasEpisodes={hasEpisodes}
+              hasLines={availableLines.length > 1}
+              activeLineLabel={activeLine.label}
+              fullScreen={fullScreen}
+              wideTheater={wideTheater}
+              onToggleWideTheater={isWide ? () => setWideTheater((prev) => !prev) : undefined}
+              showBackButton={!isWide || fullScreen}
+              useExternalPane={isMobilePortrait}
+              playbackRate={playbackRate}
+              skipIntroSec={skipIntroSec}
+              skipOutroSec={skipOutroSec}
+              hasActiveTimer={sleepTimer !== 'off'}
+              pane={pane}
+              onPane={setPane}
+              onBack={handleBack}
+              onFullScreen={toggleFullscreen}
+              onSelectRate={applyRate}
+              onEpisodes={() =>
+                fullScreen || wideTheater
+                  ? setPane(pane === 'episodes' ? null : 'episodes')
+                  : setFocusRequest((request) => request + 1)
+              }
+              onPrevious={
+                hasPrevEpisode ? () => selectEpisodeByIndex(activeEpisodeIndex - 1) : undefined
+              }
+              onNext={
+                hasNextEpisode ? () => selectEpisodeByIndex(activeEpisodeIndex + 1) : undefined
+              }
+              onExternal={
+                onOpenFullScreen
+                  ? () => onOpenFullScreen(video, activeLine.id, activeEpisode.id)
+                  : undefined
+              }
+              onPip={handlePip}
+              toast={toastMessage}
+              timelineRef={timelineRef}
+              initialPosition={resumePositionSec}
             >
-              {descriptionText}
-            </Text>
-            {isLongDescription ? (
-              <Pressable
-                onPress={() => setSynopsisExpanded((prev) => !prev)}
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityLabel={synopsisExpanded ? '收起简介' : '展开简介'}
-                style={styles.expandBtn}
-              >
-                <Text style={styles.expandBtnText}>
-                  {synopsisExpanded ? '收起简介' : '展开全部简介'}
-                </Text>
-              </Pressable>
-            ) : null}
-          </View>
+              {renderOverlayPaneContent()}
+            </VideoPlayerOverlay>
+          </>
         ) : (
-          <Text style={styles.synopsisEmpty}>暂无更多影片简介</Text>
+          <Pressable accessibilityRole="button" onPress={onClose} style={styles.emptyStage}>
+            <BackIcon size={19} color="#fff" />
+            <Text style={styles.emptyStageText}>暂无播放线路，返回影视</Text>
+          </Pressable>
         )}
       </View>
-    );
-  };
-
-  const renderPlaylistPanel = () => {
-    if (!video) return null;
-    return (
-      <View style={styles.playlistInner}>
-        {/* Multi-line Switcher */}
-        {video.lines.length > 1 ? (
-          <View style={styles.playlistSection}>
-            <Text style={styles.playlistHeading}>播放线路 ({video.lines.length})</Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.lineChipRow}
-            >
-              {video.lines.map((line) => {
-                const isSelected = line.id === activeLine?.id;
-                return (
-                  <Pressable
-                    key={line.id}
-                    onPress={() => handleSelectLine(line.id)}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: isSelected }}
-                    style={({ pressed }) => [
-                      styles.lineChip,
-                      isSelected && styles.lineChipActive,
-                      pressed && { opacity: 0.78 },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.lineChipText,
-                        isSelected && styles.lineChipTextActive,
-                      ]}
-                    >
-                      {line.label}
-                      {line.episodes.length > 1 ? ` · ${line.episodes.length}` : ''}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          </View>
-        ) : null}
-
-        {/* Episode Header + Actions */}
-        {episodes.length > 0 && !video.isLive ? (
-          <View style={styles.playlistSection}>
-            <View style={styles.epHeaderRow}>
-              <Text style={styles.playlistHeading}>选集（共 {episodes.length} 集）</Text>
-              <View style={styles.epHeaderBtns}>
-                {episodes.length > EPISODE_PAGE_SIZE ? (
-                  <Pressable
-                    onPress={() => {
-                      setEpisodeSearch('');
-                      setActiveBucketIndex(
-                        Math.floor(Math.max(0, activeEpisodeIndex) / EPISODE_PAGE_SIZE)
-                      );
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel="定位当前集"
-                    style={({ pressed }) => [styles.miniDarkBtn, pressed && { opacity: 0.72 }]}
-                  >
-                    <Text style={styles.miniDarkBtnText}>定位当前</Text>
-                  </Pressable>
-                ) : null}
-                {episodes.length > 1 ? (
-                  <Pressable
-                    onPress={() => setEpisodeOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
-                    accessibilityRole="button"
-                    accessibilityLabel={episodeOrder === 'asc' ? '切换倒序' : '切换正序'}
-                    style={({ pressed }) => [styles.miniDarkBtn, pressed && { opacity: 0.72 }]}
-                  >
-                    <SortOrderIcon order={episodeOrder} color={CINEMA_INK} />
-                    <Text style={styles.miniDarkBtnText}>
-                      {episodeOrder === 'asc' ? '正序' : '倒序'}
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </View>
-            </View>
-
-            {/* Quick Episode Number / Title Search when >= 12 episodes */}
-            {episodes.length >= 12 ? (
-              <View style={styles.epSearchBox}>
-                <SearchIcon size={13} color={CINEMA_SUBTLE} strokeWidth={2} />
-                <TextInput
-                  value={episodeSearch}
-                  onChangeText={setEpisodeSearch}
-                  placeholder="搜集号或集名…"
-                  placeholderTextColor={CINEMA_SUBTLE}
-                  style={styles.epSearchInput}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-                {episodeSearch.length > 0 ? (
-                  <Pressable
-                    onPress={() => setEpisodeSearch('')}
-                    hitSlop={6}
-                    accessibilityRole="button"
-                    accessibilityLabel="清空集号搜索"
-                  >
-                    <Text style={styles.epSearchClear}>清空</Text>
-                  </Pressable>
-                ) : null}
-              </View>
-            ) : null}
-
-            {/* 36-episode Range Tabs */}
-            {!normalizedEpQuery && displayedBuckets.length > 0 ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.bucketRow}
-              >
-                {displayedBuckets.map((bucket) => {
-                  const active = bucket.index === safeBucketIndex;
-                  const containsCurrent =
-                    activeEpisodeIndex >= bucket.start && activeEpisodeIndex <= bucket.end;
-                  return (
-                    <Pressable
-                      key={bucket.label}
-                      onPress={() => setActiveBucketIndex(bucket.index)}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: active }}
-                      style={({ pressed }) => [
-                        styles.bucketPill,
-                        active && styles.bucketPillActive,
-                        pressed && { opacity: 0.78 },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.bucketPillText,
-                          active && styles.bucketPillTextActive,
-                        ]}
-                      >
-                        {bucket.label}
-                      </Text>
-                      {containsCurrent ? (
-                        <View
-                          style={[
-                            styles.bucketDot,
-                            active && styles.bucketDotActive,
-                          ]}
-                        />
-                      ) : null}
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            ) : null}
-
-            {/* Episode Pills Grid */}
-            {visibleEpisodeEntries.length === 0 ? (
-              <Text style={styles.emptyEpText}>未找到匹配的剧集</Text>
-            ) : (
-              <View style={styles.epGrid}>
-                {visibleEpisodeEntries.map(({ episode, canonicalIndex }) => {
-                  const isActive = canonicalIndex === activeEpisodeIndex;
-                  const isWatched = !isActive && watchedSet.has(episode.id);
-                  return (
-                    <Pressable
-                      key={`${episode.id}-${canonicalIndex}`}
-                      onPress={() => selectEpisodeByIndex(canonicalIndex)}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: isActive }}
-                      accessibilityLabel={`播放 ${episode.title}${isWatched ? '，已看' : ''}`}
-                      style={({ pressed }) => [
-                        styles.epPill,
-                        isWideTheater && styles.epPillWide,
-                        isActive && styles.epPillActive,
-                        isWatched && styles.epPillWatched,
-                        pressed && !isActive && styles.epPillPressed,
-                      ]}
-                    >
-                      {isActive ? <View style={styles.playingDot} /> : null}
-                      {isWatched ? (
-                        <CheckIcon size={10} color="#69C9A5" strokeWidth={2.6} />
-                      ) : null}
-                      <Text
-                        style={[
-                          styles.epPillText,
-                          isActive && styles.epPillTextActive,
-                          isWatched && styles.epPillTextWatched,
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {episode.title}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            )}
-          </View>
-        ) : video.isLive ? (
-          <View style={styles.liveNoteBox}>
-            <View style={styles.livePulseDot} />
-            <Text style={styles.liveNoteText}>当前为实时直播流，如遇缓冲可点击播放器重试或切换线路。</Text>
-          </View>
-        ) : null}
-      </View>
-    );
-  };
+    </View>
+  );
 
   return (
-    <Modal
-      visible={visible && Boolean(video)}
-      animationType="fade"
-      onRequestClose={onClose}
-      statusBarTranslucent
-    >
-      {video ? (
+    <VideoGlassThemeContext.Provider value={glass}>
+      <Modal
+        visible
+        animationType="fade"
+        onRequestClose={handleBack}
+        statusBarTranslucent
+        navigationBarTranslucent
+        transparent={Platform.OS === 'android'}
+        presentationStyle={Platform.OS === 'android' ? 'overFullScreen' : 'fullScreen'}
+      >
+        {Platform.OS !== 'web' ? (
+          <StatusBar
+            hidden={fullScreen}
+            barStyle={fullScreen || glass.isDark ? 'light-content' : 'dark-content'}
+          />
+        ) : null}
+
         <View
-          testID={testID}
           style={[
-            styles.theaterRoot,
-            {
-              paddingTop: topSafePad,
-              paddingBottom: bottomSafePad,
-            },
+            styles.modal,
+            { backgroundColor: fullScreen ? '#06090B' : glass.canvas },
+            androidPip && { opacity: 0 },
           ]}
         >
-          {/* Minimalist Top Bar */}
-          <View style={styles.topBar}>
-            <Pressable
-              onPress={onClose}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel="关闭影院播放"
-              style={({ pressed }) => [styles.topIconBtn, pressed && { opacity: 0.72 }]}
-            >
-              <BackIcon size={18} color={CINEMA_INK} strokeWidth={2.2} />
-            </Pressable>
-
-            <View style={styles.topTitleGroup}>
-              <Text style={styles.topTitle} numberOfLines={1}>
-                {video.title}
-              </Text>
-              <View style={styles.topTagRow}>
-                {activeEpisode && !video.isLive ? (
-                  <View style={styles.epBadgePill}>
-                    <Text style={styles.epBadgeText} numberOfLines={1}>
-                      {activeEpisode.title}
-                    </Text>
-                  </View>
-                ) : null}
-                {video.isLive ? (
-                  <View style={styles.liveBadgePill}>
-                    <View style={styles.livePulseDot} />
-                    <Text style={styles.liveBadgeText}>直播</Text>
-                  </View>
-                ) : null}
-                {video.rating === 'adult' ? (
-                  <View style={styles.adultBadgePill}>
-                    <Text style={styles.adultBadgeText}>18+</Text>
-                  </View>
-                ) : video.rating === 'unknown' ? (
-                  <View style={styles.unknownBadgePill}>
-                    <Text style={styles.unknownBadgeText}>分级待确认</Text>
-                  </View>
-                ) : null}
-              </View>
-            </View>
-
-            {onOpenFullScreen && activeLine && activeEpisode ? (
-              <Pressable
-                onPress={() => onOpenFullScreen(video, activeLine.id, activeEpisode.id)}
-                accessibilityRole="button"
-                accessibilityLabel="在独立播放页打开"
-                style={({ pressed }) => [styles.topRightBtn, pressed && { opacity: 0.75 }]}
+          <View
+            testID={testID}
+            style={[
+              styles.workspace,
+              fullScreen ? styles.fullscreenWorkspace : getVideoCanvasAmbientStyle(glass),
+              isFramed &&
+                !fullScreen && {
+                  maxWidth: width,
+                  maxHeight: Math.min(height, windowHeight),
+                },
+              !fullScreen &&
+                Platform.OS !== 'web' && {
+                  paddingTop: insets?.top,
+                  paddingBottom: insets?.bottom,
+                },
+            ]}
+          >
+            {/* 1. Desktop Slim Sticky Frosted Topbar */}
+            {isWide && !fullScreen ? (
+              <View
+                {...webGrainProps}
+                testID="video-desktop-topbar"
+                style={[
+                  styles.desktopTopBar,
+                  getVideoFrostedCardStyle(glass, 'bar'),
+                  { borderBottomColor: glass.border },
+                ]}
               >
-                <ExternalLinkIcon size={14} color={CINEMA_INK} strokeWidth={2} />
-                {isWideTheater ? <Text style={styles.topRightBtnText}>独立页</Text> : null}
-              </Pressable>
+                <View style={styles.topbarLeft}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="返回影视频道"
+                    onPress={onClose}
+                    style={({ pressed }) => [
+                      styles.topbarBackBtn,
+                      { backgroundColor: glass.cardBg, borderColor: glass.border },
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <BackIcon size={17} color={glass.ink} strokeWidth={2.2} />
+                  </Pressable>
+                  <Text numberOfLines={1} style={[styles.topbarTitle, { color: glass.ink }]}>
+                    {video.title}
+                  </Text>
+                  {hasEpisodes && episodeTitle ? (
+                    <View style={[styles.topbarEpPill, { backgroundColor: glass.accentSoft }]}>
+                      <Text
+                        numberOfLines={1}
+                        style={[styles.topbarEpText, { color: glass.accentBright }]}
+                      >
+                        {episodeTitle}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {topbarSub ? (
+                    <Text numberOfLines={1} style={[styles.topbarSub, { color: glass.muted }]}>
+                      {topbarSub}
+                    </Text>
+                  ) : null}
+                </View>
+
+                <View style={styles.topbarRight}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={glass.isDark ? '切换朝霞浅白磨砂' : '切换暗夜影院磨砂'}
+                    onPress={toggleGlassTheme}
+                    testID="video-theme-toggle"
+                    style={({ pressed }) => [
+                      styles.topbarPillBtn,
+                      { backgroundColor: glass.cardBg, borderColor: glass.border },
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <ThemeModeIcon isDark={glass.isDark} color={glass.ink2} />
+                    <Text style={[styles.topbarPillText, { color: glass.ink2 }]}>
+                      {glass.isDark ? '朝霞浅白' : '暗夜影院'}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
             ) : null}
-          </View>
 
-          {toastMessage ? (
-            <View pointerEvents="none" style={styles.toastBar}>
-              <Text style={styles.toastText}>{toastMessage}</Text>
-            </View>
-          ) : null}
-
-          {/* Main Theater Workspace */}
-          {isWideTheater ? (
-            <View style={styles.wideBody}>
-              {/* Left 68%: Player + Minimalist Binge Strip + Synopsis */}
+            {/* 2. Body: Fullscreen | Desktop Aligned Dual-Column Theater | Mobile Portrait App */}
+            {fullScreen ? (
+              renderVideoStage(false)
+            ) : isWide ? (
               <ScrollView
-                style={styles.wideLeftPane}
-                contentContainerStyle={styles.wideLeftContent}
-                showsVerticalScrollIndicator={false}
-              >
-                {activeEpisode ? (
-                  <View style={styles.playerStage}>
-                    <VideoPlayer
-                      mediaUrl={activeEpisode.url}
-                      enforceHd={enforceHd}
-                      type={activeEpisode.contentType}
-                      title={
-                        video.isLive
-                          ? video.title
-                          : `${video.title} · ${activeEpisode.title}`
-                      }
-                      posterUrl={video.posterUrl}
-                      isLive={Boolean(video.isLive)}
-                      initialPositionSec={initialSeekSec}
-                      playbackRate={playbackRate}
-                      skipIntroSec={skipIntroSec}
-                      skipOutroSec={skipOutroSec}
-                      aspectMode={aspectMode}
-                      hasPrevEpisode={hasPrevEpisode}
-                      hasNextEpisode={hasNextEpisode}
-                      onPrevEpisode={
-                        hasPrevEpisode
-                          ? () => selectEpisodeByIndex(activeEpisodeIndex - 1)
-                          : undefined
-                      }
-                      onNextEpisode={
-                        hasNextEpisode
-                          ? () => selectEpisodeByIndex(activeEpisodeIndex + 1)
-                          : undefined
-                      }
-                      onPlaybackRateChange={applyRate}
-                      onTimeSnapshot={handleTimeSnapshot}
-                      onProgress={handleProgress}
-                      onEnded={handleEnded}
-                      onSwitchLine={video.lines.length > 1 ? handleCycleLine : undefined}
-                      hasAlternateLines={video.lines.length > 1}
-                    />
-                  </View>
-                ) : (
-                  <View style={styles.noStreamStage}>
-                    <Text style={styles.noStreamText}>当前片源未提供可播放的视频直链</Text>
-                  </View>
-                )}
-
-                {watchRecord && watchRecord.positionSec > 3 && !video.isLive ? (
-                  <View style={styles.resumeStrip}>
-                    <ClockIcon size={13} color="#7CE0B9" strokeWidth={2} />
-                    <Text style={styles.resumeStripText} numberOfLines={1}>
-                      已自动续播 · {watchRecord.episodeTitle || `第 ${watchRecord.episodeIndex + 1} 集`}{' '}
-                      {formatSecClock(watchRecord.positionSec)}
-                    </Text>
-                  </View>
-                ) : null}
-
-                {renderBingeControlStrip()}
-                {renderSynopsisCard()}
-              </ScrollView>
-
-              {/* Right 32%: Docked Dark Playlist & Episode Drawer */}
-              <View style={styles.wideRightDrawer}>
-                <ScrollView
-                  showsVerticalScrollIndicator={false}
-                  keyboardShouldPersistTaps="handled"
-                  contentContainerStyle={styles.wideRightContent}
-                >
-                  {renderPlaylistPanel()}
-                </ScrollView>
-              </View>
-            </View>
-          ) : (
-            /* Narrow Mobile/Tablet Stacked Layout */
-            <View style={styles.narrowBody}>
-              {activeEpisode ? (
-                <View style={styles.narrowPlayerWrap}>
-                  <VideoPlayer
-                    mediaUrl={activeEpisode.url}
-                    enforceHd={enforceHd}
-                    type={activeEpisode.contentType}
-                    title={
-                      video.isLive
-                        ? video.title
-                        : `${video.title} · ${activeEpisode.title}`
-                    }
-                    posterUrl={video.posterUrl}
-                    isLive={Boolean(video.isLive)}
-                    initialPositionSec={initialSeekSec}
-                    playbackRate={playbackRate}
-                    skipIntroSec={skipIntroSec}
-                    skipOutroSec={skipOutroSec}
-                    aspectMode={aspectMode}
-                    hasPrevEpisode={hasPrevEpisode}
-                    hasNextEpisode={hasNextEpisode}
-                    onPrevEpisode={
-                      hasPrevEpisode
-                        ? () => selectEpisodeByIndex(activeEpisodeIndex - 1)
-                        : undefined
-                    }
-                    onNextEpisode={
-                      hasNextEpisode
-                        ? () => selectEpisodeByIndex(activeEpisodeIndex + 1)
-                        : undefined
-                    }
-                    onPlaybackRateChange={applyRate}
-                    onTimeSnapshot={handleTimeSnapshot}
-                    onProgress={handleProgress}
-                    onEnded={handleEnded}
-                    onSwitchLine={video.lines.length > 1 ? handleCycleLine : undefined}
-                    hasAlternateLines={video.lines.length > 1}
-                  />
-                </View>
-              ) : (
-                <View style={styles.noStreamStage}>
-                  <Text style={styles.noStreamText}>当前片源未提供可播放的视频直链</Text>
-                </View>
-              )}
-
-              <ScrollView
-                style={styles.narrowScroll}
-                contentContainerStyle={styles.narrowScrollContent}
+                style={styles.desktopScroll}
+                contentContainerStyle={styles.desktopScrollContent}
                 showsVerticalScrollIndicator={false}
                 keyboardShouldPersistTaps="handled"
               >
-                {renderBingeControlStrip()}
+                {/* Aligned Tencent Video / iQIYI Theater Stage */}
+                <View style={styles.theaterRow}>
+                  {/* Left: Unified Rounded Cinema Card (16:9 Pure Video + Flush Slim Footer Strip) */}
+                  <View
+                    {...webGrainProps}
+                    testID="video-theater-card"
+                    style={[styles.theaterCard, getVideoFrostedCardStyle(glass, 'popover')]}
+                    onLayout={({ nativeEvent }) => {
+                      const nextH = Math.round(nativeEvent.layout.height);
+                      if (nextH > 200 && Math.abs(nextH - theaterCardHeight) > 2) {
+                        setTheaterCardHeight(nextH);
+                      }
+                    }}
+                  >
+                    {renderVideoStage(true)}
 
-                {/* Tabbed 选集列表 / 简介详情 */}
-                <View style={styles.mobileTabBar}>
-                  <Pressable
-                    onPress={() => setMobileTab('episodes')}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: mobileTab === 'episodes' }}
-                    style={[
-                      styles.mobileTabBtn,
-                      mobileTab === 'episodes' && styles.mobileTabBtnActive,
-                    ]}
-                  >
-                    <Text
+                    {/* Flush Slim Action Footer (Title + Status + Meta | 简介 >) */}
+                    <View
+                      testID="video-hero-card"
+                      style={[styles.footerStrip, { borderTopColor: glass.border }]}
+                    >
+                      <View style={styles.footerLeft}>
+                        <Text
+                          accessibilityRole="header"
+                          numberOfLines={1}
+                          style={[styles.footerTitle, { color: glass.ink }]}
+                        >
+                          {video.title}
+                        </Text>
+                        {video.rating === 'adult' ? <Text style={styles.adultTag}>18+</Text> : null}
+                        {remarksLabel ? (
+                          <View style={[styles.statusPill, { backgroundColor: glass.accentSoft }]}>
+                            <Text
+                              numberOfLines={1}
+                              style={[styles.statusPillText, { color: glass.accentBright }]}
+                            >
+                              {remarksLabel}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {factsText ? (
+                          <Text numberOfLines={1} style={[styles.footerFacts, { color: glass.muted }]}>
+                            {factsText}
+                          </Text>
+                        ) : null}
+                      </View>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="查看影片完整简介与演职员"
+                        onPress={() => setPane('detail')}
+                        style={({ pressed }) => [
+                          styles.heroDetailPill,
+                          { backgroundColor: glass.cardBg, borderColor: glass.border },
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text style={[styles.actionBtnText, { color: glass.ink }]}>简介</Text>
+                        <ChevronIcon size={12} color={glass.muted} />
+                      </Pressable>
+                    </View>
+                  </View>
+
+                  {/* Right: Exact-Height Aligned Frosted Playlist Dock (hidden in wideTheater mode) */}
+                  {!wideTheater ? (
+                    <View
+                      testID="video-desktop-dock"
                       style={[
-                        styles.mobileTabText,
-                        mobileTab === 'episodes' && styles.mobileTabTextActive,
+                        styles.desktopDockWrap,
+                        { width: sidebarWidth, height: theaterCardHeight },
                       ]}
                     >
-                      选集列表{episodes.length > 0 && !video.isLive ? ` (${episodes.length})` : ''}
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => setMobileTab('info')}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: mobileTab === 'info' }}
-                    style={[
-                      styles.mobileTabBtn,
-                      mobileTab === 'info' && styles.mobileTabBtnActive,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.mobileTabText,
-                        mobileTab === 'info' && styles.mobileTabTextActive,
-                      ]}
-                    >
-                      简介详情
-                    </Text>
-                  </Pressable>
+                      <VideoEpisodePanel {...episodeProps} focusRequest={focusRequest} />
+                    </View>
+                  ) : null}
                 </View>
 
-                {mobileTab === 'episodes' ? renderPlaylistPanel() : renderSynopsisCard()}
+                {/* Below Theater: Full-Width Frosted Suggestions Wall */}
+                {suggestions ? <View style={styles.belowTheater}>{suggestions}</View> : null}
               </ScrollView>
-            </View>
-          )}
+            ) : (
+              <View style={styles.mobileBody}>
+                {/* Rounded Glass 16:9 Stage with soft frame inset */}
+                <View style={styles.mobileStageShell}>{renderVideoStage(false)}</View>
+
+                {/* Below-Video Authentic Tencent/iQIYI App Flow */}
+                <ScrollView
+                  testID="video-mobile-scroll"
+                  style={styles.mobileScroll}
+                  contentContainerStyle={styles.mobileScrollContent}
+                  showsVerticalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                >
+                  {/* Card 1: Ultra-Clean Compact Title + Theme Icon + 简介 > + 2-Line Synopsis */}
+                  <View
+                    {...webGrainProps}
+                    testID="video-hero-card"
+                    style={[styles.mobileHeroCard, getVideoFrostedCardStyle(glass, 'popover')]}
+                  >
+                    <View style={styles.mobileHeroTop}>
+                      <View style={styles.mobileHeroTitleCol}>
+                        <View style={styles.mobileHeroTitleRow}>
+                          <Text
+                            accessibilityRole="header"
+                            numberOfLines={2}
+                            style={[styles.mobileHeroTitle, { color: glass.ink }]}
+                          >
+                            {video.title}
+                          </Text>
+                          {video.rating === 'adult' ? <Text style={styles.adultTag}>18+</Text> : null}
+                          {remarksLabel ? (
+                            <View style={[styles.statusPill, { backgroundColor: glass.accentSoft }]}>
+                              <Text
+                                numberOfLines={1}
+                                style={[styles.statusPillText, { color: glass.accentBright }]}
+                              >
+                                {remarksLabel}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+                        {factsText ? (
+                          <Text numberOfLines={1} style={[styles.mobileHeroFacts, { color: glass.muted }]}>
+                            {factsText}
+                          </Text>
+                        ) : null}
+                      </View>
+
+                      <View style={styles.heroTopActions}>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={
+                            glass.isDark ? '切换朝霞浅白模式' : '切换暗夜影院模式'
+                          }
+                          onPress={toggleGlassTheme}
+                          testID="video-mobile-theme-toggle"
+                          style={({ pressed }) => [
+                            styles.heroThemeIconBtn,
+                            { backgroundColor: glass.cardBg, borderColor: glass.border },
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <ThemeModeIcon isDark={glass.isDark} color={glass.ink2} />
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="查看影片完整简介与演职员"
+                          onPress={() => setPane('detail')}
+                          style={({ pressed }) => [
+                            styles.heroDetailPill,
+                            { backgroundColor: glass.cardBg, borderColor: glass.border },
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <Text style={[styles.actionBtnText, { color: glass.ink }]}>简介</Text>
+                          <ChevronIcon size={12} color={glass.muted} />
+                        </Pressable>
+                      </View>
+                    </View>
+
+                    {hasMeaningfulVideoText(video.description) ? (
+                      <Text numberOfLines={2} style={[styles.mobileSynopsis, { color: glass.ink2 }]}>
+                        {video.description.trim()}
+                      </Text>
+                    ) : null}
+                  </View>
+
+                  {/* Card 2: Single-Row Horizontally Swipeable Quick Episode Strip + 全部 N 集 > */}
+                  <VideoMobileEpisodeStrip
+                    video={video}
+                    activeLine={activeLine}
+                    activeEpisodeIndex={activeEpisodeIndex}
+                    watchedSet={watchedSet}
+                    onSelectEpisode={selectEpisodeByIndex}
+                    onSelectLine={handleSelectLine}
+                    onOpenAllEpisodes={() => setPane('episodes')}
+                  />
+
+                  {/* Card 3: Suggestions immediately visible above the fold */}
+                  {suggestions}
+                </ScrollView>
+              </View>
+            )}
+
+            {/* 3. Unified V3 Frosted Bottom Sheet (Below 16:9 video on Mobile + Detail Sheet on Desktop) */}
+            {useBottomSheet && pane ? (
+              <View
+                style={[
+                  styles.sheetLayer,
+                  isMobilePortrait ? { top: narrowHeight + 14 } : StyleSheet.absoluteFill,
+                ]}
+                accessibilityViewIsModal
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="关闭底部抽屉"
+                  onPress={() => setPane(null)}
+                  style={[StyleSheet.absoluteFill, { backgroundColor: glass.backdrop }]}
+                />
+                <View
+                  {...webGrainProps}
+                  testID="video-frosted-bottom-sheet"
+                  style={[
+                    styles.bottomSheet,
+                    getVideoFrostedCardStyle(glass, 'drawer'),
+                    { borderTopColor: glass.border },
+                  ]}
+                >
+                  <View style={[styles.sheetHandle, { backgroundColor: glass.ink }]} />
+                  <View style={styles.sheetHeader}>
+                    <View style={styles.sheetHeaderCopy}>
+                      <Text style={[styles.sheetTitle, { color: glass.ink }]}>
+                        {bottomSheetMeta.title}
+                      </Text>
+                      {bottomSheetMeta.sub ? (
+                        <Text numberOfLines={1} style={[styles.sheetSub, { color: glass.muted }]}>
+                          {bottomSheetMeta.sub}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="关闭抽屉"
+                      onPress={() => setPane(null)}
+                      style={({ pressed }) => [
+                        styles.sheetCloseBtn,
+                        { backgroundColor: glass.cardBg, borderColor: glass.border },
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Svg width={15} height={15} viewBox="0 0 24 24" fill="none">
+                        <Path
+                          d="M18 6L6 18M6 6l12 12"
+                          stroke={glass.ink}
+                          strokeWidth={2.2}
+                          strokeLinecap="round"
+                        />
+                      </Svg>
+                    </Pressable>
+                  </View>
+                  <ScrollView
+                    style={styles.sheetBodyScroll}
+                    contentContainerStyle={styles.sheetBodyContent}
+                    showsVerticalScrollIndicator={false}
+                    keyboardShouldPersistTaps="handled"
+                  >
+                    {renderBottomSheetBody()}
+                  </ScrollView>
+                </View>
+              </View>
+            ) : null}
+          </View>
         </View>
-      ) : null}
-    </Modal>
+      </Modal>
+    </VideoGlassThemeContext.Provider>
   );
 }
 
 const styles = StyleSheet.create({
-  theaterRoot: {
-    flex: 1,
-    backgroundColor: CINEMA_BG,
-  },
-  topBar: {
+  modal: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  workspace: { position: 'relative', width: '100%', height: '100%', overflow: 'hidden' },
+  fullscreenWorkspace: { backgroundColor: '#050709' },
+  desktopTopBar: {
+    position: 'relative',
+    height: 48,
+    paddingHorizontal: 18,
+    borderBottomWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: CINEMA_BORDER,
-    backgroundColor: 'rgba(11, 15, 18, 0.96)',
+    justifyContent: 'space-between',
+    gap: 12,
+    zIndex: 20,
   },
-  topIconBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 999,
-    backgroundColor: CINEMA_SURFACE_ALT,
+  topbarLeft: { flexDirection: 'row', alignItems: 'center', gap: 9, flex: 1, minWidth: 0, zIndex: 1 },
+  topbarBackBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: CINEMA_BORDER,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
   },
-  topTitleGroup: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    flexWrap: 'nowrap',
-  },
-  topTitle: {
-    fontSize: 15.5,
-    fontWeight: '700',
-    color: CINEMA_INK,
-    flexShrink: 1,
-  },
-  topTagRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    flexShrink: 0,
-  },
-  epBadgePill: {
-    backgroundColor: ACCENT_GREEN_SOFT,
+  topbarTitle: { fontSize: 14.5, fontWeight: '800', flexShrink: 1 },
+  topbarEpPill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, flexShrink: 0 },
+  topbarEpText: { fontSize: 11, fontWeight: '700' },
+  topbarSub: { fontSize: 11.5, flexShrink: 1 },
+  topbarRight: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0, zIndex: 1 },
+  topbarPillBtn: {
+    height: 30,
+    paddingHorizontal: 11,
     borderRadius: 999,
-    paddingHorizontal: 8.5,
-    paddingVertical: 3,
-    maxWidth: 120,
-  },
-  epBadgeText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#8BE5C1',
-  },
-  liveBadgePill: {
+    borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: 'rgba(232, 104, 60, 0.22)',
-    borderRadius: 999,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
   },
-  livePulseDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 999,
-    backgroundColor: LIVE_CORAL,
-  },
-  liveBadgeText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#FFAA8B',
-  },
-  adultBadgePill: {
-    backgroundColor: ADULT_SOFT,
-    borderRadius: 6,
-    paddingHorizontal: 6.5,
-    paddingVertical: 2.5,
-  },
-  adultBadgeText: {
-    fontSize: 10.5,
-    fontWeight: '800',
-    color: '#FF8A7E',
-  },
-  unknownBadgePill: {
-    backgroundColor: AMBER_SOFT,
-    borderRadius: 6,
-    paddingHorizontal: 6.5,
-    paddingVertical: 2.5,
-  },
-  unknownBadgeText: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    color: AMBER_ACCENT,
-  },
-  topRightBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    borderRadius: 999,
-    backgroundColor: CINEMA_SURFACE_ALT,
-    borderWidth: 1,
-    borderColor: CINEMA_BORDER,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    flexShrink: 0,
-  },
-  topRightBtnText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: CINEMA_INK,
-  },
-  toastBar: {
-    position: 'absolute',
-    top: 62,
-    alignSelf: 'center',
-    zIndex: 40,
-    backgroundColor: 'rgba(22, 31, 37, 0.96)',
-    borderWidth: 1,
-    borderColor: 'rgba(139, 229, 193, 0.30)',
-    borderRadius: 999,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-  },
-  toastText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#D8F5E8',
-  },
-
-  // Wide Desktop Theater
-  wideBody: {
-    flex: 1,
-    flexDirection: 'row',
-    minHeight: 0,
-  },
-  wideLeftPane: {
-    flex: 68,
-    minWidth: 0,
-  },
-  wideLeftContent: {
-    paddingHorizontal: 22,
-    paddingVertical: 18,
-    gap: 14,
-  },
-  wideRightDrawer: {
-    flex: 32,
-    minWidth: 300,
-    maxWidth: 410,
-    backgroundColor: CINEMA_SURFACE,
-    borderLeftWidth: 1,
-    borderLeftColor: CINEMA_BORDER,
-  },
-  wideRightContent: {
+  topbarPillText: { fontSize: 12, fontWeight: '600' },
+  desktopScroll: { flex: 1, minHeight: 0 },
+  desktopScrollContent: {
     padding: 16,
     paddingBottom: 32,
+    gap: 14,
+    maxWidth: 1360,
+    width: '100%',
+    alignSelf: 'center',
   },
-
-  // Narrow Layout
-  narrowBody: {
+  theaterRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 14,
+    width: '100%',
+  },
+  theaterCard: {
+    flex: 1,
+    minWidth: 0,
+    position: 'relative',
+    borderRadius: 24,
+    borderWidth: 1,
+    overflow: 'hidden',
+    ...(Platform.OS === 'web'
+      ? ({
+          boxShadow: '0 22px 52px rgba(14, 28, 22, 0.16), 0 6px 18px rgba(14, 28, 22, 0.08)',
+        } as object)
+      : null),
+  },
+  desktopDockWrap: { flexShrink: 0, minHeight: 320 },
+  belowTheater: { width: '100%', minWidth: 0 },
+  stage: {
+    position: 'relative',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#0B1014',
+    overflow: 'hidden',
+  },
+  desktopStageInner: {
+    width: '100%',
+    aspectRatio: 16 / 9,
+    borderTopLeftRadius: 23,
+    borderTopRightRadius: 23,
+  },
+  mobileStageShell: {
+    paddingHorizontal: 10,
+    paddingTop: 10,
+    paddingBottom: 2,
+    flexShrink: 0,
+    width: '100%',
+  },
+  mobileStage: {
+    width: '100%',
+    flexShrink: 0,
+    borderRadius: 20,
+    ...(Platform.OS === 'web'
+      ? ({
+          boxShadow: '0 14px 34px rgba(14, 28, 22, 0.18), 0 3px 10px rgba(14, 28, 22, 0.10)',
+        } as object)
+      : null),
+  },
+  canvas: { flexShrink: 0, backgroundColor: '#000' },
+  expanded: { width: '100%', height: '100%' },
+  emptyStage: {
+    flex: 1,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 16,
+    gap: 10,
+  },
+  emptyStageText: { fontSize: 14, color: '#F1F6F3', fontWeight: '600' },
+  footerStrip: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    zIndex: 1,
+  },
+  footerLeft: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 },
+  footerTitle: { fontSize: 16, fontWeight: '800', flexShrink: 0 },
+  footerFacts: { fontSize: 12, flexShrink: 1 },
+  adultTag: {
+    color: '#FFAB9E',
+    fontSize: 10.5,
+    fontWeight: '700',
+    paddingHorizontal: 5,
+    paddingVertical: 1.5,
+    borderRadius: 4,
+    backgroundColor: '#412522',
+  },
+  statusPill: { paddingHorizontal: 8, paddingVertical: 2.5, borderRadius: 999, flexShrink: 0 },
+  statusPillText: { fontSize: 11, fontWeight: '700' },
+  mobileBody: {
     flex: 1,
     minHeight: 0,
-  },
-  narrowPlayerWrap: {
-    backgroundColor: '#000000',
-  },
-  narrowScroll: {
-    flex: 1,
-  },
-  narrowScrollContent: {
-    paddingHorizontal: 14,
-    paddingTop: 12,
-    paddingBottom: 28,
-    gap: 14,
-  },
-  playerStage: {
-    borderRadius: 14,
+    width: '100%',
+    maxWidth: '100%',
     overflow: 'hidden',
-    backgroundColor: '#000000',
-    borderWidth: 1,
-    borderColor: CINEMA_BORDER,
   },
-  noStreamStage: {
-    aspectRatio: 16 / 9,
-    borderRadius: 14,
-    backgroundColor: CINEMA_SURFACE,
-    borderWidth: 1,
-    borderColor: CINEMA_BORDER,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 20,
-  },
-  noStreamText: {
-    fontSize: 13.5,
-    color: CINEMA_MUTED,
-  },
-  resumeStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    alignSelf: 'flex-start',
-    backgroundColor: ACCENT_GREEN_SOFT,
-    borderRadius: 999,
-    paddingHorizontal: 11,
-    paddingVertical: 5,
-  },
-  resumeStripText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#8BE5C1',
-  },
-
-  // Minimalist Binge Controls
-  controlsWrap: {
+  mobileScroll: { flex: 1, minHeight: 0, width: '100%' },
+  mobileScrollContent: {
+    padding: 10,
+    paddingBottom: 28,
     gap: 10,
+    width: '100%',
+    maxWidth: '100%',
   },
-  controlsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  mobileHeroCard: {
+    position: 'relative',
+    borderRadius: 18,
+    borderWidth: 1,
+    padding: 13,
     gap: 8,
-    paddingRight: 4,
+    overflow: 'hidden',
+    width: '100%',
+    maxWidth: '100%',
+    minWidth: 0,
   },
-  ctrlPill: {
+  mobileHeroTop: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: CINEMA_SURFACE_ALT,
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 10,
+    zIndex: 1,
+  },
+  mobileHeroTitleCol: { flex: 1, minWidth: 0, gap: 4 },
+  mobileHeroTitleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
+  mobileHeroTitle: { fontSize: 16, fontWeight: '800', lineHeight: 22 },
+  mobileHeroFacts: { fontSize: 11.5 },
+  mobileSynopsis: { fontSize: 12, lineHeight: 18.5, zIndex: 1 },
+  heroTopActions: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
+  heroThemeIconBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     borderWidth: 1,
-    borderColor: CINEMA_BORDER,
-    borderRadius: 999,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-  },
-  ctrlPillActive: {
-    backgroundColor: ACCENT_GREEN_SOFT,
-    borderColor: 'rgba(46, 164, 120, 0.42)',
-  },
-  ctrlPillDisabled: {
-    opacity: 0.42,
-  },
-  ctrlPillPressed: {
-    opacity: 0.76,
-  },
-  ctrlPillText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: CINEMA_INK,
-  },
-  ctrlPillTextActive: {
-    color: '#8BE5C1',
-    fontWeight: '700',
-  },
-  ctrlPillTextDisabled: {
-    color: CINEMA_SUBTLE,
-  },
-  popoverPanel: {
-    backgroundColor: CINEMA_SURFACE,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: CINEMA_BORDER_STRONG,
-    padding: 12,
-    gap: 9,
-  },
-  popoverTitle: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: CINEMA_MUTED,
-  },
-  popoverChipWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  popoverChip: {
-    borderRadius: 999,
-    backgroundColor: CINEMA_SURFACE_ALT,
-    borderWidth: 1,
-    borderColor: CINEMA_BORDER,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-  },
-  popoverChipActive: {
-    backgroundColor: ACCENT_GREEN,
-    borderColor: ACCENT_GREEN,
-  },
-  popoverChipText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: CINEMA_INK,
-  },
-  popoverChipTextActive: {
-    color: '#FFFFFF',
-    fontWeight: '700',
-  },
-  popoverChipAccent: {
-    backgroundColor: AMBER_SOFT,
-    borderColor: 'rgba(232, 168, 73, 0.36)',
-  },
-  popoverChipAccentText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#F5CA82',
-  },
-
-  // Mobile Tab Bar
-  mobileTabBar: {
-    flexDirection: 'row',
-    backgroundColor: CINEMA_SURFACE,
-    borderRadius: 11,
-    borderWidth: 1,
-    borderColor: CINEMA_BORDER,
-    padding: 3,
-    gap: 4,
-  },
-  mobileTabBtn: {
-    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  heroDetailPill: {
+    height: 30,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    flexShrink: 0,
+  },
+  actionBtnText: { fontSize: 12, fontWeight: '600' },
+  popLinesList: { gap: 3 },
+  popLineRow: {
+    paddingHorizontal: 10,
     paddingVertical: 8,
-    borderRadius: 8,
-  },
-  mobileTabBtnActive: {
-    backgroundColor: CINEMA_SURFACE_ALT,
-  },
-  mobileTabText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: CINEMA_MUTED,
-  },
-  mobileTabTextActive: {
-    color: CINEMA_INK,
-    fontWeight: '700',
-  },
-
-  // Playlist / Episode Drawer
-  playlistInner: {
-    gap: 16,
-  },
-  playlistSection: {
-    gap: 10,
-  },
-  playlistHeading: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: CINEMA_INK,
-  },
-  lineChipRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    paddingRight: 4,
-  },
-  lineChip: {
     borderRadius: 9,
-    borderWidth: 1,
-    borderColor: CINEMA_BORDER,
-    backgroundColor: CINEMA_SURFACE_ALT,
-    paddingHorizontal: 11,
-    paddingVertical: 6.5,
-  },
-  lineChipActive: {
-    backgroundColor: ACCENT_GREEN_SOFT,
-    borderColor: 'rgba(46, 164, 120, 0.45)',
-  },
-  lineChipText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: CINEMA_MUTED,
-  },
-  lineChipTextActive: {
-    color: '#8BE5C1',
-    fontWeight: '700',
-  },
-  epHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    flexWrap: 'wrap',
   },
-  epHeaderBtns: {
+  popLineRowActive: { backgroundColor: 'rgba(53, 211, 148, 0.22)' },
+  popLineCopy: { flex: 1, minWidth: 0, gap: 1 },
+  popLineTitle: { fontSize: 12, fontWeight: '600', color: 'rgba(255,255,255,0.92)' },
+  popLineTitleActive: { color: '#6FF0BC', fontWeight: '700' },
+  popLineSub: { fontSize: 10, color: 'rgba(255,255,255,0.52)' },
+  sheetLayer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    justifyContent: 'flex-end',
+    zIndex: 40,
+  },
+  bottomSheet: {
+    position: 'relative',
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    borderTopWidth: 1,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 18,
+    maxHeight: '88%',
+    overflow: 'hidden',
+    gap: 11,
+  },
+  sheetHandle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    alignSelf: 'center',
+    opacity: 0.22,
+    zIndex: 1,
+  },
+  sheetHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    justifyContent: 'space-between',
+    gap: 10,
+    zIndex: 1,
   },
-  miniDarkBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    borderRadius: 8,
-    backgroundColor: CINEMA_SURFACE_ALT,
+  sheetHeaderCopy: { flex: 1, minWidth: 0, gap: 2 },
+  sheetTitle: { fontSize: 15, fontWeight: '800' },
+  sheetSub: { fontSize: 11.5 },
+  sheetCloseBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     borderWidth: 1,
-    borderColor: CINEMA_BORDER,
-    paddingHorizontal: 8,
-    paddingVertical: 4.5,
-  },
-  miniDarkBtnText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: CINEMA_INK,
-  },
-  epSearchBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    backgroundColor: CINEMA_SURFACE_ALT,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: CINEMA_BORDER,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-  },
-  epSearchInput: {
-    flex: 1,
-    minWidth: 0,
-    fontSize: 12.5,
-    color: CINEMA_INK,
-    padding: 0,
-  },
-  epSearchClear: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: CINEMA_MUTED,
-  },
-  bucketRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingRight: 4,
-  },
-  bucketPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    borderRadius: 999,
-    backgroundColor: CINEMA_SURFACE_ALT,
-    borderWidth: 1,
-    borderColor: CINEMA_BORDER,
-    paddingHorizontal: 10,
-    paddingVertical: 4.5,
-  },
-  bucketPillActive: {
-    backgroundColor: 'rgba(255, 255, 255, 0.14)',
-    borderColor: 'rgba(255, 255, 255, 0.28)',
-  },
-  bucketPillText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: CINEMA_MUTED,
-    fontVariant: ['tabular-nums'],
-  },
-  bucketPillTextActive: {
-    color: CINEMA_INK,
-    fontWeight: '700',
-  },
-  bucketDot: {
-    width: 5,
-    height: 5,
-    borderRadius: 999,
-    backgroundColor: ACCENT_GREEN,
-  },
-  bucketDotActive: {
-    backgroundColor: AMBER_ACCENT,
-  },
-  epGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 7,
-  },
-  epPill: {
-    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 4,
-    minWidth: 72,
-    maxWidth: '48%',
-    flexGrow: 1,
-    flexBasis: '22%',
-    backgroundColor: CINEMA_SURFACE_ALT,
-    borderRadius: 9,
-    borderWidth: 1,
-    borderColor: CINEMA_BORDER,
-    paddingHorizontal: 8,
-    paddingVertical: 8,
-  },
-  epPillWide: {
-    flexBasis: '30%',
-  },
-  epPillActive: {
-    backgroundColor: ACCENT_GREEN,
-    borderColor: ACCENT_GREEN,
-  },
-  epPillWatched: {
-    borderColor: 'rgba(105, 201, 165, 0.25)',
-    backgroundColor: 'rgba(46, 164, 120, 0.08)',
-  },
-  epPillPressed: {
-    opacity: 0.78,
-  },
-  playingDot: {
-    width: 5,
-    height: 5,
-    borderRadius: 999,
-    backgroundColor: '#FFFFFF',
     flexShrink: 0,
   },
-  epPillText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: CINEMA_INK,
-    flexShrink: 1,
-  },
-  epPillTextActive: {
-    color: '#FFFFFF',
-    fontWeight: '700',
-  },
-  epPillTextWatched: {
-    color: CINEMA_MUTED,
-  },
-  emptyEpText: {
-    fontSize: 12.5,
-    color: CINEMA_SUBTLE,
-    paddingVertical: 14,
-    textAlign: 'center',
-  },
-  liveNoteBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: CINEMA_SURFACE_ALT,
-    borderRadius: 11,
-    borderWidth: 1,
-    borderColor: CINEMA_BORDER,
-    padding: 12,
-  },
-  liveNoteText: {
-    flex: 1,
-    fontSize: 12.5,
-    color: CINEMA_MUTED,
-    lineHeight: 18,
-  },
-
-  // Synopsis & Cast Card
-  infoCard: {
-    backgroundColor: CINEMA_SURFACE,
+  sheetBodyScroll: { flexGrow: 0, zIndex: 1 },
+  sheetBodyContent: { paddingBottom: 6 },
+  sheetRateGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  sheetRateCell: {
+    width: '31.2%',
+    height: 46,
     borderRadius: 14,
-    borderWidth: 1,
-    borderColor: CINEMA_BORDER,
-    padding: 14,
-    gap: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  metaBadgeRow: {
+  sheetRateLabel: { fontSize: 13, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  sheetRateSub: { fontSize: 10, marginTop: 1 },
+  sheetLinesList: { gap: 8 },
+  sheetLineRow: {
+    padding: 12,
+    borderRadius: 14,
     flexDirection: 'row',
     alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 6,
+    justifyContent: 'space-between',
+    gap: 10,
   },
-  metaPillAccent: {
-    backgroundColor: ACCENT_GREEN_SOFT,
-    borderRadius: 6,
-    paddingHorizontal: 7,
-    paddingVertical: 2.5,
-  },
-  metaPillAccentText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#8BE5C1',
-  },
-  metaPill: {
-    backgroundColor: CINEMA_SURFACE_ALT,
-    borderRadius: 6,
-    paddingHorizontal: 7,
-    paddingVertical: 2.5,
-  },
-  metaPillText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: CINEMA_MUTED,
-  },
-  creditLine: {
-    fontSize: 12.5,
-    color: CINEMA_MUTED,
-    lineHeight: 19,
-  },
-  creditLabel: {
-    fontWeight: '700',
-    color: CINEMA_INK,
-  },
-  synopsisBlock: {
-    gap: 6,
-    marginTop: 2,
-  },
-  synopsisText: {
-    fontSize: 13,
-    color: CINEMA_MUTED,
-    lineHeight: 20,
-  },
-  synopsisEmpty: {
-    fontSize: 12.5,
-    color: CINEMA_SUBTLE,
-  },
-  expandBtn: {
-    alignSelf: 'flex-start',
-  },
-  expandBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#7CE0B9',
-  },
+  sheetLineCopy: { flex: 1, minWidth: 0, gap: 2 },
+  sheetLineTitle: { fontSize: 13, fontWeight: '700' },
+  sheetLineSub: { fontSize: 11 },
+  sheetLineTag: { fontSize: 12, fontWeight: '700', flexShrink: 0 },
+  sheetDetailWrap: { gap: 11 },
+  sheetDetailTop: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
+  sheetDetailMeta: { flex: 1, minWidth: 0, gap: 4 },
+  sheetDetailTitle: { fontSize: 16, fontWeight: '800', lineHeight: 22 },
+  sheetDetailSub: { fontSize: 12, lineHeight: 18 },
+  sheetDetailStatus: { fontSize: 12, fontWeight: '700' },
+  sheetDetailBox: { borderRadius: 14, borderWidth: 1, padding: 12, gap: 6 },
+  sheetDetailHeading: { fontSize: 13, fontWeight: '700' },
+  sheetDetailSynopsis: { fontSize: 12.5, lineHeight: 20 },
+  sheetCreditRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingVertical: 6 },
+  sheetCreditLabel: { fontSize: 12, flexShrink: 0 },
+  sheetCreditVal: { fontSize: 12, fontWeight: '600', textAlign: 'right', flex: 1 },
+  pressed: { opacity: 0.72 },
 });

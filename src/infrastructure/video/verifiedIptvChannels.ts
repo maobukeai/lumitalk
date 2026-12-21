@@ -1,4 +1,4 @@
-// Real video tracks sampled anonymously via the project HLS pipeline on 2026-12-21.
+// Tracks sampled anonymously from public HLS streams.
 // Match the upstream channel id and exact HTTPS stream URL so a replacement is never assumed to be HD.
 type VerifiedIptvChannel = readonly [
   tvgId: string,
@@ -6,22 +6,29 @@ type VerifiedIptvChannel = readonly [
   width: number,
   height: number,
   codec: 'h264' | 'hevc',
+  displayName?: string,
 ];
 
 const VERIFIED_IPTV_CHANNELS: Readonly<Partial<Record<string, readonly VerifiedIptvChannel[]>>> = {
   "https://iptv-org.github.io/iptv/languages/zho.m3u": [
-    ["GuizhouTV.cn@SD", "https://gc6b9g2jvpee.gzstv.com/live/20261203zbtest_4K.m3u8", 3840, 2160, "hevc"],
-    ["AnhuiTV.cn@SD", "https://restream.pdtvhd.com/memfs/c1cd2ed0-3b2b-4c25-af98-a7fb0b1eb130.m3u8", 1920, 1080, "h264"],
-    ["BeritaRTM.my@SD", "https://d25tgymtnqzu8s.cloudfront.net/smil:berita/playlist.m3u8?id=5", 1920, 1080, "h264"],
     ["CGNTVChinese.tw@SD", "https://d3e05csss9c272.cloudfront.net/out/v1/f0bf71c57581470fb9379f603e8f5d83/CGNWebLiveCN.m3u8", 1920, 1080, "h264"],
-    ["CGTN.cn@SD", "https://amg00405-rakutentv-cgtn-rakuten-i9tar.amagi.tv/master.m3u8", 1920, 1080, "h264"],
-    ["CGTNGlobalBiz.cn@SD", "https://fastlive.cctvplus.com/out/v1/2b3d8a0c805d437f9dc85b764c2ac599/index.m3u8", 1920, 1080, "h264"],
+    ["CGTNGlobalBiz.cn@SD", "https://fastlive.cctvplus.com/out/v1/2b3d8a0c805d437f9dc85b764c2ac599/index.m3u8", 1920, 1080, "h264", "CGTN 环球财经"],
+    ["DiscoveringChina.cn@SD", "https://fastlive.cctvplus.com/out/v1/8442c3bfd4c64a3984389328f6087879/index.m3u8", 1920, 1080, "h264", "发现中国"],
+    ["CloseUpChina.cn@SD", "https://fastlive.cctvplus.com/out/v1/8b4721e0e55f41c0b6dc1f62a79f4a2d/index.m3u8", 1920, 1080, "h264", "近观中国"],
+    ["ChinaTravel.cn@SD", "https://fastlive.cctvplus.com/out/v1/ca6f9297b7314a63959435028af287fc/index.m3u8", 1920, 1080, "h264", "中国文旅"],
   ],
   "https://iptv-org.github.io/iptv/countries/cn.m3u": [
-    ["GuizhouTV.cn@SD", "https://gc6b9g2jvpee.gzstv.com/live/20261203zbtest_4K.m3u8", 3840, 2160, "hevc"],
-    ["AnhuiTV.cn@SD", "https://restream.pdtvhd.com/memfs/c1cd2ed0-3b2b-4c25-af98-a7fb0b1eb130.m3u8", 1920, 1080, "h264"],
-    ["TVBRICSChinese.cn@SD", "https://chibrics.mediacdn.ru/cdn/brics/chinese/playlist.m3u8", 1920, 1080, "h264"],
+    ["GuizhouTV.cn@SD", "https://gc6b9g2jvpee.gzstv.com/live/20261203zbtest_4K.m3u8", 3840, 2160, "hevc", "贵州卫视"],
+    ["AnhuiTV.cn@SD", "https://restream.pdtvhd.com/memfs/c1cd2ed0-3b2b-4c25-af98-a7fb0b1eb130.m3u8", 1920, 1080, "h264", "安徽卫视"],
+    ["LanzhouComprehensiveNewsChannel.cn@SD", "https://liveplus.lzr.com.cn/xwzh/HD/live.m3u8", 1920, 1080, "h264", "兰州新闻综合"],
     ["VoATVChina.cn@SD", "https://voa-ingest.akamaized.net/hls/live/2033878/tvmc08/playlist.m3u8", 1920, 1080, "h264"],
+    ["ZhejiangInternationalChannel.cn@SD", "https://ali-m-l.cztv.com/channels/lantian/channel10/1080p.m3u8", 1920, 1080, "h264", "浙江国际"],
+    ["HunanEconomyChannel.cn@SD", "https://p8.vzan.com/slowlive/415983998730568937/live.m3u8", 1920, 1080, "h264", "湖南经视"],
+    ["YichangSanxiaGeneralChannel.cn@SD", "https://liveplay.ycrmt.cn/sxgd/zhpd.m3u8", 1920, 1080, "h264", "宜昌三峡综合"],
+    ["LanzhouCultureTourismChannel.cn@SD", "https://liveplus.lzr.com.cn/wlpd/HD/live.m3u8", 1920, 1080, "h264", "兰州文化旅游"],
+    ["YichangSanxiaTravelLifeChannel.cn@SD", "https://liveplay.ycrmt.cn/sxgd/lysh.m3u8", 1920, 1080, "h264", "宜昌三峡旅游生活"],
+    ["XizangTVChinese.cn@SD", "https://pili-live-hls-zdzz-tv.zzxwcm.cn/zdzz-tv/nqzh.m3u8", 1920, 1080, "h264", "西藏卫视汉语频道"],
+    ["XizangTVTibetan.cn@SD", "https://live.vtibet.cn/live/ZYWS20261016.stream.m3u8", 1920, 1080, "h264", "西藏卫视藏语频道"],
   ],
   "https://iptv-org.github.io/iptv/countries/tw.m3u": [
     ["CGNTVChinese.tw@SD", "https://d3e05csss9c272.cloudfront.net/out/v1/f0bf71c57581470fb9379f603e8f5d83/CGNWebLiveCN.m3u8", 1920, 1080, "h264"],
@@ -73,7 +80,6 @@ const VERIFIED_IPTV_CHANNELS: Readonly<Partial<Record<string, readonly VerifiedI
   ],
   "https://iptv-org.github.io/iptv/categories/travel.m3u": [
     ["ArubaTV.aw@SD", "https://cdn01.setar.aw/Canal49/canal49/playlist.m3u8", 1920, 1080, "h264"],
-    ["ChinaTravel.cn@SD", "https://fastlive.cctvplus.com/out/v1/ca6f9297b7314a63959435028af287fc/index.m3u8", 1920, 1080, "h264"],
     ["DiscoverPakistan.pk@SD", "https://livecdn.live247stream.com/discoverpakistan/web/playlist.m3u8", 1920, 1080, "h264"],
     ["DroneTV.us@SD", "https://airvuz-dronetv-1-us.ohlscdn.wurl.tv/playlist.m3u8", 1920, 1080, "h264"],
     ["HTVCTravelandLife.vn@SD", "https://freem3u.xyz/api/live/play.m3u8?vid=133", 1920, 1080, "h264"],

@@ -202,6 +202,7 @@ export interface VideoPosterCoverProps {
   watchProgressLabel?: string | null;
   borderRadius?: number;
   compact?: boolean;
+  resizeMode?: 'cover' | 'contain';
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }
@@ -223,6 +224,7 @@ function VideoPosterCoverImpl({
   watchProgressLabel,
   borderRadius = 12,
   compact = false,
+  resizeMode = 'cover',
   style,
   testID,
 }: VideoPosterCoverProps): React.JSX.Element {
@@ -304,7 +306,7 @@ function VideoPosterCoverImpl({
         {showRealImage ? (
           <Animated.Image
             source={{ uri: normalizedUri }}
-            resizeMode="cover"
+            resizeMode={resizeMode}
             fadeDuration={0}
             onLoad={onLoad}
             onError={handleImageError}

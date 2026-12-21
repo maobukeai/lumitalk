@@ -325,7 +325,19 @@ function ComicPosterCoverImpl({
           />
         ) : null}
 
-        {showRealImage ? (
+        {showRealImage && Platform.OS === 'web' ? (
+          <img
+            key={normalizedUri}
+            src={normalizedUri}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            fetchPriority="low"
+            onLoad={onLoad}
+            onError={handleImageError}
+            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', opacity: imageLoaded ? 1 : 0 }}
+          />
+        ) : showRealImage ? (
           <Animated.Image
             source={{ uri: normalizedUri }}
             resizeMode="cover"

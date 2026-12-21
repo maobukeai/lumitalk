@@ -1,12 +1,11 @@
 import {
   narrationPieces, NarrationError, NARRATION_PRIVATE, type NarrationPart,
 } from '../infrastructure/voice/googleNarration';
-import type { GeminiLiveVoiceName } from '../domain/types';
 import type { BookReaderTtsBackend } from './bookReaderTts';
 import { playNarration } from './clipPlayer';
 
 type ReaderDeps = {
-  voice: GeminiLiveVoiceName;
+  voice: string;
   request: (part: NarrationPart) => Promise<string>;
   onBuffering?: (busy: boolean) => void;
   play?: typeof playNarration;

@@ -264,14 +264,17 @@ function parseAssetRecord(item: unknown): ReleaseAssetInfo | null {
   return { name, downloadUrl, sizeBytes, contentType };
 }
 
-/** 从 Release assets 列表中选出最合适的 Android APK 资产（通用包优先于 debug 包） */
+// 未接入设备支持的 ABI 列表，不能根据机型猜测。没有通用包时交由发布页手动选择。
+const ABI_SPECIFIC_APK = /(?:^|[._ -])(?:arm64|armeabi|armv7a?|aarch64|x86|x64|amd64|riscv64|mips(?:64)?)[._ -]/i;
+
+/** 优先选择带 universal 标记的通用包，同时兼容旧版无架构后缀的 APK。 */
 export function pickApkAsset(assets: unknown[]): ReleaseAssetInfo | null {
   if (!Array.isArray(assets)) return null;
   const candidates = assets
     .map(parseAssetRecord)
     .filter(
       (asset): asset is ReleaseAssetInfo =>
-        asset !== null && /\.apk$/i.test(asset.name)
+        asset !== null && /\.apk$/i.test(asset.name) && !ABI_SPECIFIC_APK.test(asset.name)
     );
   if (candidates.length === 0) return null;
 

@@ -31,10 +31,18 @@ import {
   parsePepperCarrotCatalog,
   resolveMangaDexChapterPages,
 } from '../../src/infrastructure/bookSource/comicSourceParser';
-import { fetchCatalog, downloadBookBytes } from '../../src/infrastructure/bookSource/bookSourceClient';
-import { fetchComicChapterPreviewList } from '../../src/infrastructure/bookSource/comicPreviewClient';
+import { fetchCatalog, downloadBookBytes, resolveBookItemDownloadUrl } from '../../src/infrastructure/bookSource/bookSourceClient';
+import { resolveMainlandComicDevUrl } from '../../src/infrastructure/bookSource/mainlandComicWebTransport';
+import { resolveMangaDexDevApiUrl } from '../../src/infrastructure/bookSource/mangaDexWebTransport';
+import {
+  COMIC_PREVIEW_TIMEOUT_MS,
+  fetchComicChapterPreviewList,
+  resolveOnlineComicChapterPages,
+  resolveMangaDexChapterPagesCached as resolvePreviewPagesCached,
+} from '../../src/infrastructure/bookSource/comicPreviewClient';
 import { parseOpds12AtomXml } from '../../src/infrastructure/bookSource/opdsParser';
-import { parseDocument } from '../../src/infrastructure/documents/documentParser';
+import { extractCbzPreview } from '../../src/infrastructure/documents/cbzParser';
+import { extractZipEntryBytes, parseDocument, parseZipEntries } from '../../src/infrastructure/documents/documentParser';
 import {
   clearAllComicAssets,
   deleteComicAssetsForBook,
@@ -193,6 +201,17 @@ describe('comic manifest & dual-mode RTL/Webtoon spread layout', () => {
 });
 
 describe('CBZ archive parser & comicAssetStore persistence', () => {
+  it('previews the first valid CBZ page in natural order', async () => {
+    const firstValid = makeMinimalPng(720, 1080);
+    const bytes = buildStoredZipBytes([
+      { name: '10.png', bytes: makeMinimalPng(900, 1600) },
+      { name: '1.png', bytes: new Uint8Array([1, 2, 3]) },
+      { name: '2.png', bytes: firstValid },
+    ]);
+    const preview = await extractCbzPreview(bytes, { parseZipEntries, extractZipEntryBytes });
+    expect(preview).toEqual({ bytes: firstValid, mimeType: 'image/png', totalPages: 3 });
+  });
+
   it('parses multi-chapter CBZ archive with natural page ordering, ComicInfo.xml, and stores/deletes assets', async () => {
     const comicInfo = new TextEncoder().encode(
       `<ComicInfo><Series>剑风传奇</Series><Writer>三浦建太郎</Writer><Manga>YesAndRightToLeft</Manga></ComicInfo>`
@@ -252,7 +271,7 @@ describe('Comic source protocol parsers (MangaDex, Pepper&Carrot, RSS, OPDS CBZ)
     expect(payload.chapters[0]?.pages[0]?.src).toBe('https://www.qwantz.com/comics/example.png');
   });
 
-  it('retains MangaDex adult ratings when a Chinese preview falls back to traditional Chinese', async () => {
+  it('keeps adult ratings while the Chinese preview accepts either Chinese version', async () => {
     const catalogUrl = 'https://api.mangadex.org/manga?availableTranslatedLanguage[]=zh&contentRating[]=erotica&contentRating[]=pornographic';
     const catalog = parseMangaDexCatalog({
       data: [{ id: 'adult-preview', attributes: { title: { en: 'Example' } }, relationships: [] }],
@@ -264,7 +283,7 @@ describe('Comic source protocol parsers (MangaDex, Pepper&Carrot, RSS, OPDS CBZ)
       catalog,
       fetchImpl: async (value) => {
         requests.push(new URL(value));
-        return Response.json({ data: requests.length === 1 ? [] : [
+        return Response.json({ data: [
           { id: 'english', attributes: { chapter: '1', pages: 12, translatedLanguage: 'en' } },
           { id: 'readable', attributes: { chapter: '1', pages: 3, translatedLanguage: 'zh-hk' } },
         ] });
@@ -272,12 +291,253 @@ describe('Comic source protocol parsers (MangaDex, Pepper&Carrot, RSS, OPDS CBZ)
     });
 
     expect(requests.map((url) => url.searchParams.getAll('contentRating[]'))).toEqual([
-      ['erotica', 'pornographic'], ['erotica', 'pornographic'],
+      ['erotica', 'pornographic'],
     ]);
     expect(requests.map((url) => url.searchParams.getAll('translatedLanguage[]'))).toEqual([
-      ['zh'], ['zh', 'zh-hk'],
+      ['zh', 'zh-hk'],
     ]);
     expect(preview.chapters.map(({ id }) => id)).toEqual(['readable']);
+  });
+
+  it('returns the first readable MangaDex page without waiting for subsequent requests', async () => {
+    const catalogUrl = 'https://api.mangadex.org/manga?availableTranslatedLanguage[]=zh-hk';
+    const catalog = parseMangaDexCatalog({
+      data: [{ id: 'preview-cursor', attributes: { title: { en: 'Example' } } }],
+    }, catalogUrl);
+    const source = { id: 'preview-cursor', catalogUrl, mediaKind: 'comic' as const };
+    const row = (id: string, chapter: string, translatedLanguage: string, externalUrl?: string) =>
+      ({ id, attributes: { chapter, pages: 8, translatedLanguage, externalUrl } });
+    const upstream = [
+      row('outside', '1', 'zh-hk', 'https://publisher.example/a'),
+      {
+        ...row('chapter-one-traditional', '2', 'zh-hk'),
+        relationships: [
+          { type: 'scanlation_group', attributes: { name: ' 译制组甲 ' } },
+          { type: 'scanlation_group', attributes: { name: '译制组甲' } },
+          { type: 'scanlation_group', attributes: { name: '译制组乙' } },
+          { type: 'scanlation_group' },
+          { type: 'user', attributes: { name: 'Uploader' } },
+        ],
+      },
+      {
+        ...row('chapter-one-simplified', '2', 'zh'),
+        relationships: [{ type: 'scanlation_group', attributes: { name: '另一版本' } }],
+      },
+      row('chapter-two', '3', 'zh-hk'),
+      row('chapter-three', '4', 'zh'),
+    ];
+    const fetchImpl = vi.fn(async (value: string) => {
+      const request = new URL(value);
+      expect(request.searchParams.get('includeExternalUrl')).toBe('0');
+      expect(request.searchParams.getAll('translatedLanguage[]')).toEqual(['zh-hk', 'zh']);
+      expect(request.searchParams.getAll('includes[]')).toEqual(['scanlation_group']);
+      const offset = Number(request.searchParams.get('offset') ?? 0);
+      const limit = Number(request.searchParams.get('limit'));
+      return Response.json({ data: upstream.slice(offset, offset + limit), total: upstream.length });
+    });
+    const preview = await fetchComicChapterPreviewList({ book: catalog.books[0]!, catalog, source, limit: 3, fetchImpl });
+    expect(preview.chapters.map(({ id }) => id)).toEqual(['chapter-one-traditional']);
+    expect(preview.chapters[0]?.scanlationCredit).toBe('译制组甲、译制组乙');
+    expect(preview.nextOffset).toBe(3);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const next = await fetchComicChapterPreviewList({ book: catalog.books[0]!, catalog, source, offset: preview.nextOffset, limit: 3, fetchImpl });
+    expect(next.chapters.map(({ id }) => id)).toEqual(['chapter-two', 'chapter-three']);
+    expect(next.chapters[0]?.scanlationCredit).toBeUndefined();
+    expect(next.hasMoreChapters).toBe(false);
+  });
+
+  it('bounds the whole MangaDex chapter lookup when an unusable page is followed by a stalled request', async () => {
+    vi.useFakeTimers();
+    try {
+      const catalogUrl = 'https://api.mangadex.org/manga?availableTranslatedLanguage[]=zh';
+      const catalog = parseMangaDexCatalog({
+        data: [{ id: 'preview-deadline', attributes: { title: { en: 'Example' } }, relationships: [] }],
+      }, catalogUrl);
+      const fetchImpl = vi.fn((value: string, _init?: RequestInit) => new Promise<Response>((resolve) => {
+        if (new URL(value).searchParams.has('offset')) return;
+        setTimeout(() => resolve(Response.json({
+          total: 2,
+          data: [{ id: 'external', attributes: { translatedLanguage: 'zh', pages: 0 } }],
+        })), 6_000);
+      }));
+      const pending = fetchComicChapterPreviewList({
+        book: catalog.books[0]!, catalog, limit: 1, fetchImpl,
+        source: { id: 'preview-deadline', catalogUrl, mediaKind: 'comic' },
+      });
+      const result = expect(pending).rejects.toThrow(/在线章节预览超时/);
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(COMIC_PREVIEW_TIMEOUT_MS - 6_000);
+      await result;
+      expect(fetchImpl.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the same local backend for MangaDex catalog, feed and page nodes without retrying an HTTP refusal', async () => {
+    const catalogUrl = 'https://api.mangadex.org/manga?availableTranslatedLanguage[]=zh';
+    const mangaId = '6e5ddee5-eccb-48cc-b6bb-43488cc9791f';
+    const chapterId = '37ca4917-8d4a-46e9-8396-47c556d4fb20';
+    const catalog = parseMangaDexCatalog({
+      data: [{ id: mangaId, attributes: { title: { en: 'Example' } }, relationships: [] }],
+    }, catalogUrl);
+    vi.stubGlobal('window', { location: { hostname: 'localhost', origin: 'http://localhost:8091' } });
+    vi.stubGlobal('document', {});
+    vi.stubGlobal('__DEV__', true);
+    const fetchImpl = vi.fn(async (_url: string, _request?: RequestInit) => new Response(null, { status: 403 }));
+    vi.stubGlobal('fetch', fetchImpl);
+    await expect(fetchCatalog({ catalogUrl, authType: 'none' })).rejects.toThrow(/HTTP 403/);
+    await expect(fetchComicChapterPreviewList({
+      book: catalog.books[0]!, catalog,
+      source: { id: 'preview-browser', catalogUrl, mediaKind: 'comic' },
+    })).rejects.toThrow(/HTTP 403/);
+    await expect(resolveMangaDexChapterPages({ chapterId })).rejects.toThrow(/HTTP 403/);
+    await expect(downloadBookBytes({
+      url: catalog.books[0]!.downloadUrl!, format: 'comic', catalogUrl, authType: 'none',
+    })).rejects.toThrow(/HTTP 403/);
+
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+    const targets = fetchImpl.mock.calls.map(([address, request]) => {
+      const relay = new URL(address);
+      expect(relay.origin).toBe('http://localhost:8091');
+      expect(relay.pathname).toBe('/__dev_opds_proxy');
+      expect(request?.credentials).toBe('omit');
+      const target = new URL(relay.searchParams.get('url')!);
+      expect(target.origin).toBe('https://api.mangadex.org');
+      return target.pathname;
+    });
+    expect(targets).toEqual(['/manga', `/manga/${mangaId}/feed`, `/at-home/server/${chapterId}`, `/manga/${mangaId}/feed`]);
+  });
+
+  it('does not send nonpublic MangaDex requests through the local backend', () => {
+    const catalogUrl = 'https://api.mangadex.org/manga?availableTranslatedLanguage[]=zh';
+    vi.stubGlobal('window', { location: { hostname: 'localhost', origin: 'http://localhost:8091' } });
+    vi.stubGlobal('document', {});
+    vi.stubGlobal('__DEV__', true);
+    expect(resolveMangaDexDevApiUrl(catalogUrl)).toContain('/__dev_opds_proxy?url=');
+    expect(resolveMangaDexDevApiUrl('https://api.mangadex.org/user/me')).toBeUndefined();
+    expect(resolveMangaDexDevApiUrl('https://api.mangadex.org.example/manga')).toBeUndefined();
+    expect(resolveMangaDexDevApiUrl('https://api.mangadex.org/manga?access_token=secret')).toBeUndefined();
+    expect(resolveMangaDexDevApiUrl(catalogUrl, { method: 'POST' })).toBeUndefined();
+    expect(resolveMangaDexDevApiUrl(catalogUrl, { headers: { Authorization: 'Bearer fixture' } })).toBeUndefined();
+    expect(resolveMangaDexDevApiUrl(catalogUrl, { credentials: 'include' })).toBeUndefined();
+    vi.stubGlobal('window', { location: { hostname: 'review.example', origin: 'https://review.example' } });
+    expect(resolveMangaDexDevApiUrl(catalogUrl)).toBeUndefined();
+    vi.stubGlobal('window', { location: { hostname: 'localhost', origin: 'http://localhost:8091' } });
+    vi.stubGlobal('__DEV__', false);
+    expect(resolveMangaDexDevApiUrl(catalogUrl)).toBeUndefined();
+    vi.stubGlobal('__DEV__', undefined);
+    expect(resolveMangaDexDevApiUrl(catalogUrl)).toBeUndefined();
+  });
+
+  it('relays only public Mainland comic HTML in local Web development', () => {
+    vi.stubGlobal('window', { location: { hostname: 'localhost', origin: 'http://localhost:8091' } });
+    vi.stubGlobal('document', {});
+    vi.stubGlobal('__DEV__', true);
+    const catalogUrl = 'https://comic.bh3.com/book';
+    for (const url of [
+      catalogUrl,
+      `${catalogUrl}/1007/get_chapter`,
+      `${catalogUrl}/1007/3`,
+      'https://www.manhuazhijia.cc/comic/douluodaluiijueshitangmen',
+      'https://www.manhuazhijia.cc/chapter/8694402',
+      'https://www.manhuazhijia.cc/category?region=%E5%9B%BD%E6%BC%AB&page=2',
+    ]) {
+      const relay = new URL(resolveMainlandComicDevUrl(url)!);
+      expect(relay.pathname).toBe('/__dev_opds_proxy');
+      expect(relay.searchParams.get('url')).toBe(url);
+    }
+    expect(resolveMainlandComicDevUrl('https://comic.bh3.com.example/book')).toBeUndefined();
+    expect(resolveMainlandComicDevUrl('https://comic.bh3.com/book?token=secret')).toBeUndefined();
+    expect(resolveMainlandComicDevUrl('https://www.manhuazhijia.cc/search?q=漫画')).toBeUndefined();
+    expect(resolveMainlandComicDevUrl('https://www.manhuazhijia.cc/category?region=日本')).toBeUndefined();
+    expect(resolveMainlandComicDevUrl('https://www.manhuazhijia.cc/category?region=国漫&page=2&other=x')).toBeUndefined();
+    expect(resolveMainlandComicDevUrl(catalogUrl, { headers: { Cookie: 'session=example' } })).toBeUndefined();
+    expect(resolveMainlandComicDevUrl(catalogUrl, { credentials: 'include' })).toBeUndefined();
+    vi.stubGlobal('__DEV__', false);
+    expect(resolveMainlandComicDevUrl(catalogUrl)).toBeUndefined();
+  });
+
+  it('obtains a new MangaDex page address on manual retry', async () => {
+    let version = 0;
+    const fetchImpl = async () => Response.json({
+      baseUrl: 'https://img.mangadex.network',
+      chapter: { hash: `release${++version}`, data: ['p.jpg'], dataSaver: ['s.jpg'] },
+    });
+    const opts = { chapterId: 'manual-preview-refresh', fetchImpl };
+    const [first, parallel] = await Promise.all([resolvePreviewPagesCached(opts), resolvePreviewPagesCached(opts)]);
+    expect(parallel).toEqual(first);
+    expect(version).toBe(1);
+    expect(await resolvePreviewPagesCached(opts)).toEqual(first);
+    const retry = await resolvePreviewPagesCached({ ...opts, forceRefresh: true });
+    expect(retry[0]?.src).toContain('/release2/');
+  });
+
+  it('does not let an old MangaDex request overwrite an explicitly refreshed chapter', async () => {
+    let finishOld!: (response: Response) => void;
+    const old = new Promise<Response>((resolve) => { finishOld = resolve; });
+    const result = (hash: string) => Response.json({
+      baseUrl: 'https://img.mangadex.network', chapter: { hash, data: ['sample.jpg'] },
+    });
+    const chapterId = 'refresh-not-overwritten';
+    const pending = resolvePreviewPagesCached({ chapterId, fetchImpl: () => old });
+    const refreshed = await resolvePreviewPagesCached({ chapterId, fetchImpl: async () => result('new'), forceRefresh: true });
+    finishOld(result('old'));
+    await pending;
+    const unexpectedNetwork = vi.fn(async () => result('unexpected'));
+    expect(await resolvePreviewPagesCached({ chapterId, fetchImpl: unexpectedNetwork })).toEqual(refreshed);
+    expect(unexpectedNetwork).not.toHaveBeenCalled();
+  });
+
+  it('honors the MangaDex image cooldown before another network request', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2000-01-01T00:00:00Z'));
+    try {
+      const reset = Math.floor(Date.now() / 1000) + 5;
+      const fetchImpl = vi.fn(async () => new Response(null, {
+        status: 429, headers: { 'X-RateLimit-Retry-After': String(reset) },
+      }));
+      await expect(resolveMangaDexChapterPages({ chapterId: 'limited', fetchImpl })).rejects.toThrow(/5 秒/);
+      await expect(resolveMangaDexChapterPages({ chapterId: 'during-cooldown', fetchImpl })).rejects.toThrow(/HTTP 429/);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(5000);
+      const retry = vi.fn(async () => Response.json({
+        baseUrl: 'https://img.mangadex.network', chapter: { hash: 'ok', data: ['p.jpg'] },
+      }));
+      await expect(resolveMangaDexChapterPages({ chapterId: 'after-cooldown', fetchImpl: retry })).resolves.toHaveLength(1);
+      expect(retry).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a single RSS comic attached to its original item after the feed reorders', async () => {
+    const url = 'https://comic.example/feed/';
+    const item = (id: string) => `<item><title>${id}</title><guid>${id}</guid>` +
+      `<description><![CDATA[<img src="https://comic.example/${id}.png">]]></description></item>`;
+    const rss = (...ids: string[]) => `<rss><channel><title>Comic</title>${ids.map(item).join('')}</channel></rss>`;
+    const catalog = parseComicRssOrAtomCatalog(rss('original', 'next'), url)!;
+    const book = catalog.books[1]!;
+    const source = { id: 'stable-rss-test', catalogUrl: url, mediaKind: 'comic' as const };
+    const reordered = rss('new', 'next', 'original');
+    const fetchImpl = vi.fn(async (address: string) => {
+      expect(address).toBe(url);
+      return new Response(reordered, { headers: { 'content-type': 'application/rss+xml' } });
+    });
+    const preview = await fetchComicChapterPreviewList({ book, source, catalog, fetchImpl });
+    expect(preview.chapters[0]).toMatchObject({ id: 'original', title: 'original', pagesCount: 1 });
+    const pages = await resolveOnlineComicChapterPages({ book, source, chapter: preview.chapters[0]!, fetchImpl });
+    expect(pages[0]?.src).toBe('https://comic.example/original.png');
+    const downloaded = await downloadBookBytes({ url: book.downloadUrl!, format: 'comic', catalogUrl: url, authType: 'none', fetchImpl });
+    expect(JSON.parse(new TextDecoder().decode(downloaded.bytes)).title).toBe('original');
+    const legacyUrl = new URL(book.downloadUrl!);
+    legacyUrl.searchParams.delete('lumitalk_rss_item');
+    const legacyDownloadUrl = resolveBookItemDownloadUrl(url, catalog, { ...book, downloadUrl: legacyUrl.href });
+    const legacyDownloaded = await downloadBookBytes({ url: legacyDownloadUrl, format: 'comic', catalogUrl: url, authType: 'none', fetchImpl });
+    expect(JSON.parse(new TextDecoder().decode(legacyDownloaded.bytes)).title).toBe('original');
+    expect(() => buildComicRssVolumePayload(rss('new', 'next'), book.downloadUrl!)).toThrow(/移出订阅目录/);
   });
 
   it('loads every MangaDex feed page before filtering and deduplicating chapters', async () => {
@@ -505,7 +765,6 @@ describe('Comic source protocol parsers (MangaDex, Pepper&Carrot, RSS, OPDS CBZ)
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     };
-
     const volume = await downloadMangaDexVolumePayload({
       feedUrl: catalog.books[0]!.downloadUrl!,
       bookTitle: catalog.books[0]!.title,
@@ -529,11 +788,11 @@ describe('Comic source protocol parsers (MangaDex, Pepper&Carrot, RSS, OPDS CBZ)
       { name: 'ep02_Rainbow-potions', total_pages: 5, translated_languages: ['en'] },
       { name: 'ep03_Another-adventure', total_pages: 5, translated_languages: ['en', 'cn'] },
     ];
-    const mockFetch = async () =>
+    const mockFetch = vi.fn(async () =>
       new Response(JSON.stringify(episodes), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
-      });
+      }));
 
     const { catalog } = await fetchCatalog({
       catalogUrl: 'https://www.peppercarrot.com/0_sources/episodes.json',
@@ -553,6 +812,7 @@ describe('Comic source protocol parsers (MangaDex, Pepper&Carrot, RSS, OPDS CBZ)
       fetchImpl: mockFetch,
     });
     expect(preview.chapters.map(({ id }) => id)).toEqual(['ep01_Potion-of-Flight', 'ep03_Another-adventure']);
+    expect(mockFetch).toHaveBeenCalledOnce();
 
     const downloaded = await downloadBookBytes({
       url: catalog.books[0]!.downloadUrl!,
@@ -579,17 +839,63 @@ describe('Comic source protocol parsers (MangaDex, Pepper&Carrot, RSS, OPDS CBZ)
       <item><title>First chapter</title><link>https://www.peppercarrot.com/first.html</link>
       <description><![CDATA[<img src="https://www.peppercarrot.com/first.png">]]></description></item>
       </channel></rss>`;
-    const fetchImpl = async (url: string | URL | Request) => {
+    const fetchImpl = vi.fn(async (url: string | URL | Request) => {
       expect(String(url)).toBe(feedUrl);
       return new Response(feed, { headers: { 'content-type': 'application/rss+xml' } });
-    };
+    });
     const { catalog } = await fetchCatalog({ catalogUrl: feedUrl, authType: 'none', fetchImpl });
+    const source = { id: 'same-host-rss', catalogUrl: feedUrl, mediaKind: 'comic' as const };
+    const chapterList = await fetchComicChapterPreviewList({ book: catalog.books[0]!, catalog, source, fetchImpl });
+    const pages = await resolveOnlineComicChapterPages({
+      protocol: 'comic_rss', book: catalog.books[0]!, source, chapter: chapterList.chapters[0]!, fetchImpl,
+    });
+    expect(pages[0]?.src).toBe('https://www.peppercarrot.com/first.png');
+    expect(fetchImpl).toHaveBeenCalledOnce();
     const { bytes } = await downloadBookBytes({
       url: catalog.books[0]!.downloadUrl!, format: 'comic', authType: 'none', fetchImpl,
     });
     const doc = await parseDocument({ fileName: 'mini-fantasy.comic.json', bytes });
     expect(parseComicChapterManifest(doc.chapters![0]!.rawSourceText)?.pages[0]?.src)
       .toBe('https://www.peppercarrot.com/first.png');
+  });
+
+  it('carries feed language to individual pages and uses an archive name without changing comic IDs', () => {
+    const river = "https://rivercomic.blogspot.com/feeds/posts/default/-/River%27s%20543";
+    const entry = (language: string, id: string) => `<entry ${language}>
+      <id>${id}</id><title>漫畫 ${id}</title><content type="html">&lt;img src="https://rivercomic.blogspot.com/${id}.jpg" /&gt;</content>
+    </entry>`;
+    const atom = `<feed><title>River漫畫</title>${entry('', 'past-item')}</feed>`;
+    const archived = parseComicRssOrAtomCatalog(atom, river)!;
+    expect(archived.books[0]).toMatchObject({ id: 'rss-collection-rivercomic.blogspot.com',
+      title: 'River漫畫 · 作品合集（1 篇）', comicLanguageTag: 'zh-tw' });
+    expect(archived.books[1]).toMatchObject({ id: 'rss-0-past-item', comicLanguageTag: 'zh-tw' });
+    expect(buildComicRssVolumePayload(atom, archived.books[0]!.downloadUrl!).title).toBe('River漫畫 · 作品合集');
+    const mixed = `<feed xml:lang="zh-Hant"><title>Mixed</title>${entry('', 'one')}${entry("xml:lang='ja'", 'two')}</feed>`;
+    const mixedBooks = parseComicRssOrAtomCatalog(mixed, 'https://example.com/atom.xml')!.books;
+    expect(mixedBooks.map((book) => book.comicLanguageTag)).toEqual(['mul', 'zh-hant', 'ja']);
+    const rss = `<rss><channel><title>RSS</title><language>zh-TW</language>
+      <item><title>四格</title><description><![CDATA[<img src="https://example.com/example.jpg" />]]></description></item>
+    </channel></rss>`;
+    expect(parseComicRssOrAtomCatalog(rss, 'https://example.com/recent.xml')!.books[1]?.comicLanguageTag).toBe('zh-tw');
+  });
+
+  it('keeps the reading-size RSS page instead of repeating its explicit original media asset', () => {
+    const feedUrl = 'https://maruschai.wordpress.com/category/%E9%BA%BB%E7%94%A9%E4%BB%94%E6%89%8B%E8%A8%98/feed/';
+    const original = 'https://maruschai.wordpress.com/wp-content/uploads/comic.jpg';
+    const second = 'https://maruschai.wordpress.com/wp-content/uploads/another-page.jpg';
+    const rss = `<rss xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:media="http://search.yahoo.com/mrss/">
+      <channel><title>麻甩仔手記</title><language>zh-TW</language><item><title>四格</title><guid>strip-01</guid>
+        <content:encoded><![CDATA[<img data-orig-file="${original}" src="${original}?w=611&amp;h=611" alt="漫画" />]]></content:encoded>
+        <media:content url="${original}" /><media:content url="${original}?w=611" />
+        <media:content url="${original}?crop=right" /><media:content url="${second}" />
+      </item></channel></rss>`;
+    const catalog = parseComicRssOrAtomCatalog(rss, feedUrl)!;
+    expect(catalog.books[0]?.title).toBe('麻甩仔手記 · 作品合集（1 篇）');
+    expect(catalog.books[1]?.id).toBe('rss-0-strip-01');
+    expect(catalog.books[1]?.comicLanguageTag).toBe('zh-tw');
+    const pages = buildComicRssVolumePayload(rss, catalog.books[1]!.downloadUrl!).chapters[0]!.pages;
+    expect(pages.map((page) => page.src)).toEqual([`${original}?w=611&h=611`, `${original}?crop=right`, second]);
+    expect(pages[0]?.alt).toBe('漫画');
   });
 
   it('parses RSS/Atom comic feeds (XKCD / SMBC) and OPDS CBZ acquisition links', () => {

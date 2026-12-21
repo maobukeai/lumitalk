@@ -14,6 +14,7 @@ describe('domain layer purity & unified exports', () => {
       'bookMatter.ts',
       'careEngine.ts',
       'coachEngine.ts',
+      'comicSourceMetadata.ts',
       'curriculumEngine.ts',
       'growthEngine.ts',
       'index.ts',

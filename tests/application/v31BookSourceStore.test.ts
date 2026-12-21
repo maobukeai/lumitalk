@@ -358,6 +358,107 @@ afterEach(async () => {
 });
 
 describe('v3.1 私有在线书源 Store 接线与状态流转回归', () => {
+  it('切换漫画后独立显示目录结果，并保留旧源错误供再次查看', async () => {
+    const oldResponse = Promise.withResolvers<Response>();
+    let oldRequests = 0;
+    const newCatalog = createSampleCatalog(new Uint8Array(), '0'.repeat(64), { sourceName: '新漫画源' });
+    setupStoreRuntime({
+      bookSourceFetch: async (url) => {
+        if (url.startsWith('https://old.example/')) {
+          oldRequests += 1;
+          return oldResponse.promise;
+        }
+        return Response.json(newCatalog);
+      },
+    });
+    const store = useAppStore.getState();
+    await store.saveBookSource({ id: 'old', name: '旧书源', catalogUrl: 'https://old.example/catalog.json', authType: 'none', enabled: true });
+    await store.saveBookSource({ id: 'new', name: '新漫画源', catalogUrl: 'https://new.example/catalog.json', authType: 'none', mediaKind: 'comic', enabled: true });
+
+    const stale = store.loadBookSourceCatalog('old');
+    const duplicate = store.loadBookSourceCatalog('old');
+    store.selectBookSource('new');
+    expect(await store.loadBookSourceCatalog('new')).toMatchObject({ sourceName: '新漫画源' });
+    expect(useAppStore.getState()).toMatchObject({
+      activeBookSourceId: 'new',
+      bookSourceCatalogStatusById: { old: { loading: true }, new: { loading: false, error: null } },
+    });
+
+    oldResponse.reject(new Error('旧源请求失败'));
+    expect(await Promise.all([stale, duplicate])).toEqual([null, null]);
+    expect(oldRequests).toBe(1);
+    const state = useAppStore.getState();
+    expect(state.activeBookSourceId).toBe('new');
+    expect(state.bookSourceError).toBeNull();
+    expect(state.bookSourceCatalogStatusById.old).toMatchObject({ loading: false, error: expect.stringContaining('旧源请求失败') });
+    expect(state.toast?.message).not.toContain('旧源请求失败');
+    await store.loadBookSources();
+    expect(useAppStore.getState().activeBookSourceId).toBe('new');
+  });
+
+  it('OPDS 首屏跳过续页请求，不同来源可独立续页，刷新等待同源续页', async () => {
+    const oldPage = Promise.withResolvers<Response>();
+    const firstPageCalls: string[] = [];
+    const pageCalls: string[] = [];
+    let requestingMore = false;
+    let offline = false;
+    const makePage = (ids: string[], hasNext: boolean) => Response.json({
+      metadata: { title: '测试目录' },
+      links: hasNext ? [{ rel: 'next', href: '/next.json' }] : [],
+      publications: ids.map((id) => ({
+        metadata: { identifier: `urn:test:${id}`, title: `书目 ${id}` },
+        links: [{ href: `/${id}.epub`, rel: 'http://opds-spec.org/acquisition/open-access', type: 'application/epub+zip' }],
+      })),
+    }, { headers: { 'Content-Type': 'application/opds+json' } });
+    setupStoreRuntime({
+      bookSourceFetch: async (url) => {
+        const { hostname, pathname } = new URL(url);
+        if (offline && hostname === 'new.example') return new Response(null, { status: 503 });
+        if (pathname === '/next.json') {
+          pageCalls.push(hostname);
+          if (!requestingMore) return new Response(null, { status: 503 });
+          return hostname === 'old.example' ? oldPage.promise : makePage(['new-page'], false);
+        }
+        firstPageCalls.push(hostname);
+        const prefix = firstPageCalls.filter((host) => host === hostname).length > 1 ? 'refreshed' : 'first';
+        return makePage([`${prefix}-0`, `${prefix}-1`], true);
+      },
+    });
+    const store = useAppStore.getState();
+    for (const id of ['old', 'new']) {
+      await store.saveBookSource({ id, name: id, catalogUrl: `https://${id}.example/library.json`, authType: 'none', enabled: true });
+      const firstPage = await store.loadBookSourceCatalog(id);
+      expect(firstPage?.books).toHaveLength(2);
+      expect(firstPage?.nextPageUrl).toContain('/next.json');
+    }
+    expect(pageCalls).toEqual([]);
+    requestingMore = true;
+
+    const oldMore = store.loadMoreBookSourceCatalog('old');
+    const duplicate = store.loadMoreBookSourceCatalog('old');
+    const refresh = store.loadBookSourceCatalog('old', { forceRefresh: true });
+    store.selectBookSource('new');
+    expect(await store.loadMoreBookSourceCatalog('new')).toMatchObject({ addedCount: 1, hasMore: false });
+    expect(useAppStore.getState().bookSourceCatalogStatusById).toMatchObject({
+      old: { loadingMore: true },
+      new: { loadingMore: false },
+    });
+    expect(firstPageCalls).toEqual(['old.example', 'new.example']);
+
+    oldPage.resolve(makePage(['old-page'], false));
+    expect(await oldMore).toMatchObject({ addedCount: 1 });
+    expect(await duplicate).toMatchObject({ addedCount: 1 });
+    expect(pageCalls).toEqual(['old.example', 'new.example']);
+    expect((await refresh)?.books[0]?.title).toBe('书目 refreshed-0');
+    expect(useAppStore.getState().bookSourceCatalogs.old?.catalog.books[0]?.title).toBe('书目 refreshed-0');
+    expect(useAppStore.getState().bookSourceLoadingMore).toBe(false);
+
+    offline = true;
+    const cached = await store.loadBookSourceCatalog('new', { forceRefresh: true });
+    expect(cached?.books.map((book) => book.title)).toEqual(['书目 first-0', '书目 first-1', '书目 new-page']);
+    expect(useAppStore.getState().bookSourceCatalogs.new?.fromCache).toBe(true);
+  });
+
   it('1. 完整流转 saveBookSource -> testBookSourceConnection -> loadBookSourceCatalog（缓存与强刷）-> clearBookSourceTestResult -> deleteBookSource，且 Store 状态零明文 Token', async () => {
     const epubBytes = buildValidTestEpubBytes();
     const sha256 = await computeSha256Hex(epubBytes);

@@ -1,10 +1,14 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createSettingsUseCases } from '../../src/application/settingsUseCases';
 import {
   createVoiceUseCases,
   type VoiceProviderResolutionInput,
 } from '../../src/application/voiceUseCases';
 import { createDefaultVoiceProviderResolver } from '../../src/bootstrap';
+import { isComicBook, serializeComicChapterManifest } from '../../src/components/reader/comicManifest';
+import { GOOGLE_CHAT_MODEL } from '../../src/content/googleModels';
+import { DEFAULT_FEATURED_LIVE_VOICE } from '../../src/content/voicePalette';
 import type { EndpointConfig, KnowledgeItem } from '../../src/domain/types';
 import {
   buildVoiceSystemInstruction,
@@ -168,6 +172,7 @@ describe('v5.4.0 Wave 2A: 语音通道接线（声线自动映射 + 清洗流式
   describe('1. createDefaultVoiceProviderResolver：Gemini Live 音色偏好与角色声线映射', () => {
     async function setupResolver(prefs: {
       geminiVoiceName?: 'Aoede' | 'Kore' | 'Puck' | 'Charon' | 'Fenrir';
+      geminiLiveVoiceId?: string | null;
       autoMatchRoleVoice?: boolean;
     }) {
       const endpointConfigStore = new LocalEndpointConfigStore({
@@ -512,6 +517,131 @@ describe('v5.4.0 Wave 2A: 语音通道接线（声线自动映射 + 清洗流式
         transport: 'device_speech',
       });
       expect(offlineInst).not.toContain('练习编写，非原书引文');
+    });
+  });
+
+  describe('4. 新音色默认同步、turn_audio 回退模型与漫画书排除回归', () => {
+    it('normalizeVoicePreferences 仅在未显式指定音色时默认使用 Sulafat，且保留旧枚举显式值与 null', async () => {
+      const storage = createMemoryKeyValueStorage();
+      const endpointConfigStore = new LocalEndpointConfigStore({ storage });
+      const secretStore = new MemorySecretStore();
+      const settings = createSettingsUseCases({
+        endpointConfigStore,
+        secretStore,
+        repository: {
+          knowledgeRepo: { listItems: async () => [] },
+        } as unknown as Parameters<typeof createSettingsUseCases>[0]['repository'],
+      });
+
+      const fresh = (await settings.getVoiceEndpointState()).voicePreferences;
+      expect(fresh.geminiLiveVoiceId).toBe(DEFAULT_FEATURED_LIVE_VOICE);
+
+      await endpointConfigStore.saveVoicePreferences({
+        channel: 'gemini_live',
+        geminiVoiceName: 'Kore',
+      });
+      const legacyExplicit = (await settings.getVoiceEndpointState()).voicePreferences;
+      expect(legacyExplicit.geminiVoiceName).toBe('Kore');
+      expect(legacyExplicit.geminiLiveVoiceId).toBeUndefined();
+
+      await endpointConfigStore.saveVoicePreferences({
+        channel: 'gemini_live',
+        geminiVoiceName: 'Aoede',
+        geminiLiveVoiceId: null,
+      });
+      const legacyCleared = (await settings.getVoiceEndpointState()).voicePreferences;
+      expect(legacyCleared.geminiVoiceName).toBe('Aoede');
+      expect(legacyCleared.geminiLiveVoiceId).toBeUndefined();
+    });
+
+    it('createDefaultVoiceProviderResolver 锁定 geminiLiveVoiceId=Sulafat，且 turn_audio 回退到 GOOGLE_CHAT_MODEL', async () => {
+      const endpointConfigStore = new LocalEndpointConfigStore({
+        storage: createMemoryKeyValueStorage(),
+      });
+      const secretStore = new MemorySecretStore();
+      const endpoint = makeGeminiLiveEndpoint();
+      await endpointConfigStore.saveEndpoint(endpoint);
+      await endpointConfigStore.saveVoicePreferences({
+        channel: 'gemini_live',
+        voiceEndpointId: endpoint.id,
+        allowUserNoteInVoiceTools: false,
+        geminiLiveVoiceId: DEFAULT_FEATURED_LIVE_VOICE,
+        autoMatchRoleVoice: false,
+      });
+      await secretStore.setApiKey(endpoint.id, 'AIza-test-v54-live-key');
+
+      const resolver = createDefaultVoiceProviderResolver({
+        platform: 'web',
+        endpointConfigStore,
+        secretStore,
+        offlineCoach: new LocalOfflineCoach(),
+        audioBridge: null,
+      });
+
+      const liveRes = await resolver({
+        requestedTransport: 'gemini_live',
+        activeEndpoint: endpoint,
+        apiKey: 'AIza-test-v54-live-key',
+        scenarioRole: '温和倾听的伴侣',
+        dimension: 'empathy',
+      });
+      expect(liveRes.provider).toBeInstanceOf(GeminiLiveVoiceProvider);
+      expect(extractGeminiVoiceName(liveRes.provider as GeminiLiveVoiceProvider)).toBe(
+        DEFAULT_FEATURED_LIVE_VOICE
+      );
+
+      const turnRes = await resolver({
+        requestedTransport: 'turn_audio',
+        activeEndpoint: endpoint,
+        apiKey: 'AIza-test-v54-live-key',
+        scenarioRole: '面试官',
+        dimension: 'expression',
+      });
+      expect(turnRes.provider).toBeInstanceOf(TurnAudioVoiceProvider);
+      expect(
+        (turnRes.provider as unknown as { model?: string }).model
+      ).toBe(GOOGLE_CHAT_MODEL);
+    });
+
+    it('isComicBook 准确识别漫画清单书籍（用于从对话选书列表排除）', () => {
+      const comicManifest = serializeComicChapterManifest({
+        v: 1,
+        layoutHint: 'webtoon',
+        chapterTitle: '第 1 话',
+        pages: [{ index: 0, src: 'https://example.com/p1.jpg' }],
+      });
+      expect(
+        isComicBook({
+          id: 'comic-1',
+          chapters: [
+            {
+              cards: [
+                makeCard({
+                  id: 'comic-card-1',
+                  title: '第 1 话',
+                  rawSourceText: comicManifest,
+                }),
+              ],
+            },
+          ],
+        } as unknown as Parameters<typeof isComicBook>[0])
+      ).toBe(true);
+      expect(
+        isComicBook({
+          id: 'book-1',
+          chapters: [
+            {
+              cards: [
+                makeCard({
+                  id: 'book-card-1',
+                  title: '第一章',
+                  rawSourceText: '普通文字章节正文内容。',
+                }),
+              ],
+            },
+          ],
+        } as unknown as Parameters<typeof isComicBook>[0])
+      ).toBe(false);
     });
   });
 });

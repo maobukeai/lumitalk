@@ -137,6 +137,16 @@ describe('storeCurator', () => {
   });
 
   describe('extractComicBadgeMeta', () => {
+    it('labels a Mainland comic by its source and preserves its reading direction', () => {
+      const comic = makeComic({ title: '恩返篇', comicLanguageTag: 'zh-cn', comicReadingHint: 'comic_ltr' });
+      expect(extractComicBadgeMeta(comic, { protocol: 'bh3_html', sourceName: '崩坏3 官方漫画' })).toMatchObject({
+        modeLabel: '国漫',
+        languageLabel: '简中',
+        statusLabel: '可选话',
+        readingHint: 'comic_ltr',
+      });
+    });
+
     it('extracts mode, language, and status for MangaDex zh manga', () => {
       const comic = makeComic({
         title: '葬送的芙莉莲',
@@ -200,6 +210,7 @@ describe('storeCurator', () => {
 
       const rss = makeBook({
         format: 'comic',
+        downloadUrl: 'https://xkcd.com/atom.xml?lumitalk_rss_idx=0',
         title: 'XKCD #3000',
         chapterCount: 1,
       });
@@ -210,6 +221,26 @@ describe('storeCurator', () => {
         languageLabel: 'EN',
         statusLabel: '单篇短漫',
       });
+    });
+
+    it.each([
+      ["https://rivercomic.blogspot.com/feeds/posts/default/-/River%27s%20543", '繁中'],
+      ['https://blog.mixflavor.com/feed', '繁中'],
+      [`https://321comic.com/category/${encodeURI('格式分類/四格漫畫')}/feed/`, '繁中'],
+      ['https://xkcd.tw/feed', '繁中'],
+      ['https://xkcd.com/atom.xml', 'EN'],
+      ['https://www.peppercarrot.com/0_sources/episodes.json', '简中'],
+    ])('uses verified language for an older cached catalog item from %s', (downloadUrl, label) => {
+      expect(extractComicBadgeMeta(makeComic({ title: '單篇 A', downloadUrl: `${downloadUrl}?lumitalk_rss_idx=0` }))
+        .languageLabel).toBe(label);
+    });
+
+    it('does not guess the writing system of an unlabeled RSS comic from its title', () => {
+      const comic = makeComic({ title: '山川景色', downloadUrl: 'https://example.com/feed?lumitalk_rss_idx=0' });
+      expect(extractComicBadgeMeta(comic, { protocol: 'comic_rss', sourceName: 'Example' }).languageLabel).toBeNull();
+      expect(extractComicBadgeMeta({ ...comic, comicLanguageTag: 'zh' }).languageLabel).toBe('中文');
+      expect(extractComicBadgeMeta({ ...comic, comicLanguageTag: 'zh-hant-cn' }).languageLabel).toBe('繁中');
+      expect(extractComicBadgeMeta({ ...comic, comicLanguageTag: 'zh-hans-hk' }).languageLabel).toBe('简中');
     });
   });
 
@@ -631,8 +662,9 @@ describe('comicPreviewClient', () => {
     expect(res2.chapters[0]!.title).toBe('第 1 话');
   });
 
-  it('routes MangaDex requests via /__dev_opds_proxy on localhost web when fetchImpl is omitted', async () => {
-    const fetchSpy = vi.fn(async (_url: string, _init?: RequestInit) => {
+  it('loads MangaDex chapters from the local backend on the first request', async () => {
+    const fetchSpy = vi.fn(async (url: string, _init?: RequestInit) => {
+      expect(new URL(url).origin).toBe('http://localhost:8081');
       return new Response(
         JSON.stringify({
           total: 1,
@@ -646,21 +678,24 @@ describe('comicPreviewClient', () => {
     vi.stubGlobal('window', {
       location: { hostname: 'localhost', origin: 'http://localhost:8081' },
     });
+    vi.stubGlobal('document', {});
+    vi.stubGlobal('__DEV__', true);
     vi.stubGlobal('fetch', fetchSpy);
 
-    await fetchComicChapterPreviewList({
+    const preview = await fetchComicChapterPreviewList({
       book: makeComic(),
       source: { id: 'md-web', catalogUrl: 'https://api.mangadex.org/manga', mediaKind: 'comic' },
       catalog: { protocol: 'mangadex_v5', sourceName: 'MangaDex' },
     });
 
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const calledUrl = String(fetchSpy.mock.calls[0]?.[0] ?? '');
-    expect(calledUrl.startsWith('http://localhost:8081/__dev_opds_proxy?url=')).toBe(true);
-    expect(decodeURIComponent(calledUrl.split('url=')[1]!)).toContain('api.mangadex.org/manga/');
+    expect(preview.chapters).toHaveLength(1);
+    expect(fetchSpy).toHaveBeenCalledOnce();
+    const relay = new URL(fetchSpy.mock.calls[0]![0]);
+    expect(relay.pathname).toBe('/__dev_opds_proxy');
+    expect(new URL(relay.searchParams.get('url')!).pathname).toBe('/manga/11111111-2222-3333-4444-555555555555/feed');
   });
 
-  it('supports peppercarrot_json episodes.json and fallback synthesis on network error', async () => {
+  it('shows published Pepper&Carrot chapters and rejects a failed preview instead of inventing chapters', async () => {
     const book = makeBook({
       id: 'peppercarrot-complete-series',
       format: 'comic',
@@ -698,15 +733,20 @@ describe('comicPreviewClient', () => {
 
     clearComicPreviewCache();
     const failFetch = vi.fn(async () => new Response('down', { status: 503 }));
-    const fbRes = await fetchComicChapterPreviewList({
+    await expect(fetchComicChapterPreviewList({
       book,
       source,
       catalog: { protocol: 'peppercarrot_json', sourceName: 'Pepper&Carrot' },
       fetchImpl: failFetch,
+    })).rejects.toThrow('HTTP 503');
+    const retried = await fetchComicChapterPreviewList({
+      book,
+      source,
+      catalog: { protocol: 'peppercarrot_json', sourceName: 'Pepper&Carrot' },
+      fetchImpl: okFetch,
     });
-    expect(fbRes.chapters).toHaveLength(3);
-    expect(fbRes.totalCount).toBe(3);
-    expect(fbRes.isOnlineStream).toBe(true);
+    expect(retried.chapters.map(({ id }) => id)).toEqual(['ep01_Potion-of-Flight', 'ep02_Rainbow-Potions']);
+    expect(okFetch).toHaveBeenCalledTimes(2);
   });
 
   it('extracts recent strip items for comic_rss', async () => {

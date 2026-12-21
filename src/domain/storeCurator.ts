@@ -4,6 +4,7 @@
  */
 
 import { resolveSourceMediaKind } from '../content/curatedBookSources';
+import { getKnownComicSourceMetadata, isMainlandComicProtocol, normalizeComicLanguageTag } from './comicSourceMetadata';
 import type {
   BookSourceBookItem,
   BookSourceCatalog,
@@ -21,6 +22,9 @@ const COMIC_PROTOCOLS = new Set<BookSourceProtocol>([
   'mangadex_v5',
   'peppercarrot_json',
   'comic_rss',
+  'bh3_html',
+  'manhuazhijia_html',
+  'manhuaku_html',
 ]);
 
 export function isComicProtocol(
@@ -67,8 +71,8 @@ export function resolveStoreChannelForSource(
   return 'book';
 }
 
-export type ComicModeLabel = '条漫' | '日漫 RTL' | '欧美 LTR' | '漫画';
-export type ComicLanguageLabel = '简中' | '繁中' | 'EN' | '日文' | null;
+export type ComicModeLabel = '条漫' | '日漫 RTL' | '欧美 LTR' | '国漫' | '漫画';
+export type ComicLanguageLabel = '简中' | '繁中' | '中文' | 'EN' | '日文' | null;
 
 export interface ComicBadgeMeta {
   isComic: boolean;
@@ -135,6 +139,25 @@ function inferComicLanguageLabel(
   catalog: Pick<BookSourceCatalog, 'protocol' | 'sourceName'> | null | undefined,
   parsedDownloadUrl: URL | null
 ): ComicLanguageLabel {
+  const documentedLanguage = normalizeComicLanguageTag(book.comicLanguageTag) ??
+    getKnownComicSourceMetadata(parsedDownloadUrl)?.languageTag;
+  if (documentedLanguage) {
+    const [language, ...subtags] = documentedLanguage.split('-');
+    if (language === 'zh') {
+      if (subtags.includes('hans')) return '简中';
+      if (subtags.includes('hant')) return '繁中';
+      if (subtags.includes('cn') || subtags.includes('sg')) return '简中';
+      if (subtags.includes('tw') || subtags.includes('hk') || subtags.includes('mo')) return '繁中';
+      return '中文';
+    }
+    if (language === 'ja') return '日文';
+    if (language === 'en') return 'EN';
+    return null;
+  }
+
+  if (catalog?.protocol === 'comic_rss' || parsedDownloadUrl?.searchParams.has('lumitalk_rss_mode') ||
+      parsedDownloadUrl?.searchParams.has('lumitalk_rss_idx')) return null;
+
   if (parsedDownloadUrl) {
     const langs = [
       ...parsedDownloadUrl.searchParams.getAll('translatedLanguage[]'),
@@ -175,12 +198,6 @@ function inferComicLanguageLabel(
     return 'EN';
   }
 
-  if (catalog?.protocol === 'comic_rss') {
-    const hasCjk = /[\u4e00-\u9fff]/.test(`${book.title} ${book.description ?? ''}`);
-    if (hasCjk) return '简中';
-    if (/[a-zA-Z]{2,}/.test(book.title)) return 'EN';
-  }
-
   return null;
 }
 
@@ -195,7 +212,10 @@ export function extractComicBadgeMeta(
     isComicBookFormat(book.format) || isComicProtocol(catalog?.protocol);
   const parsedUrl = parseUrlSafely(book.downloadUrl);
   const readingHint = inferReadingHint(book, parsedUrl);
-  const modeLabel = inferComicModeLabel(readingHint);
+  const mainland = isMainlandComicProtocol(catalog?.protocol);
+  const confirmedMainland = catalog?.protocol === 'bh3_html' ||
+    (catalog?.protocol === 'manhuazhijia_html' && normalizeComicLanguageTag(book.comicLanguageTag) === 'zh-cn');
+  const modeLabel = confirmedMainland ? '国漫' : inferComicModeLabel(readingHint);
   const languageLabel = inferComicLanguageLabel(book, catalog, parsedUrl);
 
   let statusLabel: string;
@@ -213,6 +233,8 @@ export function extractComicBadgeMeta(
     statusLabel = '单话全彩';
   } else if (book.chapterCount === 1 && catalog?.protocol === 'comic_rss') {
     statusLabel = '单篇短漫';
+  } else if (mainland) {
+    statusLabel = '可选话';
   } else {
     statusLabel = '在线连载';
   }
@@ -421,7 +443,7 @@ export function buildStoreShelves(
     tryAddShelf({
       id: 'comic-webtoon',
       title: '条漫竖滑专场',
-      subtitle: '单手竖滑沉浸追读，覆盖国漫与韩漫条漫',
+      subtitle: '当前漫源的竖屏条漫',
       badge: '条漫',
       predicate: (b) => {
         const meta = extractComicBadgeMeta(b, options.catalog);

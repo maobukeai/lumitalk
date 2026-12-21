@@ -1,33 +1,12 @@
 import { useEvent, useEventListener } from 'expo';
-import { useVideoPlayer, VideoView, type VideoTrack } from 'expo-video';
+import { isPictureInPictureSupported, useVideoPlayer, VideoView, type VideoTrack } from 'expo-video';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { classifyVideoDimensions, HD_QUALITY_ERROR } from '../../infrastructure/video/videoResolution';
 import { colors, radius, spacing, typography } from '../../theme/tokens';
+import type { VideoFrameResolution, VideoPlayerProps } from './videoPlayerTypes';
 
-export interface VideoPlayerProps {
-  mediaUrl: string;
-  type: 'hls' | 'progressive';
-  title: string;
-  enforceHd?: boolean;
-  posterUrl?: string | null;
-  isLive?: boolean;
-  initialPositionSec?: number;
-  playbackRate?: number;
-  skipIntroSec?: number;
-  skipOutroSec?: number;
-  aspectMode?: 'contain' | 'cover';
-  hasPrevEpisode?: boolean;
-  hasNextEpisode?: boolean;
-  onPrevEpisode?: () => void;
-  onNextEpisode?: () => void;
-  onPlaybackRateChange?: (rate: number) => void;
-  onTimeSnapshot?: (currentSec: number, durationSec: number) => void;
-  onProgress?: (currentSec: number, durationSec: number) => void;
-  onEnded?: () => void;
-  onSwitchLine?: () => void;
-  hasAlternateLines?: boolean;
-}
+export type { VideoPlayerDisplayControls, VideoPlayerProps } from './videoPlayerTypes';
 
 const INITIAL_SEEK_THRESHOLD_SEC = 3;
 const PROGRESS_THROTTLE_MS = 3000;
@@ -67,12 +46,19 @@ function formatClock(sec: number): string {
 }
 
 export function VideoPlayer(props: VideoPlayerProps) {
-  const [attempt, setAttempt] = useState(0);
+  const playbackKey = `${props.type}:${props.mediaUrl}:${props.enforceHd === true}`;
+  const [retry, setRetry] = useState<{ playbackKey: string; count: number; positionSec?: number } | null>(null);
+  const currentRetry = retry?.playbackKey === playbackKey ? retry : null;
   return (
     <PlaybackAttempt
-      key={`${props.type}:${props.mediaUrl}:${props.enforceHd === true}:${attempt}`}
+      key={`${playbackKey}:${currentRetry?.count ?? 0}`}
       {...props}
-      onRetry={() => setAttempt((count) => count + 1)}
+      initialPositionSec={currentRetry?.positionSec ?? props.initialPositionSec}
+      onRetry={(positionSec) => setRetry({
+        playbackKey,
+        count: (currentRetry?.count ?? 0) + 1,
+        positionSec: positionSec ?? currentRetry?.positionSec,
+      })}
     />
   );
 }
@@ -84,31 +70,40 @@ function PlaybackAttempt({
   enforceHd = false,
   posterUrl,
   isLive = false,
+  autoPlay = true,
   initialPositionSec,
+  initialMuted = false,
+  initialVolume = 1,
   playbackRate,
   skipIntroSec = 0,
   skipOutroSec = 0,
   aspectMode = 'contain',
+  integratedControls = false,
   hasNextEpisode = false,
   onNextEpisode,
   onPlaybackRateChange,
+  onDisplayControlsChange,
   onTimeSnapshot,
   onProgress,
   onEnded,
   onSwitchLine,
   hasAlternateLines = false,
   onRetry,
-}: VideoPlayerProps & { onRetry: () => void }) {
+}: VideoPlayerProps & { onRetry: (positionSec?: number) => void }) {
   const contentType = resolveContentType(mediaUrl, type);
   const initialRate = normalizeRate(playbackRate);
+  const viewRef = useRef<VideoView>(null);
+  const [supportsPip] = useState(() => integratedControls && isPictureInPictureSupported());
+  const [pipActive, setPipActive] = useState(false);
 
   const [introToastText, setIntroToastText] = useState<string | null>(null);
   const [outroCountdownSec, setOutroCountdownSec] = useState<number | null>(null);
   const [outroCancelled, setOutroCancelled] = useState(false);
   const [hdGate, setHdGate] = useState<HdGate>(enforceHd ? 'checking' : 'verified');
+  const [resolution, setResolution] = useState<VideoFrameResolution>();
   const hdGateRef = useRef(hdGate);
   const hadVideoFrameRef = useRef(false);
-  const wasMutedRef = useRef(false);
+  const wasMutedRef = useRef(initialMuted);
 
   const onProgressRef = useRef(onProgress);
   const onTimeSnapshotRef = useRef(onTimeSnapshot);
@@ -133,6 +128,7 @@ function PlaybackAttempt({
   onEndedRef.current = onEnded;
   onNextEpisodeRef.current = onNextEpisode;
   onPlaybackRateChangeRef.current = onPlaybackRateChange;
+  initialPositionRef.current = initialPositionSec;
   skipIntroSecRef.current = skipIntroSec;
   skipOutroSecRef.current = skipOutroSec;
   hasNextEpisodeRef.current = hasNextEpisode;
@@ -153,18 +149,104 @@ function PlaybackAttempt({
       if (!isLive) {
         instance.playbackRate = initialRate;
       }
-      if (enforceHd) {
-        // Adaptive players may only identify their actual decoded track after starting.
-        instance.muted = true;
-      }
-      if (Platform.OS !== 'web') {
+      // Adaptive players may only identify their actual decoded track after starting.
+      instance.muted = enforceHd || initialMuted;
+      if (Number.isFinite(initialVolume)) instance.volume = Math.min(1, Math.max(0, initialVolume));
+      if (enforceHd || autoPlay) {
         instance.play();
       }
     },
   );
 
   const { status } = useEvent(player, 'statusChange', { status: player.status });
+  const { isPlaying } = useEvent(player, 'playingChange', { isPlaying: player.playing });
+  const { muted } = useEvent(player, 'mutedChange', { muted: player.muted });
+  const { volume } = useEvent(player, 'volumeChange', { volume: player.volume });
   const playbackError = status === 'error';
+  const ready = hdGate === 'verified' && status === 'readyToPlay';
+  const outroCountdownActive = outroCountdownSec !== null && outroCountdownSec > 0;
+
+  const enterFullscreen = useCallback(async () => {
+    if (!viewRef.current) throw new Error('The video view is unavailable.');
+    await viewRef.current.enterFullscreen();
+  }, []);
+
+  const togglePictureInPicture = useCallback(async () => {
+    const view = viewRef.current;
+    if (!view || hdGateRef.current !== 'verified') return;
+    if (pipActive) await view.stopPictureInPicture();
+    else await view.startPictureInPicture();
+  }, [pipActive]);
+
+  const togglePlayback = useCallback(() => {
+    if (!ready || hdGateRef.current !== 'verified') return;
+    if (player.playing) {
+      player.pause();
+    } else {
+      if (!isLive && player.duration > 0 && player.currentTime >= player.duration) player.replay();
+      player.play();
+    }
+  }, [ready, player, isLive]);
+
+  const setVolume = useCallback((level: number) => {
+    if (!ready || hdGateRef.current !== 'verified' || !Number.isFinite(level)) return;
+    player.volume = Math.max(0, Math.min(level, 1));
+    player.muted = false;
+  }, [ready, player]);
+
+  const toggleMute = useCallback(() => {
+    if (!ready || hdGateRef.current !== 'verified') return;
+    if (player.volume === 0) setVolume(1);
+    else player.muted = !player.muted;
+  }, [ready, player, setVolume]);
+
+  const updateSnapshot = useCallback((position: number, duration: number) => {
+    if (!Number.isFinite(position) || position < 0) return;
+    const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
+    lastPositionRef.current = position;
+    if (safeDuration > 0) lastDurationRef.current = safeDuration;
+    onTimeSnapshotRef.current?.(position, safeDuration);
+  }, []);
+
+  const seekTo = useCallback((seconds: number) => {
+    if (!ready || hdGateRef.current !== 'verified' || isLive || !Number.isFinite(seconds)) return;
+    const duration = player.duration;
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    const target = Math.max(0, Math.min(seconds, duration));
+    try {
+      player.currentTime = target;
+    } catch {
+      return;
+    }
+    updateSnapshot(target, duration);
+    if (!player.playing) onProgressRef.current?.(target, duration);
+  }, [ready, player, updateSnapshot, isLive]);
+
+  useEffect(() => {
+    onDisplayControlsChange?.({
+      ready,
+      playing: ready && isPlaying,
+      muted: muted || volume === 0,
+      volume,
+      togglePlayback,
+      seekTo,
+      setVolume,
+      toggleMute,
+      outroCountdownActive,
+      mediaFormat: contentType,
+      resolution: ready ? resolution : undefined,
+      enterFullscreen: ready && !integratedControls ? enterFullscreen : undefined,
+      togglePictureInPicture: ready && supportsPip ? togglePictureInPicture : undefined,
+      pictureInPictureActive: pipActive,
+      viaProxy: false,
+    });
+  }, [
+    contentType, ready, resolution, integratedControls, enterFullscreen, onDisplayControlsChange,
+    supportsPip, pipActive, togglePictureInPicture,
+    isPlaying, muted, volume, togglePlayback, seekTo, setVolume, toggleMute, outroCountdownActive,
+  ]);
+
+  useEffect(() => () => onDisplayControlsChange?.(null), [onDisplayControlsChange]);
 
   const updateHdGate = useCallback((next: HdGate) => {
     const previous = hdGateRef.current;
@@ -177,7 +259,6 @@ function PlaybackAttempt({
   }, [player]);
 
   const verifyHdTrack = useCallback((track: VideoTrack | null, tracks: VideoTrack[]) => {
-    if (!enforceHd || hdGateRef.current === 'belowHd' || hdGateRef.current === 'unknown') return;
     const supportedTracks = tracks.filter((candidate) => candidate.isSupported !== false);
     // A single iOS asset track without a rendition URL has native asset dimensions.
     // A list of advertised adaptive renditions cannot identify the track in use.
@@ -186,6 +267,11 @@ function PlaybackAttempt({
       supportedTracks.length === 1 && !supportedTracks[0]?.url ? supportedTracks[0] : null
     );
     const quality = classifyTrack(measuredTrack);
+    if (quality !== 'unknown' && measuredTrack) {
+      const { width, height } = measuredTrack.size;
+      setResolution((current) => current?.width === width && current.height === height ? current : { width, height });
+    }
+    if (!enforceHd || hdGateRef.current === 'belowHd' || hdGateRef.current === 'unknown') return;
     if (quality === 'hd') {
       updateHdGate('verified');
       return;
@@ -248,6 +334,7 @@ function PlaybackAttempt({
     setOutroCountdownSec(null);
 
     if (lastDurationRef.current > 0) {
+      lastPositionRef.current = lastDurationRef.current;
       onProgressRef.current?.(lastDurationRef.current, lastDurationRef.current);
     }
     if (onNextEpisodeRef.current) {
@@ -279,9 +366,11 @@ function PlaybackAttempt({
   useEffect(() => {
     if (status !== 'readyToPlay' || hdGate !== 'verified' || hasSeekedInitialRef.current) return;
     hasSeekedInitialRef.current = true;
+    if (enforceHd && !autoPlay) player.pause();
     if (isLive) return;
 
     const duration = player.duration;
+    updateSnapshot(player.currentTime, duration);
     const initPos =
       typeof initialPositionRef.current === 'number' &&
       Number.isFinite(initialPositionRef.current)
@@ -300,6 +389,7 @@ function PlaybackAttempt({
       if (target > 1) {
         try {
           player.currentTime = target;
+          updateSnapshot(target, duration);
           setIntroToastText(`已自动跳过片头 ${formatClock(target)}`);
         } catch {
           // ignore unseekable stream error
@@ -316,6 +406,7 @@ function PlaybackAttempt({
       if (clamped > INITIAL_SEEK_THRESHOLD_SEC) {
         try {
           player.currentTime = clamped;
+          updateSnapshot(clamped, duration);
         } catch {
           // ignore unseekable stream error
         }
@@ -323,11 +414,12 @@ function PlaybackAttempt({
     } else if (enforceHd && player.currentTime > 1) {
       try {
         player.currentTime = initPos;
+        updateSnapshot(initPos, duration);
       } catch {
         // Some streams do not support seeking after validation.
       }
     }
-  }, [status, hdGate, isLive, player, enforceHd]);
+  }, [status, hdGate, isLive, player, enforceHd, autoPlay, updateSnapshot]);
 
   useEventListener(player, 'playbackRateChange', ({ playbackRate: nextRate }) => {
     if (!isLive && Number.isFinite(nextRate) && nextRate > 0) {
@@ -336,13 +428,10 @@ function PlaybackAttempt({
   });
 
   useEventListener(player, 'timeUpdate', ({ currentTime }) => {
-    if (hdGateRef.current !== 'verified' || !Number.isFinite(currentTime) || currentTime < 0) return;
+    if (hdGateRef.current !== 'verified' || hasAutoSkippedOutroRef.current || !Number.isFinite(currentTime) || currentTime < 0) return;
     const duration =
       Number.isFinite(player.duration) && player.duration > 0 ? player.duration : 0;
-    lastPositionRef.current = currentTime;
-    if (duration > 0) lastDurationRef.current = duration;
-
-    onTimeSnapshotRef.current?.(currentTime, duration);
+    updateSnapshot(currentTime, duration);
 
     const now = Date.now();
     if (now - lastProgressSentAtRef.current >= PROGRESS_THROTTLE_MS) {
@@ -353,10 +442,10 @@ function PlaybackAttempt({
     const outroSec = skipOutroSecRef.current;
     if (
       !isLive &&
+      player.playing &&
       outroSec > 0 &&
       hasNextEpisodeRef.current &&
       !outroCancelledRef.current &&
-      !hasAutoSkippedOutroRef.current &&
       duration > OUTRO_MIN_DURATION_SEC
     ) {
       const remaining = duration - currentTime;
@@ -373,16 +462,22 @@ function PlaybackAttempt({
   });
 
   useEventListener(player, 'playingChange', ({ isPlaying }) => {
-    if (!isPlaying && lastPositionRef.current > 0) {
+    if (isPlaying) return;
+    if (outroCountdownActiveRef.current) {
+      outroCountdownActiveRef.current = false;
+      setOutroCountdownSec(null);
+    }
+    if (lastPositionRef.current > 0) {
       onProgressRef.current?.(lastPositionRef.current, lastDurationRef.current);
     }
   });
 
   useEventListener(player, 'playToEnd', () => {
-    if (hdGateRef.current !== 'verified') return;
+    if (hdGateRef.current !== 'verified' || hasAutoSkippedOutroRef.current) return;
     outroCountdownActiveRef.current = false;
     setOutroCountdownSec(null);
     if (lastDurationRef.current > 0) {
+      lastPositionRef.current = lastDurationRef.current;
       onProgressRef.current?.(lastDurationRef.current, lastDurationRef.current);
     } else if (lastPositionRef.current > 0) {
       onProgressRef.current?.(lastPositionRef.current, lastDurationRef.current);
@@ -405,6 +500,7 @@ function PlaybackAttempt({
   }, []);
 
   const blockedByHd = hdGate === 'belowHd' || hdGate === 'unknown';
+  const frameStyle = integratedControls ? styles.integratedFrame : styles.frame;
   if (playbackError || blockedByHd) {
     const errorText = hdGate === 'belowHd'
       ? HD_QUALITY_ERROR
@@ -412,7 +508,7 @@ function PlaybackAttempt({
         ? '暂时无法确认这条线路的画质，请重试或切换线路。'
         : '视频暂时无法播放。请重试或切换线路。';
     return (
-      <View style={[styles.frame, styles.statusPanel]}>
+      <View style={[frameStyle, styles.statusPanel]}>
         <Text accessibilityRole="alert" style={styles.statusText}>
           {errorText}
         </Text>
@@ -420,7 +516,7 @@ function PlaybackAttempt({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="重试播放"
-            onPress={onRetry}
+            onPress={() => onRetry(lastPositionRef.current > 0 || lastDurationRef.current > 0 ? lastPositionRef.current : undefined)}
             style={styles.retryButton}
           >
             <Text style={styles.retryText}>重试播放</Text>
@@ -442,24 +538,28 @@ function PlaybackAttempt({
 
   const checkingHd = hdGate === 'checking';
   return (
-    <View style={styles.frame}>
+    <View style={frameStyle}>
       <VideoView
+        ref={viewRef}
         player={player}
-        nativeControls={!checkingHd}
-        fullscreenOptions={{ enable: !checkingHd }}
+        nativeControls={!integratedControls && !checkingHd}
+        allowsPictureInPicture={supportsPip && !checkingHd}
+        onPictureInPictureStart={() => setPipActive(true)}
+        onPictureInPictureStop={() => setPipActive(false)}
+        fullscreenOptions={{ enable: !integratedControls && !checkingHd }}
         contentFit={aspectMode}
         accessibilityLabel={title}
         accessibilityElementsHidden={checkingHd}
         importantForAccessibility={checkingHd ? 'no-hide-descendants' : 'auto'}
-        surfaceType={enforceHd && Platform.OS === 'android' ? 'textureView' : undefined}
-        onFirstFrameRender={enforceHd ? () => {
+        surfaceType={(integratedControls || enforceHd) && Platform.OS === 'android' ? 'textureView' : undefined}
+        onFirstFrameRender={() => {
           hadVideoFrameRef.current = true;
           verifyHdTrack(player.videoTrack, player.availableVideoTracks);
-        } : undefined}
+        }}
         style={[styles.video, checkingHd && styles.hiddenVideo]}
       />
 
-      {isLive ? (
+      {isLive && !integratedControls ? (
         <View pointerEvents="none" style={styles.liveBadge}>
           <View style={styles.liveDot} />
           <Text style={styles.liveText}>LIVE</Text>
@@ -472,7 +572,7 @@ function PlaybackAttempt({
         </View>
       ) : null}
 
-      {outroCountdownSec !== null && outroCountdownSec > 0 ? (
+      {outroCountdownActive ? (
         <View style={styles.outroCard}>
           <Text style={styles.outroText}>
             {`即将跳过片尾 · ${outroCountdownSec}s 后播下一集`}
@@ -518,6 +618,12 @@ function PlaybackAttempt({
 }
 
 const styles = StyleSheet.create({
+  integratedFrame: {
+    width: '100%',
+    height: '100%',
+    backgroundColor: '#0B0D10',
+    overflow: 'hidden',
+  },
   frame: {
     width: '100%',
     aspectRatio: 16 / 9,

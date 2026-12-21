@@ -38,3 +38,10 @@ export {
   type ComicChapterPreviewListProps,
   type ComicPreviewChapterItem,
 } from './ComicChapterPreviewList';
+
+export {
+  StoreHistorySheet,
+  StoreRecentHistoryStrip,
+  type StoreHistorySheetProps,
+  type StoreRecentHistoryStripProps,
+} from './StoreHistorySheet';

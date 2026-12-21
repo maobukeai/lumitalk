@@ -8,17 +8,20 @@
  */
 
 import { BookSourceConfigSchema } from '../domain/schemas';
+import { parseComicChapterManifest } from '../components/reader/comicManifest';
 import type {
   BookSourceAuthType,
   BookSourceBookItem,
   BookSourceCatalog,
   BookSourceConfig,
   BookSourceCoversIndex,
+  BookSourceFormat,
   BookSourceTestResult,
   Dimension,
   KnowledgeItem,
 } from '../domain/types';
 import { assertBookCredentialTransport } from '../domain/serviceAddress';
+import { isComicProtocol } from '../domain/storeCurator';
 import {
   buildBookSourceAuthHeaders,
   buildBookSourceCatalogScopeFingerprint,
@@ -39,7 +42,15 @@ import {
   type BookSourceFetchLike,
   type BookSourceStore,
 } from '../infrastructure/bookSource';
-import { MAX_EPUB_COVER_IMAGE_BYTES } from '../infrastructure/documents/documentParser';
+import {
+  extractZipEntryBytes,
+  MAX_EPUB_COVER_IMAGE_BYTES,
+  parseDocument,
+  parseZipEntries,
+  type ParsedDocumentResult,
+} from '../infrastructure/documents/documentParser';
+import { extractCbzPreview } from '../infrastructure/documents/cbzParser';
+import { bytesToBase64DataUri } from '../infrastructure/storage/comicAssetStore';
 import type { AppRepository } from '../ports/repository';
 import type { SecretStore } from '../ports/secretStore';
 import {
@@ -123,6 +134,19 @@ export interface DownloadBookForPreviewResult {
   coverUri?: string | null;
 }
 
+export type RemoteBookPreviewInput = Omit<DownloadBookForPreviewInput, 'coversIndex'>;
+
+export interface RemoteBookPreviewResult {
+  text: string;
+  chapterTitle?: string;
+  fromPublisherSample: boolean;
+}
+
+export interface RemoteComicArchivePreviewResult {
+  pages: { index: number; src: string; fallbackSrc?: string }[];
+  totalPages: number;
+}
+
 export interface BookImportStatus {
   /** 仅当确认是同一书源原书（canonical booksource ID、显式 sourceId+book.id 或已验证的文件/内容 SHA-256 哈希匹配）才非空 */
   importedBookId: string | null;
@@ -161,6 +185,8 @@ export interface BookSourceUseCases {
   downloadBookForPreview(
     input: DownloadBookForPreviewInput
   ): Promise<DownloadBookForPreviewResult>;
+  previewRemoteBook(input: RemoteBookPreviewInput): Promise<RemoteBookPreviewResult>;
+  previewComicArchive(input: RemoteBookPreviewInput): Promise<RemoteComicArchivePreviewResult>;
   fetchBookCoverDataUri(
     input: FetchBookCoverDataUriInput
   ): Promise<string | null>;
@@ -209,6 +235,92 @@ function deriveDownloadFileName(book: BookSourceBookItem): string {
     return cleanBase;
   }
   return `${cleanBase}${ext}`;
+}
+
+const READING_PREVIEW_CHARS = 4200;
+const READING_FRONT_MATTER = /^(?:封面|版权(?:页|声明)?|版權(?:頁|聲明)?|免责声明|免責聲明|目[录錄]|[书書]目|插[图圖]|出版[说說]明|[内內]容[简簡]介|作者[简簡]介|[书書]籍[资資]料|关于本书|關於本書|cover|copyright|contents|tableofcontents|aboutthis(?:e)?book)$/i;
+const GUTENBERG_START = /\*{3}\s*START OF (?:THIS|THE) PROJECT GUTENBERG EBOOK[^\n*]*\*{3}/i;
+const WIKISOURCE_EXPORT_COVER = /(?:^|\n)以\d{4}年\d{1,2}月\d{1,2}日[从從][维維]基文[库庫][导導]出\s*$/;
+const WIKISOURCE_NUMBERED_CHAPTER = /^第\s*[\d零〇一二两兩三四五六七八九十百千]+\s*[回卷章节節集篇]/;
+const WIKISOURCE_CHAPTER_NAV = /^目[录錄]\n(?:[^\n]*\n){0,8}?(?:下一[回卷章节節集篇] *▶|全[书書][终終]) *(?:\n|$)/;
+
+function isReadingFrontMatter(title: string): boolean {
+  return READING_FRONT_MATTER.test(title.replace(/[\s·:：-]+/g, ''));
+}
+
+function stripMarkdownFrontMatter(text: string): { text: string; chapterTitle?: string } | null {
+  const headings = [...text.matchAll(/^ {0,3}#{1,6}\s+([^\n]+?)\s*#*$/gm)];
+  if (!headings[0] || !isReadingFrontMatter(headings[0][1]!)) return null;
+  const start = headings.find((heading) => !isReadingFrontMatter(heading[1]!));
+  return start
+    ? { text: text.slice((start.index ?? 0) + start[0].length).trimStart(), chapterTitle: start[1]!.trim() }
+    : { text: '' };
+}
+
+function stripGutenbergHeader(text: string): string {
+  const marker = GUTENBERG_START.exec(text);
+  return marker ? text.slice(marker.index + marker[0].length).trim() : text.trim();
+}
+
+function assertReadingPreviewActive(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  const error = new Error('已取消试读。');
+  error.name = 'AbortError';
+  throw error;
+}
+
+function extractReadingExcerpt(document: ParsedDocumentResult): Omit<RemoteBookPreviewResult, 'fromPublisherSample'> {
+  if (document.isEmpty || document.requiresLocalReview || document.comicAssets?.length) {
+    throw new Error(document.warning || '这份文件暂无可提取的试读正文。');
+  }
+  const markdown = document.format === 'md' ? stripMarkdownFrontMatter(document.text) : null;
+  let excerpt: string;
+  let chapterTitle: string | undefined;
+  if (markdown) {
+    excerpt = stripGutenbergHeader(markdown.text);
+    chapterTitle = markdown.chapterTitle;
+  } else {
+    const chapters = document.chapters?.filter((section) => section.content.trim()) ?? [];
+    const hasWikisourceCover = document.format === 'epub' &&
+      chapters.slice(0, 3).some((section) => WIKISOURCE_EXPORT_COVER.test(section.content));
+    const readable = chapters.filter((section) => !isReadingFrontMatter(section.chapterTitle))
+      .map((section) => {
+        let content = stripGutenbergHeader(section.content);
+        if (hasWikisourceCover) {
+          if (WIKISOURCE_EXPORT_COVER.test(content) || /^About this digital edition\b/i.test(content)) return null;
+          content = content.replace(WIKISOURCE_CHAPTER_NAV, '').trimStart();
+        }
+        return { ...section, content };
+      })
+      .filter((section) => section !== null)
+      .filter((section) => section.content);
+    const hasGutenbergHeader = chapters.some((section) => GUTENBERG_START.test(section.content));
+    const first = (hasWikisourceCover
+      ? readable.find((section) => WIKISOURCE_NUMBERED_CHAPTER.test(section.chapterTitle))
+      : hasGutenbergHeader ? readable.find((section) => section.content.length >= 100) : undefined) ?? readable[0];
+    if (!first && chapters.length) throw new Error('这份文件只包含目录或前置信息，暂无可试读的正文。');
+    excerpt = first
+      ? readable.filter((section) => section.chapterIndex === first.chapterIndex && section.sectionIndex >= first.sectionIndex)
+          .slice(0, 3).map((section) => section.content).join('\n\n')
+      : stripGutenbergHeader(document.text);
+    chapterTitle = first?.chapterTitle;
+  }
+  const text = excerpt.slice(0, READING_PREVIEW_CHARS).trimEnd();
+  if (!text) throw new Error('这份文件暂无可提取的试读正文。');
+  return {
+    text: excerpt.length > text.length ? `${text}…` : text,
+    ...(chapterTitle ? { chapterTitle } : {}),
+  };
+}
+
+function resolvePreviewPageUrl(url: string | undefined, input: RemoteBookPreviewInput): string | undefined {
+  if (!url) return undefined;
+  if (/^data:image\/(?:jpeg|png|gif|webp|avif|bmp);base64,/i.test(url)) return url;
+  try {
+    return resolveBookItemDownloadUrl(url, input.catalog, { path: input.book.path, downloadUrl: url });
+  } catch {
+    return undefined;
+  }
 }
 
 function normalizeBookSourceCatalogUrlSafe(rawUrl: string): string {
@@ -819,6 +931,58 @@ export function createBookSourceUseCases(
     return secret !== null && secret.trim().length > 0;
   };
 
+  const readPreviewFromSource = async <T>(
+    input: RemoteBookPreviewInput,
+    parse: (bytes: Uint8Array, format: BookSourceFormat, fromPublisherSample: boolean) => Promise<T>,
+    preferSample = false,
+  ): Promise<T> => {
+    assertReadingPreviewActive(input.signal);
+    const source = await deps.store.getSource(input.sourceId.trim());
+    if (!source) throw new Error('找不到该来源，请重新选择书源。');
+    const secret = await readScopedSecretForSource(source);
+    const read = async (sample?: BookSourceBookItem['preview']): Promise<T> => {
+      assertReadingPreviewActive(input.signal);
+      const format = sample?.format ?? input.book.format;
+      const { bytes } = await downloadBookBytes({
+        url: resolveBookItemDownloadUrl(source.catalogUrl, input.catalog, sample
+          ? { path: input.book.path, downloadUrl: sample.url }
+          : input.book),
+        catalogUrl: source.catalogUrl,
+        format,
+        expectedSizeBytes: sample?.sizeBytes ?? input.book.sizeBytes,
+        expectedSha256: sample ? undefined : input.book.sha256,
+        authType: source.authType,
+        username: source.username,
+        secret,
+        onProgress: input.onProgress,
+        signal: input.signal,
+        fetchImpl: deps.fetchImpl,
+      });
+      assertReadingPreviewActive(input.signal);
+      const result = await parse(bytes, format, Boolean(sample));
+      assertReadingPreviewActive(input.signal);
+      return result;
+    };
+
+    const sample = input.book.preview;
+    if (preferSample && sample && sample.url !== input.book.downloadUrl && sample.format !== 'cbz' && sample.format !== 'comic') {
+      try {
+        return await read(sample);
+      } catch {
+        assertReadingPreviewActive(input.signal);
+      }
+    }
+    try {
+      return await read();
+    } catch (error) {
+      assertReadingPreviewActive(input.signal);
+      throw new Error(sanitizeBookSourceErrorMessage(error instanceof Error ? error.message : String(error), [
+        secret,
+        source.username && secret ? `${source.username}:${secret}` : null,
+      ]));
+    }
+  };
+
   return {
     async listBookSources(): Promise<BookSourceListItem[]> {
       await ensureDefaultBookSourceSeeded();
@@ -1097,13 +1261,8 @@ export function createBookSourceUseCases(
                   ? '（开源全彩漫）'
                   : catalog.protocol === 'comic_rss'
                     ? '（RSS 漫画源）'
-                    : '';
-        const unitLabel =
-          catalog.protocol === 'mangadex_v5' ||
-          catalog.protocol === 'peppercarrot_json' ||
-          catalog.protocol === 'comic_rss'
-            ? '部漫画'
-            : '本书';
+                    : isComicProtocol(catalog.protocol) ? '（在线漫画）' : '';
+        const isComicSource = isComicProtocol(catalog.protocol) || savedSource?.mediaKind === 'comic';
         return {
           ok: true,
           ...(cleanSourceId ? { sourceId: cleanSourceId } : {}),
@@ -1111,7 +1270,9 @@ export function createBookSourceUseCases(
           bookCount: catalog.books.length,
           categoryCount: catalog.categories.length,
           latencyMs,
-          message: `连接成功${protocolBadge}：发现 ${catalog.books.length} ${unitLabel}（${catalog.categories.length} 个分类）`,
+          message: isComicSource
+            ? `漫画源连接成功${protocolBadge}`
+            : `连接成功${protocolBadge}：发现 ${catalog.books.length} 本书（${catalog.categories.length} 个分类）`,
         };
       } catch (err) {
         const latencyMs = Math.max(0, Date.now() - startedAt);
@@ -1160,13 +1321,16 @@ export function createBookSourceUseCases(
         !cached.catalog.nextPageUrl &&
         !cached.catalog.searchUrlTemplate &&
         cached.catalog.books.length <= 18;
+      const isBundledComicCatalog = cached?.catalog.protocol === 'manhuazhijia_html' &&
+        cached.catalog.sourceName === '漫画之家 · 国漫精选';
       const shouldSilentUpgradeLegacyCovers =
         !options?.forceRefresh &&
         cached !== null &&
+        !isBundledComicCatalog &&
         !coverUpgradeCheckedKeys.has(upgradeSessionKey) &&
         (isLegacyCatalogWithoutCovers(cached) || isLegacyCappedOpdsCache);
 
-      if (!options?.forceRefresh && cached && !shouldSilentUpgradeLegacyCovers) {
+      if (!options?.forceRefresh && cached && !shouldSilentUpgradeLegacyCovers && !isBundledComicCatalog) {
         return {
           catalog: cached.catalog,
           coversIndex: cached.coversIndex ?? null,
@@ -1191,6 +1355,7 @@ export function createBookSourceUseCases(
           secret,
           signal: options?.signal,
           fetchImpl: deps.fetchImpl,
+          autoPrefetchTargetBooks: 0,
         });
         fetchedCatalog = catalog;
       } catch (err) {
@@ -1226,10 +1391,11 @@ export function createBookSourceUseCases(
       }
 
       // 若目录携带 coversIndexPath（或携带 coversBasePath 且书目缺 coverPath，或旧缓存升级时探测独立 covers.json，或显式请求 loadCoversIndex），静默拉取并缓存独立封面索引（失败绝不阻断目录加载）
-      // 标准 OPDS 书源自带封面链接，无需探测晴语专属 covers.json
+      // 只在晴语目录推断相邻的 covers.json，外部协议使用目录声明的封面。
       const isOpdsCatalog =
         fetchedCatalog.protocol === 'opds_1_2' ||
         fetchedCatalog.protocol === 'opds_2_0';
+      const usesLocalCatalogFormat = !fetchedCatalog.protocol || fetchedCatalog.protocol === 'lumitalk_v1';
       let fetchedCoversIndex: BookSourceCoversIndex | null = null;
       const shouldTryFetchCoversIndex =
         !isOpdsCatalog &&
@@ -1238,9 +1404,9 @@ export function createBookSourceUseCases(
             (Boolean(fetchedCatalog.coversIndexPath?.trim()) ||
               (Boolean(fetchedCatalog.coversBasePath?.trim()) &&
                 fetchedCatalog.books.some((b) => !b.coverPath)) ||
-              (shouldSilentUpgradeLegacyCovers &&
+              (usesLocalCatalogFormat && shouldSilentUpgradeLegacyCovers &&
                 !fetchedCatalog.coversBasePath &&
-                fetchedCatalog.books.every((b) => !b.coverPath)))));
+                fetchedCatalog.books.every((b) => !b.coverPath && !b.coverUrl)))));
 
       if (shouldTryFetchCoversIndex) {
         fetchedCoversIndex = await fetchCoversIndex({
@@ -1433,6 +1599,51 @@ export function createBookSourceUseCases(
         ]);
         throw new Error(safeMsg);
       }
+    },
+
+    async previewRemoteBook(input) {
+      if (input.book.format === 'cbz' || input.book.format === 'comic') {
+        throw new Error('这是漫画，请使用页图预览。');
+      }
+      return readPreviewFromSource(input, async (bytes, format, fromPublisherSample) => ({
+        ...extractReadingExcerpt(await parseDocument({ fileName: `preview.${format}`, bytes })),
+        fromPublisherSample,
+      }), true);
+    },
+
+    async previewComicArchive(input) {
+      if (input.book.format !== 'cbz' && input.book.format !== 'epub' && input.book.format !== 'comic') {
+        throw new Error('该漫画源请从章节目录打开页图。');
+      }
+      return readPreviewFromSource(input, async (bytes, format) => {
+        if (format === 'cbz') {
+          const first = await extractCbzPreview(bytes, { parseZipEntries, extractZipEntryBytes });
+          return { pages: [{ index: 0, src: bytesToBase64DataUri(first.bytes, first.mimeType) }], totalPages: first.totalPages };
+        }
+        const document = await parseDocument({ fileName: `preview.${format}`, bytes });
+        if (format === 'comic') {
+          for (const chapter of document.chapters ?? []) {
+            const manifest = parseComicChapterManifest(chapter.rawSourceText);
+            const pages = (manifest?.pages ?? []).flatMap((page) => {
+              const fallbackSrc = resolvePreviewPageUrl(page.fallbackSrc, input);
+              const src = resolvePreviewPageUrl(page.src, input) ?? fallbackSrc;
+              if (!src) return [];
+              return [{ index: page.index, src, ...(fallbackSrc && fallbackSrc !== src ? { fallbackSrc } : {}) }];
+            });
+            if (pages.length) return { pages: pages.slice(0, 3), totalPages: pages.length };
+          }
+          throw new Error('该漫画清单没有可直接预览的页图，请打开阅读器加载章节。');
+        }
+        const assets = document.comicAssets ?? [];
+        const firstPage = assets[0];
+        if (!firstPage || document.requiresLocalReview) {
+          throw new Error(document.warning || '该漫画文件暂无可预览的页图。');
+        }
+        return {
+          pages: [{ index: 0, src: bytesToBase64DataUri(firstPage.bytes, firstPage.mimeType) }],
+          totalPages: assets.length,
+        };
+      });
     },
 
     async downloadBookForPreview(

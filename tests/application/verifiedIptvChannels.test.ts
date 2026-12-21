@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CURATED_VIDEO_SOURCE_PRESETS } from '../../src/content/curatedBookSources';
+import { CURATED_VIDEO_SOURCE_PRESETS, getCuratedPresetsByMediaKind } from '../../src/content/curatedBookSources';
 import { parseM3uPlaylist } from '../../src/infrastructure/video/m3uPlaylistClient';
 import { getVerifiedIptvChannels } from '../../src/infrastructure/video/verifiedIptvChannels';
 
@@ -47,5 +47,18 @@ describe('verified curated IPTV quality', () => {
         expect(Math.min(width, height)).toBeGreaterThanOrEqual(premium ? 1080 : 720);
       }
     }
+  });
+
+  it('exposes 4K only for market playlists with a 2160p track and keeps retired lists out of discovery', () => {
+    const discovery = getCuratedPresetsByMediaKind('video');
+    const uhd = discovery.filter((preset) => preset.videoResolutions?.includes('4K'));
+    expect(uhd.map((preset) => preset.id)).toEqual(['iptv-cn-public']);
+    const china = new URL(uhd[0]!.catalogUrl);
+    const [id, stream] = getVerifiedIptvChannels(china)!.find(([, , w, h]) => w >= 3840 && h >= 2160)!;
+    const text = `#EXTM3U\n#EXTINF:-1 tvg-id="${id}",Guizhou TV (720p)\n${stream}`;
+    const catalog = parseM3uPlaylist(text, china, { query: '2160p' });
+    expect(catalog.items[0]).toMatchObject({ title: '贵州卫视', verifiedLiveResolution: '4K', remarks: '直播 · 4K · HEVC' });
+    expect(parseM3uPlaylist(text, china, { query: '720p' }).items).toHaveLength(0);
+    expect(discovery.some((preset) => preset.id === 'iptv-animation' || preset.id === 'iptv-tw-public')).toBe(false);
   });
 });

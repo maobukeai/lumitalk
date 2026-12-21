@@ -3,9 +3,9 @@ import {
   classifyVideoCategory,
   cleanVideoText,
   fetchMacCmsCatalog,
+  fetchVideoCatalogText,
   getWebDevProxyOrigin,
   parsePublicVideoHttpUrl,
-  readLimitedResponseText,
   VIDEO_REQUEST_TIMEOUT_MS,
   type MacCmsCatalogPage,
   type MacCmsCatalogParams,
@@ -13,6 +13,7 @@ import {
   type MacCmsVideo,
 } from './macCmsClient';
 import { getVerifiedIptvChannels } from './verifiedIptvChannels';
+import { getVideoResolutionTier } from './videoResolution';
 
 const M3U_PLAYLIST_PATH = /\.(?:m3u8?)$/i;
 const MEDIA_SEGMENT_PATH = /\.(?:ts|m4s|aac|key|vtt|srt)$/i;
@@ -130,6 +131,7 @@ export function parseM3uPlaylist(
   const seenCategories = new Set<string>();
   const seenStreamUrls = new Set<string>();
   const seenIds = new Set<string>();
+  const originalTitles = new Map<string, string>();
   const originBase = new URL('/', sourceUrl);
   const verifiedChannels = getVerifiedIptvChannels(sourceUrl);
 
@@ -190,14 +192,19 @@ export function parseM3uPlaylist(
     }
     seenIds.add(id);
 
-    const title = measured
+    const title = measured?.[5] ?? (measured
       ? meta.title
           .replace(/\s*\((?:\d{3,4}p|4K|HD|SD)\)$/i, '')
           .replace(/\s+(?:\d{3,4}p|4K|HD|SD)$/i, '')
           .trim() || meta.tvgId || '直播频道'
-      : meta.title;
-    const resolution = measured ? `${Math.min(measured[2], measured[3])}p` : RESOLUTION_TAG.exec(meta.title)?.[1];
-    const remarks = resolution ? `直播 · ${resolution}` : '直播';
+      : meta.title);
+    if (measured?.[5]) {
+      originalTitles.set(id, meta.title.replace(new RegExp(RESOLUTION_TAG.source, 'gi'), '').trim());
+    }
+    const verifiedLiveResolution = measured ? getVideoResolutionTier(measured[2], measured[3]) : null;
+    const resolution = verifiedLiveResolution ?? RESOLUTION_TAG.exec(meta.title)?.[1];
+    const codecLabel = verifiedLiveResolution === '4K' && measured?.[4] === 'hevc' ? ' · HEVC' : '';
+    const remarks = resolution ? `直播 · ${resolution}${codecLabel}` : '直播';
     const contentType: 'hls' | 'progressive' = PROGRESSIVE_PATH.test(streamUrl.pathname)
       ? 'progressive'
       : 'hls';
@@ -217,6 +224,7 @@ export function parseM3uPlaylist(
       area: null,
       language: null,
       isLive: true,
+      ...(verifiedLiveResolution ? { verifiedLiveResolution } : {}),
       lines: [
         {
           id: 'line-1',
@@ -242,7 +250,9 @@ export function parseM3uPlaylist(
       return false;
     }
     if (queryFilter) {
-      const haystack = `${channel.title} ${channel.category ?? ''} ${channel.remarks ?? ''}`.toLowerCase();
+      const resolutionAlias = channel.verifiedLiveResolution === '4K' ? '2160p' : '';
+      const originalTitle = originalTitles.get(channel.id) ?? '';
+      const haystack = `${channel.title} ${originalTitle} ${channel.category ?? ''} ${channel.remarks ?? ''} ${resolutionAlias}`.toLowerCase();
       if (!haystack.includes(queryFilter)) return false;
     }
     return true;
@@ -342,24 +352,16 @@ export async function fetchM3uCatalog(params: MacCmsCatalogParams): Promise<MacC
   const timeout = setTimeout(() => interrupt(new Error('直播目录请求超时，请稍后重试。')), VIDEO_REQUEST_TIMEOUT_MS);
 
   const load = async () => {
-    let response: Response;
-    try {
-      response = await (params.fetchImpl ?? fetch)(fetchTarget, {
-        method: 'GET',
-        headers: { Accept: 'application/vnd.apple.mpegurl, audio/mpegurl, text/plain, */*' },
-        credentials: 'omit',
-        redirect: proxyOrigin ? 'follow' : 'error',
-        signal: controller.signal,
-      });
-    } catch {
-      if (controller.signal.aborted) throw cancelled;
-      throw new Error('无法连接到直播源，请稍后重试。');
-    }
-    if (!response.ok) throw new Error(`直播源请求失败（HTTP ${response.status}）。`);
-    if (!isAllowedM3uResponseUrl(response.url, source.origin, proxyOrigin)) {
-      throw new Error('直播源响应跳转到了其他地址。');
-    }
-    const text = await readLimitedResponseText(response);
+    const text = await fetchVideoCatalogText({
+      url: fetchTarget,
+      fetchFn: params.fetchImpl ?? globalThis.fetch.bind(globalThis),
+      signal: controller.signal,
+      cancelledError: cancelled,
+      accept: 'application/vnd.apple.mpegurl, audio/mpegurl, text/plain, */*',
+      proxyOrigin,
+      sourceLabel: '直播源',
+      isAllowedResponseUrl: (url) => isAllowedM3uResponseUrl(url, source.origin, proxyOrigin),
+    });
     const parsed = parseM3uPlaylist(text, source, {
       page,
       query: params.query,

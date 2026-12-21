@@ -3,6 +3,7 @@ import { getCuratedVideoQuality, getVideoSourceAccess } from '../../src/applicat
 import { CURATED_VIDEO_SOURCE_PRESETS } from '../../src/content/curatedBookSources';
 import {
   clearMacCmsCategoryCache,
+  fetchMacCmsCategories,
   fetchMacCmsCatalog,
   isMacCmsCatalogUrl,
 } from '../../src/infrastructure/video/macCmsClient';
@@ -21,7 +22,7 @@ import {
   saveVideoWatchRecord,
   updateVideoSeriesPrefs,
 } from '../../src/infrastructure/video/videoWatchHistory';
-import { classifyVideoDimensions } from '../../src/infrastructure/video/videoResolution';
+import { classifyVideoDimensions, selectHdHlsLevels } from '../../src/infrastructure/video/videoResolution';
 
 const catalogUrl = 'https://catalog.example/api.php/provide/vod/?ac=list&t=7';
 const m3uCatalogUrl = 'https://iptv-org.github.io/iptv/countries/cn.m3u';
@@ -34,6 +35,23 @@ afterEach(() => {
 });
 
 describe('MacCMS video catalogs', () => {
+  it('reads only the class list for the source switcher and reuses it across category URLs', async () => {
+    const fetchImpl = vi.fn(async (_url: string) => new Response(JSON.stringify({
+      code: 1, class: [{ type_id: 4, type_name: '动漫' }, { type_id: 23, type_pid: 4, type_name: '国产动漫' }],
+    })));
+    const categories = await fetchMacCmsCategories({ catalogUrl, fetchImpl });
+    expect(categories).toEqual([
+      { id: '4', label: '动漫', adult: false },
+      { id: '23', label: '国产动漫', parentId: '4', adult: false },
+    ]);
+    expect(await fetchMacCmsCategories({ catalogUrl: catalogUrl.replace('t=7', 't=4'), fetchImpl })).toEqual(categories);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(new URL(fetchImpl.mock.calls[0]![0]).search).toBe('?ac=list&pg=1');
+    const controller = new AbortController();
+    controller.abort();
+    expect(await fetchMacCmsCategories({ catalogUrl, fetchImpl, signal: controller.signal })).toBeNull();
+  });
+
   it('recognizes an existing adult favorite by its endpoint and leaves unadapted sources as favorites', () => {
     const ready = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.videoProtocol === 'mac_cms' && preset.adult)!;
     const preview = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === 'fhzy-adult-vod')!;
@@ -83,6 +101,25 @@ describe('MacCMS video catalogs', () => {
     expect(classifyVideoDimensions(1280, 700)).toBe('sd');
     expect(classifyVideoDimensions(854, 480)).toBe('sd');
     expect(classifyVideoDimensions(0, 0)).toBe('unknown');
+  });
+
+  it('starts at the highest HLS rendition and keeps adaptive alternatives above the HD floor', () => {
+    const levels = [
+      { width: 640, height: 360 },
+      { width: 1920, height: 1080 },
+      { width: 0, height: 0 },
+      { width: 2160, height: 3840 },
+      { width: 1280, height: 720 },
+      { width: 1280, height: 640 },
+    ];
+    const selection = selectHdHlsLevels(levels)!;
+    expect(selection).toEqual({ remove: [5, 2, 0], start: 1 });
+    const retained = [...levels];
+    selection.remove.forEach((index) => retained.splice(index, 1));
+    expect(retained[selection.start]).toBe(levels[3]);
+    expect(retained).toEqual([levels[1], levels[3], levels[4]]);
+    // A media playlist may not advertise its resolution. Verify its decoded size instead.
+    expect(selectHdHlsLevels([{ width: 0, height: 0 }])).toBeNull();
   });
 
   it('grants access to verified IPTV M3U presets and custom HTTPS M3U playlists', () => {
@@ -176,7 +213,8 @@ describe('MacCMS video catalogs', () => {
     const proxyOrigin = 'http://localhost:8081';
     vi.stubGlobal('window', { location: { origin: proxyOrigin } });
 
-    const globalFetch = vi.fn(async (url: string, init?: RequestInit) => {
+    const globalFetch = vi.fn(async function (this: unknown, url: string, init?: RequestInit) {
+      expect(this).toBe(globalThis);
       const resp = Response.json({
         code: 1,
         page: 1,
@@ -320,6 +358,72 @@ describe('MacCMS video catalogs', () => {
       catalogUrl,
       fetchImpl: async () => new Response(new Uint8Array(3 * 1024 * 1024 + 1)),
     })).rejects.toThrow('大小上限');
+  });
+
+  it('retries a transient gateway failure against the same anonymous catalog URL', async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({
+      code: 1,
+      list: [{ vod_id: 502, vod_name: '重试后恢复的影片', type_name: '电影' }],
+    }));
+    fetchImpl.mockResolvedValueOnce(new Response(null, { status: 502 }));
+
+    const result = await fetchMacCmsCatalog({ catalogUrl, fetchImpl });
+    expect(result.items[0]?.title).toBe('重试后恢复的影片');
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchImpl.mock.calls[1]).toEqual(fetchImpl.mock.calls[0]);
+  });
+
+  it('returns the usable detail page when optional categories would exceed the original deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      let detailAttempts = 0;
+      const fetchImpl = vi.fn((url: string, _init?: RequestInit) => {
+        if (new URL(url).searchParams.get('ac') === 'list') return new Promise<Response>(() => {});
+        detailAttempts += 1;
+        if (detailAttempts === 1) {
+          return new Promise<Response>((resolve) => setTimeout(() => resolve(new Response(null, { status: 502 })), 5_000));
+        }
+        return new Promise<Response>((resolve) => setTimeout(() => resolve(Response.json({
+          code: 1,
+          list: [{ vod_id: 2, vod_name: '及时返回的片单', type_id: 9, type_name: '电影' }],
+        })), 6_500));
+      });
+      vi.stubGlobal('fetch', fetchImpl);
+      const check = expect(fetchMacCmsCatalog({ catalogUrl })).resolves.toMatchObject({
+        items: [{ title: '及时返回的片单' }], categories: [{ id: '9', label: '电影' }],
+      });
+
+      await vi.advanceTimersByTimeAsync(12_000);
+      await check;
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+      expect(fetchImpl.mock.calls[2]?.[1]?.signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('can reload a live playlist when its response stream is interrupted', async () => {
+    const interruptedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new TypeError('connection lost'));
+      },
+    });
+    const fetchImpl = vi.fn(async () => new Response('#EXTM3U\n#EXTINF:-1 group-title="综合",电视直播\nhttps://media.example/live.m3u8\n'));
+    fetchImpl.mockResolvedValueOnce(new Response(interruptedStream));
+
+    const result = await fetchM3uCatalog({ catalogUrl: 'https://catalog.example/channel.m3u', fetchImpl });
+    expect(result.items[0]?.title).toBe('电视直播');
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [403, {}],
+    [429, { 'Retry-After': '3' }],
+    [503, { 'Retry-After': '3' }],
+  ] as const)('honors terminal HTTP %s or upstream backoff without retrying', async (status, headers) => {
+    const fetchImpl = vi.fn(async () => new Response(null, { status, headers }));
+    await expect(fetchMacCmsCatalog({ catalogUrl, fetchImpl })).rejects.toThrow(`HTTP ${status}`);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   it('fans out parent categories with explicit type_pid when direct detail returns <= 2 items and excludes adult children', async () => {
@@ -589,6 +693,25 @@ describe('M3U IPTV playlists and unified catalog dispatch', () => {
     const vod = await fetchVideoSourceCatalog({ catalogUrl, fetchImpl: vodFetch });
     expect(vod.items[0]?.title).toBe('点播电影');
     expect(vodFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the browser fetch receiver for live playlist requests through the local relay', async () => {
+    const proxyOrigin = 'http://localhost:8091';
+    vi.stubGlobal('window', { location: { origin: proxyOrigin } });
+    const globalFetch = vi.fn(async function (this: unknown, url: string) {
+      expect(this).toBe(globalThis);
+      const response = new Response('#EXTM3U\n#EXTINF:-1 group-title="综合",直播频道\nhttps://media.example/live.m3u8\n');
+      Object.defineProperty(response, 'url', { value: url });
+      return response;
+    });
+    vi.stubGlobal('fetch', globalFetch);
+
+    const result = await fetchM3uCatalog({ catalogUrl: fixtureCatalogUrl });
+    expect(result.items[0]?.title).toBe('直播频道');
+    const request = new URL(globalFetch.mock.calls[0]![0]);
+    expect(request.origin).toBe(proxyOrigin);
+    expect(request.pathname).toBe('/__dev_opds_proxy');
+    expect(request.searchParams.get('url')).toBe(fixtureCatalogUrl);
   });
 });
 

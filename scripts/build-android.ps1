@@ -1,6 +1,6 @@
 #requires -Version 7.2
 # Use a clean checkout in a short ASCII path on Windows.
-# Produces UNSIGNED APK + AAB. No credentials are required for compilation.
+# Produces unsigned ARM64 and universal APKs plus a four-ABI AAB.
 [CmdletBinding()]
 param([ValidateRange(1,32)][int]$Workers = 5)
 Set-StrictMode -Version Latest
@@ -40,13 +40,22 @@ try {
     [IO.File]::WriteAllText($file, ($wrapper -replace 'networkTimeout=10000\b', 'networkTimeout=120000'))
     Set-Location -LiteralPath ./android
     $arguments = @(
-        ':app:assembleRelease', ':app:bundleRelease', '--console=plain', "--max-workers=$Workers",
+        '--console=plain', "--max-workers=$Workers", '-Pandroid.enableBundleCompression=true',
         '-Dorg.gradle.jvmargs=-Xmx4608m -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8',
         '-Pexpo.android.cmakeObjectPathMax=235', '-Pandroid.cmakeVersion=3.30.5'
     )
-    & .\gradlew.bat @arguments
-    if ($LASTEXITCODE -ne 0) { throw 'Android build failed.' }
-    foreach ($artifact in @('apk/release/app-release-unsigned.apk', 'bundle/release/app-release.aab')) {
+    # Both invocations write the same APK path. Keep the first output outside
+    # the Gradle task's output directory until the universal build finishes.
+    $apkDir = Join-Path $project 'android/app/build/outputs/apk/release'
+    $arm64Name = 'app-arm64-v8a-release-unsigned.apk'
+    $savedArm64 = Join-Path $project "android/app/build/$arm64Name"
+    & .\gradlew.bat ':app:assembleRelease' '-PreactNativeArchitectures=arm64-v8a' @arguments
+    if ($LASTEXITCODE -ne 0) { throw 'ARM64 APK build failed.' }
+    Copy-Item -LiteralPath (Join-Path $apkDir 'app-release-unsigned.apk') -Destination $savedArm64
+    & .\gradlew.bat ':app:assembleRelease' ':app:bundleRelease' '-PreactNativeArchitectures=armeabi-v7a,arm64-v8a,x86,x86_64' @arguments
+    if ($LASTEXITCODE -ne 0) { throw 'Universal APK and AAB build failed.' }
+    Copy-Item -LiteralPath $savedArm64 -Destination (Join-Path $apkDir $arm64Name)
+    foreach ($artifact in @("apk/release/$arm64Name", 'apk/release/app-release-unsigned.apk', 'bundle/release/app-release.aab')) {
         $artifactPath = Join-Path $project "android/app/build/outputs/$artifact"
         if (-not (Test-Path -LiteralPath $artifactPath)) { throw "Missing unsigned output $artifact" }
         Write-Output $artifactPath

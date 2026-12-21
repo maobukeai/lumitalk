@@ -2,31 +2,18 @@ import type HlsType from 'hls.js';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { colors, radius, spacing, typography } from '../../theme/tokens';
-import { classifyVideoDimensions, HD_QUALITY_ERROR } from '../../infrastructure/video/videoResolution';
+import { classifyVideoDimensions, HD_QUALITY_ERROR, selectHdHlsLevels } from '../../infrastructure/video/videoResolution';
+import type { VideoFrameResolution, VideoPlayerProps } from './videoPlayerTypes';
 
-export interface VideoPlayerProps {
-  mediaUrl: string;
-  enforceHd?: boolean;
-  type: 'hls' | 'progressive';
-  title: string;
-  posterUrl?: string | null;
-  isLive?: boolean;
-  initialPositionSec?: number;
-  playbackRate?: number;
-  skipIntroSec?: number;
-  skipOutroSec?: number;
-  aspectMode?: 'contain' | 'cover';
-  hasPrevEpisode?: boolean;
-  hasNextEpisode?: boolean;
-  onPrevEpisode?: () => void;
-  onNextEpisode?: () => void;
-  onPlaybackRateChange?: (rate: number) => void;
-  onTimeSnapshot?: (currentSec: number, durationSec: number) => void;
-  onProgress?: (currentSec: number, durationSec: number) => void;
-  onEnded?: () => void;
-  onSwitchLine?: () => void;
-  hasAlternateLines?: boolean;
-}
+export type { VideoPlayerDisplayControls, VideoPlayerProps } from './videoPlayerTypes';
+
+type VideoElement = HTMLVideoElement & {
+  webkitSupportsFullscreen?: boolean;
+  webkitEnterFullscreen?: () => void;
+  webkitPresentationMode?: 'inline' | 'fullscreen' | 'picture-in-picture';
+  webkitSupportsPresentationMode?: (mode: 'picture-in-picture') => boolean;
+  webkitSetPresentationMode?: (mode: 'inline' | 'picture-in-picture') => void;
+};
 
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 const PROGRESS_THROTTLE_MS = 3000;
@@ -90,17 +77,19 @@ function formatClock(sec: number): string {
   return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
-function isEditableElement(target: EventTarget | null): boolean {
+function hasOwnKeyboardControls({ target, key }: KeyboardEvent): boolean {
   if (!target || typeof HTMLElement === 'undefined') return false;
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
+  if (target instanceof HTMLVideoElement) return target.controls;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (target.isContentEditable) return true;
-  return Boolean(target.closest('[contenteditable="true"], [contenteditable=""]'));
+  const controlKey = key === ' ' || key === 'Enter' || key.startsWith('Arrow');
+  return controlKey && Boolean(target.closest('button, a[href], [role="button"], [role="tab"], [role="slider"]'));
 }
 
 export function VideoPlayer(props: VideoPlayerProps) {
-  return <WebPlaybackSession key={`${props.type}:${props.mediaUrl}`} {...props} />;
+  return <WebPlaybackSession key={`${props.type}:${props.mediaUrl}:${props.enforceHd === true}`} {...props} />;
 }
 
 function WebPlaybackSession({
@@ -110,16 +99,22 @@ function WebPlaybackSession({
   title,
   posterUrl,
   isLive = false,
+  autoPlay = false,
   initialPositionSec,
+  initialMuted = false,
+  initialVolume = 1,
   playbackRate,
   skipIntroSec = 0,
   skipOutroSec = 0,
   aspectMode,
+  showToolbar = true,
+  integratedControls = false,
   hasPrevEpisode = false,
   hasNextEpisode = false,
   onPrevEpisode,
   onNextEpisode,
   onPlaybackRateChange,
+  onDisplayControlsChange,
   onTimeSnapshot,
   onProgress,
   onEnded,
@@ -127,29 +122,36 @@ function WebPlaybackSession({
   hasAlternateLines = false,
 }: VideoPlayerProps) {
   const isHls = isHlsStream(mediaUrl, type);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const videoRef = useRef<VideoElement | null>(null);
   const stageRef = useRef<HTMLElement | null>(null);
 
   const [useProxy, setUseProxy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [playing, setPlaying] = useState(false);
+  const [muted, setMuted] = useState(initialMuted);
+  const [volume, setVolumeState] = useState(() => Number.isFinite(initialVolume)
+    ? Math.min(1, Math.max(0, initialVolume)) : 1);
+  const initialAudio = useRef({ muted, volume });
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [usingHlsJs, setUsingHlsJs] = useState(false);
   const [localRate, setLocalRate] = useState<number>(() => normalizeRate(playbackRate));
   const [localAspectMode, setLocalAspectMode] = useState<'contain' | 'cover'>(
     () => aspectMode ?? 'contain',
   );
-  const [pipSupported, setPipSupported] = useState(false);
   const [pipActive, setPipActive] = useState(false);
+  const [resolution, setResolution] = useState<VideoFrameResolution>();
   const [introToastText, setIntroToastText] = useState<string | null>(null);
   const [outroCountdownSec, setOutroCountdownSec] = useState<number | null>(null);
   const [outroCancelled, setOutroCancelled] = useState(false);
+  const outroCountdownActive = outroCountdownSec !== null && outroCountdownSec > 0;
 
   const onProgressRef = useRef(onProgress);
   const onTimeSnapshotRef = useRef(onTimeSnapshot);
   const onEndedRef = useRef(onEnded);
   const onNextEpisodeRef = useRef(onNextEpisode);
-  const onPrevEpisodeRef = useRef(onPrevEpisode);
+  const onPlaybackRateChangeRef = useRef(onPlaybackRateChange);
+  const autoPlayRef = useRef(autoPlay);
   const isLiveRef = useRef(isLive);
   const initialPositionRef = useRef(initialPositionSec);
   const skipIntroSecRef = useRef(skipIntroSec);
@@ -170,13 +172,29 @@ function WebPlaybackSession({
   onTimeSnapshotRef.current = onTimeSnapshot;
   onEndedRef.current = onEnded;
   onNextEpisodeRef.current = onNextEpisode;
-  onPrevEpisodeRef.current = onPrevEpisode;
+  onPlaybackRateChangeRef.current = onPlaybackRateChange;
+  autoPlayRef.current = autoPlay;
   isLiveRef.current = isLive;
+  initialPositionRef.current = initialPositionSec;
   skipIntroSecRef.current = skipIntroSec;
   skipOutroSecRef.current = skipOutroSec;
   hasNextEpisodeRef.current = hasNextEpisode;
   outroCancelledRef.current = outroCancelled;
   rateRef.current = localRate;
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.muted = initialAudio.current.muted;
+    video.volume = initialAudio.current.volume;
+    const syncAudio = () => {
+      setMuted(video.muted);
+      setVolumeState(video.volume);
+    };
+    syncAudio();
+    video.addEventListener('volumechange', syncAudio);
+    return () => video.removeEventListener('volumechange', syncAudio);
+  }, []);
 
   useEffect(() => {
     if (typeof playbackRate === 'number' && Number.isFinite(playbackRate) && playbackRate > 0) {
@@ -191,15 +209,10 @@ function WebPlaybackSession({
   }, [aspectMode]);
 
   useEffect(() => {
-    if (typeof document !== 'undefined') {
-      setPipSupported(Boolean(document.pictureInPictureEnabled));
-    }
-  }, []);
-
-  useEffect(() => {
     const video = videoRef.current;
     if (!video || isLive) return;
     try {
+      video.defaultPlaybackRate = localRate;
       video.playbackRate = localRate;
     } catch {
       // ignore unsupported rate assignment before metadata
@@ -226,6 +239,7 @@ function WebPlaybackSession({
         ? video.duration
         : lastKnownDurationRef.current;
     if (finalDur > 0) {
+      lastKnownTimeRef.current = finalDur;
       onProgressRef.current?.(finalDur, finalDur);
     }
     if (onNextEpisodeRef.current) {
@@ -296,14 +310,16 @@ function WebPlaybackSession({
 
   const videoStyle = useMemo<CSSProperties>(
     () => ({
+      position: 'relative',
+      zIndex: 1,
       width: '100%',
       height: '100%',
       display: 'block',
       visibility: enforceHd && status !== 'ready' ? 'hidden' : 'visible',
-      backgroundColor: '#0B0D10',
+      backgroundColor: posterUrl ? 'transparent' : '#0B1014',
       objectFit: localAspectMode,
     }),
-    [localAspectMode, enforceHd, status],
+    [localAspectMode, enforceHd, status, posterUrl],
   );
 
   useEffect(() => {
@@ -314,13 +330,28 @@ function WebPlaybackSession({
     let hlsInstance: HlsType | null = null;
     let networkRecoveries = 0;
     let mediaRecoveries = 0;
+    let failed = false;
     let qualityRejected = false;
     let qualityVerified = false;
+    let qualityTimeout: ReturnType<typeof setTimeout> | null = null;
+    let autoplayAttempted = false;
 
+    hasSeekedInitialRef.current = false;
     setStatus('loading');
+    setPlaying(false);
     setErrorMessage(null);
+    setResolution(undefined);
+
+    const failPlayback = (message: string) => {
+      failed = true;
+      if (qualityTimeout !== null) clearTimeout(qualityTimeout);
+      video.pause();
+      setStatus('error');
+      setErrorMessage(message);
+    };
 
     const confirmHd = (requireDimensions = false) => {
+      if (failed) return false;
       if (!enforceHd) return true;
       if (qualityRejected) return false;
       const quality = classifyVideoDimensions(video.videoWidth, video.videoHeight);
@@ -332,12 +363,11 @@ function WebPlaybackSession({
         qualityRejected = true;
         video.pause();
         hlsInstance?.stopLoad();
-        setStatus('error');
-        setErrorMessage(quality === 'sd' ? HD_QUALITY_ERROR : '暂未取得可验证的画质，请切换线路或重试。');
+        failPlayback(quality === 'sd' ? HD_QUALITY_ERROR : '暂未取得可验证的画质，请切换线路或重试。');
       }
       return false;
     };
-    const qualityTimeout = enforceHd ? setTimeout(() => {
+    qualityTimeout = enforceHd ? setTimeout(() => {
       if (!cancelled && !qualityVerified) confirmHd(true);
     }, 25_000) : null;
 
@@ -352,10 +382,12 @@ function WebPlaybackSession({
       }
       if (!hasSeekedInitialRef.current && !isLiveRef.current) {
         const duration = video.duration;
+        const resumePosition = lastKnownTimeRef.current > 0 || lastKnownDurationRef.current > 0
+          ? lastKnownTimeRef.current
+          : initialPositionRef.current;
         const initPos =
-          typeof initialPositionRef.current === 'number' &&
-          Number.isFinite(initialPositionRef.current)
-            ? Math.max(0, initialPositionRef.current)
+          typeof resumePosition === 'number' && Number.isFinite(resumePosition)
+            ? Math.max(0, resumePosition)
             : 0;
         const introSec =
           typeof skipIntroSecRef.current === 'number' && Number.isFinite(skipIntroSecRef.current)
@@ -390,27 +422,64 @@ function WebPlaybackSession({
         }
       }
       setStatus((prev) => (prev === 'error' ? prev : 'ready'));
+      if (!isLiveRef.current && Number.isFinite(video.duration) && video.duration > 0) {
+        onTimeSnapshotRef.current?.(video.currentTime, video.duration);
+      }
+    };
+
+    const recordResolution = () => {
+      const { videoWidth: width, videoHeight: height } = video;
+      if (width <= 0 || height <= 0) return;
+      setResolution((current) => current?.width === width && current.height === height ? current : { width, height });
+    };
+
+    const tryAutoplay = () => {
+      if (!autoPlayRef.current || autoplayAttempted || video.readyState < video.HAVE_FUTURE_DATA) return;
+      autoplayAttempted = true;
+      if (video.paused) void video.play().catch(() => {});
     };
 
     const handleLoadedMetadata = () => {
-      if (confirmHd()) applyInitialSeekAndRate();
+      if (!cancelled && confirmHd()) {
+        recordResolution();
+        applyInitialSeekAndRate();
+      }
     };
 
     const handleCanPlay = () => {
-      if (cancelled || !confirmHd(true)) return;
+      if (cancelled || !confirmHd()) return;
       if (!hasSeekedInitialRef.current) {
         applyInitialSeekAndRate();
       } else {
         setStatus((prev) => (prev === 'error' ? prev : 'ready'));
       }
+      recordResolution();
+      tryAutoplay();
     };
 
     const handleResize = () => {
-      if (!cancelled && enforceHd && confirmHd()) applyInitialSeekAndRate();
+      if (cancelled || !confirmHd()) return;
+      recordResolution();
+      if (enforceHd) applyInitialSeekAndRate();
+      tryAutoplay();
+    };
+
+    const handlePlay = () => {
+      if (!cancelled && !failed) setPlaying(!video.paused);
+    };
+
+    const handleSeeked = () => {
+      if (cancelled || failed || isLiveRef.current || (enforceHd && !qualityVerified) || qualityRejected) return;
+      emitProgress(true);
+    };
+
+    const handleDurationChange = () => {
+      if (cancelled || failed || isLiveRef.current || !hasSeekedInitialRef.current || !Number.isFinite(video.duration)) return;
+      onTimeSnapshotRef.current?.(video.currentTime, video.duration);
     };
 
     const handleTimeUpdate = () => {
-      if (cancelled) return;
+      if (cancelled || failed || (enforceHd && !qualityVerified) || qualityRejected || hasAutoSkippedOutroRef.current) return;
       emitProgress(false);
 
       const duration = video.duration;
@@ -419,10 +488,10 @@ function WebPlaybackSession({
 
       if (
         !isLiveRef.current &&
+        !video.paused &&
         outroSec > 0 &&
         hasNextEpisodeRef.current &&
         !outroCancelledRef.current &&
-        !hasAutoSkippedOutroRef.current &&
         Number.isFinite(duration) &&
         duration > OUTRO_MIN_DURATION_SEC &&
         Number.isFinite(current)
@@ -442,14 +511,20 @@ function WebPlaybackSession({
     };
 
     const handlePause = () => {
-      if (cancelled) return;
+      if (!cancelled) setPlaying(false);
+      if (cancelled || (enforceHd && !qualityVerified) || qualityRejected || hasAutoSkippedOutroRef.current) return;
+      if (outroCountdownActiveRef.current) {
+        outroCountdownActiveRef.current = false;
+        setOutroCountdownSec(null);
+      }
       if (video.currentTime > 0) {
         emitProgress(true);
       }
     };
 
     const handleEnded = () => {
-      if (cancelled) return;
+      if (!cancelled) setPlaying(false);
+      if (cancelled || (enforceHd && !qualityVerified) || qualityRejected || hasAutoSkippedOutroRef.current) return;
       outroCountdownActiveRef.current = false;
       setOutroCountdownSec(null);
       const finalDur =
@@ -462,13 +537,12 @@ function WebPlaybackSession({
     };
 
     const handleNativeVideoError = () => {
-      if (cancelled || hlsInstance || qualityRejected) return;
+      if (cancelled || failed || hlsInstance || qualityRejected) return;
       if (!useProxy && canProxy) {
         setUseProxy(true);
         return;
       }
-      setStatus('error');
-      setErrorMessage('视频暂时无法播放，请重试或切换其他线路。');
+      failPlayback('视频暂时无法播放，请重试或切换其他线路。');
     };
 
     const handleEnterPip = () => {
@@ -479,15 +553,31 @@ function WebPlaybackSession({
       if (!cancelled) setPipActive(false);
     };
 
+    const handleWebKitPresentationModeChange = () => {
+      if (!cancelled) setPipActive(video.webkitPresentationMode === 'picture-in-picture');
+    };
+
+    const handleRateChange = () => {
+      if (cancelled || isLiveRef.current || video.readyState < video.HAVE_METADATA || video.playbackRate === rateRef.current) return;
+      const nextRate = normalizeRate(video.playbackRate);
+      setLocalRate(nextRate);
+      onPlaybackRateChangeRef.current?.(nextRate);
+    };
+
     video.addEventListener('loadedmetadata', handleLoadedMetadata);
     video.addEventListener('canplay', handleCanPlay);
     video.addEventListener('resize', handleResize);
     video.addEventListener('timeupdate', handleTimeUpdate);
+    video.addEventListener('play', handlePlay);
+    video.addEventListener('seeked', handleSeeked);
+    video.addEventListener('durationchange', handleDurationChange);
     video.addEventListener('pause', handlePause);
     video.addEventListener('ended', handleEnded);
     video.addEventListener('error', handleNativeVideoError);
+    video.addEventListener('ratechange', handleRateChange);
     video.addEventListener('enterpictureinpicture', handleEnterPip);
     video.addEventListener('leavepictureinpicture', handleLeavePip);
+    video.addEventListener('webkitpresentationmodechanged', handleWebKitPresentationModeChange);
 
     const setupPlayback = async () => {
       if (!isHls) {
@@ -515,8 +605,7 @@ function WebPlaybackSession({
         const Hls = mod.default;
         if (!Hls || !Hls.isSupported()) {
           setUsingHlsJs(false);
-          setStatus('error');
-          setErrorMessage('当前浏览器不支持 HLS 流媒体播放。');
+          failPlayback('当前浏览器不支持 HLS 流媒体播放。');
           return;
         }
 
@@ -536,20 +625,12 @@ function WebPlaybackSession({
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (cancelled || qualityRejected) return;
           if (enforceHd) {
-            let bestIndex = -1;
-            let bestPixels = 0;
-            hls.levels.forEach(({ width, height }, index) => {
-              if (classifyVideoDimensions(width, height) === 'hd' && width * height > bestPixels) {
-                bestIndex = index;
-                bestPixels = width * height;
-              }
-            });
-            if (bestIndex >= 0) {
-              hls.startLevel = bestIndex;
-              hls.loadLevel = bestIndex;
+            const hd = selectHdHlsLevels(hls.levels);
+            if (hd) {
+              // Keep adaptive switching inside the HD variants while still starting at the best one.
+              hd.remove.forEach((index) => hls.removeLevel(index));
+              hls.startLevel = hd.start;
             }
-          } else {
-            setStatus('ready');
           }
         });
 
@@ -557,7 +638,14 @@ function WebPlaybackSession({
           if (cancelled || qualityRejected || !data.fatal) return;
 
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            if (networkRecoveries < 1) {
+            const httpStatus = data.response?.code;
+            if (httpStatus === 401 || httpStatus === 403 || httpStatus === 429 || httpStatus === 451) {
+              hls.destroy();
+              hlsInstance = null;
+              failPlayback(`视频源限制了播放请求（HTTP ${httpStatus}）。`);
+              return;
+            }
+            if (hls.levels.length && networkRecoveries < 1) {
               networkRecoveries += 1;
               hls.startLoad();
               return;
@@ -570,8 +658,7 @@ function WebPlaybackSession({
             }
             hls.destroy();
             hlsInstance = null;
-            setStatus('error');
-            setErrorMessage('视频流加载失败，可能存在网络波动或跨域限制。');
+            failPlayback('视频流加载失败，可能存在网络波动或跨域限制。');
             return;
           }
 
@@ -583,23 +670,20 @@ function WebPlaybackSession({
             }
             hls.destroy();
             hlsInstance = null;
-            setStatus('error');
-            setErrorMessage('视频解码异常，请重试或切换其他线路。');
+            failPlayback('视频解码异常，请重试或切换其他线路。');
             return;
           }
 
           hls.destroy();
           hlsInstance = null;
-          setStatus('error');
-          setErrorMessage('视频暂时无法播放，请重试或切换其他线路。');
+          failPlayback('视频暂时无法播放，请重试或切换其他线路。');
         });
 
         hls.attachMedia(video);
       } catch {
         if (!cancelled) {
           setUsingHlsJs(false);
-          setStatus('error');
-          setErrorMessage('播放器引擎初始化失败，请重试。');
+          failPlayback('播放器引擎初始化失败，请重试。');
         }
       }
     };
@@ -609,14 +693,16 @@ function WebPlaybackSession({
     return () => {
       cancelled = true;
       if (qualityTimeout !== null) clearTimeout(qualityTimeout);
-      const finalPos = Number.isFinite(video.currentTime)
-        ? video.currentTime
-        : lastKnownTimeRef.current;
       const finalDur =
         Number.isFinite(video.duration) && video.duration > 0
           ? video.duration
           : lastKnownDurationRef.current;
+      const canUseVideoPosition = (!enforceHd || qualityVerified) && !qualityRejected && !hasAutoSkippedOutroRef.current;
+      const finalPos = canUseVideoPosition && Number.isFinite(video.currentTime)
+        ? video.currentTime
+        : lastKnownTimeRef.current;
       if (finalPos > 0) {
+        lastKnownTimeRef.current = finalPos;
         onProgressRef.current?.(finalPos, finalDur);
       }
 
@@ -624,11 +710,16 @@ function WebPlaybackSession({
       video.removeEventListener('canplay', handleCanPlay);
       video.removeEventListener('resize', handleResize);
       video.removeEventListener('timeupdate', handleTimeUpdate);
+      video.removeEventListener('play', handlePlay);
+      video.removeEventListener('seeked', handleSeeked);
+      video.removeEventListener('durationchange', handleDurationChange);
       video.removeEventListener('pause', handlePause);
       video.removeEventListener('ended', handleEnded);
       video.removeEventListener('error', handleNativeVideoError);
+      video.removeEventListener('ratechange', handleRateChange);
       video.removeEventListener('enterpictureinpicture', handleEnterPip);
       video.removeEventListener('leavepictureinpicture', handleLeavePip);
+      video.removeEventListener('webkitpresentationmodechanged', handleWebKitPresentationModeChange);
 
       if (hlsInstance) {
         try {
@@ -649,81 +740,148 @@ function WebPlaybackSession({
     };
   }, [activeUrl, isHls, isLive, attempt, useProxy, canProxy, emitProgress, enforceHd]);
 
+  const enterFullscreen = useCallback(async () => {
+    const stage = stageRef.current;
+    const video = videoRef.current;
+    if (!integratedControls && document.fullscreenEnabled && typeof stage?.requestFullscreen === 'function') {
+      await stage.requestFullscreen();
+    } else if (video?.webkitSupportsFullscreen && typeof video.webkitEnterFullscreen === 'function') {
+      video.webkitEnterFullscreen();
+    } else {
+      throw new Error('Fullscreen is unavailable.');
+    }
+  }, [integratedControls]);
+
+  const handleTogglePip = useCallback(async () => {
+    const video = videoRef.current;
+    if (video && document.pictureInPictureElement === video) {
+      await document.exitPictureInPicture();
+    } else if (video && document.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function') {
+      await video.requestPictureInPicture();
+    } else if (video?.webkitSupportsPresentationMode?.('picture-in-picture') && video.webkitSetPresentationMode) {
+      video.webkitSetPresentationMode(video.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture');
+    } else {
+      throw new Error('Picture in picture is unavailable.');
+    }
+  }, []);
+
+  const [availableDisplayModes, setAvailableDisplayModes] = useState({ fullscreen: false, pip: false });
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || typeof document === 'undefined') return;
+    setAvailableDisplayModes({
+      fullscreen: (!integratedControls && document.fullscreenEnabled && typeof stageRef.current?.requestFullscreen === 'function') ||
+        (video.webkitSupportsFullscreen === true && typeof video.webkitEnterFullscreen === 'function'),
+      pip: status === 'ready' && Boolean(resolution) && !video.disablePictureInPicture && (
+        (document.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function') ||
+        (typeof video.webkitSetPresentationMode === 'function' && video.webkitSupportsPresentationMode?.('picture-in-picture') === true)
+      ),
+    });
+  }, [status, resolution, integratedControls]);
+
+  const ready = status === 'ready';
+  const togglePlayback = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || !ready) return;
+    if (enforceHd && classifyVideoDimensions(video.videoWidth, video.videoHeight) !== 'hd') return;
+    if (video.paused) void video.play().catch(() => setPlaying(false));
+    else video.pause();
+  }, [ready, enforceHd]);
+
+  const seekTo = useCallback((seconds: number) => {
+    const video = videoRef.current;
+    if (!video || !ready || isLive || !Number.isFinite(seconds)) return;
+    if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+    const target = Math.max(0, Math.min(seconds, video.duration));
+    try {
+      video.currentTime = target;
+    } catch {
+      return;
+    }
+    onTimeSnapshotRef.current?.(target, video.duration);
+  }, [ready, isLive]);
+
+  const setVolume = useCallback((level: number) => {
+    const video = videoRef.current;
+    if (!video || !Number.isFinite(level)) return;
+    video.volume = Math.max(0, Math.min(level, 1));
+    video.muted = false;
+  }, []);
+
+  const toggleMute = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.volume === 0) setVolume(1);
+    else video.muted = !video.muted;
+  }, [setVolume]);
+
+  useEffect(() => {
+    onDisplayControlsChange?.({
+      ready,
+      playing: ready && playing,
+      muted: muted || volume === 0,
+      volume,
+      togglePlayback,
+      seekTo,
+      toggleMute,
+      setVolume,
+      outroCountdownActive,
+      mediaFormat: isHls ? 'hls' : 'progressive',
+      resolution: ready ? resolution : undefined,
+      enterFullscreen: ready && availableDisplayModes.fullscreen ? enterFullscreen : undefined,
+      togglePictureInPicture: ready && availableDisplayModes.pip ? handleTogglePip : undefined,
+      pictureInPictureActive: pipActive,
+      viaProxy: useProxy,
+    });
+  }, [
+    ready, playing, muted, volume, togglePlayback, seekTo, toggleMute, setVolume, outroCountdownActive,
+    isHls, resolution, useProxy, availableDisplayModes, pipActive, enterFullscreen, handleTogglePip, onDisplayControlsChange,
+  ]);
+
+  useEffect(() => () => onDisplayControlsChange?.(null), [onDisplayControlsChange]);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (isEditableElement(event.target)) return;
+      if (hasOwnKeyboardControls(event)) return;
 
       const video = videoRef.current;
       if (!video) return;
 
       const key = event.key;
       if (key === ' ' || event.code === 'Space') {
-        if (enforceHd && classifyVideoDimensions(video.videoWidth, video.videoHeight) !== 'hd') return;
+        if (event.repeat || (video.controls && (video.ownerDocument.activeElement === video || event.composedPath().includes(video)))) return;
         event.preventDefault();
-        if (video.paused) {
-          void video.play().catch(() => {});
-        } else {
-          video.pause();
-        }
+        togglePlayback();
         return;
       }
 
-      if (key === 'ArrowLeft' && !isLiveRef.current) {
+      if ((key === 'ArrowLeft' || key === 'ArrowRight') && !isLiveRef.current) {
         event.preventDefault();
-        const next = Math.max(0, (video.currentTime || 0) - 10);
-        try {
-          video.currentTime = next;
-        } catch {
-          // ignore
-        }
+        seekTo(video.currentTime + (key === 'ArrowLeft' ? -10 : 10));
         return;
       }
 
-      if (key === 'ArrowRight' && !isLiveRef.current) {
+      if (key === 'ArrowUp' || key === 'ArrowDown') {
         event.preventDefault();
-        const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
-        const next = Math.min(dur, (video.currentTime || 0) + 10);
-        try {
-          video.currentTime = next;
-        } catch {
-          // ignore
-        }
-        return;
-      }
-
-      if (key === 'ArrowUp') {
-        event.preventDefault();
-        video.muted = false;
-        video.volume = Math.min(1, Math.round((video.volume + 0.1) * 10) / 10);
-        return;
-      }
-
-      if (key === 'ArrowDown') {
-        event.preventDefault();
-        video.volume = Math.max(0, Math.round((video.volume - 0.1) * 10) / 10);
+        setVolume(Math.round(video.volume * 10 + (key === 'ArrowUp' ? 1 : -1)) / 10);
         return;
       }
 
       if (key === 'm' || key === 'M') {
         event.preventDefault();
-        video.muted = !video.muted;
+        toggleMute();
         return;
       }
 
-      if (key === 'f' || key === 'F') {
+      if (!integratedControls && (key === 'f' || key === 'F')) {
         event.preventDefault();
         if (typeof document === 'undefined') return;
         if (document.fullscreenElement) {
           void document.exitFullscreen().catch(() => {});
         } else {
-          const targetEl = stageRef.current ?? video;
-          if (typeof targetEl.requestFullscreen === 'function') {
-            void targetEl.requestFullscreen().catch(() => {});
-          } else if (typeof video.requestFullscreen === 'function') {
-            void video.requestFullscreen().catch(() => {});
-          }
+          void enterFullscreen().catch(() => {});
         }
         return;
       }
@@ -736,7 +894,7 @@ function WebPlaybackSession({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [enforceHd]);
+  }, [integratedControls, enterFullscreen, togglePlayback, seekTo, toggleMute, setVolume]);
 
   const handleRetry = useCallback(() => {
     setUseProxy(false);
@@ -744,25 +902,13 @@ function WebPlaybackSession({
   }, []);
 
   const handleCycleRate = useCallback(() => {
-    setLocalRate((prev) => {
-      const next = getNextRate(prev);
-      onPlaybackRateChange?.(next);
-      return next;
-    });
-  }, [onPlaybackRateChange]);
+    const next = getNextRate(localRate);
+    setLocalRate(next);
+    onPlaybackRateChange?.(next);
+  }, [localRate, onPlaybackRateChange]);
 
   const handleToggleAspect = useCallback(() => {
     setLocalAspectMode((prev) => (prev === 'contain' ? 'cover' : 'contain'));
-  }, []);
-
-  const handleTogglePip = useCallback(() => {
-    const video = videoRef.current;
-    if (!video || typeof document === 'undefined' || !document.pictureInPictureEnabled) return;
-    if (document.pictureInPictureElement === video) {
-      void document.exitPictureInPicture().catch(() => {});
-    } else if (typeof video.requestPictureInPicture === 'function') {
-      void video.requestPictureInPicture().catch(() => {});
-    }
   }, []);
 
   const handleCancelOutro = useCallback(() => {
@@ -772,18 +918,50 @@ function WebPlaybackSession({
   }, []);
 
   return (
-    <View style={styles.shell}>
+    <View style={integratedControls ? styles.integratedFrame : styles.shell}>
       <View
         ref={(node) => {
           stageRef.current = node as unknown as HTMLElement | null;
         }}
-        style={styles.stage}
+        style={integratedControls ? styles.integratedFrame : styles.stage}
       >
+        {posterUrl ? (
+          <>
+            <img
+              src={posterUrl}
+              alt=""
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                transform: 'scale(1.16)',
+                filter: 'blur(34px) saturate(160%) brightness(0.58)',
+                pointerEvents: 'none',
+                zIndex: 0,
+              }}
+            />
+            <div
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                background:
+                  'radial-gradient(circle at center, rgba(6, 10, 14, 0.08) 32%, rgba(6, 10, 14, 0.58) 100%)',
+                pointerEvents: 'none',
+                zIndex: 0,
+              }}
+            />
+          </>
+        ) : null}
         <video
           ref={videoRef}
-          controls
+          controls={!integratedControls}
+          tabIndex={0}
           playsInline
-          preload="metadata"
+          preload={integratedControls && autoPlay ? 'auto' : 'metadata'}
           poster={posterUrl || undefined}
           crossOrigin={useAnonymousCors ? 'anonymous' : undefined}
           aria-label={title}
@@ -796,7 +974,7 @@ function WebPlaybackSession({
           </View>
         ) : null}
 
-        {outroCountdownSec !== null && outroCountdownSec > 0 ? (
+        {outroCountdownActive ? (
           <View style={styles.outroCard}>
             <Text style={styles.outroText}>
               {`即将跳过片尾 · ${outroCountdownSec}s 后播下一集`}
@@ -860,7 +1038,7 @@ function WebPlaybackSession({
         )}
       </View>
 
-      <View style={styles.toolbar}>
+      {showToolbar && !integratedControls && <View style={styles.toolbar}>
         <View style={styles.toolbarLeft}>
           {isLive ? (
             <View style={styles.liveBadge}>
@@ -923,23 +1101,30 @@ function WebPlaybackSession({
               {localAspectMode === 'contain' ? '适应' : '铺满'}
             </Text>
           </Pressable>
-          {pipSupported ? (
+          {availableDisplayModes.pip ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={pipActive ? '退出画中画' : '开启画中画'}
-              onPress={handleTogglePip}
+              onPress={() => { void handleTogglePip().catch(() => {}); }}
               style={[styles.toolPill, pipActive && styles.toolPillActive]}
             >
               <Text style={styles.toolPillText}>{pipActive ? '退出PiP' : '画中画'}</Text>
             </Pressable>
           ) : null}
         </View>
-      </View>
+      </View>}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  integratedFrame: {
+    width: '100%',
+    height: '100%',
+    backgroundColor: '#0B0D10',
+    overflow: 'hidden',
+    position: 'relative',
+  },
   shell: {
     width: '100%',
     backgroundColor: '#0B0D10',

@@ -12,6 +12,7 @@ import Svg, { Line, Path, Polygon, Rect } from 'react-native-svg';
 import { radius } from '../theme/tokens';
 import { SoundWaveIcon } from './Icons';
 import { useReduceMotion, useResponsiveLayout } from './ScreenShell';
+import { FROSTED_GLASS_THEMES, getFrostedSurfaceStyle } from './reader/frostedGlass';
 
 export type AudiobookPlaybackState = 'idle' | 'playing' | 'paused';
 export type AudiobookRate = import('../platform/bookReaderTts').BookReaderTtsRate;
@@ -64,47 +65,47 @@ interface BarPalette {
 }
 
 const DAY_PALETTE: BarPalette = {
-  containerBg: '#FFFEFA',
-  containerBorder: '#E5DDD0',
-  textPrimary: '#24211E',
-  textSecondary: '#66736A',
-  textMuted: '#8F877D',
-  accent: '#20644E',
-  accentSolid: '#20644E',
-  accentSolidPressed: '#164B3A',
-  accentSoft: '#EAF4EE',
-  accentBorder: '#C7DFD3',
+  containerBg: 'rgba(253, 251, 247, 0.82)',
+  containerBorder: 'rgba(24, 52, 40, 0.12)',
+  textPrimary: '#172720',
+  textSecondary: '#4B5E55',
+  textMuted: '#667A71',
+  accent: '#1B7655',
+  accentSolid: '#1B7655',
+  accentSolidPressed: '#145C42',
+  accentSoft: 'rgba(27, 118, 85, 0.12)',
+  accentBorder: 'rgba(27, 118, 85, 0.35)',
   orange: '#DB570E',
-  trackBg: '#EAE2D6',
-  pillBg: '#FBF8F3',
-  pillBorder: '#E5DDD0',
-  pillPressed: '#EFE7DA',
-  transportBg: '#F6F1E8',
-  transportPressed: '#EAE0D2',
-  closeBg: '#F6F1E8',
-  closePressed: '#EAE0D2',
+  trackBg: 'rgba(24, 52, 40, 0.11)',
+  pillBg: 'rgba(255, 255, 255, 0.68)',
+  pillBorder: 'rgba(24, 52, 40, 0.11)',
+  pillPressed: 'rgba(255, 255, 255, 0.90)',
+  transportBg: 'rgba(255, 255, 255, 0.64)',
+  transportPressed: 'rgba(255, 255, 255, 0.88)',
+  closeBg: 'rgba(255, 255, 255, 0.64)',
+  closePressed: 'rgba(255, 255, 255, 0.88)',
 };
 
 const NIGHT_PALETTE: BarPalette = {
-  containerBg: '#232B29',
-  containerBorder: '#3C4742',
-  textPrimary: '#E4DFD1',
-  textSecondary: '#B3BAAC',
-  textMuted: '#899488',
-  accent: '#87C2AA',
-  accentSolid: '#2F6A55',
-  accentSolidPressed: '#255544',
-  accentSoft: 'rgba(135, 194, 170, 0.16)',
-  accentBorder: 'rgba(135, 194, 170, 0.34)',
+  containerBg: 'rgba(20, 26, 32, 0.84)',
+  containerBorder: 'rgba(255, 255, 255, 0.13)',
+  textPrimary: '#F2F7F5',
+  textSecondary: '#C6D3CD',
+  textMuted: '#8FA098',
+  accent: '#5CE0AE',
+  accentSolid: '#2EA478',
+  accentSolidPressed: '#22835F',
+  accentSoft: 'rgba(46, 164, 120, 0.20)',
+  accentBorder: 'rgba(92, 224, 174, 0.42)',
   orange: '#F09658',
-  trackBg: '#37423D',
-  pillBg: '#2C3633',
-  pillBorder: '#3E4B45',
-  pillPressed: '#36433E',
-  transportBg: '#2C3633',
-  transportPressed: '#37443F',
-  closeBg: '#2C3633',
-  closePressed: '#37443F',
+  trackBg: 'rgba(255, 255, 255, 0.14)',
+  pillBg: 'rgba(255, 255, 255, 0.08)',
+  pillBorder: 'rgba(255, 255, 255, 0.12)',
+  pillPressed: 'rgba(255, 255, 255, 0.16)',
+  transportBg: 'rgba(255, 255, 255, 0.08)',
+  transportPressed: 'rgba(255, 255, 255, 0.16)',
+  closeBg: 'rgba(255, 255, 255, 0.08)',
+  closePressed: 'rgba(255, 255, 255, 0.16)',
 };
 
 function PlayIcon({
@@ -393,15 +394,16 @@ export function AudiobookBar({
         styles.capsule,
         isWide && styles.capsuleWide,
         isCompact && styles.capsuleCompact,
+        getFrostedSurfaceStyle(
+          nightMode ? FROSTED_GLASS_THEMES.dark : FROSTED_GLASS_THEMES.paper,
+          'pill',
+          Platform.OS === 'web'
+        ) as object,
         {
-          backgroundColor: palette.containerBg,
           borderColor: palette.containerBorder,
           opacity,
           transform: [{ translateY }],
         },
-        Platform.OS === 'web'
-          ? ({ backdropFilter: 'blur(14px)' } as Record<string, unknown>)
-          : null,
       ]}
     >
       {/* 顶部细进度条 */}

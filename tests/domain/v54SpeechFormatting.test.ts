@@ -228,6 +228,7 @@ describe('v5.4 LocalEndpointConfigStore 与 SettingsUseCases 持久化合并', (
       voiceEndpointId: null,
       allowUserNoteInVoiceTools: false,
       geminiVoiceName: 'Aoede',
+      geminiLiveVoiceId: 'Sulafat',
       autoMatchRoleVoice: false,
       localTtsVoiceId: null,
       ttsRate: 1.0,

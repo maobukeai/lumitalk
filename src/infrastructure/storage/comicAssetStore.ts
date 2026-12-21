@@ -80,7 +80,7 @@ function toCleanArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-function bytesToBase64DataUri(bytes: Uint8Array, mimeType: string): string {
+export function bytesToBase64DataUri(bytes: Uint8Array, mimeType: string): string {
   const alphabet =
     'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   let out = '';

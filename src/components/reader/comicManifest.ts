@@ -72,7 +72,7 @@ export const DEFAULT_COMIC_READER_PREFS: ComicReaderPrefs = {
   direction: 'rtl',
   fit: 'contain',
   coverAlone: true,
-  canvasTheme: 'dark',
+  canvasTheme: 'paper',
   webtoonMaxWidth: 820,
   dataSaver: false,
 };
@@ -713,7 +713,7 @@ export function resolveMangaDexChapterPagesCached(params: {
   const requestPromise = params
     .resolver({ chapterId: cleanId, dataSaver: params.dataSaver })
     .then((pages) => {
-      if (Array.isArray(pages) && pages.length > 0) {
+      if (Array.isArray(pages) && pages.length > 0 && mangaDexChapterInFlight.get(key) === requestPromise) {
         setCachedMangaDexChapterPages(cleanId, params.dataSaver, pages, params.now ?? Date.now());
       }
       return pages;

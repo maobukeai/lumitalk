@@ -1,64 +1,87 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
+  type ScrollView,
 } from 'react-native';
 import {
+  getComicQuickStartPresets,
   getCuratedPresetsByMediaKind,
+  getSourceCatalogKey,
+  getSourceDisplayName,
   groupCuratedPresets,
   isAdultCuratedSource,
   isUnavailableCuratedSource,
   matchesCuratedSourceQuery,
   resolveSourceMediaKind,
   type CuratedSourcePreset,
+  type VideoSourceResolution,
 } from '../../content/curatedBookSources';
-import { getCuratedVideoQuality, getVideoSourceAccess } from '../../application/videoSourceAccess';
+import { getCuratedVideoQuality, getCuratedVideoResolutions, getVideoSourceAccess } from '../../application/videoSourceAccess';
+import { VIDEO_SECTION_LABELS, type VideoSourceSection } from '../../application/videoSourceSections';
+import type { MacCmsCategory } from '../../infrastructure/video/macCmsClient';
 import type { BookSourceConfig } from '../../domain/types';
-import { CheckIcon, PlusIcon, SearchIcon, SettingsIcon, ShieldIcon } from '../Icons';
-import { SheetModal } from '../ScreenShell';
+import { CheckIcon, ChevronIcon, PlusIcon, SettingsIcon, SparkIcon } from '../Icons';
+import { SheetModal, useReduceMotion } from '../ScreenShell';
+import { SourceMarketFilters, type SourceMarketFilter, type SourceMarketResolution } from './SourceMarketFilters';
+import { useVideoSourceSections } from './useVideoSourceSections';
 
 const INK_GREEN = '#195E47';
 const INK_GREEN_SOFT = '#E8F4EF';
 const COMIC_SLATE = '#1C262B';
 const WARM_ORANGE_SOFT = '#FFF2E6';
 const ADULT_RED = '#A83227';
-const ADULT_SOFT = '#FCECE8';
 const CARD_BORDER = 'rgba(25, 74, 59, 0.09)';
 const DAWN_INK = '#1B211E';
 const DAWN_MUTED = '#5C6661';
 const DAWN_SUBTLE = '#6E7873';
 
 type StoreMarketChannel = 'book' | 'comic' | 'video';
+type SwitchFilter = 'all' | VideoSourceSection;
+const VIDEO_TABS: SwitchFilter[] = ['all', 'vod', 'anime', 'variety', 'live', 'adult'];
+const RESOLUTIONS: readonly VideoSourceResolution[] = ['4K', '1080p', '720p'];
 
-type MarketFilterTab =
-  | 'all'
-  | 'ready'
-  | 'added'
-  | 'template'
-  | 'adult'
-  | 'video_vod'
-  | 'video_live';
+function ResolutionBadge({ resolutions }: { resolutions: readonly VideoSourceResolution[] }) {
+  const value = RESOLUTIONS.filter((resolution) => resolutions.includes(resolution)).join(' / ');
+  return (
+    <View style={styles.resolutionBadge}>
+      <Text style={styles.resolutionText} numberOfLines={1}>{value}</Text>
+    </View>
+  );
+}
 
-function normalizeUrlKey(url: string | undefined): string {
-  return (url ?? '').trim().replace(/\/+$/, '').toLowerCase();
+function PremiumBadge({ sparkle }: { sparkle?: Animated.Value }) {
+  const icon = <SparkIcon size={13} color="#916018" strokeWidth={1.9} />;
+  return (
+    <View style={styles.premiumBadge}>
+      {sparkle ? <Animated.View style={{ transform: [{ scale: sparkle }] }}>{icon}</Animated.View> : icon}
+      <Text style={styles.premiumText}>优质</Text>
+    </View>
+  );
 }
 
 export interface SourceMarketSheetProps {
   visible: boolean;
   onClose: () => void;
+  mode?: 'discover' | 'switch';
+  initialFilter?: SourceMarketFilter;
   /** Preferred 3-channel prop (`'book' | 'comic' | 'video'`) */
   channel?: StoreMarketChannel;
   /** Legacy alias kept for full backward compatibility */
   mediaKind?: StoreMarketChannel;
   existingSources: readonly BookSourceConfig[];
+  switchableSources?: readonly BookSourceConfig[];
   activeSourceId?: string | null;
-  onSelectSource: (sourceId: string) => void;
+  videoCategories?: ReadonlyMap<string, readonly MacCmsCategory[]>;
+  activeVideoCategoryId?: string | null;
+  onSelectSource: (sourceId: string, categoryId?: string | null) => void;
   onAddPreset: (preset: CuratedSourcePreset) => void | Promise<void>;
+  onDiscover?: () => void;
   onOpenSourceManager?: () => void;
   addingPresetId?: string | null;
   testID?: string;
@@ -71,12 +94,18 @@ export interface SourceMarketSheetProps {
 export function SourceMarketSheet({
   visible,
   onClose,
+  mode = 'discover',
+  initialFilter,
   channel,
   mediaKind,
   existingSources,
+  switchableSources,
   activeSourceId,
+  videoCategories,
+  activeVideoCategoryId,
   onSelectSource,
   onAddPreset,
+  onDiscover,
   onOpenSourceManager,
   addingPresetId,
   testID,
@@ -85,17 +114,46 @@ export function SourceMarketSheet({
   const isComic = activeChannel === 'comic';
   const isVideo = activeChannel === 'video';
   const isDarkAccent = isComic || isVideo;
+  const isSwitchMode = mode === 'switch';
+  const videoSwitch = isVideo && isSwitchMode;
+  const videoDiscovery = isVideo && !isSwitchMode;
 
   const [query, setQuery] = useState('');
-  const [filterTab, setFilterTab] = useState<MarketFilterTab>('all');
+  const [filterTab, setFilterTab] = useState<SourceMarketFilter>('all');
+  const [resolution, setResolution] = useState<SourceMarketResolution>('all');
+  const [section, setSection] = useState<SwitchFilter>('all');
   const [localAddingId, setLocalAddingId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<{ message: string; presetId: string } | null>(null);
+  const resultsScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const reduceMotion = useReduceMotion();
+  const sparkle = useRef(new Animated.Value(1)).current;
+  const animatedPremiumId = useRef<string | null>(null);
 
   useEffect(() => {
     setFilterTab('all');
+    setResolution('all');
+    setSection('all');
     setQuery('');
     setActionError(null);
-  }, [activeChannel]);
+  }, [activeChannel, mode]);
+  useEffect(() => {
+    if (visible && !isSwitchMode && initialFilter) {
+      setFilterTab(initialFilter);
+      setResolution('all');
+      setQuery('');
+    }
+  }, [initialFilter, isSwitchMode, visible]);
+  useEffect(() => {
+    if (!visible) {
+      setActionError(null);
+      setResolution('all');
+      setSection('all');
+      if (isSwitchMode) setQuery('');
+    }
+  }, [visible, isSwitchMode]);
+  useEffect(() => {
+    resultsScroll.current?.scrollTo({ y: 0, animated: false });
+  }, [query, filterTab, resolution, section, activeChannel, mode]);
 
   const channelExistingSources = useMemo(
     () => existingSources.filter((src) =>
@@ -109,51 +167,86 @@ export function SourceMarketSheet({
   const existingByUrl = useMemo(() => {
     const map = new Map<string, BookSourceConfig>();
     for (const src of channelExistingSources) {
-      map.set(normalizeUrlKey(src.catalogUrl), src);
+      map.set(getSourceCatalogKey(src), src);
     }
     return map;
   }, [channelExistingSources]);
 
+  const comicQuickStart = useMemo(() => isComic ? getComicQuickStartPresets() : [], [isComic]);
   const rawPresets = useMemo(() => getCuratedPresetsByMediaKind(activeChannel), [activeChannel]);
-
-  const videoVodCount = useMemo(
-    () =>
-      isVideo
-        ? rawPresets.filter((p) => p.categoryId === 'video_cn_vod').length
-        : 0,
-    [isVideo, rawPresets]
+  const groups = useMemo(() => groupCuratedPresets(rawPresets), [rawPresets]);
+  const presetsByUrl = useMemo(() => new Map(rawPresets.map((preset) => [getSourceCatalogKey(preset), preset])), [rawPresets]);
+  const resolutionChoices = useMemo(
+    () => RESOLUTIONS.filter((item) => rawPresets.some((preset) => preset.videoResolutions?.includes(item))),
+    [rawPresets],
   );
-  const videoLiveCount = useMemo(
-    () =>
-      isVideo
-        ? rawPresets.filter((p) => p.categoryId === 'video_live_tv').length
-        : 0,
-    [isVideo, rawPresets]
-  );
-  const adultCount = useMemo(
-    () => rawPresets.filter((preset) => preset.adult).length,
-    [rawPresets]
-  );
+  const normalizedQuery = query.trim().normalize('NFKC').toLowerCase();
+  const queryTerms = normalizedQuery.split(/\s+/);
+  const candidateSources = isSwitchMode ? switchableSources ?? channelExistingSources : channelExistingSources;
+  const { sections, loading, partial } = useVideoSourceSections(visible && videoSwitch, candidateSources, videoCategories);
+  const hasAdult = videoSwitch && [...sections.values()].some((targets) => targets.some((entry) => entry.section === 'adult'));
+  const checkingGenre = videoSwitch && (section === 'anime' || section === 'variety');
+  const shownExistingSources = candidateSources.filter((source) => {
+    const preset = presetsByUrl.get(getSourceCatalogKey(source));
+    if (videoDiscovery && resolution !== 'all' && !getCuratedVideoResolutions(source)?.includes(resolution)) return false;
+    if (!isSwitchMode && filterTab !== 'added') {
+      return filterTab === 'all' && !normalizedQuery && source.id === activeSourceId && !preset;
+    }
+    const targets = sections.get(source.id);
+    if (videoSwitch && section !== 'all' && !targets?.some((target) => target.section === section)) return false;
+    const tags = targets?.map((target) => [VIDEO_SECTION_LABELS[target.section], target.label].join(' ')).join(' ') ?? '';
+    const resolutions = isVideo ? getCuratedVideoResolutions(source)?.join(' ') ?? '' : '';
+    const searchable = `${getSourceDisplayName(source)} ${source.name} ${source.catalogUrl} ${tags} ${resolutions}`.normalize('NFKC').toLowerCase();
+    return queryTerms.every((term) => searchable.includes(term)) ||
+      (!isSwitchMode && Boolean(preset && matchesCuratedSourceQuery(preset, query)));
+  });
+  if (isSwitchMode) {
+    shownExistingSources.sort((left, right) =>
+      Number(right.id === activeSourceId) - Number(left.id === activeSourceId));
+  }
 
   const filteredGroups = useMemo(() => {
-    const matched = rawPresets.filter((preset) => {
-      if (filterTab === 'adult' && !preset.adult) return false;
-      if (filterTab === 'ready' && preset.adapterStatus !== 'ready') return false;
-      if (filterTab === 'added' && !existingByUrl.has(normalizeUrlKey(preset.catalogUrl))) return false;
-      if (filterTab === 'template' && preset.adapterStatus !== 'template') return false;
-      if (filterTab === 'video_vod' && preset.categoryId !== 'video_cn_vod') return false;
-      if (filterTab === 'video_live' && preset.categoryId !== 'video_live_tv') return false;
-      return matchesCuratedSourceQuery(preset, query);
-    });
+    if (isSwitchMode || filterTab === 'added') return [];
+    const matched = rawPresets.filter((preset) =>
+      (filterTab === 'all' || preset.categoryId === filterTab) &&
+      (!videoDiscovery || resolution === 'all' || preset.videoResolutions?.includes(resolution)) &&
+      matchesCuratedSourceQuery(preset, query)
+    );
     return groupCuratedPresets(matched);
-  }, [rawPresets, existingByUrl, filterTab, query]);
+  }, [rawPresets, filterTab, resolution, query, isSwitchMode, videoDiscovery]);
 
-  const readyCount = useMemo(
-    () => rawPresets.filter((p) => p.adapterStatus === 'ready').length,
-    [rawPresets]
-  );
+  const firstPremiumId = filteredGroups.flatMap((group) => group.items)
+    .find((preset) => preset.videoQuality === 'premium')?.id;
+  const sparkleId = animatedPremiumId.current ?? firstPremiumId;
+  useEffect(() => {
+    if (!visible || !videoDiscovery) {
+      animatedPremiumId.current = null;
+      sparkle.setValue(1);
+    }
+  }, [visible, videoDiscovery, sparkle]);
+  useEffect(() => {
+    if (!visible || !videoDiscovery || !firstPremiumId || reduceMotion || animatedPremiumId.current) return;
+    animatedPremiumId.current = firstPremiumId;
+    const useNativeDriver = Platform.OS !== 'web';
+    const animation = Animated.sequence([
+      Animated.delay(420),
+      Animated.timing(sparkle, { toValue: 1.28, duration: 230, useNativeDriver, isInteraction: false }),
+      Animated.timing(sparkle, { toValue: 1, duration: 390, useNativeDriver, isInteraction: false }),
+    ]);
+    animation.start();
+    return () => {
+      animation.stop();
+      sparkle.setValue(1);
+    };
+  }, [visible, videoDiscovery, firstPremiumId, reduceMotion, sparkle]);
 
   const effectiveAddingId = addingPresetId ?? localAddingId;
+  const failedPreset = actionError ? rawPresets.find((preset) => preset.id === actionError.presetId) : undefined;
+  const alternative = failedPreset && !failedPreset.adult
+    ? comicQuickStart.find((preset) =>
+      preset.id !== failedPreset.id &&
+      (activeSourceId == null || existingByUrl.get(getSourceCatalogKey(preset))?.id !== activeSourceId))
+    : undefined;
 
   const handleAddPreset = async (preset: CuratedSourcePreset) => {
     if (effectiveAddingId) return;
@@ -166,32 +259,26 @@ export function SourceMarketSheet({
         err instanceof Error && err.message.trim()
           ? err.message
           : '添加源失败，请稍后重试或前往书源管理手动配置。';
-      setActionError(message);
+      setActionError({ message, presetId: preset.id });
     } finally {
       setLocalAddingId(null);
     }
   };
 
-  const tabs: readonly { key: MarketFilterTab; label: string }[] = isVideo
-    ? [
-        { key: 'all', label: `全部 (${rawPresets.length})` },
-        { key: 'video_vod', label: `电影剧集 (${videoVodCount})` },
-        { key: 'video_live', label: `直播频道 (${videoLiveCount})` },
-        { key: 'added', label: `可切换 (${channelExistingSources.length})` },
-        { key: 'adult', label: `成人 18+ (${adultCount})` },
-      ]
-    : [
-        { key: 'all', label: `全部 (${rawPresets.length})` },
-        { key: 'adult', label: `成人 18+ (${adultCount})` },
-        { key: 'ready', label: `立即可用 (${readyCount})` },
-        { key: 'added', label: `可切换 (${channelExistingSources.length})` },
-        { key: 'template', label: '自建模板' },
-      ];
-
   const sourceNoun = isVideo ? '片源' : isComic ? '漫源' : '书源';
-  const countUnit = isVideo ? '条影片' : isComic ? '部漫画' : '本书';
+  const countUnit = isVideo ? '条影片' : '本书';
 
-  const footerNode = onOpenSourceManager ? (
+  const discoverFooter = onDiscover ? (
+    <Pressable
+      onPress={onDiscover}
+      accessibilityRole="button"
+      style={({ pressed }) => [styles.footerBtn, pressed && { opacity: 0.78 }]}
+    >
+      <PlusIcon size={15} color={INK_GREEN} strokeWidth={1.9} />
+      <Text style={styles.footerBtnText}>{`发现新${sourceNoun}`}</Text>
+    </Pressable>
+  ) : undefined;
+  const managementFooter = onOpenSourceManager ? (
     <Pressable
       onPress={() => {
         onClose();
@@ -208,9 +295,9 @@ export function SourceMarketSheet({
     </Pressable>
   ) : undefined;
 
-  const modalTitle = isVideo ? '发现片源' : isComic ? '发现漫源' : '发现书源';
-  const modalSubtitle = isVideo
-    ? '精选点播与直播按实测筛选，优质来源另有标记'
+  const modalTitle = `${isSwitchMode ? '切换' : '发现'}${sourceNoun}`;
+  const discoverSubtitle = isVideo
+    ? '画质标记来自抽测，实际以播放线路为准'
     : isComic
     ? '精选可直接阅读的简体与繁体中文漫画源'
     : '一键启用已适配的 OPDS / 精选书库源，或快速切换当前书城目录';
@@ -220,110 +307,157 @@ export function SourceMarketSheet({
       visible={visible}
       onClose={onClose}
       title={modalTitle}
-      subtitle={modalSubtitle}
-      footer={footerNode}
+      subtitle={isSwitchMode ? undefined : discoverSubtitle}
+      footer={isSwitchMode ? discoverFooter : managementFooter}
       maxHeightRatio={0.86}
+      keepHeightOnFilter={isVideo}
+      scrollRef={resultsScroll}
       testID={testID}
-    >
-      <View style={styles.body}>
-        {/* Search Input */}
-        <View style={styles.searchBox}>
-          <SearchIcon size={15} color={DAWN_SUBTLE} strokeWidth={2} />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder={
-              isVideo
-                ? '搜索片源名称、频道或协议…'
-                : isComic
-                ? '搜索漫源名称、语言或协议…'
-                : '搜索书源名称、分类或协议…'
-            }
-            placeholderTextColor="#8B948F"
-            style={styles.searchInput}
-            returnKeyType="search"
-            autoCapitalize="none"
-            autoCorrect={false}
+      toolbar={
+        <View style={styles.marketToolbar}>
+          <SourceMarketFilters
+            query={query}
+            onChangeQuery={setQuery}
+            searchLabel={isSwitchMode ? `搜索已添加的${sourceNoun}` : videoDiscovery ? '搜索片源名或画质' : `搜索${sourceNoun}`}
+            filter={filterTab}
+            onChangeFilter={setFilterTab}
+            groups={groups}
+            addedCount={channelExistingSources.length}
+            showCounts={!isComic && !isVideo}
+            showCategories={!isSwitchMode}
+            resolutionFilter={videoDiscovery ? {
+              value: resolution,
+              choices: resolutionChoices,
+              onChange: setResolution,
+            } : undefined}
           />
-          {query.length > 0 ? (
-            <Pressable
-              onPress={() => setQuery('')}
-              accessibilityRole="button"
-              accessibilityLabel="清空搜索"
-              hitSlop={6}
-            >
-              <Text style={styles.clearText}>清空</Text>
-            </Pressable>
+          {videoSwitch && (
+            <View style={styles.videoTabs} accessibilityRole="tablist" accessibilityLabel="片源分类">
+              {VIDEO_TABS.map((key) => {
+                if (key === 'adult' && !hasAdult) return null;
+                const selected = section === key;
+                const label = key === 'all' ? '全部' : VIDEO_SECTION_LABELS[key];
+                return (
+                  <Pressable key={key} accessibilityRole="tab" accessibilityLabel={label}
+                    accessibilityState={{ selected }} onPress={() => setSection(key)}
+                    style={({ pressed }) => [styles.videoTab, selected && styles.videoTabSelected, pressed && { opacity: 0.75 }]}>
+                    <Text numberOfLines={1} style={[styles.videoTabText, selected && styles.videoTabTextSelected]}>{label}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
+          {!isSwitchMode && actionError && failedPreset ? (
+            <View style={styles.errorBanner}>
+              <Text accessibilityRole="alert" style={styles.errorBannerText} numberOfLines={3}>
+                {failedPreset.name} · {actionError.message}
+              </Text>
+              <View style={styles.errorActions}>
+                <Pressable accessibilityRole="button" disabled={Boolean(effectiveAddingId)} onPress={() => void handleAddPreset(failedPreset)}>
+                  <Text style={styles.alternativeLink}>重试连接</Text>
+                </Pressable>
+                {alternative ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={Boolean(effectiveAddingId)}
+                    onPress={() => {
+                      const existing = existingByUrl.get(getSourceCatalogKey(alternative));
+                      if (existing) {
+                        onSelectSource(existing.id);
+                        onClose();
+                      } else void handleAddPreset(alternative);
+                    }}
+                  >
+                    <Text style={styles.alternativeLink}>改用{alternative.name}</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
           ) : null}
         </View>
-
-        {/* Filter Chips */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterRow}
-        >
-          {tabs.map((tab) => {
-            const active = filterTab === tab.key;
-            const isAdultTab = tab.key === 'adult';
-            return (
-              <Pressable
-                key={tab.key}
-                onPress={() => setFilterTab(tab.key)}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                style={({ pressed }) => [
-                  styles.filterTab,
-                  active &&
-                    (isAdultTab
-                      ? styles.filterTabActiveAdult
-                      : isDarkAccent
-                      ? styles.filterTabActiveComic
-                      : styles.filterTabActiveBook),
-                  pressed && { opacity: 0.78 },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.filterTabText,
-                    active && styles.filterTabTextActive,
-                  ]}
-                >
-                  {tab.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-
-        {filterTab === 'adult' ? (
-          <View style={styles.adultNoticeBanner} accessibilityRole="alert">
-            <ShieldIcon size={15} color={ADULT_RED} strokeWidth={2} />
-            <Text style={styles.adultNoticeText}>
-              此分类包含成人内容，仅供 18 岁及以上用户使用。
-            </Text>
-          </View>
-        ) : null}
-
-        {actionError ? (
-          <View style={styles.errorBanner} accessibilityRole="alert">
-            <Text style={styles.errorBannerText}>{actionError}</Text>
-          </View>
-        ) : null}
-
+      }
+    >
+      <View style={styles.body}>
         {/* Existing sources quick switcher */}
-        {channelExistingSources.length > 0 &&
-        filterTab !== 'template' &&
-        filterTab !== 'adult' && query.trim().length === 0 ? (
+        {shownExistingSources.length > 0 ? (
           <View style={styles.sectionBlock}>
-            <Text style={styles.groupHeading}>已添加的{sourceNoun}</Text>
+            {!isSwitchMode ? (
+              <Text style={styles.groupHeading}>{filterTab === 'added' ? `已添加的${sourceNoun}` : `当前${sourceNoun}`}</Text>
+            ) : null}
             <View style={styles.existingList}>
-              {channelExistingSources.map((src) => {
+              {shownExistingSources.map((src) => {
                 const isActive = src.id === activeSourceId;
+                const sourceName = getSourceDisplayName(src);
                 const quality = isVideo ? getCuratedVideoQuality(src) : undefined;
+                const resolutions = isVideo ? getCuratedVideoResolutions(src) : undefined;
+                const targets = sections.get(src.id);
                 const isAdult = isVideo
-                  ? getVideoSourceAccess(src).adult
+                  ? getVideoSourceAccess(src).adult || targets?.some((item) => item.section === 'adult')
                   : isAdultCuratedSource(src);
+                const target = targets?.find((entry) => entry.section === section);
+                const current = isActive && (!target || target.categoryId === (activeVideoCategoryId ?? null));
+                const labels = targets?.map(({ section }) => VIDEO_SECTION_LABELS[section]).join(' · ');
+                const sourceHint = [
+                  labels,
+                  quality === 'premium' ? '优质片源' : undefined,
+                  resolutions?.length ? `抽测画质 ${resolutions.join('、')}` : undefined,
+                ].filter(Boolean).join('，') || undefined;
+                const selectSource = () => {
+                  onSelectSource(src.id, target?.categoryId);
+                  onClose();
+                };
+                const titleRow = (
+                  <View style={styles.existingTitleRow}>
+                    <Text style={styles.existingName} numberOfLines={isSwitchMode ? 2 : 1}>
+                      {sourceName}
+                    </Text>
+                    {isAdult ? (
+                      <View style={styles.adultPill}>
+                        <Text style={styles.adultPillText}>18+</Text>
+                      </View>
+                    ) : null}
+                    {quality === 'premium' ? (
+                      <PremiumBadge />
+                    ) : quality && !resolutions?.length ? (
+                      <View style={styles.tagPill}>
+                        <Text style={styles.tagPillText}>高清</Text>
+                      </View>
+                    ) : null}
+                    {resolutions?.length ? <ResolutionBadge resolutions={resolutions} /> : null}
+                  </View>
+                );
+                if (isSwitchMode) {
+                  return (
+                    <Pressable
+                      key={src.id}
+                      onPress={selectSource}
+                      disabled={current}
+                      accessibilityRole="button"
+                      accessibilityState={{ disabled: current, selected: current }}
+                      accessibilityLabel={`${current ? '当前使用' : '切换到'} ${sourceName}${isAdult ? '，18+' : ''}${target && !isAdult ? '，' + VIDEO_SECTION_LABELS[target.section] : ''}`}
+                      accessibilityHint={sourceHint}
+                      style={({ pressed }) => [
+                        styles.existingCard,
+                        styles.switchOptionCard,
+                        current && styles.existingCardActive,
+                        pressed && !current && { opacity: 0.78 },
+                      ]}
+                    >
+                      <View style={styles.existingInfo}>
+                        {titleRow}
+                        {labels && !isAdult && (
+                          <Text numberOfLines={1} style={styles.sectionLabels}>{target?.label ?? labels}</Text>
+                        )}
+                      </View>
+                      {current ? (
+                        <View style={styles.switchStatus}>
+                          <CheckIcon size={13} color={INK_GREEN} strokeWidth={2.5} />
+                          <Text style={[styles.switchBtnText, styles.switchBtnTextCurrent]}>当前使用</Text>
+                        </View>
+                      ) : <ChevronIcon size={13} color={DAWN_SUBTLE} />}
+                    </Pressable>
+                  );
+                }
                 return (
                   <View
                     key={src.id}
@@ -333,36 +467,19 @@ export function SourceMarketSheet({
                     ]}
                   >
                     <View style={styles.existingInfo}>
-                      <View style={styles.existingTitleRow}>
-                        <Text style={styles.existingName} numberOfLines={1}>
-                          {src.name}
-                        </Text>
-                        {isAdult ? (
-                          <View style={styles.adultPill}>
-                            <Text style={styles.adultPillText}>18+</Text>
-                          </View>
-                        ) : null}
-                        {quality ? (
-                          <View style={styles.tagPill}>
-                            <Text style={styles.tagPillText}>{quality === 'premium' ? '优质' : '高清'}</Text>
-                          </View>
-                        ) : null}
-                      </View>
+                      {titleRow}
                       <Text style={styles.existingMeta} numberOfLines={1}>
-                        {typeof src.lastBookCount === 'number'
+                        {!isComic && typeof src.lastBookCount === 'number'
                           ? `${src.lastBookCount} ${countUnit} · `
                           : ''}
                         {src.catalogUrl}
                       </Text>
                     </View>
                     <Pressable
-                      onPress={() => {
-                        onSelectSource(src.id);
-                        onClose();
-                      }}
+                      onPress={selectSource}
                       disabled={isActive}
                       accessibilityRole="button"
-                      accessibilityLabel={isActive ? `${src.name} 当前使用中` : `切换到 ${src.name}`}
+                      accessibilityLabel={isActive ? `${sourceName} 当前使用中` : `切换到 ${sourceName}`}
                       style={({ pressed }) => [
                         styles.switchBtn,
                         isActive ? styles.switchBtnCurrent : styles.switchBtnIdle,
@@ -390,18 +507,41 @@ export function SourceMarketSheet({
           </View>
         ) : null}
 
-        {/* Curated Preset Groups */}
-        {filteredGroups.length === 0 ? (
-          <View style={styles.emptyBox}>
-            <Text style={styles.emptyText}>未找到匹配的精选{sourceNoun}</Text>
+        {checkingGenre && loading ? (
+          <View style={styles.sectionCheck}>
+            <ActivityIndicator size="small" color={INK_GREEN} />
+            <Text style={styles.emptyText}>正在读取片源分类…</Text>
           </View>
-        ) : (
-          filteredGroups.map((group) => (
+        ) : checkingGenre && partial && shownExistingSources.length > 0 ? (
+          <Text style={styles.emptyText}>部分片源暂未返回分类，可在“全部”中查看</Text>
+        ) : null}
+        {/* Curated Preset Groups */}
+        {filteredGroups.length === 0 && shownExistingSources.length === 0 && !(checkingGenre && loading) ? (
+          <View style={styles.emptyBox}>
+            <Text style={styles.emptyText}>{
+              isSwitchMode && candidateSources.length === 0 ? `还没有可切换的${sourceNoun}`
+                : checkingGenre && partial && !query ? '部分片源暂未返回分类，可在“全部”中查看'
+                : videoSwitch && section !== 'all' && !query ? `已添加的片源里还没有${VIDEO_SECTION_LABELS[section]}分类`
+                : resolution !== 'all' && !query ? `暂无匹配的 ${resolution} 片源`
+                : isSwitchMode || filterTab === 'added' ? `未找到匹配的已添加${sourceNoun}`
+                  : `未找到匹配的精选${sourceNoun}`
+            }</Text>
+            {query || filterTab !== 'all' || section !== 'all' || resolution !== 'all' ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => { setQuery(''); setFilterTab('all'); setSection('all'); setResolution('all'); }}
+              >
+                <Text style={styles.alternativeLink}>查看全部</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+        {filteredGroups.map((group) => (
             <View key={group.categoryId} style={styles.sectionBlock}>
               <Text style={styles.groupHeading}>{group.categoryLabel}</Text>
               <View style={styles.presetList}>
                 {group.items.map((preset) => {
-                  const matchedExisting = existingByUrl.get(normalizeUrlKey(preset.catalogUrl));
+                  const matchedExisting = existingByUrl.get(getSourceCatalogKey(preset));
                   const isActive = Boolean(matchedExisting && matchedExisting.id === activeSourceId);
                   const isBusy = effectiveAddingId === preset.id;
                   const isReady = preset.adapterStatus === 'ready';
@@ -416,12 +556,15 @@ export function SourceMarketSheet({
                             {preset.name}
                           </Text>
                           <View style={styles.presetMetaRow}>
-                            {preset.videoQuality ? (
+                            {preset.videoQuality === 'premium' ? (
+                              <PremiumBadge sparkle={preset.id === sparkleId && !reduceMotion ? sparkle : undefined} />
+                            ) : preset.videoQuality && !preset.videoResolutions?.length ? (
                               <View style={styles.tagPill}>
-                                <Text style={styles.tagPillText}>
-                                  {preset.videoQuality === 'premium' ? '优质' : '高清'}
-                                </Text>
+                                <Text style={styles.tagPillText}>高清</Text>
                               </View>
+                            ) : null}
+                            {preset.videoResolutions?.length ? (
+                              <ResolutionBadge resolutions={preset.videoResolutions} />
                             ) : null}
                             {isAdult ? (
                               <View style={styles.adultPill}>
@@ -452,7 +595,7 @@ export function SourceMarketSheet({
                                 {preset.protocolLabel}
                               </Text>
                             </View>
-                            {preset.tags.slice(0, 2).map((tag) => (
+                            {!isVideo && preset.tags.slice(0, 2).map((tag) => (
                               <View key={tag} style={styles.tagPill}>
                                 <Text style={styles.tagPillText} numberOfLines={1}>
                                   {tag}
@@ -551,8 +694,7 @@ export function SourceMarketSheet({
                 })}
               </View>
             </View>
-          ))
-        )}
+          ))}
       </View>
     </SheetModal>
   );
@@ -563,75 +705,16 @@ const styles = StyleSheet.create({
     gap: 14,
     paddingBottom: 10,
   },
-  searchBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  marketToolbar: {
     gap: 8,
-    backgroundColor: '#F3F0E9',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
   },
-  searchInput: {
-    flex: 1,
-    minWidth: 0,
-    fontSize: 13.5,
-    color: DAWN_INK,
-    padding: 0,
-  },
-  clearText: {
-    fontSize: 12,
-    color: DAWN_SUBTLE,
-    fontWeight: '600',
-  },
-  filterRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingRight: 4,
-  },
-  filterTab: {
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    backgroundColor: '#F4F1EA',
-  },
-  filterTabActiveBook: {
-    backgroundColor: INK_GREEN,
-  },
-  filterTabActiveComic: {
-    backgroundColor: COMIC_SLATE,
-  },
-  filterTabActiveAdult: {
-    backgroundColor: ADULT_RED,
-  },
-  filterTabText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: DAWN_MUTED,
-  },
-  filterTabTextActive: {
-    color: '#FFFFFF',
-  },
-  adultNoticeBanner: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 8,
-    backgroundColor: ADULT_SOFT,
-    borderRadius: 11,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderWidth: 1,
-    borderColor: 'rgba(168, 50, 39, 0.22)',
-  },
-  adultNoticeText: {
-    flex: 1,
-    minWidth: 0,
-    fontSize: 12,
-    color: ADULT_RED,
-    lineHeight: 17.5,
-    fontWeight: '600',
-  },
+  videoTabs: { flexDirection: 'row', gap: 4 },
+  videoTab: { flex: 1, minHeight: 35, borderRadius: 11, justifyContent: 'center', alignItems: 'center', backgroundColor: '#F3F0E9' },
+  videoTabSelected: { backgroundColor: INK_GREEN },
+  videoTabText: { fontSize: 13, fontWeight: '600', color: DAWN_MUTED },
+  videoTabTextSelected: { color: '#FFFFFF', fontWeight: '700' },
+  sectionLabels: { color: DAWN_MUTED, marginTop: 2, fontSize: 11.5, lineHeight: 16 },
+  sectionCheck: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingVertical: 10 },
   errorBanner: {
     backgroundColor: '#FCECE8',
     borderRadius: 10,
@@ -644,6 +727,17 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     color: '#9F3721',
     lineHeight: 18,
+  },
+  errorActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  alternativeLink: {
+    color: INK_GREEN,
+    fontSize: 13,
+    fontWeight: '700',
+    paddingVertical: 6,
   },
   sectionBlock: {
     gap: 8,
@@ -672,6 +766,15 @@ const styles = StyleSheet.create({
   existingCardActive: {
     backgroundColor: INK_GREEN_SOFT,
     borderColor: 'rgba(25, 94, 71, 0.28)',
+  },
+  switchOptionCard: {
+    minHeight: 48,
+  },
+  switchStatus: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    flexShrink: 0,
   },
   existingInfo: {
     flex: 1,
@@ -791,6 +894,25 @@ const styles = StyleSheet.create({
   protocolPillTextPreview: {
     color: DAWN_MUTED,
   },
+  premiumBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    flexShrink: 0,
+    backgroundColor: '#FFF2D7',
+    borderRadius: 6,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+  },
+  premiumText: { fontSize: 10, fontWeight: '800', color: '#79501B' },
+  resolutionBadge: {
+    flexShrink: 0,
+    borderRadius: 6,
+    backgroundColor: '#E8F3ED',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  resolutionText: { fontSize: 10, fontWeight: '700', color: INK_GREEN },
   tagPill: {
     backgroundColor: '#F5F3EE',
     borderRadius: 6,

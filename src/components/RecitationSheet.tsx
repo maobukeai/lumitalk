@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { MIC_ACCESS_DENIED, MIC_ACCESS_INTERRUPTED } from '../platform/microphoneConsent';
 import { AppState, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { getAppRuntime } from '../bootstrap';
-import { DEFAULT_GEMINI_LIVE_VOICE, GEMINI_LIVE_VOICE_OPTIONS } from '../domain/speechFormatting';
+import { DEFAULT_FEATURED_LIVE_VOICE, getVoicePaletteEntry } from '../content/voicePalette';
 import { isGoogleVoiceEndpoint, requestNarration } from '../infrastructure/voice/googleNarration';
 import { playClip, removePrivateClip } from '../platform/clipPlayer';
 import { createGoogleReader } from '../platform/googleReader';
@@ -29,9 +29,14 @@ const labelTime = (s: number) => Math.floor(s / 60) + ':' + String(s % 60).padSt
 
 export function RecitationSheet({ paragraphs, startAt, fromSearch, night = false, localOnly, onRecite, onListen, onConnect, onClose }: Props) {
   const s = night ? nightStyles : dayStyles;
-  const voice = useAppStore(s => s.voicePreferences.geminiVoiceName ?? DEFAULT_GEMINI_LIVE_VOICE);
+  const voice = useAppStore(
+    s =>
+      s.voicePreferences.geminiLiveVoiceId?.trim() ||
+      s.voicePreferences.geminiVoiceName ||
+      DEFAULT_FEATURED_LIVE_VOICE
+  );
   const ready = useAppStore(s => s.hasVoiceApiKey && isGoogleVoiceEndpoint(s.voiceEndpoint));
-  const tone = GEMINI_LIVE_VOICE_OPTIONS.find(item => item.id === voice)?.label;
+  const tone = getVoicePaletteEntry(voice)[0] || voice;
   const [practice, setPractice] = useState(false);
   const [index, setIndex] = useState(Math.max(0, Math.min(startAt, paragraphs.length - 1)));
   const [state, setState] = useState<State>('idle');

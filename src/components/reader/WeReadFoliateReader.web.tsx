@@ -59,6 +59,11 @@ import {
   IconSun,
   IconToc,
 } from './ReaderIcons';
+import {
+  buildTintedFrostedTokens,
+  FROSTED_GLASS_SHARED_CSS,
+  getWebFrostedSurfaceCss,
+} from './frostedGlass';
 
 interface FoliateOverlayerStatic {
   squiggly: (rects: DOMRectList | DOMRect[], opts?: Record<string, unknown>) => SVGElement;
@@ -376,10 +381,12 @@ function ensureReaderStyleTag(): void {
 .lt-wr-popover {
   position: fixed;
   z-index: 55;
-  border-radius: 14px;
-  padding: 7px 8px;
-  box-shadow: 0 14px 34px rgba(0,0,0,0.32);
-  border: 1px solid rgba(255,255,255,0.12);
+  border-radius: 16px;
+  padding: 8px 9px;
+  backdrop-filter: blur(28px) saturate(195%);
+  -webkit-backdrop-filter: blur(28px) saturate(195%);
+  box-shadow: 0 14px 36px rgba(0,0,0,0.32), inset 0 1px 0 rgba(255,255,255,0.22);
+  border: 1px solid rgba(255,255,255,0.16);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -392,6 +399,7 @@ function ensureReaderStyleTag(): void {
 }
 .lt-wr-scroll::-webkit-scrollbar { width: 5px; }
 .lt-wr-scroll::-webkit-scrollbar-thumb { background: rgba(128,128,128,0.24); border-radius: 4px; }
+${FROSTED_GLASS_SHARED_CSS}
 .lt-wr-paper-tex {
   position: absolute;
   inset: 0;
@@ -565,6 +573,18 @@ export function WeReadFoliateReader(
   const theme = useMemo(
     () => resolveWeReadTheme(activeThemeKey, visualPrefs.customColors),
     [activeThemeKey, visualPrefs.customColors]
+  );
+  const glass = useMemo(
+    () =>
+      buildTintedFrostedTokens({
+        paperBg: theme.paperBg,
+        isDark: theme.isDark,
+        accent: theme.accent,
+        warm: theme.warm,
+        ink: theme.ink,
+        inkMuted: theme.inkMuted,
+      }),
+    [theme.paperBg, theme.isDark, theme.accent, theme.warm, theme.ink, theme.inkMuted]
   );
   const extendedFont: ReaderExtendedFontFamily = visualPrefs.useKaiFont
     ? 'kai'
@@ -1386,71 +1406,169 @@ export function WeReadFoliateReader(
     [flatSections, bookmarkedCardIds]
   );
 
-  // ---- 共享：排版与护眼设置面板（桌面悬浮卡 & 手机单层底抽屉共用） ----
-  const renderAaControls = (onClose: () => void) => (
+  // ---- 共享：排版与护眼设置面板（复用 V3 浅色磨砂玻璃控件，桌面悬浮卡 & 手机底抽屉共用） ----
+  const renderAaControls = (onClose: () => void, showHandle = false) => {
+    const brightPct = ((visualPrefs.brightness - 45) / 55) * 100;
+    const fontPct = ((Math.max(16, Math.min(28, readerFontSize)) - 16) / 12) * 100;
+    const warmPct = visualPrefs.warmth;
+    return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {showHandle ? (
+        <div
+          style={{
+            width: 36,
+            height: 4,
+            borderRadius: 999,
+            background: glass.ink,
+            opacity: 0.22,
+            margin: '-2px auto 2px',
+          }}
+        />
+      ) : null}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <span style={{ fontSize: 14.5, fontWeight: 700, color: theme.ink }}>
-          排版与护眼纸张
-        </span>
+        <div>
+          <div style={{ fontSize: 14.5, fontWeight: 700, color: glass.ink }}>
+            排版与磨砂护眼纸张
+          </div>
+          <div style={{ fontSize: 11.5, color: glass.muted, marginTop: 1 }}>
+            实时调节亮度、暖光色温、排版与纸张质感
+          </div>
+        </div>
         <button
           type="button"
           onClick={onClose}
           aria-label="关闭排版面板"
           style={{
-            width: 30,
-            height: 30,
-            borderRadius: 15,
-            border: 'none',
-            background: 'transparent',
-            color: theme.inkMuted,
+            width: 32,
+            height: 32,
+            borderRadius: 999,
+            border: `1px solid ${glass.border}`,
+            background: glass.cardBg,
+            color: glass.ink,
             cursor: 'pointer',
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
+            flexShrink: 0,
           }}
         >
-          <IconClose size={16} />
+          <IconClose size={15} />
         </button>
       </div>
 
-      {/* 亮度 */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <span style={{ width: 36, fontSize: 12, fontWeight: 600, color: theme.inkMuted }}>
-          亮度
-        </span>
-        <span style={{ color: theme.inkMuted, display: 'inline-flex', alignItems: 'center' }}>
-          <IconSun size={15} />
-        </span>
-        <input
-          className="lt-wr-range"
-          type="range"
-          min={45}
-          max={100}
-          value={visualPrefs.brightness}
-          onChange={(e) => updateVisualPrefs({ brightness: Number(e.target.value) })}
-          style={{ flex: 1, background: theme.surface2 }}
-        />
-        <span style={{ width: 32, fontSize: 11.5, color: theme.inkMuted, textAlign: 'right' }}>
-          {visualPrefs.brightness}%
-        </span>
+      {/* 磨砂滑块组合卡：亮度 + 暖光色温 */}
+      <div
+        style={{
+          borderRadius: 16,
+          background: glass.cardBg,
+          border: `1px solid ${glass.border}`,
+          padding: '11px 12px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 10,
+        }}
+      >
+        {/* 亮度 */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span style={{ width: 34, fontSize: 12, fontWeight: 600, color: glass.ink2 }}>
+            亮度
+          </span>
+          <span style={{ color: glass.muted, display: 'inline-flex', alignItems: 'center' }}>
+            <IconSun size={15} />
+          </span>
+          <input
+            className="lt-frosted-slider"
+            type="range"
+            min={45}
+            max={100}
+            value={visualPrefs.brightness}
+            aria-label="阅读亮度"
+            onChange={(e) => updateVisualPrefs({ brightness: Number(e.target.value) })}
+            style={
+              {
+                flex: 1,
+                background: `linear-gradient(90deg, ${glass.accent} ${brightPct}%, ${glass.track} ${brightPct}%)`,
+                '--lt-thumb-color': glass.accent,
+              } as React.CSSProperties
+            }
+          />
+          <span
+            style={{
+              width: 36,
+              fontSize: 11.5,
+              fontWeight: 700,
+              fontVariantNumeric: 'tabular-nums',
+              color: glass.ink,
+              textAlign: 'right',
+            }}
+          >
+            {visualPrefs.brightness}%
+          </span>
+        </div>
+
+        <div style={{ height: 1, background: glass.border }} />
+
+        {/* 护眼色温暖光 */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span style={{ width: 34, fontSize: 12, fontWeight: 600, color: glass.ink2 }}>
+            色温
+          </span>
+          <span
+            style={{
+              width: 15,
+              height: 15,
+              borderRadius: 8,
+              background: 'linear-gradient(135deg, #F6FAFF 0%, #FFB76B 100%)',
+              border: `1px solid ${glass.border}`,
+              flexShrink: 0,
+            }}
+          />
+          <input
+            className="lt-frosted-slider"
+            type="range"
+            min={0}
+            max={100}
+            value={visualPrefs.warmth}
+            aria-label="暖黄护眼色温"
+            onChange={(e) => updateVisualPrefs({ warmth: Number(e.target.value) })}
+            style={
+              {
+                flex: 1,
+                background: `linear-gradient(90deg, ${glass.amber} ${warmPct}%, ${glass.track} ${warmPct}%)`,
+                '--lt-thumb-color': glass.amber,
+              } as React.CSSProperties
+            }
+          />
+          <span
+            style={{
+              width: 36,
+              fontSize: 11.5,
+              fontWeight: 700,
+              fontVariantNumeric: 'tabular-nums',
+              color: visualPrefs.warmth > 0 ? glass.amber : glass.muted,
+              textAlign: 'right',
+            }}
+          >
+            {visualPrefs.warmth === 0 ? '自然' : `${visualPrefs.warmth}%`}
+          </span>
+        </div>
       </div>
 
       {/* 字号 */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span style={{ width: 36, fontSize: 12, fontWeight: 600, color: theme.inkMuted }}>
+        <span style={{ width: 34, fontSize: 12, fontWeight: 600, color: glass.muted }}>
           字号
         </span>
         <button
           type="button"
           onClick={() => onSetFontSize(Math.max(16, readerFontSize - 1))}
           style={{
-            width: 40,
+            width: 38,
             height: 32,
-            borderRadius: 9,
-            border: `1px solid ${theme.divider}`,
-            background: theme.surface2,
-            color: theme.ink,
+            borderRadius: 10,
+            border: `1px solid ${glass.border}`,
+            background: glass.cardBg,
+            color: glass.ink,
             fontSize: 12,
             fontWeight: 700,
             cursor: 'pointer',
@@ -1459,24 +1577,31 @@ export function WeReadFoliateReader(
           A-
         </button>
         <input
-          className="lt-wr-range"
+          className="lt-frosted-slider"
           type="range"
           min={16}
           max={28}
           value={Math.max(16, Math.min(28, readerFontSize))}
+          aria-label="正文字号"
           onChange={(e) => onSetFontSize(Number(e.target.value))}
-          style={{ flex: 1, background: theme.surface2 }}
+          style={
+            {
+              flex: 1,
+              background: `linear-gradient(90deg, ${glass.accent} ${fontPct}%, ${glass.track} ${fontPct}%)`,
+              '--lt-thumb-color': glass.accent,
+            } as React.CSSProperties
+          }
         />
         <button
           type="button"
           onClick={() => onSetFontSize(Math.min(28, readerFontSize + 1))}
           style={{
-            width: 40,
+            width: 38,
             height: 32,
-            borderRadius: 9,
-            border: `1px solid ${theme.divider}`,
-            background: theme.surface2,
-            color: theme.ink,
+            borderRadius: 10,
+            border: `1px solid ${glass.border}`,
+            background: glass.cardBg,
+            color: glass.ink,
             fontSize: 12,
             fontWeight: 700,
             cursor: 'pointer',
@@ -1484,17 +1609,37 @@ export function WeReadFoliateReader(
         >
           A+
         </button>
-        <span style={{ width: 24, fontSize: 11.5, color: theme.inkMuted, textAlign: 'right' }}>
+        <span
+          style={{
+            width: 26,
+            fontSize: 11.5,
+            fontWeight: 700,
+            fontVariantNumeric: 'tabular-nums',
+            color: glass.ink,
+            textAlign: 'right',
+          }}
+        >
           {readerFontSize}
         </span>
       </div>
 
-      {/* 行距 + 缩进 */}
+      {/* 行距 + 缩进（晶白磨砂分段槽） */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span style={{ width: 36, fontSize: 12, fontWeight: 600, color: theme.inkMuted }}>
+        <span style={{ width: 34, fontSize: 12, fontWeight: 600, color: glass.muted }}>
           行距
         </span>
-        <div style={{ flex: 1, display: 'flex', gap: 6 }}>
+        <div
+          style={{
+            flex: 1,
+            display: 'grid',
+            gridTemplateColumns: 'repeat(4, 1fr)',
+            gap: 4,
+            padding: 3,
+            borderRadius: 12,
+            background: glass.recessedBg,
+            border: `1px solid ${glass.border}`,
+          }}
+        >
           {(
             [
               { key: 'compact', label: '紧凑' },
@@ -1509,15 +1654,16 @@ export function WeReadFoliateReader(
                 type="button"
                 onClick={() => onSetLineHeight(opt.key)}
                 style={{
-                  flex: 1,
-                  height: 32,
+                  height: 30,
                   borderRadius: 9,
-                  border: `1px solid ${active ? theme.accent : theme.divider}`,
-                  background: active ? theme.accentSoft : theme.surface2,
-                  color: active ? theme.accent : theme.ink,
+                  border: 'none',
+                  background: active ? glass.segActiveBg : 'transparent',
+                  boxShadow: active ? glass.segActiveShadow : 'none',
+                  color: active ? glass.segActiveInk : glass.muted,
                   fontSize: 12,
-                  fontWeight: 600,
+                  fontWeight: active ? 700 : 500,
                   cursor: 'pointer',
+                  whiteSpace: 'nowrap',
                 }}
               >
                 {opt.label}
@@ -1528,15 +1674,15 @@ export function WeReadFoliateReader(
             type="button"
             onClick={() => updateVisualPrefs({ indent: !visualPrefs.indent })}
             style={{
-              flex: 1,
-              height: 32,
+              height: 30,
               borderRadius: 9,
-              border: `1px solid ${visualPrefs.indent ? theme.accent : theme.divider}`,
-              background: visualPrefs.indent ? theme.accentSoft : theme.surface2,
-              color: visualPrefs.indent ? theme.accent : theme.ink,
+              border: visualPrefs.indent ? `1px solid ${glass.accentBorder}` : 'none',
+              background: visualPrefs.indent ? glass.accentSoft : 'transparent',
+              color: visualPrefs.indent ? glass.accentBright : glass.muted,
               fontSize: 12,
-              fontWeight: 600,
+              fontWeight: visualPrefs.indent ? 700 : 500,
               cursor: 'pointer',
+              whiteSpace: 'nowrap',
             }}
           >
             缩进
@@ -1544,12 +1690,23 @@ export function WeReadFoliateReader(
         </div>
       </div>
 
-      {/* 字体 */}
+      {/* 字体（晶白磨砂分段槽） */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span style={{ width: 36, fontSize: 12, fontWeight: 600, color: theme.inkMuted }}>
+        <span style={{ width: 34, fontSize: 12, fontWeight: 600, color: glass.muted }}>
           字体
         </span>
-        <div style={{ flex: 1, display: 'flex', gap: 6 }}>
+        <div
+          style={{
+            flex: 1,
+            display: 'grid',
+            gridTemplateColumns: 'repeat(3, 1fr)',
+            gap: 4,
+            padding: 3,
+            borderRadius: 12,
+            background: glass.recessedBg,
+            border: `1px solid ${glass.border}`,
+          }}
+        >
           {(
             [
               { key: 'sans', label: '系统黑体' },
@@ -1564,15 +1721,16 @@ export function WeReadFoliateReader(
                 type="button"
                 onClick={() => handleSelectFont(opt.key)}
                 style={{
-                  flex: 1,
-                  height: 32,
+                  height: 30,
                   borderRadius: 9,
-                  border: `1px solid ${active ? theme.accent : theme.divider}`,
-                  background: active ? theme.accentSoft : theme.surface2,
-                  color: active ? theme.accent : theme.ink,
+                  border: 'none',
+                  background: active ? glass.segActiveBg : 'transparent',
+                  boxShadow: active ? glass.segActiveShadow : 'none',
+                  color: active ? glass.segActiveInk : glass.muted,
                   fontSize: 12,
-                  fontWeight: 600,
+                  fontWeight: active ? 700 : 500,
                   cursor: 'pointer',
+                  whiteSpace: 'nowrap',
                 }}
               >
                 {opt.label}
@@ -1582,12 +1740,23 @@ export function WeReadFoliateReader(
         </div>
       </div>
 
-      {/* 版式 */}
+      {/* 版式（晶白磨砂分段槽） */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span style={{ width: 36, fontSize: 12, fontWeight: 600, color: theme.inkMuted }}>
+        <span style={{ width: 34, fontSize: 12, fontWeight: 600, color: glass.muted }}>
           版式
         </span>
-        <div style={{ flex: 1, display: 'flex', gap: 6 }}>
+        <div
+          style={{
+            flex: 1,
+            display: 'grid',
+            gridTemplateColumns: isDesktop ? 'repeat(3, 1fr)' : 'repeat(2, 1fr)',
+            gap: 4,
+            padding: 3,
+            borderRadius: 12,
+            background: glass.recessedBg,
+            border: `1px solid ${glass.border}`,
+          }}
+        >
           {isDesktop ? (
             (
               [
@@ -1603,15 +1772,16 @@ export function WeReadFoliateReader(
                   type="button"
                   onClick={() => updateVisualPrefs({ desktopLayout: opt.key })}
                   style={{
-                    flex: 1,
-                    height: 32,
+                    height: 30,
                     borderRadius: 9,
-                    border: `1px solid ${active ? theme.accent : theme.divider}`,
-                    background: active ? theme.accentSoft : theme.surface2,
-                    color: active ? theme.accent : theme.ink,
+                    border: 'none',
+                    background: active ? glass.segActiveBg : 'transparent',
+                    boxShadow: active ? glass.segActiveShadow : 'none',
+                    color: active ? glass.segActiveInk : glass.muted,
                     fontSize: 12,
-                    fontWeight: 600,
+                    fontWeight: active ? 700 : 500,
                     cursor: 'pointer',
+                    whiteSpace: 'nowrap',
                   }}
                 >
                   {opt.label}
@@ -1634,15 +1804,16 @@ export function WeReadFoliateReader(
                     updateVisualPrefs({ mobileFlow: opt.key as MobileReaderFlow })
                   }
                   style={{
-                    flex: 1,
-                    height: 32,
+                    height: 30,
                     borderRadius: 9,
-                    border: `1px solid ${active ? theme.accent : theme.divider}`,
-                    background: active ? theme.accentSoft : theme.surface2,
-                    color: active ? theme.accent : theme.ink,
+                    border: 'none',
+                    background: active ? glass.segActiveBg : 'transparent',
+                    boxShadow: active ? glass.segActiveShadow : 'none',
+                    color: active ? glass.segActiveInk : glass.muted,
                     fontSize: 12,
-                    fontWeight: 600,
+                    fontWeight: active ? 700 : 500,
                     cursor: 'pointer',
+                    whiteSpace: 'nowrap',
                   }}
                 >
                   {opt.label}
@@ -1653,41 +1824,12 @@ export function WeReadFoliateReader(
         </div>
       </div>
 
-      {/* 护眼色温暖光 */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <span style={{ width: 36, fontSize: 12, fontWeight: 600, color: theme.inkMuted }}>
-          色温
-        </span>
-        <span
-          style={{
-            width: 14,
-            height: 14,
-            borderRadius: 7,
-            background: 'linear-gradient(135deg, #F6FAFF 0%, #FFB76B 100%)',
-            border: `1px solid ${theme.divider}`,
-            flexShrink: 0,
-          }}
-        />
-        <input
-          className="lt-wr-range"
-          type="range"
-          min={0}
-          max={100}
-          value={visualPrefs.warmth}
-          onChange={(e) => updateVisualPrefs({ warmth: Number(e.target.value) })}
-          style={{ flex: 1, background: theme.surface2 }}
-        />
-        <span style={{ width: 32, fontSize: 11.5, color: theme.inkMuted, textAlign: 'right' }}>
-          {visualPrefs.warmth === 0 ? '自然' : `${visualPrefs.warmth}%`}
-        </span>
-      </div>
-
       {/* 纸张主题工作室（10 套出版级主题 + 纸张肌理 + 自定义调色） */}
       <div
         style={{
           marginTop: 2,
           paddingTop: 12,
-          borderTop: `1px solid ${theme.divider}`,
+          borderTop: `1px solid ${glass.border}`,
           display: 'flex',
           flexDirection: 'column',
           gap: 10,
@@ -1701,7 +1843,7 @@ export function WeReadFoliateReader(
             gap: 8,
           }}
         >
-          <span style={{ fontSize: 12.5, fontWeight: 700, color: theme.ink }}>
+          <span style={{ fontSize: 12.5, fontWeight: 700, color: glass.ink }}>
             纸张与质感
           </span>
           {(() => {
@@ -1717,13 +1859,14 @@ export function WeReadFoliateReader(
                   position: 'relative',
                   display: 'grid',
                   gridTemplateColumns: 'repeat(3, 1fr)',
-                  width: 192,
-                  background: theme.surface2,
+                  width: 196,
+                  background: glass.recessedBg,
+                  border: `1px solid ${glass.border}`,
                   borderRadius: 999,
                   padding: 2,
                 }}
               >
-                {/* 丝滑滑动胶囊滑块 */}
+                {/* 丝滑滑动晶白胶囊滑块 */}
                 <div
                   aria-hidden="true"
                   style={{
@@ -1733,8 +1876,8 @@ export function WeReadFoliateReader(
                     left: 2,
                     width: 'calc((100% - 4px) / 3)',
                     borderRadius: 999,
-                    background: theme.surface,
-                    boxShadow: '0 1px 4px rgba(0,0,0,0.12)',
+                    background: glass.segActiveBg,
+                    boxShadow: glass.segActiveShadow,
                     transform: `translateX(${texIdx * 100}%)`,
                     transition: 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)',
                     pointerEvents: 'none',
@@ -1760,7 +1903,7 @@ export function WeReadFoliateReader(
                         fontSize: 11,
                         fontWeight: active ? 700 : 500,
                         background: 'transparent',
-                        color: active ? theme.accent : theme.inkMuted,
+                        color: active ? glass.segActiveInk : glass.muted,
                         transition: 'color 0.2s ease',
                         cursor: 'pointer',
                         whiteSpace: 'nowrap',
@@ -2072,7 +2215,8 @@ export function WeReadFoliateReader(
         })() : null}
       </div>
     </div>
-  );
+    );
+  };
 
   // ---- 共享：侧边栏/手机抽屉内容（目录 / 笔记 / 书签 / 本节） ----
   const renderSidebarBody = (closeOnSelect: boolean) => {
@@ -2184,8 +2328,8 @@ export function WeReadFoliateReader(
                 style={{
                   padding: '11px 12px',
                   borderRadius: 12,
-                  background: theme.surface2,
-                  border: `1px solid ${theme.divider}`,
+                  background: glass.cardBg,
+                  border: `1px solid ${glass.border}`,
                   cursor: 'pointer',
                 }}
               >
@@ -2268,8 +2412,8 @@ export function WeReadFoliateReader(
                 textAlign: 'left',
                 padding: '11px 12px',
                 borderRadius: 12,
-                background: theme.surface2,
-                border: `1px solid ${theme.divider}`,
+                background: glass.cardBg,
+                border: `1px solid ${glass.border}`,
                 cursor: 'pointer',
               }}
             >
@@ -2289,9 +2433,9 @@ export function WeReadFoliateReader(
         <div
           style={{
             padding: 12,
-            borderRadius: 12,
-            background: theme.surface2,
-            border: `1px solid ${theme.divider}`,
+            borderRadius: 14,
+            background: glass.cardBg,
+            border: `1px solid ${glass.border}`,
           }}
         >
           <div style={{ fontSize: 13, fontWeight: 700, color: theme.ink, marginBottom: 4 }}>
@@ -2333,9 +2477,9 @@ export function WeReadFoliateReader(
         <div
           style={{
             padding: 12,
-            borderRadius: 12,
-            background: theme.surface2,
-            border: `1px solid ${theme.divider}`,
+            borderRadius: 14,
+            background: glass.cardBg,
+            border: `1px solid ${glass.border}`,
             display: 'flex',
             flexDirection: 'column',
             gap: 8,
@@ -2466,10 +2610,12 @@ export function WeReadFoliateReader(
     return {
       left,
       top: Math.max(10, top),
-      background: theme.bubbleBg,
+      background: theme.isDark
+        ? 'rgba(34, 42, 40, 0.80)'
+        : 'rgba(24, 34, 30, 0.80)',
       color: theme.bubbleInk,
     };
-  }, [selection, theme.bubbleBg, theme.bubbleInk]);
+  }, [selection, theme.isDark, theme.bubbleInk]);
 
   const layoutLabelMap: Record<DesktopReaderLayout, string> = {
     spread: '双栏纸书',
@@ -2507,13 +2653,13 @@ export function WeReadFoliateReader(
         />
       ) : null}
 
-      {/* ============ 形态一：桌面网页端左侧 Readest 风格可折叠边栏 ============ */}
+      {/* ============ 形态一：桌面网页端左侧磨砂玻璃可折叠边栏 ============ */}
       {isDesktop ? (
         <aside
-          className={`lt-wr-sidebar${desktopSidebarOpen ? '' : ' collapsed'}`}
+          className={`lt-wr-sidebar lt-frosted-grain${desktopSidebarOpen ? '' : ' collapsed'}`}
           style={{
-            backgroundColor: theme.surface,
-            borderRight: `1px solid ${theme.divider}`,
+            ...getWebFrostedSurfaceCss(glass, 'sideDrawer'),
+            borderRight: `1px solid ${glass.border}`,
           }}
         >
           <div
@@ -2678,11 +2824,11 @@ export function WeReadFoliateReader(
                 onClick={onBack}
                 aria-label="返回书架"
                 style={{
-                  border: `1px solid ${theme.divider}`,
-                  background: theme.surface,
-                  color: theme.ink,
+                  ...getWebFrostedSurfaceCss(glass, 'pill'),
+                  border: `1px solid ${glass.border}`,
+                  color: glass.ink,
                   borderRadius: 999,
-                  padding: '5px 11px 5px 8px',
+                  padding: '5px 12px 5px 8px',
                   fontSize: 12,
                   fontWeight: 600,
                   cursor: 'pointer',
@@ -2700,11 +2846,13 @@ export function WeReadFoliateReader(
                 onClick={() => setDesktopSidebarOpen((prev) => !prev)}
                 aria-label="展开或收起目录栏"
                 style={{
-                  border: `1px solid ${desktopSidebarOpen ? theme.accent : theme.divider}`,
-                  background: desktopSidebarOpen ? theme.accentSoft : theme.surface,
-                  color: desktopSidebarOpen ? theme.accent : theme.inkMuted,
+                  ...(desktopSidebarOpen
+                    ? { background: glass.accentSoft }
+                    : getWebFrostedSurfaceCss(glass, 'pill')),
+                  border: `1px solid ${desktopSidebarOpen ? glass.accentBorder : glass.border}`,
+                  color: desktopSidebarOpen ? glass.accentBright : glass.ink2,
                   borderRadius: 999,
-                  padding: '5px 11px',
+                  padding: '5px 12px',
                   fontSize: 12,
                   fontWeight: 600,
                   cursor: 'pointer',
@@ -2922,20 +3070,22 @@ export function WeReadFoliateReader(
               </div>
             ) : null}
 
-            {/* 桌面端卡片底栏（‹ 上一页 / 进度条 / 下一页 ›） */}
+            {/* 桌面端卡片磨砂底栏（‹ 上一页 / 进度条 / 下一页 ›） */}
             {isDesktop ? (
               <footer
+                className="lt-frosted-grain"
                 style={{
-                  height: 44,
+                  height: 46,
                   flexShrink: 0,
                   padding: '0 22px',
-                  borderTop: `1px solid ${theme.divider}`,
+                  ...getWebFrostedSurfaceCss(glass, 'bottom'),
+                  borderTop: `1px solid ${glass.border}`,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   gap: 14,
                   fontSize: 12,
-                  color: theme.inkMuted,
+                  color: glass.muted,
                   userSelect: 'none',
                 }}
               >
@@ -2946,9 +3096,9 @@ export function WeReadFoliateReader(
                     void viewRef.current?.goLeft();
                   }}
                   style={{
-                    border: `1px solid ${theme.divider}`,
-                    background: 'transparent',
-                    color: theme.inkMuted,
+                    border: `1px solid ${glass.border}`,
+                    background: glass.cardBg,
+                    color: glass.ink2,
                     borderRadius: 999,
                     padding: '4px 12px 4px 9px',
                     fontSize: 12,
@@ -2971,12 +3121,14 @@ export function WeReadFoliateReader(
                       maxWidth: 160,
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
+                      color: glass.ink2,
+                      fontWeight: 600,
                     }}
                   >
                     第 {activeGlobalIndex + 1}/{flatSections.length} 节
                   </span>
                   <input
-                    className="lt-wr-range"
+                    className="lt-frosted-slider"
                     type="range"
                     min={0}
                     max={1000}
@@ -2990,9 +3142,30 @@ export function WeReadFoliateReader(
                       setBookFraction(frac);
                       void viewRef.current?.goToFraction(frac);
                     }}
-                    style={{ flex: 1, background: theme.surface2 }}
+                    style={
+                      {
+                        flex: 1,
+                        background: `linear-gradient(90deg, ${glass.accent} ${displayPct}%, ${glass.track} ${displayPct}%)`,
+                        '--lt-thumb-color': glass.accent,
+                      } as React.CSSProperties
+                    }
                   />
-                  <span style={{ minWidth: 34, textAlign: 'right' }}>{displayPct}%</span>
+                  <span
+                    style={{
+                      minWidth: 38,
+                      textAlign: 'center',
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      background: glass.cardBg,
+                      border: `1px solid ${glass.border}`,
+                      color: glass.ink,
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    {displayPct}%
+                  </span>
                 </div>
 
                 <button
@@ -3002,9 +3175,9 @@ export function WeReadFoliateReader(
                     void viewRef.current?.goRight();
                   }}
                   style={{
-                    border: `1px solid ${theme.divider}`,
-                    background: 'transparent',
-                    color: theme.inkMuted,
+                    border: `1px solid ${glass.border}`,
+                    background: glass.cardBg,
+                    color: glass.ink2,
                     borderRadius: 999,
                     padding: '4px 9px 4px 12px',
                     fontSize: 12,
@@ -3022,19 +3195,19 @@ export function WeReadFoliateReader(
               </footer>
             ) : null}
 
-            {/* ============ 手机端上下夹击菜单（1:1 微信读书 App） ============ */}
+            {/* ============ 手机端磨砂玻璃上下夹击菜单（复用 V3 磨砂玻璃系统） ============ */}
             {!isDesktop ? (
               <>
                 <div
+                  className="lt-frosted-grain"
                   style={{
                     position: 'absolute',
                     top: 0,
                     left: 0,
                     right: 0,
                     padding: '10px 12px',
-                    background: theme.chromeBg,
-                    backdropFilter: 'blur(18px)',
-                    borderBottom: `1px solid ${theme.divider}`,
+                    ...getWebFrostedSurfaceCss(glass, 'bar'),
+                    borderBottom: `1px solid ${glass.border}`,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
@@ -3043,7 +3216,7 @@ export function WeReadFoliateReader(
                     transform: mobileChromeOpen ? 'translateY(0)' : 'translateY(-108%)',
                     visibility: mobileChromeOpen ? 'visible' : 'hidden',
                     pointerEvents: mobileChromeOpen ? 'auto' : 'none',
-                    transition: 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)',
+                    transition: 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)',
                     userSelect: 'none',
                   }}
                 >
@@ -3146,14 +3319,14 @@ export function WeReadFoliateReader(
                 </div>
 
                 <div
+                  className="lt-frosted-grain"
                   style={{
                     position: 'absolute',
                     bottom: 0,
                     left: 0,
                     right: 0,
-                    background: theme.chromeBg,
-                    backdropFilter: 'blur(18px)',
-                    borderTop: `1px solid ${theme.divider}`,
+                    ...getWebFrostedSurfaceCss(glass, 'bottom'),
+                    borderTop: `1px solid ${glass.border}`,
                     padding: '12px 14px 18px',
                     display: 'flex',
                     flexDirection: 'column',
@@ -3162,7 +3335,7 @@ export function WeReadFoliateReader(
                     transform: mobileChromeOpen ? 'translateY(0)' : 'translateY(108%)',
                     visibility: mobileChromeOpen ? 'visible' : 'hidden',
                     pointerEvents: mobileChromeOpen ? 'auto' : 'none',
-                    transition: 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)',
+                    transition: 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)',
                     userSelect: 'none',
                   }}
                 >
@@ -3177,17 +3350,18 @@ export function WeReadFoliateReader(
                       style={{
                         border: 'none',
                         background: 'transparent',
-                        color: theme.inkMuted,
+                        color: glass.ink2,
                         fontSize: 12,
                         fontWeight: 600,
                         cursor: 'pointer',
                         opacity: activeGlobalIndex <= 0 ? 0.35 : 1,
+                        whiteSpace: 'nowrap',
                       }}
                     >
                       上一节
                     </button>
                     <input
-                      className="lt-wr-range"
+                      className="lt-frosted-slider"
                       type="range"
                       min={0}
                       max={1000}
@@ -3201,7 +3375,13 @@ export function WeReadFoliateReader(
                         setBookFraction(frac);
                         void viewRef.current?.goToFraction(frac);
                       }}
-                      style={{ flex: 1, background: theme.surface2 }}
+                      style={
+                        {
+                          flex: 1,
+                          background: `linear-gradient(90deg, ${glass.accent} ${displayPct}%, ${glass.track} ${displayPct}%)`,
+                          '--lt-thumb-color': glass.accent,
+                        } as React.CSSProperties
+                      }
                     />
                     <button
                       type="button"
@@ -3213,11 +3393,12 @@ export function WeReadFoliateReader(
                       style={{
                         border: 'none',
                         background: 'transparent',
-                        color: theme.inkMuted,
+                        color: glass.ink2,
                         fontSize: 12,
                         fontWeight: 600,
                         cursor: 'pointer',
                         opacity: activeGlobalIndex >= flatSections.length - 1 ? 0.35 : 1,
+                        whiteSpace: 'nowrap',
                       }}
                     >
                       下一节
@@ -3361,8 +3542,20 @@ export function WeReadFoliateReader(
                   </div>
                 </div>
 
-                {/* 手机单层底部 Aa 排版抽屉 */}
+                {/* 手机磨砂玻璃底部 Aa 排版抽屉（非模糊轻遮罩，后方文字于玻璃边缘折射） */}
+                {mobileAaOpen ? (
+                  <div
+                    onClick={() => setMobileAaOpen(false)}
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      background: glass.backdrop,
+                      zIndex: 35,
+                    }}
+                  />
+                ) : null}
                 <div
+                  className="lt-frosted-grain"
                   style={{
                     position: 'absolute',
                     left: 0,
@@ -3370,51 +3563,50 @@ export function WeReadFoliateReader(
                     bottom: 0,
                     maxHeight: 'calc(100% - 64px)',
                     overflowY: 'auto',
-                    background: theme.chromeBg,
-                    backdropFilter: 'blur(20px)',
-                    borderTop: `1px solid ${theme.divider}`,
-                    borderRadius: '20px 20px 0 0',
+                    ...getWebFrostedSurfaceCss(glass, 'drawer'),
+                    borderTop: `1px solid ${glass.border}`,
+                    borderRadius: '28px 28px 0 0',
                     padding: '14px 18px 22px',
-                    boxShadow: '0 -14px 36px rgba(0,0,0,0.18)',
                     zIndex: 36,
                     transform: mobileAaOpen ? 'translateY(0)' : 'translateY(106%)',
                     visibility: mobileAaOpen ? 'visible' : 'hidden',
                     pointerEvents: mobileAaOpen ? 'auto' : 'none',
-                    transition: 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)',
+                    transition: 'transform 0.25s cubic-bezier(0.22, 1, 0.36, 1)',
                   }}
                 >
-                  {renderAaControls(() => setMobileAaOpen(false))}
+                  {renderAaControls(() => setMobileAaOpen(false), true)}
                 </div>
 
-                {/* 手机左侧滑出目录/笔记/书签抽屉 */}
+                {/* 手机左侧滑出磨砂玻璃目录/笔记/书签抽屉 */}
                 {mobileDrawerOpen ? (
                   <div
                     onClick={() => setMobileDrawerOpen(false)}
                     style={{
                       position: 'absolute',
                       inset: 0,
-                      background: 'rgba(10, 14, 12, 0.38)',
+                      background: glass.backdrop,
                       zIndex: 42,
                     }}
                   />
                 ) : null}
                 <div
+                  className="lt-frosted-grain"
                   style={{
                     position: 'absolute',
                     top: 0,
                     bottom: 0,
                     left: 0,
                     width: '86%',
-                    maxWidth: 340,
-                    background: theme.surface,
+                    maxWidth: 344,
+                    ...getWebFrostedSurfaceCss(glass, 'sideDrawer'),
+                    borderRight: `1px solid ${glass.border}`,
                     zIndex: 45,
                     display: 'flex',
                     flexDirection: 'column',
-                    boxShadow: '12px 0 36px rgba(0,0,0,0.22)',
                     transform: mobileDrawerOpen ? 'translateX(0)' : 'translateX(-104%)',
                     visibility: mobileDrawerOpen ? 'visible' : 'hidden',
                     pointerEvents: mobileDrawerOpen ? 'auto' : 'none',
-                    transition: 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)',
+                    transition: 'transform 0.25s cubic-bezier(0.22, 1, 0.36, 1)',
                   }}
                 >
                   <div style={{ padding: '18px 16px 10px', borderBottom: `1px solid ${theme.divider}` }}>
@@ -3470,26 +3662,25 @@ export function WeReadFoliateReader(
               </>
             ) : null}
 
-            {/* 悬浮查找条（从 BookSearch 定位回来后出现） */}
+            {/* 磨砂悬浮查找条（从 BookSearch 定位回来后出现） */}
             {searchLocate ? (
               <div
+                className="lt-frosted-grain"
                 style={{
                   position: 'absolute',
                   bottom: isDesktop ? 56 : 42,
                   left: '50%',
                   transform: 'translateX(-50%)',
                   zIndex: 28,
-                  background: theme.chromeBg,
-                  backdropFilter: 'blur(16px)',
-                  border: `1px solid ${theme.divider}`,
+                  ...getWebFrostedSurfaceCss(glass, 'pill'),
+                  border: `1px solid ${glass.border}`,
                   borderRadius: 999,
                   padding: '5px 8px 5px 14px',
-                  boxShadow: '0 10px 24px rgba(0,0,0,0.16)',
                   display: 'flex',
                   alignItems: 'center',
                   gap: 6,
                   fontSize: 12,
-                  color: theme.ink,
+                  color: glass.ink,
                   whiteSpace: 'nowrap',
                 }}
               >
@@ -3563,21 +3754,20 @@ export function WeReadFoliateReader(
               </div>
             ) : null}
 
-            {/* 写想法轻抽屉 */}
+            {/* 写想法磨砂玻璃轻抽屉 */}
             {thoughtOpen && selection ? (
               <div
+                className="lt-frosted-grain"
                 style={{
                   position: 'absolute',
                   left: 0,
                   right: 0,
                   bottom: 0,
                   zIndex: 48,
-                  background: theme.chromeBg,
-                  backdropFilter: 'blur(20px)',
-                  borderTop: `1px solid ${theme.divider}`,
-                  borderRadius: '20px 20px 0 0',
+                  ...getWebFrostedSurfaceCss(glass, 'drawer'),
+                  borderTop: `1px solid ${glass.border}`,
+                  borderRadius: '26px 26px 0 0',
                   padding: '16px 20px 22px',
-                  boxShadow: '0 -14px 36px rgba(0,0,0,0.2)',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 12,
@@ -3681,10 +3871,10 @@ export function WeReadFoliateReader(
           </div>
         </div>
 
-        {/* ============ 桌面端右侧微信读书标志性竖排圆形悬浮工具条 ============ */}
+        {/* ============ 桌面端右侧磨砂玻璃竖排圆形悬浮工具条 ============ */}
         {isDesktop ? (
           <>
-            <div className="lt-wr-controls" aria-label="微信读书风格工具栏">
+            <div className="lt-wr-controls" aria-label="磨砂玻璃悬浮阅读工具栏">
               <button
                 type="button"
                 className="lt-wr-ctrl-btn"
@@ -3695,10 +3885,10 @@ export function WeReadFoliateReader(
                   setDesktopSidebarOpen((prev) => !prev);
                 }}
                 style={{
-                  background: desktopSidebarOpen ? theme.accentSoft : theme.surface,
-                  color: desktopSidebarOpen ? theme.accent : theme.ink,
-                  border: `1px solid ${desktopSidebarOpen ? theme.accent : theme.divider}`,
-                  boxShadow: theme.btnShadow,
+                  ...getWebFrostedSurfaceCss(glass, 'pill'),
+                  ...(desktopSidebarOpen ? { backgroundImage: 'none', backgroundColor: glass.accentSoft } : {}),
+                  color: desktopSidebarOpen ? glass.accentBright : glass.ink,
+                  border: `1px solid ${desktopSidebarOpen ? glass.accentBorder : glass.border}`,
                 }}
               >
                 <IconToc size={19} />
@@ -3714,10 +3904,10 @@ export function WeReadFoliateReader(
                   onOpenSearch();
                 }}
                 style={{
-                  background: searchLocate ? theme.accentSoft : theme.surface,
-                  color: searchLocate ? theme.accent : theme.ink,
-                  border: `1px solid ${searchLocate ? theme.accent : theme.divider}`,
-                  boxShadow: theme.btnShadow,
+                  ...getWebFrostedSurfaceCss(glass, 'pill'),
+                  ...(searchLocate ? { backgroundImage: 'none', backgroundColor: glass.accentSoft } : {}),
+                  color: searchLocate ? glass.accentBright : glass.ink,
+                  border: `1px solid ${searchLocate ? glass.accentBorder : glass.border}`,
                 }}
               >
                 <IconSearch size={18} />
@@ -3730,10 +3920,10 @@ export function WeReadFoliateReader(
                 aria-label="排版与纸张"
                 onClick={() => setDesktopAaOpen((prev) => !prev)}
                 style={{
-                  background: desktopAaOpen ? theme.accentSoft : theme.surface,
-                  color: desktopAaOpen ? theme.accent : theme.ink,
-                  border: `1px solid ${desktopAaOpen ? theme.accent : theme.divider}`,
-                  boxShadow: theme.btnShadow,
+                  ...getWebFrostedSurfaceCss(glass, 'pill'),
+                  ...(desktopAaOpen ? { backgroundImage: 'none', backgroundColor: glass.accentSoft } : {}),
+                  color: desktopAaOpen ? glass.accentBright : glass.ink,
+                  border: `1px solid ${desktopAaOpen ? glass.accentBorder : glass.border}`,
                   fontSize: 14.5,
                   fontWeight: 600,
                 }}
@@ -3748,10 +3938,9 @@ export function WeReadFoliateReader(
                 aria-label="切换版式"
                 onClick={cycleDesktopLayout}
                 style={{
-                  background: theme.surface,
-                  color: theme.ink,
-                  border: `1px solid ${theme.divider}`,
-                  boxShadow: theme.btnShadow,
+                  ...getWebFrostedSurfaceCss(glass, 'pill'),
+                  color: glass.ink,
+                  border: `1px solid ${glass.border}`,
                 }}
               >
                 <IconColumns size={18} />
@@ -3764,10 +3953,12 @@ export function WeReadFoliateReader(
                 aria-label={isBookmarked ? '取消书签' : '添加书签'}
                 onClick={onToggleBookmark}
                 style={{
-                  background: isBookmarked ? 'rgba(227,120,58,0.14)' : theme.surface,
-                  color: isBookmarked ? theme.warm : theme.ink,
-                  border: `1px solid ${isBookmarked ? theme.warm : theme.divider}`,
-                  boxShadow: theme.btnShadow,
+                  ...getWebFrostedSurfaceCss(glass, 'pill'),
+                  ...(isBookmarked
+                    ? { backgroundImage: 'none', backgroundColor: 'rgba(227,120,58,0.16)' }
+                    : {}),
+                  color: isBookmarked ? theme.warm : glass.ink,
+                  border: `1px solid ${isBookmarked ? theme.warm : glass.border}`,
                 }}
               >
                 <IconBookmark size={17} filled={isBookmarked} />
@@ -3780,10 +3971,10 @@ export function WeReadFoliateReader(
                 aria-label="AI 听书朗读"
                 onClick={onToggleAudiobook}
                 style={{
-                  background: audiobookOpen ? theme.accentSoft : theme.surface,
-                  color: audiobookOpen ? theme.accent : theme.ink,
-                  border: `1px solid ${audiobookOpen ? theme.accent : theme.divider}`,
-                  boxShadow: theme.btnShadow,
+                  ...getWebFrostedSurfaceCss(glass, 'pill'),
+                  ...(audiobookOpen ? { backgroundImage: 'none', backgroundColor: glass.accentSoft } : {}),
+                  color: audiobookOpen ? glass.accentBright : glass.ink,
+                  border: `1px solid ${audiobookOpen ? glass.accentBorder : glass.border}`,
                 }}
               >
                 <IconHeadphones size={18} />
@@ -3796,10 +3987,10 @@ export function WeReadFoliateReader(
                 aria-label="切换深浅色"
                 onClick={onToggleNightMode}
                 style={{
-                  background: readerNightMode ? theme.accentSoft : theme.surface,
-                  color: readerNightMode ? theme.accent : theme.ink,
-                  border: `1px solid ${readerNightMode ? theme.accent : theme.divider}`,
-                  boxShadow: theme.btnShadow,
+                  ...getWebFrostedSurfaceCss(glass, 'pill'),
+                  ...(readerNightMode ? { backgroundImage: 'none', backgroundColor: glass.accentSoft } : {}),
+                  color: readerNightMode ? glass.accentBright : glass.ink,
+                  border: `1px solid ${readerNightMode ? glass.accentBorder : glass.border}`,
                 }}
               >
                 {readerNightMode ? <IconSun size={18} /> : <IconMoon size={18} />}
@@ -3822,22 +4013,21 @@ export function WeReadFoliateReader(
               </button>
             </div>
 
-            {/* 桌面悬浮 Aa 排版卡片 */}
+            {/* 桌面悬浮磨砂玻璃 Aa 排版卡片 */}
             {desktopAaOpen ? (
               <div
+                className="lt-frosted-grain"
                 style={{
                   position: 'absolute',
                   right: 74,
                   top: '50%',
                   transform: 'translateY(-50%)',
-                  width: 382,
+                  width: 392,
                   maxHeight: 'calc(100vh - 76px)',
                   overflowY: 'auto',
-                  background: theme.chromeBg,
-                  backdropFilter: 'blur(20px)',
-                  border: `1px solid ${theme.divider}`,
-                  borderRadius: 18,
-                  boxShadow: '0 18px 46px rgba(0,0,0,0.18)',
+                  ...getWebFrostedSurfaceCss(glass, 'popover'),
+                  border: `1px solid ${glass.border}`,
+                  borderRadius: 24,
                   padding: '16px 18px 18px',
                   zIndex: 42,
                 }}

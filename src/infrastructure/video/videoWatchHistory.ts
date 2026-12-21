@@ -1,3 +1,5 @@
+import { getNativePrefsStorage } from '../storage/nativePrefsStorage';
+
 export type VideoWatchRecord = {
   key: string;
   sourceId: string;
@@ -34,19 +36,16 @@ function makeWatchKey(sourceId: string, videoId: string): string {
   return `${sourceId.trim()}::${videoId.trim()}`;
 }
 
-function getSafeLocalStorage(): Storage | null {
+function getWatchStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
   try {
-    if (typeof globalThis === 'undefined' || !('localStorage' in globalThis)) {
-      return null;
-    }
     const storage = globalThis.localStorage;
-    if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') {
-      return null;
+    if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
+      return storage;
     }
-    return storage;
   } catch {
-    return null;
+    // Access to browser storage can throw in private or restricted contexts.
   }
+  return getNativePrefsStorage();
 }
 
 function sanitizeNumber(value: unknown, fallback = 0): number {
@@ -166,7 +165,7 @@ function sortAndTrim(records: VideoWatchRecord[]): VideoWatchRecord[] {
 }
 
 function readRecords(): VideoWatchRecord[] {
-  const storage = getSafeLocalStorage();
+  const storage = getWatchStorage();
   if (storage) {
     try {
       const raw = storage.getItem(STORAGE_KEY);
@@ -199,7 +198,7 @@ function persistRecords(records: VideoWatchRecord[]): void {
   for (const rec of trimmed) {
     memoryStore.set(rec.key, rec);
   }
-  const storage = getSafeLocalStorage();
+  const storage = getWatchStorage();
   if (storage) {
     try {
       storage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
@@ -317,7 +316,7 @@ export function removeVideoWatchRecord(sourceId: string, videoId: string): void 
 
 export function clearVideoWatchHistory(): void {
   memoryStore.clear();
-  const storage = getSafeLocalStorage();
+  const storage = getWatchStorage();
   if (storage) {
     try {
       storage.removeItem(STORAGE_KEY);

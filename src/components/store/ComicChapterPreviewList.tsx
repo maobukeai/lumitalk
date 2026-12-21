@@ -36,6 +36,10 @@ export interface ComicChapterPreviewListProps {
   loading?: boolean;
   error?: string | null;
   note?: string | null;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  loadMoreError?: string | null;
+  onLoadMore?: () => void;
   activeChapterId?: string | null;
   activeChapterIndex?: number | null;
   onSelectChapter: (chapter: ComicPreviewChapterItem, index: number) => void;
@@ -95,7 +99,7 @@ function formatChapterSubtext(chapter: ComicPreviewChapterItem): string | null {
   if (chapter.language?.trim()) {
     const lang = chapter.language.trim().toLowerCase();
     const label =
-      lang === 'zh' || lang === 'zh-cn' || lang === 'zh-hans'
+      lang === 'cn' || lang === 'zh' || lang === 'zh-cn' || lang === 'zh-hans'
         ? '简中'
         : lang === 'zh-hk' || lang === 'zh-tw' || lang === 'zh-hant'
         ? '繁中'
@@ -119,6 +123,10 @@ export function ComicChapterPreviewList({
   loading = false,
   error = null,
   note = null,
+  hasMore = false,
+  loadingMore = false,
+  loadMoreError = null,
+  onLoadMore,
   activeChapterId = null,
   activeChapterIndex = null,
   onSelectChapter,
@@ -157,7 +165,7 @@ export function ComicChapterPreviewList({
           {displayedCount > 0 ? (
             <View style={styles.countBadge}>
               <Text style={styles.countBadgeText}>
-                {totalCount && totalCount > chapters.length
+                {hasMore ? `已加载 ${chapters.length} 话` : totalCount && totalCount > chapters.length
                   ? `预览 ${chapters.length} / 共 ${totalCount} 话`
                   : `共 ${displayedCount} 话`}
               </Text>
@@ -202,7 +210,13 @@ export function ComicChapterPreviewList({
         </View>
       ) : visibleChapters.length === 0 ? (
         <View style={styles.emptyBox}>
-          <Text style={styles.emptyText}>暂未解析到可预览章节，可直接点击上方「开始阅读」</Text>
+          <Text style={styles.emptyText}>{hasMore ? '当前页没有可读章节，可以继续加载。' : '该来源暂未返回可读章节。'}</Text>
+          {!hasMore && onRetry ? (
+            <Pressable onPress={onRetry} accessibilityRole="button" style={styles.retryBtn}>
+              <RefreshIcon size={13} color={INK_GREEN} strokeWidth={2.1} />
+              <Text style={styles.retryBtnText}>重试</Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : (
         <>
@@ -259,8 +273,24 @@ export function ComicChapterPreviewList({
         </>
       )}
 
+      {hasMore && onLoadMore ? (
+        <View style={styles.emptyBox}>
+          {loadMoreError ? <Text style={styles.errorText} accessibilityRole="alert">{loadMoreError}</Text> : null}
+          <Pressable
+            disabled={loadingMore}
+            onPress={() => {
+              setExpanded(true);
+              onLoadMore();
+            }}
+            accessibilityRole="button"
+            style={styles.expandBtn}
+          >
+            {loadingMore ? <ActivityIndicator size="small" color={INK_GREEN} /> : null}
+            <Text style={styles.expandBtnText}>{loadingMore ? '正在加载后续章节…' : loadMoreError ? '重试加载后续章节' : '加载更多章节'}</Text>
+          </Pressable>
+        </View>
+      ) : null}
       {note ? <Text style={styles.noteText}>{note}</Text> : null}
-      <Text style={styles.captionText}>在线按需加载图片，几乎不占本机空间</Text>
     </View>
   );
 }
@@ -435,11 +465,5 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: DAWN_MUTED,
     lineHeight: 16,
-  },
-  captionText: {
-    fontSize: 11,
-    color: DAWN_SUBTLE,
-    textAlign: 'center',
-    marginTop: 2,
   },
 });

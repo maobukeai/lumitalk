@@ -1,6 +1,7 @@
 import React from 'react';
 import { spokenExercises, type SpokenExercise } from '../content/spokenExercises';
 import type { VoiceBookScope } from '../domain/voiceSessionEngine';
+import type { VoiceOrbStyle } from '../domain/types';
 import {
   Animated,
   Platform,
@@ -173,6 +174,7 @@ export function PhoneGlyph({ size = 22, color = '#FFFFFF' }) {
 }
 
 interface Props {
+  orbStyle: VoiceOrbStyle;
   book: React.ReactNode;
   notices: React.ReactNode;
   scenarioRole: string;
@@ -300,7 +302,7 @@ export function CallHome(p: Props) {
           accessibilityRole="button" accessibilityLabel={p.busy ? '正在连接语音服务' : '开始对话'}
           accessibilityHint={p.privateSection ? '设置本节权限' : p.connected ? '开始语音对话' : '连接语音 AI'} style={[s.orb, {height: size * 1.54, width: size * 1.9, overflow: 'visible'}]}>
           <Animated.View pointerEvents="none" style={{ transform: [{ scale: p.scale }], overflow: 'visible' }}>
-            <VoiceOrb state={state} diameter={size} reduceMotion={p.reduceMotion} />
+            <VoiceOrb orbStyle={p.orbStyle} state={state} diameter={size} reduceMotion={p.reduceMotion} />
           </Animated.View>
         </Pressable>
       </View>

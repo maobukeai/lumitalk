@@ -256,6 +256,7 @@ export default function RootLayout(): React.JSX.Element {
         <Stack.Screen name="care/[id]" />
         <Stack.Screen name="settings" />
         <Stack.Screen name="video" />
+        <Stack.Screen name="comic-discovery" />
         <Stack.Screen name="speech-settings" />
       </Stack>
       {useFramedWebMobile ? <WebPhoneStatusBar /> : null}

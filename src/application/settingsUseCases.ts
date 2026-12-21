@@ -26,6 +26,7 @@ import type {
   VoiceRoutingDecision,
   VoiceTransport,
 } from '../domain/types';
+import { DEFAULT_FEATURED_LIVE_VOICE } from '../content/voicePalette';
 import {
   DEFAULT_GEMINI_LIVE_VOICE,
   normalizeTtsRate,
@@ -388,13 +389,20 @@ function formatCapabilitiesLabel(
 }
 
 function normalizeVoicePreferences(prefs: VoicePreferences): VoicePreferences {
+  const hasExplicitLegacyVoice = prefs.geminiVoiceName !== undefined;
+  const hasExplicitLiveVoiceId = prefs.geminiLiveVoiceId !== undefined;
+  const resolvedLiveVoiceId = hasExplicitLiveVoiceId
+    ? prefs.geminiLiveVoiceId
+    : hasExplicitLegacyVoice
+      ? undefined
+      : DEFAULT_FEATURED_LIVE_VOICE;
   return {
     channel: prefs.channel,
     voiceEndpointId: prefs.voiceEndpointId ?? null,
     allowUserNoteInVoiceTools: prefs.allowUserNoteInVoiceTools ?? false,
     geminiVoiceName: prefs.geminiVoiceName ?? DEFAULT_GEMINI_LIVE_VOICE,
-    ...(prefs.geminiLiveVoiceId
-      ? { geminiLiveVoiceId: prefs.geminiLiveVoiceId }
+    ...(typeof resolvedLiveVoiceId === 'string' && resolvedLiveVoiceId.trim()
+      ? { geminiLiveVoiceId: resolvedLiveVoiceId.trim() }
       : {}),
     autoMatchRoleVoice: prefs.autoMatchRoleVoice ?? false,
     ...(prefs.saveCallAudio === undefined ? {} : { saveCallAudio: prefs.saveCallAudio }),

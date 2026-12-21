@@ -1,6 +1,6 @@
 # Android 构建和发布
 
-5.8.0 的应用 ID 为 `com.lumitalk.app`，版本码为 `50800`。Android 编译目标为 API 37，运行目标为 API 36，最低为 API 24。版本号见 [app.json](app.json) 和 [package.json](package.json)。
+5.9.0 的应用 ID 为 `com.lumitalk.app`，版本码为 `50900`。Android 编译目标为 API 37，运行目标为 API 36，最低为 API 24。版本号见 [app.json](app.json) 和 [package.json](package.json)。
 
 ## 获取和校验发布包
 
@@ -8,16 +8,21 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| `LumiTalk-5.8.0.apk` | 可直接安装的通用 Android 包，包含四种处理器架构 |
-| `LumiTalk-5.8.0.aab` | 用于商店测试和分发的 Android App Bundle |
-| `SHA256SUMS.txt` | 两份文件的 SHA-256 摘要 |
+| `LumiTalk-5.9.0-arm64-v8a.apk` | 标准版，适合运行 64 位 ARM 系统的 Android 设备 |
+| `LumiTalk-5.9.0-universal.apk` | 兼容版，支持 arm64-v8a、armeabi-v7a、x86 和 x86_64，不确定架构时选此包 |
+| `LumiTalk-5.9.0.aab` | 用于商店测试和分发的 Android App Bundle，手机直接安装请选 APK |
+| `SHA256SUMS.txt` | 以上三个文件的 SHA-256 摘要 |
+
+两个 APK 使用相同的应用 ID、版本和签名。发布时保留兼容版的 `universal` 文件名标记，供已安装的旧版客户端识别。在 GitHub 草稿中上传全部文件并核对摘要后再公开。
 
 在下载目录用 PowerShell 对照摘要。安装 Android SDK Build Tools 后，还可以通过 [apksigner](https://developer.android.com/tools/apksigner) 检查 APK 签名。
 
 ```powershell
 Get-Content .\SHA256SUMS.txt
-Get-FileHash -Algorithm SHA256 .\LumiTalk-5.8.0.apk, .\LumiTalk-5.8.0.aab
-& "$env:ANDROID_HOME\build-tools\37.0.0\apksigner.bat" verify --verbose --print-certs .\LumiTalk-5.8.0.apk
+Get-FileHash -Algorithm SHA256 .\LumiTalk-5.9.0-*.apk, .\LumiTalk-5.9.0.aab
+Get-ChildItem .\LumiTalk-5.9.0-*.apk | ForEach-Object {
+    & "$env:ANDROID_HOME\build-tools\37.0.0\apksigner.bat" verify --verbose --print-certs $_.FullName
+}
 ```
 
 本项目 GitHub 发布包的签名证书 SHA-256 为 `1219AA33F692169F75033E5C5B6424A998A4DBA6E3CD35A094A10194C954FA84`。文件摘要随版本变化。通过 [Play App Signing](https://developer.android.com/studio/publish/app-signing) 分发时，请分别核对上传证书和商店分发证书。安装来源的签名不同时可能无法覆盖升级，卸载旧应用前先导出需要保留的数据。
@@ -38,8 +43,9 @@ npx expo install --check
 npm run build:android
 ```
 
-[Windows 脚本](scripts/build-android.ps1) 在子进程禁用 dotenv，清除继承的 `EXPO_PUBLIC_*`，生成原生工程、核对 Gradle 发行包摘要，然后编译两个未签名产物。检测到已有 `android/` 会停止，以免覆盖手写改动。产物路径如下。
+[Windows 脚本](scripts/build-android.ps1) 在子进程禁用 dotenv，清除继承的 `EXPO_PUBLIC_*`，生成原生工程、核对 Gradle 发行包摘要。先单独构建 ARM64，再生成四架构 APK 与 AAB，两次均启用 JavaScript 包压缩。检测到已有 `android/` 会停止，以免覆盖手写改动。未签名产物存放在以下路径。
 
+- `android/app/build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk`
 - `android/app/build/outputs/apk/release/app-release-unsigned.apk`
 - `android/app/build/outputs/bundle/release/app-release.aab`
 
@@ -49,7 +55,12 @@ npm run build:android
 export NODE_ENV=production EXPO_NO_DOTENV=1 CI=1
 npx expo prebuild --platform android --no-install
 cd android
-./gradlew :app:assembleRelease :app:bundleRelease --max-workers=5 -Pexpo.android.cmakeObjectPathMax=235 -Pandroid.cmakeVersion=3.30.5
+set -e
+set -- --max-workers=5 -Pexpo.android.cmakeObjectPathMax=235 -Pandroid.cmakeVersion=3.30.5 -Pandroid.enableBundleCompression=true
+./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a "$@"
+cp app/build/outputs/apk/release/app-release-unsigned.apk app/build/app-arm64-v8a-release-unsigned.apk
+./gradlew :app:assembleRelease :app:bundleRelease -PreactNativeArchitectures=armeabi-v7a,arm64-v8a,x86,x86_64 "$@"
+cp app/build/app-arm64-v8a-release-unsigned.apk app/build/outputs/apk/release/
 ```
 
 原生工程由 Expo 和[本地语音模块](modules/qingyu-voice)生成。[签名插件](scripts/with-unsigned-release.cjs)移除模板给发行版使用的调试签名，[备份插件](scripts/with-private-data.cjs)将应用学习资料排除在 Android 自动备份和设备迁移之外。
@@ -72,9 +83,9 @@ pwsh -NoProfile -File .\scripts\init-android-signing.ps1
 pwsh -NoProfile -File .\scripts\sign-android.ps1
 ```
 
-可在签名前单独执行 `pwsh -NoProfile -File .\scripts\verify-android-contents.ps1`。[内容检查脚本](scripts/verify-android-contents.ps1) 会核对四种架构、两份包中的原生库和应用代码、64 位 ELF 加载段、部分常见的路径和凭据风险。还需独立检查源码、环境配置及其余资源。
+可在签名前单独执行 `pwsh -NoProfile -File .\scripts\verify-android-contents.ps1`。[内容检查脚本](scripts/verify-android-contents.ps1) 核对各包的架构、原生库、应用代码、64 位 ELF 加载段及部分常见的路径和凭据风险，并比对两个 APK 的资源和 DEX。还需独立检查源码、环境配置及其余资源。
 
-签名脚本自动执行内容检查，并检查版本号、应用 ID、调试标记和 [16 KiB 对齐](https://developer.android.com/guide/practices/page-sizes)，通过单独子进程签署 APK 和 AAB，验证两份证书指纹并生成 `release/SHA256SUMS.txt`。其他平台可使用 [Android 官方签名流程](https://developer.android.com/studio/publish/app-signing)。
+签名脚本自动执行内容检查，并检查版本号、应用 ID、调试标记和 [16 KiB 对齐](https://developer.android.com/guide/practices/page-sizes)，通过单独子进程签署 APK 和 AAB，验证三个包的证书指纹并生成 `release/SHA256SUMS.txt`。其他平台可使用 [Android 官方签名流程](https://developer.android.com/studio/publish/app-signing)。
 
 ## 发布前检查
 

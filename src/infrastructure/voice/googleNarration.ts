@@ -1,5 +1,4 @@
 import { isGoogleVoiceEndpoint } from '../../domain/serviceAddress';
-import type { GeminiLiveVoiceName } from '../../domain/types';
 import type { EndpointConfigStore, SecretStore } from '../../ports/secretStore';
 import { splitTextForChunkedSpeech } from '../../platform/ttsEngine';
 
@@ -13,7 +12,7 @@ export const NARRATION_SETUP = '请先在对话页连接 Google 语音服务。'
 export type NarrationPart = {
   text: string;
   localOnly: boolean;
-  voice: GeminiLiveVoiceName;
+  voice: string;
   signal: AbortSignal;
 };
 

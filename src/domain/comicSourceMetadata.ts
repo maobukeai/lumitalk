@@ -1,0 +1,34 @@
+import type { BookSourceProtocol } from './types';
+
+export const COMIC_LANGUAGE_TAG_PATTERN = /^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,3}$/i;
+
+export function isMainlandComicProtocol(protocol: BookSourceProtocol | undefined): boolean {
+  return protocol === 'bh3_html' || protocol === 'manhuazhijia_html';
+}
+
+export function normalizeComicLanguageTag(value: string | undefined): string | undefined {
+  const tag = value?.trim().replace(/_/g, '-').toLowerCase();
+  return tag && COMIC_LANGUAGE_TAG_PATTERN.test(tag) ? tag : undefined;
+}
+
+const VERIFIED_COMIC_SOURCES: Readonly<Record<string, { languageTag: string; archived?: boolean }>> = {
+  "rivercomic.blogspot.com/feeds/posts/default/-/River's 543": { languageTag: 'zh-tw', archived: true },
+  'blog.mixflavor.com/feed': { languageTag: 'zh-tw' },
+  '321comic.com/category/格式分類/四格漫畫/feed': { languageTag: 'zh-tw', archived: true },
+  'xkcd.tw/feed': { languageTag: 'zh-tw', archived: true },
+  'maruschai.wordpress.com/category/麻甩仔手記/feed': { languageTag: 'zh-tw', archived: true },
+  'xkcd.com/atom.xml': { languageTag: 'en' },
+  'www.peppercarrot.com/0_sources/episodes.json': { languageTag: 'zh-cn' },
+};
+
+/** Language metadata verified on exact public feed routes, including legacy cached catalogs. */
+export function getKnownComicSourceMetadata(url: URL | null) {
+  if (url?.protocol !== 'https:' || url.username || url.password) return undefined;
+  try {
+    const host = url.hostname.replace(/^www\.(?=xkcd\.com$)/, '');
+    const path = decodeURIComponent(url.pathname).replace(/\/+$/, '');
+    return VERIFIED_COMIC_SOURCES[`${host}${path}`];
+  } catch {
+    return undefined;
+  }
+}

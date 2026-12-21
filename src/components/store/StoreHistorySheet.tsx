@@ -1,0 +1,960 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Image,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import Svg, { Path } from 'react-native-svg';
+import {
+  formatRelativeHistoryTime,
+  groupStoreHistoryByDay,
+  type StoreHistoryFilter,
+  type StoreHistoryKind,
+  type StoreMediaHistoryItem,
+} from '../../application/storeMediaHistory';
+import { BookIcon, ChevronIcon } from '../Icons';
+import { SheetModal } from '../ScreenShell';
+import { VideoPosterCover } from '../video/VideoPosterCard';
+import { ComicPosterCover } from './ComicPosterCard';
+
+const PAPER_CANVAS = '#FAF8F4';
+const INK_GREEN = '#195E47';
+const INK_GREEN_SOFT = '#E8F4EF';
+const WARM_ORANGE = '#EE7842';
+const WARM_ORANGE_SOFT = '#FFF2E6';
+const CARD_BORDER = 'rgba(25, 74, 59, 0.09)';
+const DAWN_INK = '#1B211E';
+const DAWN_MUTED = '#5C6661';
+const DAWN_SUBTLE = '#66706A';
+
+const KIND_LABELS: Record<StoreHistoryKind, string> = {
+  book: '图书',
+  comic: '漫画',
+  video: '影视',
+};
+
+const FILTER_LABELS: Record<StoreHistoryFilter, string> = {
+  all: '全部',
+  book: '图书',
+  comic: '漫画',
+  video: '影视',
+};
+
+const STRIP_TITLES: Record<StoreHistoryKind, string> = {
+  book: '最近在读',
+  comic: '最近在追',
+  video: '最近在看',
+};
+
+const ACTION_LABELS: Record<StoreHistoryKind, string> = {
+  book: '续读',
+  comic: '续漫',
+  video: '续播',
+};
+
+const WEB_NOWRAP_STYLE =
+  Platform.OS === 'web'
+    ? ({ whiteSpace: 'nowrap', flexShrink: 0 } as Record<string, unknown>)
+    : null;
+
+function RemoveXGlyph({ color = '#6D7973', size = 13 }: { color?: string; size?: number }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M18 6L6 18M6 6L18 18"
+        stroke={color}
+        strokeWidth={2.1}
+        strokeLinecap="round"
+      />
+    </Svg>
+  );
+}
+
+function HistoryItemCover({
+  item,
+  width,
+  height,
+}: {
+  item: StoreMediaHistoryItem;
+  width: number;
+  height: number;
+}) {
+  if (item.kind === 'comic') {
+    return (
+      <ComicPosterCover
+        width={width}
+        height={height}
+        coverUri={item.coverUri}
+        title={item.title}
+        readingHint={item.comicRecord?.comicReadingHint}
+        borderRadius={7}
+        compact
+      />
+    );
+  }
+  if (item.kind === 'video') {
+    return (
+      <VideoPosterCover
+        width={width}
+        height={height}
+        posterUrl={item.coverUri}
+        title={item.title}
+        rating={item.videoRecord?.rating}
+        borderRadius={7}
+        compact
+      />
+    );
+  }
+  if (item.coverUri) {
+    return (
+      <View style={[styles.bookCoverFrame, { width, height }]}>
+        <Image
+          source={{ uri: item.coverUri }}
+          style={styles.bookCoverImg}
+          resizeMode="cover"
+        />
+      </View>
+    );
+  }
+  const bg = item.bookCoverMeta?.coverColor || INK_GREEN;
+  return (
+    <View style={[styles.bookCoverFallback, { width, height, backgroundColor: bg }]}>
+      <View style={styles.bookCoverSpine} />
+      <BookIcon size={Math.max(13, Math.round(width * 0.42))} color="rgba(255,255,255,0.9)" />
+    </View>
+  );
+}
+
+export interface StoreRecentHistoryStripProps {
+  channel: StoreHistoryKind;
+  items: readonly StoreMediaHistoryItem[];
+  busyItemId?: string | null;
+  onResumeItem: (item: StoreMediaHistoryItem) => void;
+  onOpenAllHistory: () => void;
+  onChatBook?: (item: StoreMediaHistoryItem) => void;
+}
+
+/**
+ * 方案 C：频道内紧凑「最近在读 / 最近在追 / 最近在看」续看带。
+ * 1 条时渲染精巧通栏卡；2 条及以上时渲染可横滑卡片带（最多 6 条），右侧「全部历史 >」展开三合一抽屉。
+ */
+export function StoreRecentHistoryStrip({
+  channel,
+  items,
+  busyItemId,
+  onResumeItem,
+  onOpenAllHistory,
+  onChatBook,
+}: StoreRecentHistoryStripProps): React.JSX.Element | null {
+  if (items.length === 0) return null;
+
+  const isBook = channel === 'book';
+  const accentColor = isBook ? INK_GREEN : WARM_ORANGE;
+  const visibleItems = items.slice(0, 6);
+  const singleItem = visibleItems.length === 1 ? visibleItems[0]! : null;
+
+  return (
+    <View style={styles.stripRoot} testID="store-recent-history-strip">
+      <View style={styles.stripHeader}>
+        <View style={styles.stripTitleRow}>
+          <View style={[styles.stripDot, { backgroundColor: accentColor }]} />
+          <Text style={styles.stripTitle}>{STRIP_TITLES[channel]}</Text>
+          {items.length > 1 ? (
+            <View style={styles.stripCountPill}>
+              <Text style={styles.stripCountText}>{items.length}</Text>
+            </View>
+          ) : null}
+        </View>
+        <Pressable
+          onPress={onOpenAllHistory}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="查看全部阅读与观看历史"
+          style={({ pressed }) => [styles.stripMoreBtn, pressed && styles.pressed]}
+        >
+          <Text style={[styles.stripMoreText, WEB_NOWRAP_STYLE]}>全部历史</Text>
+          <ChevronIcon size={12} color={INK_GREEN} />
+        </Pressable>
+      </View>
+
+      {singleItem ? (
+        <View style={styles.singleCard}>
+          <Pressable
+            onPress={() => onResumeItem(singleItem)}
+            disabled={busyItemId === singleItem.id}
+            accessibilityRole="button"
+            accessibilityLabel={`${ACTION_LABELS[channel]}《${singleItem.title}》`}
+            style={({ pressed }) => [styles.singleCardMain, pressed && styles.pressed]}
+          >
+            <HistoryItemCover item={singleItem} width={34} height={46} />
+            <View style={styles.singleCardCopy}>
+              <Text style={styles.singleCardTitle} numberOfLines={1}>
+                《{singleItem.title}》
+              </Text>
+              <Text style={styles.singleCardMeta} numberOfLines={1}>
+                {singleItem.progressText}
+              </Text>
+              {singleItem.progressPercent > 0 ? (
+                <View style={styles.progressTrack}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      { width: `${singleItem.progressPercent}%`, backgroundColor: accentColor },
+                    ]}
+                  />
+                </View>
+              ) : null}
+            </View>
+          </Pressable>
+
+          <View style={styles.singleCardActions}>
+            {isBook && onChatBook ? (
+              <Pressable
+                onPress={() => onChatBook(singleItem)}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel={`聊《${singleItem.title}》`}
+                style={({ pressed }) => [styles.chatChipBtn, pressed && styles.pressed]}
+              >
+                <Text style={[styles.chatChipText, WEB_NOWRAP_STYLE]}>聊这节</Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              onPress={() => onResumeItem(singleItem)}
+              disabled={busyItemId === singleItem.id}
+              accessibilityRole="button"
+              accessibilityLabel={`${ACTION_LABELS[channel]}《${singleItem.title}》`}
+              style={({ pressed }) => [
+                styles.resumePillBtn,
+                { backgroundColor: accentColor },
+                pressed && styles.pressed,
+              ]}
+            >
+              {busyItemId === singleItem.id ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Text style={[styles.resumePillText, WEB_NOWRAP_STYLE]}>
+                  {ACTION_LABELS[channel]}
+                </Text>
+              )}
+            </Pressable>
+          </View>
+        </View>
+      ) : (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.horizontalScrollContent}
+        >
+          {visibleItems.map((item) => {
+            const isBusy = busyItemId === item.id;
+            return (
+              <Pressable
+                key={item.id}
+                onPress={() => onResumeItem(item)}
+                disabled={isBusy}
+                accessibilityRole="button"
+                accessibilityLabel={`${ACTION_LABELS[item.kind]}《${item.title}》，${item.shortProgressText}`}
+                style={({ pressed }) => [styles.miniCard, pressed && styles.pressed]}
+              >
+                <View style={styles.miniCardTop}>
+                  <HistoryItemCover item={item} width={36} height={48} />
+                  <View style={styles.miniCardCopy}>
+                    <Text style={styles.miniCardTitle} numberOfLines={1}>
+                      《{item.title}》
+                    </Text>
+                    <Text style={styles.miniCardMeta} numberOfLines={1}>
+                      {item.shortProgressText}
+                    </Text>
+                    <View style={styles.miniCardFoot}>
+                      <Text style={styles.miniCardTime} numberOfLines={1}>
+                        {formatRelativeHistoryTime(item.updatedAtMs)}
+                      </Text>
+                      {isBusy ? (
+                        <ActivityIndicator size="small" color={accentColor} />
+                      ) : (
+                        <Text style={[styles.miniCardAction, { color: accentColor }]}>
+                          {ACTION_LABELS[item.kind]} ›
+                        </Text>
+                      )}
+                    </View>
+                  </View>
+                </View>
+                <View style={styles.progressTrack}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      {
+                        width: `${Math.max(item.progressPercent > 0 ? 4 : 0, item.progressPercent)}%`,
+                        backgroundColor: accentColor,
+                      },
+                    ]}
+                  />
+                </View>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      )}
+    </View>
+  );
+}
+
+export interface StoreHistorySheetProps {
+  visible: boolean;
+  initialFilter: StoreHistoryFilter;
+  items: readonly StoreMediaHistoryItem[];
+  busyItemId?: string | null;
+  onClose: () => void;
+  onResumeItem: (item: StoreMediaHistoryItem) => void;
+  onChatBook?: (item: StoreMediaHistoryItem) => void;
+  onRemoveItem: (item: StoreMediaHistoryItem) => void;
+  onClearFilter: (filter: StoreHistoryFilter) => void;
+}
+
+/**
+ * 方案 A：书城三合一「阅读与观看历史」抽屉。
+ * 统一汇总图书、漫画、影视进度，按 今天 / 昨天 / 更早 分组，支持筛选、直达续看、单条删除与二次确认清空。
+ */
+export function StoreHistorySheet({
+  visible,
+  initialFilter,
+  items,
+  busyItemId,
+  onClose,
+  onResumeItem,
+  onChatBook,
+  onRemoveItem,
+  onClearFilter,
+}: StoreHistorySheetProps): React.JSX.Element {
+  const [activeFilter, setActiveFilter] = useState<StoreHistoryFilter>(initialFilter);
+  const [confirmingClear, setConfirmingClear] = useState(false);
+  const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (visible) {
+      setActiveFilter(initialFilter);
+      setConfirmingClear(false);
+    }
+    return () => {
+      if (confirmTimerRef.current) {
+        clearTimeout(confirmTimerRef.current);
+        confirmTimerRef.current = null;
+      }
+    };
+  }, [visible, initialFilter]);
+
+  useEffect(() => {
+    setConfirmingClear(false);
+  }, [activeFilter]);
+
+  const counts = useMemo(() => {
+    let book = 0;
+    let comic = 0;
+    let video = 0;
+    for (const item of items) {
+      if (item.kind === 'book') book += 1;
+      else if (item.kind === 'comic') comic += 1;
+      else video += 1;
+    }
+    return { all: items.length, book, comic, video };
+  }, [items]);
+
+  const filteredItems = useMemo(
+    () => (activeFilter === 'all' ? items : items.filter((item) => item.kind === activeFilter)),
+    [items, activeFilter]
+  );
+
+  const daySections = useMemo(
+    () => groupStoreHistoryByDay(filteredItems),
+    [filteredItems]
+  );
+
+  const handlePressClear = () => {
+    if (filteredItems.length === 0) return;
+    if (!confirmingClear) {
+      setConfirmingClear(true);
+      if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = setTimeout(() => {
+        setConfirmingClear(false);
+        confirmTimerRef.current = null;
+      }, 3500);
+      return;
+    }
+    if (confirmTimerRef.current) {
+      clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = null;
+    }
+    setConfirmingClear(false);
+    onClearFilter(activeFilter);
+  };
+
+  const filterKeys: readonly StoreHistoryFilter[] = ['all', 'book', 'comic', 'video'];
+
+  const toolbar = (
+    <View style={styles.sheetToolbar}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.filterRow}
+      >
+        {filterKeys.map((key) => {
+          const selected = activeFilter === key;
+          const cnt = counts[key];
+          return (
+            <Pressable
+              key={key}
+              onPress={() => setActiveFilter(key)}
+              accessibilityRole="tab"
+              accessibilityState={{ selected }}
+              accessibilityLabel={`筛选${FILTER_LABELS[key]}历史`}
+              style={({ pressed }) => [
+                styles.filterChip,
+                selected && styles.filterChipActive,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.filterChipText,
+                  selected && styles.filterChipTextActive,
+                  WEB_NOWRAP_STYLE,
+                ]}
+              >
+                {FILTER_LABELS[key]}
+                {cnt > 0 ? ` ${cnt}` : ''}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      <Pressable
+        onPress={handlePressClear}
+        disabled={filteredItems.length === 0}
+        hitSlop={6}
+        accessibilityRole="button"
+        accessibilityLabel={
+          confirmingClear ? `确认清空${FILTER_LABELS[activeFilter]}历史` : `清空${FILTER_LABELS[activeFilter]}历史`
+        }
+        style={({ pressed }) => [
+          styles.clearBtn,
+          confirmingClear && styles.clearBtnDanger,
+          filteredItems.length === 0 && styles.clearBtnDisabled,
+          pressed && filteredItems.length > 0 && styles.pressed,
+        ]}
+      >
+        <Text
+          style={[
+            styles.clearBtnText,
+            confirmingClear && styles.clearBtnTextDanger,
+            WEB_NOWRAP_STYLE,
+          ]}
+        >
+          {confirmingClear ? '确认清空？' : '清空'}
+        </Text>
+      </Pressable>
+    </View>
+  );
+
+  return (
+    <SheetModal
+      visible={visible}
+      onClose={onClose}
+      title="阅读与观看历史"
+      subtitle="自动记录上次看到的位置，点一下接着看"
+      toolbar={toolbar}
+      keepHeightOnFilter
+      maxHeightRatio={0.84}
+      testID="store-history-sheet"
+    >
+      {daySections.length === 0 ? (
+        <View style={styles.emptyBox}>
+          <Text style={styles.emptyTitle}>
+            暂无{activeFilter === 'all' ? '阅读或观看' : FILTER_LABELS[activeFilter]}历史
+          </Text>
+          <Text style={styles.emptyDesc}>
+            打开图书、漫画或影视开始浏览后，这里会自动记录上次看到的位置。
+          </Text>
+        </View>
+      ) : (
+        <View style={styles.sectionsWrap}>
+          {daySections.map((section) => (
+            <View key={section.key} style={styles.daySection}>
+              <Text style={styles.dayLabel}>{section.label}</Text>
+              <View style={styles.dayList}>
+                {section.items.map((item) => {
+                  const isBook = item.kind === 'book';
+                  const accentColor = isBook ? INK_GREEN : WARM_ORANGE;
+                  const isBusy = busyItemId === item.id;
+                  return (
+                    <View key={item.id} style={styles.historyRow}>
+                      <Pressable
+                        onPress={() => onResumeItem(item)}
+                        disabled={isBusy}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${ACTION_LABELS[item.kind]}《${item.title}》，${item.progressText}`}
+                        style={({ pressed }) => [styles.historyRowMain, pressed && styles.pressed]}
+                      >
+                        <HistoryItemCover item={item} width={40} height={54} />
+                        <View style={styles.historyCopy}>
+                          <View style={styles.historyTitleLine}>
+                            <Text style={styles.historyTitle} numberOfLines={1}>
+                              《{item.title}》
+                            </Text>
+                            {activeFilter === 'all' ? (
+                              <View
+                                style={[
+                                  styles.kindBadge,
+                                  { backgroundColor: isBook ? INK_GREEN_SOFT : WARM_ORANGE_SOFT },
+                                ]}
+                              >
+                                <Text style={[styles.kindBadgeText, { color: accentColor }]}>
+                                  {KIND_LABELS[item.kind]}
+                                </Text>
+                              </View>
+                            ) : null}
+                            <Text style={styles.historyTime}>
+                              {formatRelativeHistoryTime(item.updatedAtMs)}
+                            </Text>
+                          </View>
+
+                          <Text style={styles.historyMeta} numberOfLines={1}>
+                            {item.progressText} · {item.sourceName}
+                          </Text>
+
+                          {item.progressPercent > 0 ? (
+                            <View style={styles.progressTrack}>
+                              <View
+                                style={[
+                                  styles.progressFill,
+                                  {
+                                    width: `${item.progressPercent}%`,
+                                    backgroundColor: accentColor,
+                                  },
+                                ]}
+                              />
+                            </View>
+                          ) : null}
+                        </View>
+                        {isBusy ? (
+                          <ActivityIndicator size="small" color={accentColor} />
+                        ) : null}
+                      </Pressable>
+
+                      <View style={styles.rowRightActions}>
+                        {isBook && onChatBook ? (
+                          <Pressable
+                            onPress={() => onChatBook(item)}
+                            hitSlop={6}
+                            accessibilityRole="button"
+                            accessibilityLabel={`聊《${item.title}》`}
+                            style={({ pressed }) => [styles.rowChatBtn, pressed && styles.pressed]}
+                          >
+                            <Text style={[styles.rowChatText, WEB_NOWRAP_STYLE]}>聊</Text>
+                          </Pressable>
+                        ) : null}
+                        <Pressable
+                          onPress={() => onRemoveItem(item)}
+                          hitSlop={6}
+                          accessibilityRole="button"
+                          accessibilityLabel={`移除《${item.title}》历史`}
+                          style={({ pressed }) => [styles.rowRemoveBtn, pressed && styles.pressed]}
+                        >
+                          <RemoveXGlyph size={13} color={DAWN_SUBTLE} />
+                        </Pressable>
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
+          ))}
+        </View>
+      )}
+    </SheetModal>
+  );
+}
+
+const styles = StyleSheet.create({
+  pressed: {
+    opacity: 0.86,
+    transform: [{ scale: 0.97 }],
+  },
+  // Plan C: 频道内最近在看横滑带
+  stripRoot: {
+    gap: 8,
+    marginBottom: 10,
+  },
+  stripHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 2,
+  },
+  stripTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  stripDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+  },
+  stripTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: DAWN_INK,
+  },
+  stripCountPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 999,
+    backgroundColor: 'rgba(25, 74, 59, 0.08)',
+  },
+  stripCountText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: DAWN_MUTED,
+  },
+  stripMoreBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: INK_GREEN_SOFT,
+  },
+  stripMoreText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: INK_GREEN,
+  },
+  singleCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: CARD_BORDER,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  singleCardMain: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  singleCardCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 4,
+  },
+  singleCardTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: DAWN_INK,
+  },
+  singleCardMeta: {
+    fontSize: 12,
+    color: DAWN_MUTED,
+  },
+  singleCardActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  chatChipBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: INK_GREEN_SOFT,
+  },
+  chatChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: INK_GREEN,
+  },
+  resumePillBtn: {
+    minWidth: 52,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  resumePillText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  horizontalScrollContent: {
+    gap: 10,
+    paddingRight: 4,
+  },
+  miniCard: {
+    width: 236,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: CARD_BORDER,
+    padding: 10,
+    gap: 8,
+  },
+  miniCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  miniCardCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+  },
+  miniCardTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: DAWN_INK,
+  },
+  miniCardMeta: {
+    fontSize: 12,
+    color: DAWN_MUTED,
+  },
+  miniCardFoot: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  miniCardTime: {
+    fontSize: 11,
+    color: DAWN_SUBTLE,
+  },
+  miniCardAction: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  // 通用封面 & 进度条
+  bookCoverFrame: {
+    borderRadius: 7,
+    overflow: 'hidden',
+    backgroundColor: INK_GREEN_SOFT,
+    flexShrink: 0,
+  },
+  bookCoverImg: {
+    width: '100%',
+    height: '100%',
+  },
+  bookCoverFallback: {
+    borderRadius: 7,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+    position: 'relative',
+  },
+  bookCoverSpine: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: 4,
+    backgroundColor: 'rgba(0, 0, 0, 0.16)',
+  },
+  progressTrack: {
+    height: 3,
+    width: '100%',
+    borderRadius: 999,
+    backgroundColor: '#E6ECE7',
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 999,
+  },
+  // Plan A: 历史抽屉
+  sheetToolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingBottom: 4,
+  },
+  filterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingRight: 4,
+  },
+  filterChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: '#EEF2EE',
+  },
+  filterChipActive: {
+    backgroundColor: INK_GREEN,
+  },
+  filterChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#46534C',
+  },
+  filterChipTextActive: {
+    color: '#FFFFFF',
+  },
+  clearBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: 'rgba(25, 74, 59, 0.06)',
+    flexShrink: 0,
+  },
+  clearBtnDanger: {
+    backgroundColor: WARM_ORANGE_SOFT,
+  },
+  clearBtnDisabled: {
+    opacity: 0.42,
+  },
+  clearBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: DAWN_MUTED,
+  },
+  clearBtnTextDanger: {
+    color: '#C84B1C',
+  },
+  emptyBox: {
+    borderRadius: 16,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: '#CBD4CE',
+    backgroundColor: PAPER_CANVAS,
+    paddingVertical: 32,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 8,
+  },
+  emptyTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: DAWN_INK,
+  },
+  emptyDesc: {
+    fontSize: 12,
+    lineHeight: 18,
+    color: DAWN_MUTED,
+    textAlign: 'center',
+  },
+  sectionsWrap: {
+    gap: 14,
+    paddingBottom: 12,
+  },
+  daySection: {
+    gap: 8,
+  },
+  dayLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: DAWN_SUBTLE,
+    paddingHorizontal: 2,
+  },
+  dayList: {
+    gap: 8,
+  },
+  historyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: PAPER_CANVAS,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: CARD_BORDER,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+  },
+  historyRowMain: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  historyCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 4,
+  },
+  historyTitleLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  historyTitle: {
+    flexShrink: 1,
+    fontSize: 13,
+    fontWeight: '700',
+    color: DAWN_INK,
+  },
+  kindBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 999,
+    flexShrink: 0,
+  },
+  kindBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  historyTime: {
+    fontSize: 11,
+    color: DAWN_SUBTLE,
+    marginLeft: 'auto',
+    flexShrink: 0,
+  },
+  historyMeta: {
+    fontSize: 12,
+    color: DAWN_MUTED,
+  },
+  rowRightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    flexShrink: 0,
+  },
+  rowChatBtn: {
+    minWidth: 28,
+    minHeight: 28,
+    borderRadius: 14,
+    backgroundColor: INK_GREEN_SOFT,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 7,
+  },
+  rowChatText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: INK_GREEN,
+  },
+  rowRemoveBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(25, 74, 59, 0.06)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});
