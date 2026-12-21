@@ -140,7 +140,7 @@ async function handleDevOpdsProxy(req, res) {
 
   try {
     const upstreamHeaders = {
-      'User-Agent': 'LumiTalk-Dev-BookSource/5.9.1',
+      'User-Agent': 'LumiTalk-Dev-BookSource/5.10.0',
     };
     if (typeof req.headers.accept === 'string' && req.headers.accept.trim()) {
       upstreamHeaders.Accept = req.headers.accept;

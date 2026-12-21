@@ -13,6 +13,7 @@ export const runtimeLicenses = [
       "@expo/metro-runtime@58.0.19",
       "expo-asset@58.0.21",
       "expo-audio@58.0.12",
+      "expo-blur@58.0.7",
       "expo-clipboard@58.0.4",
       "expo-constants@58.0.16",
       "expo-document-picker@58.0.5",
