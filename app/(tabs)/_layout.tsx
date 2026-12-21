@@ -381,6 +381,7 @@ export default function TabsLayout(): React.JSX.Element {
           key={datasetEpoch}
           screenOptions={{
             headerShown: false,
+            freezeOnBlur: true,
             sceneStyle: { backgroundColor: DAWN_BG },
           }}
           tabBar={(props) => {

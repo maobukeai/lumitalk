@@ -886,6 +886,9 @@ export default function BookstoreScreen(): React.JSX.Element {
   const findBookImportStatusForCatalogBook = useAppStore(
     (s) => s.findBookImportStatusForCatalogBook
   );
+  const findImportedCatalogBookIds = useAppStore(
+    (s) => s.findImportedCatalogBookIds
+  );
   const getBookStructureUpgradeHint = useAppStore(
     (s) => s.getBookStructureUpgradeHint
   );
@@ -980,11 +983,69 @@ export default function BookstoreScreen(): React.JSX.Element {
   const [videoRemoteSearchTag, setVideoRemoteSearchTag] = useState<string>('');
   const lastHandledRouteParamKeyRef = useRef<string>('');
 
+  const hasMountedFocusRef = useRef(false);
+  const [belowFoldReady, setBelowFoldReady] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    let frameId: number | null = null;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    const finish = () => {
+      if (!cancelled) setBelowFoldReady(true);
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      frameId = requestAnimationFrame(finish);
+    } else {
+      timerId = setTimeout(finish, 0);
+    }
+    return () => {
+      cancelled = true;
+      if (frameId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frameId);
+      }
+      if (timerId !== null) clearTimeout(timerId);
+    };
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
-      setVideoWatchHistory(loadVideoWatchHistory());
-      setComicWatchHistory(loadComicWatchHistory());
-      setBookHistoryHiddenMap(loadBookHistoryHiddenMap());
+      if (!hasMountedFocusRef.current) {
+        hasMountedFocusRef.current = true;
+        return;
+      }
+      let cancelled = false;
+      let frameId: number | null = null;
+      let timerId: ReturnType<typeof setTimeout> | null = null;
+      const syncHistory = () => {
+        if (cancelled) return;
+        const nextVideo = loadVideoWatchHistory();
+        const nextVideoKey = JSON.stringify(nextVideo);
+        setVideoWatchHistory((prev) =>
+          JSON.stringify(prev) === nextVideoKey ? prev : nextVideo
+        );
+        const nextComic = loadComicWatchHistory();
+        const nextComicKey = JSON.stringify(nextComic);
+        setComicWatchHistory((prev) =>
+          JSON.stringify(prev) === nextComicKey ? prev : nextComic
+        );
+        const nextHidden = loadBookHistoryHiddenMap();
+        const nextHiddenKey = JSON.stringify(nextHidden);
+        setBookHistoryHiddenMap((prev) =>
+          JSON.stringify(prev) === nextHiddenKey ? prev : nextHidden
+        );
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        frameId = requestAnimationFrame(syncHistory);
+      } else {
+        timerId = setTimeout(syncHistory, 0);
+      }
+      return () => {
+        cancelled = true;
+        if (frameId !== null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(frameId);
+        }
+        if (timerId !== null) clearTimeout(timerId);
+      };
     }, [])
   );
 
@@ -1706,16 +1767,13 @@ export default function BookstoreScreen(): React.JSX.Element {
 
   // 当前源已入架目录书 ID 集合（在线漫画同时合并 0ms 追漫状态，供筛选器与角标共用）
   const importedCatalogIdSet = useMemo<Set<string>>(() => {
-    const set = new Set<string>();
-    if (!activeCatalog || !activeSourceId) return set;
-    for (const book of activeCatalog.books) {
-      if (book.format === 'comic' && comicFollowedIdSet.has(book.id)) {
-        set.add(book.id);
-        continue;
-      }
-      const st = findBookImportStatusForCatalogBook(book, activeSourceId);
-      if (st.importedBookId) {
-        set.add(book.id);
+    if (!activeCatalog || !activeSourceId) return new Set<string>();
+    const set = findImportedCatalogBookIds(activeCatalog.books, activeSourceId);
+    if (comicFollowedIdSet.size > 0) {
+      for (const book of activeCatalog.books) {
+        if (book.format === 'comic' && comicFollowedIdSet.has(book.id)) {
+          set.add(book.id);
+        }
       }
     }
     return set;
@@ -1725,7 +1783,7 @@ export default function BookstoreScreen(): React.JSX.Element {
     comicFollowedIdSet,
     knowledgeItems,
     bookShelf,
-    findBookImportStatusForCatalogBook,
+    findImportedCatalogBookIds,
   ]);
 
   // Store 2.0 发现引擎：Hero 轮播、主题横向书架/漫架、TOP 9 排行榜
@@ -5470,8 +5528,8 @@ export default function BookstoreScreen(): React.JSX.Element {
                 />
               ) : null}
 
-              {/* 3C. 主题横向书架 / 漫架 */}
-              {!showComicDirectory && curatedShelves.length > 0 ? (
+              {/* 3C. 主题横向书架 / 漫架（首帧优先绘制首屏 Hero 与快捷入口，次帧挂载首屏下方重区块消除切页掉帧） */}
+              {belowFoldReady && !showComicDirectory && curatedShelves.length > 0 ? (
                 <View
                   style={styles.shelvesGroupStack}
                   onLayout={(e) => {
@@ -5564,7 +5622,7 @@ export default function BookstoreScreen(): React.JSX.Element {
               ) : null}
 
               {/* 3D. TOP 9 排行榜 */}
-              {!showComicDirectory && rankingCardEntries.length > 0 ? (
+              {belowFoldReady && !showComicDirectory && rankingCardEntries.length > 0 ? (
                 <View
                   onLayout={(e) => {
                     rankingsYRef.current = e.nativeEvent.layout.y;
@@ -5611,6 +5669,7 @@ export default function BookstoreScreen(): React.JSX.Element {
               ) : null}
 
               {/* 3E. 全部书库 / 全部漫画 + 筛选排序条 + 网格/列表视图 + 无限滚动翻页 */}
+              {belowFoldReady || showComicDirectory ? (
               <View
                 style={styles.sectionBlock}
                 onLayout={(e) => {
@@ -5744,6 +5803,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   </Pressable>
                 ) : null}
               </View>
+              ) : null}
             </View>
           ) : (
             /* 分类视图：筛选排序条 + 网格/列表 + （仅图书）从一个场景开始 */

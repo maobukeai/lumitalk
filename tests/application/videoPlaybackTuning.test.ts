@@ -4,6 +4,8 @@ import {
   buildNativeBufferOptions,
   buildNativeSeekTolerance,
   computeLongPressBoostRate,
+  computeScrubSecondsFromDelta,
+  computeVideoSuggestionLayout,
   LONG_PRESS_BOOST_DELAY_MS,
   MAX_HLS_MEDIA_RECOVERIES,
   MAX_HLS_NETWORK_RECOVERIES,
@@ -112,5 +114,69 @@ describe('videoPlaybackTuning', () => {
     const seek = buildNativeSeekTolerance();
     expect(seek.toleranceBefore).toBe(0.5);
     expect(seek.toleranceAfter).toBe(0.5);
+  });
+
+  it('always computes multi-column VideoSuggestions layout without overflowing narrow mobile widths', () => {
+    for (const gridWidth of [280, 310, 330, 340, 360, 420]) {
+      const m = computeVideoSuggestionLayout(gridWidth);
+      expect(m.columns).toBe(2);
+      expect(m.batchCount).toBe(4);
+      expect(m.cellWidth * m.columns + m.gap * (m.columns - 1)).toBeLessThanOrEqual(gridWidth);
+      expect(m.posterWidth).toBeLessThanOrEqual(m.cellWidth - 14);
+    }
+
+    const tablet = computeVideoSuggestionLayout(560);
+    expect(tablet.columns).toBe(4);
+    expect(tablet.cellWidth * 4 + tablet.gap * 3).toBeLessThanOrEqual(560);
+
+    const desktop = computeVideoSuggestionLayout(960);
+    expect(desktop.columns).toBe(5);
+    expect(desktop.batchCount).toBe(5);
+    expect(desktop.cellWidth * 5 + desktop.gap * 4).toBeLessThanOrEqual(960);
+  });
+
+  it('computes timeline scrub seconds accurately in normal and 90deg-rotated fullscreen modes', () => {
+    expect(
+      computeScrubSecondsFromDelta({
+        grantLocationX: 100,
+        deltaX: 50,
+        deltaY: 999,
+        trackWidth: 300,
+        maximum: 600,
+        rotated: false,
+      }),
+    ).toBeCloseTo(300, 5);
+
+    // Clamps cleanly at boundaries
+    expect(
+      computeScrubSecondsFromDelta({
+        grantLocationX: 50,
+        deltaX: -200,
+        deltaY: 0,
+        trackWidth: 300,
+        maximum: 600,
+      }),
+    ).toBe(0);
+    expect(
+      computeScrubSecondsFromDelta({
+        grantLocationX: 250,
+        deltaX: 200,
+        deltaY: 0,
+        trackWidth: 300,
+        maximum: 600,
+      }),
+    ).toBe(600);
+
+    // Rotated 90deg clockwise fullscreen: vertical phone movement (+deltaY) drives timeline progress
+    expect(
+      computeScrubSecondsFromDelta({
+        grantLocationX: 100,
+        deltaX: 999,
+        deltaY: 100,
+        trackWidth: 400,
+        maximum: 800,
+        rotated: true,
+      }),
+    ).toBeCloseTo(400, 5);
   });
 });

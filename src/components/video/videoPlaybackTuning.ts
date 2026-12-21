@@ -176,3 +176,50 @@ export function prefetchNextEpisodeManifest(rawUrl?: string | null): void {
     // Ignore restricted environments.
   }
 }
+
+export interface VideoSuggestionLayoutMetrics {
+  isWide: boolean;
+  columns: 2 | 4 | 5;
+  batchCount: 4 | 5;
+  gap: number;
+  cellWidth: number;
+  posterWidth: number;
+  posterHeight: number;
+}
+
+/**
+ * 根据「猜你喜欢」内层网格可用宽度计算多列卡片尺寸。
+ * 窄屏手机恒定至少 2 列，并扣除卡片内边距 (12px) 与边框 (2px)，彻底避免因 2px 溢出退化成一排 1 个。
+ */
+export function computeVideoSuggestionLayout(gridWidth: number): VideoSuggestionLayoutMetrics {
+  const safeWidth = Number.isFinite(gridWidth) && gridWidth > 0 ? gridWidth : 300;
+  const isWide = safeWidth >= 480;
+  const columns: 2 | 4 | 5 = safeWidth >= 820 ? 5 : isWide ? 4 : 2;
+  const batchCount: 4 | 5 = columns === 5 ? 5 : 4;
+  const gap = isWide ? 10 : 8;
+  const cellWidth = Math.max(76, Math.floor((safeWidth - gap * (columns - 1)) / columns));
+  const posterWidth = Math.max(60, cellWidth - 14);
+  const posterHeight = Math.round(posterWidth * 1.34);
+  return { isWide, columns, batchCount, gap, cellWidth, posterWidth, posterHeight };
+}
+
+/**
+ * 计算拖拽进度条时的目标秒数，兼容普通横轴拖拽与手机端 90° 顺时针旋转全屏画布。
+ */
+export function computeScrubSecondsFromDelta(params: {
+  grantLocationX: number;
+  deltaX: number;
+  deltaY: number;
+  trackWidth: number;
+  maximum: number;
+  rotated?: boolean;
+}): number {
+  const { grantLocationX, deltaX, deltaY, trackWidth, maximum, rotated = false } = params;
+  if (!Number.isFinite(trackWidth) || trackWidth <= 0 || !Number.isFinite(maximum) || maximum <= 0) {
+    return 0;
+  }
+  const axisDelta = rotated ? deltaY : deltaX;
+  const x = grantLocationX + axisDelta;
+  const ratio = Math.min(1, Math.max(0, x / trackWidth));
+  return ratio * maximum;
+}

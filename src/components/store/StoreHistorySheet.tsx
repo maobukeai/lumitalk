@@ -321,7 +321,14 @@ export interface StoreHistorySheetProps {
  * 方案 A：书城三合一「阅读与观看历史」抽屉。
  * 统一汇总图书、漫画、影视进度，按 今天 / 昨天 / 更早 分组，支持筛选、直达续看、单条删除与二次确认清空。
  */
-export function StoreHistorySheet({
+export function StoreHistorySheet(
+  props: StoreHistorySheetProps
+): React.JSX.Element | null {
+  if (!props.visible) return null;
+  return <StoreHistorySheetContent {...props} />;
+}
+
+function StoreHistorySheetContent({
   visible,
   initialFilter,
   items,

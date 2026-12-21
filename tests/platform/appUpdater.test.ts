@@ -164,6 +164,28 @@ describe('GitHub release parsing & asset selection', () => {
     }
   );
 
+  it('prefers the lightweight ABI-matched APK when device supportedAbis are provided, and falls back to universal otherwise', () => {
+    const arm64 = releaseAsset('LumiTalk-5.10.1-arm64-v8a.apk');
+    const universal = releaseAsset('LumiTalk-5.10.1-universal.apk');
+    const unsignedArm64 = releaseAsset('LumiTalk-5.10.1-arm64-v8a-unsigned.apk');
+    const assets = [universal, unsignedArm64, arm64];
+
+    // 64-bit ARM device picks lightweight arm64-v8a (~34 MB) over universal (~101 MB)
+    expect(pickApkAsset(assets, ['arm64-v8a', 'armeabi-v7a'])?.name).toBe(arm64.name);
+    // 32-bit ARM device safely falls back to universal when no armeabi-v7a split exists
+    expect(pickApkAsset(assets, ['armeabi-v7a'])?.name).toBe(universal.name);
+    // x86_64 emulator safely falls back to universal
+    expect(pickApkAsset(assets, ['x86_64', 'x86'])?.name).toBe(universal.name);
+    // Unsigned split APK is never chosen even if ABI matches
+    expect(pickApkAsset([unsignedArm64, universal], ['arm64-v8a'])?.name).toBe(universal.name);
+    // parseGitHubRelease threads supportedAbis through cleanly
+    const parsed = parseGitHubRelease(
+      makeReleasePayload({ tag_name: 'v5.10.1', assets }),
+      { supportedAbis: ['arm64-v8a'] }
+    );
+    expect(parsed?.apkAsset?.name).toBe(arm64.name);
+  });
+
   it('picks universal release APK over debug APK and extracts checksum asset', () => {
     const payload = makeReleasePayload();
     const release = parseGitHubRelease(payload);

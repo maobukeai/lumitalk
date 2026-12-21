@@ -1,3 +1,5 @@
+import { loadLivePcm } from './livePcm';
+
 export const APP_AUTHOR = '猫步可爱';
 export const GITHUB_OWNER = 'maobukeai';
 export const GITHUB_REPO = 'lumitalk';
@@ -68,6 +70,7 @@ export interface CheckForUpdateOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
   now?: () => Date;
+  supportedAbis?: readonly string[] | null;
 }
 
 export interface ApkDownloadProgress {
@@ -268,24 +271,83 @@ function parseAssetRecord(item: unknown): ReleaseAssetInfo | null {
   return { name, downloadUrl, sizeBytes, contentType };
 }
 
-// 未接入设备支持的 ABI 列表，不能根据机型猜测。没有通用包时交由发布页手动选择。
 const ABI_SPECIFIC_APK = /(?:^|[._ -])(?:arm64|armeabi|armv7a?|aarch64|x86|x64|amd64|riscv64|mips(?:64)?)[._ -]/i;
 
-/** 优先选择带 universal 标记的通用包，同时兼容旧版无架构后缀的 APK；严格过滤 unsigned 未签名包。 */
-export function pickApkAsset(assets: unknown[]): ReleaseAssetInfo | null {
+const CANONICAL_ABI_PATTERNS: ReadonlyArray<{ abi: string; pattern: RegExp }> = [
+  { abi: 'arm64-v8a', pattern: /(?:^|[._ -])(?:arm64-v8a|arm64|aarch64)(?:[._ -]|\.apk$)/i },
+  { abi: 'armeabi-v7a', pattern: /(?:^|[._ -])(?:armeabi-v7a|armeabi|armv7a?)(?:[._ -]|\.apk$)/i },
+  { abi: 'x86_64', pattern: /(?:^|[._ -])(?:x86_64|x64|amd64)(?:[._ -]|\.apk$)/i },
+  { abi: 'x86', pattern: /(?:^|[._ -])x86(?:[._ -]|\.apk$)/i },
+  { abi: 'riscv64', pattern: /(?:^|[._ -])riscv64(?:[._ -]|\.apk$)/i },
+];
+
+function normalizeAbiName(raw: string): string | null {
+  const clean = raw.trim().toLowerCase();
+  if (!clean) return null;
+  if (clean === 'arm64-v8a' || clean === 'arm64' || clean === 'aarch64') return 'arm64-v8a';
+  if (clean === 'armeabi-v7a' || clean === 'armeabi' || clean === 'armv7a' || clean === 'armv7') {
+    return 'armeabi-v7a';
+  }
+  if (clean === 'x86_64' || clean === 'x64' || clean === 'amd64') return 'x86_64';
+  if (clean === 'x86') return 'x86';
+  if (clean === 'riscv64') return 'riscv64';
+  return clean;
+}
+
+function detectApkAbi(assetName: string): string | null {
+  for (const entry of CANONICAL_ABI_PATTERNS) {
+    if (entry.pattern.test(assetName)) return entry.abi;
+  }
+  return null;
+}
+
+/**
+ * 读取当前 Android 设备支持的 CPU ABI 优先级列表（源自 `Build.SUPPORTED_ABIS`）。
+ * 非 Android / Web / 单元测试 / 旧二进制安全返回空数组，不猜测架构。
+ */
+export function getAndroidSupportedAbis(): string[] {
+  try {
+    const mod = loadLivePcm();
+    const raw = mod?.supportedAbis?.();
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const normalized: string[] = [];
+    for (const item of raw) {
+      if (typeof item !== 'string') continue;
+      const abi = normalizeAbiName(item);
+      if (abi && !seen.has(abi)) {
+        seen.add(abi);
+        normalized.push(abi);
+      }
+    }
+    return normalized;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 按设备支持的 ABI 优先级选择最轻量安装包：
+ * - 当已知 `supportedAbis`（如 `['arm64-v8a', 'armeabi-v7a']`）时，优先匹配对应架构的签名正式包（如 ~34 MB 的 arm64-v8a 包），显著减少更新下载流量；
+ * - 若无匹配架构分包或未提供 `supportedAbis`，安全回退至 `universal` 通用包 / 旧版无后缀包，绝不盲猜设备架构；
+ * - 始终严格过滤 `unsigned` 未签名包，且优先正式包而非 `debug` 包。
+ */
+export function pickApkAsset(
+  assets: unknown[],
+  supportedAbis?: readonly string[] | null
+): ReleaseAssetInfo | null {
   if (!Array.isArray(assets)) return null;
-  const candidates = assets
+  const signedApks = assets
     .map(parseAssetRecord)
     .filter(
       (asset): asset is ReleaseAssetInfo =>
         asset !== null &&
         /\.apk$/i.test(asset.name) &&
-        !ABI_SPECIFIC_APK.test(asset.name) &&
         !asset.name.toLowerCase().includes('unsigned')
     );
-  if (candidates.length === 0) return null;
+  if (signedApks.length === 0) return null;
 
-  const score = (asset: ReleaseAssetInfo): number => {
+  const baseScore = (asset: ReleaseAssetInfo): number => {
     const lower = asset.name.toLowerCase();
     let value = 0;
     if (!lower.includes('debug')) value += 100;
@@ -294,8 +356,39 @@ export function pickApkAsset(assets: unknown[]): ReleaseAssetInfo | null {
     return value;
   };
 
-  candidates.sort((a, b) => score(b) - score(a));
-  return candidates[0] ?? null;
+  // 1. 若调用方/系统明确提供了设备支持的 ABI 列表，按系统优先顺序精准匹配分包
+  if (Array.isArray(supportedAbis) && supportedAbis.length > 0) {
+    const normalizedAbis: string[] = [];
+    const seen = new Set<string>();
+    for (const rawAbi of supportedAbis) {
+      if (typeof rawAbi !== 'string') continue;
+      const abi = normalizeAbiName(rawAbi);
+      if (abi && !seen.has(abi)) {
+        seen.add(abi);
+        normalizedAbis.push(abi);
+      }
+    }
+    for (const abi of normalizedAbis) {
+      const matching = signedApks.filter((asset) => detectApkAbi(asset.name) === abi);
+      if (matching.length > 0) {
+        matching.sort((a, b) => baseScore(b) - baseScore(a));
+        const best = matching[0];
+        // 仅当匹配项为正式包（非 debug）时直接选用，否则继续寻找其他可用正式包或 universal
+        if (best && !best.name.toLowerCase().includes('debug')) {
+          return best;
+        }
+      }
+    }
+  }
+
+  // 2. 回退到 universal 通用包或无架构后缀包（未知设备架构时绝不猜测分包）
+  const universalCandidates = signedApks.filter(
+    (asset) => !ABI_SPECIFIC_APK.test(asset.name)
+  );
+  if (universalCandidates.length === 0) return null;
+
+  universalCandidates.sort((a, b) => baseScore(b) - baseScore(a));
+  return universalCandidates[0] ?? null;
 }
 
 /** 解析 SHA256SUMS.txt 文本并匹配目标文件名的 64 位十六进制摘要 */
@@ -343,7 +436,10 @@ function normalizeVersionText(tagName: string): string {
 }
 
 /** 解析 GitHub Releases API 返回体；过滤草稿与无合法版本号的记录 */
-export function parseGitHubRelease(payload: unknown): GitHubReleaseInfo | null {
+export function parseGitHubRelease(
+  payload: unknown,
+  options?: { supportedAbis?: readonly string[] | null }
+): GitHubReleaseInfo | null {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return null;
   }
@@ -375,7 +471,7 @@ export function parseGitHubRelease(payload: unknown): GitHubReleaseInfo | null {
     publishedAt,
     htmlUrl,
     prerelease: obj.prerelease === true,
-    apkAsset: pickApkAsset(assets),
+    apkAsset: pickApkAsset(assets, options?.supportedAbis),
     checksumAsset: pickChecksumAsset(assets),
   };
 }
@@ -512,7 +608,11 @@ export async function checkForGitHubUpdate(
     }
 
     const payload: unknown = await response.json();
-    const release = parseGitHubRelease(payload);
+    const resolvedAbis =
+      options.supportedAbis !== undefined
+        ? options.supportedAbis
+        : getAndroidSupportedAbis();
+    const release = parseGitHubRelease(payload, { supportedAbis: resolvedAbis });
     if (!release) {
       return {
         status: 'error',

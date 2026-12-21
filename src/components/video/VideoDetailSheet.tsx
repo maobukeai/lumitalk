@@ -1097,6 +1097,7 @@ function ViewingSession({
                                 hasLines={availableLines.length > 1}
                                 activeLineLabel={activeLine.label}
                                 fullScreen={effectiveFullScreen}
+                                rotated={rotateCanvas}
                                 wideTheater={wideTheater}
                                 onToggleWideTheater={
                                   isWide && !effectiveFullScreen

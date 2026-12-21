@@ -56,6 +56,7 @@ class QingyuVoiceModule : Module() {
       reader.speak(appContext.reactContext, id, text, voice, rate, promise)
     }
     Function("stopLocalReading") { id: String -> reader.stop(id) }
+    Function("supportedAbis") { Build.SUPPORTED_ABIS.toList() }
 
     AsyncFunction("startInput") { id: Int ->
       reader.stop()

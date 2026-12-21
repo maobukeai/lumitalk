@@ -173,8 +173,17 @@ function PlaybackAttempt({
   const { isPlaying } = useEvent(player, 'playingChange', { isPlaying: player.playing });
   const { muted } = useEvent(player, 'mutedChange', { muted: player.muted });
   const { volume } = useEvent(player, 'volumeChange', { volume: player.volume });
+  const [hasBeenReady, setHasBeenReady] = useState(false);
+  useEffect(() => {
+    setHasBeenReady(false);
+  }, [mediaUrl]);
+  useEffect(() => {
+    if (status === 'readyToPlay') setHasBeenReady(true);
+  }, [status]);
   const playbackError = status === 'error';
-  const ready = hdGate === 'verified' && status === 'readyToPlay';
+  const ready =
+    hdGate === 'verified' &&
+    (status === 'readyToPlay' || (hasBeenReady && status === 'loading'));
   const outroCountdownActive = outroCountdownSec !== null && outroCountdownSec > 0;
 
   const enterFullscreen = useCallback(async () => {
@@ -230,7 +239,9 @@ function PlaybackAttempt({
 
   const seekTo = useCallback((seconds: number) => {
     if (!ready || hdGateRef.current !== 'verified' || isLive || !Number.isFinite(seconds)) return;
-    const duration = player.duration;
+    const rawDuration = player.duration;
+    const duration =
+      Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : lastDurationRef.current;
     if (!Number.isFinite(duration) || duration <= 0) return;
     const target = Math.max(0, Math.min(seconds, duration));
     try {

@@ -1,8 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { RefreshIcon } from '../Icons';
 import { VideoPosterCover, type VideoItemLike } from './VideoPosterCard';
 import { getVideoFrostedCardStyle, useVideoGlassTokens } from './videoFrostedTheme';
+import {
+  computeVideoSuggestionLayout,
+  type VideoSuggestionLayoutMetrics,
+} from './videoPlaybackTuning';
+
+export { computeVideoSuggestionLayout, type VideoSuggestionLayoutMetrics };
 
 /** Reuse the current source's catalog, with no additional discovery request during playback. */
 export function VideoSuggestions<T extends VideoItemLike>({
@@ -15,8 +21,9 @@ export function VideoSuggestions<T extends VideoItemLike>({
   onOpen: (item: T) => void;
 }): React.JSX.Element | null {
   const glass = useVideoGlassTokens();
+  const { width: windowWidth } = useWindowDimensions();
   const [page, setPage] = useState(0);
-  const [containerWidth, setContainerWidth] = useState(340);
+  const [gridWidth, setGridWidth] = useState(() => Math.max(240, windowWidth - 56));
 
   const items = useMemo(() => {
     const sameCategory: T[] = [];
@@ -37,30 +44,28 @@ export function VideoSuggestions<T extends VideoItemLike>({
 
   if (!items.length) return null;
 
-  const isWide = containerWidth >= 520;
-  const columns = containerWidth >= 880 ? 5 : isWide ? 4 : 2;
-  const batchCount = columns === 5 ? 5 : 4;
+  const { isWide, columns, batchCount, gap, posterWidth, posterHeight } =
+    computeVideoSuggestionLayout(gridWidth);
   const start = (page * batchCount) % items.length;
   const batch = items.slice(start, start + batchCount);
   if (items.length > batchCount && batch.length < batchCount) {
     batch.push(...items.slice(0, batchCount - batch.length));
   }
 
-  const gap = isWide ? 10 : 8;
-  const innerWidth = Math.max(200, containerWidth - 28);
-  const cardWidth = Math.floor((innerWidth - gap * (columns - 1)) / columns);
-  const posterWidth = Math.max(60, cardWidth - 12);
-  const posterHeight = Math.round(posterWidth * 1.34);
+  const rows: (T | null)[][] = [];
+  for (let i = 0; i < batch.length; i += columns) {
+    const row: (T | null)[] = batch.slice(i, i + columns);
+    while (row.length < columns) row.push(null);
+    rows.push(row);
+  }
 
   const webGrainProps = Platform.OS === 'web' ? ({ dataSet: { videoFrostedGrain: '1' } } as object) : {};
 
   return (
     <View
       {...webGrainProps}
+      testID="video-suggestions-card"
       style={[styles.card, getVideoFrostedCardStyle(glass, 'popover')]}
-      onLayout={({ nativeEvent }) => {
-        if (nativeEvent.layout.width > 0) setContainerWidth(nativeEvent.layout.width);
-      }}
     >
       <View style={styles.bar}>
         <View style={styles.titleGroup}>
@@ -86,42 +91,59 @@ export function VideoSuggestions<T extends VideoItemLike>({
         ) : null}
       </View>
 
-      <View style={[styles.grid, { gap }]}>
-        {batch.map((item) => (
-          <Pressable
-            key={item.id}
-            onPress={() => onOpen(item)}
-            accessibilityRole="button"
-            accessibilityLabel={
-              '播放推荐影片 ' + item.title + (item.rating === 'adult' ? '，18+' : '')
-            }
-            style={({ pressed }) => [
-              styles.itemCard,
-              {
-                width: cardWidth,
-                backgroundColor: glass.cardBg,
-                borderColor: glass.border,
-              },
-              pressed && styles.pressed,
-            ]}
-          >
-            <VideoPosterCover
-              title={item.title}
-              posterUrl={item.posterUrl}
-              rating={item.rating}
-              remarks={item.remarks}
-              width={posterWidth}
-              height={posterHeight}
-              borderRadius={11}
-              compact
-            />
-            <Text style={[styles.name, { color: glass.ink }]} numberOfLines={1}>
-              {item.title}
-            </Text>
-            <Text style={[styles.meta, { color: glass.muted }]} numberOfLines={1}>
-              {[item.remarks || item.category, item.year].filter(Boolean).join(' · ') || '高清热播'}
-            </Text>
-          </Pressable>
+      <View
+        testID="video-suggestions-grid"
+        style={[styles.grid, { gap }]}
+        onLayout={({ nativeEvent }) => {
+          const next = Math.floor(nativeEvent.layout.width);
+          if (next > 0 && Math.abs(next - gridWidth) >= 1) setGridWidth(next);
+        }}
+      >
+        {rows.map((row, rowIndex) => (
+          <View key={`row-${rowIndex}`} style={[styles.gridRow, { gap }]}>
+            {row.map((item, colIndex) =>
+              item ? (
+                <Pressable
+                  key={item.id}
+                  testID={`video-suggestion-item-${rowIndex * columns + colIndex}`}
+                  onPress={() => onOpen(item)}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    '播放推荐影片 ' + item.title + (item.rating === 'adult' ? '，18+' : '')
+                  }
+                  style={({ pressed }) => [
+                    styles.itemCard,
+                    {
+                      backgroundColor: glass.cardBg,
+                      borderColor: glass.border,
+                    },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <View style={styles.posterWrap}>
+                    <VideoPosterCover
+                      title={item.title}
+                      posterUrl={item.posterUrl}
+                      rating={item.rating}
+                      remarks={item.remarks}
+                      width={posterWidth}
+                      height={posterHeight}
+                      borderRadius={11}
+                      compact
+                    />
+                  </View>
+                  <Text style={[styles.name, { color: glass.ink }]} numberOfLines={1}>
+                    {item.title}
+                  </Text>
+                  <Text style={[styles.meta, { color: glass.muted }]} numberOfLines={1}>
+                    {[item.remarks || item.category, item.year].filter(Boolean).join(' · ') || '高清热播'}
+                  </Text>
+                </Pressable>
+              ) : (
+                <View key={`spacer-${rowIndex}-${colIndex}`} style={styles.itemSpacer} />
+              )
+            )}
+          </View>
         ))}
       </View>
     </View>
@@ -165,15 +187,33 @@ const styles = StyleSheet.create({
   },
   action: { fontSize: 12, fontWeight: '700' },
   grid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
+    width: '100%',
+    minWidth: 0,
     zIndex: 1,
   },
+  gridRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    width: '100%',
+    minWidth: 0,
+  },
   itemCard: {
+    flex: 1,
+    minWidth: 0,
     borderRadius: 15,
     borderWidth: 1,
     padding: 6,
     overflow: 'hidden',
+  },
+  itemSpacer: {
+    flex: 1,
+    minWidth: 0,
+  },
+  posterWrap: {
+    width: '100%',
+    alignItems: 'center',
+    overflow: 'hidden',
+    borderRadius: 11,
   },
   name: { marginTop: 7, paddingHorizontal: 2, fontSize: 12.5, fontWeight: '700' },
   meta: { marginTop: 2, paddingHorizontal: 2, paddingBottom: 2, fontSize: 11 },

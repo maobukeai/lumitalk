@@ -76,10 +76,10 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
     : hasNewUpdate
       ? `发现新版本 v${updateRelease.version}，点击下载安装`
       : updateCheckStatus === 'up_to_date'
-        ? `当前已是最新版 v${appVersion || '5.10.0'}${checkedTimeLabel ? ` · ${checkedTimeLabel} 检查` : ''}`
+        ? `当前已是最新版 v${appVersion || '5.10.1'}${checkedTimeLabel ? ` · ${checkedTimeLabel} 检查` : ''}`
         : updateCheckStatus === 'error' || updateCheckStatus === 'no_release'
           ? updateErrorMessage || '检查未完成，请稍后重试'
-          : `当前版本 v${appVersion || '5.10.0'}${checkedTimeLabel ? ` · 上次 ${checkedTimeLabel}` : ' · 点击检查 GitHub 更新'}`;
+          : `当前版本 v${appVersion || '5.10.1'}${checkedTimeLabel ? ` · 上次 ${checkedTimeLabel}` : ' · 点击检查 GitHub 更新'}`;
   const ready = confirmation.trim() === '清除' && !busy;
   const close = () => {
     if (busy) return;

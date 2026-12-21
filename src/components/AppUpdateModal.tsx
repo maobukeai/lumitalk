@@ -138,7 +138,7 @@ export function AppUpdateModal(): React.JSX.Element | null {
         <View style={s.versionRow}>
           <View style={s.currentPill}>
             <Text style={s.currentPillText}>
-              当前 v{appVersion || '5.10.0'}
+              当前 v{appVersion || '5.10.1'}
             </Text>
           </View>
           <Text style={s.arrowText}>→</Text>

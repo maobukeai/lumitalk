@@ -91,7 +91,14 @@ export interface SourceMarketSheetProps {
  * In-store modal sheet for discovering, switching, and one-tap enabling curated
  * book, comic, or video sources without leaving `/store`.
  */
-export function SourceMarketSheet({
+export function SourceMarketSheet(
+  props: SourceMarketSheetProps
+): React.JSX.Element | null {
+  if (!props.visible) return null;
+  return <SourceMarketSheetContent {...props} />;
+}
+
+function SourceMarketSheetContent({
   visible,
   onClose,
   mode = 'discover',

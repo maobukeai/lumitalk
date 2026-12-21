@@ -667,6 +667,71 @@ export function findAlreadyImportedBookId(
   return findBookImportStatus(items, book, sourceId).importedBookId;
 }
 
+/**
+ * 批量判定某书源目录下哪些书已被用户实际导入入架（O(N + M) 索引查找，语义与逐本调用 findBookImportStatus 完全一致）。
+ */
+export function findImportedCatalogBookIds(
+  items: readonly KnowledgeItem[],
+  books: readonly (Pick<BookSourceBookItem, 'id' | 'title' | 'author'> & {
+    sha256?: string;
+    code?: string;
+  })[],
+  sourceId?: string
+): Set<string> {
+  const result = new Set<string>();
+  if (books.length === 0 || items.length === 0) return result;
+
+  const userItems: KnowledgeItem[] = [];
+  for (const item of items) {
+    if (item.source === 'user') userItems.push(item);
+  }
+  if (userItems.length === 0) return result;
+
+  const byIdOrGroup = new Map<string, KnowledgeItem[]>();
+  const byHash = new Map<string, KnowledgeItem[]>();
+  const byTitle = new Map<string, KnowledgeItem[]>();
+  const pushIndexed = (map: Map<string, KnowledgeItem[]>, key: string, item: KnowledgeItem) => {
+    if (!key) return;
+    const list = map.get(key);
+    if (list) list.push(item);
+    else map.set(key, [item]);
+  };
+
+  for (const item of userItems) {
+    pushIndexed(byIdOrGroup, item.bookId?.trim() ?? '', item);
+    pushIndexed(byIdOrGroup, item.sourceGroupId?.trim() ?? '', item);
+    pushIndexed(byHash, item.contentHash?.trim().toLowerCase() ?? '', item);
+    pushIndexed(byTitle, normalizeBookTitle(item.bookTitle), item);
+  }
+
+  const cleanSourceId = sourceId?.trim() ?? '';
+  for (const book of books) {
+    const cleanBookId = book.id.trim();
+    const candidates = new Set<KnowledgeItem>();
+    const addMatches = (list?: KnowledgeItem[]) => {
+      if (!list) return;
+      for (const item of list) candidates.add(item);
+    };
+    if (cleanBookId.length > 0) {
+      addMatches(byIdOrGroup.get(cleanBookId));
+      addMatches(byIdOrGroup.get(`booksource:${cleanBookId}`));
+      if (cleanSourceId.length > 0) {
+        addMatches(byIdOrGroup.get(`booksource:${cleanSourceId}:${cleanBookId}`));
+      }
+    }
+    const sha = book.sha256?.trim().toLowerCase() ?? '';
+    if (sha) addMatches(byHash.get(sha));
+    const title = normalizeBookTitle(book.title);
+    if (title) addMatches(byTitle.get(title));
+
+    if (candidates.size === 0) continue;
+    if (findBookImportStatus(Array.from(candidates), book, cleanSourceId).importedBookId) {
+      result.add(book.id);
+    }
+  }
+  return result;
+}
+
 const DEFAULT_ENV_BOOK_SOURCE_ID = 'booksrc-default-env';
 const BOOK_COVER_FETCH_TIMEOUT_MS = 10_000;
 const MAX_COVER_DATA_URI_LENGTH = 512_000;

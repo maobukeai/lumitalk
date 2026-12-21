@@ -37,6 +37,7 @@ import { sanitizeTextForExternal } from '../domain/knowledgeEngine';
 import {
   estimateProsodyFromTranscript,
   findBookImportStatus,
+  findImportedCatalogBookIds,
   isRealUserUtterance,
   isRealUserUtteranceText,
   LEGACY_BACKUP_READING_STATE_WARNING,
@@ -1648,6 +1649,10 @@ export interface AppStoreState {
     book: BookSourceBookItem,
     sourceId?: string | null
   ): string | null;
+  findImportedCatalogBookIds(
+    books: readonly BookSourceBookItem[],
+    sourceId?: string | null
+  ): Set<string>;
   resetBookSourceDownloadStage(): void;
   downloadBookFromSource(input: {
     sourceId: string;
@@ -1752,7 +1757,7 @@ export const CUSTOM_CHECKIN_TASKS_STORAGE_KEY = 'lumitalk.v5.custom_checkin_task
 export const MAX_CUSTOM_CHECKIN_TASKS = 12;
 export const CUSTOM_CHECKIN_TITLE_MAX_LENGTH = 60;
 const AUTO_UPDATE_CHECK_COOLDOWN_MS = 30 * 60 * 1000;
-const FALLBACK_APP_VERSION = '5.10.0';
+const FALLBACK_APP_VERSION = '5.10.1';
 const VALID_USER_INTEREST_SET = new Set<string>(USER_INTEREST_IDS);
 
 const DEFAULT_READER_FONT_SIZE = 18;
@@ -16399,6 +16404,29 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     findImportedBookIdForCatalogBook(book, sourceId) {
       return get().findBookImportStatusForCatalogBook(book, sourceId)
         .importedBookId;
+    },
+
+    findImportedCatalogBookIds(books, sourceId) {
+      if (books.length === 0) return new Set();
+      const state = get();
+      const resolvedSourceId =
+        sourceId?.trim() || state.activeBookSourceId?.trim() || undefined;
+      const items: KnowledgeItem[] =
+        allKnowledgeItemsSnapshot.length > 0
+          ? [...allKnowledgeItemsSnapshot]
+          : [...state.knowledgeItems];
+      if (
+        allKnowledgeItemsSnapshot.length > 0 &&
+        state.knowledgeItems.length > 0
+      ) {
+        const seen = new Set(items.map((it) => it.id));
+        for (const it of state.knowledgeItems) {
+          if (!seen.has(it.id)) {
+            items.push(it);
+          }
+        }
+      }
+      return findImportedCatalogBookIds(items, books, resolvedSourceId);
     },
 
     resetBookSourceDownloadStage() {

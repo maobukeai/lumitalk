@@ -15,7 +15,12 @@ import { FrostedGlassBackdrop, useNativeGlassContainerBg } from '../FrostedGlass
 import { formatClockHHMM } from '../reader/frostedGlass';
 import type { VideoPlayerDisplayControls } from './videoPlayerTypes';
 import { formatPlaybackRateLabel, getCinemaGlassStyle } from './videoFrostedTheme';
-import { LONG_PRESS_BOOST_DELAY_MS } from './videoPlaybackTuning';
+import {
+  computeScrubSecondsFromDelta,
+  LONG_PRESS_BOOST_DELAY_MS,
+} from './videoPlaybackTuning';
+
+export { computeScrubSecondsFromDelta };
 
 const MINT = '#35D394';
 const MINT_TEXT = '#6FF0BC';
@@ -123,8 +128,10 @@ export function formatVideoTime(seconds: number): string {
 interface TimelineTrackProps {
   value: number;
   maximum: number;
+  rotated?: boolean;
   onPreview: (value: number | null) => void;
   onCommit: (value: number) => void;
+  onInteract?: () => void;
   introFraction?: number | null;
   outroFraction?: number | null;
 }
@@ -132,32 +139,81 @@ interface TimelineTrackProps {
 function TimelineTrack({
   value,
   maximum,
+  rotated = false,
   onPreview,
   onCommit,
+  onInteract,
   introFraction,
   outroFraction,
 }: TimelineTrackProps) {
   const widthRef = useRef(0);
   const draft = useRef<number | null>(null);
+  const draggingWebRef = useRef(false);
+  const grantRef = useRef<{ locationX: number; pageX: number; pageY: number } | null>(null);
   const [hoverFrac, setHoverFrac] = useState<number | null>(null);
   const fraction = maximum > 0 ? Math.max(0, Math.min(1, value / maximum)) : 0;
   const percent = `${fraction * 100}%` as const;
 
   const preview = (next: number) => {
-    draft.current = next;
-    onPreview(next);
+    const clamped = maximum > 0 ? Math.min(maximum, Math.max(0, next)) : 0;
+    draft.current = clamped;
+    onPreview(clamped);
   };
   const end = (commit: boolean) => {
+    grantRef.current = null;
+    draggingWebRef.current = false;
     if (draft.current === null) return;
-    if (commit) onCommit(draft.current);
+    const target = draft.current;
     draft.current = null;
+    if (commit) onCommit(target);
     onPreview(null);
+    onInteract?.();
   };
-  const move = (event: GestureResponderEvent) => {
-    if (widthRef.current > 0) {
-      const ratio = Math.min(1, Math.max(0, event.nativeEvent.locationX / widthRef.current));
-      preview(ratio * maximum);
-    }
+
+  const handleNativeGrant = (event: GestureResponderEvent) => {
+    if (maximum <= 0 || widthRef.current <= 0) return;
+    onInteract?.();
+    const { locationX, pageX, pageY } = event.nativeEvent;
+    grantRef.current = { locationX, pageX, pageY };
+    const next = computeScrubSecondsFromDelta({
+      grantLocationX: locationX,
+      deltaX: 0,
+      deltaY: 0,
+      trackWidth: widthRef.current,
+      maximum,
+      rotated,
+    });
+    preview(next);
+  };
+
+  const handleNativeMove = (event: GestureResponderEvent) => {
+    if (maximum <= 0 || widthRef.current <= 0) return;
+    const { locationX, pageX, pageY } = event.nativeEvent;
+    const grant = grantRef.current;
+    const next = grant
+      ? computeScrubSecondsFromDelta({
+          grantLocationX: grant.locationX,
+          deltaX: pageX - grant.pageX,
+          deltaY: pageY - grant.pageY,
+          trackWidth: widthRef.current,
+          maximum,
+          rotated,
+        })
+      : computeScrubSecondsFromDelta({
+          grantLocationX: locationX,
+          deltaX: 0,
+          deltaY: 0,
+          trackWidth: widthRef.current,
+          maximum,
+          rotated,
+        });
+    preview(next);
+  };
+
+  const computeWebRatioFromClientX = (el: HTMLElement | null, clientX: number): number | null => {
+    const rect = el?.getBoundingClientRect?.();
+    if (!rect || rect.width <= 0) return null;
+    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
   };
 
   const webTrackProps = Platform.OS === 'web' ? ({ dataSet: { txTrack: '1' } } as object) : {};
@@ -170,6 +226,7 @@ function TimelineTrack({
   return (
     <View
       {...webTrackProps}
+      testID="video-timeline-track"
       style={styles.trackHit}
       onLayout={(event) => {
         widthRef.current = event.nativeEvent.layout.width;
@@ -178,11 +235,10 @@ function TimelineTrack({
         Platform.OS === 'web'
           ? (event) => {
               const target = event.currentTarget as unknown as HTMLElement | null;
-              const rect = target?.getBoundingClientRect?.();
               const clientX = (event.nativeEvent as unknown as { clientX?: number }).clientX;
-              if (rect && rect.width > 0 && typeof clientX === 'number' && maximum > 0) {
-                const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-                setHoverFrac(ratio);
+              if (typeof clientX === 'number' && maximum > 0) {
+                const ratio = computeWebRatioFromClientX(target, clientX);
+                if (ratio !== null) setHoverFrac(ratio);
               }
             }
           : undefined
@@ -232,32 +288,115 @@ function TimelineTrack({
       </View>
 
       {Platform.OS === 'web' ? (
-        <input
-          type="range"
-          min={0}
-          max={maximum || 1}
-          step={0.1}
-          value={value}
-          disabled={maximum <= 0}
+        <div
+          role="slider"
+          tabIndex={maximum > 0 ? 0 : -1}
           aria-label="播放进度"
+          aria-valuemin={0}
+          aria-valuemax={Math.max(0, Math.round(maximum))}
+          aria-valuenow={Math.max(0, Math.round(value))}
           aria-valuetext={formatVideoTime(value)}
-          onChange={(event) => preview(event.currentTarget.valueAsNumber)}
-          onPointerUp={() => end(true)}
-          onKeyUp={() => end(true)}
-          onPointerCancel={() => end(false)}
-          onBlur={() => end(true)}
+          aria-disabled={maximum <= 0}
+          data-testid="video-timeline-scrubber"
+          onPointerDown={(event) => {
+            if (maximum <= 0) return;
+            event.stopPropagation();
+            event.preventDefault();
+            onInteract?.();
+            const el = event.currentTarget;
+            try {
+              el.setPointerCapture(event.pointerId);
+            } catch {
+              // Ignore synthetic pointer events without an active pointerId.
+            }
+            draggingWebRef.current = true;
+            const ratio = computeWebRatioFromClientX(el, event.clientX);
+            if (ratio !== null) {
+              setHoverFrac(ratio);
+              preview(ratio * maximum);
+            }
+          }}
+          onPointerMove={(event) => {
+            if (!draggingWebRef.current || maximum <= 0) return;
+            event.stopPropagation();
+            const ratio = computeWebRatioFromClientX(event.currentTarget, event.clientX);
+            if (ratio !== null) {
+              setHoverFrac(ratio);
+              preview(ratio * maximum);
+            }
+          }}
+          onPointerUp={(event) => {
+            if (!draggingWebRef.current) return;
+            event.stopPropagation();
+            const el = event.currentTarget;
+            const ratio = computeWebRatioFromClientX(el, event.clientX);
+            if (ratio !== null && maximum > 0) {
+              preview(ratio * maximum);
+            }
+            try {
+              if (el.hasPointerCapture?.(event.pointerId)) {
+                el.releasePointerCapture(event.pointerId);
+              }
+            } catch {
+              // Ignore release errors on synthetic events.
+            }
+            end(true);
+          }}
+          onPointerCancel={(event) => {
+            if (!draggingWebRef.current) return;
+            event.stopPropagation();
+            try {
+              if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+                event.currentTarget.releasePointerCapture(event.pointerId);
+              }
+            } catch {
+              // Ignore release errors.
+            }
+            end(true);
+          }}
+          onClick={(event) => {
+            event.stopPropagation();
+          }}
+          onKeyDown={(event) => {
+            if (maximum <= 0) return;
+            const step = event.shiftKey ? 30 : 5;
+            if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
+              event.preventDefault();
+              event.stopPropagation();
+              onCommit(Math.min(maximum, value + step));
+              onInteract?.();
+            } else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
+              event.preventDefault();
+              event.stopPropagation();
+              onCommit(Math.max(0, value - step));
+              onInteract?.();
+            } else if (event.key === 'Home') {
+              event.preventDefault();
+              event.stopPropagation();
+              onCommit(0);
+              onInteract?.();
+            } else if (event.key === 'End') {
+              event.preventDefault();
+              event.stopPropagation();
+              onCommit(maximum);
+              onInteract?.();
+            }
+          }}
           style={{
             position: 'absolute',
             inset: 0,
             width: '100%',
             height: '100%',
-            margin: 0,
-            cursor: 'pointer',
-            opacity: 0,
+            cursor: maximum > 0 ? 'pointer' : 'default',
+            touchAction: 'none',
+            userSelect: 'none',
+            WebkitUserSelect: 'none',
+            outline: 'none',
           }}
         />
       ) : (
         <View
+          testID="video-timeline-scrubber"
           style={StyleSheet.absoluteFill}
           accessible
           accessibilityRole="adjustable"
@@ -269,10 +408,14 @@ function TimelineTrack({
             onCommit(Math.min(maximum, Math.max(0, value + amount)));
           }}
           onStartShouldSetResponder={() => maximum > 0}
-          onResponderGrant={move}
-          onResponderMove={move}
+          onStartShouldSetResponderCapture={() => maximum > 0}
+          onMoveShouldSetResponder={() => maximum > 0}
+          onMoveShouldSetResponderCapture={() => maximum > 0}
+          onResponderTerminationRequest={() => false}
+          onResponderGrant={handleNativeGrant}
+          onResponderMove={handleNativeMove}
           onResponderRelease={() => end(true)}
-          onResponderTerminate={() => end(false)}
+          onResponderTerminate={() => end(true)}
         />
       )}
     </View>
@@ -337,6 +480,7 @@ interface OverlayProps {
   hasLines: boolean;
   activeLineLabel?: string | null;
   fullScreen: boolean;
+  rotated?: boolean;
   wideTheater?: boolean;
   onToggleWideTheater?: () => void;
   showBackButton?: boolean;
@@ -376,6 +520,7 @@ export function VideoPlayerOverlay({
   hasLines,
   activeLineLabel,
   fullScreen,
+  rotated = false,
   wideTheater = false,
   onToggleWideTheater,
   showBackButton = true,
@@ -753,12 +898,31 @@ export function VideoPlayerOverlay({
             </View>
           </View>
 
+          {/* Floating Scrub Time Preview Bubble (outside bottomDock so never clipped by overflow:hidden) */}
+          {ready && controls && !isLive && scrub !== null ? (
+            <View
+              pointerEvents="none"
+              style={[
+                styles.scrubBubble,
+                !small && styles.scrubBubbleWide,
+                cinemaPillStyle,
+              ]}
+            >
+              <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={999} webStyleHandled />
+              <Text style={[styles.hoverTipText, styles.zAbove]}>
+                {formatVideoTime(scrub)}
+                {duration > 0 ? ` / ${formatVideoTime(duration)}` : ''}
+              </Text>
+            </View>
+          ) : null}
+
           {/* Floating Rounded Frosted Bottom Dock Capsule (4.0 Liquid Glass) */}
           {ready && controls ? (
             <View
               {...webGrainProps}
               testID="video-hud-bottom-dock"
-              pointerEvents="box-none"
+              pointerEvents="auto"
+              onStartShouldSetResponder={() => true}
               style={[
                 styles.bottomDock,
                 !small && styles.bottomDockWide,
@@ -775,21 +939,18 @@ export function VideoPlayerOverlay({
                 {/* Row 1: Sleek 3.5px -> 5.5px Progress Track */}
                 {!isLive ? (
                   <View style={styles.timelineWrap}>
-                    {scrub !== null ? (
-                      <View style={[styles.scrubBubble, cinemaPillStyle]}>
-                        <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={999} webStyleHandled />
-                        <Text style={[styles.hoverTipText, styles.zAbove]}>{formatVideoTime(scrub)}</Text>
-                      </View>
-                    ) : null}
                     <TimelineTrack
                       value={current}
                       maximum={duration}
+                      rotated={rotated}
                       introFraction={introFraction}
                       outroFraction={outroFraction}
+                      onInteract={reveal}
                       onPreview={setScrub}
                       onCommit={(seconds) => {
                         controls.seekTo(seconds);
                         setTime({ currentSec: seconds, durationSec: duration });
+                        reveal();
                       }}
                     />
                   </View>
@@ -1264,7 +1425,7 @@ const styles = StyleSheet.create({
     zIndex: 1,
   },
   timelineWrap: { position: 'relative' },
-  trackHit: { height: 18, justifyContent: 'center', position: 'relative' },
+  trackHit: { height: 28, justifyContent: 'center', position: 'relative' },
   rail: {
     height: 3.5,
     borderRadius: 999,
@@ -1306,12 +1467,15 @@ const styles = StyleSheet.create({
   scrubBubble: {
     position: 'absolute',
     alignSelf: 'center',
-    bottom: 24,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+    bottom: 78,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
     borderRadius: 999,
     overflow: 'hidden',
-    zIndex: 10,
+    zIndex: 25,
+  },
+  scrubBubbleWide: {
+    bottom: 90,
   },
   hoverTipText: {
     color: '#FFFFFF',

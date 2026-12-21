@@ -952,7 +952,12 @@ export interface SheetModalProps {
   testID?: string;
 }
 
-export function SheetModal({
+export function SheetModal(props: SheetModalProps): React.JSX.Element | null {
+  if (!props.visible) return null;
+  return <SheetModalContent {...props} />;
+}
+
+function SheetModalContent({
   visible,
   onClose,
   title,

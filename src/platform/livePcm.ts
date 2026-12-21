@@ -3,6 +3,7 @@ export interface LivePcmModule {
   localVoiceIds?(): Promise<string[]>;
   readLocal?(id: string, text: string, voice: string, rate: number): Promise<string>;
   stopLocalReading?(id: string): void;
+  supportedAbis?(): string[];
   setSpeaker?(id: number, enabled: boolean): Promise<boolean>;
   startInput(id: number): Promise<void>;
   stopInput(id: number): Promise<void>;
