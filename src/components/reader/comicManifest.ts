@@ -370,6 +370,8 @@ export function clampComicPageIndex(pageIndex: number, totalPages: number): numb
   return Math.max(0, Math.min(Math.floor(totalPages) - 1, idx));
 }
 
+import { getNativePrefsStorage } from '../../infrastructure/storage/nativePrefsStorage';
+
 function getSafeLocalStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -385,7 +387,7 @@ function getSafeLocalStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeIte
   } catch {
     // 忽略受限环境访问 localStorage 抛出的安全异常
   }
-  return null;
+  return getNativePrefsStorage();
 }
 
 function isValidStoredChapterProgress(value: unknown): value is StoredComicChapterProgress {
@@ -746,6 +748,9 @@ export function resolveComicImageUrlForWeb(
     return trimmed;
   }
   if (typeof window === 'undefined' || !window.location) {
+    return trimmed;
+  }
+  if (typeof __DEV__ === 'boolean' && !__DEV__) {
     return trimmed;
   }
   const host = window.location.hostname.toLowerCase();

@@ -12,9 +12,9 @@ import {
   ActivityIndicator,
   AppState,
   Animated,
+  BackHandler,
   Easing,
   Keyboard,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -27,6 +27,11 @@ import {
   type NativeSyntheticEvent,
   type TextStyle,
 } from 'react-native';
+import {
+  FrostedBlurTarget,
+  FrostedBlurTargetContext,
+  FrostedGlassBackdrop,
+} from '../../src/components/FrostedGlassBackdrop';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, {
   Circle as SvgCircle,
@@ -898,7 +903,7 @@ export default function BookDetailScreen(): React.JSX.Element {
   const [unlockSectionId, setUnlockSectionId] = useState<string | null>(null);
   const [restoreHintVisible, setRestoreHintVisible] = useState(false);
 
-  // 接线首页 ?openToc=1 自动打开章节目录抽屉（每次导航仅触发一次）
+  // 接线首页 ?openToc=1 自动打开章节目录抽屉（每次导航仅触发一次；独立漫画/Web Foliate 引擎由 initialTocOpen 接管，避免双目录叠加）
   useEffect(() => {
     if (!book) return;
     if (rawOpenToc === '1') {
@@ -907,7 +912,9 @@ export default function BookDetailScreen(): React.JSX.Element {
         lastHandledOpenTocKeyRef.current = tocKey;
         setTypographyOpen(false);
         setImmersiveMode(false);
-        setTocOpen(true);
+        if (!isComicBook(book) && Platform.OS !== 'web') {
+          setTocOpen(true);
+        }
       }
     } else {
       lastHandledOpenTocKeyRef.current = null;
@@ -2400,6 +2407,30 @@ export default function BookDetailScreen(): React.JSX.Element {
     [deleteReadingNote, showToast]
   );
 
+  const readerFrosted = useMemo(
+    () =>
+      buildTintedFrostedTokens({
+        paperBg: palette.canvasBg,
+        isDark: paperTheme === 'night',
+        accent: palette.accent,
+        warm: palette.warm,
+        ink: palette.textPrimary,
+        inkMuted: palette.textMuted,
+      }),
+    [palette.canvasBg, paperTheme, palette.accent, palette.warm, palette.textPrimary, palette.textMuted]
+  );
+
+  const readerBlurTargetRef = useRef<React.ComponentRef<typeof View> | null>(null);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !tocOpen) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setTocOpen(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [tocOpen]);
+
   // ---- 空状态 ----
   if (!book || !activeCard || !activeChapter) {
     return (
@@ -2710,22 +2741,7 @@ export default function BookDetailScreen(): React.JSX.Element {
     Platform.OS === 'web' ? { readerScroll: '1' } : undefined;
   const titleSerifFont =
     Platform.OS === 'web' ? DAWN_SERIF_FONT_STACK : typography.fontFamily.serif;
-  const readerFrosted = useMemo(
-    () =>
-      buildTintedFrostedTokens({
-        paperBg: palette.canvasBg,
-        isDark: paperTheme === 'night',
-        accent: palette.accent,
-        warm: palette.warm,
-        ink: palette.textPrimary,
-        inkMuted: palette.textMuted,
-      }),
-    [palette.canvasBg, paperTheme, palette.accent, palette.warm, palette.textPrimary, palette.textMuted]
-  );
-  const dockBgColor =
-    Platform.OS !== 'web'
-      ? readerFrosted.glassPillFallback
-      : 'transparent';
+  const dockBgColor = 'transparent';
   const webBlurStyle =
     Platform.OS === 'web'
       ? (getFrostedSurfaceStyle(readerFrosted, 'pill', true) as Record<
@@ -2966,6 +2982,7 @@ export default function BookDetailScreen(): React.JSX.Element {
           },
         ]}
       >
+        <FrostedBlurTarget targetRef={readerBlurTargetRef} style={styles.scrollFlex}>
         {/* 1. 5AC1 极简透明页眉 + 2px 朝霞细进度丝（沉浸模式下隐藏） */}
         {!immersiveMode ? (
           <View
@@ -3115,58 +3132,7 @@ export default function BookDetailScreen(): React.JSX.Element {
               </View>
             </View>
           </View>
-        ) : (
-          <View
-            pointerEvents="box-none"
-            style={[
-              styles.immersiveFloatingBar,
-              useFramedWebMobile ? { top: 44 } : null,
-            ]}
-          >
-            <Pressable
-              onPress={handleToggleImmersiveMode}
-              accessibilityRole="button"
-              accessibilityLabel="退出沉浸模式，显示工具栏"
-              style={({ pressed }) => [
-                styles.immersiveExitPill,
-                webBlurStyle,
-                {
-                  backgroundColor: dockBgColor,
-                  borderColor: palette.border,
-                  opacity: pressed ? 0.8 : 0.96,
-                },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.immersiveExitPillText,
-                  { color: palette.textSecondary },
-                ]}
-              >
-                双击正文或点此退出沉浸
-              </Text>
-            </Pressable>
-          </View>
-        )}
-
-      {/* 续读位置恢复轻提示条（1.8s 自动淡出，遵循 useReduceMotion） */}
-      {restoreHintVisible ? (
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.restoreHintFloat,
-            {
-              opacity: restoreHintOpacity,
-              backgroundColor: palette.surfaceElevated,
-              borderColor: palette.accentBorder,
-            },
-          ]}
-        >
-          <Text style={[styles.restoreHintText, { color: palette.accent }]}>
-            已回到上次阅读位置
-          </Text>
-        </Animated.View>
-      ) : null}
+        ) : null}
 
       {/* 2. 正文优先沉浸滚动区 */}
       <ScrollView
@@ -4084,6 +4050,68 @@ export default function BookDetailScreen(): React.JSX.Element {
           </View>
         </Animated.View>
       </ScrollView>
+      </FrostedBlurTarget>
+
+      <FrostedBlurTargetContext.Provider value={readerBlurTargetRef}>
+        {immersiveMode ? (
+          <View
+            pointerEvents="box-none"
+            style={[
+              styles.immersiveFloatingBar,
+              useFramedWebMobile ? { top: 44 } : null,
+            ]}
+          >
+            <Pressable
+              onPress={handleToggleImmersiveMode}
+              accessibilityRole="button"
+              accessibilityLabel="退出沉浸模式，显示工具栏"
+              style={({ pressed }) => [
+                styles.immersiveExitPill,
+                webBlurStyle,
+                {
+                  backgroundColor: dockBgColor,
+                  borderColor: palette.border,
+                  overflow: 'hidden',
+                  opacity: pressed ? 0.8 : 0.96,
+                },
+              ]}
+            >
+              <FrostedGlassBackdrop
+                variant={readerFrosted.key}
+                kind="pill"
+                borderRadius={999}
+                webStyleHandled
+              />
+              <Text
+                style={[
+                  styles.immersiveExitPillText,
+                  { color: palette.textSecondary, zIndex: 1 },
+                ]}
+              >
+                双击正文或点此退出沉浸
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {/* 续读位置恢复轻提示条（1.8s 自动淡出，遵循 useReduceMotion） */}
+        {restoreHintVisible ? (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.restoreHintFloat,
+              {
+                opacity: restoreHintOpacity,
+                backgroundColor: palette.surfaceElevated,
+                borderColor: palette.accentBorder,
+              },
+            ]}
+          >
+            <Text style={[styles.restoreHintText, { color: palette.accent }]}>
+              已回到上次阅读位置
+            </Text>
+          </Animated.View>
+        ) : null}
 
       {/* 8. 底部悬浮 AI 听书控制条（位于 5AC1 底栏上方） */}
       {readOptions && readableParagraphs.length ? (
@@ -4146,7 +4174,13 @@ export default function BookDetailScreen(): React.JSX.Element {
               },
             ]}
           >
-            <View style={styles.typoPopoverRow}>
+            <FrostedGlassBackdrop
+              variant={readerFrosted.key}
+              kind="popover"
+              borderRadius={20}
+              webStyleHandled
+            />
+            <View style={[styles.typoPopoverRow, styles.zAbove]}>
               <Text
                 style={[styles.typoLabel, { color: palette.textSecondary }]}
               >
@@ -4369,12 +4403,19 @@ export default function BookDetailScreen(): React.JSX.Element {
               },
             ]}
           >
+            <FrostedGlassBackdrop
+              variant={readerFrosted.key}
+              kind="pill"
+              borderRadius={23}
+              webStyleHandled
+            />
             <Pressable
               onPress={openBookSearch}
               accessibilityRole="button"
               accessibilityLabel="查看全部搜索结果"
               style={({ pressed }) => [
                 styles.floatingFindQueryBtn,
+                styles.zAbove,
                 pressed && { opacity: 0.72 },
               ]}
             >
@@ -4483,6 +4524,12 @@ export default function BookDetailScreen(): React.JSX.Element {
                 },
               ]}
             >
+              <FrostedGlassBackdrop
+                variant={readerFrosted.key}
+                kind="pill"
+                borderRadius={999}
+                webStyleHandled
+              />
               <Pressable
                 onPress={() => {
                   setTypographyOpen(false);
@@ -4492,6 +4539,7 @@ export default function BookDetailScreen(): React.JSX.Element {
                 accessibilityLabel="打开章节目录"
                 style={({ pressed }) => [
                   styles.dockToolBtn,
+                  styles.zAbove,
                   pressed && { backgroundColor: palette.surfaceSoft },
                 ]}
               >
@@ -4591,10 +4639,11 @@ export default function BookDetailScreen(): React.JSX.Element {
           </View>
         </View>
       ) : null}
+      </FrostedBlurTargetContext.Provider>
       </Animated.View>
       )}
 
-      {/* 9. 章节目录抽屉（Web 端锁定在 352×736 手机壳内渲染，原生端走 Modal） */}
+      {/* 9. 章节目录抽屉（Web 与原生端统一使用同窗口实时模糊磨砂抽屉，Android 硬件返回键由 BackHandler 接管） */}
       {tocOpen ? (
         Platform.OS === 'web' ? (
           <View
@@ -4836,17 +4885,14 @@ export default function BookDetailScreen(): React.JSX.Element {
             </View>
           </View>
         ) : (
-          <Modal
-            visible={tocOpen}
-            transparent
-            animationType={reduceMotion ? 'none' : 'fade'}
-            onRequestClose={() => setTocOpen(false)}
-            statusBarTranslucent
-          >
+          <FrostedBlurTargetContext.Provider value={readerBlurTargetRef}>
             <View
+              accessibilityViewIsModal
               style={[
+                StyleSheet.absoluteFill,
                 styles.tocModalRoot,
                 isWide ? styles.tocModalRootWide : styles.tocModalRootNarrow,
+                { zIndex: 60 },
               ]}
             >
               <Pressable
@@ -4864,18 +4910,27 @@ export default function BookDetailScreen(): React.JSX.Element {
                   styles.tocSheet,
                   isWide ? styles.tocSheetWide : styles.tocSheetNarrow,
                   {
-                    backgroundColor: readerFrosted.glassDrawerFallback,
+                    backgroundColor: 'transparent',
                     borderColor: readerFrosted.border,
                     maxHeight: Math.round(height * 0.86),
                   },
                 ]}
               >
+                <FrostedGlassBackdrop
+                  variant={readerFrosted.key}
+                  kind="drawer"
+                  borderRadius={isWide ? 22 : undefined}
+                  borderTopLeftRadius={!isWide ? 26 : undefined}
+                  borderTopRightRadius={!isWide ? 26 : undefined}
+                  webStyleHandled
+                />
                 <View
-                  style={[styles.tocSheetHandle, { backgroundColor: palette.border }]}
+                  style={[styles.tocSheetHandle, styles.zAbove, { backgroundColor: palette.border }]}
                 />
                 <View
                   style={[
                     styles.tocSheetHeader,
+                    styles.zAbove,
                     { borderBottomColor: palette.divider },
                   ]}
                 >
@@ -5077,7 +5132,7 @@ export default function BookDetailScreen(): React.JSX.Element {
                 </ScrollView>
               </View>
             </View>
-          </Modal>
+          </FrostedBlurTargetContext.Provider>
         )
       ) : null}
 
@@ -5667,6 +5722,7 @@ const styles = StyleSheet.create({
   },
   tocScroll: {
     maxHeight: 520,
+    zIndex: 1,
   },
   tocScrollContent: {
     paddingHorizontal: 16,
@@ -5944,6 +6000,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   floatingFindPill: {
+    position: 'relative',
+    overflow: 'hidden',
     width: '100%',
     maxWidth: 440,
     minHeight: 46,
@@ -6006,6 +6064,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   typoPopoverCard: {
+    position: 'relative',
+    overflow: 'hidden',
     width: '100%',
     maxWidth: 420,
     borderRadius: 20,
@@ -6024,6 +6084,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
+    zIndex: 1,
   },
   typoPopoverPills: {
     flexDirection: 'row',
@@ -6070,6 +6131,8 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   dock5ac1Pill: {
+    position: 'relative',
+    overflow: 'hidden',
     flex: 1,
     height: 46,
     borderRadius: radius.pill,
@@ -6092,6 +6155,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
+    zIndex: 1,
+  },
+  zAbove: {
+    zIndex: 1,
   },
   dockToolText: {
     fontSize: 12,

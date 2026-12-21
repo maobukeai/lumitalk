@@ -20,19 +20,20 @@ function isDisallowedProxyHost(hostname) {
   ) {
     return true;
   }
-  // 拦截私有网段与链路本地 IPv4（防本机 SSRF）
+  // 拦截私有网段、CGNAT 与链路本地 IPv4（防本机 SSRF）
   if (
     /^127\./.test(host) ||
     /^10\./.test(host) ||
     /^192\.168\./.test(host) ||
     /^169\.254\./.test(host) ||
     /^0\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)
   ) {
     return true;
   }
-  // 拦截 IPv6 ULA / Link-Local
-  if (/^(?:fc|fd|fe[89ab])/i.test(host)) {
+  // 拦截 IPv6 ULA / Link-Local / IPv4-mapped IPv6（如 ::ffff:127.0.0.1 / ::ffff:7f00:1）
+  if (/^(?:fc|fd|fe[89ab]|::ffff:)/i.test(host)) {
     return true;
   }
   return false;
@@ -139,7 +140,7 @@ async function handleDevOpdsProxy(req, res) {
 
   try {
     const upstreamHeaders = {
-      'User-Agent': 'LumiTalk-Dev-BookSource/5.8',
+      'User-Agent': 'LumiTalk-Dev-BookSource/5.9.1',
     };
     if (typeof req.headers.accept === 'string' && req.headers.accept.trim()) {
       upstreamHeaders.Accept = req.headers.accept;
@@ -159,15 +160,60 @@ async function handleDevOpdsProxy(req, res) {
       upstreamHeaders['Accept-Encoding'] = 'identity';
     }
 
-    const upstream = await fetch(parsedTarget.toString(), {
-      method: 'GET',
-      headers: upstreamHeaders,
-      redirect: 'follow',
-      signal: controller.signal,
-    });
+    // 手动逐跳校验重定向落点（最多 5 跳），在发出请求前阻断指向本机/内网的盲 SSRF
+    let currentUrl = parsedTarget.toString();
+    let upstream = null;
+    const MAX_REDIRECTS = 5;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      const resp = await fetch(currentUrl, {
+        method: 'GET',
+        headers: upstreamHeaders,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      if (resp.status >= 300 && resp.status < 400) {
+        const location = resp.headers.get('location');
+        try {
+          await resp.body?.cancel();
+        } catch {}
+        if (!location || hop === MAX_REDIRECTS) {
+          res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Upstream redirect failed');
+          return;
+        }
+        let nextResolved;
+        try {
+          nextResolved = new URL(location, currentUrl).toString();
+        } catch {
+          res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Redirect target blocked');
+          return;
+        }
+        const safeNext = validatePublicHttpsUrl(nextResolved);
+        if (!safeNext) {
+          res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Redirect target blocked');
+          return;
+        }
+        // 跨域跳转时自动剥离 Authorization，避免凭据外泄给第三方跳转域
+        if (safeNext.origin !== new URL(currentUrl).origin) {
+          delete upstreamHeaders.Authorization;
+        }
+        currentUrl = safeNext.toString();
+        continue;
+      }
+      upstream = resp;
+      break;
+    }
+    if (!upstream) {
+      res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Upstream fetch failed');
+      return;
+    }
 
     // 重定向落点二次校验，防止跳转到本机/内网地址
-    if (upstream.url && !validatePublicHttpsUrl(upstream.url)) {
+    const effectiveUpstreamUrl = upstream.url || currentUrl;
+    if (effectiveUpstreamUrl && !validatePublicHttpsUrl(effectiveUpstreamUrl)) {
       try {
         await upstream.body?.cancel();
       } catch {}

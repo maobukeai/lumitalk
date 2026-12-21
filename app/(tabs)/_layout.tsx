@@ -24,6 +24,7 @@ import {
   type IconProps,
 } from '../../src/components';
 import { useSoftKeyboardVisible } from '../../src/components/useSoftKeyboardVisible';
+import { FrostedGlassBackdrop } from '../../src/components/FrostedGlassBackdrop';
 import { useAppStore } from '../../src/state/useAppStore';
 import { typography } from '../../src/theme/tokens';
 
@@ -300,17 +301,19 @@ function MobileBottomTabBar({
       <View
         style={[
           styles.bottomPill,
+          Platform.OS === 'ios' && { backgroundColor: 'transparent' },
           Platform.OS === 'web'
             ? ({
-                backdropFilter: 'blur(22px)',
-                WebkitBackdropFilter: 'blur(22px)',
+                backdropFilter: 'blur(26px) saturate(195%)',
+                WebkitBackdropFilter: 'blur(26px) saturate(195%)',
                 boxShadow:
-                  '0 8px 26px rgba(24, 36, 30, 0.045), 0 1px 2px rgba(24, 36, 30, 0.02)',
+                  '0 8px 26px rgba(24, 36, 30, 0.06), 0 1px 2px rgba(24, 36, 30, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.85)',
               } as Record<string, unknown>)
             : null,
         ]}
         accessibilityRole="tablist"
       >
+        <FrostedGlassBackdrop variant="paper" kind="pill" borderRadius={999} webStyleHandled />
         <View style={styles.bottomTrack} onLayout={handleTrackLayout}>
           {slotWidth > 0 ? (
             <Animated.View
@@ -542,11 +545,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
   },
   bottomPill: {
+    position: 'relative',
     width: '100%',
     maxWidth: 460,
     alignSelf: 'center',
     borderRadius: 999,
-    backgroundColor: Platform.OS === 'android' ? '#FFFEFC' : 'rgba(255, 255, 255, 0.85)',
+    overflow: 'hidden',
+    backgroundColor: Platform.OS === 'android' ? 'rgba(255, 254, 252, 0.95)' : 'rgba(255, 255, 255, 0.82)',
     borderWidth: 0.5,
     borderColor: 'rgba(25, 74, 59, 0.08)',
     padding: 5,
@@ -564,6 +569,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     position: 'relative',
+    zIndex: 1,
   },
   bottomSlidingPill: {
     position: 'absolute',

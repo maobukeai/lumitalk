@@ -16,6 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { matchingParagraphs, sectionReadingContent, type ParagraphHit } from '../domain/readingText';
 import type { KnowledgeItem } from '../domain/types';
 import { SearchIcon } from './Icons';
+import { FrostedGlassBackdrop } from './FrostedGlassBackdrop';
 import { FROSTED_GLASS_THEMES, getFrostedSurfaceStyle } from './reader/frostedGlass';
 
 export type BookSearchScope = 'book' | 'section';
@@ -56,14 +57,28 @@ type Props<T extends Section> = {
   ): void;
 };
 
+import { getNativePrefsStorage } from '../infrastructure/storage/nativePrefsStorage';
+
 const BATCH_SIZE = 20;
 const HISTORY_STORAGE_KEY = 'lumitalk.reader.search_history.v1';
 const MAX_HISTORY = 6;
 let memorySearchHistory: string[] = [];
 
-function loadSearchHistory(): string[] {
+function getSearchHistoryStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
   try {
     const ls = (globalThis as { localStorage?: Storage }).localStorage;
+    if (ls && typeof ls.getItem === 'function' && typeof ls.setItem === 'function') {
+      return ls;
+    }
+  } catch {
+    // ignore
+  }
+  return getNativePrefsStorage();
+}
+
+function loadSearchHistory(): string[] {
+  try {
+    const ls = getSearchHistoryStorage();
     if (ls) {
       const raw = ls.getItem(HISTORY_STORAGE_KEY);
       if (raw) {
@@ -77,6 +92,8 @@ function loadSearchHistory(): string[] {
           return clean;
         }
       }
+      memorySearchHistory = [];
+      return [];
     }
   } catch {
     // ignore storage read errors
@@ -88,7 +105,7 @@ function saveSearchHistory(next: string[]): void {
   const clean = next.slice(0, MAX_HISTORY);
   memorySearchHistory = clean;
   try {
-    const ls = (globalThis as { localStorage?: Storage }).localStorage;
+    const ls = getSearchHistoryStorage();
     if (ls) {
       if (clean.length === 0) ls.removeItem(HISTORY_STORAGE_KEY);
       else ls.setItem(HISTORY_STORAGE_KEY, JSON.stringify(clean));
@@ -226,7 +243,7 @@ export function BookSearch<T extends Section>(p: Props<T>) {
     <Modal
       visible
       animationType="fade"
-      transparent={Platform.OS === 'web'}
+      transparent={Platform.OS === 'web' || Platform.OS === 'ios'}
       statusBarTranslucent
       onRequestClose={p.onClose}
     >
@@ -234,17 +251,19 @@ export function BookSearch<T extends Section>(p: Props<T>) {
         style={[
           s.root,
           getFrostedSurfaceStyle(glass, 'drawer', Platform.OS === 'web') as ViewStyle,
+          Platform.OS === 'ios' && { backgroundColor: 'transparent' },
           {
             paddingTop: Math.max(insets.top, 10),
           },
         ]}
       >
+        <FrostedGlassBackdrop variant={glass.key} kind="drawer" webStyleHandled />
         {/* 1. 顶部贴顶磨砂搜索栏：一行胶囊 + 右侧「取消」，软键盘弹起时把最大空间留给结果列表 */}
         <View
           style={[
             s.headerWrap,
             getFrostedSurfaceStyle(glass, 'bar', Platform.OS === 'web') as ViewStyle,
-            { borderBottomColor: border },
+            { borderBottomColor: border, zIndex: 1 },
           ]}
         >
           <View style={s.headerInner}>

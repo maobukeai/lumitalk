@@ -347,6 +347,7 @@ function StoreHeroCarouselImpl({
                 style={[
                   styles.heroSlide,
                   isWide && styles.heroSlideWide,
+                  showArrows && styles.heroSlideWithArrows,
                   slideWidth ? { width: slideWidth } : styles.heroSlideFallbackWidth,
                 ]}
               >
@@ -1368,6 +1369,9 @@ const styles = StyleSheet.create({
     gap: 28,
     paddingHorizontal: 32,
     paddingVertical: 24,
+  },
+  heroSlideWithArrows: {
+    paddingHorizontal: 56,
   },
   heroSlideFallbackWidth: {
     width: '100%',

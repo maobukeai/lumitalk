@@ -2355,7 +2355,24 @@ export function getSourceCatalogKey(source: { catalogUrl: string; mediaKind?: Bo
   }
 }
 
+function getSourceCatalogEndpointKey(source: { catalogUrl: string; mediaKind?: BookSourceMediaKind }): string | null {
+  const kind = resolveSourceMediaKind(source);
+  const rawUrl = source.catalogUrl.trim();
+  try {
+    const url = new URL(rawUrl);
+    return `${kind}:${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return null;
+  }
+}
+
 const adultSourceKeys = new Set(ALL_CURATED_SOURCE_PRESETS.filter((preset) => preset.adult).map(getSourceCatalogKey));
+const adultVideoEndpointKeys = new Set(
+  ALL_CURATED_SOURCE_PRESETS
+    .filter((preset) => preset.adult && preset.mediaKind === 'video')
+    .map(getSourceCatalogEndpointKey)
+    .filter((k): k is string => Boolean(k))
+);
 const unavailableSourceKeys = new Set(ALL_CURATED_SOURCE_PRESETS
   .filter((preset) => !isSupportedCuratedSource(preset)).map(getSourceCatalogKey));
 const legacyManhuaPreset = CURATED_COMIC_SOURCE_PRESETS.find((preset) => preset.id === 'mangadex-manhua-cn');
@@ -2381,7 +2398,12 @@ function isOfferedCuratedSource(preset: CuratedSourcePreset): boolean {
 }
 
 export function isAdultCuratedSource(source: { catalogUrl: string; mediaKind?: BookSourceMediaKind }): boolean {
-  return adultSourceKeys.has(getSourceCatalogKey(source));
+  if (adultSourceKeys.has(getSourceCatalogKey(source))) return true;
+  if (resolveSourceMediaKind(source) === 'video') {
+    const endpointKey = getSourceCatalogEndpointKey(source);
+    if (endpointKey && adultVideoEndpointKeys.has(endpointKey)) return true;
+  }
+  return false;
 }
 
 export function isUnavailableCuratedSource(source: { catalogUrl: string; mediaKind?: BookSourceMediaKind }): boolean {

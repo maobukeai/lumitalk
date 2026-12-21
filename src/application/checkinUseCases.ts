@@ -586,6 +586,18 @@ export function createCheckinUseCases(
           nowIso
         );
 
+        const existingActionReward = await tx.growthRepo.getRewardEvent(
+          JSON.stringify(['checkin', today, 'action'])
+        );
+        const lockedDim = existingActionReward
+          ? checkin.tasks.action.dimension
+          : null;
+        const candidatePool = lockedDim
+          ? MICRO_ACTIONS_POOL.filter((item) => item.dimension === lockedDim)
+          : MICRO_ACTIONS_POOL;
+        const effectivePool =
+          candidatePool.length > 0 ? candidatePool : MICRO_ACTIONS_POOL;
+
         const excluded = new Set(checkin.tasks.shownActionIds);
         if (checkin.tasks.action.actionId) {
           excluded.add(checkin.tasks.action.actionId);
@@ -594,7 +606,7 @@ export function createCheckinUseCases(
         let nextAction = pickDailyMicroAction(
           radarScores,
           today,
-          MICRO_ACTIONS_POOL,
+          effectivePool,
           Array.from(excluded)
         );
         let nextShownIds = Array.from(excluded);
@@ -607,7 +619,7 @@ export function createCheckinUseCases(
           nextAction = pickDailyMicroAction(
             radarScores,
             today,
-            MICRO_ACTIONS_POOL,
+            effectivePool,
             resetExcluded
           );
           nextShownIds = [...resetExcluded];

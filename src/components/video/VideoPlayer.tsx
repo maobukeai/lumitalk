@@ -5,6 +5,11 @@ import { ActivityIndicator, Image, Platform, Pressable, StyleSheet, Text, View }
 import { classifyVideoDimensions, HD_QUALITY_ERROR } from '../../infrastructure/video/videoResolution';
 import { colors, radius, spacing, typography } from '../../theme/tokens';
 import type { VideoFrameResolution, VideoPlayerProps } from './videoPlayerTypes';
+import {
+  buildNativeBufferOptions,
+  buildNativeSeekTolerance,
+  shouldShowAmbientPoster,
+} from './videoPlaybackTuning';
 
 export type { VideoPlayerDisplayControls, VideoPlayerProps } from './videoPlayerTypes';
 
@@ -13,7 +18,7 @@ const PROGRESS_THROTTLE_MS = 3000;
 const OUTRO_MIN_DURATION_SEC = 90;
 const OUTRO_COUNTDOWN_START_SEC = 3;
 const HD_TRACK_DISCOVERY_TIMEOUT_MS = 18_000;
-const HD_TRACK_POLL_INTERVAL_MS = 500;
+const HD_TRACK_POLL_INTERVAL_MS = 150;
 
 type HdGate = 'checking' | 'verified' | 'belowHd' | 'unknown';
 
@@ -146,6 +151,12 @@ function PlaybackAttempt({
     (instance) => {
       instance.timeUpdateEventInterval = 1;
       instance.preservesPitch = true;
+      try {
+        instance.bufferOptions = buildNativeBufferOptions(isLive);
+        instance.seekTolerance = buildNativeSeekTolerance();
+      } catch {
+        // Ignore unsupported native buffer options in older runtimes.
+      }
       if (!isLive) {
         instance.playbackRate = initialRate;
       }
@@ -174,8 +185,17 @@ function PlaybackAttempt({
   const togglePictureInPicture = useCallback(async () => {
     const view = viewRef.current;
     if (!view || hdGateRef.current !== 'verified') return;
-    if (pipActive) await view.stopPictureInPicture();
-    else await view.startPictureInPicture();
+    if (pipActive) {
+      // Android 端 expo-video 暂不支持以编程方式退出 PiP，仅由系统浮窗关闭
+      if (Platform.OS === 'android') return;
+      try {
+        await view.stopPictureInPicture();
+      } catch {
+        // ignore unsupported platform stopPiP
+      }
+    } else {
+      await view.startPictureInPicture();
+    }
   }, [pipActive]);
 
   const togglePlayback = useCallback(() => {
@@ -537,8 +557,17 @@ function PlaybackAttempt({
   }
 
   const checkingHd = hdGate === 'checking';
+  const showAmbientPoster = shouldShowAmbientPoster({ posterUrl, ready, resolution });
   return (
     <View style={frameStyle}>
+      {showAmbientPoster && posterUrl ? (
+        <Image
+          source={{ uri: posterUrl }}
+          resizeMode="cover"
+          blurRadius={Platform.OS === 'android' ? 18 : 24}
+          style={[StyleSheet.absoluteFill, styles.ambientPosterBackdrop]}
+        />
+      ) : null}
       <VideoView
         ref={viewRef}
         player={player}
@@ -600,13 +629,6 @@ function PlaybackAttempt({
 
       {(checkingHd || status === 'idle' || status === 'loading') && (
         <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.loadingOverlay]}>
-          {posterUrl ? (
-            <Image
-              source={{ uri: posterUrl }}
-              resizeMode="cover"
-              style={[StyleSheet.absoluteFill, styles.posterBackdrop]}
-            />
-          ) : null}
           <ActivityIndicator color={colors.bg.surface} />
           <Text accessibilityLiveRegion="polite" style={styles.statusText}>
             {checkingHd && status === 'readyToPlay' ? '正在确认高清画质' : '正在加载视频'}
@@ -646,8 +668,9 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     backgroundColor: 'rgba(11, 13, 16, 0.56)',
   },
-  posterBackdrop: {
-    opacity: 0.32,
+  ambientPosterBackdrop: {
+    opacity: 0.42,
+    transform: [{ scale: 1.12 }],
   },
   statusPanel: {
     alignItems: 'center',

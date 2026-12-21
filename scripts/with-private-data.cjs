@@ -52,6 +52,24 @@ module.exports = config => {
     app.$['android:allowBackup'] = 'false';
     app.$['android:fullBackupContent'] = 'false';
     app.$['android:dataExtractionRules'] = '@xml/lumitalk_private_data';
+    if (process.env.EXPO_PLAY_STORE_BUILD === '1') {
+      mod.modResults.manifest.$['xmlns:tools'] = 'http://schemas.android.com/tools';
+      const perms = mod.modResults.manifest['uses-permission'] ?? [];
+      const alreadyRemoved = perms.some(
+        p =>
+          p.$?.['android:name'] === 'android.permission.REQUEST_INSTALL_PACKAGES' &&
+          p.$?.['tools:node'] === 'remove'
+      );
+      if (!alreadyRemoved) {
+        perms.push({
+          $: {
+            'android:name': 'android.permission.REQUEST_INSTALL_PACKAGES',
+            'tools:node': 'remove',
+          },
+        });
+        mod.modResults.manifest['uses-permission'] = perms;
+      }
+    }
     return mod;
   });
   return withDangerousMod(updated, ['android', async mod => {

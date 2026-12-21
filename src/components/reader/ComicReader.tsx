@@ -8,9 +8,9 @@
 import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  FlatList,
   Image,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -18,6 +18,11 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import {
+  FrostedBlurTarget,
+  FrostedBlurTargetContext,
+  FrostedGlassBackdrop,
+} from '../FrostedGlassBackdrop';
 import type { KnowledgeItem } from '../../domain/types';
 import type {
   EnhancedBookChapterSummary,
@@ -65,6 +70,7 @@ export function ComicReader({
   activeGlobalIndex,
   bookmarkedCardIds,
   completedCardIds,
+  initialTocOpen,
   onBack,
   onNavigateSection,
   onToggleBookmark,
@@ -81,15 +87,17 @@ export function ComicReader({
     return { ...DEFAULT_COMIC_READER_PREFS, ...rec };
   });
   const [chromeVisible, setChromeVisible] = useState(true);
-  const [tocOpen, setTocOpen] = useState(false);
+  const [tocOpen, setTocOpen] = useState(() => Boolean(initialTocOpen));
   const [pages, setPages] = useState<ComicPageRef[]>(manifest?.pages ?? []);
   const [resolvedUrls, setResolvedUrls] = useState<Record<number, string>>({});
+  const [fallbackPageIndices, setFallbackPageIndices] = useState<Record<number, boolean>>({});
+  const [failedPageIndices, setFailedPageIndices] = useState<Record<number, boolean>>({});
+  const [reloadTick, setReloadTick] = useState(0);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [currentPageIdx, setCurrentPageIdx] = useState(0);
 
-  const scrollViewRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
-  const pageOffsetsRef = useRef<Record<number, { y: number; h: number }>>({});
+  const flatListRef = useRef<ComponentRef<typeof FlatList<ComicPageRef>> | null>(null);
   const currentPageIdxRef = useRef(0);
   const restoredChapterIdRef = useRef<string | null>(null);
   const lastLoadedChapterIdRef = useRef<string | null>(null);
@@ -129,10 +137,11 @@ export function ComicReader({
     if (!isSameChapter) {
       lastLoadedChapterIdRef.current = activeCard.id;
       restoredChapterIdRef.current = null;
-      pageOffsetsRef.current = {};
       const saved = loadComicPageProgress(book.id, activeCard.id);
       desiredPage = saved?.pageIndex ?? 0;
       setResolvedUrls({});
+      setFallbackPageIndices({});
+      setFailedPageIndices({});
     }
     setErrorMsg(null);
 
@@ -157,15 +166,43 @@ export function ComicReader({
         setLoading(false);
         applyLoadedPages(manifest.pages);
         if (manifest.assetBookId) {
-          const map: Record<number, string> = {};
-          for (let i = 0; i < manifest.pages.length; i += 1) {
-            const p = manifest.pages[i]!;
-            if (p.assetKey) {
-              const uri = await getComicAssetUrl(manifest.assetBookId, p.assetKey);
-              if (uri && !cancelled) map[i] = uri;
+          const assetBookId = manifest.assetBookId;
+          // 分批渐进解析本地页图 URI（优先当前页附近），避免大页数 CBZ 长时间白屏
+          const total = manifest.pages.length;
+          const start = clampComicPageIndex(desiredPage, total);
+          const ordered: number[] = [];
+          for (let d = 0; ordered.length < total; d += 1) {
+            if (d === 0) {
+              ordered.push(start);
+            } else {
+              if (start + d < total) ordered.push(start + d);
+              if (start - d >= 0) ordered.push(start - d);
             }
           }
-          if (!cancelled) setResolvedUrls(map);
+          const BATCH = 12;
+          for (let offset = 0; offset < ordered.length && !cancelled; offset += BATCH) {
+            const slice = ordered.slice(offset, offset + BATCH);
+            const resolved = await Promise.all(
+              slice.map(async (idx) => {
+                const p = manifest.pages[idx];
+                if (!p?.assetKey) return null;
+                const uri = await getComicAssetUrl(assetBookId, p.assetKey);
+                return uri ? ([idx, uri] as const) : null;
+              })
+            );
+            if (cancelled) return;
+            const patch: Record<number, string> = {};
+            let hasPatch = false;
+            for (const entry of resolved) {
+              if (entry) {
+                patch[entry[0]] = entry[1];
+                hasPatch = true;
+              }
+            }
+            if (hasPatch) {
+              setResolvedUrls((prev) => ({ ...prev, ...patch }));
+            }
+          }
         }
         return;
       }
@@ -196,7 +233,7 @@ export function ComicReader({
       cancelled = true;
       controller.abort();
     };
-  }, [activeCard.id, book.id, manifest, prefs.dataSaver]);
+  }, [activeCard.id, book.id, manifest, prefs.dataSaver, reloadTick]);
 
   useEffect(() => {
     if (
@@ -218,17 +255,6 @@ export function ComicReader({
     if (prefs.mode !== 'webtoon' || loading || pages.length === 0) return;
     if (pendingScrollPageRef.current === null) return;
     const targetIdx = clampComicPageIndex(pendingScrollPageRef.current, pages.length);
-    const measured = pageOffsetsRef.current[targetIdx];
-    let targetY = measured?.y;
-    if (targetY === undefined) {
-      let acc = 0;
-      for (let i = 0; i < targetIdx; i += 1) {
-        const p = pages[i];
-        const ratio = p && p.width && p.height ? p.width / p.height : 0.7;
-        acc += Math.max(260, width / ratio);
-      }
-      targetY = acc;
-    }
     if (scrollTimerRef.current !== null) {
       clearTimeout(scrollTimerRef.current);
       scrollTimerRef.current = null;
@@ -236,7 +262,11 @@ export function ComicReader({
     isProgrammaticScrollRef.current = true;
     pendingScrollPageRef.current = null;
     scrollTimerRef.current = setTimeout(() => {
-      scrollViewRef.current?.scrollTo({ y: targetY, animated: false });
+      try {
+        flatListRef.current?.scrollToIndex({ index: targetIdx, animated: false });
+      } catch {
+        // ignore if list not yet measured
+      }
       scrollTimerRef.current = setTimeout(() => {
         isProgrammaticScrollRef.current = false;
         scrollTimerRef.current = null;
@@ -244,32 +274,46 @@ export function ComicReader({
     }, 60);
   }, [activeCard.id, loading, pages, prefs.mode, width]);
 
-  const handleWebtoonScroll = useCallback(
-    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-      if (isProgrammaticScrollRef.current || pages.length === 0) return;
-      const { contentOffset, layoutMeasurement } = e.nativeEvent;
-      const probeY = contentOffset.y + layoutMeasurement.height * 0.35;
-      let bestIdx = currentPageIdxRef.current;
-      let bestDist = Number.POSITIVE_INFINITY;
-      for (let i = 0; i < pages.length; i += 1) {
-        const layout = pageOffsetsRef.current[i];
-        if (!layout) continue;
-        if (layout.y <= probeY && layout.y + layout.h >= probeY) {
-          bestIdx = i;
-          break;
-        }
-        const dist = Math.abs(layout.y - probeY);
-        if (dist < bestDist) {
-          bestDist = dist;
-          bestIdx = i;
-        }
+  const viewabilityConfigRef = useRef({ itemVisiblePercentThreshold: 35 });
+  const handleViewableItemsChanged = useRef(
+    ({ viewableItems }: { viewableItems: Array<{ index?: number | null }> }) => {
+      if (isProgrammaticScrollRef.current) return;
+      const first = viewableItems.find((item) => typeof item.index === 'number');
+      if (first && typeof first.index === 'number' && first.index !== currentPageIdxRef.current) {
+        setCurrentPageIdx(first.index);
       }
-      if (bestIdx !== currentPageIdxRef.current) {
-        setCurrentPageIdx(bestIdx);
-      }
+    }
+  ).current;
+
+  const resolvePageUri = useCallback(
+    (p: ComicPageRef | undefined, idx: number): string | undefined => {
+      if (!p) return undefined;
+      if (p.assetKey) return resolvedUrls[idx];
+      if (fallbackPageIndices[idx] && p.fallbackSrc) return p.fallbackSrc;
+      return p.src ?? p.fallbackSrc;
     },
-    [pages.length]
+    [fallbackPageIndices, resolvedUrls]
   );
+
+  const handlePageImageError = useCallback(
+    (p: ComicPageRef, idx: number) => {
+      if (!p.assetKey && !fallbackPageIndices[idx] && p.fallbackSrc && p.fallbackSrc !== p.src) {
+        setFallbackPageIndices((prev) => ({ ...prev, [idx]: true }));
+        return;
+      }
+      setFailedPageIndices((prev) => ({ ...prev, [idx]: true }));
+    },
+    [fallbackPageIndices]
+  );
+
+  const retrySinglePage = useCallback((idx: number) => {
+    setFailedPageIndices((prev) => {
+      const next = { ...prev };
+      delete next[idx];
+      return next;
+    });
+    setReloadTick((n) => n + 1);
+  }, []);
 
   const stepPage = useCallback(
     (delta: number) => {
@@ -297,10 +341,13 @@ export function ComicReader({
   const glass = FROSTED_GLASS_THEMES[prefs.canvasTheme] ?? FROSTED_GLASS_THEMES.paper;
   const bg = glass.canvas;
   const fg = glass.ink;
+  const comicBlurTargetRef = useRef<ComponentRef<typeof View> | null>(null);
+  const nativeOverlayBg = Platform.OS === 'web' ? 'transparent' : 'transparent';
 
   return (
     <View style={[styles.root, { backgroundColor: bg }]}>
-      {loading ? (
+      <FrostedBlurTarget targetRef={comicBlurTargetRef} style={styles.flex}>
+        {loading ? (
         <View style={styles.center}>
           <ActivityIndicator size="large" color={glass.accent} />
           <Text style={[styles.statusText, { color: fg }]}>正在加载漫画分镜…</Text>
@@ -308,90 +355,122 @@ export function ComicReader({
       ) : errorMsg ? (
         <View style={styles.center}>
           <Text style={[styles.statusText, { color: '#F87171' }]}>{errorMsg}</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="重新加载漫画章节"
+            onPress={() => setReloadTick((n) => n + 1)}
+            style={[styles.endBtnPrimary, { backgroundColor: glass.accent, marginTop: 12 }]}
+          >
+            <Text style={styles.endBtnPrimaryText}>重试加载</Text>
+          </Pressable>
         </View>
       ) : prefs.mode === 'webtoon' ? (
-        <ScrollView
-          ref={scrollViewRef}
+        <FlatList
+          ref={flatListRef}
+          data={pages}
+          keyExtractor={(_, idx) => `${activeCard.id}-p-${idx}`}
           style={styles.flex}
           contentContainerStyle={styles.webtoonContainer}
           showsVerticalScrollIndicator={false}
-          onScroll={handleWebtoonScroll}
-          scrollEventThrottle={120}
-        >
-          {pages.map((p, idx) => {
-            const uri = p.assetKey ? resolvedUrls[idx] : p.src;
-            if (!uri) return null;
+          windowSize={5}
+          initialNumToRender={4}
+          maxToRenderPerBatch={4}
+          removeClippedSubviews
+          viewabilityConfig={viewabilityConfigRef.current}
+          onViewableItemsChanged={handleViewableItemsChanged}
+          onScrollToIndexFailed={() => {
+            // fallback gracefully if item heights vary
+          }}
+          renderItem={({ item: p, index: idx }) => {
+            const uri = resolvePageUri(p, idx);
             const ratio = p.width && p.height ? p.width / p.height : 0.7;
+            const pageHeight = Math.max(260, width / ratio);
+            if (failedPageIndices[idx]) {
+              return (
+                <View style={[styles.center, { width, height: 260, padding: 16 }]}>
+                  <Text style={[styles.statusText, { color: glass.muted }]}>第 {idx + 1} 页加载失败</Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => retrySinglePage(idx)}
+                    style={[styles.pill, { backgroundColor: glass.accentSoft, borderColor: glass.accentBorder, borderWidth: 1, marginTop: 8 }]}
+                  >
+                    <Text style={[styles.pillText, { color: glass.accentBright }]}>重新加载</Text>
+                  </Pressable>
+                </View>
+              );
+            }
+            if (!uri) {
+              return (
+                <View style={[styles.center, { width, height: Math.min(pageHeight, 420) }]}>
+                  <ActivityIndicator size="small" color={glass.accent} />
+                </View>
+              );
+            }
             return (
-              <Pressable
-                key={idx}
-                onLayout={(ev) => {
-                  const { y, height: h } = ev.nativeEvent.layout;
-                  pageOffsetsRef.current[idx] = { y, h };
-                }}
-                onPress={() => setChromeVisible((v) => !v)}
-              >
+              <Pressable onPress={() => setChromeVisible((v) => !v)}>
                 <Image
                   source={{ uri }}
-                  style={{ width, height: Math.max(260, width / ratio) }}
+                  style={{ width, height: pageHeight }}
                   resizeMode="contain"
+                  onError={() => handlePageImageError(p, idx)}
                 />
               </Pressable>
             );
-          })}
-
-          {pages.length > 0 ? (
-            <View
-              style={[
-                styles.endCard,
-                { backgroundColor: glass.glassPillFallback, borderColor: glass.border },
-              ]}
-            >
-              <Text style={[styles.endTitle, { color: glass.muted }]}>
-                本话已读完 · {activeCard.chapterTitle || activeCard.title}
-              </Text>
-              <View style={styles.endActions}>
-                {prevSection ? (
-                  <Pressable
-                    onPress={() => onNavigateSection(prevSection)}
-                    style={[
-                      styles.endBtnSecondary,
-                      { borderColor: glass.border, backgroundColor: glass.cardBg },
-                    ]}
-                  >
-                    <Text style={[styles.endBtnSecondaryText, { color: glass.ink }]}>上一话</Text>
-                  </Pressable>
-                ) : null}
-                {!isCompleted ? (
-                  <Pressable
-                    onPress={onMarkSectionRead}
-                    style={[
-                      styles.endBtnSecondary,
-                      { borderColor: glass.border, backgroundColor: glass.cardBg },
-                    ]}
-                  >
-                    <Text style={[styles.endBtnSecondaryText, { color: glass.ink }]}>标记已看</Text>
-                  </Pressable>
-                ) : null}
-                {nextSection ? (
-                  <Pressable
-                    onPress={() => {
-                      onMarkSectionRead();
-                      onNavigateSection(nextSection, { markPreviousRead: true });
-                    }}
-                    style={[styles.endBtnPrimary, { backgroundColor: glass.accent }]}
-                  >
-                    <Text style={styles.endBtnPrimaryText} numberOfLines={1}>
-                      继续下一话：{nextChapterTitle}
-                    </Text>
-                  </Pressable>
-                ) : (
-                  <Text style={[styles.endMuted, { color: glass.muted }]}>已是最新收录章节</Text>
-                )}
+          }}
+          ListFooterComponent={
+            pages.length > 0 ? (
+              <View
+                style={[
+                  styles.endCard,
+                  { backgroundColor: glass.glassPillFallback, borderColor: glass.border },
+                ]}
+              >
+                <Text style={[styles.endTitle, { color: glass.muted }]}>
+                  本话已读完 · {activeCard.chapterTitle || activeCard.title}
+                </Text>
+                <View style={styles.endActions}>
+                  {prevSection ? (
+                    <Pressable
+                      onPress={() => onNavigateSection(prevSection)}
+                      style={[
+                        styles.endBtnSecondary,
+                        { borderColor: glass.border, backgroundColor: glass.cardBg },
+                      ]}
+                    >
+                      <Text style={[styles.endBtnSecondaryText, { color: glass.ink }]}>上一话</Text>
+                    </Pressable>
+                  ) : null}
+                  {!isCompleted ? (
+                    <Pressable
+                      onPress={onMarkSectionRead}
+                      style={[
+                        styles.endBtnSecondary,
+                        { borderColor: glass.border, backgroundColor: glass.cardBg },
+                      ]}
+                    >
+                      <Text style={[styles.endBtnSecondaryText, { color: glass.ink }]}>标记已看</Text>
+                    </Pressable>
+                  ) : null}
+                  {nextSection ? (
+                    <Pressable
+                      onPress={() => {
+                        onMarkSectionRead();
+                        onNavigateSection(nextSection, { markPreviousRead: true });
+                      }}
+                      style={[styles.endBtnPrimary, { backgroundColor: glass.accent }]}
+                    >
+                      <Text style={styles.endBtnPrimaryText} numberOfLines={1}>
+                        继续下一话：{nextChapterTitle}
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <Text style={[styles.endMuted, { color: glass.muted }]}>已是最新收录章节</Text>
+                  )}
+                </View>
               </View>
-            </View>
-          ) : null}
-        </ScrollView>
+            ) : undefined
+          }
+        />
       ) : (
         <View style={styles.flex}>
           <Pressable
@@ -408,16 +487,31 @@ export function ComicReader({
             }}
           >
             {pages[currentPageIdx] ? (
-              <Image
-                source={{
-                  uri:
-                    (pages[currentPageIdx]!.assetKey
-                      ? resolvedUrls[currentPageIdx]
-                      : pages[currentPageIdx]!.src) ?? '',
-                }}
-                style={{ width, height: height * 0.92 }}
-                resizeMode="contain"
-              />
+              failedPageIndices[currentPageIdx] ? (
+                <View style={styles.center}>
+                  <Text style={[styles.statusText, { color: glass.muted }]}>
+                    第 {currentPageIdx + 1} 页加载失败
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => retrySinglePage(currentPageIdx)}
+                    style={[styles.pill, { backgroundColor: glass.accentSoft, borderColor: glass.accentBorder, borderWidth: 1, marginTop: 10 }]}
+                  >
+                    <Text style={[styles.pillText, { color: glass.accentBright }]}>重新加载</Text>
+                  </Pressable>
+                </View>
+              ) : resolvePageUri(pages[currentPageIdx], currentPageIdx) ? (
+                <Image
+                  source={{
+                    uri: resolvePageUri(pages[currentPageIdx], currentPageIdx)!,
+                  }}
+                  style={{ width, height: height * 0.92 }}
+                  resizeMode="contain"
+                  onError={() => handlePageImageError(pages[currentPageIdx]!, currentPageIdx)}
+                />
+              ) : (
+                <ActivityIndicator size="small" color={glass.accent} />
+              )
             ) : null}
           </Pressable>
 
@@ -473,144 +567,183 @@ export function ComicReader({
           ) : null}
         </View>
       )}
+      </FrostedBlurTarget>
 
-      {chromeVisible ? (
-        <>
-          <View
-            style={[
-              styles.topBar,
-              {
-                backgroundColor: glass.glassBarFallback,
-                borderBottomWidth: StyleSheet.hairlineWidth,
-                borderBottomColor: glass.border,
-              },
-            ]}
-          >
-            <Pressable
-              onPress={onBack}
-              style={[styles.btn, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
-            >
-              <Text style={[styles.btnText, { color: glass.ink }]}>返回</Text>
-            </Pressable>
-            <View style={styles.titleWrap}>
-              <Text style={[styles.title, { color: glass.ink }]} numberOfLines={1}>
-                {book.title}
-              </Text>
-              <Text style={[styles.subTitle, { color: glass.muted }]} numberOfLines={1}>
-                {activeCard.chapterTitle || activeCard.title} · 第 {currentPageIdx + 1}/
-                {Math.max(1, pages.length)} 页
-              </Text>
-            </View>
-            <Pressable
-              onPress={onToggleBookmark}
+      <FrostedBlurTargetContext.Provider value={comicBlurTargetRef}>
+        {chromeVisible ? (
+          <>
+            <View
               style={[
-                styles.btn,
+                styles.topBar,
                 {
-                  backgroundColor: isBookmarked ? glass.accentSoft : glass.cardBg,
-                  borderColor: isBookmarked ? glass.accentBorder : glass.border,
-                  borderWidth: 1,
+                  backgroundColor: nativeOverlayBg,
+                  borderBottomWidth: StyleSheet.hairlineWidth,
+                  borderBottomColor: glass.border,
+                  overflow: 'hidden',
                 },
               ]}
             >
-              <Text style={[styles.btnText, { color: isBookmarked ? glass.accentBright : glass.ink }]}>
-                {isBookmarked ? '已收藏' : '书签'}
-              </Text>
-            </Pressable>
-          </View>
+              <FrostedGlassBackdrop variant={glass.key} kind="bar" />
+              <Pressable
+                onPress={onBack}
+                style={[styles.btn, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
+              >
+                <Text style={[styles.btnText, { color: glass.ink }]}>返回</Text>
+              </Pressable>
+              <View style={[styles.titleWrap, styles.zAbove]}>
+                <Text style={[styles.title, { color: glass.ink }]} numberOfLines={1}>
+                  {book.title}
+                </Text>
+                <Text style={[styles.subTitle, { color: glass.muted }]} numberOfLines={1}>
+                  {activeCard.chapterTitle || activeCard.title} · 第 {currentPageIdx + 1}/
+                  {Math.max(1, pages.length)} 页
+                </Text>
+              </View>
+              <Pressable
+                onPress={onToggleBookmark}
+                style={[
+                  styles.btn,
+                  styles.zAbove,
+                  {
+                    backgroundColor: isBookmarked ? glass.accentSoft : glass.cardBg,
+                    borderColor: isBookmarked ? glass.accentBorder : glass.border,
+                    borderWidth: 1,
+                  },
+                ]}
+              >
+                <Text style={[styles.btnText, { color: isBookmarked ? glass.accentBright : glass.ink }]}>
+                  {isBookmarked ? '已收藏' : '书签'}
+                </Text>
+              </Pressable>
+            </View>
 
-          <View
-            style={[
-              styles.bottomBar,
-              {
-                backgroundColor: glass.glassBottomFallback,
-                borderTopWidth: StyleSheet.hairlineWidth,
-                borderTopColor: glass.border,
-              },
-            ]}
-          >
-            <Pressable
-              onPress={() =>
-                setPrefs((p) => ({
-                  ...p,
-                  mode: p.mode === 'webtoon' ? 'single' : 'webtoon',
-                }))
-              }
-              style={[styles.pill, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
+            <View
+              style={[
+                styles.bottomBar,
+                {
+                  backgroundColor: nativeOverlayBg,
+                  borderTopWidth: StyleSheet.hairlineWidth,
+                  borderTopColor: glass.border,
+                  overflow: 'hidden',
+                },
+              ]}
             >
-              <Text style={[styles.pillText, { color: glass.ink }]}>
-                {prefs.mode === 'webtoon' ? '条漫竖滑' : '单页翻页'}
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() =>
-                setPrefs((p) => ({
-                  ...p,
-                  canvasTheme:
-                    p.canvasTheme === 'paper'
-                      ? 'gray'
-                      : p.canvasTheme === 'gray'
-                        ? 'dark'
-                        : 'paper',
-                }))
-              }
-              style={[styles.pill, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
-            >
-              <Text style={[styles.pillText, { color: glass.ink }]}>{glass.label}</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => setTocOpen((v) => !v)}
-              style={[styles.pill, { backgroundColor: glass.accentSoft, borderColor: glass.accentBorder, borderWidth: 1 }]}
-            >
-              <Text style={[styles.pillText, { color: glass.accentBright }]}>
-                目录 ({flatSections.length})
-              </Text>
-            </Pressable>
-          </View>
-        </>
-      ) : null}
-
-      {tocOpen ? (
-        <View style={[styles.tocOverlay, { backgroundColor: glass.glassDrawerFallback }]}>
-          <View style={styles.tocHeader}>
-            <Text style={[styles.title, { color: glass.ink }]}>全部章节（{flatSections.length}）</Text>
-            <Pressable
-              onPress={() => setTocOpen(false)}
-              style={[styles.btn, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
-            >
-              <Text style={[styles.btnText, { color: glass.ink }]}>关闭</Text>
-            </Pressable>
-          </View>
-          <ScrollView style={styles.flex}>
-            {flatSections.map((sec, idx) => {
-              const active = sec.card.id === activeCard.id;
-              return (
+              <FrostedGlassBackdrop variant={glass.key} kind="bottom" />
+              <Pressable
+                onPress={() =>
+                  setPrefs((p) => ({
+                    ...p,
+                    mode: p.mode === 'webtoon' ? 'single' : 'webtoon',
+                  }))
+                }
+                style={[styles.pill, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
+              >
+                <Text style={[styles.pillText, { color: glass.ink }]}>
+                  {prefs.mode === 'webtoon' ? '条漫竖滑' : '单页翻页'}
+                </Text>
+              </Pressable>
+              {prefs.mode !== 'webtoon' ? (
                 <Pressable
-                  key={sec.card.id}
-                  onPress={() => {
-                    setTocOpen(false);
-                    onNavigateSection(sec);
-                  }}
-                  style={[
-                    styles.tocRow,
-                    { borderBottomColor: glass.border },
-                    active && { backgroundColor: glass.accentSoft, borderRadius: 10 },
-                  ]}
+                  onPress={() =>
+                    setPrefs((p) => ({
+                      ...p,
+                      direction: p.direction === 'rtl' ? 'ltr' : 'rtl',
+                    }))
+                  }
+                  style={[styles.pill, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
                 >
-                  <Text
-                    style={[
-                      styles.tocText,
-                      { color: active ? glass.accentBright : glass.ink, fontWeight: active ? '700' : '500' },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {idx + 1}. {sec.card.chapterTitle || sec.card.title}
+                  <Text style={[styles.pillText, { color: glass.ink }]}>
+                    {prefs.direction === 'rtl' ? '右→左' : '左→右'}
                   </Text>
                 </Pressable>
-              );
-            })}
-          </ScrollView>
-        </View>
-      ) : null}
+              ) : null}
+              {manifest?.remoteResolver?.provider === 'mangadex' ? (
+                <Pressable
+                  onPress={() =>
+                    setPrefs((p) => ({
+                      ...p,
+                      dataSaver: !p.dataSaver,
+                    }))
+                  }
+                  style={[styles.pill, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
+                >
+                  <Text style={[styles.pillText, { color: glass.ink }]}>
+                    {prefs.dataSaver ? '省流' : '原图'}
+                  </Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                onPress={() =>
+                  setPrefs((p) => ({
+                    ...p,
+                    canvasTheme:
+                      p.canvasTheme === 'paper'
+                        ? 'gray'
+                        : p.canvasTheme === 'gray'
+                          ? 'dark'
+                          : 'paper',
+                  }))
+                }
+                style={[styles.pill, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
+              >
+                <Text style={[styles.pillText, { color: glass.ink }]}>{glass.label}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setTocOpen((v) => !v)}
+                style={[styles.pill, styles.zAbove, { backgroundColor: glass.accentSoft, borderColor: glass.accentBorder, borderWidth: 1 }]}
+              >
+                <Text style={[styles.pillText, { color: glass.accentBright }]}>
+                  目录 ({flatSections.length})
+                </Text>
+              </Pressable>
+            </View>
+          </>
+        ) : null}
+
+        {tocOpen ? (
+          <View style={[styles.tocOverlay, { backgroundColor: nativeOverlayBg, overflow: 'hidden' }]}>
+            <FrostedGlassBackdrop variant={glass.key} kind="drawer" />
+            <View style={[styles.tocHeader, styles.zAbove]}>
+              <Text style={[styles.title, { color: glass.ink }]}>全部章节（{flatSections.length}）</Text>
+              <Pressable
+                onPress={() => setTocOpen(false)}
+                style={[styles.btn, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
+              >
+                <Text style={[styles.btnText, { color: glass.ink }]}>关闭</Text>
+              </Pressable>
+            </View>
+            <ScrollView style={[styles.flex, styles.zAbove]}>
+              {flatSections.map((sec, idx) => {
+                const active = sec.card.id === activeCard.id;
+                return (
+                  <Pressable
+                    key={sec.card.id}
+                    onPress={() => {
+                      setTocOpen(false);
+                      onNavigateSection(sec);
+                    }}
+                    style={[
+                      styles.tocRow,
+                      { borderBottomColor: glass.border },
+                      active && { backgroundColor: glass.accentSoft, borderRadius: 10 },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.tocText,
+                        { color: active ? glass.accentBright : glass.ink, fontWeight: active ? '700' : '500' },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {idx + 1}. {sec.card.chapterTitle || sec.card.title}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        ) : null}
+      </FrostedBlurTargetContext.Provider>
     </View>
   );
 }
@@ -618,6 +751,7 @@ export function ComicReader({
 const styles = StyleSheet.create({
   root: { flex: 1 },
   flex: { flex: 1 },
+  zAbove: { zIndex: 1 },
   center: { alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 },
   statusText: { fontSize: 14 },
   webtoonContainer: { alignItems: 'center', paddingBottom: 88 },

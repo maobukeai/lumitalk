@@ -79,6 +79,8 @@ export interface ApkDownloadProgress {
 export interface DownloadableFileLike {
   uri: string;
   preview?: (options?: { mimeType?: string }) => Promise<void>;
+  sha256?: string | null | (() => Promise<string | null> | string | null);
+  delete?: () => Promise<void> | void;
 }
 
 export interface FileSystemDownloadAdapter {
@@ -92,6 +94,8 @@ export interface FileSystemDownloadAdapter {
 
 export interface DownloadApkOptions {
   asset: ReleaseAssetInfo;
+  checksumAsset?: ReleaseAssetInfo | null;
+  fetchImpl?: typeof fetch;
   onProgress?: (progress: ApkDownloadProgress) => void;
   signal?: AbortSignal;
   fileSystemAdapter?: FileSystemDownloadAdapter;
@@ -267,14 +271,17 @@ function parseAssetRecord(item: unknown): ReleaseAssetInfo | null {
 // 未接入设备支持的 ABI 列表，不能根据机型猜测。没有通用包时交由发布页手动选择。
 const ABI_SPECIFIC_APK = /(?:^|[._ -])(?:arm64|armeabi|armv7a?|aarch64|x86|x64|amd64|riscv64|mips(?:64)?)[._ -]/i;
 
-/** 优先选择带 universal 标记的通用包，同时兼容旧版无架构后缀的 APK。 */
+/** 优先选择带 universal 标记的通用包，同时兼容旧版无架构后缀的 APK；严格过滤 unsigned 未签名包。 */
 export function pickApkAsset(assets: unknown[]): ReleaseAssetInfo | null {
   if (!Array.isArray(assets)) return null;
   const candidates = assets
     .map(parseAssetRecord)
     .filter(
       (asset): asset is ReleaseAssetInfo =>
-        asset !== null && /\.apk$/i.test(asset.name) && !ABI_SPECIFIC_APK.test(asset.name)
+        asset !== null &&
+        /\.apk$/i.test(asset.name) &&
+        !ABI_SPECIFIC_APK.test(asset.name) &&
+        !asset.name.toLowerCase().includes('unsigned')
     );
   if (candidates.length === 0) return null;
 
@@ -282,7 +289,6 @@ export function pickApkAsset(assets: unknown[]): ReleaseAssetInfo | null {
     const lower = asset.name.toLowerCase();
     let value = 0;
     if (!lower.includes('debug')) value += 100;
-    if (!lower.includes('unsigned')) value += 40;
     if (lower.includes('lumitalk')) value += 20;
     if (lower.includes('universal')) value += 10;
     return value;
@@ -290,6 +296,27 @@ export function pickApkAsset(assets: unknown[]): ReleaseAssetInfo | null {
 
   candidates.sort((a, b) => score(b) - score(a));
   return candidates[0] ?? null;
+}
+
+/** 解析 SHA256SUMS.txt 文本并匹配目标文件名的 64 位十六进制摘要 */
+export function parseSha256SumsForAsset(
+  sumsText: string,
+  assetName: string
+): string | null {
+  const target = assetName.trim().split(/[\\/]/).pop()?.toLowerCase() ?? '';
+  if (!target) return null;
+  for (const rawLine of sumsText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const match = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line);
+    if (!match) continue;
+    const hash = match[1]!.toLowerCase();
+    const file = match[2]!.trim().split(/[\\/]/).pop()?.toLowerCase() ?? '';
+    if (file === target) {
+      return hash;
+    }
+  }
+  return null;
 }
 
 /** 匹配校验文件（如 SHA256SUMS.txt） */
@@ -425,6 +452,47 @@ export async function checkForGitHubUpdate(
     }
 
     if (response.status === 403 || response.status === 429) {
+      // GitHub API 匿名限流时，在原生/Node 环境回退探测 releases/latest 跳转页（网页端因 GitHub HTML 无 CORS 头跳过，避免控制台跨域报错）
+      const isBrowserDom =
+        typeof window !== 'undefined' && typeof document !== 'undefined';
+      if (apiUrl === GITHUB_LATEST_RELEASE_API_URL && !isBrowserDom) {
+        try {
+          const webRes = await fetchFn(GITHUB_LATEST_RELEASE_URL, {
+            method: 'GET',
+            headers: { Accept: 'text/html' },
+            signal: controller.signal,
+          });
+          const redirectedUrl =
+            (typeof webRes.url === 'string' && webRes.url.trim()) ||
+            webRes.headers?.get?.('location') ||
+            '';
+          const tagMatch = /\/releases\/tag\/([^/?#]+)/i.exec(redirectedUrl);
+          if (tagMatch?.[1]) {
+            const rawTag = decodeURIComponent(tagMatch[1]);
+            const version = normalizeVersionText(rawTag);
+            if (version) {
+              const release: GitHubReleaseInfo = {
+                tagName: rawTag,
+                version,
+                name: `晴语 v${version}`,
+                body: '当前 GitHub API 限流，已通过发布页检测到最新版本，请点击前往发布页查看更新日志与下载安装包。',
+                publishedAt: null,
+                htmlUrl: isTrustedGitHubUrl(redirectedUrl)
+                  ? redirectedUrl
+                  : GITHUB_LATEST_RELEASE_URL,
+                prerelease: Boolean(parseSemver(rawTag)?.prerelease.length),
+                apkAsset: null,
+                checksumAsset: null,
+              };
+              return isNewerVersion(release.version, currentVersion)
+                ? { status: 'available', currentVersion, release, checkedAt }
+                : { status: 'up_to_date', currentVersion, release, checkedAt };
+            }
+          }
+        } catch {
+          // fallback failed, surface rateLimited cleanly
+        }
+      }
       return {
         status: 'error',
         currentVersion,
@@ -583,14 +651,67 @@ function createDefaultExpoFileSystemAdapter(): FileSystemDownloadAdapter {
     async downloadToCache({ url, fileName, onProgress, signal }) {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const fsMod = require('expo-file-system') as typeof import('expo-file-system');
+      // 清理旧版本残留在缓存目录的安装包，避免重复占据空间
+      try {
+        const cacheDir = new fsMod.Directory(fsMod.Paths.cache);
+        if (cacheDir.exists) {
+          for (const entry of cacheDir.list()) {
+            const name = entry.uri.split(/[\\/]/).pop() ?? '';
+            if (name !== fileName && /^LumiTalk-[^/\\]*\.apk$/i.test(name)) {
+              try {
+                entry.delete();
+              } catch {
+                // ignore single cleanup error
+              }
+            }
+          }
+        }
+      } catch {
+        // ignore cache scan errors
+      }
       const destination = new fsMod.File(fsMod.Paths.cache, fileName);
       const downloaded = await fsMod.File.downloadFileAsync(url, destination, {
         idempotent: true,
         onProgress,
         signal,
       });
+      const downloadedRecord = downloaded as unknown as {
+        uri: string;
+        sha256?: string | null;
+        delete?: () => void;
+        preview?: (opts?: { mimeType?: string }) => Promise<void>;
+      };
       return {
         uri: downloaded.uri,
+        sha256:
+          typeof downloadedRecord.sha256 === 'string'
+            ? downloadedRecord.sha256
+            : async () => {
+                try {
+                  // eslint-disable-next-line @typescript-eslint/no-require-imports
+                  const cryptoMod = require('expo-crypto') as {
+                    digest?: (alg: string, data: Uint8Array) => Promise<ArrayBuffer>;
+                    CryptoDigestAlgorithm?: { SHA256?: string };
+                  };
+                  if (typeof cryptoMod?.digest === 'function' && typeof downloaded.bytes === 'function') {
+                    const bytes = await downloaded.bytes();
+                    const digest = await cryptoMod.digest(
+                      cryptoMod.CryptoDigestAlgorithm?.SHA256 ?? 'SHA-256',
+                      bytes
+                    );
+                    return Array.from(new Uint8Array(digest))
+                      .map((b) => b.toString(16).padStart(2, '0'))
+                      .join('');
+                  }
+                } catch {
+                  // ignore if expo-crypto unavailable
+                }
+                return null;
+              },
+        delete:
+          typeof downloadedRecord.delete === 'function'
+            ? () => downloadedRecord.delete?.()
+            : undefined,
         preview:
           typeof downloaded.preview === 'function'
             ? (opts) => downloaded.preview(opts)
@@ -644,6 +765,44 @@ export async function downloadAndInstallAndroidApk(
       status: 'error',
       message: '下载安装包失败，请检查网络或改用浏览器下载。',
     };
+  }
+
+  if (
+    options.checksumAsset &&
+    isTrustedGitHubUrl(options.checksumAsset.downloadUrl) &&
+    downloaded.sha256 !== undefined
+  ) {
+    try {
+      const actualHashRaw =
+        typeof downloaded.sha256 === 'function'
+          ? await downloaded.sha256()
+          : downloaded.sha256;
+      const actualHash = typeof actualHashRaw === 'string' ? actualHashRaw.trim().toLowerCase() : '';
+      const fetchFn = options.fetchImpl ?? globalThis.fetch;
+      if (actualHash && /^[0-9a-f]{64}$/.test(actualHash) && typeof fetchFn === 'function') {
+        const res = await fetchFn(options.checksumAsset.downloadUrl, {
+          method: 'GET',
+          signal,
+        });
+        if (res.ok) {
+          const sumsText = await res.text();
+          const expectedHash = parseSha256SumsForAsset(sumsText, asset.name);
+          if (expectedHash && expectedHash !== actualHash) {
+            try {
+              await downloaded.delete?.();
+            } catch {
+              // ignore cleanup failure
+            }
+            return {
+              status: 'error',
+              message: '安装包完整性校验失败（SHA-256 不匹配），已取消安装，请前往 GitHub 页面重新下载。',
+            };
+          }
+        }
+      }
+    } catch {
+      // 若校验文件拉取超时或网络抖动，继续交给 Android 系统签名完整性校验
+    }
   }
 
   if (typeof downloaded.preview !== 'function') {

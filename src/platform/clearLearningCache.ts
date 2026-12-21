@@ -29,7 +29,11 @@ export async function clearLearningCache(platform: 'web' | 'android' | 'ios') {
   if (platform === 'web') return clearWebClips(globalThis.indexedDB);
   const { File, Directory, Paths } = require('expo-file-system') as typeof import('expo-file-system');
   for (const entry of Paths.cache.list()) {
-    if (entry instanceof File && /^qingyu-voice-\d+-\d+\.(?:wav|mp3|webm|ogg|m4a|aac)$/i.test(entry.name)) {
+    if (
+      entry instanceof File &&
+      (/^qingyu-voice-\d+-\d+\.(?:wav|mp3|webm|ogg|m4a|aac)$/i.test(entry.name) ||
+        /^LumiTalk-[^/\\]*\.apk$/i.test(entry.name))
+    ) {
       entry.delete();
     }
   }

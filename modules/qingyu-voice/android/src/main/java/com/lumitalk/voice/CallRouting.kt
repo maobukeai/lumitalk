@@ -65,6 +65,7 @@ internal class CallRouting(
       return when (audio.communicationDevice?.type) {
         AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
         AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "receiver"
+        null -> if (hasAccessory) "system" else if (audio.isSpeakerphoneOn) "speaker" else "receiver"
         else -> "system"
       }
     }

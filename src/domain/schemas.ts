@@ -775,6 +775,7 @@ export const BackupReadingStateSchema = z
         message: '书封映射数量超出上限（最多 2000 条）',
       })
       .optional(),
+    customCheckinTasks: z.array(CustomCheckinTaskSchema).max(24).optional(),
   })
   .strict();
 

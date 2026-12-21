@@ -4,6 +4,15 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { colors, radius, spacing, typography } from '../../theme/tokens';
 import { classifyVideoDimensions, HD_QUALITY_ERROR, selectHdHlsLevels } from '../../infrastructure/video/videoResolution';
 import type { VideoFrameResolution, VideoPlayerProps } from './videoPlayerTypes';
+import {
+  buildHlsTuningConfig,
+  MAX_HLS_MEDIA_RECOVERIES,
+  MAX_HLS_NETWORK_RECOVERIES,
+  NEXT_EPISODE_PREFETCH_RATIO,
+  preconnectStreamOrigin,
+  prefetchNextEpisodeManifest,
+  shouldShowAmbientPoster,
+} from './videoPlaybackTuning';
 
 export type { VideoPlayerDisplayControls, VideoPlayerProps } from './videoPlayerTypes';
 
@@ -28,6 +37,7 @@ function isHlsStream(url: string, type: 'hls' | 'progressive'): boolean {
 
 function isLocalhostWeb(): boolean {
   if (typeof window === 'undefined' || !window.location?.origin) return false;
+  if (typeof __DEV__ === 'boolean' && !__DEV__) return false;
   return /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(window.location.origin);
 }
 
@@ -111,6 +121,7 @@ function WebPlaybackSession({
   integratedControls = false,
   hasPrevEpisode = false,
   hasNextEpisode = false,
+  nextEpisodeUrl = null,
   onPrevEpisode,
   onNextEpisode,
   onPlaybackRateChange,
@@ -157,6 +168,8 @@ function WebPlaybackSession({
   const skipIntroSecRef = useRef(skipIntroSec);
   const skipOutroSecRef = useRef(skipOutroSec);
   const hasNextEpisodeRef = useRef(hasNextEpisode);
+  const nextEpisodeUrlRef = useRef(nextEpisodeUrl);
+  const hasPrefetchedNextRef = useRef(false);
   const outroCancelledRef = useRef(outroCancelled);
   const rateRef = useRef(localRate);
 
@@ -179,6 +192,7 @@ function WebPlaybackSession({
   skipIntroSecRef.current = skipIntroSec;
   skipOutroSecRef.current = skipOutroSec;
   hasNextEpisodeRef.current = hasNextEpisode;
+  nextEpisodeUrlRef.current = nextEpisodeUrl;
   outroCancelledRef.current = outroCancelled;
   rateRef.current = localRate;
 
@@ -307,6 +321,13 @@ function WebPlaybackSession({
   const canProxy = canProxyOnLocalhost(mediaUrl);
   const activeUrl = useProxy && canProxy ? buildLocalProxyUrl(mediaUrl, isHls) : mediaUrl;
   const useAnonymousCors = useProxy || usingHlsJs;
+  const ready = status === 'ready';
+  const showAmbientPoster = shouldShowAmbientPoster({ posterUrl, ready, resolution });
+
+  useEffect(() => {
+    hasPrefetchedNextRef.current = false;
+    preconnectStreamOrigin(mediaUrl);
+  }, [mediaUrl]);
 
   const videoStyle = useMemo<CSSProperties>(
     () => ({
@@ -316,10 +337,10 @@ function WebPlaybackSession({
       height: '100%',
       display: 'block',
       visibility: enforceHd && status !== 'ready' ? 'hidden' : 'visible',
-      backgroundColor: posterUrl ? 'transparent' : '#0B1014',
+      backgroundColor: showAmbientPoster ? 'transparent' : '#0B1014',
       objectFit: localAspectMode,
     }),
-    [localAspectMode, enforceHd, status, posterUrl],
+    [localAspectMode, enforceHd, status, showAmbientPoster],
   );
 
   useEffect(() => {
@@ -434,7 +455,7 @@ function WebPlaybackSession({
     };
 
     const tryAutoplay = () => {
-      if (!autoPlayRef.current || autoplayAttempted || video.readyState < video.HAVE_FUTURE_DATA) return;
+      if (!autoPlayRef.current || autoplayAttempted || video.readyState < video.HAVE_CURRENT_DATA) return;
       autoplayAttempted = true;
       if (video.paused) void video.play().catch(() => {});
     };
@@ -444,6 +465,17 @@ function WebPlaybackSession({
         recordResolution();
         applyInitialSeekAndRate();
       }
+    };
+
+    const handleLoadedData = () => {
+      if (cancelled || !confirmHd()) return;
+      if (!hasSeekedInitialRef.current) {
+        applyInitialSeekAndRate();
+      } else {
+        setStatus((prev) => (prev === 'error' ? prev : 'ready'));
+      }
+      recordResolution();
+      tryAutoplay();
     };
 
     const handleCanPlay = () => {
@@ -485,6 +517,20 @@ function WebPlaybackSession({
       const duration = video.duration;
       const current = video.currentTime;
       const outroSec = skipOutroSecRef.current;
+
+      if (
+        !isLiveRef.current &&
+        !hasPrefetchedNextRef.current &&
+        hasNextEpisodeRef.current &&
+        nextEpisodeUrlRef.current &&
+        Number.isFinite(duration) &&
+        duration > 30 &&
+        Number.isFinite(current) &&
+        current / duration >= NEXT_EPISODE_PREFETCH_RATIO
+      ) {
+        hasPrefetchedNextRef.current = true;
+        prefetchNextEpisodeManifest(nextEpisodeUrlRef.current);
+      }
 
       if (
         !isLiveRef.current &&
@@ -565,6 +611,7 @@ function WebPlaybackSession({
     };
 
     video.addEventListener('loadedmetadata', handleLoadedMetadata);
+    video.addEventListener('loadeddata', handleLoadedData);
     video.addEventListener('canplay', handleCanPlay);
     video.addEventListener('resize', handleResize);
     video.addEventListener('timeupdate', handleTimeUpdate);
@@ -610,10 +657,7 @@ function WebPlaybackSession({
         }
 
         setUsingHlsJs(true);
-        const hls = new Hls({
-          enableWorker: true,
-          lowLatencyMode: Boolean(isLive),
-        });
+        const hls = new Hls(buildHlsTuningConfig(Boolean(isLive)));
         hlsInstance = hls;
 
         hls.on(Hls.Events.MEDIA_ATTACHED, () => {
@@ -645,7 +689,7 @@ function WebPlaybackSession({
               failPlayback(`视频源限制了播放请求（HTTP ${httpStatus}）。`);
               return;
             }
-            if (hls.levels.length && networkRecoveries < 1) {
+            if (hls.levels.length && networkRecoveries < MAX_HLS_NETWORK_RECOVERIES) {
               networkRecoveries += 1;
               hls.startLoad();
               return;
@@ -663,8 +707,11 @@ function WebPlaybackSession({
           }
 
           if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-            if (mediaRecoveries < 1) {
+            if (mediaRecoveries < MAX_HLS_MEDIA_RECOVERIES) {
               mediaRecoveries += 1;
+              if (mediaRecoveries === 2) {
+                hls.swapAudioCodec();
+              }
               hls.recoverMediaError();
               return;
             }
@@ -707,6 +754,7 @@ function WebPlaybackSession({
       }
 
       video.removeEventListener('loadedmetadata', handleLoadedMetadata);
+      video.removeEventListener('loadeddata', handleLoadedData);
       video.removeEventListener('canplay', handleCanPlay);
       video.removeEventListener('resize', handleResize);
       video.removeEventListener('timeupdate', handleTimeUpdate);
@@ -779,7 +827,6 @@ function WebPlaybackSession({
     });
   }, [status, resolution, integratedControls]);
 
-  const ready = status === 'ready';
   const togglePlayback = useCallback(() => {
     const video = videoRef.current;
     if (!video || !ready) return;
@@ -925,7 +972,7 @@ function WebPlaybackSession({
         }}
         style={integratedControls ? styles.integratedFrame : styles.stage}
       >
-        {posterUrl ? (
+        {showAmbientPoster && posterUrl ? (
           <>
             <img
               src={posterUrl}
@@ -961,7 +1008,7 @@ function WebPlaybackSession({
           controls={!integratedControls}
           tabIndex={0}
           playsInline
-          preload={integratedControls && autoPlay ? 'auto' : 'metadata'}
+          preload={autoPlay ? 'auto' : 'metadata'}
           poster={posterUrl || undefined}
           crossOrigin={useAnonymousCors ? 'anonymous' : undefined}
           aria-label={title}

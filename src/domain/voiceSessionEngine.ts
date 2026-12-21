@@ -343,11 +343,11 @@ export function hasRealUserSpeech(
       return true;
     }
     return (
-      typeof entry.audioUri === 'string' &&
-      entry.audioUri.trim().length > 0 &&
       typeof entry.audioDurationSec === 'number' &&
       Number.isFinite(entry.audioDurationSec) &&
-      entry.audioDurationSec > 0
+      entry.audioDurationSec > 0 &&
+      ((typeof entry.audioUri === 'string' && entry.audioUri.trim().length > 0) ||
+        (typeof entry.audioMimeType === 'string' && entry.audioMimeType.trim().length > 0))
     );
   });
 }

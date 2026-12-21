@@ -271,15 +271,28 @@ export function saveVideoWatchRecord(
   return cloneRecord(record);
 }
 
+export interface VideoSeriesPrefsSeed {
+  title: string;
+  posterUrl?: string | null;
+  lineId?: string;
+  episodeId?: string;
+  episodeTitle?: string;
+  episodeIndex?: number;
+  rating?: VideoWatchRecord['rating'];
+}
+
 export function updateVideoSeriesPrefs(
   sourceId: string,
   videoId: string,
-  prefs: VideoSeriesPrefs
+  prefs: VideoSeriesPrefs,
+  seed?: VideoSeriesPrefsSeed
 ): VideoWatchRecord | null {
-  const key = makeWatchKey(sourceId, videoId);
+  const cleanSourceId = sourceId.trim();
+  const cleanVideoId = videoId.trim();
+  const key = makeWatchKey(cleanSourceId, cleanVideoId);
   const existing = readRecords();
   const prior = existing.find((item) => item.key === key);
-  if (!prior) return null;
+  if (!prior && !seed?.title?.trim()) return null;
 
   const maxExistingTs = existing.reduce((max, item) => Math.max(max, item.updatedAt), 0);
   const now = Date.now();
@@ -287,16 +300,32 @@ export function updateVideoSeriesPrefs(
 
   const skipIntroSec = prefs.skipIntroSec !== undefined
     ? sanitizeOptionalSeconds(prefs.skipIntroSec)
-    : prior.skipIntroSec;
+    : prior?.skipIntroSec;
   const skipOutroSec = prefs.skipOutroSec !== undefined
     ? sanitizeOptionalSeconds(prefs.skipOutroSec)
-    : prior.skipOutroSec;
+    : prior?.skipOutroSec;
   const playbackRate = prefs.playbackRate !== undefined
     ? sanitizeOptionalPlaybackRate(prefs.playbackRate)
-    : prior.playbackRate;
+    : prior?.playbackRate;
+
+  const base: VideoWatchRecord = prior ?? {
+    key,
+    sourceId: cleanSourceId,
+    videoId: cleanVideoId,
+    title: seed!.title.trim(),
+    posterUrl: seed?.posterUrl && seed.posterUrl.trim() ? seed.posterUrl.trim() : null,
+    lineId: seed?.lineId?.trim() ?? '',
+    episodeId: seed?.episodeId?.trim() ?? '',
+    episodeTitle: seed?.episodeTitle?.trim() ?? '',
+    episodeIndex: Math.max(0, Math.floor(sanitizeNumber(seed?.episodeIndex, 0))),
+    positionSec: 0,
+    durationSec: 0,
+    updatedAt,
+    rating: sanitizeRating(seed?.rating),
+  };
 
   const updated: VideoWatchRecord = {
-    ...prior,
+    ...base,
     updatedAt,
     ...(skipIntroSec !== undefined ? { skipIntroSec } : {}),
     ...(skipOutroSec !== undefined ? { skipOutroSec } : {}),

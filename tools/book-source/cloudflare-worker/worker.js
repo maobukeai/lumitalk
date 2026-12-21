@@ -206,12 +206,23 @@ export default {
       headers.set('ETag', object.httpEtag);
     }
 
-    if (object.range && typeof object.range.offset === 'number' && typeof object.range.length === 'number') {
-      const start = object.range.offset;
-      const end = start + object.range.length - 1;
-      headers.set('Content-Length', String(object.range.length));
-      headers.set('Content-Range', `bytes ${start}-${end}/${object.size}`);
-      return new Response(object.body, { status: 206, headers });
+    if (object.range) {
+      let start = -1;
+      let length = -1;
+      if (typeof object.range.offset === 'number' && typeof object.range.length === 'number') {
+        start = object.range.offset;
+        length = object.range.length;
+      } else if (typeof object.range.suffix === 'number' && object.range.suffix > 0) {
+        const clampedSuffix = Math.min(object.range.suffix, object.size);
+        start = Math.max(0, object.size - clampedSuffix);
+        length = clampedSuffix;
+      }
+      if (start >= 0 && length > 0) {
+        const end = start + length - 1;
+        headers.set('Content-Length', String(length));
+        headers.set('Content-Range', `bytes ${start}-${end}/${object.size}`);
+        return new Response(object.body, { status: 206, headers });
+      }
     }
 
     headers.set('Content-Length', String(object.size));

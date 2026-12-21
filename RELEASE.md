@@ -1,6 +1,6 @@
 # Android 构建和发布
 
-5.9.0 的应用 ID 为 `com.lumitalk.app`，版本码为 `50900`。Android 编译目标为 API 37，运行目标为 API 36，最低为 API 24。版本号见 [app.json](app.json) 和 [package.json](package.json)。
+5.9.1 的应用 ID 为 `com.lumitalk.app`，版本码为 `50901`。Android 编译目标为 API 37，运行目标为 API 36，最低为 API 24。版本号见 [app.json](app.json) 和 [package.json](package.json)。
 
 ## 获取和校验发布包
 
@@ -8,9 +8,9 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| `LumiTalk-5.9.0-arm64-v8a.apk` | 标准版，适合运行 64 位 ARM 系统的 Android 设备 |
-| `LumiTalk-5.9.0-universal.apk` | 兼容版，支持 arm64-v8a、armeabi-v7a、x86 和 x86_64，不确定架构时选此包 |
-| `LumiTalk-5.9.0.aab` | 用于商店测试和分发的 Android App Bundle，手机直接安装请选 APK |
+| `LumiTalk-5.9.1-arm64-v8a.apk` | 标准版，适合运行 64 位 ARM 系统的 Android 设备 |
+| `LumiTalk-5.9.1-universal.apk` | 兼容版，支持 arm64-v8a、armeabi-v7a、x86 和 x86_64，不确定架构时选此包 |
+| `LumiTalk-5.9.1.aab` | 用于商店测试和分发的 Android App Bundle，手机直接安装请选 APK |
 | `SHA256SUMS.txt` | 以上三个文件的 SHA-256 摘要 |
 
 两个 APK 使用相同的应用 ID、版本和签名。发布时保留兼容版的 `universal` 文件名标记，供已安装的旧版客户端识别。在 GitHub 草稿中上传全部文件并核对摘要后再公开。
@@ -19,8 +19,8 @@
 
 ```powershell
 Get-Content .\SHA256SUMS.txt
-Get-FileHash -Algorithm SHA256 .\LumiTalk-5.9.0-*.apk, .\LumiTalk-5.9.0.aab
-Get-ChildItem .\LumiTalk-5.9.0-*.apk | ForEach-Object {
+Get-FileHash -Algorithm SHA256 .\LumiTalk-5.9.1-*.apk, .\LumiTalk-5.9.1.aab
+Get-ChildItem .\LumiTalk-5.9.1-*.apk | ForEach-Object {
     & "$env:ANDROID_HOME\build-tools\37.0.0\apksigner.bat" verify --verbose --print-certs $_.FullName
 }
 ```
@@ -63,7 +63,7 @@ cp app/build/outputs/apk/release/app-release-unsigned.apk app/build/app-arm64-v8
 cp app/build/app-arm64-v8a-release-unsigned.apk app/build/outputs/apk/release/
 ```
 
-原生工程由 Expo 和[本地语音模块](modules/qingyu-voice)生成。[签名插件](scripts/with-unsigned-release.cjs)移除模板给发行版使用的调试签名，[备份插件](scripts/with-private-data.cjs)将应用学习资料排除在 Android 自动备份和设备迁移之外。
+原生工程由 Expo 和[本地语音模块](modules/qingyu-voice)生成。[签名插件](scripts/with-unsigned-release.cjs)移除模板给发行版使用的调试签名，[备份插件](scripts/with-private-data.cjs)将应用学习资料排除在 Android 自动备份和设备迁移之外。如单独构建提交 Google Play 的 AAB，可在 `expo prebuild` 前设置 `EXPO_PLAY_STORE_BUILD=1` 以自动剔除 `REQUEST_INSTALL_PACKAGES` 权限。
 
 ## Windows 本机签名
 

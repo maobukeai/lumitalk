@@ -28,6 +28,7 @@ import {
 import Svg, { Path } from 'react-native-svg';
 import type { MasteryLevel } from '../domain/types';
 import { colors, elevation, radius, spacing } from '../theme/tokens';
+import { FrostedGlassBackdrop } from './FrostedGlassBackdrop';
 import { BackIcon } from './Icons';
 
 export const WIDE_BREAKPOINT = 900;
@@ -1022,7 +1023,10 @@ export function SheetModal({
         !isWide && Platform.OS !== 'web' && { paddingTop: (insets?.top ?? 0) + 8 },
         { opacity: backdropOpacity },
         Platform.OS === 'web'
-          ? ({ backdropFilter: 'blur(4px)' } as Record<string, unknown>)
+          ? ({
+              backdropFilter: 'blur(12px) saturate(140%)',
+              WebkitBackdropFilter: 'blur(12px) saturate(140%)',
+            } as Record<string, unknown>)
           : null,
       ]}
       testID={testID}
@@ -1030,8 +1034,7 @@ export function SheetModal({
       <Pressable
         style={StyleSheet.absoluteFill}
         onPress={onClose}
-        accessibilityRole="button"
-        accessibilityLabel="关闭弹窗"
+        accessible={false}
       />
       <Animated.View
         onLayout={keepHeightOnFilter && visible ? ({ nativeEvent }) => {
@@ -1043,16 +1046,30 @@ export function SheetModal({
           isWide ? styles.sheetPanelWide : styles.sheetPanelNarrow,
           keepHeightOnFilter && { minHeight: Math.min(retainedHeight, maxPanelHeight) },
           !isWide && bottom > 12 && { paddingBottom: bottom + 12 },
-          nightMode && { backgroundColor: '#1B2422' },
+          Platform.OS === 'web' || Platform.OS === 'ios'
+            ? { backgroundColor: 'transparent' }
+            : nightMode
+              ? { backgroundColor: 'rgba(24, 32, 30, 0.96)' }
+              : { backgroundColor: 'rgba(252, 250, 246, 0.96)' },
+          nightMode
+            ? { borderColor: 'rgba(255, 255, 255, 0.14)' }
+            : { borderColor: 'rgba(24, 52, 40, 0.11)' },
           {
             maxHeight: maxPanelHeight,
             transform: [{ translateY: panelTranslateY }],
           },
         ]}
       >
-        {!isWide ? <View style={[styles.sheetHandle, nightMode && { backgroundColor: '#576861' }]} /> : null}
+        <FrostedGlassBackdrop
+          variant={nightMode ? 'dark' : 'paper'}
+          kind="drawer"
+          borderRadius={isWide ? 24 : undefined}
+          borderTopLeftRadius={!isWide ? 28 : undefined}
+          borderTopRightRadius={!isWide ? 28 : undefined}
+        />
+        {!isWide ? <View style={[styles.sheetHandle, styles.sheetLayerAbove, nightMode && { backgroundColor: '#576861' }]} /> : null}
         {title ? (
-          <View style={styles.sheetHeaderRow}>
+          <View style={[styles.sheetHeaderRow, styles.sheetLayerAbove]}>
             <View style={styles.sheetHeaderCopy}>
               <Text style={[styles.sheetTitle, nightMode && { color: '#F8F6EC' }]} accessibilityRole="header">
                 {title}
@@ -1083,16 +1100,17 @@ export function SheetModal({
             </Pressable>
           </View>
         ) : null}
-        {toolbar ? <View style={styles.sheetToolbar}>{toolbar}</View> : null}
+        {toolbar ? <View style={[styles.sheetToolbar, styles.sheetLayerAbove]}>{toolbar}</View> : null}
         <ScrollView
           ref={scrollRef}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
+          style={styles.sheetLayerAbove}
           contentContainerStyle={styles.sheetScrollContent}
         >
           {children}
         </ScrollView>
-        {footer ? <View style={styles.sheetFooter}>{footer}</View> : null}
+        {footer ? <View style={[styles.sheetFooter, styles.sheetLayerAbove]}>{footer}</View> : null}
       </Animated.View>
     </Animated.View>
   );
@@ -1115,8 +1133,7 @@ export function SheetModal({
             <Pressable
               style={StyleSheet.absoluteFill}
               onPress={onClose}
-              accessibilityRole="button"
-              accessibilityLabel="关闭弹窗"
+              accessible={false}
             />
             <View style={styles.webSheetPhoneClip}>{sheetContent}</View>
           </View>
@@ -1441,7 +1458,7 @@ const styles = StyleSheet.create({
   },
   sheetBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(18, 22, 19, 0.28)',
+    backgroundColor: Platform.OS === 'android' ? 'rgba(14, 20, 17, 0.42)' : 'rgba(18, 22, 19, 0.28)',
   },
   sheetBackdropNarrow: {
     justifyContent: 'flex-end',
@@ -1453,13 +1470,19 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   sheetPanel: {
+    position: 'relative',
     flexShrink: 1,
+    overflow: 'hidden',
+    borderWidth: 1,
     backgroundColor: colors.bg.surface,
     shadowColor: '#24211E',
     shadowOpacity: 0.16,
     shadowRadius: 28,
     shadowOffset: { width: 0, height: -8 },
     elevation: 10,
+  },
+  sheetLayerAbove: {
+    zIndex: 1,
   },
   sheetPanelNarrow: {
     width: '100%',

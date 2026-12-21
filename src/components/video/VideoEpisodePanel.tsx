@@ -288,7 +288,17 @@ export function VideoMobileEpisodeStrip({
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.mobileTileStrip}
         >
-          {entries.slice(0, 60).map((entry) => {
+          {(() => {
+            const MAX_STRIP = 60;
+            let start = 0;
+            if (entries.length > MAX_STRIP && activeEpisodeIndex >= 0) {
+              const activePos = entries.findIndex((e) => e.index === activeEpisodeIndex);
+              if (activePos >= 0) {
+                start = Math.max(0, Math.min(entries.length - MAX_STRIP, activePos - Math.floor(MAX_STRIP / 2)));
+              }
+            }
+            return entries.slice(start, start + MAX_STRIP);
+          })().map((entry) => {
             const current = entry.index === activeEpisodeIndex;
             const seen = !current && watchedSet.has(entry.id);
             const label = episodeLabel(entry, true);
@@ -586,13 +596,26 @@ function EpisodePanelBody({
     }
   }, [activeEpisodeIndex, focusRequest, currentGroup, showCurrentGroup]);
 
+  const pendingLocateRef = useRef(false);
+
   const locateCurrent = () => {
     showCurrentGroup();
+    pendingLocateRef.current = true;
     const y = rowPositions.current.get(activeRow);
-    if (y !== undefined) {
-      scrollView.current?.scrollTo({ y: Math.max(0, y - 40), animated: true });
+    if (y !== undefined && scrollView.current) {
+      pendingLocateRef.current = false;
+      scrollView.current.scrollTo({ y: Math.max(0, y - 40), animated: true });
     }
   };
+
+  useEffect(() => {
+    if (!pendingLocateRef.current) return;
+    const y = rowPositions.current.get(activeRow);
+    if (y !== undefined && scrollView.current) {
+      pendingLocateRef.current = false;
+      scrollView.current.scrollTo({ y: Math.max(0, y - 40), animated: true });
+    }
+  }, [activeRow, selectedGroup]);
 
   const toggleOrder = () => {
     setDescending(!descending);

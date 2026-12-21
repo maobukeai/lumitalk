@@ -36,6 +36,7 @@ export interface ExpoAudioRecorderLike {
   record(options?: Record<string, unknown>): void;
   stop(): Promise<void>;
   pause?(): void;
+  release?(): void;
 }
 
 export interface ExpoAudioPlayerLike {

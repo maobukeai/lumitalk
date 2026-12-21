@@ -34,6 +34,16 @@ const MAX_RETURNED_VOICES = 2500;
 const MAX_PREVIEW_CACHE_ENTRIES = 32;
 
 const previewAudioCache = new Map<string, string>();
+let voiceEndpointCacheEpoch = 0;
+
+export function getVoiceEndpointCacheEpoch(): number {
+  return voiceEndpointCacheEpoch;
+}
+
+export function bumpVoiceEndpointCacheEpoch(): void {
+  voiceEndpointCacheEpoch += 1;
+  previewAudioCache.clear();
+}
 
 export function clearLiveVoicePreviewCache() {
   previewAudioCache.clear();
@@ -696,7 +706,7 @@ export async function playLiveVoicePreview(
 ): Promise<void> {
   const voiceName = input.voiceName.trim();
   const cleanText = input.text.trim();
-  const cacheKey = `${input.modelKey?.trim() || 'live'}::${voiceName}::${cleanText}`;
+  const cacheKey = `${voiceEndpointCacheEpoch}::${input.modelKey?.trim() || 'live'}::${voiceName}::${cleanText}`;
 
   const cached = previewAudioCache.get(cacheKey);
   if (cached) {

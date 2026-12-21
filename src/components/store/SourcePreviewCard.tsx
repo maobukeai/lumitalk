@@ -27,15 +27,30 @@ function PreviewButton({ label, onPress }: { label: string; onPress: () => void 
 
 function PreviewImage({ page, onRetry }: { page: ComicPageRef; onRetry: () => void }) {
   const [usingFallback, setUsingFallback] = useState(false);
+  const [forceProxy, setForceProxy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const source = usingFallback ? page.fallbackSrc : page.src ?? page.fallbackSrc;
-  const uri = source && Platform.OS === 'web' ? resolveComicImageUrlForWeb(source) : source;
+  const uri =
+    source && Platform.OS === 'web'
+      ? resolveComicImageUrlForWeb(source, { forceProxy })
+      : source;
   const fallback = !usingFallback && page.fallbackSrc !== source ? page.fallbackSrc : undefined;
   const handleImageFailure = useCallback(() => {
-    if (fallback) setUsingFallback(true);
-    else setFailed(true);
-  }, [fallback]);
+    if (Platform.OS === 'web' && !forceProxy && source) {
+      const proxied = resolveComicImageUrlForWeb(source, { forceProxy: true });
+      if (proxied && proxied !== uri) {
+        setForceProxy(true);
+        return;
+      }
+    }
+    if (fallback) {
+      setUsingFallback(true);
+      setForceProxy(false);
+    } else {
+      setFailed(true);
+    }
+  }, [fallback, forceProxy, source, uri]);
   useEffect(() => {
     if (!uri || failed || loaded) return;
     const timer = setTimeout(handleImageFailure, fallback ? 12000 : 15000);

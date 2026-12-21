@@ -13,6 +13,12 @@ import {
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { BackIcon, CheckIcon, ChevronIcon } from '../Icons';
+import {
+  FrostedBlurTarget,
+  FrostedBlurTargetContext,
+  FrostedGlassBackdrop,
+} from '../FrostedGlassBackdrop';
+import { useAppStore } from '../../state/useAppStore';
 import { useResponsiveLayout } from '../ScreenShell';
 import { VideoPlayer, type VideoPlayerDisplayControls } from './VideoPlayer';
 import {
@@ -21,6 +27,10 @@ import {
   type PlayerPane,
   type VideoTimeline,
 } from './VideoPlayerOverlay';
+import {
+  computeLongPressBoostRate,
+  resolveVideoLayoutMode,
+} from './videoPlaybackTuning';
 import { VideoPlaybackOptions } from './VideoPlaybackOptions';
 import {
   VideoEpisodePanel,
@@ -161,7 +171,8 @@ function ViewingSession({
   const { width, height } = useResponsiveLayout();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const isFramed = width < windowWidth;
-  const isWide = width >= 900 || (width >= 660 && height < 510);
+  const { isDesktopWide, isPhoneLandscape } = resolveVideoLayoutMode(width, height);
+  const isWide = isDesktopWide;
 
   const [glassTheme, setGlassTheme] = useState<VideoGlassThemeKey>(() => loadSavedVideoGlassTheme());
   const glass = useMemo(() => resolveVideoGlassTokens(glassTheme), [glassTheme]);
@@ -186,6 +197,9 @@ function ViewingSession({
     const rate = watchRecord?.playbackRate ?? 1;
     return rate >= 0.5 && rate <= 2 ? rate : 1;
   });
+  const [boostPlaybackRate, setBoostPlaybackRate] = useState<number | null>(null);
+  const boostPlaybackRateRef = useRef<number | null>(null);
+  boostPlaybackRateRef.current = boostPlaybackRate;
   const [skipIntroSec, setSkipIntroSec] = useState(watchRecord?.skipIntroSec ?? 0);
   const [skipOutroSec, setSkipOutroSec] = useState(watchRecord?.skipOutroSec ?? 0);
   const [aspectMode, setAspectMode] = useState<'contain' | 'cover'>('contain');
@@ -196,11 +210,12 @@ function ViewingSession({
   const [pane, setPane] = useState<PlayerPane>(null);
   const [fullScreen, setFullScreen] = useState(false);
   const [wideTheater, setWideTheater] = useState(false);
-  const [theaterCardHeight, setTheaterCardHeight] = useState<number>(520);
   const [focusRequest, setFocusRequest] = useState(0);
   const [displayControls, setDisplayControls] = useState<VideoPlayerDisplayControls | null>(null);
   const audioRef = useRef({ muted: false, volume: 1 });
   const stageRef = useRef<React.ComponentRef<typeof View>>(null);
+  const stageBlurTargetRef = useRef<React.ComponentRef<typeof View> | null>(null);
+  const workspaceBlurTargetRef = useRef<React.ComponentRef<typeof View> | null>(null);
   const timelineRef = useRef<VideoTimeline>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [localWatchedIds, setLocalWatchedIds] = useState<string[]>([]);
@@ -286,6 +301,7 @@ function ViewingSession({
   const selectEpisodeByIndex = useCallback(
     (nextIndex: number) => {
       setPane(null);
+      setBoostPlaybackRate(null);
       const ep = episodes[nextIndex];
       if (!ep || nextIndex === activeEpisodeIndex) return;
       setSelectedEpisodeId(ep.id);
@@ -298,6 +314,7 @@ function ViewingSession({
   const handleSelectLine = useCallback(
     (lineId: string) => {
       setPane(null);
+      setBoostPlaybackRate(null);
       if (lineId === activeLine?.id) return;
       const targetLine = video.lines.find((l) => l.id === lineId);
       if (!targetLine || targetLine.episodes.length === 0) return;
@@ -338,12 +355,32 @@ function ViewingSession({
 
   const applyRate = useCallback(
     (rate: number) => {
+      setBoostPlaybackRate(null);
       setPlaybackRate(rate);
       onUpdateSeriesPrefs?.({ playbackRate: rate });
       showToast(`已切换为 ${formatPlaybackRateLabel(rate)} 倍速`);
     },
     [onUpdateSeriesPrefs, showToast]
   );
+
+  const handleLongPressBoostChange = useCallback(
+    (active: boolean) => {
+      if (isLive) return;
+      setBoostPlaybackRate(active ? computeLongPressBoostRate(playbackRate) : null);
+    },
+    [isLive, playbackRate]
+  );
+
+  const handlePlayerRateChange = useCallback(
+    (rate: number) => {
+      if (boostPlaybackRateRef.current !== null) return;
+      applyRate(rate);
+    },
+    [applyRate]
+  );
+
+  const effectivePlaybackRate = boostPlaybackRate ?? playbackRate;
+  const nextEpisodeUrl = hasNextEpisode ? (episodes[activeEpisodeIndex + 1]?.url ?? null) : null;
 
   const applySkipIntro = useCallback(
     (sec: number) => {
@@ -437,7 +474,7 @@ function ViewingSession({
   const handleEnded = useCallback(() => {
     if (sleepTimer === 'end_of_episode') {
       setSleepTimer('off');
-      showToast('本集已播完，定时关闭已生效');
+      useAppStore.getState().showToast('本集已播完，定时关闭已生效', 'info');
       onClose();
       return;
     }
@@ -518,12 +555,22 @@ function ViewingSession({
       }
     : undefined;
 
-  const isMobilePortrait = !isWide && !fullScreen;
+  const effectiveFullScreen = fullScreen || isPhoneLandscape;
+  const isMobilePortrait = !isWide && !effectiveFullScreen;
+  const showDesktopTopbar = isWide && !effectiveFullScreen;
   const useBottomSheet = Boolean(pane && (pane === 'detail' || isMobilePortrait));
 
   const narrowHeight = Math.min(Math.round((width * 9) / 16), Math.floor(height * 0.44));
   const sidebarWidth = Math.max(320, Math.min(368, Math.round(width * 0.29)));
-  const rotateCanvas = fullScreen && Platform.OS !== 'web' && height > width;
+  const desktopBodyWidth = Math.max(360, Math.min(1360, width) - 32);
+  const desktopStageWidth = wideTheater
+    ? desktopBodyWidth
+    : Math.max(360, desktopBodyWidth - sidebarWidth - 14);
+  const desktopStageHeight = Math.min(
+    Math.round((desktopStageWidth * 9) / 16),
+    Math.max(260, Math.round((height - 64) * 0.68)),
+  );
+  const rotateCanvas = fullScreen && !isPhoneLandscape && Platform.OS !== 'web' && height > width;
   const androidPip = Platform.OS === 'android' && displayControls?.pictureInPictureActive;
 
   const episodeTitle = activeEpisode?.title.replace(/^第?(\d{4})(\d{2})(\d{2})期/, '$1.$2.$3');
@@ -831,114 +878,6 @@ function ViewingSession({
     ? { width: height, height: width, transform: [{ rotate: '90deg' }] }
     : styles.expanded;
 
-  const renderVideoStage = (isDesktopFrame: boolean) => (
-    <View
-      {...(!fullScreen ? webFrameRimProps : {})}
-      ref={stageRef}
-      collapsable={false}
-      testID="video-stage-frame"
-      style={[
-        styles.stage,
-        fullScreen
-          ? styles.expanded
-          : isDesktopFrame
-            ? styles.desktopStageInner
-            : [styles.mobileStage, { height: narrowHeight }],
-      ]}
-    >
-      <View style={[styles.canvas, expandedCanvas]}>
-        {activeEpisode && activeLine ? (
-          <>
-            <VideoPlayer
-              key={playbackKey}
-              integratedControls
-              mediaUrl={activeEpisode.url}
-              enforceHd={enforceHd}
-              type={activeEpisode.contentType}
-              title={caption}
-              posterUrl={video.posterUrl}
-              isLive={isLive}
-              autoPlay
-              showToolbar={false}
-              onDisplayControlsChange={handleDisplay}
-              initialPositionSec={resumePositionSec}
-              initialVolume={audioRef.current.volume}
-              initialMuted={audioRef.current.muted}
-              playbackRate={playbackRate}
-              skipIntroSec={skipIntroSec}
-              skipOutroSec={autoNext && sleepTimer !== 'end_of_episode' ? skipOutroSec : 0}
-              aspectMode={aspectMode}
-              hasPrevEpisode={hasPrevEpisode}
-              hasNextEpisode={hasNextEpisode}
-              onPrevEpisode={
-                hasPrevEpisode ? () => selectEpisodeByIndex(activeEpisodeIndex - 1) : undefined
-              }
-              onNextEpisode={
-                hasNextEpisode ? () => selectEpisodeByIndex(activeEpisodeIndex + 1) : undefined
-              }
-              onPlaybackRateChange={applyRate}
-              onTimeSnapshot={handleTimeSnapshot}
-              onProgress={handleProgress}
-              onEnded={handleEnded}
-              onSwitchLine={availableLines.length > 1 ? handleCycleLine : undefined}
-              hasAlternateLines={availableLines.length > 1}
-            />
-            <VideoPlayerOverlay
-              key={'overlay-' + playbackKey}
-              controls={displayControls}
-              title={caption}
-              isLive={isLive}
-              hasEpisodes={hasEpisodes}
-              hasLines={availableLines.length > 1}
-              activeLineLabel={activeLine.label}
-              fullScreen={fullScreen}
-              wideTheater={wideTheater}
-              onToggleWideTheater={isWide ? () => setWideTheater((prev) => !prev) : undefined}
-              showBackButton={!isWide || fullScreen}
-              useExternalPane={isMobilePortrait}
-              playbackRate={playbackRate}
-              skipIntroSec={skipIntroSec}
-              skipOutroSec={skipOutroSec}
-              hasActiveTimer={sleepTimer !== 'off'}
-              pane={pane}
-              onPane={setPane}
-              onBack={handleBack}
-              onFullScreen={toggleFullscreen}
-              onSelectRate={applyRate}
-              onEpisodes={() =>
-                fullScreen || wideTheater
-                  ? setPane(pane === 'episodes' ? null : 'episodes')
-                  : setFocusRequest((request) => request + 1)
-              }
-              onPrevious={
-                hasPrevEpisode ? () => selectEpisodeByIndex(activeEpisodeIndex - 1) : undefined
-              }
-              onNext={
-                hasNextEpisode ? () => selectEpisodeByIndex(activeEpisodeIndex + 1) : undefined
-              }
-              onExternal={
-                onOpenFullScreen
-                  ? () => onOpenFullScreen(video, activeLine.id, activeEpisode.id)
-                  : undefined
-              }
-              onPip={handlePip}
-              toast={toastMessage}
-              timelineRef={timelineRef}
-              initialPosition={resumePositionSec}
-            >
-              {renderOverlayPaneContent()}
-            </VideoPlayerOverlay>
-          </>
-        ) : (
-          <Pressable accessibilityRole="button" onPress={onClose} style={styles.emptyStage}>
-            <BackIcon size={19} color="#fff" />
-            <Text style={styles.emptyStageText}>暂无播放线路，返回影视</Text>
-          </Pressable>
-        )}
-      </View>
-    </View>
-  );
-
   return (
     <VideoGlassThemeContext.Provider value={glass}>
       <Modal
@@ -947,20 +886,21 @@ function ViewingSession({
         onRequestClose={handleBack}
         statusBarTranslucent
         navigationBarTranslucent
+        supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
         transparent={Platform.OS === 'android'}
         presentationStyle={Platform.OS === 'android' ? 'overFullScreen' : 'fullScreen'}
       >
         {Platform.OS !== 'web' ? (
           <StatusBar
-            hidden={fullScreen}
-            barStyle={fullScreen || glass.isDark ? 'light-content' : 'dark-content'}
+            hidden={effectiveFullScreen}
+            barStyle={effectiveFullScreen || glass.isDark ? 'light-content' : 'dark-content'}
           />
         ) : null}
 
         <View
           style={[
             styles.modal,
-            { backgroundColor: fullScreen ? '#06090B' : glass.canvas },
+            { backgroundColor: effectiveFullScreen ? '#06090B' : glass.canvas },
             androidPip && { opacity: 0 },
           ]}
         >
@@ -968,344 +908,536 @@ function ViewingSession({
             testID={testID}
             style={[
               styles.workspace,
-              fullScreen ? styles.fullscreenWorkspace : getVideoCanvasAmbientStyle(glass),
+              effectiveFullScreen ? styles.fullscreenWorkspace : getVideoCanvasAmbientStyle(glass),
               isFramed &&
-                !fullScreen && {
+                !effectiveFullScreen && {
                   maxWidth: width,
                   maxHeight: Math.min(height, windowHeight),
                 },
-              !fullScreen &&
+              !effectiveFullScreen &&
                 Platform.OS !== 'web' && {
                   paddingTop: insets?.top,
                   paddingBottom: insets?.bottom,
                 },
             ]}
           >
-            {/* 1. Desktop Slim Sticky Frosted Topbar */}
-            {isWide && !fullScreen ? (
-              <View
-                {...webGrainProps}
-                testID="video-desktop-topbar"
-                style={[
-                  styles.desktopTopBar,
-                  getVideoFrostedCardStyle(glass, 'bar'),
-                  { borderBottomColor: glass.border },
-                ]}
-              >
-                <View style={styles.topbarLeft}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="返回影视频道"
-                    onPress={onClose}
-                    style={({ pressed }) => [
-                      styles.topbarBackBtn,
-                      { backgroundColor: glass.cardBg, borderColor: glass.border },
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <BackIcon size={17} color={glass.ink} strokeWidth={2.2} />
-                  </Pressable>
-                  <Text numberOfLines={1} style={[styles.topbarTitle, { color: glass.ink }]}>
-                    {video.title}
-                  </Text>
-                  {hasEpisodes && episodeTitle ? (
-                    <View style={[styles.topbarEpPill, { backgroundColor: glass.accentSoft }]}>
-                      <Text
-                        numberOfLines={1}
-                        style={[styles.topbarEpText, { color: glass.accentBright }]}
-                      >
-                        {episodeTitle}
-                      </Text>
-                    </View>
-                  ) : null}
-                  {topbarSub ? (
-                    <Text numberOfLines={1} style={[styles.topbarSub, { color: glass.muted }]}>
-                      {topbarSub}
-                    </Text>
-                  ) : null}
-                </View>
-
-                <View style={styles.topbarRight}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={glass.isDark ? '切换朝霞浅白磨砂' : '切换暗夜影院磨砂'}
-                    onPress={toggleGlassTheme}
-                    testID="video-theme-toggle"
-                    style={({ pressed }) => [
-                      styles.topbarPillBtn,
-                      { backgroundColor: glass.cardBg, borderColor: glass.border },
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <ThemeModeIcon isDark={glass.isDark} color={glass.ink2} />
-                    <Text style={[styles.topbarPillText, { color: glass.ink2 }]}>
-                      {glass.isDark ? '朝霞浅白' : '暗夜影院'}
-                    </Text>
-                  </Pressable>
-                </View>
-              </View>
-            ) : null}
-
-            {/* 2. Body: Fullscreen | Desktop Aligned Dual-Column Theater | Mobile Portrait App */}
-            {fullScreen ? (
-              renderVideoStage(false)
-            ) : isWide ? (
-              <ScrollView
-                style={styles.desktopScroll}
-                contentContainerStyle={styles.desktopScrollContent}
-                showsVerticalScrollIndicator={false}
-                keyboardShouldPersistTaps="handled"
-              >
-                {/* Aligned Tencent Video / iQIYI Theater Stage */}
-                <View style={styles.theaterRow}>
-                  {/* Left: Unified Rounded Cinema Card (16:9 Pure Video + Flush Slim Footer Strip) */}
-                  <View
-                    {...webGrainProps}
-                    testID="video-theater-card"
-                    style={[styles.theaterCard, getVideoFrostedCardStyle(glass, 'popover')]}
-                    onLayout={({ nativeEvent }) => {
-                      const nextH = Math.round(nativeEvent.layout.height);
-                      if (nextH > 200 && Math.abs(nextH - theaterCardHeight) > 2) {
-                        setTheaterCardHeight(nextH);
-                      }
-                    }}
-                  >
-                    {renderVideoStage(true)}
-
-                    {/* Flush Slim Action Footer (Title + Status + Meta | 简介 >) */}
-                    <View
-                      testID="video-hero-card"
-                      style={[styles.footerStrip, { borderTopColor: glass.border }]}
-                    >
-                      <View style={styles.footerLeft}>
-                        <Text
-                          accessibilityRole="header"
-                          numberOfLines={1}
-                          style={[styles.footerTitle, { color: glass.ink }]}
-                        >
-                          {video.title}
-                        </Text>
-                        {video.rating === 'adult' ? <Text style={styles.adultTag}>18+</Text> : null}
-                        {remarksLabel ? (
-                          <View style={[styles.statusPill, { backgroundColor: glass.accentSoft }]}>
-                            <Text
-                              numberOfLines={1}
-                              style={[styles.statusPillText, { color: glass.accentBright }]}
-                            >
-                              {remarksLabel}
-                            </Text>
-                          </View>
-                        ) : null}
-                        {factsText ? (
-                          <Text numberOfLines={1} style={[styles.footerFacts, { color: glass.muted }]}>
-                            {factsText}
-                          </Text>
-                        ) : null}
-                      </View>
-
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="查看影片完整简介与演职员"
-                        onPress={() => setPane('detail')}
-                        style={({ pressed }) => [
-                          styles.heroDetailPill,
-                          { backgroundColor: glass.cardBg, borderColor: glass.border },
-                          pressed && styles.pressed,
-                        ]}
-                      >
-                        <Text style={[styles.actionBtnText, { color: glass.ink }]}>简介</Text>
-                        <ChevronIcon size={12} color={glass.muted} />
-                      </Pressable>
-                    </View>
-                  </View>
-
-                  {/* Right: Exact-Height Aligned Frosted Playlist Dock (hidden in wideTheater mode) */}
-                  {!wideTheater ? (
-                    <View
-                      testID="video-desktop-dock"
-                      style={[
-                        styles.desktopDockWrap,
-                        { width: sidebarWidth, height: theaterCardHeight },
-                      ]}
-                    >
-                      <VideoEpisodePanel {...episodeProps} focusRequest={focusRequest} />
-                    </View>
-                  ) : null}
-                </View>
-
-                {/* Below Theater: Full-Width Frosted Suggestions Wall */}
-                {suggestions ? <View style={styles.belowTheater}>{suggestions}</View> : null}
-              </ScrollView>
-            ) : (
-              <View style={styles.mobileBody}>
-                {/* Rounded Glass 16:9 Stage with soft frame inset */}
-                <View style={styles.mobileStageShell}>{renderVideoStage(false)}</View>
-
-                {/* Below-Video Authentic Tencent/iQIYI App Flow */}
-                <ScrollView
-                  testID="video-mobile-scroll"
-                  style={styles.mobileScroll}
-                  contentContainerStyle={styles.mobileScrollContent}
-                  showsVerticalScrollIndicator={false}
-                  keyboardShouldPersistTaps="handled"
-                >
-                  {/* Card 1: Ultra-Clean Compact Title + Theme Icon + 简介 > + 2-Line Synopsis */}
-                  <View
-                    {...webGrainProps}
-                    testID="video-hero-card"
-                    style={[styles.mobileHeroCard, getVideoFrostedCardStyle(glass, 'popover')]}
-                  >
-                    <View style={styles.mobileHeroTop}>
-                      <View style={styles.mobileHeroTitleCol}>
-                        <View style={styles.mobileHeroTitleRow}>
-                          <Text
-                            accessibilityRole="header"
-                            numberOfLines={2}
-                            style={[styles.mobileHeroTitle, { color: glass.ink }]}
-                          >
-                            {video.title}
-                          </Text>
-                          {video.rating === 'adult' ? <Text style={styles.adultTag}>18+</Text> : null}
-                          {remarksLabel ? (
-                            <View style={[styles.statusPill, { backgroundColor: glass.accentSoft }]}>
-                              <Text
-                                numberOfLines={1}
-                                style={[styles.statusPillText, { color: glass.accentBright }]}
-                              >
-                                {remarksLabel}
-                              </Text>
-                            </View>
-                          ) : null}
-                        </View>
-                        {factsText ? (
-                          <Text numberOfLines={1} style={[styles.mobileHeroFacts, { color: glass.muted }]}>
-                            {factsText}
-                          </Text>
-                        ) : null}
-                      </View>
-
-                      <View style={styles.heroTopActions}>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={
-                            glass.isDark ? '切换朝霞浅白模式' : '切换暗夜影院模式'
-                          }
-                          onPress={toggleGlassTheme}
-                          testID="video-mobile-theme-toggle"
-                          style={({ pressed }) => [
-                            styles.heroThemeIconBtn,
-                            { backgroundColor: glass.cardBg, borderColor: glass.border },
-                            pressed && styles.pressed,
-                          ]}
-                        >
-                          <ThemeModeIcon isDark={glass.isDark} color={glass.ink2} />
-                        </Pressable>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel="查看影片完整简介与演职员"
-                          onPress={() => setPane('detail')}
-                          style={({ pressed }) => [
-                            styles.heroDetailPill,
-                            { backgroundColor: glass.cardBg, borderColor: glass.border },
-                            pressed && styles.pressed,
-                          ]}
-                        >
-                          <Text style={[styles.actionBtnText, { color: glass.ink }]}>简介</Text>
-                          <ChevronIcon size={12} color={glass.muted} />
-                        </Pressable>
-                      </View>
-                    </View>
-
-                    {hasMeaningfulVideoText(video.description) ? (
-                      <Text numberOfLines={2} style={[styles.mobileSynopsis, { color: glass.ink2 }]}>
-                        {video.description.trim()}
-                      </Text>
-                    ) : null}
-                  </View>
-
-                  {/* Card 2: Single-Row Horizontally Swipeable Quick Episode Strip + 全部 N 集 > */}
-                  <VideoMobileEpisodeStrip
-                    video={video}
-                    activeLine={activeLine}
-                    activeEpisodeIndex={activeEpisodeIndex}
-                    watchedSet={watchedSet}
-                    onSelectEpisode={selectEpisodeByIndex}
-                    onSelectLine={handleSelectLine}
-                    onOpenAllEpisodes={() => setPane('episodes')}
-                  />
-
-                  {/* Card 3: Suggestions immediately visible above the fold */}
-                  {suggestions}
-                </ScrollView>
-              </View>
-            )}
-
-            {/* 3. Unified V3 Frosted Bottom Sheet (Below 16:9 video on Mobile + Detail Sheet on Desktop) */}
-            {useBottomSheet && pane ? (
-              <View
-                style={[
-                  styles.sheetLayer,
-                  isMobilePortrait ? { top: narrowHeight + 14 } : StyleSheet.absoluteFill,
-                ]}
-                accessibilityViewIsModal
-              >
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="关闭底部抽屉"
-                  onPress={() => setPane(null)}
-                  style={[StyleSheet.absoluteFill, { backgroundColor: glass.backdrop }]}
-                />
+            {/* 底层内容全部包在 FrostedBlurTarget 内，使展开抽屉在 Android 上获得实时 RenderEffect 高斯模糊 */}
+            <FrostedBlurTarget targetRef={workspaceBlurTargetRef} style={styles.workspaceFill}>
+              {/* 1. Desktop Slim Sticky Frosted Topbar */}
+              {showDesktopTopbar ? (
                 <View
+                  key="video-desktop-topbar"
                   {...webGrainProps}
-                  testID="video-frosted-bottom-sheet"
+                  testID="video-desktop-topbar"
                   style={[
-                    styles.bottomSheet,
-                    getVideoFrostedCardStyle(glass, 'drawer'),
-                    { borderTopColor: glass.border },
+                    styles.desktopTopBar,
+                    getVideoFrostedCardStyle(glass, 'bar'),
+                    { borderBottomColor: glass.border },
                   ]}
                 >
-                  <View style={[styles.sheetHandle, { backgroundColor: glass.ink }]} />
-                  <View style={styles.sheetHeader}>
-                    <View style={styles.sheetHeaderCopy}>
-                      <Text style={[styles.sheetTitle, { color: glass.ink }]}>
-                        {bottomSheetMeta.title}
-                      </Text>
-                      {bottomSheetMeta.sub ? (
-                        <Text numberOfLines={1} style={[styles.sheetSub, { color: glass.muted }]}>
-                          {bottomSheetMeta.sub}
-                        </Text>
-                      ) : null}
-                    </View>
+                  <View style={styles.topbarLeft}>
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel="关闭抽屉"
-                      onPress={() => setPane(null)}
+                      accessibilityLabel="返回影视频道"
+                      onPress={onClose}
                       style={({ pressed }) => [
-                        styles.sheetCloseBtn,
+                        styles.topbarBackBtn,
                         { backgroundColor: glass.cardBg, borderColor: glass.border },
                         pressed && styles.pressed,
                       ]}
                     >
-                      <Svg width={15} height={15} viewBox="0 0 24 24" fill="none">
-                        <Path
-                          d="M18 6L6 18M6 6l12 12"
-                          stroke={glass.ink}
-                          strokeWidth={2.2}
-                          strokeLinecap="round"
-                        />
-                      </Svg>
+                      <BackIcon size={17} color={glass.ink} strokeWidth={2.2} />
+                    </Pressable>
+                    <Text numberOfLines={1} style={[styles.topbarTitle, { color: glass.ink }]}>
+                      {video.title}
+                    </Text>
+                    {hasEpisodes && episodeTitle ? (
+                      <View style={[styles.topbarEpPill, { backgroundColor: glass.accentSoft }]}>
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.topbarEpText, { color: glass.accentBright }]}
+                        >
+                          {episodeTitle}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {topbarSub ? (
+                      <Text numberOfLines={1} style={[styles.topbarSub, { color: glass.muted }]}>
+                        {topbarSub}
+                      </Text>
+                    ) : null}
+                  </View>
+
+                  <View style={styles.topbarRight}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={glass.isDark ? '切换朝霞浅白磨砂' : '切换暗夜影院磨砂'}
+                      onPress={toggleGlassTheme}
+                      testID="video-theme-toggle"
+                      style={({ pressed }) => [
+                        styles.topbarPillBtn,
+                        { backgroundColor: glass.cardBg, borderColor: glass.border },
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <ThemeModeIcon isDark={glass.isDark} color={glass.ink2} />
+                      <Text style={[styles.topbarPillText, { color: glass.ink2 }]}>
+                        {glass.isDark ? '朝霞浅白' : '暗夜影院'}
+                      </Text>
                     </Pressable>
                   </View>
-                  <ScrollView
-                    style={styles.sheetBodyScroll}
-                    contentContainerStyle={styles.sheetBodyContent}
-                    showsVerticalScrollIndicator={false}
-                    keyboardShouldPersistTaps="handled"
-                  >
-                    {renderBottomSheetBody()}
-                  </ScrollView>
                 </View>
+              ) : null}
+
+              {/* 2. INVARIANT Unified Body — VideoPlayer 祖先链在竖屏/横屏/全屏/宽屏下 100% 稳定，绝不卸载重载 */}
+              <View
+                key="video-unified-body"
+                style={
+                  effectiveFullScreen
+                    ? styles.unifiedBodyFullscreen
+                    : isWide
+                      ? styles.unifiedBodyDesktop
+                      : styles.mobileBody
+                }
+              >
+                <View
+                  key="video-primary-column"
+                  style={
+                    effectiveFullScreen
+                      ? styles.primaryColFullscreen
+                      : isWide
+                        ? styles.primaryColDesktop
+                        : styles.primaryColMobile
+                  }
+                >
+                  {/* INVARIANT Video Stage Shell */}
+                  <View
+                    key="video-stage-shell"
+                    testID={isWide && !effectiveFullScreen ? 'video-theater-card' : undefined}
+                    style={
+                      effectiveFullScreen
+                        ? styles.stageShellFullscreen
+                        : isWide
+                          ? styles.desktopStageShell
+                          : styles.mobileStageShell
+                    }
+                  >
+                    <View
+                      {...(!effectiveFullScreen ? webFrameRimProps : {})}
+                      ref={stageRef}
+                      collapsable={false}
+                      testID="video-stage-frame"
+                      style={[
+                        styles.stage,
+                        effectiveFullScreen
+                          ? styles.expanded
+                          : isWide
+                            ? [styles.desktopStageInner, { height: desktopStageHeight }]
+                            : [styles.mobileStage, { height: narrowHeight }],
+                      ]}
+                    >
+                      <View style={[styles.canvas, expandedCanvas]}>
+                        {activeEpisode && activeLine ? (
+                          <>
+                            <FrostedBlurTarget
+                              targetRef={stageBlurTargetRef}
+                              style={StyleSheet.absoluteFill}
+                            >
+                              <VideoPlayer
+                                key={playbackKey}
+                                integratedControls
+                                mediaUrl={activeEpisode.url}
+                                enforceHd={enforceHd}
+                                type={activeEpisode.contentType}
+                                title={caption}
+                                posterUrl={video.posterUrl}
+                                isLive={isLive}
+                                autoPlay
+                                showToolbar={false}
+                                onDisplayControlsChange={handleDisplay}
+                                initialPositionSec={resumePositionSec}
+                                initialVolume={audioRef.current.volume}
+                                initialMuted={audioRef.current.muted}
+                                playbackRate={effectivePlaybackRate}
+                                skipIntroSec={skipIntroSec}
+                                skipOutroSec={
+                                  autoNext && sleepTimer !== 'end_of_episode' ? skipOutroSec : 0
+                                }
+                                aspectMode={aspectMode}
+                                hasPrevEpisode={hasPrevEpisode}
+                                hasNextEpisode={hasNextEpisode}
+                                nextEpisodeUrl={nextEpisodeUrl}
+                                onPrevEpisode={
+                                  hasPrevEpisode
+                                    ? () => selectEpisodeByIndex(activeEpisodeIndex - 1)
+                                    : undefined
+                                }
+                                onNextEpisode={
+                                  hasNextEpisode
+                                    ? () => selectEpisodeByIndex(activeEpisodeIndex + 1)
+                                    : undefined
+                                }
+                                onPlaybackRateChange={handlePlayerRateChange}
+                                onTimeSnapshot={handleTimeSnapshot}
+                                onProgress={handleProgress}
+                                onEnded={handleEnded}
+                                onSwitchLine={
+                                  availableLines.length > 1 ? handleCycleLine : undefined
+                                }
+                                hasAlternateLines={availableLines.length > 1}
+                              />
+                            </FrostedBlurTarget>
+                            <FrostedBlurTargetContext.Provider value={stageBlurTargetRef}>
+                              <VideoPlayerOverlay
+                                key={'overlay-' + playbackKey}
+                                controls={displayControls}
+                                title={caption}
+                                isLive={isLive}
+                                hasEpisodes={hasEpisodes}
+                                hasLines={availableLines.length > 1}
+                                activeLineLabel={activeLine.label}
+                                fullScreen={effectiveFullScreen}
+                                wideTheater={wideTheater}
+                                onToggleWideTheater={
+                                  isWide && !effectiveFullScreen
+                                    ? () => setWideTheater((prev) => !prev)
+                                    : undefined
+                                }
+                                showBackButton={!isWide || effectiveFullScreen}
+                                useExternalPane={isMobilePortrait}
+                                playbackRate={playbackRate}
+                                boostPlaybackRate={boostPlaybackRate}
+                                onLongPressBoostChange={handleLongPressBoostChange}
+                                skipIntroSec={skipIntroSec}
+                                skipOutroSec={skipOutroSec}
+                                hasActiveTimer={sleepTimer !== 'off'}
+                                pane={pane}
+                                onPane={setPane}
+                                onBack={handleBack}
+                                onFullScreen={toggleFullscreen}
+                                onSelectRate={applyRate}
+                                onEpisodes={() =>
+                                  effectiveFullScreen || wideTheater
+                                    ? setPane(pane === 'episodes' ? null : 'episodes')
+                                    : setFocusRequest((request) => request + 1)
+                                }
+                                onPrevious={
+                                  hasPrevEpisode
+                                    ? () => selectEpisodeByIndex(activeEpisodeIndex - 1)
+                                    : undefined
+                                }
+                                onNext={
+                                  hasNextEpisode
+                                    ? () => selectEpisodeByIndex(activeEpisodeIndex + 1)
+                                    : undefined
+                                }
+                                onExternal={
+                                  onOpenFullScreen
+                                    ? () => onOpenFullScreen(video, activeLine.id, activeEpisode.id)
+                                    : undefined
+                                }
+                                onPip={handlePip}
+                                toast={toastMessage}
+                                timelineRef={timelineRef}
+                                initialPosition={resumePositionSec}
+                              >
+                                {renderOverlayPaneContent()}
+                              </VideoPlayerOverlay>
+                            </FrostedBlurTargetContext.Provider>
+                          </>
+                        ) : (
+                          <Pressable
+                            accessibilityRole="button"
+                            onPress={onClose}
+                            style={styles.emptyStage}
+                          >
+                            <BackIcon size={19} color="#fff" />
+                            <Text style={styles.emptyStageText}>暂无播放线路，返回影视</Text>
+                          </Pressable>
+                        )}
+                      </View>
+                    </View>
+                  </View>
+
+                  {/* Below-Video Scroll Content (Desktop Footer + Suggestions OR Mobile Hero + Strip + Suggestions) */}
+                  {!effectiveFullScreen ? (
+                    <ScrollView
+                      key="video-below-scroll"
+                      testID={isWide ? 'video-desktop-below-scroll' : 'video-mobile-scroll'}
+                      style={styles.mobileScroll}
+                      contentContainerStyle={
+                        isWide ? styles.desktopBelowScrollContent : styles.mobileScrollContent
+                      }
+                      showsVerticalScrollIndicator={false}
+                      keyboardShouldPersistTaps="handled"
+                    >
+                      {isWide ? (
+                        <>
+                          <View
+                            {...webGrainProps}
+                            testID="video-hero-card"
+                            style={[
+                              styles.desktopFooterCard,
+                              getVideoFrostedCardStyle(glass, 'popover'),
+                            ]}
+                          >
+                            <View style={styles.footerLeft}>
+                              <Text
+                                accessibilityRole="header"
+                                numberOfLines={1}
+                                style={[styles.footerTitle, { color: glass.ink }]}
+                              >
+                                {video.title}
+                              </Text>
+                              {video.rating === 'adult' ? (
+                                <Text style={styles.adultTag}>18+</Text>
+                              ) : null}
+                              {remarksLabel ? (
+                                <View
+                                  style={[styles.statusPill, { backgroundColor: glass.accentSoft }]}
+                                >
+                                  <Text
+                                    numberOfLines={1}
+                                    style={[styles.statusPillText, { color: glass.accentBright }]}
+                                  >
+                                    {remarksLabel}
+                                  </Text>
+                                </View>
+                              ) : null}
+                              {factsText ? (
+                                <Text
+                                  numberOfLines={1}
+                                  style={[styles.footerFacts, { color: glass.muted }]}
+                                >
+                                  {factsText}
+                                </Text>
+                              ) : null}
+                            </View>
+
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel="查看影片完整简介与演职员"
+                              onPress={() => setPane('detail')}
+                              style={({ pressed }) => [
+                                styles.heroDetailPill,
+                                { backgroundColor: glass.cardBg, borderColor: glass.border },
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              <Text style={[styles.actionBtnText, { color: glass.ink }]}>简介</Text>
+                              <ChevronIcon size={12} color={glass.muted} />
+                            </Pressable>
+                          </View>
+
+                          {suggestions ? (
+                            <View style={styles.belowTheater}>{suggestions}</View>
+                          ) : null}
+                        </>
+                      ) : (
+                        <>
+                          {/* Card 1: Ultra-Clean Compact Title + Theme Icon + 简介 > + 2-Line Synopsis */}
+                          <View
+                            {...webGrainProps}
+                            testID="video-hero-card"
+                            style={[
+                              styles.mobileHeroCard,
+                              getVideoFrostedCardStyle(glass, 'popover'),
+                            ]}
+                          >
+                            <View style={styles.mobileHeroTop}>
+                              <View style={styles.mobileHeroTitleCol}>
+                                <View style={styles.mobileHeroTitleRow}>
+                                  <Text
+                                    accessibilityRole="header"
+                                    numberOfLines={2}
+                                    style={[styles.mobileHeroTitle, { color: glass.ink }]}
+                                  >
+                                    {video.title}
+                                  </Text>
+                                  {video.rating === 'adult' ? (
+                                    <Text style={styles.adultTag}>18+</Text>
+                                  ) : null}
+                                  {remarksLabel ? (
+                                    <View
+                                      style={[
+                                        styles.statusPill,
+                                        { backgroundColor: glass.accentSoft },
+                                      ]}
+                                    >
+                                      <Text
+                                        numberOfLines={1}
+                                        style={[
+                                          styles.statusPillText,
+                                          { color: glass.accentBright },
+                                        ]}
+                                      >
+                                        {remarksLabel}
+                                      </Text>
+                                    </View>
+                                  ) : null}
+                                </View>
+                                {factsText ? (
+                                  <Text
+                                    numberOfLines={1}
+                                    style={[styles.mobileHeroFacts, { color: glass.muted }]}
+                                  >
+                                    {factsText}
+                                  </Text>
+                                ) : null}
+                              </View>
+
+                              <View style={styles.heroTopActions}>
+                                <Pressable
+                                  accessibilityRole="button"
+                                  accessibilityLabel={
+                                    glass.isDark ? '切换朝霞浅白模式' : '切换暗夜影院模式'
+                                  }
+                                  onPress={toggleGlassTheme}
+                                  testID="video-mobile-theme-toggle"
+                                  style={({ pressed }) => [
+                                    styles.heroThemeIconBtn,
+                                    { backgroundColor: glass.cardBg, borderColor: glass.border },
+                                    pressed && styles.pressed,
+                                  ]}
+                                >
+                                  <ThemeModeIcon isDark={glass.isDark} color={glass.ink2} />
+                                </Pressable>
+                                <Pressable
+                                  accessibilityRole="button"
+                                  accessibilityLabel="查看影片完整简介与演职员"
+                                  onPress={() => setPane('detail')}
+                                  style={({ pressed }) => [
+                                    styles.heroDetailPill,
+                                    { backgroundColor: glass.cardBg, borderColor: glass.border },
+                                    pressed && styles.pressed,
+                                  ]}
+                                >
+                                  <Text style={[styles.actionBtnText, { color: glass.ink }]}>
+                                    简介
+                                  </Text>
+                                  <ChevronIcon size={12} color={glass.muted} />
+                                </Pressable>
+                              </View>
+                            </View>
+
+                            {hasMeaningfulVideoText(video.description) ? (
+                              <Text
+                                numberOfLines={2}
+                                style={[styles.mobileSynopsis, { color: glass.ink2 }]}
+                              >
+                                {video.description.trim()}
+                              </Text>
+                            ) : null}
+                          </View>
+
+                          {/* Card 2: Single-Row Horizontally Swipeable Quick Episode Strip + 全部 N 集 > */}
+                          <VideoMobileEpisodeStrip
+                            video={video}
+                            activeLine={activeLine}
+                            activeEpisodeIndex={activeEpisodeIndex}
+                            watchedSet={watchedSet}
+                            onSelectEpisode={selectEpisodeByIndex}
+                            onSelectLine={handleSelectLine}
+                            onOpenAllEpisodes={() => setPane('episodes')}
+                          />
+
+                          {/* Card 3: Suggestions immediately visible above the fold */}
+                          {suggestions}
+                        </>
+                      )}
+                    </ScrollView>
+                  ) : null}
+                </View>
+
+                {/* Desktop Right Aligned Frosted Playlist Dock (hidden in wideTheater / fullscreen) */}
+                {isWide && !effectiveFullScreen && !wideTheater ? (
+                  <View
+                    key="video-desktop-dock"
+                    testID="video-desktop-dock"
+                    style={[styles.desktopDockWrap, { width: sidebarWidth }]}
+                  >
+                    <VideoEpisodePanel {...episodeProps} focusRequest={focusRequest} />
+                  </View>
+                ) : null}
               </View>
+            </FrostedBlurTarget>
+
+            {/* 3. Unified V3 Frosted Bottom Sheet (Real Gaussian Blur on Android/iOS/Web!) */}
+            {useBottomSheet && pane ? (
+              <FrostedBlurTargetContext.Provider value={workspaceBlurTargetRef}>
+                <View
+                  style={[
+                    styles.sheetLayer,
+                    isMobilePortrait ? { top: narrowHeight + 14 } : StyleSheet.absoluteFill,
+                  ]}
+                  accessibilityViewIsModal
+                >
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="关闭底部抽屉"
+                    onPress={() => setPane(null)}
+                    style={[StyleSheet.absoluteFill, { backgroundColor: glass.backdrop }]}
+                  />
+                  <View
+                    {...webGrainProps}
+                    testID="video-frosted-bottom-sheet"
+                    style={[
+                      styles.bottomSheet,
+                      getVideoFrostedCardStyle(glass, 'drawer'),
+                      Platform.OS !== 'web' && { backgroundColor: 'transparent' },
+                      { borderTopColor: glass.border },
+                    ]}
+                  >
+                    <FrostedGlassBackdrop
+                      variant={glass.key}
+                      kind="drawer"
+                      borderTopLeftRadius={26}
+                      borderTopRightRadius={26}
+                      webStyleHandled
+                    />
+                    <View style={[styles.sheetHandle, { backgroundColor: glass.ink }]} />
+                    <View style={styles.sheetHeader}>
+                      <View style={styles.sheetHeaderCopy}>
+                        <Text style={[styles.sheetTitle, { color: glass.ink }]}>
+                          {bottomSheetMeta.title}
+                        </Text>
+                        {bottomSheetMeta.sub ? (
+                          <Text numberOfLines={1} style={[styles.sheetSub, { color: glass.muted }]}>
+                            {bottomSheetMeta.sub}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="关闭抽屉"
+                        onPress={() => setPane(null)}
+                        style={({ pressed }) => [
+                          styles.sheetCloseBtn,
+                          { backgroundColor: glass.cardBg, borderColor: glass.border },
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Svg width={15} height={15} viewBox="0 0 24 24" fill="none">
+                          <Path
+                            d="M18 6L6 18M6 6l12 12"
+                            stroke={glass.ink}
+                            strokeWidth={2.2}
+                            strokeLinecap="round"
+                          />
+                        </Svg>
+                      </Pressable>
+                    </View>
+                    <ScrollView
+                      style={styles.sheetBodyScroll}
+                      contentContainerStyle={styles.sheetBodyContent}
+                      showsVerticalScrollIndicator={false}
+                      keyboardShouldPersistTaps="handled"
+                    >
+                      {renderBottomSheetBody()}
+                    </ScrollView>
+                  </View>
+                </View>
+              </FrostedBlurTargetContext.Provider>
             ) : null}
           </View>
         </View>
@@ -1317,7 +1449,51 @@ function ViewingSession({
 const styles = StyleSheet.create({
   modal: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   workspace: { position: 'relative', width: '100%', height: '100%', overflow: 'hidden' },
+  workspaceFill: { flex: 1, width: '100%', height: '100%' },
   fullscreenWorkspace: { backgroundColor: '#050709' },
+  unifiedBodyFullscreen: { flex: 1, width: '100%', height: '100%' },
+  unifiedBodyDesktop: {
+    flex: 1,
+    minHeight: 0,
+    flexDirection: 'row',
+    width: '100%',
+    maxWidth: 1360,
+    alignSelf: 'center',
+    padding: 16,
+    gap: 14,
+  },
+  primaryColFullscreen: { flex: 1, width: '100%', height: '100%' },
+  primaryColDesktop: { flex: 1, minWidth: 0, minHeight: 0, gap: 10 },
+  primaryColMobile: { flex: 1, minHeight: 0, width: '100%' },
+  stageShellFullscreen: { flex: 1, width: '100%', height: '100%' },
+  desktopStageShell: {
+    width: '100%',
+    flexShrink: 0,
+    borderRadius: 24,
+    overflow: 'hidden',
+    ...(Platform.OS === 'web'
+      ? ({
+          boxShadow: '0 22px 52px rgba(14, 28, 22, 0.16), 0 6px 18px rgba(14, 28, 22, 0.08)',
+        } as object)
+      : null),
+  },
+  desktopBelowScrollContent: {
+    paddingBottom: 24,
+    gap: 12,
+    width: '100%',
+  },
+  desktopFooterCard: {
+    position: 'relative',
+    borderRadius: 18,
+    borderWidth: 1,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    overflow: 'hidden',
+  },
   desktopTopBar: {
     position: 'relative',
     height: 48,
@@ -1382,7 +1558,7 @@ const styles = StyleSheet.create({
         } as object)
       : null),
   },
-  desktopDockWrap: { flexShrink: 0, minHeight: 320 },
+  desktopDockWrap: { flexShrink: 0, height: '100%', minHeight: 320 },
   belowTheater: { width: '100%', minWidth: 0 },
   stage: {
     position: 'relative',
@@ -1393,9 +1569,7 @@ const styles = StyleSheet.create({
   },
   desktopStageInner: {
     width: '100%',
-    aspectRatio: 16 / 9,
-    borderTopLeftRadius: 23,
-    borderTopRightRadius: 23,
+    borderRadius: 24,
   },
   mobileStageShell: {
     paddingHorizontal: 10,

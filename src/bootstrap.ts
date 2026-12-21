@@ -24,7 +24,9 @@ import {
 } from './application';
 import { GOOGLE_CHAT_MODEL } from './content/googleModels';
 import { archiveAbandonedCalls } from './application/archiveVoice';
-import { resolveGeminiLiveVoiceForScenario } from './domain/speechFormatting';
+import {
+  resolveGeminiLiveVoiceIdForScenario,
+} from './domain/speechFormatting';
 import { liveDestination } from './domain/serviceAddress';
 import type { EndpointConfig } from './domain/types';
 import {
@@ -270,15 +272,13 @@ export function createDefaultVoiceProviderResolver(params: {
           rawModel
         );
       const customLiveVoiceId = prefs.geminiLiveVoiceId?.trim() || '';
-      const voiceName =
-        prefs.autoMatchRoleVoice !== true && customLiveVoiceId
-          ? customLiveVoiceId
-          : resolveGeminiLiveVoiceForScenario({
-              preferredVoiceName: prefs.geminiVoiceName,
-              autoMatchRoleVoice: prefs.autoMatchRoleVoice === true,
-              scenarioRole,
-              dimension,
-            });
+      const voiceName = resolveGeminiLiveVoiceIdForScenario({
+        preferredVoiceName: prefs.geminiVoiceName,
+        customVoiceId: customLiveVoiceId,
+        autoMatchRoleVoice: prefs.autoMatchRoleVoice === true,
+        scenarioRole,
+        dimension,
+      });
       return {
         provider: new GeminiLiveVoiceProvider({
           apiKey: voiceKey,

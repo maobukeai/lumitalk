@@ -11,6 +11,7 @@ import {
 import Svg, { Line, Path, Polygon, Rect } from 'react-native-svg';
 import { radius } from '../theme/tokens';
 import { SoundWaveIcon } from './Icons';
+import { FrostedGlassBackdrop, useNativeGlassContainerBg } from './FrostedGlassBackdrop';
 import { useReduceMotion, useResponsiveLayout } from './ScreenShell';
 import { FROSTED_GLASS_THEMES, getFrostedSurfaceStyle } from './reader/frostedGlass';
 
@@ -282,6 +283,8 @@ export function AudiobookBar({
   const reduceMotion = useReduceMotion();
   const useNativeDriver = Platform.OS !== 'web';
   const palette = nightMode ? NIGHT_PALETTE : DAY_PALETTE;
+  const frostedTokens = nightMode ? FROSTED_GLASS_THEMES.dark : FROSTED_GLASS_THEMES.paper;
+  const nativeCapsuleBg = useNativeGlassContainerBg(frostedTokens.glassPillFallback);
 
   const [mounted, setMounted] = useState<boolean>(visible);
   const visibleRef = useRef<boolean>(visible);
@@ -395,10 +398,11 @@ export function AudiobookBar({
         isWide && styles.capsuleWide,
         isCompact && styles.capsuleCompact,
         getFrostedSurfaceStyle(
-          nightMode ? FROSTED_GLASS_THEMES.dark : FROSTED_GLASS_THEMES.paper,
+          frostedTokens,
           'pill',
           Platform.OS === 'web'
         ) as object,
+        Platform.OS !== 'web' && { backgroundColor: nativeCapsuleBg },
         {
           borderColor: palette.containerBorder,
           opacity,
@@ -406,9 +410,15 @@ export function AudiobookBar({
         },
       ]}
     >
+      <FrostedGlassBackdrop
+        variant={nightMode ? 'dark' : 'paper'}
+        kind="pill"
+        borderRadius={22}
+        webStyleHandled
+      />
       {/* 顶部细进度条 */}
       <View
-        style={[styles.progressTrack, { backgroundColor: palette.trackBg }]}
+        style={[styles.progressTrack, { backgroundColor: palette.trackBg, zIndex: 1 }]}
         accessibilityRole="progressbar"
         accessibilityValue={{
           min: 0,
@@ -428,7 +438,7 @@ export function AudiobookBar({
       </View>
 
       {/* 上行：章节名 + 段落进度 + 关闭按钮 */}
-      <View style={styles.infoRow}>
+      <View style={[styles.infoRow, styles.zAbove]}>
         <Pressable
           style={styles.chapterWrap}
           onPress={onLocate}
@@ -497,7 +507,7 @@ export function AudiobookBar({
       </View>
 
       {/* 下行：倍速 + 上一段/播放暂停/下一段 + 定时关闭 */}
-      <View style={[styles.controlsRow, isCompact && styles.controlsRowCompact]}>
+      <View style={[styles.controlsRow, isCompact && styles.controlsRowCompact, styles.zAbove]}>
         {/* 倍速循环 */}
         <Pressable
           onPress={onCycleRate}
@@ -632,6 +642,7 @@ export function AudiobookBar({
 
 const styles = StyleSheet.create({
   capsule: {
+    position: 'relative',
     width: '100%',
     borderRadius: 22,
     borderWidth: 1,
@@ -646,6 +657,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 6 },
     elevation: 8,
   },
+  zAbove: { zIndex: 1 },
   capsuleWide: {
     maxWidth: 680,
     alignSelf: 'center',

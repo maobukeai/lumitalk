@@ -249,14 +249,32 @@ async function pickLocalBackupJsonFile(): Promise<PickBackupJsonResult> {
         input.accept = '.json,application/json';
         input.style.display = 'none';
         let settled = false;
+        let focusTimer: ReturnType<typeof setTimeout> | null = null;
+        const onWindowFocus = () => {
+          focusTimer = setTimeout(() => {
+            if (!settled && (!input.files || input.files.length === 0)) {
+              finish({ status: 'cancelled' });
+            }
+          }, 350);
+        };
         const finish = (result: PickBackupJsonResult) => {
           if (settled) return;
           settled = true;
+          if (focusTimer !== null) {
+            clearTimeout(focusTimer);
+            focusTimer = null;
+          }
+          if (typeof window !== 'undefined') {
+            window.removeEventListener('focus', onWindowFocus);
+          }
           if (input.parentNode) {
             input.parentNode.removeChild(input);
           }
           resolve(result);
         };
+        if (typeof window !== 'undefined') {
+          window.addEventListener('focus', onWindowFocus, { once: true });
+        }
         input.onchange = async () => {
           const file = input.files?.[0];
           if (!file) {
@@ -1123,7 +1141,7 @@ export default function SettingsScreen(): React.JSX.Element {
       setVoiceEndpointName(GEMINI_LIVE_TEMPLATE.name);
       setVoiceBaseUrl(GEMINI_LIVE_TEMPLATE.baseUrl);
       setVoiceWsBaseUrl(GEMINI_LIVE_TEMPLATE.wsBaseUrl ?? '');
-      setVoiceModelName(GEMINI_LIVE_TEMPLATE.model);
+      setVoiceModelName(GEMINI_LIVE_TEMPLATE.voiceModel ?? GEMINI_LIVE_TEMPLATE.model);
     } finally {
       setRemovingVoice(false);
     }

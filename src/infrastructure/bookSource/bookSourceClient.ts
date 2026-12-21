@@ -644,8 +644,8 @@ export function buildBookSourceAuthHeaders(params: {
 
   if (params.authType === 'basic') {
     const cleanUser = params.username?.trim() ?? '';
-    if (!cleanUser || !cleanSecret) {
-      throw new Error('当前书源使用 Basic 鉴权，请填写完整的账号与密码。');
+    if (!cleanUser) {
+      throw new Error('当前书源使用 Basic 鉴权，请先填写访问账号。');
     }
     return {
       Authorization: `Basic ${encodeUtf8ToBase64(`${cleanUser}:${cleanSecret}`)}`,
@@ -661,6 +661,7 @@ export function buildBookSourceAuthHeaders(params: {
 
 function isLocalhostWebPreview(): boolean {
   if (!isBrowserRuntime()) return false;
+  if (typeof __DEV__ === 'boolean' && !__DEV__) return false;
   try {
     const host = window.location?.hostname?.toLowerCase() ?? '';
     return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';

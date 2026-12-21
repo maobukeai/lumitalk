@@ -8,6 +8,8 @@
  * - 通过 TTS 适配器（支持注入，默认平滑桥接 Web Speech / expo-speech）朗读回复并触发转写回调
  */
 
+import { GOOGLE_CHAT_MODEL } from '../../content/googleModels';
+import { serviceAddressIssue } from '../../domain/serviceAddress';
 import type { VoiceAudioMimeType } from '../../domain/types';
 import {
   speakCleanChunkedText,
@@ -37,7 +39,7 @@ import {
 } from './webAudioBridge';
 
 export const DEFAULT_TURN_AUDIO_BASE_URL = 'https://generativelanguage.googleapis.com';
-export const DEFAULT_TURN_AUDIO_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_TURN_AUDIO_MODEL = GOOGLE_CHAT_MODEL;
 const DEFAULT_TURN_TIMEOUT_MS = 30_000;
 
 export interface TurnAudioTtsAdapter {
@@ -120,18 +122,13 @@ function isSupportedToolName(name: unknown): name is VoiceToolName {
 
 function buildGenerateContentUrl(
   baseUrl: string,
-  model: string,
-  apiKey: string | null
+  model: string
 ): string {
   const cleanedBase = baseUrl.trim().replace(/\/+$/, '');
   const cleanModel = model.trim().replace(/^models\//, '');
-  const path = cleanedBase.includes('/v1beta')
+  return cleanedBase.includes('/v1beta')
     ? `${cleanedBase}/models/${encodeURIComponent(cleanModel)}:generateContent`
     : `${cleanedBase}/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
-
-  if (!apiKey) return path;
-  const sep = path.includes('?') ? '&' : '?';
-  return `${path}${sep}key=${encodeURIComponent(apiKey)}`;
 }
 
 function mapHttpErrorToVoiceError(status: number): VoiceError {
@@ -323,6 +320,22 @@ export class TurnAudioVoiceProvider implements VoiceProvider {
     const apiKey = await this.resolveApiKey();
     const isCustomBase =
       this.baseUrl.replace(/\/+$/, '') !== DEFAULT_TURN_AUDIO_BASE_URL;
+    const addressProblem = serviceAddressIssue(
+      this.baseUrl,
+      'text',
+      Boolean(apiKey)
+    );
+    if (addressProblem) {
+      const safeBaseUrl = redactSecretFromText(this.baseUrl, apiKey ?? this.staticApiKey);
+      const mismatchErr = new VoiceEndpointMismatchError(
+        `分段音频接口地址未通过安全校验（${addressProblem}）：${safeBaseUrl}`
+      );
+      config.onError({
+        code: 'VOICE_ENDPOINT_MISMATCH',
+        message: mismatchErr.message,
+      });
+      throw mismatchErr;
+    }
 
     if (!apiKey && !isCustomBase) {
       const err: VoiceError = {
@@ -334,7 +347,7 @@ export class TurnAudioVoiceProvider implements VoiceProvider {
       throw new Error(err.message);
     }
 
-    const endpointUrl = buildGenerateContentUrl(this.baseUrl, this.model, apiKey);
+    const endpointUrl = buildGenerateContentUrl(this.baseUrl, this.model);
     const emitSanitizedError = (err: VoiceError) => {
       config.onError({
         ...err,
@@ -444,9 +457,15 @@ export class TurnAudioVoiceProvider implements VoiceProvider {
               )
             : history;
 
+        const requestHeaders: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (apiKey) {
+          requestHeaders['x-goog-api-key'] = apiKey;
+        }
         const response = await this.fetchImpl(endpointUrl, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: requestHeaders,
           body: JSON.stringify({
             system_instruction: {
               parts: [{ text: currentSystemInstruction }],

@@ -656,6 +656,8 @@ export interface BackupReadingState {
   bookCoversByBookId?: Record<string, string>;
   /** Local JPEG thumbnails override, but do not replace, the source artwork. */
   personalCoversByBookId?: Record<string, string>;
+  /** Custom daily/weekday check-in tasks preserved across backup round-trips. */
+  customCheckinTasks?: CustomCheckinTask[];
 }
 
 export interface BackupSnapshot {

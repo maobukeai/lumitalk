@@ -130,9 +130,14 @@ function loadFoliateModules(): Promise<{ Overlayer: FoliateOverlayerStatic }> {
     foliateLoaderPromise = Promise.all([
       dynamicImportUrl(viewUrl),
       dynamicImportUrl(overlayerUrl),
-    ]).then(([, overlayerMod]) => ({
-      Overlayer: overlayerMod.Overlayer as FoliateOverlayerStatic,
-    }));
+    ])
+      .then(([, overlayerMod]) => ({
+        Overlayer: overlayerMod.Overlayer as FoliateOverlayerStatic,
+      }))
+      .catch((err) => {
+        foliateLoaderPromise = null;
+        throw err;
+      });
   }
   return foliateLoaderPromise;
 }
@@ -621,7 +626,9 @@ export function WeReadFoliateReader(
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState<boolean>(() =>
     Boolean(initialTocOpen)
   );
-  const [mobileDrawerOpen, setMobileDrawerOpen] = useState<boolean>(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState<boolean>(() =>
+    Boolean(initialTocOpen)
+  );
   const [panelTab, setPanelTab] = useState<'toc' | 'notes' | 'bookmarks' | 'tools'>('toc');
   const [desktopAaOpen, setDesktopAaOpen] = useState(false);
   const [mobileChromeOpen, setMobileChromeOpen] = useState(false);
@@ -762,51 +769,101 @@ export function WeReadFoliateReader(
     renderer.setStyles?.(buildInjectedCss());
   }, [isDesktop, visualPrefs.desktopLayout, visualPrefs.mobileFlow, buildInjectedCss]);
 
-  // ---- 将已保存读书笔记渲染为真实 foliate-js SVG 波浪线/荧光高亮 ----
-  const paintHighlightsForSection = useCallback(async (sectionIndex: number) => {
-    const view = viewRef.current;
-    if (!view?.renderer?.getContents) return;
-    const entry = view.renderer.getContents().find((c) => c.index === sectionIndex);
-    if (!entry?.doc) return;
-    const section = flatSectionsRef.current[sectionIndex];
-    if (!section) return;
+  // ---- 将已保存读书笔记渲染为真实 foliate-js SVG 波浪线/荧光高亮（串行队列防并发删插重影） ----
+  const highlightPaintQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const activeHighlightStateRef = useRef({
+    activeCardId: activeCard.id,
+    audiobookOpen,
+    audiobookSpeaking,
+    audiobookParagraphIndex,
+    searchLocate,
+  });
+  activeHighlightStateRef.current = {
+    activeCardId: activeCard.id,
+    audiobookOpen,
+    audiobookSpeaking,
+    audiobookParagraphIndex,
+    searchLocate,
+  };
 
-    // 先清理该节旧的注释映射
-    for (const [cfi, noteId] of Array.from(renderedCfiToNoteIdRef.current.entries())) {
-      const note = bookReadingNotesRef.current.find((n) => n.id === noteId);
-      if (!note || note.cardId === section.card.id) {
-        try {
-          await view.deleteAnnotation({ value: cfi });
-        } catch {
-          // ignore
+  const applyActiveParagraphClasses = useCallback(
+    (doc: Document, sectionIndex: number) => {
+      const sec = flatSectionsRef.current[sectionIndex];
+      if (!sec) return;
+      doc.querySelectorAll('.lt-speaking-active').forEach((el) =>
+        el.classList.remove('lt-speaking-active')
+      );
+      doc.querySelectorAll('.lt-search-active').forEach((el) =>
+        el.classList.remove('lt-search-active')
+      );
+      const st = activeHighlightStateRef.current;
+      if (sec.card.id !== st.activeCardId) return;
+      if (st.audiobookOpen && st.audiobookSpeaking) {
+        const speakEl = doc.getElementById(`p-${st.audiobookParagraphIndex}`);
+        if (speakEl) {
+          speakEl.classList.add('lt-speaking-active');
+          viewRef.current?.renderer?.scrollToAnchor?.(speakEl, false);
         }
-        renderedCfiToNoteIdRef.current.delete(cfi);
       }
-    }
+      if (st.searchLocate && st.searchLocate.cardId === st.activeCardId) {
+        const hitEl = doc.getElementById(`p-${st.searchLocate.index}`);
+        if (hitEl) {
+          hitEl.classList.add('lt-search-active');
+          viewRef.current?.renderer?.scrollToAnchor?.(hitEl, false);
+        }
+      }
+    },
+    []
+  );
 
-    const sectionNotes = bookReadingNotesRef.current.filter(
-      (n) => n.cardId === section.card.id && n.passage.trim().length >= 2
-    );
-    for (const note of sectionNotes) {
-      const range = findTextRangeInDoc(entry.doc, note.passage);
-      if (!range) continue;
-      try {
-        const cfi = view.getCFI(sectionIndex, range);
-        const app = noteStylesRef.current[note.id] ?? {
-          color: visualPrefsRef.current.defaultHlColor,
-          style: visualPrefsRef.current.defaultHlStyle,
-        };
-        renderedCfiToNoteIdRef.current.set(cfi, note.id);
-        await view.addAnnotation({
-          value: cfi,
-          noteId: note.id,
-          color: app.color,
-          style: app.style,
-        });
-      } catch {
-        // ignore unresolvable range
+  const paintHighlightsForSection = useCallback((sectionIndex: number): Promise<void> => {
+    const task = highlightPaintQueueRef.current.then(async () => {
+      const view = viewRef.current;
+      if (!view?.renderer?.getContents) return;
+      const entry = view.renderer.getContents().find((c) => c.index === sectionIndex);
+      if (!entry?.doc) return;
+      const section = flatSectionsRef.current[sectionIndex];
+      if (!section) return;
+
+      // 先清理该节旧的注释映射
+      for (const [cfi, noteId] of Array.from(renderedCfiToNoteIdRef.current.entries())) {
+        const note = bookReadingNotesRef.current.find((n) => n.id === noteId);
+        if (!note || note.cardId === section.card.id) {
+          try {
+            await view.deleteAnnotation({ value: cfi });
+          } catch {
+            // ignore
+          }
+          renderedCfiToNoteIdRef.current.delete(cfi);
+        }
       }
-    }
+
+      const sectionNotes = bookReadingNotesRef.current.filter(
+        (n) => n.cardId === section.card.id && n.passage.trim().length >= 2
+      );
+      for (const note of sectionNotes) {
+        const range = findTextRangeInDoc(entry.doc, note.passage);
+        if (!range) continue;
+        try {
+          const cfi = view.getCFI(sectionIndex, range);
+          const app = noteStylesRef.current[note.id] ?? {
+            color: visualPrefsRef.current.defaultHlColor,
+            style: visualPrefsRef.current.defaultHlStyle,
+          };
+          renderedCfiToNoteIdRef.current.set(cfi, note.id);
+          await view.addAnnotation({
+            value: cfi,
+            noteId: note.id,
+            color: app.color,
+            style: app.style,
+          });
+        } catch {
+          // ignore unresolvable range
+        }
+      }
+    });
+    highlightPaintQueueRef.current = task.catch(() => undefined);
+    return task;
   }, []);
 
   // ---- 挂载并打开真实 foliate-js 引擎 ----
@@ -863,6 +920,7 @@ export function WeReadFoliateReader(
         view.addEventListener('load', (ev: Event) => {
           const { doc, index } = (ev as CustomEvent<{ doc: Document; index: number }>).detail;
           if (!doc) return;
+          applyActiveParagraphClasses(doc, index);
 
           let down: {
             x: number;
@@ -1282,7 +1340,6 @@ export function WeReadFoliateReader(
         nextColor,
         nextStyle
       );
-      void paintHighlightsForSection(selection.sectionIndex);
       if (!keepPopover) setSelection(null);
     } else {
       const created = await onSaveHighlightNote({

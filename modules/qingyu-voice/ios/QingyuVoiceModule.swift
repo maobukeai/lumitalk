@@ -17,6 +17,7 @@ public final class QingyuVoiceModule: Module {
   private var canSwitch = false
   private var activeId = 0
   private var capturing = false
+  private var reconfiguring = false
   private var foreground = true
   private var epoch = 0
   private var queuedSamples = 0
@@ -150,14 +151,17 @@ public final class QingyuVoiceModule: Module {
       self?.audio.async { [weak self, weak graph] in
         guard let self, let graph, self.engine === graph, !graph.isRunning else { return }
         // A change in headset sample rate can stop the graph. Keep mute intact.
+        self.reconfiguring = true
         let resumeInput = self.capturing
         self.stopInput()
         self.clearPlayback()
         do {
           if resumeInput { try self.attachMic(id: self.activeId) }
           else { try graph.start() }
+          self.reconfiguring = false
           self.reportRoute()
         } catch {
+          self.reconfiguring = false
           self.fail("INTERRUPTED")
         }
       }
@@ -217,9 +221,12 @@ public final class QingyuVoiceModule: Module {
   }
 
   private func play(_ encoded: String) {
+    if reconfiguring || (engine != nil && engine?.isRunning != true) {
+      return
+    }
     guard let player, engine?.isRunning == true,
           let data = Data(base64Encoded: encoded), data.count > 0, data.count.isMultiple(of: 2),
-          queuedSamples + data.count / 2 <= 24_000 * 30,
+          queuedSamples + data.count / 2 <= 24_000 * 120,
           let buffer = AVAudioPCMBuffer(pcmFormat: playbackFormat, frameCapacity: AVAudioFrameCount(data.count / 2)),
           let channel = buffer.floatChannelData?[0] else {
       fail("PLAYBACK")
@@ -259,6 +266,7 @@ public final class QingyuVoiceModule: Module {
 
   private func releaseSession() {
     activeId = 0
+    reconfiguring = false
     if let observer { NotificationCenter.default.removeObserver(observer) }
     observer = nil
     if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }

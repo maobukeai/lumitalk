@@ -161,6 +161,8 @@ export default function ScenarioScreen(): React.JSX.Element {
   const [generatingDynamic, setGeneratingDynamic] = useState(false);
 
   useEffect(() => {
+    job.current?.abort();
+    job.current = null;
     setCommittedPath([]);
     setSelectedOptionId(null);
     setAttemptId(makeAttemptId(pack.id));
@@ -210,9 +212,15 @@ export default function ScenarioScreen(): React.JSX.Element {
 
   const sources = useMemo(() => {
     const selected = currentCardId && knowledgeMap.get(currentCardId);
-    return selected && !recommendedKnowledge.some(card => card.id === selected.id)
-      ? [...recommendedKnowledge, selected] : recommendedKnowledge;
-  }, [currentCardId, knowledgeMap, recommendedKnowledge]);
+    const base =
+      selected && !recommendedKnowledge.some((card) => card.id === selected.id)
+        ? [...recommendedKnowledge, selected]
+        : recommendedKnowledge;
+    if (base.length > 0) return base;
+    const fallbackOnline = knowledgeItems.filter((item) => !item.localOnly);
+    const pool = fallbackOnline.length > 0 ? fallbackOnline : knowledgeItems;
+    return pool.slice(0, 12);
+  }, [currentCardId, knowledgeItems, knowledgeMap, recommendedKnowledge]);
   const boundId = activeDynamicTurn?.result.retrievedSnippets[0]?.id;
   const reference = boundId
     ? knowledgeMap.get(boundId)
@@ -337,6 +345,9 @@ export default function ScenarioScreen(): React.JSX.Element {
   };
 
   const handleRestart = () => {
+    job.current?.abort();
+    job.current = null;
+    setGeneratingDynamic(false);
     setCommittedPath([]);
     setSelectedOptionId(null);
     setAttemptId(makeAttemptId(pack.id));
@@ -747,17 +758,40 @@ export default function ScenarioScreen(): React.JSX.Element {
         onClose={() => setSheet(null)}>
         <View style={{gap:16,paddingBottom:12}}>
           <Text style={styles.contextText}>
-            {!reference || reference.localOnly
-              ? '本节仅限本机。请先选择允许在线使用的小节。'
-              : ready ? `本次会将以上小节的内容、场景和已选回答发送至 ${service?.name}（${service?.model}）。不发送个人批注，服务商可能收费。`
-              : '先连接文字 AI。设置完成后，回到这里确认发送。'}
+            {!reference
+              ? sources.length === 0
+                ? '书架暂无可参考的知识卡片或章节。请先前往书城或书架添加资料后再使用 AI 续题。'
+                : '请先选择一个参考小节后再使用 AI 续题。'
+              : reference.localOnly
+                ? '本节仅限本机。请先选择允许在线使用的小节。'
+                : ready ? `本次会将以上小节的内容、场景和已选回答发送至 ${service?.name}（${service?.model}）。不发送个人批注，服务商可能收费。`
+                : '先连接文字 AI。设置完成后，回到这里确认发送。'}
           </Text>
-          <PrimaryButton label={!reference || reference.localOnly ? '选择参考小节' : ready ? '确认发送' : '设置文字 AI'}
+          <PrimaryButton
+            label={
+              !reference
+                ? sources.length === 0
+                  ? '前往书架添加资料'
+                  : '选择参考小节'
+                : reference.localOnly
+                  ? '选择参考小节'
+                  : ready
+                    ? '确认发送'
+                    : '设置文字 AI'
+            }
             onPress={() => {
-              if (!reference || reference.localOnly) setSheet('source');
+              if (!reference) {
+                if (sources.length === 0) {
+                  setSheet(null);
+                  router.push('/(tabs)/knowledge' as Href);
+                } else {
+                  setSheet('source');
+                }
+              } else if (reference.localOnly) setSheet('source');
               else if (ready) void handleGenerateDynamicTurn();
               else {setSheet(null);router.push('/settings?section=text' as Href);}
-            }} />
+            }}
+          />
         </View>
       </SheetModal>
     </View>

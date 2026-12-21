@@ -36,6 +36,12 @@ describe('shared frosted glass reader system V3', () => {
 
       const nativeStyle = getFrostedSurfaceStyle(tokens, 'drawer', false);
       expect(nativeStyle.backgroundColor).toMatch(/^rgba\(/);
+      const nativeAlpha = /rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\)/.exec(
+        String(nativeStyle.backgroundColor)
+      );
+      expect(nativeAlpha).not.toBeNull();
+      // Bare native fallback (when no live BlurView target exists) must stay >= 0.94 to prevent sharp text bleed-through
+      expect(Number(nativeAlpha![1])).toBeGreaterThanOrEqual(0.94);
     }
   });
 

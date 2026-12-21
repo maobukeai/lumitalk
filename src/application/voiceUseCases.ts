@@ -49,6 +49,7 @@ import type {
   VoiceTransport,
 } from '../domain/types';
 import { hasDirectChapterMethod } from '../content/dialogueScenarios';
+import { NormalizedRoleplayReviewSchema } from './coachUseCases';
 import {
   aggregateSpeakingTrend,
   buildBookChapterPracticeOpener,
@@ -58,6 +59,7 @@ import {
   classifyUserUtteranceIntent,
   formatKnowledgeCitationLabel,
   getVoiceToolDeclarations,
+  hasRealUserSpeech,
   isConversationalPracticeUtterance,
   MAX_BOUND_PASSAGE_INJECTION_LENGTH,
   splitCoachingTipFromText,
@@ -3186,7 +3188,7 @@ export function createVoiceUseCases(
                 });
                 rawReview = await lockedLlm.provider.generateStructured(
                   messages,
-                  RoleplayReviewSchema,
+                  NormalizedRoleplayReviewSchema,
                   { signal: input.signal }
                 );
                 usedOfflineFallback = false;
@@ -5740,11 +5742,7 @@ export function createVoiceUseCases(
       const today = todayDate ?? getTodayLocalDate(clock);
       const sessions = await deps.repository.voiceRepo.listSessions({summary: true});
       // 演示会话与 0 有效用户发言的空会话严禁混入真实口语表达趋势统计
-      const realSessions = sessions.filter(
-        (s) =>
-          s.isDemo !== true &&
-          s.transcript.some((entry) => isRealUserUtterance(entry))
-      );
+      const realSessions = sessions.filter((s) => hasRealUserSpeech(s));
       return aggregateSpeakingTrend(realSessions, today);
     },
   };

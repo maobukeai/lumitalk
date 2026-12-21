@@ -8,6 +8,8 @@ import {
   type FrostedSurfaceKind,
 } from '../reader/frostedGlass';
 
+import { getNativePrefsStorage } from '../../infrastructure/storage/nativePrefsStorage';
+
 export type VideoGlassThemeKey = 'paper' | 'dark';
 
 export const VIDEO_GLASS_THEME_STORAGE_KEY = 'lumitalk.video.glassTheme.v1';
@@ -17,16 +19,25 @@ function isWebEnvironment(): boolean {
   return typeof document !== 'undefined' && typeof window !== 'undefined';
 }
 
+function getVideoGlassStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
+  try {
+    const ls = (globalThis as { localStorage?: Storage }).localStorage;
+    if (ls && typeof ls.getItem === 'function' && typeof ls.setItem === 'function') {
+      return ls;
+    }
+  } catch {
+    // Ignore storage access errors in restricted webviews.
+  }
+  return getNativePrefsStorage();
+}
+
 export function resolveVideoGlassTokens(theme: VideoGlassThemeKey): FrostedGlassTokens {
   return theme === 'dark' ? FROSTED_GLASS_THEMES.dark : FROSTED_GLASS_THEMES.paper;
 }
 
 export function loadSavedVideoGlassTheme(): VideoGlassThemeKey {
-  if (!isWebEnvironment()) return 'paper';
   try {
-    const raw = (globalThis as { localStorage?: Storage }).localStorage?.getItem(
-      VIDEO_GLASS_THEME_STORAGE_KEY
-    );
+    const raw = getVideoGlassStorage()?.getItem(VIDEO_GLASS_THEME_STORAGE_KEY);
     if (raw === 'dark' || raw === 'paper') return raw;
   } catch {
     // Ignore storage access errors in restricted webviews.
@@ -35,12 +46,8 @@ export function loadSavedVideoGlassTheme(): VideoGlassThemeKey {
 }
 
 export function persistVideoGlassTheme(theme: VideoGlassThemeKey): void {
-  if (!isWebEnvironment()) return;
   try {
-    (globalThis as { localStorage?: Storage }).localStorage?.setItem(
-      VIDEO_GLASS_THEME_STORAGE_KEY,
-      theme
-    );
+    getVideoGlassStorage()?.setItem(VIDEO_GLASS_THEME_STORAGE_KEY, theme);
   } catch {
     // Ignore storage quota or private mode errors.
   }
@@ -125,31 +132,31 @@ export function getCinemaGlassStyle(
   if (!isWeb) {
     switch (kind) {
       case 'bar':
-        return { backgroundColor: 'rgba(10, 14, 18, 0.80)' };
+        return { backgroundColor: 'rgba(10, 14, 18, 0.90)' };
       case 'dock':
         return {
-          backgroundColor: 'rgba(18, 24, 30, 0.78)',
+          backgroundColor: 'rgba(16, 22, 28, 0.92)',
           borderWidth: 1,
           borderColor: 'rgba(255, 255, 255, 0.18)',
         };
       case 'pane':
-        return { backgroundColor: 'rgba(15, 20, 25, 0.94)' };
+        return { backgroundColor: 'rgba(15, 20, 25, 0.96)' };
       case 'popover':
         return {
-          backgroundColor: 'rgba(18, 24, 29, 0.92)',
+          backgroundColor: 'rgba(17, 23, 29, 0.95)',
           borderWidth: 1,
           borderColor: 'rgba(255, 255, 255, 0.18)',
         };
       case 'orb':
         return {
-          backgroundColor: 'rgba(18, 25, 30, 0.72)',
+          backgroundColor: 'rgba(16, 23, 29, 0.88)',
           borderWidth: 1,
           borderColor: 'rgba(255, 255, 255, 0.22)',
         };
       case 'pill':
       default:
         return {
-          backgroundColor: 'rgba(18, 25, 30, 0.74)',
+          backgroundColor: 'rgba(16, 23, 29, 0.90)',
           borderWidth: 1,
           borderColor: 'rgba(255, 255, 255, 0.18)',
         };

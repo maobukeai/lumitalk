@@ -493,15 +493,29 @@ export const DEFAULT_READER_VISUAL_PREFS: ReaderVisualPrefs = {
   defaultHlStyle: 'squiggly',
 };
 
+import { getNativePrefsStorage } from '../../infrastructure/storage/nativePrefsStorage';
+
 const VISUAL_PREFS_STORAGE_KEY = 'lumitalk.reader.visualPrefs.v1';
 const NOTE_STYLES_STORAGE_KEY = 'lumitalk.reader.noteHighlightStyles.v1';
 
-function getSafeWebStorage(): Storage | null {
+function getSafeWebStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
   try {
     const win = (globalThis as { window?: Window }).window;
-    return win?.localStorage ?? null;
+    if (win?.localStorage) return win.localStorage;
   } catch {
-    return null;
+    // ignore
+  }
+  return getNativePrefsStorage();
+}
+
+export function clearNoteHighlightStyles(): void {
+  const storage = getSafeWebStorage();
+  if (storage) {
+    try {
+      storage.removeItem(NOTE_STYLES_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
   }
 }
 

@@ -79,16 +79,16 @@ export const FROSTED_GLASS_THEMES: Record<FrostedThemeKey, FrostedGlassTokens> =
     canvas: '#F5F2EA',
     glassBarBg:
       'linear-gradient(180deg, rgba(254, 253, 250, 0.78) 0%, rgba(248, 245, 238, 0.66) 100%)',
-    glassBarFallback: 'rgba(252, 250, 245, 0.80)',
+    glassBarFallback: 'rgba(252, 250, 245, 0.95)',
     glassBottomBg:
       'linear-gradient(180deg, rgba(252, 250, 245, 0.70) 0%, rgba(249, 246, 239, 0.84) 100%)',
-    glassBottomFallback: 'rgba(251, 249, 243, 0.84)',
+    glassBottomFallback: 'rgba(251, 249, 243, 0.96)',
     glassDrawerBg:
       'linear-gradient(160deg, rgba(255, 254, 251, 0.80) 0%, rgba(247, 244, 237, 0.70) 52%, rgba(238, 246, 241, 0.76) 100%)',
-    glassDrawerFallback: 'rgba(252, 250, 245, 0.86)',
+    glassDrawerFallback: 'rgba(252, 250, 245, 0.96)',
     glassPillBg:
       'linear-gradient(155deg, rgba(255, 255, 255, 0.80) 0%, rgba(246, 244, 238, 0.68) 100%)',
-    glassPillFallback: 'rgba(253, 252, 248, 0.84)',
+    glassPillFallback: 'rgba(253, 252, 248, 0.95)',
     cardBg: 'rgba(255, 255, 255, 0.62)',
     cardHoverBg: 'rgba(255, 255, 255, 0.84)',
     recessedBg: 'rgba(21, 48, 37, 0.058)',
@@ -131,16 +131,16 @@ export const FROSTED_GLASS_THEMES: Record<FrostedThemeKey, FrostedGlassTokens> =
     canvas: '#242930',
     glassBarBg:
       'linear-gradient(180deg, rgba(44, 50, 58, 0.72) 0%, rgba(36, 41, 49, 0.60) 100%)',
-    glassBarFallback: 'rgba(40, 46, 54, 0.82)',
+    glassBarFallback: 'rgba(40, 46, 54, 0.95)',
     glassBottomBg:
       'linear-gradient(180deg, rgba(38, 44, 52, 0.64) 0%, rgba(31, 36, 43, 0.78) 100%)',
-    glassBottomFallback: 'rgba(35, 41, 49, 0.84)',
+    glassBottomFallback: 'rgba(35, 41, 49, 0.96)',
     glassDrawerBg:
       'linear-gradient(160deg, rgba(46, 53, 62, 0.76) 0%, rgba(34, 40, 48, 0.68) 55%, rgba(32, 44, 42, 0.74) 100%)',
-    glassDrawerFallback: 'rgba(39, 46, 55, 0.88)',
+    glassDrawerFallback: 'rgba(39, 46, 55, 0.96)',
     glassPillBg:
       'linear-gradient(155deg, rgba(50, 58, 68, 0.76) 0%, rgba(35, 41, 49, 0.68) 100%)',
-    glassPillFallback: 'rgba(43, 50, 59, 0.85)',
+    glassPillFallback: 'rgba(43, 50, 59, 0.95)',
     cardBg: 'rgba(255, 255, 255, 0.08)',
     cardHoverBg: 'rgba(255, 255, 255, 0.14)',
     recessedBg: 'rgba(12, 16, 20, 0.30)',
@@ -183,16 +183,16 @@ export const FROSTED_GLASS_THEMES: Record<FrostedThemeKey, FrostedGlassTokens> =
     canvas: '#0A0D10',
     glassBarBg:
       'linear-gradient(180deg, rgba(20, 26, 32, 0.68) 0%, rgba(14, 18, 23, 0.56) 100%)',
-    glassBarFallback: 'rgba(18, 23, 28, 0.84)',
+    glassBarFallback: 'rgba(18, 23, 28, 0.95)',
     glassBottomBg:
       'linear-gradient(180deg, rgba(16, 21, 27, 0.60) 0%, rgba(12, 16, 20, 0.76) 100%)',
-    glassBottomFallback: 'rgba(15, 20, 25, 0.86)',
+    glassBottomFallback: 'rgba(15, 20, 25, 0.96)',
     glassDrawerBg:
       'linear-gradient(160deg, rgba(24, 31, 38, 0.74) 0%, rgba(15, 20, 25, 0.66) 55%, rgba(16, 28, 25, 0.72) 100%)',
-    glassDrawerFallback: 'rgba(19, 25, 31, 0.90)',
+    glassDrawerFallback: 'rgba(19, 25, 31, 0.96)',
     glassPillBg:
       'linear-gradient(155deg, rgba(26, 34, 42, 0.74) 0%, rgba(16, 21, 27, 0.66) 100%)',
-    glassPillFallback: 'rgba(21, 27, 34, 0.86)',
+    glassPillFallback: 'rgba(21, 27, 34, 0.95)',
     cardBg: 'rgba(255, 255, 255, 0.068)',
     cardHoverBg: 'rgba(255, 255, 255, 0.12)',
     recessedBg: 'rgba(0, 0, 0, 0.34)',
@@ -273,13 +273,13 @@ export function buildTintedFrostedTokens(options: {
       ...base,
       canvas: options.paperBg,
       glassBarBg: `linear-gradient(180deg, ${rgbaOf(rgb, 14, 0.72)} 0%, ${rgbaOf(rgb, 6, 0.58)} 100%)`,
-      glassBarFallback: rgbaOf(rgb, 10, 0.84),
+      glassBarFallback: rgbaOf(rgb, 10, 0.95),
       glassBottomBg: `linear-gradient(180deg, ${rgbaOf(rgb, 8, 0.62)} 0%, ${rgbaOf(rgb, 2, 0.78)} 100%)`,
-      glassBottomFallback: rgbaOf(rgb, 6, 0.86),
+      glassBottomFallback: rgbaOf(rgb, 6, 0.96),
       glassDrawerBg: `linear-gradient(160deg, ${rgbaOf(rgb, 18, 0.76)} 0%, ${rgbaOf(rgb, 8, 0.68)} 56%, ${rgbaOf(rgb, 12, 0.74)} 100%)`,
-      glassDrawerFallback: rgbaOf(rgb, 12, 0.90),
+      glassDrawerFallback: rgbaOf(rgb, 12, 0.96),
       glassPillBg: `linear-gradient(155deg, ${rgbaOf(rgb, 20, 0.76)} 0%, ${rgbaOf(rgb, 8, 0.66)} 100%)`,
-      glassPillFallback: rgbaOf(rgb, 14, 0.86),
+      glassPillFallback: rgbaOf(rgb, 14, 0.95),
       cornerBg: rgbaOf(rgb, 8, 0.68),
       ...(options.accent ? { accent: options.accent } : {}),
       ...(options.warm ? { amber: options.warm } : {}),
@@ -304,13 +304,13 @@ export function buildTintedFrostedTokens(options: {
     ...base,
     canvas: options.paperBg,
     glassBarBg: `linear-gradient(180deg, ${rgbaOf(hi, 0, 0.78)} 0%, ${rgbaOf(mid, 0, 0.66)} 100%)`,
-    glassBarFallback: rgbaOf(hi, 0, 0.82),
+    glassBarFallback: rgbaOf(hi, 0, 0.95),
     glassBottomBg: `linear-gradient(180deg, ${rgbaOf(hi, 0, 0.70)} 0%, ${rgbaOf(mid, 0, 0.84)} 100%)`,
-    glassBottomFallback: rgbaOf(hi, 0, 0.86),
+    glassBottomFallback: rgbaOf(hi, 0, 0.96),
     glassDrawerBg: `linear-gradient(160deg, ${rgbaOf(hi, 2, 0.80)} 0%, ${rgbaOf(mid, 0, 0.69)} 54%, ${rgbaOf(rgb, 4, 0.75)} 100%)`,
-    glassDrawerFallback: rgbaOf(hi, 0, 0.88),
+    glassDrawerFallback: rgbaOf(hi, 0, 0.96),
     glassPillBg: `linear-gradient(155deg, ${rgbaOf(hi, 4, 0.80)} 0%, ${rgbaOf(mid, 0, 0.68)} 100%)`,
-    glassPillFallback: rgbaOf(hi, 2, 0.86),
+    glassPillFallback: rgbaOf(hi, 2, 0.95),
     cornerBg: rgbaOf(hi, 0, 0.72),
     ...(options.accent
       ? { accent: options.accent, accentBright: options.accent, segActiveInk: options.accent }

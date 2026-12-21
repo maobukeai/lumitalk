@@ -1934,7 +1934,9 @@ export function ComicReader({
                   effectiveMode !== 'webtoon' && prefs.direction === 'rtl'
                     ? 'rtl'
                     : 'ltr',
-                background: `linear-gradient(90deg, ${glass.accent} ${pageProgressPct}%, ${glass.track} ${pageProgressPct}%)`,
+                background: `linear-gradient(${
+                  effectiveMode !== 'webtoon' && prefs.direction === 'rtl' ? '270deg' : '90deg'
+                }, ${glass.accent} ${pageProgressPct}%, ${glass.track} ${pageProgressPct}%)`,
                 '--lt-thumb-color': glass.accent,
               } as React.CSSProperties
             }

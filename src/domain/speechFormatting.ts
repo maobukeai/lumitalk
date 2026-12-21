@@ -117,19 +117,13 @@ const GENERAL_FRIEND_PATTERN = /(朋友)/;
  * - `autoMatchRoleVoice === false` 时严格锁定用户偏好音色（默认 Aoede）；
  * - 空角色或无明显关键词时回退用户偏好音色（默认 Aoede）。
  */
-export function resolveGeminiLiveVoiceForScenario(
-  input: ResolveGeminiLiveVoiceInput
-): GeminiLiveVoiceName {
-  const fallback: GeminiLiveVoiceName =
-    input.preferredVoiceName ?? DEFAULT_GEMINI_LIVE_VOICE;
-
-  if (input.autoMatchRoleVoice === false) {
-    return fallback;
-  }
-
-  const rawRole = (input.scenarioRole ?? '').trim();
+function matchScenarioRoleVoice(
+  scenarioRole: string | null | undefined,
+  dimension: Dimension | null | undefined
+): GeminiLiveVoiceName | null {
+  const rawRole = (scenarioRole ?? '').trim();
   if (!rawRole) {
-    return fallback;
+    return null;
   }
 
   // 过滤“被主管批评”等被动背景定语，避免误将受害方（如“合租好友”）识别为施压主管
@@ -164,8 +158,34 @@ export function resolveGeminiLiveVoiceForScenario(
   }
 
   if (GENERAL_FRIEND_PATTERN.test(subjectRole)) {
-    return input.dimension === 'charm' ? 'Kore' : 'Puck';
+    return dimension === 'charm' ? 'Kore' : 'Puck';
   }
 
-  return fallback;
+  return null;
+}
+
+export function resolveGeminiLiveVoiceForScenario(
+  input: ResolveGeminiLiveVoiceInput
+): GeminiLiveVoiceName {
+  const fallback: GeminiLiveVoiceName =
+    input.preferredVoiceName ?? DEFAULT_GEMINI_LIVE_VOICE;
+
+  if (input.autoMatchRoleVoice === false) {
+    return fallback;
+  }
+
+  return matchScenarioRoleVoice(input.scenarioRole, input.dimension) ?? fallback;
+}
+
+export function resolveGeminiLiveVoiceIdForScenario(
+  input: ResolveGeminiLiveVoiceInput & { customVoiceId?: string | null }
+): string {
+  const custom = input.customVoiceId?.trim() || '';
+  const fallback = custom || (input.preferredVoiceName ?? DEFAULT_GEMINI_LIVE_VOICE);
+
+  if (input.autoMatchRoleVoice === false) {
+    return fallback;
+  }
+
+  return matchScenarioRoleVoice(input.scenarioRole, input.dimension) ?? fallback;
 }

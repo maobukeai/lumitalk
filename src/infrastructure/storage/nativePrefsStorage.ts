@@ -12,10 +12,16 @@ export function getNativePrefsStorage(): PrefsStorage | null {
 
   try {
     db.execSync(
-      'CREATE TABLE IF NOT EXISTS app_kv_prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL);'
+      'PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; CREATE TABLE IF NOT EXISTS app_kv_prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL);'
     );
   } catch {
-    return null;
+    try {
+      db.execSync(
+        'CREATE TABLE IF NOT EXISTS app_kv_prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL);'
+      );
+    } catch {
+      return null;
+    }
   }
 
   storage = {

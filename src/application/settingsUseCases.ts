@@ -1212,7 +1212,31 @@ export function createSettingsUseCases(
     async exportAppBackup(
       options?: ExportAppBackupOptions
     ): Promise<ExportBackupResult> {
-      const baseSnapshot = await deps.repository.exportSnapshot({ omitAudio: options?.omitAudio });
+      const rawSnapshot = await deps.repository.exportSnapshot({ omitAudio: options?.omitAudio });
+      const knowledgeIdSet = new Set(
+        rawSnapshot.tables.knowledge_items.map((item) => item.id)
+      );
+      const orphanedKnowledgeEventKeys = new Set<string>();
+      const validRewardEvents = rawSnapshot.tables.reward_events.filter((ev) => {
+        if (ev.sourceType === 'knowledge' && !knowledgeIdSet.has(ev.sourceId)) {
+          orphanedKnowledgeEventKeys.add(ev.eventKey);
+          return false;
+        }
+        return true;
+      });
+      const baseSnapshot: BackupSnapshot =
+        orphanedKnowledgeEventKeys.size > 0
+          ? {
+              ...rawSnapshot,
+              tables: {
+                ...rawSnapshot.tables,
+                reward_events: validRewardEvents,
+                xp_ledger: rawSnapshot.tables.xp_ledger.filter(
+                  (entry) => !orphanedKnowledgeEventKeys.has(entry.eventKey)
+                ),
+              },
+            }
+          : rawSnapshot;
       const candidateSnapshot: BackupSnapshot =
         options?.readingState !== undefined
           ? {

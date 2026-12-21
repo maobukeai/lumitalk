@@ -1,0 +1,116 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildHlsTuningConfig,
+  buildNativeBufferOptions,
+  buildNativeSeekTolerance,
+  computeLongPressBoostRate,
+  LONG_PRESS_BOOST_DELAY_MS,
+  MAX_HLS_MEDIA_RECOVERIES,
+  MAX_HLS_NETWORK_RECOVERIES,
+  NEXT_EPISODE_PREFETCH_RATIO,
+  resolveVideoLayoutMode,
+  shouldShowAmbientPoster,
+} from '../../src/components/video/videoPlaybackTuning';
+
+describe('videoPlaybackTuning', () => {
+  it('computes long-press speed boost cleanly across normal and already-fast speeds', () => {
+    expect(LONG_PRESS_BOOST_DELAY_MS).toBeGreaterThanOrEqual(200);
+    expect(LONG_PRESS_BOOST_DELAY_MS).toBeLessThanOrEqual(350);
+    expect(computeLongPressBoostRate(0.5)).toBe(2);
+    expect(computeLongPressBoostRate(1)).toBe(2);
+    expect(computeLongPressBoostRate(1.25)).toBe(2);
+    expect(computeLongPressBoostRate(1.5)).toBe(2);
+    expect(computeLongPressBoostRate(2)).toBe(3);
+    expect(computeLongPressBoostRate(2.5)).toBe(3);
+    expect(computeLongPressBoostRate(Number.NaN)).toBe(2);
+    expect(computeLongPressBoostRate(0)).toBe(2);
+  });
+
+  it('classifies portrait, phone landscape, and desktop wide layout modes without ambiguity', () => {
+    expect(resolveVideoLayoutMode(390, 844)).toEqual({
+      isDesktopWide: false,
+      isPhoneLandscape: false,
+    });
+    expect(resolveVideoLayoutMode(844, 390)).toEqual({
+      isDesktopWide: false,
+      isPhoneLandscape: true,
+    });
+    expect(resolveVideoLayoutMode(667, 375)).toEqual({
+      isDesktopWide: false,
+      isPhoneLandscape: true,
+    });
+    expect(resolveVideoLayoutMode(1280, 800)).toEqual({
+      isDesktopWide: true,
+      isPhoneLandscape: false,
+    });
+    expect(resolveVideoLayoutMode(1024, 768)).toEqual({
+      isDesktopWide: true,
+      isPhoneLandscape: false,
+    });
+  });
+
+  it('only keeps blurred ambient poster active while loading or for non-widescreen pillarboxed video', () => {
+    expect(shouldShowAmbientPoster({ posterUrl: null, ready: false, resolution: null })).toBe(false);
+    expect(shouldShowAmbientPoster({ posterUrl: 'https://a.test/p.jpg', ready: false, resolution: null })).toBe(true);
+    // 16:9 widescreen playing -> disable full-screen blur to eliminate wasted GPU compositing
+    expect(
+      shouldShowAmbientPoster({
+        posterUrl: 'https://a.test/p.jpg',
+        ready: true,
+        resolution: { width: 1920, height: 1080 },
+      }),
+    ).toBe(false);
+    // Vertical short drama (9:16) -> keep blurred ambient pillarbox backdrop
+    expect(
+      shouldShowAmbientPoster({
+        posterUrl: 'https://a.test/p.jpg',
+        ready: true,
+        resolution: { width: 720, height: 1280 },
+      }),
+    ).toBe(true);
+    // Classic 4:3 anime -> keep blurred ambient backdrop
+    expect(
+      shouldShowAmbientPoster({
+        posterUrl: 'https://a.test/p.jpg',
+        ready: true,
+        resolution: { width: 640, height: 480 },
+      }),
+    ).toBe(true);
+  });
+
+  it('builds high-throughput HLS.js VOD and Live configs with prefetch and hole tolerance', () => {
+    const vod = buildHlsTuningConfig(false);
+    expect(vod.enableWorker).toBe(true);
+    expect(vod.lowLatencyMode).toBe(false);
+    expect(vod.startFragPrefetch).toBe(true);
+    expect(vod.maxBufferLength).toBeGreaterThanOrEqual(40);
+    expect(vod.maxMaxBufferLength).toBeGreaterThanOrEqual(80);
+    expect(vod.maxBufferHole).toBeGreaterThanOrEqual(0.5);
+    expect(vod.fragLoadingMaxRetry).toBeGreaterThanOrEqual(3);
+
+    const live = buildHlsTuningConfig(true);
+    expect(live.lowLatencyMode).toBe(true);
+    expect(live.maxBufferLength).toBeLessThan(vod.maxBufferLength!);
+
+    expect(MAX_HLS_NETWORK_RECOVERIES).toBeGreaterThanOrEqual(3);
+    expect(MAX_HLS_MEDIA_RECOVERIES).toBeGreaterThanOrEqual(3);
+    expect(NEXT_EPISODE_PREFETCH_RATIO).toBeGreaterThan(0.4);
+    expect(NEXT_EPISODE_PREFETCH_RATIO).toBeLessThan(0.9);
+  });
+
+  it('builds fast-start native ExoPlayer / AVPlayer buffer and seek tolerance options', () => {
+    const vodBuf = buildNativeBufferOptions(false);
+    expect(vodBuf.minBufferForPlayback).toBeLessThanOrEqual(1.5);
+    expect(vodBuf.preferredForwardBufferDuration).toBeGreaterThanOrEqual(30);
+    expect(vodBuf.prioritizeTimeOverSizeThreshold).toBe(true);
+    expect(vodBuf.maxBufferBytes).toBe(64 * 1024 * 1024);
+
+    const liveBuf = buildNativeBufferOptions(true);
+    expect(liveBuf.minBufferForPlayback).toBeLessThanOrEqual(1.2);
+    expect(liveBuf.waitsToMinimizeStalling).toBe(false);
+
+    const seek = buildNativeSeekTolerance();
+    expect(seek.toleranceBefore).toBe(0.5);
+    expect(seek.toleranceAfter).toBe(0.5);
+  });
+});

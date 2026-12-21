@@ -28,10 +28,95 @@ interface StoredComicAssetRecord {
 const DB_NAME = 'lumitalk_comic_assets_v1';
 const DB_VERSION = 1;
 const STORE_NAME = 'pages';
+const NATIVE_COMIC_ROOT_DIR = 'comic-assets';
 
 const memoryStore = new Map<string, StoredComicAssetRecord>();
 const objectUrlCache = new Map<string, string>();
 let dbPromise: Promise<IDBDatabase | null> | null = null;
+
+interface ExpoFsLike {
+  File: new (...uris: Array<string | { uri: string }>) => {
+    uri: string;
+    exists: boolean;
+    write(content: Uint8Array | string): void;
+    bytes(): Promise<Uint8Array>;
+    delete(): void;
+  };
+  Directory: new (...uris: Array<string | { uri: string }>) => {
+    uri: string;
+    exists: boolean;
+    create(options?: { intermediates?: boolean; idempotent?: boolean }): void;
+    delete(): void;
+    list(): Array<{ name?: string; uri?: string }>;
+  };
+  Paths: {
+    document: { uri: string };
+  };
+}
+
+function tryLoadExpoFs(): ExpoFsLike | null {
+  if (hasIndexedDb()) return null;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.product === 'ReactNative') {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const mod = require('expo-file-system') as Partial<ExpoFsLike>;
+      if (mod?.File && mod?.Directory && mod?.Paths?.document) {
+        return mod as ExpoFsLike;
+      }
+    }
+  } catch {
+    // Node / Vitest or unavailable native module
+  }
+  return null;
+}
+
+function sanitizeFsSegment(raw: string): string {
+  const cleaned = raw.trim().replace(/[^A-Za-z0-9._-]/g, '_').replace(/\.{2,}/g, '_').replace(/^\.+/, '');
+  return cleaned.slice(0, 96) || 'item';
+}
+
+function mimeToExt(mimeType: string): string {
+  const lower = mimeType.toLowerCase();
+  if (lower.includes('png')) return 'png';
+  if (lower.includes('webp')) return 'webp';
+  if (lower.includes('gif')) return 'gif';
+  if (lower.includes('avif')) return 'avif';
+  return 'jpg';
+}
+
+function extToMime(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.avif')) return 'image/avif';
+  return 'image/jpeg';
+}
+
+function findNativeComicAssetFile(
+  fsMod: ExpoFsLike,
+  bookId: string,
+  assetKey: string
+): { file: InstanceType<ExpoFsLike['File']>; mimeType: string } | null {
+  try {
+    const dir = new fsMod.Directory(
+      fsMod.Paths.document,
+      NATIVE_COMIC_ROOT_DIR,
+      sanitizeFsSegment(bookId)
+    );
+    if (!dir.exists) return null;
+    const base = sanitizeFsSegment(assetKey);
+    for (const ext of ['jpg', 'png', 'webp', 'gif', 'avif']) {
+      const candidate = new fsMod.File(dir, `${base}.${ext}`);
+      if (candidate.exists) {
+        return { file: candidate, mimeType: extToMime(ext) };
+      }
+    }
+  } catch {
+    // ignore fs probe errors
+  }
+  return null;
+}
 
 function makeRecordId(bookId: string, assetKey: string): string {
   return `${bookId}::${assetKey}`;
@@ -121,6 +206,28 @@ export async function saveComicAssets(
     createdAt: now,
   }));
 
+  const nativeFs = tryLoadExpoFs();
+  if (nativeFs) {
+    try {
+      const bookDir = new nativeFs.Directory(
+        nativeFs.Paths.document,
+        NATIVE_COMIC_ROOT_DIR,
+        sanitizeFsSegment(cleanBookId)
+      );
+      bookDir.create({ intermediates: true, idempotent: true });
+      for (const rec of records) {
+        const ext = mimeToExt(rec.mimeType);
+        const file = new nativeFs.File(bookDir, `${sanitizeFsSegment(rec.assetKey)}.${ext}`);
+        file.write(new Uint8Array(rec.bytes));
+        objectUrlCache.set(rec.id, file.uri);
+      }
+      // 原生端成功落盘后不再常驻整本图片 ArrayBuffer，避免大包 CBZ 内存爆涨
+      return records.length;
+    } catch {
+      // 写盘失败时回退内存副本，不阻断本次阅读
+    }
+  }
+
   for (const rec of records) {
     memoryStore.set(rec.id, rec);
   }
@@ -156,9 +263,32 @@ export async function getComicAssetRecord(
   bookId: string,
   assetKey: string
 ): Promise<StoredComicAssetRecord | null> {
-  const id = makeRecordId(bookId.trim(), assetKey.trim());
+  const cleanBookId = bookId.trim();
+  const cleanAssetKey = assetKey.trim();
+  const id = makeRecordId(cleanBookId, cleanAssetKey);
   const inMem = memoryStore.get(id);
   if (inMem) return inMem;
+
+  const nativeFs = tryLoadExpoFs();
+  if (nativeFs) {
+    const found = findNativeComicAssetFile(nativeFs, cleanBookId, cleanAssetKey);
+    if (found) {
+      try {
+        const bytes = await found.file.bytes();
+        return {
+          id,
+          bookId: cleanBookId,
+          assetKey: cleanAssetKey,
+          mimeType: found.mimeType,
+          bytes: toCleanArrayBuffer(bytes),
+          createdAt: Date.now(),
+        };
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
 
   const db = await openComicAssetDb();
   if (!db) return null;
@@ -186,11 +316,22 @@ export async function getComicAssetUrl(
   bookId: string,
   assetKey: string
 ): Promise<string | null> {
-  const id = makeRecordId(bookId.trim(), assetKey.trim());
+  const cleanBookId = bookId.trim();
+  const cleanAssetKey = assetKey.trim();
+  const id = makeRecordId(cleanBookId, cleanAssetKey);
   const cachedUrl = objectUrlCache.get(id);
   if (cachedUrl) return cachedUrl;
 
-  const rec = await getComicAssetRecord(bookId, assetKey);
+  const nativeFs = tryLoadExpoFs();
+  if (nativeFs) {
+    const found = findNativeComicAssetFile(nativeFs, cleanBookId, cleanAssetKey);
+    if (found) {
+      objectUrlCache.set(id, found.file.uri);
+      return found.file.uri;
+    }
+  }
+
+  const rec = await getComicAssetRecord(cleanBookId, cleanAssetKey);
   if (!rec) return null;
 
   if (
@@ -251,6 +392,22 @@ export async function deleteComicAssetsForBook(bookId: string): Promise<void> {
     }
   }
 
+  const nativeFs = tryLoadExpoFs();
+  if (nativeFs) {
+    try {
+      const bookDir = new nativeFs.Directory(
+        nativeFs.Paths.document,
+        NATIVE_COMIC_ROOT_DIR,
+        sanitizeFsSegment(cleanBookId)
+      );
+      if (bookDir.exists) {
+        bookDir.delete();
+      }
+    } catch {
+      // ignore fs cleanup error
+    }
+  }
+
   const db = await openComicAssetDb();
   if (!db) return;
 
@@ -294,6 +451,21 @@ export async function clearAllComicAssets(): Promise<void> {
   }
   objectUrlCache.clear();
   memoryStore.clear();
+
+  const nativeFs = tryLoadExpoFs();
+  if (nativeFs) {
+    try {
+      const rootDir = new nativeFs.Directory(
+        nativeFs.Paths.document,
+        NATIVE_COMIC_ROOT_DIR
+      );
+      if (rootDir.exists) {
+        rootDir.delete();
+      }
+    } catch {
+      // ignore fs cleanup error
+    }
+  }
 
   const db = await openComicAssetDb();
   if (!db) return;

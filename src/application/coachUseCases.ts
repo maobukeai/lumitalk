@@ -531,7 +531,7 @@ function normalizeRoleplayReviewCandidate(raw: unknown): unknown {
   return out;
 }
 
-const NormalizedRoleplayReviewSchema = z.preprocess(
+export const NormalizedRoleplayReviewSchema = z.preprocess(
   normalizeRoleplayReviewCandidate,
   RoleplayReviewSchema
 ) as unknown as z.ZodType<RoleplayReview>;

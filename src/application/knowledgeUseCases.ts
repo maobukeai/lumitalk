@@ -79,7 +79,10 @@ import {
   splitDocumentTextIntoChapters,
   type ParsedDocumentChapter,
 } from '../infrastructure/documents/documentParser';
-import { saveComicAssets } from '../infrastructure/storage/comicAssetStore';
+import {
+  saveComicAssets,
+  type ComicBinaryAssetInput,
+} from '../infrastructure/storage/comicAssetStore';
 import { parseComicChapterManifest } from '../components/reader/comicManifest';
 import {
   seedBuiltinKnowledgeIfNeeded,
@@ -1487,6 +1490,21 @@ export function createKnowledgeUseCases(
     return input.cards.map((card) => refined.get(card) ?? card);
   };
 
+  const stagedComicAssets = new Map<string, ComicBinaryAssetInput[]>();
+  const MAX_STAGED_COMIC_NAMESPACES = 3;
+  const stageComicAssets = (namespaceId: string, assets: ComicBinaryAssetInput[]) => {
+    if (!namespaceId || assets.length === 0) return;
+    if (stagedComicAssets.has(namespaceId)) {
+      stagedComicAssets.delete(namespaceId);
+    }
+    stagedComicAssets.set(namespaceId, assets);
+    while (stagedComicAssets.size > MAX_STAGED_COMIC_NAMESPACES) {
+      const oldestKey = stagedComicAssets.keys().next().value;
+      if (oldestKey === undefined) break;
+      stagedComicAssets.delete(oldestKey);
+    }
+  };
+
   const commitDocumentImportImpl = async (
     input: CommitDocumentImportInput
   ): Promise<CommitDocumentImportResult> => {
@@ -1522,7 +1540,7 @@ export function createKnowledgeUseCases(
               ? `book-user-${idGenerator('book')}`
               : null);
 
-    return deps.repository.runInTransaction(async (tx) => {
+      const commitResult = await deps.repository.runInTransaction(async (tx) => {
       const existingHashes = new Set<string>();
       if (input.skipDuplicates) {
         const existing = await tx.knowledgeRepo.listItems();
@@ -1630,6 +1648,25 @@ export function createKnowledgeUseCases(
         duplicateSkippedHashes,
       };
     });
+
+    if (commitResult.createdItems.length > 0 && stagedComicAssets.size > 0) {
+      const committedNamespaces = new Set<string>();
+      for (const item of commitResult.createdItems) {
+        const manifest = parseComicChapterManifest(item.rawSourceText);
+        if (manifest?.assetBookId) {
+          committedNamespaces.add(manifest.assetBookId);
+        }
+      }
+      for (const nsId of committedNamespaces) {
+        const staged = stagedComicAssets.get(nsId);
+        if (staged && staged.length > 0) {
+          await saveComicAssets(nsId, staged);
+          stagedComicAssets.delete(nsId);
+        }
+      }
+    }
+
+    return commitResult;
   };
 
   return {
@@ -1707,7 +1744,7 @@ export function createKnowledgeUseCases(
             parsed.comicAssets.length > 0 &&
             parsed.comicAssetNamespaceId
           ) {
-            await saveComicAssets(
+            stageComicAssets(
               parsed.comicAssetNamespaceId,
               parsed.comicAssets
             );

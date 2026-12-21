@@ -211,6 +211,12 @@ export class NativeAudioBridge implements AudioBridge {
   private lastMimeType: VoiceAudioMimeType | null = null;
   private recorder: ExpoAudioRecorderLike | null = null;
   private activePlayers = new Set<ExpoAudioPlayerLike>();
+  private readonly fallbackAudioQueue: string[] = [];
+  private fallbackPlaying = false;
+  private fallbackCurrentPlayer: ExpoAudioPlayerLike | null = null;
+  private fallbackCurrentSub: { remove?: () => void } | null = null;
+  private fallbackCurrentTimer: ReturnType<typeof setTimeout> | null = null;
+  private fallbackEpoch = 0;
   private muted = false;
   private recording = false;
   private captureGeneration = 0;
@@ -355,6 +361,7 @@ export class NativeAudioBridge implements AudioBridge {
       throw new AudioBridgeError('RECORDING_ERROR', '无法开启实时通话，请检查麦克风权限或关闭正在占用音频的应用。');
     }
     if (this.liveId !== id || generation !== this.captureGeneration || this.muted) {
+      this.recording = false;
       if (this.liveId !== id) await this.closeLive(id);
       else await pcm.stopInput(id).catch(() => undefined);
       return;
@@ -377,6 +384,11 @@ export class NativeAudioBridge implements AudioBridge {
         await stale.stop();
       } catch {
         // ignore stale recorder stop error
+      }
+      try {
+        stale.release?.();
+      } catch {
+        // ignore stale recorder release error
       }
     }
 
@@ -458,6 +470,11 @@ export class NativeAudioBridge implements AudioBridge {
         } catch {
           // ignore stale prepared recorder cleanup error
         }
+        try {
+          recorder.release?.();
+        } catch {
+          // ignore
+        }
         await restorePlaybackMode();
         return;
       }
@@ -475,6 +492,11 @@ export class NativeAudioBridge implements AudioBridge {
       if (preparedRecorder) {
         try {
           await preparedRecorder.stop();
+        } catch {
+          // ignore
+        }
+        try {
+          preparedRecorder.release?.();
         } catch {
           // ignore
         }
@@ -556,6 +578,11 @@ export class NativeAudioBridge implements AudioBridge {
 
     const shouldCommit = options?.commit !== false;
     const uri = activeRecorder.uri;
+    try {
+      activeRecorder.release?.();
+    } catch {
+      // ignore recorder release error
+    }
     if (!shouldCommit || this.muted || !uri) {
       return null;
     }
@@ -589,6 +616,108 @@ export class NativeAudioBridge implements AudioBridge {
     }
   }
 
+  private clearFallbackPlayerTimers(): void {
+    if (this.fallbackCurrentTimer !== null) {
+      clearTimeout(this.fallbackCurrentTimer);
+      this.fallbackCurrentTimer = null;
+    }
+    try {
+      this.fallbackCurrentSub?.remove?.();
+    } catch {
+      // ignore
+    }
+    this.fallbackCurrentSub = null;
+  }
+
+  private pumpFallbackAudioQueue(): void {
+    if (this.fallbackPlaying) return;
+    const nextChunk = this.fallbackAudioQueue.shift();
+    if (!nextChunk) return;
+
+    const audioMod = this.resolveAudioModule();
+    if (!audioMod || typeof audioMod.createAudioPlayer !== 'function') {
+      this.fallbackAudioQueue.length = 0;
+      return;
+    }
+
+    this.fallbackPlaying = true;
+    const epoch = this.fallbackEpoch;
+
+    try {
+      const pcmBytes = base64ToBytes(nextChunk);
+      const estimatedMs = Math.max(
+        60,
+        Math.min(
+          30_000,
+          Math.ceil((pcmBytes.byteLength / (PCM_OUTPUT_SAMPLE_RATE * 2)) * 1000) + 120
+        )
+      );
+      const wavBase64 = createWavFromPcm16Base64(
+        nextChunk,
+        PCM_OUTPUT_SAMPLE_RATE
+      );
+      const player = audioMod.createAudioPlayer(
+        `data:audio/wav;base64,${wavBase64}`
+      );
+      this.activePlayers.add(player);
+      this.fallbackCurrentPlayer = player;
+
+      let finished = false;
+      const finishChunk = () => {
+        if (finished) return;
+        finished = true;
+        this.clearFallbackPlayerTimers();
+        this.activePlayers.delete(player);
+        if (this.fallbackCurrentPlayer === player) {
+          this.fallbackCurrentPlayer = null;
+        }
+        try {
+          player.pause();
+        } catch {
+          // ignore
+        }
+        try {
+          player.remove();
+        } catch {
+          // ignore
+        }
+        if (epoch !== this.fallbackEpoch) return;
+        this.fallbackPlaying = false;
+        this.pumpFallbackAudioQueue();
+      };
+
+      const playerWithEvents = player as ExpoAudioPlayerLike & {
+        addListener?: (
+          eventName: string,
+          listener: (status: { didJustFinish?: boolean; error?: unknown }) => void
+        ) => { remove?: () => void };
+      };
+      if (typeof playerWithEvents.addListener === 'function') {
+        try {
+          this.fallbackCurrentSub = playerWithEvents.addListener(
+            'playbackStatusUpdate',
+            (status) => {
+              if (status?.didJustFinish === true || Boolean(status?.error)) {
+                finishChunk();
+              }
+            }
+          );
+        } catch {
+          // fall back to estimated duration timer
+        }
+      }
+      this.fallbackCurrentTimer = setTimeout(finishChunk, estimatedMs);
+      player.play();
+    } catch {
+      this.clearFallbackPlayerTimers();
+      this.fallbackCurrentPlayer = null;
+      if (epoch === this.fallbackEpoch) {
+        this.fallbackPlaying = false;
+        this.pumpFallbackAudioQueue();
+      }
+    }
+  }
+
   playAudioChunk(pcm24Base64: string): void {
     const trimmed = pcm24Base64.trim();
     if (!trimmed) return;
@@ -602,19 +731,11 @@ export class NativeAudioBridge implements AudioBridge {
       return;
     }
 
-    try {
-      const wavBase64 = createWavFromPcm16Base64(
-        trimmed,
-        PCM_OUTPUT_SAMPLE_RATE
-      );
-      const player = audioMod.createAudioPlayer(
-        `data:audio/wav;base64,${wavBase64}`
-      );
-      this.activePlayers.add(player);
-      player.play();
-    } catch {
-      // 播放异常不阻断主会话
+    if (this.fallbackAudioQueue.length >= 64) {
+      this.fallbackAudioQueue.shift();
     }
+    this.fallbackAudioQueue.push(trimmed);
+    this.pumpFallbackAudioQueue();
   }
 
   async speakText(text: string): Promise<void> {
@@ -637,6 +758,11 @@ export class NativeAudioBridge implements AudioBridge {
 
   interruptPlayback(): void {
     if (this.liveId) this.pcm?.interrupt(this.liveId);
+    this.fallbackEpoch += 1;
+    this.fallbackAudioQueue.length = 0;
+    this.fallbackPlaying = false;
+    this.fallbackCurrentPlayer = null;
+    this.clearFallbackPlayerTimers();
     for (const player of this.activePlayers) {
       try {
         player.pause();

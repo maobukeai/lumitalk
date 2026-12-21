@@ -849,9 +849,11 @@ export function speakCleanChunkedText(
 
     const requireLocalVoiceOnly = options?.requireLocalVoiceOnly === true;
     let selectedVoice: TtsVoiceCandidate | null = null;
+    let syncVoicesCount = 0;
     if (typeof synth.getVoices === 'function') {
       try {
         const availableVoices = synth.getVoices() ?? [];
+        syncVoicesCount = availableVoices.length;
         selectedVoice = selectBestChineseVoice(
           availableVoices,
           preferredVoiceId,
@@ -860,24 +862,6 @@ export function speakCleanChunkedText(
       } catch {
         selectedVoice = null;
       }
-
-      if (requireLocalVoiceOnly && !selectedVoice) {
-        if (myToken === speechRunToken) {
-          activeCancelHandler = null;
-        }
-        options?.onError?.(
-          new Error(
-            '当前内容已开启仅本机保护，未检测到可用的本机离线中文语音包，已改为仅显示文字（可在系统语音设置安装本机离线声线）。'
-          )
-        );
-        return;
-      }
-    }
-
-    if (requireLocalVoiceOnly && !selectedVoice) {
-      activeCancelHandler = null;
-      options?.onError?.(new Error(LOCAL_VOICE_MISSING));
-      return;
     }
 
     const speakWebChunk = (index: number): void => {
@@ -945,6 +929,39 @@ export function speakCleanChunkedText(
       }
     };
 
+    if (requireLocalVoiceOnly && !selectedVoice) {
+      const webLocalVoiceMissingMessage =
+        typeof synth.getVoices === 'function'
+          ? '当前内容已开启仅本机保护，未检测到可用的本机离线中文语音包，已改为仅显示文字（可在系统语音设置安装本机离线声线）。'
+          : LOCAL_VOICE_MISSING;
+      if (typeof synth.getVoices === 'function' && syncVoicesCount === 0) {
+        void readWebVoicesWithFallback(synth)
+          .then((asyncVoices) => {
+            if (myToken !== speechRunToken) return;
+            selectedVoice = selectBestChineseVoice(asyncVoices, preferredVoiceId, {
+              requireLocalVoiceOnly: true,
+            });
+            if (!selectedVoice) {
+              activeCancelHandler = null;
+              options?.onError?.(new Error(webLocalVoiceMissingMessage));
+              return;
+            }
+            speakWebChunk(0);
+          })
+          .catch(() => {
+            if (myToken !== speechRunToken) return;
+            activeCancelHandler = null;
+            options?.onError?.(new Error(webLocalVoiceMissingMessage));
+          });
+        return;
+      }
+      if (myToken === speechRunToken) {
+        activeCancelHandler = null;
+      }
+      options?.onError?.(new Error(webLocalVoiceMissingMessage));
+      return;
+    }
+
     speakWebChunk(0);
     return;
   }
@@ -958,6 +975,10 @@ export function speakCleanChunkedText(
         if (myToken !== speechRunToken) return;
         id = `device-${myToken}-${index}`;
         const status = await local.readLocal!(id, chunk, preferredVoiceId ?? '', rate);
+        if (status === 'cancelled') {
+          if (myToken === speechRunToken) activeCancelHandler = null;
+          return;
+        }
         if (status !== 'done') throw new Error(LOCAL_VOICE_MISSING);
       }
       if (myToken !== speechRunToken) return;

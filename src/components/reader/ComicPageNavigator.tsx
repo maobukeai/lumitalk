@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { BackIcon, ChevronIcon } from '../Icons';
+import { FrostedGlassBackdrop, useNativeGlassContainerBg } from '../FrostedGlassBackdrop';
 import { clampComicPageIndex, resolveComicImageUrlForWeb, type ComicPageRef } from './comicManifest';
 import {
   FROSTED_GLASS_THEMES,
@@ -76,6 +77,7 @@ export function ComicPageNavigator({
 }: ComicPageNavigatorProps): React.JSX.Element {
   const isWeb = Platform.OS === 'web';
   const glass = theme.glass ?? FROSTED_GLASS_THEMES.paper;
+  const nativePanelBg = useNativeGlassContainerBg(glass.glassDrawerFallback);
   const activePage = clampComicPageIndex(currentPageIndex, pages.length);
   const [groupIndex, setGroupIndex] = useState(() => Math.floor(activePage / PAGES_PER_GROUP));
   const [pageInput, setPageInput] = useState(() => String(activePage + 1));
@@ -113,6 +115,7 @@ export function ComicPageNavigator({
             styles.panel,
             wide ? styles.panelSide : styles.panelBottom,
             getFrostedSurfaceStyle(glass, wide ? 'sideDrawer' : 'drawer', isWeb) as object,
+            !isWeb && { backgroundColor: nativePanelBg },
             {
               borderColor: glass.border,
               paddingTop: wide ? topInset + 16 : 12,
@@ -120,10 +123,18 @@ export function ComicPageNavigator({
             },
           ]}
         >
+          <FrostedGlassBackdrop
+            variant={glass.key}
+            kind={wide ? 'sideDrawer' : 'drawer'}
+            borderTopLeftRadius={wide ? 24 : 28}
+            borderTopRightRadius={wide ? 0 : 28}
+            borderBottomLeftRadius={wide ? 24 : 0}
+            webStyleHandled
+          />
           {!wide ? (
-            <View style={[styles.dragHandle, { backgroundColor: glass.ink }]} />
+            <View style={[styles.dragHandle, styles.zAbove, { backgroundColor: glass.ink }]} />
           ) : null}
-          <View style={styles.header}>
+          <View style={[styles.header, styles.zAbove]}>
             <View style={styles.headingText}>
               <Text accessibilityRole="header" style={[styles.title, { color: theme.ink }]}>页面导航</Text>
               {pages.length > 0 ? (
@@ -269,7 +280,8 @@ const styles = StyleSheet.create({
   placement: { ...StyleSheet.absoluteFill, justifyContent: 'flex-end' },
   placementSide: { alignItems: 'flex-end' },
   placementBottom: { alignItems: 'stretch' },
-  panel: { paddingHorizontal: 16, gap: 10, overflow: 'hidden', borderWidth: 1 },
+  panel: { position: 'relative', paddingHorizontal: 16, gap: 10, overflow: 'hidden', borderWidth: 1 },
+  zAbove: { zIndex: 1 },
   panelSide: { width: 390, maxWidth: '100%', height: '100%', borderTopLeftRadius: 24, borderBottomLeftRadius: 24 },
   panelBottom: { width: '100%', maxHeight: '84%', borderTopLeftRadius: 28, borderTopRightRadius: 28 },
   dragHandle: { width: 36, height: 4, borderRadius: 999, alignSelf: 'center', opacity: 0.22, marginBottom: 2 },
@@ -277,7 +289,7 @@ const styles = StyleSheet.create({
   headingText: { flex: 1, minWidth: 0, gap: 2 },
   title: { fontSize: 16, fontWeight: '700' },
   subtitle: { fontSize: 12, fontVariant: ['tabular-nums'] },
-  scroll: { flexGrow: 0, flexShrink: 1 },
+  scroll: { flexGrow: 0, flexShrink: 1, zIndex: 1 },
   content: { paddingBottom: 4 },
   jumpRow: { flexDirection: 'row', gap: 8 },
   pageInput: {

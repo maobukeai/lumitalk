@@ -26,7 +26,7 @@ import kotlin.concurrent.thread
 private const val INPUT_RATE = 16000
 private const val OUTPUT_RATE = 24000
 private const val FRAME_BYTES = INPUT_RATE * 2 / 25 // 40 ms
-private const val MAX_QUEUE_BYTES = OUTPUT_RATE * 2 * 30
+private const val MAX_QUEUE_BYTES = OUTPUT_RATE * 2 * 120
 
 /** No audio files or network access. Only an explicit foreground call owns audio focus. */
 class QingyuVoiceModule : Module() {
@@ -35,6 +35,7 @@ class QingyuVoiceModule : Module() {
   private val reader = LocalReader()
   @Volatile private var activeId = 0
   @Volatile private var input: AudioRecord? = null
+  private var inputOwnedByThread = false
   private val effects = mutableListOf<AudioEffect>()
   private var output: CallOutput? = null
   private var manager: AudioManager? = null
@@ -197,6 +198,7 @@ class QingyuVoiceModule : Module() {
         .setEncoding(format).setChannelMask(channel).build())
       .setBufferSizeInBytes(maxOf(minBytes * 2, FRAME_BYTES * 4)).build()
     input = mic
+    inputOwnedByThread = false
     check(mic.state == AudioRecord.STATE_INITIALIZED)
     // Some vendors implement these inside VOICE_COMMUNICATION and reject extra effects.
     listOf(
@@ -208,6 +210,9 @@ class QingyuVoiceModule : Module() {
     }
     mic.startRecording()
     check(mic.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+    val threadEffects = effects.toList()
+    effects.clear()
+    inputOwnedByThread = true
     thread(name = "Qingyu-Mic", isDaemon = true) {
       val bytes = ByteArray(FRAME_BYTES)
       try {
@@ -221,17 +226,25 @@ class QingyuVoiceModule : Module() {
         }
       } catch (_: Exception) {
         if (input === mic && id == activeId) fail(id, "CAPTURE")
+      } finally {
+        runCatching { mic.stop() }
+        threadEffects.forEach { runCatching { it.release() } }
+        runCatching { mic.release() }
       }
     }
   }
 
   private fun stopInputLocked() {
     val mic = input
+    val ownedByThread = inputOwnedByThread
     input = null
+    inputOwnedByThread = false
     runCatching { mic?.stop() }
-    effects.forEach { runCatching { it.release() } }
-    effects.clear()
-    runCatching { mic?.release() }
+    if (!ownedByThread) {
+      effects.forEach { runCatching { it.release() } }
+      effects.clear()
+      runCatching { mic?.release() }
+    }
   }
 
   @Suppress("DEPRECATION")
@@ -254,7 +267,7 @@ class QingyuVoiceModule : Module() {
 /** One track for the entire call. A bounded writer handles partial writes off the JS thread. */
 private class CallOutput(attributes: AudioAttributes, onError: (CallOutput) -> Unit) {
   private class Frame(val bytes: ByteArray, val epoch: Int)
-  private val queue = LinkedBlockingQueue<Frame>(1024)
+  private val queue = LinkedBlockingQueue<Frame>(4096)
   private val pending = AtomicInteger()
   @Volatile private var epoch = 0
   @Volatile private var released = false

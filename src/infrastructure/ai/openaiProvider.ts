@@ -274,6 +274,25 @@ export class OpenAICompatibleProvider implements LLMProvider {
     const endpointUrl = resolveChatCompletionsUrl(this.baseUrl);
     const apiKey = await this.resolveApiKey();
 
+    if (apiKey) {
+      try {
+        const parsed = new URL(endpointUrl);
+        const isLocal = /^(?:localhost|127\.0\.0\.1|\[::1\])$/i.test(parsed.hostname);
+        if (parsed.protocol === 'http:' && !isLocal) {
+          throw this.createProviderError(
+            {
+              code: 'BAD_REQUEST',
+              message: '带密钥的在线模型服务必须使用 HTTPS 地址，已拒绝通过明文 HTTP 发送凭证。',
+              retryable: false,
+            },
+            apiKey
+          );
+        }
+      } catch (err) {
+        if (err instanceof LLMProviderError) throw err;
+      }
+    }
+
     if (options?.signal?.aborted) {
       throw new LLMProviderError(
         {

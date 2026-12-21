@@ -402,26 +402,48 @@ const SHELF_SORT_OPTIONS: readonly { key: ShelfSortKey; label: string }[] = [
   { key: 'title', label: '书名' },
 ];
 
+import { getNativePrefsStorage } from '../../src/infrastructure/storage/nativePrefsStorage';
+
 const HIDDEN_SHELF_BOOKS_STORAGE_KEY = 'lumitalk.shelf.hiddenBookIds.v1';
 let memoryHiddenShelfBookIds: string[] = [];
 
-function loadHiddenShelfBookIds(): string[] {
+function getHiddenShelfStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
   try {
     const ls = (
       globalThis as {
-        localStorage?: { getItem?: (k: string) => string | null };
+        localStorage?: {
+          getItem?: (k: string) => string | null;
+          setItem?: (k: string, v: string) => void;
+          removeItem?: (k: string) => void;
+        };
       }
     ).localStorage;
-    const raw = ls?.getItem?.(HIDDEN_SHELF_BOOKS_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        const clean = parsed.filter(
-          (id): id is string => typeof id === 'string' && id.trim().length > 0
-        );
-        memoryHiddenShelfBookIds = clean;
-        return clean;
+    if (ls && typeof ls.getItem === 'function' && typeof ls.setItem === 'function' && typeof ls.removeItem === 'function') {
+      return ls as Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+    }
+  } catch {
+    // ignore storage errors on native / restricted environments
+  }
+  return getNativePrefsStorage();
+}
+
+function loadHiddenShelfBookIds(): string[] {
+  try {
+    const ls = getHiddenShelfStorage();
+    if (ls) {
+      const raw = ls.getItem(HIDDEN_SHELF_BOOKS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const clean = parsed.filter(
+            (id): id is string => typeof id === 'string' && id.trim().length > 0
+          );
+          memoryHiddenShelfBookIds = clean;
+          return clean;
+        }
       }
+      memoryHiddenShelfBookIds = [];
+      return [];
     }
   } catch {
     // ignore storage errors on native / restricted environments
@@ -432,12 +454,11 @@ function loadHiddenShelfBookIds(): string[] {
 function persistHiddenShelfBookIds(ids: readonly string[]): void {
   memoryHiddenShelfBookIds = [...ids];
   try {
-    const ls = (
-      globalThis as {
-        localStorage?: { setItem?: (k: string, v: string) => void };
-      }
-    ).localStorage;
-    ls?.setItem?.(HIDDEN_SHELF_BOOKS_STORAGE_KEY, JSON.stringify(ids));
+    const ls = getHiddenShelfStorage();
+    if (ls) {
+      if (ids.length === 0) ls.removeItem(HIDDEN_SHELF_BOOKS_STORAGE_KEY);
+      else ls.setItem(HIDDEN_SHELF_BOOKS_STORAGE_KEY, JSON.stringify(ids));
+    }
   } catch {
     // ignore storage errors on native / restricted environments
   }

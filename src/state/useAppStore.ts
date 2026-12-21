@@ -7,8 +7,20 @@
  */
 
 import { create } from 'zustand';
-import { deleteComicAssetsForBook } from '../infrastructure/storage/comicAssetStore';
-import { parseComicChapterManifest } from '../components/reader/comicManifest';
+import {
+  clearAllComicAssets,
+  deleteComicAssetsForBook,
+} from '../infrastructure/storage/comicAssetStore';
+import { getNativePrefsStorage } from '../infrastructure/storage/nativePrefsStorage';
+import { clearComicWatchHistory } from '../infrastructure/bookSource/comicWatchHistory';
+import { clearVideoWatchHistory } from '../infrastructure/video/videoWatchHistory';
+import { resetBookHistoryHiddenMap } from '../application/storeMediaHistory';
+import {
+  clearComicPageProgress,
+  parseComicChapterManifest,
+} from '../components/reader/comicManifest';
+import { clearNoteHighlightStyles } from '../components/reader/readerVisualPrefs';
+import { bumpVoiceEndpointCacheEpoch } from '../infrastructure/voice/geminiVoices';
 import {
   checkForGitHubUpdate,
   downloadAndInstallAndroidApk,
@@ -231,7 +243,6 @@ import {
   sanitizeBookSourceErrorMessage,
 } from '../infrastructure/bookSource';
 import { isComicProtocol } from '../domain/storeCurator';
-import type { ExpoSqliteSyncLike } from '../infrastructure/database/sqliteRepository';
 import {
   parseDocument,
   type ParsedDocumentChapter,
@@ -260,7 +271,6 @@ import {
 } from '../infrastructure/voice/webAudioBridge';
 import { liveMeter, rememberPcm } from '../infrastructure/voice/liveMeter';
 import { pickDocument } from '../platform/filePicker';
-import { tryLoadNativeSqliteDb } from '../platform/nativeModules';
 import {
   setRuntimeSpeechPreferences,
   speakCleanChunkedText,
@@ -1742,7 +1752,7 @@ export const CUSTOM_CHECKIN_TASKS_STORAGE_KEY = 'lumitalk.v5.custom_checkin_task
 export const MAX_CUSTOM_CHECKIN_TASKS = 12;
 export const CUSTOM_CHECKIN_TITLE_MAX_LENGTH = 60;
 const AUTO_UPDATE_CHECK_COOLDOWN_MS = 30 * 60 * 1000;
-const FALLBACK_APP_VERSION = '5.9.0';
+const FALLBACK_APP_VERSION = '5.9.1';
 const VALID_USER_INTEREST_SET = new Set<string>(USER_INTEREST_IDS);
 
 const DEFAULT_READER_FONT_SIZE = 18;
@@ -1817,36 +1827,7 @@ function tryExtractStorageFromStore(store: unknown): KeyValueStorage | null {
 }
 
 function createNativeAppPrefsStorage(): KeyValueStorage | null {
-  const db = tryLoadNativeSqliteDb('lumitalk_prefs.db');
-  if (!db || typeof (db as ExpoSqliteSyncLike).execSync !== 'function') {
-    return null;
-  }
-  const syncDb = db as ExpoSqliteSyncLike;
-  try {
-    syncDb.execSync(
-      'CREATE TABLE IF NOT EXISTS app_kv_prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL);'
-    );
-  } catch {
-    return null;
-  }
-  return {
-    getItem(key: string): string | null {
-      const row = syncDb.getFirstSync<{ value: string }>(
-        'SELECT value FROM app_kv_prefs WHERE key = ?;',
-        [key]
-      );
-      return row?.value ?? null;
-    },
-    setItem(key: string, value: string): void {
-      syncDb.runSync(
-        'INSERT INTO app_kv_prefs (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;',
-        [key, value]
-      );
-    },
-    removeItem(key: string): void {
-      syncDb.runSync('DELETE FROM app_kv_prefs WHERE key = ?;', [key]);
-    },
-  };
+  return getNativePrefsStorage();
 }
 
 function getPreferencesStorage(): KeyValueStorage {
@@ -2265,6 +2246,9 @@ async function clearDatasetScopedPreferencesStorage(): Promise<void> {
       () => undefined
     ),
     Promise.resolve(storage.removeItem(BOOK_CATEGORIES_STORAGE_KEY)).catch(
+      () => undefined
+    ),
+    Promise.resolve(storage.removeItem(CUSTOM_CHECKIN_TASKS_STORAGE_KEY)).catch(
       () => undefined
     ),
   ]);
@@ -13686,8 +13670,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         ...(state.activeVoiceSessionId
           ? {
               voiceMuted: true,
-              voiceStatus:
-                state.voiceStatus === 'speaking'
+              voiceStatus: oldHandle
+                ? 'idle'
+                : state.voiceStatus === 'speaking'
                   ? 'listening'
                   : state.voiceStatus === 'connecting'
                     ? 'idle'
@@ -14800,6 +14785,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           ...input,
           alsoActivateForText: input.alsoActivateForText ?? false,
         });
+        bumpVoiceEndpointCacheEpoch();
         await refreshSettings();
         const invalidated = await invalidateActiveOnlineVoiceSession(
           res.rotated
@@ -14853,6 +14839,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           await runtime.endpointConfigStore.deleteEndpoint(targetId);
         }
 
+        bumpVoiceEndpointCacheEpoch();
         await refreshSettings();
         const invalidated = await invalidateActiveOnlineVoiceSession(
           '独立语音端点已移除，已自动断开旧在线语音会话',
@@ -15055,9 +15042,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       ]);
 
       const validKnowledgeIds = new Set(dbItems.map((it) => it.id));
-      const validBookIds = new Set<string>(BUILTIN_BOOKS.map((b) => b.id));
+      const validBookIds = new Set<string>();
       for (const it of dbItems) {
         if (it.bookId?.trim()) validBookIds.add(it.bookId.trim());
+        else if (it.sourceGroupId?.trim()) validBookIds.add(it.sourceGroupId.trim());
+        else if (it.source === 'user') validBookIds.add('book-user-loose-notes');
+        else validBookIds.add('book-builtin-essentials');
         if (it.sourceGroupId?.trim()) validBookIds.add(it.sourceGroupId.trim());
       }
 
@@ -15066,15 +15056,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         const bookId = entry.bookId.trim() || key.trim();
         if (!bookId) continue;
         const cleanCardId =
-          entry.cardId.trim() &&
-          (validKnowledgeIds.size === 0 || validKnowledgeIds.has(entry.cardId.trim()))
+          entry.cardId.trim() && validKnowledgeIds.has(entry.cardId.trim())
             ? entry.cardId.trim()
             : '';
-        const completedCardIds = entry.completedCardIds.filter(
-          (id) => validKnowledgeIds.size === 0 || validKnowledgeIds.has(id)
+        const completedCardIds = entry.completedCardIds.filter((id) =>
+          validKnowledgeIds.has(id)
         );
-        const bookmarkedCardIds = entry.bookmarkedCardIds.filter(
-          (id) => validKnowledgeIds.size === 0 || validKnowledgeIds.has(id)
+        const bookmarkedCardIds = entry.bookmarkedCardIds.filter((id) =>
+          validKnowledgeIds.has(id)
         );
         if (
           !cleanCardId &&
@@ -15109,7 +15098,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             note.bookId.trim().length > 0 &&
             note.cardId.trim().length > 0 &&
             note.note.trim().length > 0 &&
-            (validKnowledgeIds.size === 0 || validKnowledgeIds.has(note.cardId.trim()))
+            validKnowledgeIds.has(note.cardId.trim())
         )
         .map((note) => ({
           id: note.id.trim(),
@@ -15164,6 +15153,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         ...(Object.keys(safeBookCoversForBackup).length > 0
           ? { bookCoversByBookId: safeBookCoversForBackup }
           : {}),
+        ...(state.customCheckinTasks.length > 0
+          ? { customCheckinTasks: state.customCheckinTasks }
+          : {}),
       };
 
       return getServices().settings.exportAppBackup({
@@ -15183,9 +15175,40 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const storage = getPreferencesStorage();
       const cleanup = await Promise.allSettled([
         clearLearningCache(getRuntime().platform),
-        ...[READING_PROGRESS_STORAGE_KEY, READING_NOTES_STORAGE_KEY, FAVORITE_REPLIES_STORAGE_KEY,
-          PERSONAL_COVERS_KEY, BOOK_COVERS_STORAGE_KEY, BOOK_CATEGORIES_STORAGE_KEY, USER_INTERESTS_STORAGE_KEY, DIALOGUE_RESUME_KEY, CUSTOM_CHECKIN_TASKS_STORAGE_KEY]
-          .map(async key => storage.removeItem(key)),
+        clearAllComicAssets(),
+        Promise.resolve(clearVideoWatchHistory()),
+        Promise.resolve(clearComicWatchHistory()),
+        Promise.resolve(resetBookHistoryHiddenMap()),
+        Promise.resolve(clearComicPageProgress()),
+        Promise.resolve(clearNoteHighlightStyles()),
+        ...[
+          READING_PROGRESS_STORAGE_KEY,
+          READING_NOTES_STORAGE_KEY,
+          FAVORITE_REPLIES_STORAGE_KEY,
+          PERSONAL_COVERS_KEY,
+          BOOK_COVERS_STORAGE_KEY,
+          BOOK_CATEGORIES_STORAGE_KEY,
+          USER_INTERESTS_STORAGE_KEY,
+          DIALOGUE_RESUME_KEY,
+          CUSTOM_CHECKIN_TASKS_STORAGE_KEY,
+          'lumitalk.shelf.hiddenBookIds.v1',
+          'lumitalk.reader.search_history.v1',
+          'lumitalk.comic.pageProgress.v1',
+          'lumitalk.reader.noteHighlightStyles.v1',
+          'lumitalk.v2.recent_recommended_history',
+        ].map(async (key) => {
+          await storage.removeItem(key);
+          try {
+            (globalThis as { localStorage?: Storage }).localStorage?.removeItem?.(key);
+          } catch {
+            // ignore restricted browser storage
+          }
+          try {
+            getNativePrefsStorage()?.removeItem(key);
+          } catch {
+            // ignore native prefs error
+          }
+        }),
       ]);
       set({ userInterests: [], hasCompletedInterestOnboarding: false, bookCategoriesByBookId: {}, customCheckinTasks: [] });
       if (cleanup.some(r => r.status === 'rejected')) {
@@ -15416,6 +15439,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       try {
         const result = await downloadAndInstallAndroidApk({
           asset: apkAsset,
+          checksumAsset: release.checksumAsset,
           signal: controller.signal,
           fileSystemAdapter: options?.fileSystemAdapter,
           onProgress: (progress) => {
@@ -15591,6 +15615,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         readingProgressByBook: {},
         readingNotes: [],
         favoriteReplies: [],
+        customCheckinTasks: [],
         pendingPracticePassage: null,
         activePracticePassage: null,
         bookCoversByBookId: {},
@@ -15699,6 +15724,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             coversSaved = false;
             await Promise.resolve().then(() => getPreferencesStorage().removeItem(PERSONAL_COVERS_KEY)).catch(() => undefined);
           }
+          const restoredCustomTasks = Array.isArray(res.readingState.customCheckinTasks)
+            ? res.readingState.customCheckinTasks.slice(0, MAX_CUSTOM_CHECKIN_TASKS)
+            : [];
           const restoredCompletedOnboarding =
             restoredUserInterests.length > 0 ||
             get().hasCompletedInterestOnboarding;
@@ -15713,6 +15741,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             ),
             writeStoredBookCovers(restoredBookCovers),
             writeStoredBookCategories({}),
+            restoredCustomTasks.length > 0
+              ? writeStoredCustomCheckinTasks(restoredCustomTasks)
+              : Promise.resolve(
+                  getPreferencesStorage().removeItem(CUSTOM_CHECKIN_TASKS_STORAGE_KEY)
+                ).catch(() => undefined),
           ]);
 
           const restoredPrefs = res.readingState.readerPreferences;
@@ -15747,6 +15780,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             bookCoversByBookId: restoredBookCovers,
             personalCoversByBookId: restoredPersonal,
             bookCategoriesByBookId: {},
+            customCheckinTasks: restoredCustomTasks,
             ...restoredPrefsPatch,
             pendingPracticePassage: null,
             activePracticePassage: null,

@@ -873,6 +873,7 @@ export default function BookstoreScreen(): React.JSX.Element {
   const loadBookSources = useAppStore((s) => s.loadBookSources);
   const selectBookSource = useAppStore((s) => s.selectBookSource);
   const saveBookSource = useAppStore((s) => s.saveBookSource);
+  const deleteBookSource = useAppStore((s) => s.deleteBookSource);
   const loadBookSourceCatalog = useAppStore((s) => s.loadBookSourceCatalog);
   const loadMoreBookSourceCatalog = useAppStore(
     (s) => s.loadMoreBookSourceCatalog
@@ -1005,6 +1006,7 @@ export default function BookstoreScreen(): React.JSX.Element {
   const [searchScope, setSearchScope] = useState<'current' | 'all'>('current');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [remoteSearching, setRemoteSearching] = useState<boolean>(false);
+  const remoteSearchSeqRef = useRef<number>(0);
   const [remoteSearchBooks, setRemoteSearchBooks] = useState<
     BookSourceBookItem[] | null
   >(null);
@@ -2949,7 +2951,13 @@ export default function BookstoreScreen(): React.JSX.Element {
       if (!page) {
         const catalog = await loadBookSourceCatalog(target.id, { forceRefresh: !target.enabled });
         if (!catalog?.books.length) {
-          throw new Error(useAppStore.getState().bookSourceCatalogStatusById[target.id]?.error || '该来源暂时没有返回目录，可以稍后重试或换源。');
+          const catalogErr =
+            useAppStore.getState().bookSourceCatalogStatusById[target.id]?.error ||
+            '该来源暂时没有返回目录，可以稍后重试或换源。';
+          if (!existing) {
+            await deleteBookSource(target.id).catch(() => undefined);
+          }
+          throw new Error(catalogErr);
         }
       }
       if (!target.enabled) {
@@ -3006,10 +3014,17 @@ export default function BookstoreScreen(): React.JSX.Element {
     }
   };
 
+  const lastSyncedVideoProgressKeyRef = useRef<string>('');
+
   const handleSaveVideoWatchProgress = useCallback(
     (payload: VideoWatchProgressPayload) => {
       saveVideoWatchRecord(payload);
-      setVideoWatchHistory(loadVideoWatchHistory());
+      // 播放期间每 3 秒静默落盘，仅在切换剧集/影片时刷新 React 状态，避免 9000 行书城页周期性重渲染引起视频卡顿
+      const progressKey = `${payload.sourceId}::${payload.videoId}::${payload.episodeId}`;
+      if (lastSyncedVideoProgressKeyRef.current !== progressKey) {
+        lastSyncedVideoProgressKeyRef.current = progressKey;
+        setVideoWatchHistory(loadVideoWatchHistory());
+      }
     },
     []
   );
@@ -3018,7 +3033,17 @@ export default function BookstoreScreen(): React.JSX.Element {
     (prefs: VideoSeriesPrefsPatch) => {
       const sid = selectedVideoSourceIdModal ?? activeVideoSourceId;
       if (!sid || !selectedVideo) return;
-      updateVideoSeriesPrefs(sid, selectedVideo.id, prefs);
+      const firstLine = selectedVideo.lines[0];
+      const firstEp = firstLine?.episodes[0];
+      updateVideoSeriesPrefs(sid, selectedVideo.id, prefs, {
+        title: selectedVideo.title,
+        posterUrl: selectedVideo.posterUrl,
+        lineId: firstLine?.id ?? '',
+        episodeId: firstEp?.id ?? '',
+        episodeTitle: firstEp?.title ?? '',
+        episodeIndex: 0,
+        rating: selectedVideo.rating,
+      });
       setVideoWatchHistory(loadVideoWatchHistory());
     },
     [selectedVideoSourceIdModal, activeVideoSourceId, selectedVideo]
@@ -3185,6 +3210,13 @@ export default function BookstoreScreen(): React.JSX.Element {
       }
       if (item.kind === 'comic' && item.comicRecord) {
         const record = item.comicRecord;
+        const comicSrc = bookSources.find(
+          (s) => s.id === record.sourceId && s.enabled !== false
+        );
+        if (!comicSrc) {
+          showToast('该漫画所属漫源已移除或停用，请重新启用后再续看。', 'warning');
+          return;
+        }
         const catalog = bookSourceCatalogs[record.sourceId]?.catalog ?? null;
         const matchedBook: BookSourceBookItem =
           catalog?.books.find((b) => b.id === record.bookId) ?? {
@@ -3222,6 +3254,7 @@ export default function BookstoreScreen(): React.JSX.Element {
       }
     },
     [
+      bookSources,
       bookSourceCatalogs,
       openOnlineComicReader,
       videoChannelSources,
@@ -3539,9 +3572,10 @@ export default function BookstoreScreen(): React.JSX.Element {
 
   const handleRemoteSearchSubmit = async () => {
     const cleanQuery = searchQuery.trim();
-    if (!cleanQuery || remoteSearching) {
+    if (!cleanQuery) {
       return;
     }
+    const seq = ++remoteSearchSeqRef.current;
     if (isVideoChannel) {
       const targetSources =
         searchScope === 'all'
@@ -3555,6 +3589,7 @@ export default function BookstoreScreen(): React.JSX.Element {
         const nextMap: Record<string, MacCmsVideo[]> = {};
         const batchSize = 5;
         for (let start = 0; start < targetSources.length; start += batchSize) {
+          if (seq !== remoteSearchSeqRef.current) return;
           const settled = await Promise.allSettled(
             targetSources.slice(start, start + batchSize).map(async (src) => {
               const res = await fetchVideoSourceCatalog({
@@ -3566,16 +3601,20 @@ export default function BookstoreScreen(): React.JSX.Element {
               return { sourceId: src.id, items: res.items };
             })
           );
+          if (seq !== remoteSearchSeqRef.current) return;
           for (const item of settled) {
             if (item.status === 'fulfilled' && item.value.items.length > 0) {
               nextMap[item.value.sourceId] = item.value.items;
             }
           }
         }
+        if (seq !== remoteSearchSeqRef.current) return;
         setVideoRemoteSearchMap(nextMap);
         setVideoRemoteSearchTag(cleanQuery);
       } finally {
-        setRemoteSearching(false);
+        if (seq === remoteSearchSeqRef.current) {
+          setRemoteSearching(false);
+        }
       }
       return;
     }
@@ -3593,22 +3632,27 @@ export default function BookstoreScreen(): React.JSX.Element {
         const nextMap: Record<string, BookSourceBookItem[]> = {};
         const batchSize = isComicChannel ? 3 : 6;
         for (let index = 0; index < targetSources.length; index += batchSize) {
+          if (seq !== remoteSearchSeqRef.current) return;
           const settled = await Promise.allSettled(
             targetSources.slice(index, index + batchSize).map(async (src) => {
               const res = await searchBookSourceRemote(src.id, cleanQuery);
               return { sourceId: src.id, books: res?.books ?? [] };
             })
           );
+          if (seq !== remoteSearchSeqRef.current) return;
           for (const item of settled) {
             if (item.status === 'fulfilled' && item.value.books.length > 0) {
               nextMap[item.value.sourceId] = item.value.books;
             }
           }
         }
+        if (seq !== remoteSearchSeqRef.current) return;
         setCrossSourceRemoteMap(nextMap);
         setCrossSourceRemoteTag(cleanQuery);
       } finally {
-        setRemoteSearching(false);
+        if (seq === remoteSearchSeqRef.current) {
+          setRemoteSearching(false);
+        }
       }
       return;
     }
@@ -3619,12 +3663,15 @@ export default function BookstoreScreen(): React.JSX.Element {
     setRemoteSearching(true);
     try {
       const res = await searchBookSourceRemote(activeSourceId, cleanQuery);
+      if (seq !== remoteSearchSeqRef.current) return;
       if (res) {
         setRemoteSearchBooks(res.books);
         setRemoteSearchQueryTag(cleanQuery);
       }
     } finally {
-      setRemoteSearching(false);
+      if (seq === remoteSearchSeqRef.current) {
+        setRemoteSearching(false);
+      }
     }
   };
 
@@ -7365,6 +7412,8 @@ export default function BookstoreScreen(): React.JSX.Element {
             : null
         }
         onClose={() => {
+          lastSyncedVideoProgressKeyRef.current = '';
+          setVideoWatchHistory(loadVideoWatchHistory());
           setSelectedVideo(null);
           setSelectedVideoSourceIdModal(null);
         }}

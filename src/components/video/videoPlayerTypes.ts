@@ -40,6 +40,7 @@ export interface VideoPlayerProps {
   showToolbar?: boolean;
   hasPrevEpisode?: boolean;
   hasNextEpisode?: boolean;
+  nextEpisodeUrl?: string | null;
   onPrevEpisode?: () => void;
   onNextEpisode?: () => void;
   onPlaybackRateChange?: (rate: number) => void;

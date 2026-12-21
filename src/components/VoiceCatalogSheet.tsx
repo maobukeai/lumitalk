@@ -12,6 +12,7 @@ import Svg, { Path, Rect } from 'react-native-svg';
 import { getAppRuntime } from '../bootstrap';
 import {
   fetchGeminiPrebuiltVoices,
+  getVoiceEndpointCacheEpoch,
   playLiveVoicePreview,
   type GeminiPrebuiltVoiceItem,
 } from '../infrastructure/voice/geminiVoices';
@@ -112,7 +113,7 @@ export function VoiceCatalogSheet({
 
   const loadCatalog = useCallback(
     async (force = false) => {
-      const cacheKey = activeModelName.trim() || 'default';
+      const cacheKey = `${getVoiceEndpointCacheEpoch()}::${activeModelName.trim() || 'default'}`;
       if (
         !force &&
         cachedVoiceCatalogKey === cacheKey &&

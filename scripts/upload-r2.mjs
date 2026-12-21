@@ -454,9 +454,13 @@ async function putObjectWithRetry(cfg, file, maxAttempts = 5) {
       const errSnippet = (await res.text().catch(() => '')).slice(0, 200);
       lastErr = new Error(`PUT ${file.key} 失败 (HTTP ${res.status}): ${errSnippet}`);
       if (res.status < 500 && res.status !== 429) {
+        lastErr.nonRetryable = true;
         throw lastErr;
       }
     } catch (err) {
+      if (err && err.nonRetryable) {
+        throw err;
+      }
       lastErr = err instanceof Error ? err : new Error(String(err));
       if (attempt < maxAttempts) {
         await new Promise((r) => setTimeout(r, 800 * attempt));
@@ -519,9 +523,13 @@ async function putObjectCfApiWithRetry(cfg, file, maxAttempts = 4) {
       const errSnippet = (await res.text().catch(() => '')).slice(0, 200);
       lastErr = new Error(`CF R2 PUT ${file.key} 失败 (HTTP ${res.status}): ${errSnippet}`);
       if (res.status < 500 && res.status !== 429) {
+        lastErr.nonRetryable = true;
         throw lastErr;
       }
     } catch (err) {
+      if (err && err.nonRetryable) {
+        throw err;
+      }
       lastErr = err instanceof Error ? err : new Error(String(err));
       if (attempt < maxAttempts) {
         await new Promise((r) => setTimeout(r, 1000 * attempt));

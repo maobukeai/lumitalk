@@ -404,8 +404,13 @@ class BitReader {
   }
 }
 
+const MAX_DEFLATE_OUTPUT_BYTES = 64 * 1024 * 1024; // 单条目解压硬上限 64 MB，防高压缩比 ZIP/PDF 炸弹 OOM
+
 /** 纯 TypeScript RFC 1951 deflate-raw 解压（零原生依赖，支持 BTYPE 0/1/2） */
-export function inflateRawPureTs(compressed: Uint8Array): Uint8Array {
+export function inflateRawPureTs(
+  compressed: Uint8Array,
+  maxOutputBytes: number = MAX_DEFLATE_OUTPUT_BYTES
+): Uint8Array {
   const reader = new BitReader(compressed);
   const out: number[] = [];
   let isFinal = 0;
@@ -419,6 +424,9 @@ export function inflateRawPureTs(compressed: Uint8Array): Uint8Array {
       const nlen = reader.readUint16LEAligned();
       if ((len ^ 0xffff) !== nlen) {
         throw new Error('Deflate 未压缩块长度校验失败');
+      }
+      if (out.length + len > maxOutputBytes) {
+        throw new Error('文档解压后体积超出安全上限，已中止解析。');
       }
       for (let i = 0; i < len; i += 1) {
         out.push(reader.readByteAligned());
@@ -472,6 +480,9 @@ export function inflateRawPureTs(compressed: Uint8Array): Uint8Array {
       while (true) {
         const sym = reader.decodeSymbol(litLenTable);
         if (sym < 256) {
+          if (out.length >= maxOutputBytes) {
+            throw new Error('文档解压后体积超出安全上限，已中止解析。');
+          }
           out.push(sym);
         } else if (sym === 256) {
           break;
@@ -491,6 +502,9 @@ export function inflateRawPureTs(compressed: Uint8Array): Uint8Array {
           if (distance > out.length) {
             throw new Error('Deflate 回溯距离越界');
           }
+          if (out.length + length > maxOutputBytes) {
+            throw new Error('文档解压后体积超出安全上限，已中止解析。');
+          }
           for (let i = 0; i < length; i += 1) {
             out.push(out[out.length - distance]!);
           }
@@ -506,15 +520,20 @@ export function inflateRawPureTs(compressed: Uint8Array): Uint8Array {
 
 /** 优先尝试平台原生 DecompressionStream('deflate-raw')，不可用或失败时自动回退纯 TS inflate */
 export async function inflateRawBytes(
-  compressed: Uint8Array
+  compressed: Uint8Array,
+  maxOutputBytes: number = MAX_DEFLATE_OUTPUT_BYTES
 ): Promise<Uint8Array> {
   if (typeof DecompressionStream !== 'undefined') {
+    let overflowError: Error | null = null;
     try {
       const ds = new DecompressionStream('deflate-raw');
       const writer = ds.writable.getWriter();
       const copy = new Uint8Array(compressed.byteLength);
       copy.set(compressed);
-      const writePromise = writer.write(copy).then(() => writer.close());
+      const writePromise = writer
+        .write(copy)
+        .then(() => writer.close())
+        .catch(() => undefined);
       const reader = ds.readable.getReader();
       const chunks: Uint8Array[] = [];
       let totalLen = 0;
@@ -522,11 +541,19 @@ export async function inflateRawBytes(
         const { value, done } = await reader.read();
         if (done) break;
         if (value) {
-          chunks.push(value);
           totalLen += value.byteLength;
+          if (totalLen > maxOutputBytes) {
+            overflowError = new Error('文档解压后体积超出安全上限，已中止解析。');
+            await reader.cancel().catch(() => undefined);
+            break;
+          }
+          chunks.push(value);
         }
       }
       await writePromise;
+      if (overflowError) {
+        throw overflowError;
+      }
       const merged = new Uint8Array(totalLen);
       let offset = 0;
       for (const chunk of chunks) {
@@ -534,11 +561,13 @@ export async function inflateRawBytes(
         offset += chunk.byteLength;
       }
       return merged;
-    } catch {
+    } catch (err) {
+      if (overflowError) throw overflowError;
+      if (err instanceof Error && err.message.includes('超出安全上限')) throw err;
       // 回退至纯 TS 解压
     }
   }
-  return inflateRawPureTs(compressed);
+  return inflateRawPureTs(compressed, maxOutputBytes);
 }
 
 async function inflateZlibBytes(zlibBytes: Uint8Array): Promise<Uint8Array> {
@@ -697,16 +726,24 @@ export async function extractZipEntryBytes(
   );
 }
 
+function safeFromCodePoint(cp: number): string {
+  if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff) return '';
+  if (cp >= 0xd800 && cp <= 0xdfff) return '';
+  try {
+    return String.fromCodePoint(cp);
+  } catch {
+    return '';
+  }
+}
+
 function decodeXmlEntities(text: string): string {
   return text
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => {
-      const cp = Number.parseInt(hex, 16);
-      return Number.isFinite(cp) ? String.fromCodePoint(cp) : '';
-    })
-    .replace(/&#(\d+);/g, (_, dec: string) => {
-      const cp = Number.parseInt(dec, 10);
-      return Number.isFinite(cp) ? String.fromCodePoint(cp) : '';
-    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) =>
+      safeFromCodePoint(Number.parseInt(hex, 16))
+    )
+    .replace(/&#(\d+);/g, (_, dec: string) =>
+      safeFromCodePoint(Number.parseInt(dec, 10))
+    )
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
@@ -6839,8 +6876,11 @@ export async function parseDocument(
   if (format === 'epub') {
     const parsed = await parseEpubBytes(bytes, input.fileName);
     const normalized = normalizeNewlines(parsed.text).trim();
-    // 若 EPUB 正文为空（常见于纯图片漫画/绘本 EPUB），自动尝试以漫画图包解析避免误报空书
-    if (normalized.length === 0 && !parsed.requiresLocalReview) {
+    // 若 EPUB 正文为空且非 DRM 加密（常见于纯图片漫画/绘本 EPUB），自动尝试以漫画图包解析避免误报空书
+    const isDrmProtected = parsed.warnings.some((w) =>
+      w.includes('EPUB_DRM_PROTECTED')
+    );
+    if (normalized.length === 0 && !isDrmProtected) {
       try {
         const imageComic = await parseCbzArchiveBytes(bytes, input.fileName, {
           parseZipEntries,

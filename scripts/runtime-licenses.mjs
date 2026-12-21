@@ -52,6 +52,15 @@ for (const modulePath of [...packages].sort()) {
     byLicense.get(text).push(name + '@' + version);
   }
 }
+const vendored = [
+  { name: 'foliate-js@vendored', file: path.join(root, 'public/vendor/foliate-js/LICENSE') },
+];
+for (const entry of vendored) {
+  if (!fs.existsSync(entry.file)) throw new Error('Missing vendored license: ' + entry.file);
+  const text = fs.readFileSync(entry.file, 'utf8').replace(/\r\n?/g, '\n').trim();
+  if (!byLicense.has(text)) byLicense.set(text, []);
+  byLicense.get(text).push(entry.name);
+}
 const values = Array.from(byLicense, ([text, names]) => ({ names: names.sort(), text }));
 const content = '// Generated with scripts/runtime-licenses.mjs\nexport const runtimeLicenses = ' +
   JSON.stringify(values, null, 2) + ';\n';

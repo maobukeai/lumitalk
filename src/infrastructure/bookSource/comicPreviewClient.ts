@@ -270,6 +270,7 @@ export function validatePublicHttpsPreviewUrl(rawUrl: string): URL | null {
 }
 
 function resolvePreviewRelayUrl(targetUrl: string): string | null {
+  if (typeof __DEV__ === 'boolean' && !__DEV__) return null;
   if (
     typeof window !== 'undefined' &&
     window.location &&

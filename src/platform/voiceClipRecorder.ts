@@ -640,6 +640,11 @@ export function createNativeVoiceClipRecorder(
       } catch {
         // ignore
       }
+      try {
+        recorder.release?.();
+      } catch {
+        // ignore
+      }
     }
     await restorePlaybackAudioMode(resolveAudio());
   };
@@ -788,6 +793,11 @@ export function createNativeVoiceClipRecorder(
         } catch {
           // ignore
         }
+        try {
+          preparedRecorder.release?.();
+        } catch {
+          // ignore
+        }
       }
       activeRecorder = null;
       recording = false;
@@ -847,6 +857,11 @@ export function createNativeVoiceClipRecorder(
     }
 
     const uri = recorder.uri?.trim() ?? '';
+    try {
+      recorder.release?.();
+    } catch {
+      // ignore
+    }
     if (!uri) {
       return null;
     }

@@ -154,6 +154,7 @@ export function parsePublicVideoHttpUrl(value: unknown, base?: URL): URL | null 
 
 export function getWebDevProxyOrigin(): string | null {
   if (typeof window === 'undefined') return null;
+  if (typeof __DEV__ === 'boolean' && !__DEV__) return null;
   const origin = window.location?.origin;
   if (typeof origin !== 'string' || !LOCAL_WEB_ORIGIN.test(origin)) return null;
   return origin;

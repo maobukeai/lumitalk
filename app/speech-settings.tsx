@@ -200,6 +200,7 @@ export default function SpeechSettingsScreen() {
         if (typeof document !== 'undefined') {
           document.removeEventListener('visibilitychange', hide);
         }
+        stopPreview();
         cancelRef.current?.();
         cancelRef.current = undefined;
       };

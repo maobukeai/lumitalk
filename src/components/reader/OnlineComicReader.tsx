@@ -21,6 +21,7 @@ import type {
   BookSourceCatalog,
   BookSourceConfig,
 } from '../../domain/types';
+import { getNativePrefsStorage } from '../../infrastructure/storage/nativePrefsStorage';
 import {
   detectComicPreviewProtocol,
   fetchComicChapterPreviewList,
@@ -36,6 +37,11 @@ import {
   RefreshIcon,
   SearchIcon,
 } from '../Icons';
+import {
+  FrostedBlurTarget,
+  FrostedBlurTargetContext,
+  FrostedGlassBackdrop,
+} from '../FrostedGlassBackdrop';
 import { useResponsiveLayout } from '../ScreenShell';
 import { ComicPageNavigator } from './ComicPageNavigator';
 import {
@@ -375,6 +381,18 @@ function FrostedSwitch({
   );
 }
 
+function getOnlineComicPrefsStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
+  try {
+    const storage = (globalThis as { localStorage?: Storage }).localStorage;
+    if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
+      return storage;
+    }
+  } catch {
+    // ignore browser storage errors
+  }
+  return getNativePrefsStorage();
+}
+
 function loadSavedOnlineComicPrefs(
   hint: BookSourceBookItem['comicReadingHint'],
   isWide: boolean
@@ -391,12 +409,15 @@ function loadSavedOnlineComicPrefs(
     autoNextChapter: true,
     showCornerHud: true,
   };
-  if (Platform.OS !== 'web') return defaults;
   try {
-    const storage = (globalThis as { localStorage?: Storage }).localStorage;
+    const storage = getOnlineComicPrefsStorage();
     const rawV2 = storage?.getItem(COMIC_READER_PREFS_KEY);
     if (rawV2) {
       const parsed = JSON.parse(rawV2) as Partial<OnlineComicPrefs>;
+      const dataSaver = typeof parsed.dataSaver === 'boolean' ? parsed.dataSaver : defaults.dataSaver;
+      if (Platform.OS !== 'web') {
+        nativeDataSaverPreference = dataSaver;
+      }
       return {
         mode:
           parsed.mode === 'webtoon' || parsed.mode === 'single' || parsed.mode === 'spread'
@@ -416,7 +437,7 @@ function loadSavedOnlineComicPrefs(
           typeof parsed.webtoonMaxWidth === 'number' && parsed.webtoonMaxWidth >= 0
             ? parsed.webtoonMaxWidth
             : defaults.webtoonMaxWidth,
-        dataSaver: typeof parsed.dataSaver === 'boolean' ? parsed.dataSaver : defaults.dataSaver,
+        dataSaver,
         brightness:
           typeof parsed.brightness === 'number'
             ? clampComicBrightness(parsed.brightness)
@@ -463,10 +484,9 @@ function loadSavedOnlineComicPrefs(
 function saveOnlineComicPrefs(prefs: OnlineComicPrefs): void {
   if (Platform.OS !== 'web') {
     nativeDataSaverPreference = prefs.dataSaver;
-    return;
   }
   try {
-    (globalThis as { localStorage?: Storage }).localStorage?.setItem(
+    getOnlineComicPrefsStorage()?.setItem(
       COMIC_READER_PREFS_KEY,
       JSON.stringify(prefs)
     );
@@ -718,7 +738,7 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
   const maxPageHeight = Math.max(1, viewportHeight);
   if (Platform.OS === 'web') {
     return (
-      <View style={[styles.pagedImageSlot, { height: maxPageHeight }]}>
+      <View pointerEvents="none" style={[styles.pagedImageSlot, { height: maxPageHeight }]}>
         {status === 'loading' ? (
           <View style={[StyleSheet.absoluteFill, styles.pageLoadingOverlay]}>
             <ActivityIndicator size="small" color={theme.accent} />
@@ -757,7 +777,7 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
   }
 
   return (
-    <View style={[styles.pagedImageSlot, { height: maxPageHeight, width: '100%' }]}>
+    <View pointerEvents="none" style={[styles.pagedImageSlot, { height: maxPageHeight, width: '100%' }]}>
       {status === 'loading' ? (
         <View style={[StyleSheet.absoluteFill, styles.pageLoadingOverlay]}>
           <ActivityIndicator size="small" color={theme.accent} />
@@ -863,11 +883,16 @@ export function OnlineComicReader({
   const [pagesReloadTick, setPagesReloadTick] = useState(0);
   const refreshChapterPages = useRef(false);
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
-  const [scrubWidth, setScrubWidth] = useState(0);
+  const sliderWidthsRef = useRef<Record<string, number>>({});
   const [webtoonContainerWidth, setWebtoonContainerWidth] = useState(0);
 
   const webtoonScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
-  const prefetchedPagesRef = useRef<Map<string, ComicPageRef[]>>(new Map());
+  const webtoonContentHeightRef = useRef(0);
+  const webtoonViewportHeightRef = useRef(0);
+  const prefetchedPagesRef = useRef<Map<string, { pages: ComicPageRef[]; fetchedAt: number }>>(
+    new Map()
+  );
+  const COMIC_PREFETCH_TTL_MS = 10 * 60 * 1000;
   const preloadingChapterKeysRef = useRef<Set<string>>(new Set());
   const pagePositionsRef = useRef<number[]>([]);
   const restoreWebtoonPageRef = useRef<number | null>(null);
@@ -966,10 +991,17 @@ export function OnlineComicReader({
         : await fetchChapterPage(0);
       const loaded = new Map(page.chapters.map((chapter) => [chapter.id, chapter]));
       let offset = 0;
-      while (!controller.signal.aborted && page.hasMoreChapters && page.nextOffset !== undefined &&
-             page.nextOffset > offset && initialChapterIndex >= loaded.size &&
-             (!initialChapterId || !loaded.has(initialChapterId))) {
+      let fetchedPages = 0;
+      while (
+        !controller.signal.aborted &&
+        page.hasMoreChapters &&
+        page.nextOffset !== undefined &&
+        page.nextOffset > offset &&
+        fetchedPages < 15 &&
+        (initialChapterId ? !loaded.has(initialChapterId) : initialChapterIndex >= loaded.size)
+      ) {
         offset = page.nextOffset;
+        fetchedPages += 1;
         page = await fetchChapterPage(offset);
         for (const chapter of page.chapters) {
           if (!loaded.has(chapter.id)) loaded.set(chapter.id, chapter);
@@ -1024,12 +1056,19 @@ export function OnlineComicReader({
       if (controller.signal.aborted) return;
       setChapters((prev) => {
         const seen = new Set(prev.map((c) => c.id));
+        const seenNumbers = new Set(
+          prev
+            .map((c) => c.chapterNumber?.trim())
+            .filter((n): n is string => Boolean(n))
+        );
         const merged = [...prev];
         for (const ch of res.chapters) {
-          if (!seen.has(ch.id)) {
-            seen.add(ch.id);
-            merged.push(ch);
-          }
+          const chNum = ch.chapterNumber?.trim();
+          if (seen.has(ch.id)) continue;
+          if (chNum && seenNumbers.has(chNum)) continue;
+          seen.add(ch.id);
+          if (chNum) seenNumbers.add(chNum);
+          merged.push(ch);
         }
         return merged;
       });
@@ -1082,10 +1121,19 @@ export function OnlineComicReader({
       setPages(chapterPages);
       setPagesLoading(false);
     };
-    const cached = prefetchedPagesRef.current.get(cacheKey);
-    if (!forceRefresh && cached && cached.length > 0) {
+    const cachedEntry = prefetchedPagesRef.current.get(cacheKey);
+    const cachedFresh =
+      cachedEntry &&
+      cachedEntry.pages.length > 0 &&
+      Date.now() - cachedEntry.fetchedAt < COMIC_PREFETCH_TTL_MS
+        ? cachedEntry.pages
+        : null;
+    if (cachedEntry && !cachedFresh) {
+      prefetchedPagesRef.current.delete(cacheKey);
+    }
+    if (!forceRefresh && cachedFresh) {
       setPagesError(null);
-      showPages(cached);
+      showPages(cachedFresh);
       return;
     }
 
@@ -1107,7 +1155,10 @@ export function OnlineComicReader({
     })
       .then((resolvedPages) => {
         if (cancelled) return;
-        prefetchedPagesRef.current.set(cacheKey, resolvedPages);
+        prefetchedPagesRef.current.set(cacheKey, {
+          pages: resolvedPages,
+          fetchedAt: Date.now(),
+        });
         showPages(resolvedPages);
       })
       .catch((err) => {
@@ -1141,10 +1192,11 @@ export function OnlineComicReader({
       const nextChapter = chapters[activeChapterIdx + 1];
       if (!nextChapter) return;
       const nextKey = `${nextChapter.id}::${prefs.dataSaver ? 'saver' : 'hd'}`;
-      if (
-        prefetchedPagesRef.current.has(nextKey) ||
-        preloadingChapterKeysRef.current.has(nextKey)
-      ) {
+      const existingNext = prefetchedPagesRef.current.get(nextKey);
+      const nextStillFresh =
+        existingNext &&
+        Date.now() - existingNext.fetchedAt < COMIC_PREFETCH_TTL_MS;
+      if (nextStillFresh || preloadingChapterKeysRef.current.has(nextKey)) {
         return;
       }
       preloadingChapterKeysRef.current.add(nextKey);
@@ -1158,7 +1210,10 @@ export function OnlineComicReader({
         signal: controller.signal,
       })
         .then((nextPages) => {
-          prefetchedPagesRef.current.set(nextKey, nextPages);
+          prefetchedPagesRef.current.set(nextKey, {
+            pages: nextPages,
+            fetchedAt: Date.now(),
+          });
           const warmFirstTwo = nextPages
             .slice(0, 2)
             .map((p) => p.src)
@@ -1343,6 +1398,8 @@ export function OnlineComicReader({
       const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
       const offsetY = contentOffset.y;
       scrollOffsetRef.current = offsetY;
+      webtoonContentHeightRef.current = contentSize.height;
+      webtoonViewportHeightRef.current = layoutMeasurement.height;
       const layoutH = layoutMeasurement.height;
       const maxOffset = Math.max(0, contentSize.height - layoutH);
       const scrollTarget = webtoonScrollTargetRef.current;
@@ -1438,7 +1495,18 @@ export function OnlineComicReader({
     }
 
     const timer = setInterval(() => {
-      scrollOffsetRef.current += autoScrollSpeed * 2.2;
+      const contentH = webtoonContentHeightRef.current;
+      const viewportH = webtoonViewportHeightRef.current || height;
+      const maxScroll = contentH > 0 ? Math.max(0, contentH - viewportH) : Number.POSITIVE_INFINITY;
+      if (Number.isFinite(maxScroll) && scrollOffsetRef.current >= maxScroll - 2) {
+        setAutoScrollPaused(true);
+        flashToast('已滚至本话末尾');
+        return;
+      }
+      scrollOffsetRef.current = Math.min(
+        maxScroll,
+        scrollOffsetRef.current + autoScrollSpeed * 2.2
+      );
       webtoonScrollRef.current?.scrollTo({
         y: scrollOffsetRef.current,
         animated: false,
@@ -1523,10 +1591,14 @@ export function OnlineComicReader({
     setTocSearch('');
     setTocRangeKey('all');
     const approxRowH = tocViewMode === 'grid' ? 18 : 50;
-    const targetY = Math.max(0, activeChapterIdx * approxRowH - 80);
+    const visualIdx =
+      tocOrder === 'desc'
+        ? Math.max(0, chapters.length - 1 - activeChapterIdx)
+        : activeChapterIdx;
+    const targetY = Math.max(0, visualIdx * approxRowH - 80);
     tocScrollRef.current?.scrollTo({ y: targetY, animated: true });
     flashToast(`已定位至 ${formatChapterName(activeChapter)}`);
-  }, [activeChapterIdx, activeChapter, tocViewMode, flashToast]);
+  }, [activeChapterIdx, activeChapter, chapters.length, tocOrder, tocViewMode, flashToast]);
 
   const isWeb = Platform.OS === 'web';
   const glass = theme.glass;
@@ -1550,6 +1622,8 @@ export function OnlineComicReader({
           ? 'night'
           : null;
   const webNowrap = isWeb ? ({ whiteSpace: 'nowrap' } as unknown as object) : undefined;
+  const comicBlurTargetRef = useRef<React.ComponentRef<typeof View> | null>(null);
+  const nativeGlassBg = !isWeb ? ({ backgroundColor: 'transparent' } as object) : undefined;
 
   const renderChapterEndBar = () => {
     if (!activeChapter || pages.length === 0) return null;
@@ -1674,13 +1748,17 @@ export function OnlineComicReader({
       );
     }
 
+    const sliderKey = opts.accessibilityLabel;
     return (
       <Pressable
-        onLayout={(event) => setScrubWidth(event.nativeEvent.layout.width)}
+        onLayout={(event) => {
+          sliderWidthsRef.current[sliderKey] = event.nativeEvent.layout.width;
+        }}
         disabled={opts.max <= opts.min}
         onPress={(event) => {
-          if (scrubWidth <= 0) return;
-          const ratio = Math.max(0, Math.min(1, event.nativeEvent.locationX / scrubWidth));
+          const trackW = sliderWidthsRef.current[sliderKey] ?? 0;
+          if (trackW <= 0) return;
+          const ratio = Math.max(0, Math.min(1, event.nativeEvent.locationX / trackW));
           opts.onChange(Math.round(opts.min + ratio * (opts.max - opts.min)));
         }}
         accessibilityRole="adjustable"
@@ -1720,12 +1798,13 @@ export function OnlineComicReader({
             data-reader-theme={prefs.canvasTheme}
             style={[styles.readerRoot, { maxWidth: width, backgroundColor: glass.canvas }]}
           >
-            {/* Full-bleed Comic Reading Stage (flows underneath frosted bars for real acrylic refraction) */}
-            <View
-              style={styles.canvasFlex}
-              accessibilityElementsHidden={Boolean(activePanel)}
-              importantForAccessibility={activePanel ? 'no-hide-descendants' : 'auto'}
-            >
+            {/* Full-bleed Comic Reading Stage wrapped in FrostedBlurTarget for live Android RenderEffect blur */}
+            <FrostedBlurTarget targetRef={comicBlurTargetRef} style={styles.canvasFlex}>
+              <View
+                style={styles.canvasFlex}
+                accessibilityElementsHidden={Boolean(activePanel)}
+                importantForAccessibility={activePanel ? 'no-hide-descendants' : 'auto'}
+              >
               {chaptersLoading ? (
                 <View style={styles.centerStatus}>
                   <ActivityIndicator size="large" color={glass.accent} />
@@ -1778,6 +1857,12 @@ export function OnlineComicReader({
                 <ScrollView
                   ref={webtoonScrollRef}
                   style={styles.canvasFlex}
+                  onLayout={(ev) => {
+                    webtoonViewportHeightRef.current = ev.nativeEvent.layout.height;
+                  }}
+                  onContentSizeChange={(_w, h) => {
+                    webtoonContentHeightRef.current = h;
+                  }}
                   contentContainerStyle={[
                     styles.webtoonScrollContent,
                     {
@@ -1857,37 +1942,6 @@ export function OnlineComicReader({
                     },
                   ]}
                 >
-                  <View
-                    style={styles.pagedImagesRow}
-                    onLayout={(event) => setPagedAreaHeight(Math.round(event.nativeEvent.layout.height))}
-                  >
-                    {currentSpread?.displayOrderIndices.map((pageIdx) => {
-                      const page = pages[pageIdx];
-                      if (!page) return null;
-                      return (
-                        <View
-                          key={`${activeChapter?.id ?? 'ch'}-sp-${pageIdx}`}
-                          style={[
-                            styles.pagedSpreadCell,
-                            currentSpread.displayOrderIndices.length > 1 && styles.pagedSpreadHalf,
-                          ]}
-                        >
-                          <ComicStreamPageImage
-                            page={page}
-                            pageNumber={pageIdx + 1}
-                            variant="paged"
-                            theme={theme}
-                            viewportHeight={pagedAreaHeight || Math.max(1, height - 180)}
-                            containerWidth={width}
-                            current
-                            onImageMeasured={handlePageMeasured}
-                            onRetry={retryActivePages}
-                          />
-                        </View>
-                      );
-                    })}
-                  </View>
-
                   <View pointerEvents="box-none" style={styles.pagedTapOverlay}>
                     <Pressable
                       onPress={() => stepPage(prefs.direction === 'rtl' ? 1 : -1)}
@@ -1909,49 +1963,87 @@ export function OnlineComicReader({
                     />
                   </View>
 
+                  <View
+                    pointerEvents="box-none"
+                    style={styles.pagedImagesRow}
+                    onLayout={(event) => setPagedAreaHeight(Math.round(event.nativeEvent.layout.height))}
+                  >
+                    {currentSpread?.displayOrderIndices.map((pageIdx) => {
+                      const page = pages[pageIdx];
+                      if (!page) return null;
+                      return (
+                        <View
+                          key={`${activeChapter?.id ?? 'ch'}-sp-${pageIdx}`}
+                          pointerEvents="box-none"
+                          style={[
+                            styles.pagedSpreadCell,
+                            currentSpread.displayOrderIndices.length > 1 && styles.pagedSpreadHalf,
+                          ]}
+                        >
+                          <ComicStreamPageImage
+                            page={page}
+                            pageNumber={pageIdx + 1}
+                            variant="paged"
+                            theme={theme}
+                            viewportHeight={pagedAreaHeight || Math.max(1, height - 180)}
+                            containerWidth={width}
+                            current
+                            onImageMeasured={handlePageMeasured}
+                            onRetry={retryActivePages}
+                          />
+                        </View>
+                      );
+                    })}
+                  </View>
+
                   {isAtLastPage ? (
                     <View style={styles.pagedEndBarFloat}>{renderChapterEndBar()}</View>
                   ) : null}
                 </View>
               )}
-            </View>
+              </View>
 
-            {/* Live Brightness Dimmer & Warm Amber Eye-Care Overlays (below chrome/drawers) */}
-            {dimmerOpacity > 0 ? (
-              <View
-                pointerEvents="none"
-                style={[
-                  StyleSheet.absoluteFill,
-                  { zIndex: 14, backgroundColor: `rgba(0, 0, 0, ${dimmerOpacity})` },
-                ]}
-              />
-            ) : null}
-            {eyeCareOpacity > 0 ? (
-              <View
-                pointerEvents="none"
-                style={[
-                  StyleSheet.absoluteFill,
-                  {
-                    zIndex: 15,
-                    backgroundColor: `rgba(255, 174, 72, ${eyeCareOpacity})`,
-                  },
-                  isWeb && ({ mixBlendMode: 'multiply' } as unknown as object),
-                ]}
-              />
-            ) : null}
+              {/* Live Brightness Dimmer & Warm Amber Eye-Care Overlays (inside blur target so drawers blur dimmed comic accurately) */}
+              {dimmerOpacity > 0 ? (
+                <View
+                  pointerEvents="none"
+                  style={[
+                    StyleSheet.absoluteFill,
+                    { zIndex: 14, backgroundColor: `rgba(0, 0, 0, ${dimmerOpacity})` },
+                  ]}
+                />
+              ) : null}
+              {eyeCareOpacity > 0 ? (
+                <View
+                  pointerEvents="none"
+                  style={[
+                    StyleSheet.absoluteFill,
+                    {
+                      zIndex: 15,
+                      backgroundColor: `rgba(255, 174, 72, ${eyeCareOpacity})`,
+                    },
+                    isWeb && ({ mixBlendMode: 'multiply' } as unknown as object),
+                  ]}
+                />
+              ) : null}
+            </FrostedBlurTarget>
 
+            <FrostedBlurTargetContext.Provider value={comicBlurTargetRef}>
             {/* 1. Flush Edge-to-Edge Frosted Top Bar */}
             {chromeVisible ? (
               <View
                 style={[
                   styles.topChrome,
                   getFrostedSurfaceStyle(glass, 'bar', isWeb) as object,
+                  nativeGlassBg,
                   {
                     borderBottomColor: glass.border,
                     paddingTop: topSafePad,
+                    overflow: 'hidden',
                   },
                 ]}
               >
+                <FrostedGlassBackdrop variant={glass.key} kind="bar" webStyleHandled />
                 <FrostedGrainOverlay />
                 <View style={styles.topChromeRow}>
                   <Pressable
@@ -2072,22 +2164,25 @@ export function OnlineComicReader({
                 style={({ pressed }) => [
                   styles.cornerHudPill,
                   getFrostedSurfaceStyle(glass, 'corner', isWeb) as object,
+                  nativeGlassBg,
                   {
                     bottom: bottomSafePad + 14,
                     borderColor: glass.cornerBorder,
+                    overflow: 'hidden',
                   },
                   pressed && styles.pressed,
                 ]}
               >
+                <FrostedGlassBackdrop variant={glass.key} kind="corner" borderRadius={999} webStyleHandled />
                 <Text
                   numberOfLines={1}
-                  style={[styles.cornerHudText, { color: glass.cornerInk }, webNowrap]}
+                  style={[styles.cornerHudText, { color: glass.cornerInk, zIndex: 1 }, webNowrap]}
                 >
                   {activeChapter ? formatChapterName(activeChapter) : book.title}
                   {pages.length > 0 ? ` · ${pagePosition}` : ''}
                 </Text>
-                <Text style={[styles.cornerHudSep, { color: glass.cornerInk }]}>|</Text>
-                <Text style={[styles.cornerHudClock, { color: glass.cornerInk }, webNowrap]}>
+                <Text style={[styles.cornerHudSep, { color: glass.cornerInk, zIndex: 1 }]}>|</Text>
+                <Text style={[styles.cornerHudClock, { color: glass.cornerInk, zIndex: 1 }, webNowrap]}>
                   {clockLabel}
                 </Text>
               </Pressable>
@@ -2106,9 +2201,11 @@ export function OnlineComicReader({
                   style={[
                     styles.autoScrollPill,
                     getFrostedSurfaceStyle(glass, 'pill', isWeb) as object,
-                    { borderColor: glass.border },
+                    nativeGlassBg,
+                    { borderColor: glass.border, overflow: 'hidden' },
                   ]}
                 >
+                  <FrostedGlassBackdrop variant={glass.key} kind="pill" borderRadius={999} webStyleHandled />
                   <FrostedGrainOverlay />
                   <View style={styles.autoScrollLead}>
                     <View
@@ -2215,10 +2312,12 @@ export function OnlineComicReader({
                   style={[
                     styles.toastPill,
                     getFrostedSurfaceStyle(glass, 'pill', isWeb) as object,
-                    { borderColor: glass.border },
+                    nativeGlassBg,
+                    { borderColor: glass.border, overflow: 'hidden' },
                   ]}
                 >
-                  <Text style={[styles.toastText, { color: glass.ink }, webNowrap]}>
+                  <FrostedGlassBackdrop variant={glass.key} kind="pill" borderRadius={999} webStyleHandled />
+                  <Text style={[styles.toastText, { color: glass.ink, zIndex: 1 }, webNowrap]}>
                     {toastMessage}
                   </Text>
                 </View>
@@ -2234,9 +2333,11 @@ export function OnlineComicReader({
                       style={[
                         styles.scrubPreviewCard,
                         getFrostedSurfaceStyle(glass, 'pill', isWeb) as object,
-                        { borderColor: glass.border },
+                        nativeGlassBg,
+                        { borderColor: glass.border, overflow: 'hidden' },
                       ]}
                     >
+                      <FrostedGlassBackdrop variant={glass.key} kind="pill" borderRadius={18} webStyleHandled />
                       <FrostedGrainOverlay />
                       <View
                         style={[
@@ -2265,12 +2366,15 @@ export function OnlineComicReader({
                   style={[
                     styles.bottomChrome,
                     getFrostedSurfaceStyle(glass, 'bottom', isWeb) as object,
+                    nativeGlassBg,
                     {
                       borderTopColor: glass.border,
                       paddingBottom: bottomSafePad + 10,
+                      overflow: 'hidden',
                     },
                   ]}
                 >
+                  <FrostedGlassBackdrop variant={glass.key} kind="bottom" webStyleHandled />
                   <FrostedGrainOverlay />
                   <View style={styles.bottomChromeInner}>
                     {/* Row 1: Chapter Skip + Precision Glass Progress Track + Page Pill */}
@@ -2430,6 +2534,7 @@ export function OnlineComicReader({
                     styles.frostedDrawerSheet,
                     isWide ? styles.frostedDrawerSide : styles.frostedDrawerBottom,
                     getFrostedSurfaceStyle(glass, isWide ? 'sideDrawer' : 'drawer', isWeb) as object,
+                    nativeGlassBg,
                     {
                       borderColor: glass.border,
                       paddingTop: isWide ? topSafePad + 16 : 12,
@@ -2437,6 +2542,14 @@ export function OnlineComicReader({
                     },
                   ]}
                 >
+                  <FrostedGlassBackdrop
+                    variant={glass.key}
+                    kind={isWide ? 'sideDrawer' : 'drawer'}
+                    borderTopLeftRadius={isWide ? 24 : 28}
+                    borderTopRightRadius={isWide ? 0 : 28}
+                    borderBottomLeftRadius={isWide ? 24 : 0}
+                    webStyleHandled
+                  />
                   <FrostedGrainOverlay />
                   {!isWide ? (
                     <View style={[styles.drawerHandle, { backgroundColor: glass.ink }]} />
@@ -2772,6 +2885,7 @@ export function OnlineComicReader({
                     styles.frostedDrawerSheet,
                     isWide ? styles.frostedDrawerSideCompact : styles.frostedDrawerBottomAuto,
                     getFrostedSurfaceStyle(glass, isWide ? 'sideDrawer' : 'drawer', isWeb) as object,
+                    nativeGlassBg,
                     {
                       borderColor: glass.border,
                       paddingTop: isWide ? topSafePad + 16 : 12,
@@ -2779,6 +2893,14 @@ export function OnlineComicReader({
                     },
                   ]}
                 >
+                  <FrostedGlassBackdrop
+                    variant={glass.key}
+                    kind={isWide ? 'sideDrawer' : 'drawer'}
+                    borderTopLeftRadius={isWide ? 24 : 28}
+                    borderTopRightRadius={isWide ? 0 : 28}
+                    borderBottomLeftRadius={isWide ? 24 : 0}
+                    webStyleHandled
+                  />
                   <FrostedGrainOverlay />
                   {!isWide ? (
                     <View style={[styles.drawerHandle, { backgroundColor: glass.ink }]} />
@@ -3004,7 +3126,7 @@ export function OnlineComicReader({
               </View>
             ) : null}
 
-            {/* 7. Frosted Glass Reader Settings Drawer */}
+            {/* 7. Frosted Glass Reader Settings Drawer (outer View hosts real blur; ScrollView scrolls cleanly inside!) */}
             {activePanel === 'settings' ? (
               <View style={[styles.drawerBackdropWrap, isWide && styles.drawerBackdropSide]}>
                 <Pressable
@@ -3013,27 +3135,41 @@ export function OnlineComicReader({
                   accessibilityLabel="收起阅读设置"
                   style={[StyleSheet.absoluteFill, { backgroundColor: glass.backdrop }]}
                 />
-                <ScrollView
+                <View
                   accessibilityViewIsModal
-                  keyboardShouldPersistTaps="handled"
                   style={[
                     styles.frostedDrawerSheet,
+                    styles.settingsDrawerOuter,
                     isWide ? styles.frostedDrawerSideCompact : styles.frostedDrawerBottomAuto,
                     getFrostedSurfaceStyle(glass, isWide ? 'sideDrawer' : 'drawer', isWeb) as object,
+                    nativeGlassBg,
                     { borderColor: glass.border },
                   ]}
-                  contentContainerStyle={[
-                    styles.settingsScrollContent,
-                    {
-                      paddingTop: isWide ? topSafePad + 16 : 12,
-                      paddingBottom: bottomSafePad + 20,
-                    },
-                  ]}
                 >
+                  <FrostedGlassBackdrop
+                    variant={glass.key}
+                    kind={isWide ? 'sideDrawer' : 'drawer'}
+                    borderTopLeftRadius={isWide ? 24 : 28}
+                    borderTopRightRadius={isWide ? 0 : 28}
+                    borderBottomLeftRadius={isWide ? 24 : 0}
+                    webStyleHandled
+                  />
                   <FrostedGrainOverlay />
-                  {!isWide ? (
-                    <View style={[styles.drawerHandle, { backgroundColor: glass.ink }]} />
-                  ) : null}
+                  <ScrollView
+                    style={styles.settingsScrollFlex}
+                    keyboardShouldPersistTaps="handled"
+                    showsVerticalScrollIndicator={false}
+                    contentContainerStyle={[
+                      styles.settingsScrollContent,
+                      {
+                        paddingTop: isWide ? topSafePad + 16 : 12,
+                        paddingBottom: bottomSafePad + 20,
+                      },
+                    ]}
+                  >
+                    {!isWide ? (
+                      <View style={[styles.drawerHandle, { backgroundColor: glass.ink }]} />
+                    ) : null}
 
                   <View style={styles.drawerHeader}>
                     <View style={styles.drawerHeaderCopy}>
@@ -3312,7 +3448,8 @@ export function OnlineComicReader({
                       />
                     </View>
                   </View>
-                </ScrollView>
+                  </ScrollView>
+                </View>
               </View>
             ) : null}
 
@@ -3332,6 +3469,7 @@ export function OnlineComicReader({
                 onClose={() => setActivePanel(null)}
               />
             ) : null}
+            </FrostedBlurTargetContext.Provider>
           </View>
         </View>
       ) : null}
@@ -3425,6 +3563,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
+    zIndex: 8,
   },
   pagedSpreadCell: {
     flex: 1,
@@ -3936,9 +4075,20 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   frostedDrawerSheet: {
+    position: 'relative',
     overflow: 'hidden',
     paddingHorizontal: 16,
     gap: 14,
+  },
+  settingsDrawerOuter: {
+    paddingHorizontal: 0,
+    gap: 0,
+  },
+  settingsScrollFlex: {
+    flexGrow: 0,
+    flexShrink: 1,
+    paddingHorizontal: 16,
+    zIndex: 1,
   },
   frostedDrawerBottom: {
     width: '100%',
