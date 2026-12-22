@@ -26,9 +26,16 @@ import { GOOGLE_CHAT_MODEL } from './content/googleModels';
 import { archiveAbandonedCalls } from './application/archiveVoice';
 import {
   resolveGeminiLiveVoiceIdForScenario,
+  resolveOpenAIRealtimeVoiceForScenario,
 } from './domain/speechFormatting';
-import { liveDestination } from './domain/serviceAddress';
-import type { EndpointConfig } from './domain/types';
+import {
+  isOpenAIRealtimeDirectEndpoint,
+  liveDestination,
+  openAIRealtimeBrokerAccessCodeIssue,
+  openAIRealtimeDirectApiKeyIssue,
+  openAIRealtimeEndpointIssue,
+} from './domain/serviceAddress';
+import { OPENAI_REALTIME_PROVIDER_ID, OPENAI_REALTIME_TRANSPORT, type EndpointConfig } from './domain/types';
 import {
   resolveEndpointVoiceCapabilities,
   resolveVoiceRoutingDecision,
@@ -71,6 +78,7 @@ import {
 
 export { resolveEffectiveTextModelForEndpoint };
 import { NativeAudioBridge } from './infrastructure/voice/nativeAudioBridge';
+import { OpenAIRealtimeVoiceProvider } from './infrastructure/voice/openaiRealtimeVoiceProvider';
 import {
   DEFAULT_TURN_AUDIO_BASE_URL,
   TurnAudioVoiceProvider,
@@ -177,7 +185,7 @@ export function detectRuntimePlatform(): RuntimePlatform {
  */
 export function endpointSupportsVoiceTransport(
   endpoint: EndpointConfig | null | undefined,
-  transport: 'gemini_live' | 'turn_audio'
+  transport: 'gemini_live' | 'turn_audio' | typeof OPENAI_REALTIME_TRANSPORT
 ): boolean {
   if (!endpoint) return false;
   const caps = resolveEndpointVoiceCapabilities(endpoint);
@@ -222,6 +230,7 @@ export function createDefaultVoiceProviderResolver(params: {
       if (storedKey && storedKey.trim().length > 0) {
         voiceKey = storedKey.trim();
       } else if (
+        dedicatedVoiceEndpoint.providerId !== OPENAI_REALTIME_PROVIDER_ID &&
         activeEndpoint &&
         activeEndpoint.id === dedicatedVoiceEndpoint.id &&
         apiKey &&
@@ -258,6 +267,53 @@ export function createDefaultVoiceProviderResolver(params: {
     }
 
     const endpoint = decision.selectedEndpoint;
+
+    if (decision.effectiveTransport === OPENAI_REALTIME_TRANSPORT) {
+      const isDirect = isOpenAIRealtimeDirectEndpoint(endpoint);
+      const credIssue = isDirect
+        ? openAIRealtimeDirectApiKeyIssue(voiceKey ?? '')
+        : openAIRealtimeBrokerAccessCodeIssue(voiceKey ?? '');
+      const issue = openAIRealtimeEndpointIssue(endpoint) ?? credIssue;
+      if (issue) throw new VoiceEndpointMismatchError(issue);
+      if (!params.audioBridge?.playTrackedAudioChunk || !params.audioBridge.interruptPlaybackAndGetFrames ||
+          params.audioBridge.supportsTrackedPcmPlayback === false) {
+        throw new VoiceEndpointMismatchError(
+          params.platform === 'web'
+            ? '当前网页音频桥未就绪，请刷新页面后重试 OpenAI 实时语音。'
+            : '当前 Android 安装包需要更新后才能使用 OpenAI 实时语音。'
+        );
+      }
+      const fetchImpl =
+        !isDirect && params.platform !== 'web'
+          ? (await import('expo/fetch')).fetch
+          : undefined;
+      return {
+        provider: new OpenAIRealtimeVoiceProvider({
+          ...(isDirect
+            ? {
+                direct: true,
+                baseUrl: endpoint.baseUrl,
+                wsBaseUrl: endpoint.wsBaseUrl,
+                model: endpoint.model,
+                apiKey: voiceKey ?? '',
+              }
+            : {
+                brokerUrl: endpoint.baseUrl,
+                accessCode: voiceKey ?? '',
+                model: endpoint.model,
+              }),
+          voice: resolveOpenAIRealtimeVoiceForScenario({
+            preferredVoiceId: prefs.openAIRealtimeVoiceId,
+            autoMatchRoleVoice: prefs.autoMatchRoleVoice === true,
+            scenarioRole,
+            dimension,
+          }),
+          ...(fetchImpl ? { fetchImpl } : {}),
+          interruptPlayback: () => params.audioBridge?.interruptPlaybackAndGetFrames?.() ?? null,
+        }),
+        endpointId: endpoint.id,
+      };
+    }
 
     if (decision.effectiveTransport === 'gemini_live') {
       const destination = liveDestination(endpoint.baseUrl, endpoint.wsBaseUrl);

@@ -1,4 +1,7 @@
 const { once } = require('node:events');
+const https = require('node:https');
+const { Readable } = require('node:stream');
+const zlib = require('node:zlib');
 const { getDefaultConfig } = require('expo/metro-config');
 
 const DEV_OPDS_PROXY_PATH = '/__dev_opds_proxy';
@@ -7,6 +10,159 @@ const MAX_HLS_MANIFEST_BYTES = 4 * 1024 * 1024; // 4 MB HLS .m3u8 播放列表�
 const PROXY_TIMEOUT_MS = 180_000;
 const RATE_LIMIT_HEADERS = ['Retry-After', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Retry-After'];
 const PROXY_EXPOSED_HEADERS = ['Content-Length', 'Content-Range', 'Accept-Ranges', ...RATE_LIMIT_HEADERS].join(', ');
+const HAS_ENV_PROXY = Boolean(
+  process.env.https_proxy ||
+    process.env.HTTPS_PROXY ||
+    process.env.http_proxy ||
+    process.env.HTTP_PROXY ||
+    process.env.all_proxy ||
+    process.env.ALL_PROXY
+);
+const DIRECT_FALLBACK_STATUSES = new Set([403, 502, 503, 520, 521, 522, 523, 524, 525, 526]);
+// 存在系统代理时，主通道首包/响应头等待上限（超时后立刻切到备用直连/代理通道，避免国内源在海外代理上卡死 30s+）
+const PRIMARY_HEADERS_FALLBACK_MS = 6_000;
+// 记忆已确认「系统代理被拦/失败、直连可用」的主机，避免同一书源的后续章节与封面请求重复等待代理超时
+const directPreferredHosts = new Set();
+const MAX_DIRECT_PREFERRED_HOSTS = 200;
+
+function rememberDirectPreferredHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  if (!host) return;
+  if (directPreferredHosts.size >= MAX_DIRECT_PREFERRED_HOSTS && !directPreferredHosts.has(host)) {
+    const oldest = directPreferredHosts.values().next().value;
+    if (oldest) directPreferredHosts.delete(oldest);
+  }
+  directPreferredHosts.add(host);
+}
+
+function createAbortError() {
+  const err = new Error('Aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+/**
+ * 绕过 http_proxy / https_proxy 环境变量发起直连 HTTPS 请求（仅作为系统代理访问国内站点被拦截/失败时的回退）。
+ * 依然经由外部的逐跳 validatePublicHttpsUrl 校验，保持与 fetch 同等 SSRF 安全边界。
+ */
+function directHttpsFetch(targetUrl, headers, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      reject(createAbortError());
+      return;
+    }
+    const parsed = new URL(targetUrl);
+    const reqHeaders = {
+      'Accept-Encoding': 'gzip, deflate, br',
+      ...headers,
+    };
+    const request = https.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || 443,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'GET',
+        headers: reqHeaders,
+      },
+      (incoming) => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        const status = incoming.statusCode || 502;
+        const respHeaders = new Headers();
+        for (const [key, value] of Object.entries(incoming.headers)) {
+          if (value === undefined) continue;
+          if (Array.isArray(value)) {
+            for (const item of value) respHeaders.append(key, item);
+          } else {
+            respHeaders.set(key, String(value));
+          }
+        }
+        const encoding = String(incoming.headers['content-encoding'] || '')
+          .trim()
+          .toLowerCase();
+        let bodyStream = incoming;
+        if (status >= 200 && status !== 204 && status !== 304 && !(status >= 300 && status < 400)) {
+          if (encoding === 'gzip' || encoding === 'x-gzip') {
+            bodyStream = incoming.pipe(zlib.createGunzip());
+          } else if (encoding === 'deflate') {
+            bodyStream = incoming.pipe(zlib.createInflate());
+          } else if (encoding === 'br') {
+            bodyStream = incoming.pipe(zlib.createBrotliDecompress());
+          }
+        }
+        const webBody = Readable.toWeb(bodyStream);
+        resolve({
+          status,
+          ok: status >= 200 && status < 300,
+          url: targetUrl,
+          headers: respHeaders,
+          body: webBody,
+        });
+      }
+    );
+    const onAbort = () => {
+      request.destroy(createAbortError());
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    request.on('error', (err) => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      reject(err);
+    });
+    request.end();
+  });
+}
+
+async function fetchWithSafeRedirects(startUrl, initialHeaders, signal, transportFetch, rejectRedirects) {
+  const headers = { ...initialHeaders };
+  let currentUrl = startUrl;
+  const MAX_REDIRECTS = 5;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    const resp = await transportFetch(currentUrl, headers, signal);
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers.get('location');
+      try {
+        await resp.body?.cancel();
+      } catch {}
+      if (rejectRedirects) {
+        return { ok: false, status: 502, message: 'Unexpected upstream redirect', blocked: true };
+      }
+      if (!location || hop === MAX_REDIRECTS) {
+        return { ok: false, status: 502, message: 'Upstream redirect failed', blocked: false };
+      }
+      let nextResolved;
+      try {
+        nextResolved = new URL(location, currentUrl).toString();
+      } catch {
+        return { ok: false, status: 403, message: 'Redirect target blocked', blocked: true };
+      }
+      const safeNext = validatePublicHttpsUrl(nextResolved);
+      if (!safeNext) {
+        return { ok: false, status: 403, message: 'Redirect target blocked', blocked: true };
+      }
+      // 跨域跳转时自动剥离 Authorization 与 Referer，避免凭据/来源外泄
+      if (safeNext.origin !== new URL(currentUrl).origin) {
+        delete headers.Authorization;
+        delete headers.Referer;
+      }
+      currentUrl = safeNext.toString();
+      continue;
+    }
+    return { ok: true, response: resp, finalUrl: resp.url || currentUrl };
+  }
+  return { ok: false, status: 502, message: 'Upstream fetch failed', blocked: false };
+}
+
+function isSuspiciousProxyRedirect(originHost, finalUrl) {
+  try {
+    const finalHost = new URL(finalUrl).hostname.toLowerCase();
+    const startHost = String(originHost || '').toLowerCase();
+    if (finalHost === startHost) return false;
+    // 部分国内小说站（如 bqquge.org）遇到海外代理 IP 会直接 302 跳转至 google.com
+    return /(?:^|\.)google\.com$/i.test(finalHost) && !/(?:^|\.)google\.com$/i.test(startHost);
+  } catch {
+    return false;
+  }
+}
 
 function isDisallowedProxyHost(hostname) {
   const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
@@ -114,10 +270,12 @@ async function handleDevOpdsProxy(req, res) {
 
   let targetRaw = '';
   let rewriteHls = false;
+  let rejectRedirects = false;
   try {
     const reqUrl = new URL(req.url, 'http://localhost');
     targetRaw = (reqUrl.searchParams.get('url') || '').trim();
     rewriteHls = reqUrl.searchParams.get('rewrite') === 'hls';
+    rejectRedirects = reqUrl.searchParams.get('redirect') === 'error';
   } catch {
     res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Invalid proxy request');
@@ -140,7 +298,8 @@ async function handleDevOpdsProxy(req, res) {
 
   try {
     const upstreamHeaders = {
-      'User-Agent': 'LumiTalk-Dev-BookSource/5.10.1',
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.10.1',
+      Referer: `${parsedTarget.origin}/`,
     };
     if (typeof req.headers.accept === 'string' && req.headers.accept.trim()) {
       upstreamHeaders.Accept = req.headers.accept;
@@ -160,56 +319,102 @@ async function handleDevOpdsProxy(req, res) {
       upstreamHeaders['Accept-Encoding'] = 'identity';
     }
 
-    // 手动逐跳校验重定向落点（最多 5 跳），在发出请求前阻断指向本机/内网的盲 SSRF
-    let currentUrl = parsedTarget.toString();
-    let upstream = null;
-    const MAX_REDIRECTS = 5;
-    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-      const resp = await fetch(currentUrl, {
+    const defaultTransport = (url, headers, signal) =>
+      fetch(url, {
         method: 'GET',
-        headers: upstreamHeaders,
+        headers,
         redirect: 'manual',
-        signal: controller.signal,
+        signal,
       });
-      if (resp.status >= 300 && resp.status < 400) {
-        const location = resp.headers.get('location');
-        try {
-          await resp.body?.cancel();
-        } catch {}
-        if (!location || hop === MAX_REDIRECTS) {
-          res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
-          res.end('Upstream redirect failed');
-          return;
-        }
-        let nextResolved;
-        try {
-          nextResolved = new URL(location, currentUrl).toString();
-        } catch {
-          res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-          res.end('Redirect target blocked');
-          return;
-        }
-        const safeNext = validatePublicHttpsUrl(nextResolved);
-        if (!safeNext) {
-          res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-          res.end('Redirect target blocked');
-          return;
-        }
-        // 跨域跳转时自动剥离 Authorization，避免凭据外泄给第三方跳转域
-        if (safeNext.origin !== new URL(currentUrl).origin) {
-          delete upstreamHeaders.Authorization;
-        }
-        currentUrl = safeNext.toString();
-        continue;
-      }
-      upstream = resp;
-      break;
+
+    const targetHost = parsedTarget.hostname.toLowerCase();
+    const preferDirectFirst = HAS_ENV_PROXY && directPreferredHosts.has(targetHost);
+    const primaryTransport = preferDirectFirst ? directHttpsFetch : defaultTransport;
+    const secondaryTransport = preferDirectFirst ? defaultTransport : directHttpsFetch;
+
+    // 手动逐跳校验重定向落点（最多 5 跳），在发出请求前阻断指向本机/内网的盲 SSRF
+    let result = null;
+    let proxyError = null;
+    let primaryTimeoutHandle = null;
+    let primaryAttemptSignal = controller.signal;
+    const onOuterAbortForPrimary = () => primaryController && primaryController.abort();
+    let primaryController = null;
+    if (HAS_ENV_PROXY) {
+      primaryController = new AbortController();
+      primaryAttemptSignal = primaryController.signal;
+      controller.signal.addEventListener('abort', onOuterAbortForPrimary, { once: true });
+      primaryTimeoutHandle = setTimeout(() => {
+        primaryController.abort();
+      }, PRIMARY_HEADERS_FALLBACK_MS);
     }
-    if (!upstream) {
-      res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Upstream fetch failed');
+    try {
+      result = await fetchWithSafeRedirects(
+        parsedTarget.toString(),
+        upstreamHeaders,
+        primaryAttemptSignal,
+        primaryTransport,
+        rejectRedirects
+      );
+    } catch (err) {
+      proxyError = err;
+    } finally {
+      if (primaryTimeoutHandle) clearTimeout(primaryTimeoutHandle);
+      if (primaryController) {
+        controller.signal.removeEventListener('abort', onOuterAbortForPrimary);
+      }
+    }
+
+    // 当系统代理（如海外节点）访问国内书源出现网络中断、Cloudflare 403/502 或反海外 IP 跳转 google.com 时，自动回退直连 HTTPS（反之亦然）
+    const shouldFallback =
+      HAS_ENV_PROXY &&
+      !controller.signal.aborted &&
+      (proxyError !== null ||
+        (!result?.ok && !result?.blocked) ||
+        (result?.ok &&
+          (DIRECT_FALLBACK_STATUSES.has(result.response.status) ||
+            isSuspiciousProxyRedirect(parsedTarget.hostname, result.finalUrl))));
+
+    if (shouldFallback) {
+      try {
+        const fallbackResult = await fetchWithSafeRedirects(
+          parsedTarget.toString(),
+          upstreamHeaders,
+          controller.signal,
+          secondaryTransport,
+          rejectRedirects
+        );
+        if (fallbackResult.ok && (!result?.ok || fallbackResult.response.ok || !result.response.ok)) {
+          try {
+            await result?.response?.body?.cancel();
+          } catch {}
+          result = fallbackResult;
+          proxyError = null;
+          if (fallbackResult.response.ok) {
+            if (!preferDirectFirst) {
+              rememberDirectPreferredHost(targetHost);
+            } else {
+              directPreferredHosts.delete(targetHost);
+            }
+          }
+        } else if (fallbackResult.ok) {
+          try {
+            await fallbackResult.response.body?.cancel();
+          } catch {}
+        }
+      } catch {
+        // 回退通道也失败则保留原结果或抛出原错误
+      }
+    }
+
+    if (proxyError) throw proxyError;
+    if (!result || !result.ok) {
+      res.writeHead(result?.status || 502, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(result?.message || 'Upstream fetch failed');
       return;
     }
+
+    const upstream = result.response;
+    const currentUrl = result.finalUrl;
 
     // 重定向落点二次校验，防止跳转到本机/内网地址
     const effectiveUpstreamUrl = upstream.url || currentUrl;

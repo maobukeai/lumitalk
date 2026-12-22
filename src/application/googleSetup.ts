@@ -83,7 +83,7 @@ export async function configureGoogle(options: Options, access: Access) {
   try {
     if (choice !== 'text') {
       await access.saveVoice({
-        ...input, id: shared ? undefined : voice?.id,
+        ...input, id: !shared && voice?.providerId === google.id ? voice.id : undefined,
         name: 'Gemini Live', capabilities: [...google.capabilities],
         wsBaseUrl: google.wsBaseUrl, model: google.voiceModel,
         targetChannel: 'gemini_live', alsoActivateForText: false,

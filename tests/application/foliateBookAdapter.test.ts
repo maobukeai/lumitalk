@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   buildSectionXhtml,
@@ -134,6 +136,7 @@ describe('foliateBookAdapter', () => {
     expect(vBook.toc).toHaveLength(2);
     expect(vBook.sections).toHaveLength(2);
     expect(vBook.sections[0]!.size).toBeGreaterThanOrEqual(240);
+    expect(vBook.sections[1]!.loadMarkup()).toBe(buildSectionXhtml(sections[1]!, 2, '换位沟通'));
 
     const resolvedNoFrag = vBook.resolveHref('sec-2');
     expect(resolvedNoFrag?.index).toBe(1);
@@ -151,6 +154,74 @@ describe('foliateBookAdapter', () => {
     expect(vBook.resolveHref('missing-id')).toBeNull();
 
     vBook.destroy();
+  });
+
+  it('supports concurrent preloaded adjacent section Blob URLs and safe eviction/reloading', async () => {
+    const cards = [1, 2, 3].map((i) =>
+      makeSampleCard({
+        id: `sec-${i}`,
+        chapterIndex: i,
+        chapterTitle: `第 ${i} 章`,
+        title: `第 ${i} 节`,
+        rawSourceText: `第 ${i} 节正文内容。`,
+      })
+    );
+    const chapters: FoliateAdapterChapter[] = cards.map((c, idx) => ({
+      chapterId: `ch-${idx + 1}`,
+      chapterIndex: idx + 1,
+      chapterTitle: c.chapterTitle ?? `第 ${idx + 1} 章`,
+      cards: [c],
+    }));
+    const sections: FoliateAdapterSection[] = cards.map((c, idx) => ({
+      card: c,
+      chapter: chapters[idx]!,
+      globalIndex: idx,
+      indexInChapter: 0,
+    }));
+
+    const vBook = buildVirtualFoliateBook({
+      id: 'book-preload',
+      title: '预加载测试书',
+      author: '测试作者',
+      chapters,
+      sections,
+    });
+
+    const url0 = await vBook.sections[0]!.load();
+    const url1 = await vBook.sections[1]!.load();
+    const url2 = await vBook.sections[2]!.load();
+
+    // Adjacent preloaded sections keep distinct, cached Blob URLs simultaneously
+    expect(url0).not.toBe(url1);
+    expect(url1).not.toBe(url2);
+    expect(await vBook.sections[1]!.load()).toBe(url1);
+
+    // Unloading an evicted section does not affect neighboring preloaded URLs
+    vBook.sections[0]!.unload();
+    expect(await vBook.sections[1]!.load()).toBe(url1);
+    expect(await vBook.sections[2]!.load()).toBe(url2);
+
+    // Reloading a previously evicted section cleanly regenerates a fresh Blob URL
+    const reloadedUrl0 = await vBook.sections[0]!.load();
+    expect(reloadedUrl0).toBeTruthy();
+    expect(reloadedUrl0).not.toBe(url0);
+
+    vBook.destroy();
+  });
+
+  it('ships foliate-paginator with multi-slot preloading, live edge peek, and no destructive teardown-before-load', () => {
+    const paginatorPath = resolve(
+      process.cwd(),
+      'public/vendor/foliate-js/paginator.js'
+    );
+    const source = readFileSync(paginatorPath, 'utf8');
+    expect(source).toContain('get preloadedIndices()');
+    expect(source).toContain('#schedulePreload()');
+    expect(source).toContain('#syncPeekDuringDrag()');
+    expect(source).toContain('#activateSlot(');
+    expect(source).toContain('.slot[data-active="true"]');
+    expect(source).toContain('.slot[data-peeking="true"]');
+    expect(source).not.toContain('#createView()');
   });
 });
 

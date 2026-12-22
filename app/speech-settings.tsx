@@ -24,6 +24,7 @@ import {
 import { LocalVoiceHelp } from '../src/components/LocalVoiceHelp';
 import { ScreenShell } from '../src/components/ScreenShell';
 import { GeminiSetupSheet } from '../src/components/GeminiSetupSheet';
+import { OpenAISetupSheet } from '../src/components/OpenAISetupSheet';
 import { VoiceCatalogSheet } from '../src/components/VoiceCatalogSheet';
 import { getAppRuntime } from '../src/bootstrap';
 import { GOOGLE_LIVE_MODEL } from '../src/content/googleModels';
@@ -33,6 +34,7 @@ import {
   TTS_RATE_OPTIONS,
   normalizeTtsRate,
 } from '../src/domain/speechFormatting';
+import { openAIRealtimeEndpointIssue } from '../src/domain/serviceAddress';
 import {
   DEFAULT_FEATURED_LIVE_VOICE,
   FEATURED_LIVE_VOICES,
@@ -43,9 +45,17 @@ import {
 } from '../src/content/voicePalette';
 import {
   GEMINI_LIVE_VOICE_NAMES,
+  OPENAI_REALTIME_PROVIDER_ID,
+  OPENAI_REALTIME_TRANSPORT,
+  OPENAI_REALTIME_VOICE_OPTIONS,
+  getOpenAIRealtimeVoiceLabel,
+  getOpenAIRealtimeVoiceOption,
+  resolveOpenAIRealtimeVoiceId,
   type GeminiLiveVoiceName,
 } from '../src/domain/types';
 import { playLiveVoicePreview } from '../src/infrastructure/voice/geminiVoices';
+import { streamOpenAISpeechNarration } from '../src/infrastructure/voice/openaiNarration';
+import { playNarration, primeNarrationAudio } from '../src/platform/clipPlayer';
 import {
   listAvailableChineseTtsVoices,
   localVoiceTitle,
@@ -56,6 +66,8 @@ import {
 import { useAppStore } from '../src/state/useAppStore';
 
 const LIVE_PREVIEW_FALLBACK_SAMPLE = '你好呀，放轻松，咱们随便聊聊吧。';
+const OPENAI_PREVIEW_SAMPLE = '你好，我是晴语。我们从读一小段开始，慢慢说，慢慢听。';
+const openAIPreviewCache = new Map<string, string>();
 const GREEN = '#10614C';
 const GREEN_SOFT = '#E5F2EC';
 const DAWN = '#C25624';
@@ -128,15 +140,25 @@ export default function SpeechSettingsScreen() {
   const save = useAppStore((st) => st.saveVoicePreferences);
   const autoSpeak = useAppStore((st) => st.toggleVoiceAutoSpeak);
   const voiceEndpoint = useAppStore((st) => st.voiceEndpoint);
-  const ready = useAppStore(
-    (st) => st.hasVoiceApiKey && Boolean(st.voiceEndpoint)
-  );
+  const hasVoiceApiKey = useAppStore((st) => st.hasVoiceApiKey);
   const init = useAppStore((st) => st.initialized);
+  const usesOpenAI = voiceEndpoint?.providerId === OPENAI_REALTIME_PROVIDER_ID;
+  const channel = prefs.channel ?? 'auto';
+  const ready = Boolean(voiceEndpoint && hasVoiceApiKey && (!usesOpenAI || (
+    (Platform.OS === 'web' || Platform.OS === 'android') &&
+    (channel === 'auto' || channel === OPENAI_REALTIME_TRANSPORT) &&
+    !openAIRealtimeEndpointIssue(voiceEndpoint)
+  )));
 
   const voice = prefs.geminiVoiceName ?? DEFAULT_GEMINI_LIVE_VOICE;
   const customVoiceId = prefs.geminiLiveVoiceId?.trim() || null;
-  const activeVoiceId =
-    customVoiceId || (prefs.geminiVoiceName ? voice : DEFAULT_FEATURED_LIVE_VOICE);
+  const openAIVoiceId = resolveOpenAIRealtimeVoiceId(prefs.openAIRealtimeVoiceId);
+  const activeVoiceId = usesOpenAI
+    ? openAIVoiceId
+    : customVoiceId || (prefs.geminiVoiceName ? voice : DEFAULT_FEATURED_LIVE_VOICE);
+  const activeVoiceLabel = usesOpenAI
+    ? getOpenAIRealtimeVoiceLabel(openAIVoiceId)
+    : activeVoiceId;
   const activeLiveModel = voiceEndpoint?.model?.trim() || GOOGLE_LIVE_MODEL;
   const rate = normalizeTtsRate(prefs.ttsRate);
 
@@ -152,7 +174,10 @@ export default function SpeechSettingsScreen() {
   const [error, setError] = useState('');
   const cancelRef = useRef<(() => void) | undefined>(undefined);
 
-  const [selectedKind, , selectedTint] = getVoicePaletteEntry(activeVoiceId);
+  const openAIVoiceOption = getOpenAIRealtimeVoiceOption(openAIVoiceId);
+  const [selectedKind, , selectedTint] = usesOpenAI
+    ? [`OpenAI · ${openAIVoiceOption.tone}`, '', '#F4E7D5']
+    : getVoicePaletteEntry(activeVoiceId);
   const isFeaturedVoice = (FEATURED_LIVE_VOICES as readonly string[]).includes(
     activeVoiceId
   );
@@ -168,7 +193,7 @@ export default function SpeechSettingsScreen() {
     );
   }, []);
 
-  const activeSampleText = sampleForVoice(activeVoiceId);
+  const activeSampleText = usesOpenAI ? OPENAI_PREVIEW_SAMPLE : sampleForVoice(activeVoiceId);
 
   useEffect(() => {
     if (!init && !useAppStore.getState().loading) {
@@ -183,6 +208,10 @@ export default function SpeechSettingsScreen() {
     setPreviewStage('idle');
     setError('');
   }, []);
+
+  useEffect(() => {
+    stopPreview();
+  }, [voiceEndpoint?.id, voiceEndpoint?.updatedAt, channel, ready, stopPreview]);
 
   useFocusEffect(
     useCallback(() => {
@@ -226,14 +255,26 @@ export default function SpeechSettingsScreen() {
     if (!offline) loadOffline();
   };
 
+  const openVoiceSetup = () => {
+    if (ready) {
+      router.push('/settings?section=voice' as Href);
+    } else if (usesOpenAI) {
+      setShowSetup(true);
+    } else if ((Platform.OS === 'web' || Platform.OS === 'android') && !voiceEndpoint) {
+      router.push('/settings?section=voice' as Href);
+    } else {
+      setShowSetup(true);
+    }
+  };
+
   const previewOnlineVoice = (voiceId: string) => {
     if (previewTargetId === voiceId && previewStage !== 'idle' && previewStage !== 'offline') {
       stopPreview();
       return;
     }
     stopPreview();
-    if (!ready) {
-      setShowSetup(true);
+    if (!ready || !voiceEndpoint) {
+      openVoiceSetup();
       return;
     }
     const abort = new AbortController();
@@ -250,6 +291,67 @@ export default function SpeechSettingsScreen() {
       setPreviewStage('idle');
       setError(msg);
     };
+
+    if (usesOpenAI) {
+      primeNarrationAudio();
+      const targetVoice = resolveOpenAIRealtimeVoiceId(voiceId);
+      const cacheKey = `${voiceEndpoint.id}:${voiceEndpoint.updatedAt}:${targetVoice}`;
+      void (async () => {
+        const cached = openAIPreviewCache.get(cacheKey);
+        if (cached) {
+          if (abort.signal.aborted) return;
+          setPreviewStage('playing');
+          await playNarration(cached, 1, abort.signal);
+          if (!abort.signal.aborted) finish();
+          return;
+        }
+
+        setPreviewStage('generating');
+        const nativeFetch =
+          Platform.OS !== 'web' ? (await import('expo/fetch')).fetch : undefined;
+        const pcm = await streamOpenAISpeechNarration(
+          getAppRuntime(),
+          { text: OPENAI_PREVIEW_SAMPLE, localOnly: false, signal: abort.signal },
+          () => {},
+          {
+            expectedEndpointId: voiceEndpoint.id,
+            voice: targetVoice,
+            collectPcm: true,
+            ...(nativeFetch ? { fetchImpl: nativeFetch } : {}),
+            beforeSend: () => {
+              const current = useAppStore.getState();
+              return (
+                !abort.signal.aborted &&
+                current.hasVoiceApiKey &&
+                current.voiceEndpoint?.id === voiceEndpoint.id &&
+                current.voiceEndpoint.updatedAt === voiceEndpoint.updatedAt &&
+                (current.voicePreferences.channel ?? 'auto') === channel
+              );
+            },
+          }
+        );
+        if (abort.signal.aborted) return;
+        if (!pcm) {
+          throw new Error('OpenAI 试听未返回音频，请稍后重试。');
+        }
+        if (openAIPreviewCache.size >= 16) {
+          const oldest = openAIPreviewCache.keys().next().value;
+          if (oldest) openAIPreviewCache.delete(oldest);
+        }
+        openAIPreviewCache.set(cacheKey, pcm);
+        setPreviewStage('playing');
+        await playNarration(pcm, 1, abort.signal);
+        if (!abort.signal.aborted) finish();
+      })().catch((err) => {
+        if (abort.signal.aborted) return;
+        finish(
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : 'OpenAI 试听未能播放，请稍后重试。'
+        );
+      });
+      return;
+    }
 
     void (async () => {
       await playLiveVoicePreview(getAppRuntime(), {
@@ -366,14 +468,8 @@ export default function SpeechSettingsScreen() {
           </Text>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={ready ? '查看语音模型设置' : '连接 Google 语音'}
-            onPress={() => {
-              if (ready) {
-                router.push('/settings?section=voice' as Href);
-              } else {
-                setShowSetup(true);
-              }
-            }}
+            accessibilityLabel={ready ? '查看语音模型设置' : '连接实时语音'}
+            onPress={openVoiceSetup}
             style={({ pressed }) => [
               s.statusPill,
               ready ? s.statusPillReady : s.statusPillIdle,
@@ -400,7 +496,7 @@ export default function SpeechSettingsScreen() {
                 <Text style={s.heroMeta}>
                   当前音色 · {selectedKind}
                 </Text>
-                {!isFeaturedVoice ? (
+                {!usesOpenAI && !isFeaturedVoice ? (
                   <View style={s.sourceChip}>
                     <Text style={s.sourceChipText}>
                       {isClassicVoice ? '经典音色' : '在线库'}
@@ -418,7 +514,7 @@ export default function SpeechSettingsScreen() {
                 numberOfLines={1}
                 style={[s.heroName, compact && { fontSize: 20 }]}
               >
-                {activeVoiceId}
+                {activeVoiceLabel}
               </Text>
             </View>
 
@@ -459,8 +555,60 @@ export default function SpeechSettingsScreen() {
           </View>
         ) : null}
 
+        {usesOpenAI ? (
+          <View style={s.card}>
+            <View style={s.cardHeader}>
+              <View style={s.cardHeaderLeft}>
+                <Text style={s.sectionTitle}>OpenAI 官方音色（共 {OPENAI_REALTIME_VOICE_OPTIONS.length} 款）</Text>
+                <Text style={s.sectionHint}>点击切换 · 新通话自动生效 · 右侧可直接试听</Text>
+              </View>
+            </View>
+            {OPENAI_REALTIME_VOICE_OPTIONS.map(({ id, label, tone, desc }, index) => {
+              const selected = openAIVoiceId === id;
+              const previewing = previewTargetId === id && previewStage !== 'idle';
+              return (
+                <View key={id} style={[s.voiceRow, index > 0 && s.divider, selected && s.voiceRowSelected]}>
+                  <Pressable
+                    accessibilityRole="radio"
+                    accessibilityLabel={`选择 ${label}（${tone}）`}
+                    accessibilityState={{ checked: selected }}
+                    onPress={() => {
+                      if (selected) return;
+                      stopPreview();
+                      update({ openAIRealtimeVoiceId: id });
+                    }}
+                    style={s.voiceLeftTouch}
+                  >
+                    <View style={[s.check, selected && { backgroundColor: GREEN, borderColor: GREEN }]}>
+                      {selected && <CheckIcon size={12} color="#FFFFFF" strokeWidth={2.5} />}
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Text style={[s.rowTitle, selected && s.chosen]}>{label}</Text>
+                        <Text style={s.sectionHint}>{tone}</Text>
+                      </View>
+                      <Text style={s.sectionHint} numberOfLines={1}>{desc}</Text>
+                    </View>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={previewing ? `停止试听 ${label}` : `试听 ${label}`}
+                    onPress={() => previewOnlineVoice(id)}
+                    style={({ pressed }) => [s.inlinePlayBtn, previewing && s.inlinePlayBtnActive, pressed && s.pressed]}
+                  >
+                    {previewing && previewStage !== 'playing' && <ActivityIndicator size={11} color="#FFFFFF" />}
+                    <Text style={[s.inlinePlayText, previewing && s.inlinePlayTextActive]}>
+                      {previewing ? '停止' : '试听'}
+                    </Text>
+                  </Pressable>
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
+
         {/* 一体化选声卡：精选 5 个常用人声（每行直接可试听）+ 官方在线音色库入口 */}
-        <View style={s.card}>
+        {!usesOpenAI ? <View style={s.card}>
           <View style={s.cardHeader}>
             <View style={s.cardHeaderLeft}>
               <Text style={s.sectionTitle}>精选人声</Text>
@@ -643,7 +791,7 @@ export default function SpeechSettingsScreen() {
             </View>
             <ChevronIcon size={14} color={GREEN} />
           </Pressable>
-        </View>
+        </View> : null}
 
         {/* 通话偏好（紧凑开关卡） */}
         <View style={s.card}>
@@ -775,11 +923,21 @@ export default function SpeechSettingsScreen() {
         </View>
 
         <Text style={s.footerNote}>
-          在线试听直接使用当前实时语音模型生成，已听音色本会话缓存秒播，仅消耗少量 API 额度。
+          {usesOpenAI
+            ? '在线试听使用当前 OpenAI 语音服务生成，已听音色本会话缓存秒播，仅消耗少量 API 额度。'
+            : '在线试听直接使用当前实时语音模型生成，已听音色本会话缓存秒播，仅消耗少量 API 额度。'}
         </Text>
 
         <GeminiSetupSheet
-          visible={showSetup}
+          visible={showSetup && !usesOpenAI}
+          onClose={() => setShowSetup(false)}
+          onAdvanced={() => {
+            setShowSetup(false);
+            router.push('/settings?section=voice' as Href);
+          }}
+        />
+        <OpenAISetupSheet
+          visible={showSetup && usesOpenAI}
           onClose={() => setShowSetup(false)}
           onAdvanced={() => {
             setShowSetup(false);
@@ -787,7 +945,7 @@ export default function SpeechSettingsScreen() {
           }}
         />
         <VoiceCatalogSheet
-          visible={showCatalog}
+          visible={showCatalog && !usesOpenAI}
           onClose={() => setShowCatalog(false)}
           currentVoiceId={activeVoiceId}
           activeModelName={activeLiveModel}

@@ -4,6 +4,7 @@ import type {
   EnhancedBookChapterSummary,
   EnhancedBookShelfItem,
 } from '../../domain/libraryEngine';
+import type { WebnovelDirectory } from '../../domain/webnovelDirectory';
 import type {
   ReaderFontFamilyPreset,
   ReaderLineHeightPreset,
@@ -29,6 +30,15 @@ export interface WeReadSearchLocateState {
   readonly hitIndex: number;
 }
 
+export interface WeReadWebnovelContinuation {
+  readonly loadedChapters: number;
+  readonly totalChapters: number | null;
+  readonly hasMore: boolean;
+  readonly loading: boolean;
+  readonly error: string | null;
+  readonly onLoadMore: () => void;
+}
+
 export interface WeReadFoliateReaderProps {
   readonly book: EnhancedBookShelfItem;
   readonly flatSections: readonly WeReadFlatSection[];
@@ -45,6 +55,10 @@ export interface WeReadFoliateReaderProps {
   readonly audiobookOpen: boolean;
   readonly audiobookParagraphIndex: number;
   readonly audiobookSpeaking: boolean;
+  /** 递增该序号以主动把视口滚回当前朗读段落（用于「回到朗读处」） */
+  readonly locateSpeakingNonce?: number;
+  /** 是否有上层弹窗打开（打开时屏蔽键盘翻页快捷键，防止穿透） */
+  readonly modalOpen?: boolean;
   readonly searchLocate: WeReadSearchLocateState | null;
   readonly initialTocOpen?: boolean;
   readonly canRefineChapter: boolean;
@@ -58,6 +72,10 @@ export interface WeReadFoliateReaderProps {
     section: WeReadFlatSection,
     markPreviousCardId?: string | null
   ) => void;
+  /** 同步当前页面最上方可见的正文段落索引，供点「朗读」时从当前正在看的页面起读 */
+  readonly onVisibleParagraphChange?: (cardId: string, paragraphIndex: number) => void;
+  /** 汇报当前朗读段落是否仍在屏幕可见区内（false 时提示「回到朗读处」） */
+  readonly onSpeakingVisibilityChange?: (inView: boolean) => void;
   readonly onSetFontSize: (size: number) => void;
   readonly onSetLineHeight: (preset: ReaderLineHeightPreset) => void;
   readonly onSetFontFamily: (preset: ReaderFontFamilyPreset) => void;
@@ -67,6 +85,7 @@ export interface WeReadFoliateReaderProps {
   readonly onStepSearchHit: (delta: -1 | 1) => void;
   readonly onClearSearchLocate: () => void;
   readonly onToggleAudiobook: () => void;
+  readonly onJumpToAudiobookParagraph?: (paragraphIndex: number) => void;
   readonly onAskAi: (passage: string, paraIdx: number | null) => void;
   readonly onPractice: (passage?: string, paraIdx?: number | null) => void;
   readonly onSaveHighlightNote: (input: {
@@ -89,6 +108,13 @@ export interface WeReadFoliateReaderProps {
   readonly onOpenQuiz: () => void;
   readonly onMarkSectionRead: () => void;
   readonly onShowToast: (msg: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
+  readonly webnovelContinuation?: WeReadWebnovelContinuation | null;
+  /** 在线 TXT 网文的完整章节目录（仅元数据）；未提供时目录只列已载入章节 */
+  readonly webnovelDirectory?: WebnovelDirectory | null;
+  /** 正在按目录懒加载的章节序号（1-based），用于高亮“加载中” */
+  readonly webnovelPendingChapterIndex?: number | null;
+  /** 点击目录中尚未载入的章节：按批懒加载并跳转 */
+  readonly onOpenWebnovelChapter?: (chapterIndex: number) => void;
 }
 
 /**

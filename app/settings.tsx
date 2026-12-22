@@ -1,5 +1,6 @@
 import { summarizeValidatedBackup } from '../src/application/settingsUseCases';
-import { getCuratedVideoQuality, getVideoSourceAccess } from '../src/application/videoSourceAccess';
+import { checkOpenAIRealtimeConnection } from '../src/infrastructure/voice/openaiRealtimeTransport';
+import { getCuratedVideoQuality, getVideoSourceAccess, hasPlayableVideoItems } from '../src/application/videoSourceAccess';
 import { fetchVideoSourceCatalog } from '../src/infrastructure/video/m3uPlaylistClient';
 import { hasCallContent, countVoiceSessionAudios } from '../src/domain/practiceHistory';
 import { DataPrivacy } from '../src/components/DataPrivacy';
@@ -20,12 +21,22 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { liveDestination, serviceAddressIssue } from '../src/domain/serviceAddress';
+import {
+  isOpenAIRealtimeDirectEndpoint,
+  liveDestination,
+  openAIRealtimeBrokerAddressIssue,
+  openAIRealtimeDirectAddressIssue,
+  openAIRealtimeDirectApiKeyIssue,
+  openAIRealtimeModelIssue,
+  serviceAddressIssue,
+} from '../src/domain/serviceAddress';
 import { GeminiSetupSheet, GoogleServiceNotice, checkLiveConnection } from '../src/components/GeminiSetupSheet';
+import { OpenAISetupSheet, OpenAIServiceNotice } from '../src/components/OpenAISetupSheet';
 import { ModelPickerSheet } from '../src/components/ModelPickerSheet';
 import { VoiceOrbStyleSheet, VOICE_ORB_STYLE_LABELS } from '../src/components/VoiceOrbStyleSheet';
 import { getAppRuntime, resolveEnvDefaultBookSource } from '../src/bootstrap';
 import { isGoogleVoiceEndpoint } from '../src/infrastructure/voice/googleNarration';
+import { openAIAndroidCheckEnabled } from '../src/platform/openAIAndroidCheckEnabled';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import type { ExportBackupResult } from '../src/application';
 import {
@@ -63,6 +74,15 @@ import {
   normalizeTtsRate,
 } from '../src/domain/speechFormatting';
 import { getVoicePaletteEntry } from '../src/content/voicePalette';
+import {
+  OPENAI_OFFICIAL_BASE_URL,
+  OPENAI_REALTIME_MODEL,
+  OPENAI_REALTIME_MODEL_OPTIONS,
+  OPENAI_REALTIME_PROVIDER_ID,
+  OPENAI_REALTIME_TRANSPORT,
+  getOpenAIRealtimeVoiceLabel,
+  getOpenAIRealtimeVoiceOption,
+} from '../src/domain/types';
 import type {
   BackupSnapshot,
   BookSourceAuthType,
@@ -81,6 +101,8 @@ import {
   type CuratedSourcePreset,
 } from '../src/content/curatedBookSources';
 import { SourceMarketFilters, type SourceMarketFilter } from '../src/components/store/SourceMarketFilters';
+import { PremiumSourceBadge, usePremiumSourcePulse } from '../src/components/store/PremiumSourceBadge';
+import { isChapterLimitedNovelCatalogUrl } from '../src/infrastructure/bookSource/mainlandNovelSources';
 import {
   LEGACY_BACKUP_READING_STATE_WARNING,
   USER_INTEREST_OPTIONS,
@@ -94,6 +116,12 @@ import { colors, typography } from '../src/theme/tokens';
 const GEMINI_LIVE_TEMPLATE: AIProviderTemplate =
   AI_PROVIDER_TEMPLATES.find((p) => p.id === 'gemini-live') ??
   AI_PROVIDER_TEMPLATES[0]!;
+
+const REALTIME_VOICE_PROVIDERS = [
+  { id: 'google', label: 'Google Gemini Live' },
+  { id: 'openai', label: 'OpenAI Realtime' },
+] as const;
+type RealtimeVoiceProvider = (typeof REALTIME_VOICE_PROVIDERS)[number]['id'];
 
 const PINE_GREEN = '#1E5A43';
 const PINE_DARK = '#164634';
@@ -455,6 +483,7 @@ export default function SettingsScreen(): React.JSX.Element {
   }>();
   const tab = section === 'books' ? 2 : section === 'data' ? 3 : section === 'text' ? 1 : 0;
   const [setup, setSetup] = useState(false);
+  const [openAISetup, setOpenAISetup] = useState(false);
   const [orbStyleOpen, setOrbStyleOpen] = useState(false);
   const [advanced, setAdvanced] = useState(false);
   const [confirmVoice, setConfirmVoice] = useState(false);
@@ -474,6 +503,7 @@ export default function SettingsScreen(): React.JSX.Element {
   const activeEndpointHasApiKey = useAppStore((s) => s.activeEndpointHasApiKey);
   const voiceEndpoint = useAppStore((s) => s.voiceEndpoint);
   const hasVoiceApiKey = useAppStore((s) => s.hasVoiceApiKey);
+  const openAIEndpoint = voiceEndpoint?.providerId === OPENAI_REALTIME_PROVIDER_ID ? voiceEndpoint : null;
   const channelDiagnostics = useAppStore((s) => s.channelDiagnostics);
   const voicePreferences = useAppStore((s) => s.voicePreferences);
   const voiceOrbStyle = useAppStore((s) => s.voiceOrbStyle);
@@ -576,12 +606,22 @@ export default function SettingsScreen(): React.JSX.Element {
   const [showVoiceKey, setShowVoiceKey] = useState<boolean>(false);
   const [savingVoice, setSavingVoice] = useState<boolean>(false);
   const [removingVoice, setRemovingVoice] = useState<boolean>(false);
+  const [voiceProviderChoice, setVoiceProviderChoice] = useState<RealtimeVoiceProvider | null>(null);
+  const [openAIConnModeChoice, setOpenAIConnModeChoice] = useState<'direct' | 'broker' | null>(null);
+  const [openAIDirectBaseDraft, setOpenAIDirectBaseDraft] = useState<string | null>(null);
+  const [openAIDirectWsDraft, setOpenAIDirectWsDraft] = useState<string | null>(null);
+  const [openAIDirectModelDraft, setOpenAIDirectModelDraft] = useState<string | null>(null);
+  const [openAIDirectKey, setOpenAIDirectKey] = useState('');
+  const [showOpenAIDirectKey, setShowOpenAIDirectKey] = useState(false);
+  const [openAIBrokerDraft, setOpenAIBrokerDraft] = useState<string | null>(null);
+  const [openAIAccessCode, setOpenAIAccessCode] = useState('');
+  const [openAIStatus, setOpenAIStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [modelPickerTarget, setModelPickerTarget] = useState<
-    'voice_quick' | 'voice_form' | 'text_form' | null
+    'voice_quick' | 'voice_form' | 'openai_direct_form' | 'text_form' | null
   >(null);
 
   // 板块 3：私有在线书源管理表单与交互状态（支持书籍 / 漫画 / 影视主源分区）
-  const requestedSourceKind = sourceTab === 'comic' || sourceTab === 'video' || sourceTab === 'book' ? sourceTab : null;
+  const requestedSourceKind = sourceTab === 'comic' || sourceTab === 'video' || sourceTab === 'drama' || sourceTab === 'book' ? sourceTab : null;
   const [sourceMediaTab, setSourceMediaTab] =
     useState<BookSourceMediaKind>(requestedSourceKind ?? 'book');
   const [presetCategoryFilter, setPresetCategoryFilter] = useState<SourceMarketFilter>('all');
@@ -605,13 +645,14 @@ export default function SettingsScreen(): React.JSX.Element {
   }, [requestedSourceKind, market]);
   const [customSourceFormOpen, setCustomSourceFormOpen] = useState<boolean>(false);
   const [addingPresetId, setAddingPresetId] = useState<string | null>(null);
+  const [batchAddingMarket, setBatchAddingMarket] = useState<{ done: number; total: number } | null>(null);
   const [editingBookSourceId, setEditingBookSourceId] = useState<string | null>(
     null
   );
   const [bookSourceName, setBookSourceName] = useState<string>('');
   const [bookSourceUrl, setBookSourceUrl] = useState<string>('');
   const [bookSourceAuthType, setBookSourceAuthType] =
-    useState<BookSourceAuthType>(sourceTab === 'video' ? 'none' : 'bearer');
+    useState<BookSourceAuthType>(sourceTab === 'video' || sourceTab === 'drama' ? 'none' : 'bearer');
   const [bookSourceUsername, setBookSourceUsername] = useState<string>('');
   const [bookSourceSecretDraft, setBookSourceSecretDraft] =
     useState<string>('');
@@ -771,7 +812,7 @@ export default function SettingsScreen(): React.JSX.Element {
 
   // 载入已保存的独立语音端点 voiceEndpoint
   useEffect(() => {
-    if (!voiceEndpoint) return;
+    if (!voiceEndpoint || voiceEndpoint.providerId === OPENAI_REALTIME_PROVIDER_ID) return;
     setVoiceProviderId(voiceEndpoint.providerId);
     setVoiceEndpointName(voiceEndpoint.name);
     setVoiceBaseUrl(voiceEndpoint.baseUrl);
@@ -799,6 +840,7 @@ export default function SettingsScreen(): React.JSX.Element {
 
   const isEditingSavedVoiceEndpoint =
     voiceEndpoint !== null &&
+    openAIEndpoint === null &&
     voiceEndpoint.baseUrl === voiceBaseUrl.trim() &&
     voiceEndpoint.model === voiceModelName.trim() &&
     (voiceEndpoint.wsBaseUrl ?? '') === voiceWsBaseUrl.trim();
@@ -836,6 +878,7 @@ export default function SettingsScreen(): React.JSX.Element {
   );
   const canReuseVoiceHostKey = Boolean(
     voiceEndpoint &&
+      !openAIEndpoint &&
       hasVoiceApiKey &&
       !voiceApiKeyDraft.trim() &&
       voiceEndpoint.providerId === (voiceProviderId || GEMINI_LIVE_TEMPLATE.id) &&
@@ -917,11 +960,249 @@ export default function SettingsScreen(): React.JSX.Element {
   };
 
   const configured = Boolean(hasVoiceApiKey && voiceEndpoint);
-  const googleReady = configured && isGoogleVoiceEndpoint(voiceEndpoint);
+  const officialGoogleVoiceEndpoint = Boolean(isGoogleVoiceEndpoint(voiceEndpoint));
+  const googleReady = configured && officialGoogleVoiceEndpoint;
+  const openAIReady = Boolean(configured && openAIEndpoint);
+  const activeOpenAIHost = useMemo(() => {
+    if (!openAIEndpoint) return '';
+    try {
+      return new URL(openAIEndpoint.wsBaseUrl?.trim() || openAIEndpoint.baseUrl.trim()).host;
+    } catch {
+      return '';
+    }
+  }, [openAIEndpoint]);
+  const selectedVoiceProvider = voiceProviderChoice ?? (openAIEndpoint ? 'openai' : 'google');
+  const openAIAvailable = Platform.OS === 'web' || Platform.OS === 'android';
+  const openAIEndpointIsDirect = Boolean(openAIEndpoint && isOpenAIRealtimeDirectEndpoint(openAIEndpoint));
+  const openAIConnMode: 'direct' | 'broker' =
+    openAIConnModeChoice ?? (openAIEndpoint ? (openAIEndpointIsDirect ? 'direct' : 'broker') : 'direct');
+  const openAIDirectBaseUrl =
+    openAIDirectBaseDraft ??
+    (openAIEndpointIsDirect ? openAIEndpoint?.baseUrl : undefined) ??
+    OPENAI_OFFICIAL_BASE_URL;
+  const openAIDirectWsUrl =
+    openAIDirectWsDraft ??
+    (openAIEndpointIsDirect ? (openAIEndpoint?.wsBaseUrl ?? '') : '');
+  const openAIDirectModel =
+    openAIDirectModelDraft ??
+    (openAIEndpointIsDirect ? openAIEndpoint?.model : undefined) ??
+    OPENAI_REALTIME_MODEL;
+  const canReuseOpenAIDirectKey = Boolean(
+    openAIEndpoint &&
+      openAIEndpointIsDirect &&
+      hasVoiceApiKey &&
+      openAIDirectBaseUrl.trim() === openAIEndpoint.baseUrl.trim() &&
+      openAIDirectWsUrl.trim() === (openAIEndpoint.wsBaseUrl ?? '').trim()
+  );
+  const openAIBrokerUrl =
+    openAIBrokerDraft ?? (!openAIEndpointIsDirect ? openAIEndpoint?.baseUrl : undefined) ?? '';
+  const canReuseOpenAIAccessCode = Boolean(
+    openAIEndpoint &&
+      !openAIEndpointIsDirect &&
+      hasVoiceApiKey &&
+      openAIBrokerUrl.trim() === openAIEndpoint.baseUrl.trim()
+  );
+  const voiceBusy = checking || savingVoice || removingVoice;
   const voiceDestination = liveDestination(voiceBaseUrl, voiceWsBaseUrl);
-  const activeVoiceDestination = voiceEndpoint
+  const activeVoiceDestination = voiceEndpoint && !openAIEndpoint
     ? liveDestination(voiceEndpoint.baseUrl, voiceEndpoint.wsBaseUrl)
     : null;
+
+  const selectVoiceProvider = (provider: RealtimeVoiceProvider) => {
+    if (provider === selectedVoiceProvider) return;
+    setVoiceProviderChoice(provider);
+    setAdvanced(false);
+    setVoiceApiKeyDraft('');
+    setShowVoiceKey(false);
+    setOpenAIAccessCode('');
+    setOpenAIDirectKey('');
+    setShowOpenAIDirectKey(false);
+    setOpenAIStatus(null);
+  };
+
+  const checkOpenAIConnection = async () => {
+    if (!openAIAvailable || voiceBusy || probeRef.current) return;
+    const isDirectMode = openAIConnMode === 'direct';
+    const abort = new AbortController();
+    probeRef.current = abort;
+    setOpenAIStatus(null);
+    setChecking(true);
+    try {
+      if (isDirectMode) {
+        const cleanBase = openAIDirectBaseUrl.trim() || OPENAI_OFFICIAL_BASE_URL;
+        const cleanWs = openAIDirectWsUrl.trim();
+        const cleanModel = openAIDirectModel.trim() || OPENAI_REALTIME_MODEL;
+        const addrIssue = openAIRealtimeDirectAddressIssue(cleanBase, cleanWs || undefined);
+        if (addrIssue) {
+          setOpenAIStatus({ ok: false, message: addrIssue });
+          return;
+        }
+        const modelIssue = openAIRealtimeModelIssue(cleanModel);
+        if (modelIssue) {
+          setOpenAIStatus({ ok: false, message: modelIssue });
+          return;
+        }
+        const enteredKey = openAIDirectKey.trim();
+        const resolvedKey =
+          enteredKey ||
+          (canReuseOpenAIDirectKey && openAIEndpoint
+            ? await getAppRuntime().secretStore.getApiKey(openAIEndpoint.id)
+            : null);
+        if (abort.signal.aborted) return;
+        if (!resolvedKey) {
+          setOpenAIStatus({ ok: false, message: '请输入 OpenAI API 密钥或中转站密钥。' });
+          return;
+        }
+        const keyIssue = openAIRealtimeDirectApiKeyIssue(resolvedKey);
+        if (keyIssue) {
+          setOpenAIStatus({ ok: false, message: keyIssue });
+          return;
+        }
+        try {
+          await checkOpenAIRealtimeConnection({
+            direct: true,
+            baseUrl: cleanBase,
+            ...(cleanWs ? { wsBaseUrl: cleanWs } : {}),
+            model: cleanModel,
+            apiKey: resolvedKey,
+            signal: abort.signal,
+          });
+        } catch (error) {
+          if (!abort.signal.aborted) {
+            setOpenAIStatus({
+              ok: false,
+              message:
+                error instanceof Error
+                  ? error.message
+                  : 'OpenAI Realtime 连接检查失败，请检查密钥、网络与模型权限。',
+            });
+          }
+          return;
+        }
+        if (abort.signal.aborted) return;
+        const live = useAppStore.getState().voiceEndpoint;
+        if (live?.id !== voiceEndpoint?.id || live?.updatedAt !== voiceEndpoint?.updatedAt) {
+          setOpenAIStatus({ ok: false, message: '语音服务已更新，请确认配置后重试。' });
+          return;
+        }
+        const needsSave =
+          Boolean(enteredKey) ||
+          !openAIEndpoint ||
+          !openAIEndpointIsDirect ||
+          openAIEndpoint.baseUrl.trim() !== cleanBase ||
+          (openAIEndpoint.wsBaseUrl ?? '').trim() !== cleanWs ||
+          openAIEndpoint.model.trim() !== cleanModel;
+        if (needsSave) {
+          setSavingVoice(true);
+          await saveVoiceEndpoint({
+            id: openAIEndpoint?.id,
+            providerId: OPENAI_REALTIME_PROVIDER_ID,
+            name: 'OpenAI Realtime',
+            baseUrl: cleanBase,
+            ...(cleanWs ? { wsBaseUrl: cleanWs } : {}),
+            model: cleanModel,
+            requiresApiKey: true,
+            capabilities: [OPENAI_REALTIME_TRANSPORT],
+            targetChannel: OPENAI_REALTIME_TRANSPORT,
+            apiKey: resolvedKey,
+            alsoActivateForText: false,
+          });
+        }
+        if (!abort.signal.aborted) {
+          setOpenAIDirectBaseDraft(null);
+          setOpenAIDirectWsDraft(null);
+          setOpenAIDirectModelDraft(null);
+          setOpenAIDirectKey('');
+          setOpenAIStatus({
+            ok: true,
+            message: needsSave
+              ? `OpenAI Realtime（${cleanModel}）已连通并设为当前语音服务。`
+              : `OpenAI Realtime（${cleanModel}）连接正常。`,
+          });
+        }
+        return;
+      }
+
+      const brokerUrl = openAIBrokerUrl.trim();
+      const issue = openAIRealtimeBrokerAddressIssue(brokerUrl);
+      if (issue) {
+        setOpenAIStatus({ ok: false, message: issue });
+        return;
+      }
+      const enteredAccessCode = openAIAccessCode.trim();
+      const accessCode = enteredAccessCode || (canReuseOpenAIAccessCode && openAIEndpoint
+        ? await getAppRuntime().secretStore.getApiKey(openAIEndpoint.id)
+        : null);
+      if (abort.signal.aborted) return;
+      if (!accessCode) {
+        setOpenAIStatus({ ok: false, message: '请输入自建服务的访问码。' });
+        return;
+      }
+      try {
+        const fetchImpl = Platform.OS !== 'web' ? (await import('expo/fetch')).fetch : undefined;
+        await checkOpenAIRealtimeConnection({
+          brokerUrl,
+          accessCode,
+          ...(fetchImpl ? { fetchImpl } : {}),
+          signal: abort.signal,
+        });
+      } catch (error) {
+        if (!abort.signal.aborted) {
+          setOpenAIStatus({ ok: false, message: error instanceof Error ? error.message : 'OpenAI 连接检查失败。' });
+        }
+        return;
+      }
+      if (abort.signal.aborted) return;
+      const live = useAppStore.getState().voiceEndpoint;
+      if (live?.id !== voiceEndpoint?.id || live?.updatedAt !== voiceEndpoint?.updatedAt) {
+        setOpenAIStatus({ ok: false, message: '语音服务已更新，请确认配置后重试。' });
+        return;
+      }
+      if (enteredAccessCode || !openAIEndpoint || openAIEndpointIsDirect) {
+        setSavingVoice(true);
+        await saveVoiceEndpoint({
+          id: openAIEndpoint?.id,
+          providerId: OPENAI_REALTIME_PROVIDER_ID,
+          name: 'OpenAI Realtime',
+          baseUrl: new URL(brokerUrl).origin,
+          model: OPENAI_REALTIME_MODEL,
+          requiresApiKey: true,
+          capabilities: [OPENAI_REALTIME_TRANSPORT],
+          targetChannel: OPENAI_REALTIME_TRANSPORT,
+          apiKey: accessCode,
+          alsoActivateForText: false,
+        });
+      }
+      if (!abort.signal.aborted) {
+        setOpenAIBrokerDraft(null);
+        setOpenAIAccessCode('');
+        setOpenAIStatus({
+          ok: true,
+          message:
+            enteredAccessCode || !openAIEndpoint || openAIEndpointIsDirect
+              ? 'OpenAI 凭证服务已连接并设为当前语音服务。'
+              : 'OpenAI 连接正常。',
+        });
+      }
+    } catch (err) {
+      if (!abort.signal.aborted) {
+        setOpenAIStatus({
+          ok: false,
+          message:
+            err instanceof Error && err.message.trim()
+              ? err.message
+              : '未能完成 OpenAI 设置，请检查配置后重试。',
+        });
+      }
+    } finally {
+      if (probeRef.current === abort) {
+        probeRef.current = null;
+        setChecking(false);
+        setSavingVoice(false);
+      }
+    }
+  };
+
   const probeConnection = async () => {
     if (probeRef.current || !voiceEndpoint || !googleReady) return;
     const abort = probeRef.current = new AbortController();
@@ -933,6 +1214,51 @@ export default function SettingsScreen(): React.JSX.Element {
       if (!abort.signal.aborted) showToast('Google 语音连接正常', 'success');
     } catch {
       if (!abort.signal.aborted) showToast('连接失败，请检查网络、密钥与模型权限。', 'error');
+    } finally {
+      if (probeRef.current === abort) {
+        probeRef.current = null;
+        setChecking(false);
+      }
+    }
+  };
+
+  const probeOpenAIConnection = async () => {
+    if (probeRef.current || !openAIEndpoint || !openAIReady) return;
+    const abort = (probeRef.current = new AbortController());
+    setChecking(true);
+    try {
+      const secret = await getAppRuntime().secretStore.getApiKey(openAIEndpoint.id);
+      if (!secret || abort.signal.aborted) return;
+      const fetchImpl = Platform.OS !== 'web' ? (await import('expo/fetch')).fetch : undefined;
+      if (openAIEndpointIsDirect) {
+        await checkOpenAIRealtimeConnection({
+          direct: true,
+          baseUrl: openAIEndpoint.baseUrl.trim() || OPENAI_OFFICIAL_BASE_URL,
+          wsBaseUrl: openAIEndpoint.wsBaseUrl?.trim() || undefined,
+          model: openAIEndpoint.model.trim() || OPENAI_REALTIME_MODEL,
+          apiKey: secret,
+          voice: voicePreferences.openAIRealtimeVoiceId ?? undefined,
+          ...(fetchImpl ? { fetchImpl } : {}),
+          signal: abort.signal,
+        });
+      } else {
+        await checkOpenAIRealtimeConnection({
+          brokerUrl: openAIEndpoint.baseUrl.trim(),
+          accessCode: secret,
+          ...(fetchImpl ? { fetchImpl } : {}),
+          signal: abort.signal,
+        });
+      }
+      if (!abort.signal.aborted) showToast('OpenAI 语音连接正常', 'success');
+    } catch (error) {
+      if (!abort.signal.aborted) {
+        showToast(
+          error instanceof Error && error.message.trim()
+            ? error.message.trim()
+            : 'OpenAI 连接失败，请检查网络、密钥与模型权限。',
+          'error'
+        );
+      }
     } finally {
       if (probeRef.current === abort) {
         probeRef.current = null;
@@ -966,6 +1292,21 @@ export default function SettingsScreen(): React.JSX.Element {
     setModelPickerTarget('voice_form');
   };
 
+  const openOpenAIDirectModelPicker = () => {
+    const cleanBase = openAIDirectBaseUrl.trim() || OPENAI_OFFICIAL_BASE_URL;
+    const cleanWs = openAIDirectWsUrl.trim();
+    const issue = openAIRealtimeDirectAddressIssue(cleanBase, cleanWs || undefined);
+    if (issue) {
+      showToast(issue, 'warning');
+      return;
+    }
+    if (!canReuseOpenAIDirectKey && !openAIDirectKey.trim()) {
+      showToast('请先填写 OpenAI API 密钥后再获取可用模型。', 'warning');
+      return;
+    }
+    setModelPickerTarget('openai_direct_form');
+  };
+
   const openTextFormModelPicker = () => {
     const cleanUrl = baseUrl.trim();
     const draftKey = apiKeyDraft.trim();
@@ -990,9 +1331,11 @@ export default function SettingsScreen(): React.JSX.Element {
       ? Boolean(voiceEndpoint)
       : modelPickerTarget === 'voice_form'
         ? Boolean(canReuseVoiceHostKey && voiceEndpoint)
-        : modelPickerTarget === 'text_form'
-          ? Boolean(canReuseTextHostKey && activeEndpoint)
-          : false;
+        : modelPickerTarget === 'openai_direct_form'
+          ? Boolean(canReuseOpenAIDirectKey && openAIEndpoint)
+          : modelPickerTarget === 'text_form'
+            ? Boolean(canReuseTextHostKey && activeEndpoint)
+            : false;
 
   const modelPickerHost = useMemo(() => {
     const rawUrl =
@@ -1000,15 +1343,17 @@ export default function SettingsScreen(): React.JSX.Element {
         ? voiceEndpoint?.baseUrl ?? ''
         : modelPickerTarget === 'voice_form'
           ? voiceBaseUrl
-          : modelPickerTarget === 'text_form'
-            ? baseUrl
-            : '';
+          : modelPickerTarget === 'openai_direct_form'
+            ? openAIDirectBaseUrl
+            : modelPickerTarget === 'text_form'
+              ? baseUrl
+              : '';
     try {
       return rawUrl.trim() ? new URL(rawUrl.trim()).host : '';
     } catch {
       return '';
     }
-  }, [modelPickerTarget, voiceEndpoint?.baseUrl, voiceBaseUrl, baseUrl]);
+  }, [modelPickerTarget, voiceEndpoint?.baseUrl, voiceBaseUrl, openAIDirectBaseUrl, baseUrl]);
 
   const loadModelsForPicker = (signal: AbortSignal) => {
     if (modelPickerTarget === 'voice_quick' && voiceEndpoint) {
@@ -1019,6 +1364,20 @@ export default function SettingsScreen(): React.JSX.Element {
         baseUrl: voiceEndpoint.baseUrl,
         wsBaseUrl: voiceEndpoint.wsBaseUrl ?? '',
         requiresApiKey: voiceEndpoint.requiresApiKey,
+        signal,
+      });
+    }
+    if (modelPickerTarget === 'openai_direct_form') {
+      const draftKey = openAIDirectKey.trim();
+      return listAvailableModels({
+        channel: 'voice',
+        providerId: OPENAI_REALTIME_PROVIDER_ID,
+        baseUrl: openAIDirectBaseUrl.trim() || OPENAI_OFFICIAL_BASE_URL,
+        wsBaseUrl: openAIDirectWsUrl.trim(),
+        requiresApiKey: true,
+        ...(canReuseOpenAIDirectKey && openAIEndpoint && !draftKey
+          ? { endpointId: openAIEndpoint.id }
+          : { apiKey: draftKey || null }),
         signal,
       });
     }
@@ -1057,6 +1416,20 @@ export default function SettingsScreen(): React.JSX.Element {
         model: pickedModelId,
       });
       setVoiceModelName(pickedModelId);
+      return;
+    }
+    if (modelPickerTarget === 'openai_direct_form') {
+      if (canReuseOpenAIDirectKey && openAIEndpoint) {
+        await switchEndpointModel({
+          endpointId: openAIEndpoint.id,
+          channel: 'voice',
+          model: pickedModelId,
+        });
+        setOpenAIDirectModelDraft(pickedModelId);
+        return;
+      }
+      setOpenAIDirectModelDraft(pickedModelId);
+      showToast(`已填入 OpenAI 模型 ${pickedModelId}，点击「验证并启用 OpenAI」后生效`, 'info');
       return;
     }
     if (modelPickerTarget === 'voice_form') {
@@ -1109,7 +1482,7 @@ export default function SettingsScreen(): React.JSX.Element {
     setSavingVoice(true);
     try {
       await saveVoiceEndpoint({
-        id: voiceEndpoint?.id === activeEndpoint?.id ? undefined : voiceEndpoint?.id,
+        id: !openAIEndpoint && voiceEndpoint?.id !== activeEndpoint?.id ? voiceEndpoint?.id : undefined,
         targetChannel: 'gemini_live',
         providerId: voiceProviderId || GEMINI_LIVE_TEMPLATE.id,
         name: voiceEndpointName.trim() || GEMINI_LIVE_TEMPLATE.name,
@@ -1136,6 +1509,16 @@ export default function SettingsScreen(): React.JSX.Element {
     setRemovingVoice(true);
     try {
       await deleteVoiceEndpoint(voiceEndpoint.id);
+      setVoiceProviderChoice(null);
+      setOpenAIConnModeChoice(null);
+      setOpenAIDirectBaseDraft(null);
+      setOpenAIDirectWsDraft(null);
+      setOpenAIDirectModelDraft(null);
+      setOpenAIDirectKey('');
+      setShowOpenAIDirectKey(false);
+      setOpenAIBrokerDraft(null);
+      setOpenAIAccessCode('');
+      setOpenAIStatus(null);
       setVoiceApiKeyDraft('');
       setVoiceProviderId(GEMINI_LIVE_TEMPLATE.id);
       setVoiceEndpointName(GEMINI_LIVE_TEMPLATE.name);
@@ -1156,6 +1539,8 @@ export default function SettingsScreen(): React.JSX.Element {
     voicePreferences.geminiVoiceName ?? DEFAULT_GEMINI_LIVE_VOICE;
   const selectedCustomLiveVoiceId =
     voicePreferences.geminiLiveVoiceId?.trim() || null;
+  const selectedOpenAIVoiceOption = getOpenAIRealtimeVoiceOption(voicePreferences.openAIRealtimeVoiceId);
+  const selectedOpenAIVoiceLabel = getOpenAIRealtimeVoiceLabel(voicePreferences.openAIRealtimeVoiceId);
   const autoMatchRoleVoice = voicePreferences.autoMatchRoleVoice === true;
   const autoSpeakReplies = voicePreferences.autoSpeakReplies !== false;
   const selectedTtsRate = normalizeTtsRate(voicePreferences.ttsRate);
@@ -1164,10 +1549,12 @@ export default function SettingsScreen(): React.JSX.Element {
       selectedTtsRate === 1
         ? '1.0x'
         : `${Number(selectedTtsRate.toFixed(2))}x`;
-    const activeVoiceLabel = selectedCustomLiveVoiceId
-      ? `${selectedCustomLiveVoiceId}（${getVoicePaletteEntry(selectedCustomLiveVoiceId)[0]}）`
-      : GEMINI_LIVE_VOICE_OPTIONS.find(voice => voice.id === selectedGeminiVoiceName)?.label ??
-        '默认音色';
+    const activeVoiceLabel = openAIEndpoint
+      ? `${selectedOpenAIVoiceLabel}（${selectedOpenAIVoiceOption.tone} · OpenAI）`
+      : selectedCustomLiveVoiceId
+        ? `${selectedCustomLiveVoiceId}（${getVoicePaletteEntry(selectedCustomLiveVoiceId)[0]}）`
+        : GEMINI_LIVE_VOICE_OPTIONS.find(voice => voice.id === selectedGeminiVoiceName)?.label ??
+          '默认音色';
     const parts = [
       activeVoiceLabel,
       rateLabel,
@@ -1180,7 +1567,9 @@ export default function SettingsScreen(): React.JSX.Element {
   }, [
     selectedCustomLiveVoiceId,
     selectedGeminiVoiceName,
+    selectedOpenAIVoiceLabel,
     selectedTtsRate,
+    openAIEndpoint,
     autoMatchRoleVoice,
     autoSpeakReplies,
   ]);
@@ -1214,25 +1603,7 @@ export default function SettingsScreen(): React.JSX.Element {
   const handleQuickAddCuratedPreset = async (preset: CuratedSourcePreset) => {
     if (addingPresetId || savingBookSource) return;
     setSourceMarketError(null);
-    // 自建模板先填入表单供用户替换域名和账密，并自动关闭源市场弹窗展开表单
-    if (preset.adapterStatus === 'template') {
-      setEditingBookSourceId(null);
-      setBookSourceName(preset.name);
-      setBookSourceUrl(preset.catalogUrl);
-      setBookSourceAuthType(preset.authType);
-      setBookSourceUsername('');
-      setBookSourceSecretDraft('');
-      setShowBookSourceSecret(false);
-      clearBookSourceTestStatus();
-      setSourceMarketOpen(false);
-      setCustomSourceFormOpen(true);
-      showToast(
-        preset.hint || `已填入「${preset.name}」模板，请补充服务器地址后保存`,
-        'info'
-      );
-      return;
-    }
-    if (preset.adapterStatus !== 'ready') return;
+    if (preset.adapterStatus !== 'ready' || isUnavailableCuratedSource(preset)) return;
 
     const catalogKey = getSourceCatalogKey(preset);
     const existingSame = bookSources.find((source) => getSourceCatalogKey(source) === catalogKey);
@@ -1249,29 +1620,35 @@ export default function SettingsScreen(): React.JSX.Element {
     }
 
     setAddingPresetId(preset.id);
+    let newReadingSourceId: string | undefined;
     try {
-      if (preset.mediaKind === 'video') {
+      if (preset.mediaKind === 'video' || preset.mediaKind === 'drama') {
         if (existingSame && !getVideoSourceAccess(existingSame).canBrowse) {
-          throw new Error('已有同地址的片源配置，请检查认证方式。');
+          throw new Error('已有同地址的来源配置，请检查认证方式。');
         }
         const { items } = await fetchVideoSourceCatalog({
           catalogUrl: preset.catalogUrl,
           page: 1,
           adultSource: preset.adult,
         });
-        if (items.length === 0) {
-          throw new Error('该片源暂时没有返回片单，可以稍后重试或换源。');
+        if (!hasPlayableVideoItems(items)) {
+          throw new Error(preset.mediaKind === 'drama' ? '该短剧源暂时没有返回可播放的剧集，请稍后重试或换源。' : '该片源暂时没有返回可播放的节目，请稍后重试或换源。');
         }
         const saved = await saveBookSource({
           ...(existingSame ? { id: existingSame.id } : {}),
           name: existingSame?.name ?? preset.name,
           catalogUrl: preset.catalogUrl,
-          mediaKind: 'video',
+          mediaKind: preset.mediaKind,
           authType: preset.authType,
           enabled: true,
         });
         if (!saved) throw new Error(useAppStore.getState().bookSourceError || '无法保存来源。');
-        showToast(`已添加影视源「${saved.name}」，可在影视页浏览`, 'success');
+        showToast(
+          preset.mediaKind === 'drama'
+            ? `已添加短剧源「${saved.name}」，可在短剧页浏览`
+            : `已添加影视源「${saved.name}」，可在影视页浏览`,
+          'success'
+        );
         return;
       }
       const saved = existingSame ?? await saveBookSource({
@@ -1282,6 +1659,7 @@ export default function SettingsScreen(): React.JSX.Element {
         enabled: false,
       });
       if (!saved) throw new Error(useAppStore.getState().bookSourceError || '无法保存来源。');
+      if (!existingSame) newReadingSourceId = saved.id;
       const catalog = await loadBookSourceCatalog(saved.id, { forceRefresh: true });
       if (!catalog) {
         throw new Error(useAppStore.getState().bookSourceCatalogStatusById[saved.id]?.error || '暂时无法加载该来源。');
@@ -1291,13 +1669,84 @@ export default function SettingsScreen(): React.JSX.Element {
       }
       await handleActivateBookSource(saved);
     } catch (error) {
+      if (newReadingSourceId) await deleteBookSource(newReadingSourceId);
       setSourceMarketError({ preset, message: error instanceof Error ? error.message : '暂时无法加载该来源，请稍后重试。' });
     } finally {
       setAddingPresetId(null);
     }
   };
 
+  const handleBatchAddMarketPresets = async (presets: readonly CuratedSourcePreset[]) => {
+    if (addingPresetId || savingBookSource || batchAddingMarket || presets.length === 0) return;
+    setSourceMarketError(null);
+    setBatchAddingMarket({ done: 0, total: presets.length });
+    let added = 0;
+    let failed = 0;
+    let firstAddedId: string | null = null;
+    try {
+      for (let i = 0; i < presets.length; i += 1) {
+        const preset = presets[i]!;
+        try {
+          if (preset.adapterStatus !== 'ready' || isUnavailableCuratedSource(preset)) {
+            setBatchAddingMarket({ done: i + 1, total: presets.length });
+            continue;
+          }
+          const catalogKey = getSourceCatalogKey(preset);
+          const latestSources = useAppStore.getState().bookSources;
+          const existing = latestSources.find((s) => getSourceCatalogKey(s) === catalogKey);
+          if (existing?.enabled) {
+            setBatchAddingMarket({ done: i + 1, total: presets.length });
+            continue;
+          }
+          if (
+            (preset.mediaKind === 'video' || preset.mediaKind === 'drama') &&
+            existing &&
+            !getVideoSourceAccess(existing).canBrowse
+          ) {
+            failed += 1;
+            setBatchAddingMarket({ done: i + 1, total: presets.length });
+            continue;
+          }
+          const saved = await saveBookSource({
+            ...(existing ? { id: existing.id } : {}),
+            name: existing?.name ?? preset.name,
+            catalogUrl: preset.catalogUrl,
+            authType: preset.authType,
+            ...(existing?.username ? { username: existing.username } : {}),
+            mediaKind: preset.mediaKind,
+            enabled: true,
+          });
+          if (!saved) {
+            failed += 1;
+          } else {
+            added += 1;
+            if (!firstAddedId && preset.mediaKind !== 'video' && preset.mediaKind !== 'drama') {
+              firstAddedId = saved.id;
+            }
+          }
+        } catch {
+          failed += 1;
+        }
+        setBatchAddingMarket({ done: i + 1, total: presets.length });
+      }
+      if (firstAddedId && !activeBookSourceId) {
+        selectBookSource(firstAddedId);
+      }
+      if (added > 0) {
+        showToast(
+          failed > 0 ? `已一键加入 ${added} 个源（${failed} 个保存失败）` : `已一键加入 ${added} 个源`,
+          failed > 0 ? 'warning' : 'success'
+        );
+      } else if (failed > 0) {
+        showToast('批量加入失败，请稍后重试。', 'error');
+      }
+    } finally {
+      setBatchAddingMarket(null);
+    }
+  };
+
   const handleActivateBookSource = async (source: BookSourceSummary) => {
+    if (isUnavailableCuratedSource(source)) return;
     clearBookSourceTestStatus();
     if (!source.enabled) {
       const saved = await saveBookSource({
@@ -2288,59 +2737,423 @@ export default function SettingsScreen(): React.JSX.Element {
               <Text style={styles.cardTitle}>实时语音通话</Text>
             </View>
             <Text style={styles.cardSubtitle}>
-              {configured ? (activeVoiceDestination?.host || '请重新设置语音地址') : '连接 Google Gemini Live，随时开口或插话'}
+              {openAIEndpoint
+                ? configured
+                  ? (() => {
+                      let host = '';
+                      try {
+                        host = new URL(openAIEndpoint.wsBaseUrl?.trim() || openAIEndpoint.baseUrl.trim()).host;
+                      } catch {
+                        host = '';
+                      }
+                      const modeTag = openAIEndpointIsDirect
+                        ? openAIEndpoint.wsBaseUrl?.trim() ? '中转直连' : '密钥直连'
+                        : '凭证服务';
+                      return `当前服务 OpenAI Realtime（${modeTag}${host ? ` · ${host}` : ''}）`;
+                    })()
+                  : 'OpenAI Realtime 待连接'
+                : configured
+                  ? `当前服务 ${officialGoogleVoiceEndpoint ? 'Google Gemini Live' : voiceEndpoint?.name || 'Gemini Live'}`
+                  : '选择用于通话的语音服务。'}
             </Text>
           </View>
           <Badge label={configured ? '已配置' : '待连接'} tone={configured ? 'sage' : 'neutral'} />
         </View>
+        <View style={styles.chipRow}>
+          {REALTIME_VOICE_PROVIDERS.map(({ id, label }) => {
+            const selected = selectedVoiceProvider === id;
+            return (
+              <Pressable
+                key={id}
+                accessibilityRole="button"
+                accessibilityLabel={label}
+                accessibilityState={{ selected, disabled: voiceBusy }}
+                disabled={voiceBusy}
+                onPress={() => selectVoiceProvider(id)}
+                style={({ pressed }) => [styles.providerChip, selected && styles.providerChipActive,
+                  (pressed || voiceBusy) && styles.btnDisabled]}
+              >
+                <Text style={[styles.providerChipText, selected && styles.providerChipTextActive]}>{label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        {selectedVoiceProvider === 'openai' && !openAIAvailable && (
+          <Text style={styles.cardSubtitle}>
+            OpenAI Realtime 目前支持网页端与 Android 端，iOS 端敬请期待。
+          </Text>
+        )}
         {configured && voiceEndpoint ? (
           <View style={styles.modelBar}>
             <View style={styles.modelBarCopy}>
-              <Text style={styles.modelBarLabel}>当前实时语音模型</Text>
+              <Text style={styles.modelBarLabel}>
+                {openAIEndpoint ? '当前生效模型（OpenAI）' : '当前生效模型（Google）'}
+              </Text>
               <Text style={styles.modelBarValue} numberOfLines={1} ellipsizeMode="middle">
                 {voiceEndpoint.model}
               </Text>
             </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="获取可用实时语音模型并切换"
-              disabled={checking || savingVoice}
-              onPress={openVoiceQuickModelPicker}
-              style={({ pressed }) => [
-                styles.modelFetchChip,
-                (checking || savingVoice) && styles.btnDisabled,
-                pressed && { opacity: 0.78 },
-              ]}
-            >
-              <RefreshIcon size={11} color={PINE_GREEN} />
-              <Text style={styles.modelFetchChipText}>获取并切换</Text>
-            </Pressable>
+            {((!openAIEndpoint && selectedVoiceProvider === 'google') ||
+              (openAIEndpoint && openAIEndpointIsDirect && selectedVoiceProvider === 'openai')) && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="获取可用实时语音模型并切换"
+                disabled={voiceBusy}
+                onPress={openVoiceQuickModelPicker}
+                style={({ pressed }) => [styles.modelFetchChip, (voiceBusy || pressed) && styles.btnDisabled]}
+              >
+                <RefreshIcon size={11} color={PINE_GREEN} />
+                <Text style={styles.modelFetchChipText}>获取并切换</Text>
+              </Pressable>
+            )}
           </View>
         ) : null}
-        <Text style={styles.cardSubtitle}>
-          {configured
-            ? '通话会发送麦克风声音和你选中的书摘。检查连接时不会打开麦克风。'
-            : '使用自己的 API 密钥。语音和文字可以分开配置，未连接时仍能读书、录音跟读。'}
-        </Text>
-        <Pressable accessibilityRole="button" disabled={checking}
-          onPress={() => googleReady ? void probeConnection() : setSetup(true)}
-          style={({pressed}) => [styles.pineBtn, (checking || pressed) && styles.btnDisabled]}>
-          <Text style={styles.pineBtnText}>{checking ? '正在检查…' : googleReady ? '检查语音连接' : '连接 Google 语音'}</Text>
-        </Pressable>
-        <View style={styles.actionRow}>
-          {googleReady ? <Pressable accessibilityRole="button" onPress={() => setSetup(true)} style={styles.actionLink}>
-            <Text style={styles.actionText}>更换密钥</Text>
-          </Pressable> : null}
-          <Pressable accessibilityRole="button" accessibilityState={{expanded: advanced}}
-            onPress={() => {setAdvanced(v => !v); setShowVoiceKey(false);}} style={styles.actionLink}>
-            <Text style={styles.actionText}>{advanced ? '收起高级设置' : '高级设置'}</Text>
-          </Pressable>
-          {voiceEndpoint ? <Pressable accessibilityRole="button" onPress={() => setConfirmVoice(true)} style={styles.actionLink}>
-            <Text style={[styles.actionText, {color:'#AB3827'}]}>移除语音</Text>
-          </Pressable> : null}
-        </View>
+        {selectedVoiceProvider === 'google' ? (
+          <>
+            <Text style={styles.cardSubtitle}>
+              {configured && !openAIEndpoint
+                ? `通话会发送麦克风声音和你选中的书摘。检查连接时不会打开麦克风。${activeVoiceDestination?.host ? ` 当前地址 ${activeVoiceDestination.host}。` : ''}`
+                : '使用自己的 Google API 密钥。语音和文字可以分开配置。'}
+            </Text>
+            <Pressable accessibilityRole="button" disabled={voiceBusy}
+              onPress={() => googleReady ? void probeConnection() : setSetup(true)}
+              style={({ pressed }) => [styles.pineBtn, (voiceBusy || pressed) && styles.btnDisabled]}>
+              <Text style={styles.pineBtnText}>{checking ? '正在检查…' : googleReady ? '检查语音连接' : '连接 Google 语音'}</Text>
+            </Pressable>
+          </>
+        ) : openAIAvailable ? (
+          <>
+            <Text style={styles.cardSubtitle}>
+              {openAIReady
+                ? `通话会发送麦克风声音和你选中的书摘。检查连接时不会打开麦克风。${activeOpenAIHost ? ` 当前地址 ${activeOpenAIHost}。` : ''}`
+                : '使用自己的 OpenAI API 密钥。语音和文字可以分开配置。'}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              disabled={voiceBusy}
+              onPress={() => (openAIReady ? void probeOpenAIConnection() : setOpenAISetup(true))}
+              style={({ pressed }) => [styles.pineBtn, (voiceBusy || pressed) && styles.btnDisabled]}
+            >
+              <Text style={styles.pineBtnText}>
+                {checking ? '正在检查…' : openAIReady ? '检查语音连接' : '连接 OpenAI 语音'}
+              </Text>
+            </Pressable>
+          </>
+        ) : null}
+        {(selectedVoiceProvider === 'google' || (selectedVoiceProvider === 'openai' && openAIAvailable) || voiceEndpoint) && (
+          <View style={styles.actionRow}>
+            {selectedVoiceProvider === 'google' && (
+              <>
+                {googleReady && <Pressable accessibilityRole="button" disabled={voiceBusy}
+                  onPress={() => setSetup(true)} style={styles.actionLink}>
+                  <Text style={styles.actionText}>更换密钥</Text>
+                </Pressable>}
+                <Pressable accessibilityRole="button" accessibilityState={{ expanded: advanced }} disabled={voiceBusy}
+                  onPress={() => { setAdvanced(value => !value); setShowVoiceKey(false); }} style={styles.actionLink}>
+                  <Text style={styles.actionText}>{advanced ? '收起高级设置' : '高级设置'}</Text>
+                </Pressable>
+              </>
+            )}
+            {selectedVoiceProvider === 'openai' && openAIAvailable && (
+              <>
+                {openAIReady && openAIEndpointIsDirect && <Pressable accessibilityRole="button" disabled={voiceBusy}
+                  onPress={() => setOpenAISetup(true)} style={styles.actionLink}>
+                  <Text style={styles.actionText}>更换密钥</Text>
+                </Pressable>}
+                <Pressable accessibilityRole="button" accessibilityState={{ expanded: advanced }} disabled={voiceBusy}
+                  onPress={() => { setAdvanced(value => !value); setShowOpenAIDirectKey(false); setOpenAIStatus(null); }} style={styles.actionLink}>
+                  <Text style={styles.actionText}>{advanced ? '收起高级设置' : '高级设置'}</Text>
+                </Pressable>
+              </>
+            )}
+            {voiceEndpoint && <Pressable accessibilityRole="button" disabled={voiceBusy}
+              onPress={() => setConfirmVoice(true)} style={styles.actionLink}>
+              <Text style={[styles.actionText, { color: '#AB3827' }]}>移除当前语音服务</Text>
+            </Pressable>}
+          </View>
+        )}
       </View>
-      {advanced ? <View style={styles.silkCard}>
+      {advanced && selectedVoiceProvider === 'openai' && openAIAvailable ? (
+        <View style={styles.silkCard}>
+          <Text style={styles.cardTitle}>自定义 OpenAI Realtime 服务</Text>
+          <Text style={styles.cardSubtitle}>
+            支持填写中转站地址、切换实时语音模型，或改用自建 HTTPS 凭证服务。请确认地址可信。
+          </Text>
+          <View style={styles.chipRow}>
+            {(
+              [
+                { id: 'direct', label: '自带密钥 / 中转直连' },
+                { id: 'broker', label: '自建凭证服务' },
+              ] as const
+            ).map(({ id, label }) => {
+              const activeMode = openAIConnMode === id;
+              return (
+                <Pressable
+                  key={id}
+                  accessibilityRole="button"
+                  accessibilityLabel={label}
+                  accessibilityState={{ selected: activeMode, disabled: voiceBusy }}
+                  disabled={voiceBusy}
+                  onPress={() => {
+                    setOpenAIConnModeChoice(id);
+                    setOpenAIStatus(null);
+                  }}
+                  style={({ pressed }) => [
+                    styles.providerChip,
+                    activeMode && styles.providerChipActive,
+                    (pressed || voiceBusy) && styles.btnDisabled,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.providerChipText,
+                      activeMode && styles.providerChipTextActive,
+                    ]}
+                  >
+                    {label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {openAIConnMode === 'direct' ? (
+            <>
+              <View style={styles.formField}>
+                <Text style={styles.formLabel}>OpenAI Base URL（官方或中转地址）</Text>
+                <TextInput
+                  value={openAIDirectBaseUrl}
+                  editable={!voiceBusy}
+                  accessibilityLabel="OpenAI HTTPS Base URL"
+                  placeholder={OPENAI_OFFICIAL_BASE_URL}
+                  placeholderTextColor="#9AA29C"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="url"
+                  onChangeText={(value) => {
+                    setOpenAIDirectBaseDraft(value);
+                    setOpenAIStatus(null);
+                  }}
+                  style={[styles.textInput, styles.monoInput, webInputNoOutline]}
+                />
+              </View>
+              <View style={styles.formField}>
+                <Text style={styles.formLabel}>WebSocket 实时语音 URL（中转站必填，官方可留空）</Text>
+                <TextInput
+                  value={openAIDirectWsUrl}
+                  editable={!voiceBusy}
+                  accessibilityLabel="OpenAI WebSocket 实时语音地址"
+                  placeholder="wss://api.openai.com/v1/realtime"
+                  placeholderTextColor="#9AA29C"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="url"
+                  onChangeText={(value) => {
+                    setOpenAIDirectWsDraft(value);
+                    setOpenAIStatus(null);
+                  }}
+                  style={[styles.textInput, styles.monoInput, webInputNoOutline]}
+                />
+              </View>
+              <View style={styles.formField}>
+                <View style={styles.fieldLabelRow}>
+                  <Text style={styles.formLabel}>实时语音模型名称</Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="获取可用 OpenAI 实时语音模型"
+                    disabled={voiceBusy}
+                    onPress={openOpenAIDirectModelPicker}
+                    style={({ pressed }) => [
+                      styles.modelFetchChip,
+                      voiceBusy && styles.btnDisabled,
+                      pressed && { opacity: 0.78 },
+                    ]}
+                  >
+                    <RefreshIcon size={11} color={PINE_GREEN} />
+                    <Text style={styles.modelFetchChipText}>获取可用模型</Text>
+                  </Pressable>
+                </View>
+                <View style={styles.chipRow}>
+                  {OPENAI_REALTIME_MODEL_OPTIONS.map((opt) => {
+                    const picked = openAIDirectModel.trim() === opt.id;
+                    return (
+                      <Pressable
+                        key={opt.id}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: picked, disabled: voiceBusy }}
+                        disabled={voiceBusy}
+                        onPress={() => {
+                          setOpenAIDirectModelDraft(opt.id);
+                          setOpenAIStatus(null);
+                        }}
+                        style={({ pressed }) => [
+                          styles.providerChip,
+                          picked && styles.providerChipActive,
+                          (pressed || voiceBusy) && styles.btnDisabled,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.providerChipText,
+                            picked && styles.providerChipTextActive,
+                          ]}
+                        >
+                          {opt.id}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <TextInput
+                  value={openAIDirectModel}
+                  editable={!voiceBusy}
+                  accessibilityLabel="OpenAI 实时语音模型名称"
+                  placeholder={OPENAI_REALTIME_MODEL}
+                  placeholderTextColor="#9AA29C"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  onChangeText={(value) => {
+                    setOpenAIDirectModelDraft(value);
+                    setOpenAIStatus(null);
+                  }}
+                  style={[styles.textInput, styles.monoInput, webInputNoOutline]}
+                />
+              </View>
+              <View style={styles.formField}>
+                <View style={styles.keyLabelRow}>
+                  <Text style={styles.formLabel}>独立语音密钥（不覆盖文字 Key）</Text>
+                  {canReuseOpenAIDirectKey ? (
+                    <Badge
+                      label="已单独保存"
+                      tone="sage"
+                      icon={<LockIcon size={11} color="#2D7050" />}
+                    />
+                  ) : null}
+                </View>
+                <View style={styles.keyInputRow}>
+                  <TextInput
+                    value={openAIDirectKey}
+                    editable={!voiceBusy}
+                    accessibilityLabel="OpenAI 实时语音 API 密钥"
+                    placeholder={
+                      canReuseOpenAIDirectKey
+                        ? '留空可沿用当前语音密钥'
+                        : 'sk-... 或中转站 API 密钥'
+                    }
+                    placeholderTextColor="#9AA29C"
+                    autoComplete="off"
+                    importantForAutofill="noExcludeDescendants"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    secureTextEntry={!showOpenAIDirectKey}
+                    onChangeText={(value) => {
+                      setOpenAIDirectKey(value);
+                      setOpenAIStatus(null);
+                    }}
+                    style={[
+                      styles.textInput,
+                      styles.monoInput,
+                      styles.keyInputFlex,
+                      webInputNoOutline,
+                    ]}
+                  />
+                  <Pressable
+                    onPress={() => setShowOpenAIDirectKey((prev) => !prev)}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [
+                      styles.toggleKeyBtn,
+                      pressed && { opacity: 0.72 },
+                    ]}
+                  >
+                    <Text style={styles.toggleKeyText}>
+                      {showOpenAIDirectKey ? '隐藏' : '显示'}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+              <OpenAIServiceNotice />
+              {openAIStatus && (
+                <View style={[styles.probeBanner, openAIStatus.ok ? styles.probeBannerOk : styles.probeBannerErr]}>
+                  <Text accessibilityLiveRegion="polite" style={[styles.probeText,
+                    openAIStatus.ok ? styles.probeTextOk : styles.probeTextErr]}>{openAIStatus.message}</Text>
+                </View>
+              )}
+              <PrimaryButton
+                disabled={
+                  voiceBusy ||
+                  (!canReuseOpenAIDirectKey && !openAIDirectKey.trim()) ||
+                  !openAIDirectModel.trim()
+                }
+                label={
+                  savingVoice
+                    ? '正在保存…'
+                    : checking
+                      ? '正在验证语音连接…'
+                      : '验证并保存语音设置'
+                }
+                onPress={() => void checkOpenAIConnection()}
+              />
+            </>
+          ) : (
+            <>
+              <Text style={styles.cardSubtitle}>
+                使用自建 HTTPS 凭证服务（tools/openai-voice）。OpenAI 项目密钥保存在服务端，客户端仅凭访问码换取 60 秒临时票据。
+              </Text>
+              <View style={styles.formField}>
+                <Text style={styles.formLabel}>HTTPS 凭证服务地址</Text>
+                <TextInput
+                  value={openAIBrokerUrl}
+                  editable={!voiceBusy}
+                  accessibilityLabel="OpenAI HTTPS 凭证服务地址"
+                  placeholder="https://voice.example.com"
+                  placeholderTextColor="#9AA29C"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="url"
+                  onChangeText={(value) => {
+                    setOpenAIBrokerDraft(value);
+                    setOpenAIAccessCode('');
+                    setOpenAIStatus(null);
+                  }}
+                  style={[styles.textInput, styles.monoInput, webInputNoOutline]}
+                />
+              </View>
+              <View style={styles.formField}>
+                <Text style={styles.formLabel}>服务访问码</Text>
+                <TextInput
+                  value={openAIAccessCode}
+                  editable={!voiceBusy}
+                  accessibilityLabel="OpenAI 凭证服务访问码"
+                  placeholder={canReuseOpenAIAccessCode ? '留空可检查已保存的连接' : '填写自建服务的访问码'}
+                  placeholderTextColor="#9AA29C"
+                  autoComplete="off"
+                  importantForAutofill="noExcludeDescendants"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  secureTextEntry
+                  onChangeText={(value) => {
+                    setOpenAIAccessCode(value);
+                    setOpenAIStatus(null);
+                  }}
+                  style={[styles.textInput, styles.monoInput, webInputNoOutline]}
+                />
+              </View>
+              {openAIStatus && (
+                <View style={[styles.probeBanner, openAIStatus.ok ? styles.probeBannerOk : styles.probeBannerErr]}>
+                  <Text accessibilityLiveRegion="polite" style={[styles.probeText,
+                    openAIStatus.ok ? styles.probeTextOk : styles.probeTextErr]}>{openAIStatus.message}</Text>
+                </View>
+              )}
+              <PrimaryButton
+                disabled={voiceBusy || !openAIBrokerUrl.trim() || (!canReuseOpenAIAccessCode && !openAIAccessCode.trim())}
+                label={savingVoice ? '正在保存…' : checking ? '正在检查…' : '验证并保存语音设置'}
+                onPress={() => void checkOpenAIConnection()}
+              />
+            </>
+          )}
+        </View>
+      ) : null}
+      {advanced && selectedVoiceProvider === 'google' ? <View style={styles.silkCard}>
         <Text style={styles.cardTitle}>自定义 Gemini Live 服务</Text>
         <Text style={styles.cardSubtitle}>请确认地址可信。密钥与通话内容会发送到此地址，建议优先使用 Google 官方服务。</Text>
         <View style={styles.formField}>
@@ -2482,6 +3295,20 @@ export default function SettingsScreen(): React.JSX.Element {
         </View>
       </View> : null}
 
+      {openAIAndroidCheckEnabled && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => router.push('/openai-voice-check' as Href)}
+          style={({ pressed }) => [styles.silkCard, styles.switchRow, pressed && { opacity: 0.8 }]}
+        >
+          <View style={styles.switchCopy}>
+            <Text style={styles.speechFeatureTitle}>OpenAI 通话验证工具</Text>
+            <Text style={styles.switchSub}>独立测试插话、输出切换和原声回听</Text>
+          </View>
+          <ChevronIcon size={15} color="#838C86" />
+        </Pressable>
+      )}
+
       {/* 伴读与隐私开关独立丝绸卡 */}
       <View style={[styles.silkCard, styles.switchCard]}>
         <Pressable
@@ -2533,16 +3360,20 @@ export default function SettingsScreen(): React.JSX.Element {
     </View>
   );
 
-  // ---- 舱 2：书源（书籍 / 漫画 / 影视三大主源 + 精选公开源库 + 自定义表单） ----
+  // ---- 舱 2：书源（书籍 / 漫画 / 影视 / 短剧四大主源 + 精选公开源库 + 自定义表单） ----
   const renderBookSourceCabin = () => {
     const isComic = sourceMediaTab === 'comic';
+    const isStreamTab = sourceMediaTab === 'video' || sourceMediaTab === 'drama';
     const activeTabMeta =
       MEDIA_KIND_TABS.find((t) => t.key === sourceMediaTab) ?? MEDIA_KIND_TABS[0]!;
     const configuredInTab = bookSources.filter(
       (s) => resolveSourceMediaKind(s) === sourceMediaTab
     );
     const tabPresets = getCuratedPresetsByMediaKind(sourceMediaTab);
-    const sourceKindLabel = sourceMediaTab === 'video' ? '影视源' : sourceMediaTab === 'comic' ? '漫画源' : '书源';
+    const premiumBookKeys = new Set(tabPresets
+      .filter((preset) => preset.bookQuality === 'premium')
+      .map(getSourceCatalogKey));
+    const sourceKindLabel = sourceMediaTab === 'drama' ? '短剧源' : sourceMediaTab === 'video' ? '影视源' : sourceMediaTab === 'comic' ? '漫画源' : '书源';
     const bookCountTotal = bookSources.filter(
       (s) => resolveSourceMediaKind(s) === 'book'
     ).length;
@@ -2551,6 +3382,9 @@ export default function SettingsScreen(): React.JSX.Element {
     ).length;
     const videoCountTotal = bookSources.filter(
       (s) => resolveSourceMediaKind(s) === 'video'
+    ).length;
+    const dramaCountTotal = bookSources.filter(
+      (s) => resolveSourceMediaKind(s) === 'drama'
     ).length;
 
     return (
@@ -2563,7 +3397,7 @@ export default function SettingsScreen(): React.JSX.Element {
               <Text style={styles.cardTitle}>内容主源库</Text>
             </View>
             <Text style={styles.cardSubtitle}>
-              管理书籍、漫画和影视源，可从源市场添加，也可填写自定义地址。
+              管理书籍、漫画、影视和短剧源，可从源市场添加，也可填写自定义地址。
             </Text>
           </View>
           {!isComic ? (
@@ -2584,7 +3418,7 @@ export default function SettingsScreen(): React.JSX.Element {
                 ]}
               >
                 {bookSources.length > 0
-                  ? `书 ${bookCountTotal} · 漫 ${comicCountTotal} · 影 ${videoCountTotal}`
+                  ? `书 ${bookCountTotal} · 漫 ${comicCountTotal} · 影 ${videoCountTotal} · 剧 ${dramaCountTotal}`
                   : '未配置'}
               </Text>
             </View>
@@ -2657,7 +3491,7 @@ export default function SettingsScreen(): React.JSX.Element {
             </Text>
             {!isComic ? (
               <Text style={styles.mediaKindBannerStat}>
-                {sourceMediaTab === 'video' ? '已收藏' : '已配'} {configuredInTab.length} 个
+                {isStreamTab ? '已收藏' : '已配'} {configuredInTab.length} 个
               </Text>
             ) : null}
           </View>
@@ -2671,8 +3505,11 @@ export default function SettingsScreen(): React.JSX.Element {
               const sourceName = getSourceDisplayName(source);
               const videoAccess = getVideoSourceAccess(source);
               const quality = getCuratedVideoQuality(source);
+              const isPremiumBook = premiumBookKeys.has(getSourceCatalogKey(source));
               const isRetired = isUnavailableCuratedSource(source);
-              const canUseBookSource = sourceMediaTab !== 'video' && !isRetired;
+              const isChapterLimited = resolveSourceMediaKind(source) === 'book' &&
+                isChapterLimitedNovelCatalogUrl(source.catalogUrl);
+              const canUseBookSource = !isStreamTab && !isRetired;
               const isActive = canUseBookSource && source.id === activeBookSourceId;
               const isEditing = source.id === editingBookSource?.id;
               const isRefreshing = refreshingSourceId === source.id;
@@ -2680,8 +3517,10 @@ export default function SettingsScreen(): React.JSX.Element {
               const syncTime = formatBookSourceSyncTime(source.lastSyncedAt);
               const bookCount = sourceMediaTab === 'book' ? source.lastBookCount : undefined;
               const syncSummary =
-                sourceMediaTab === 'video'
-                  ? videoAccess.canBrowse ? '可浏览片单' : '仅收藏'
+                isStreamTab
+                  ? videoAccess.canBrowse
+                    ? sourceMediaTab === 'drama' ? '可浏览剧单' : '可浏览片单'
+                    : '仅收藏'
                   : typeof bookCount === 'number'
                     ? `${bookCount} 本${syncTime ? ` · ${syncTime}` : ''}`
                     : syncTime ? `同步 ${syncTime}` : '尚未同步';
@@ -2698,7 +3537,7 @@ export default function SettingsScreen(): React.JSX.Element {
                   <Pressable
                     onPress={() => handleSelectBookSourceForEdit(source)}
                     accessibilityRole="button"
-                    accessibilityLabel={`编辑源 ${sourceName}`}
+                    accessibilityLabel={`编辑源 ${sourceName}${isPremiumBook ? '，优质书源' : ''}`}
                     style={styles.bookSourceItemHeader}
                   >
                     <View style={styles.bookSourceTitleRow}>
@@ -2718,6 +3557,10 @@ export default function SettingsScreen(): React.JSX.Element {
                           <View style={styles.amberTinyTag}>
                             <Text style={styles.amberTinyTagText}>影视源</Text>
                           </View>
+                        ) : sourceMediaTab === 'drama' ? (
+                          <View style={styles.amberTinyTag}>
+                            <Text style={styles.amberTinyTagText}>短剧源</Text>
+                          </View>
                         ) : null}
                         {quality ? (
                           <View style={styles.pineTinyTag}>
@@ -2726,9 +3569,10 @@ export default function SettingsScreen(): React.JSX.Element {
                             </Text>
                           </View>
                         ) : null}
+                        {isPremiumBook ? <PremiumSourceBadge /> : null}
                         {isRetired ? (
-                          <View style={styles.neutralTinyTag}>
-                            <Text style={styles.neutralTinyTagText}>已退出精选</Text>
+                        <View style={styles.neutralTinyTag}>
+                          <Text style={styles.neutralTinyTagText}>{isChapterLimited ? '已下架' : '当前端不可用'}</Text>
                           </View>
                         ) : null}
                         {videoAccess.adult || isAdultCuratedSource(source) ? (
@@ -2870,9 +3714,11 @@ export default function SettingsScreen(): React.JSX.Element {
               accessibilityLabel={
                 isComic
                   ? '打开精选漫画源市场'
-                  : sourceMediaTab === 'video'
-                    ? `打开精选影视源市场（共 ${tabPresets.length} 个）`
-                    : `打开精选书籍源市场（共 ${tabPresets.length} 个）`
+                  : sourceMediaTab === 'drama'
+                    ? `打开精选短剧源市场（共 ${tabPresets.length} 个）`
+                    : sourceMediaTab === 'video'
+                      ? `打开精选影视源市场（共 ${tabPresets.length} 个）`
+                      : `打开精选书籍源市场（共 ${tabPresets.length} 个）`
               }
               onPress={() => {
                 setPresetCategoryFilter('all');
@@ -2889,16 +3735,20 @@ export default function SettingsScreen(): React.JSX.Element {
                 <Text style={styles.sourceEntryCardTitle} numberOfLines={1}>
                   {isComic
                     ? '浏览精选漫画源市场'
-                    : sourceMediaTab === 'video'
-                      ? `浏览精选影视源市场（${tabPresets.length} 个）`
-                      : `浏览精选书籍源市场（${tabPresets.length} 个）`}
+                    : sourceMediaTab === 'drama'
+                      ? `浏览精选短剧源市场（${tabPresets.length} 个）`
+                      : sourceMediaTab === 'video'
+                        ? `浏览精选影视源市场（${tabPresets.length} 个）`
+                        : `浏览精选书籍源市场（${tabPresets.length} 个）`}
                 </Text>
                 <Text style={styles.sourceEntryCardDesc} numberOfLines={1}>
                   {sourceMediaTab === 'comic'
-                    ? 'MangaDex 中/日/韩漫、开源全彩漫、极客条漫一键加入'
-                    : sourceMediaTab === 'video'
-                      ? '中文影视、18+ 目录、公开电视及自建模板'
-                      : '中文书库、轻小说、经典与学术源'}
+                    ? '精选可在晴语内预览和阅读的中文漫画源'
+                    : sourceMediaTab === 'drama'
+                      ? '精选可在晴语内播放的中文短剧和漫剧'
+                      : sourceMediaTab === 'video'
+                        ? '精选可在晴语内播放的高清点播和直播'
+                        : '精选可在晴语内阅读的中文书源'}
                 </Text>
               </View>
               <View style={styles.sourceEntryCtaPill}>
@@ -2937,7 +3787,7 @@ export default function SettingsScreen(): React.JSX.Element {
                 <Text style={styles.sourceEntryCardDesc} numberOfLines={1}>
                   {sourceMediaTab === 'comic'
                     ? '支持 Komga / Kavita / OPDS CBZ / MangaDex / RSS'
-                    : sourceMediaTab === 'video'
+                    : isStreamTab
                       ? '可浏览公开 MacCMS，也可收藏其他格式'
                       : '支持 Calibre-Web / Kavita / OPDS / catalog.json'}
                 </Text>
@@ -2971,7 +3821,7 @@ export default function SettingsScreen(): React.JSX.Element {
             <Text style={styles.fieldHintMuted}>
               {sourceMediaTab === 'comic'
                 ? '支持 OPDS / MangaDex API / RSS / Komga / Kavita'
-                : sourceMediaTab === 'video'
+                : isStreamTab
                   ? '播放适配公开 MacCMS JSON 中的直连线路'
                   : '支持 catalog.json / OPDS 1.2 & 2.0 / Atom'}
             </Text>
@@ -2988,7 +3838,7 @@ export default function SettingsScreen(): React.JSX.Element {
               clearBookSourceTestStatus();
             }}
             autoCorrect={false}
-            placeholder={sourceMediaTab === 'video' ? '我的影视源' : '我的在线书架'}
+            placeholder={sourceMediaTab === 'drama' ? '我的短剧源' : sourceMediaTab === 'video' ? '我的影视源' : '我的在线书架'}
             placeholderTextColor="#9AA29C"
             style={[styles.textInput, webInputNoOutline]}
           />
@@ -3008,7 +3858,7 @@ export default function SettingsScreen(): React.JSX.Element {
             autoCapitalize="none"
             autoCorrect={false}
             keyboardType="url"
-            placeholder={sourceMediaTab === 'video'
+            placeholder={isStreamTab
               ? 'https://example.com/api.php/provide/vod/'
               : 'https://books.example.com/catalog.json 或 .../opds'}
             placeholderTextColor="#9AA29C"
@@ -3230,9 +4080,11 @@ export default function SettingsScreen(): React.JSX.Element {
                 ? '保存中…'
                 : sourceMediaTab === 'comic'
                   ? '保存漫画源'
-                  : sourceMediaTab === 'video'
-                    ? '保存影视源'
-                    : '保存书源'}
+                  : sourceMediaTab === 'drama'
+                    ? '保存短剧源'
+                    : sourceMediaTab === 'video'
+                      ? '保存影视源'
+                      : '保存书源'}
             </Text>
           </Pressable>
         </View>
@@ -3275,7 +4127,7 @@ export default function SettingsScreen(): React.JSX.Element {
           <Text style={styles.noticeText}>
             {sourceMediaTab === 'comic'
               ? '漫画主源已支持双模阅读（国漫/韩漫无间隙条漫 + 日漫右→左单双页对开），兼容 MangaDex、Pepper&Carrot、RSS 条漫与 Komga / Kavita CBZ。'
-              : sourceMediaTab === 'video'
+              : isStreamTab
                 ? '支持公开 MacCMS 目录中的 MP4 和 HLS 直连线路。其他格式可以收藏。'
                 : '支持晴语 catalog.json、标准 OPDS 1.2/2.0 与 arXiv Atom PDF 流。仅添加有权使用的内容，访问凭证不写入备份。'}
           </Text>
@@ -3291,6 +4143,17 @@ export default function SettingsScreen(): React.JSX.Element {
           >
             <View style={styles.bookSourceShortcutCopy}>
               <Text style={styles.bookSourceShortcutTitle}>打开影视片单</Text>
+            </View>
+            <ChevronIcon size={15} color={PINE_GREEN} />
+          </Pressable>
+        ) : sourceMediaTab === 'drama' ? (
+          <Pressable
+            onPress={() => router.push('/store?channel=drama' as Href)}
+            accessibilityRole="button"
+            style={styles.bookSourceShortcutBar}
+          >
+            <View style={styles.bookSourceShortcutCopy}>
+              <Text style={styles.bookSourceShortcutTitle}>打开短剧频道</Text>
             </View>
             <ChevronIcon size={15} color={PINE_GREEN} />
           </Pressable>
@@ -3498,6 +4361,12 @@ export default function SettingsScreen(): React.JSX.Element {
     (presetCategoryFilter === 'all' || preset.categoryId === presetCategoryFilter) &&
     matchesCuratedSourceQuery(preset, presetSearchQuery)
   );
+  const { sparkle: marketSparkle, sparkleId: marketSparkleId } = usePremiumSourcePulse(
+    marketFiltered.find((preset) => preset.bookQuality === 'premium')?.id,
+    sourceMarketOpen && marketKind === 'book',
+    reduceMotion,
+    presetCategoryFilter,
+  );
   const marketSourcesByKey = useMemo(() => new Map(bookSources.map((source) => [getSourceCatalogKey(source), source])), [bookSources]);
   const marketEnvDefault = resolveEnvDefaultBookSource();
   const marketError = sourceMarketError?.preset.mediaKind === marketKind ? sourceMarketError : null;
@@ -3682,6 +4551,8 @@ export default function SettingsScreen(): React.JSX.Element {
 
       <GeminiSetupSheet visible={setup} onClose={() => setSetup(false)}
         onAdvanced={() => setAdvanced(true)} />
+      <OpenAISetupSheet visible={openAISetup} onClose={() => setOpenAISetup(false)}
+        onAdvanced={() => setAdvanced(true)} />
       {orbStyleOpen && (
         <VoiceOrbStyleSheet
           value={voiceOrbStyle}
@@ -3698,7 +4569,9 @@ export default function SettingsScreen(): React.JSX.Element {
             ? (voiceEndpoint?.model ?? '')
             : modelPickerTarget === 'voice_form'
               ? voiceModelName
-              : modelName
+              : modelPickerTarget === 'openai_direct_form'
+                ? openAIDirectModel
+                : modelName
         }
         endpointHost={modelPickerHost}
         canApplyDirectly={modelPickerCanApplyDirectly}
@@ -4213,6 +5086,36 @@ export default function SettingsScreen(): React.JSX.Element {
               onChangeFilter={setPresetCategoryFilter}
               groups={marketGrouped}
               showCounts={marketKind !== 'comic'}
+              trailingAction={(() => {
+                const seen = new Set<string>();
+                const pending = marketFiltered.filter((preset) => {
+                  if (preset.adapterStatus !== 'ready' || isUnavailableCuratedSource(preset)) return false;
+                  const key = getSourceCatalogKey(preset);
+                  if (seen.has(key) || marketSourcesByKey.get(key)?.enabled) return false;
+                  seen.add(key);
+                  return true;
+                });
+                if (pending.length === 0) return null;
+                return (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`一键加入当前分类的全部 ${pending.length} 个源`}
+                    disabled={Boolean(addingPresetId || savingBookSource || batchAddingMarket)}
+                    onPress={() => void handleBatchAddMarketPresets(pending)}
+                    style={({ pressed }) => [
+                      styles.marketBatchPillBtn,
+                      Boolean(addingPresetId || savingBookSource || batchAddingMarket) && styles.btnDisabled,
+                      pressed && { opacity: 0.78 },
+                    ]}
+                  >
+                    <Text style={styles.marketBatchPillText}>
+                      {batchAddingMarket
+                        ? `${batchAddingMarket.done}/${batchAddingMarket.total}`
+                        : `＋ 一键加入 (${pending.length})`}
+                    </Text>
+                  </Pressable>
+                );
+              })()}
             />
             {marketError ? (
               <View style={styles.errorBox}>
@@ -4260,11 +5163,11 @@ export default function SettingsScreen(): React.JSX.Element {
                   name: marketEnvDefault.name || '我的成长书库',
                   catalogUrl: marketEnvDefault.catalogUrl,
                   authType: 'none',
-                  protocolLabel: '晴语 v1 · 645本',
+                  protocolLabel: '晴语目录',
                   language: 'zh',
                   adapterStatus: 'ready',
-                  description: '当前环境预置的个人成长 R2 书库，含 645 本精校中文书籍与高清封面。',
-                  tags: ['默认书库', '高清封面'],
+                  description: '当前环境预置的中文个人成长书库。',
+                  tags: ['默认书库'],
                 });
               }}
               style={({ pressed }) => [
@@ -4300,13 +5203,12 @@ export default function SettingsScreen(): React.JSX.Element {
               const alreadyAdded = savedSource !== undefined;
               const canOpen = savedSource?.enabled === true && getVideoSourceAccess(savedSource).canBrowse;
               const isCurrent = savedSource?.enabled === true && savedSource.id === activeBookSourceId && marketKind !== 'video';
-              const isBusy = addingPresetId === preset.id;
               const isTemplate = preset.adapterStatus === 'template';
+              const isBusy = addingPresetId === preset.id;
               const actionLabel = canOpen ? '看片单'
                 : isCurrent ? '当前使用'
-                : isTemplate ? '填模板'
                 : alreadyAdded ? savedSource.enabled ? (marketKind === 'video' ? '已收藏' : '切换') : '启用'
-                : '＋ 添加';
+                : preset.requireAgeConfirmation ? '已满 18 岁，添加' : '＋ 添加';
               return (
                 <View
                   key={preset.id}
@@ -4320,6 +5222,11 @@ export default function SettingsScreen(): React.JSX.Element {
                       <Text style={styles.marketRowTitle} numberOfLines={1}>
                         {preset.label}
                       </Text>
+                      {preset.bookQuality === 'premium' ? (
+                        <PremiumSourceBadge sparkle={marketSparkleId &&
+                          (preset.id === marketSparkleId || presetCategoryFilter === 'book_adult')
+                          ? marketSparkle : undefined} />
+                      ) : null}
                       <View style={styles.neutralTinyTag}>
                         <Text style={styles.neutralTinyTagText}>
                           {preset.protocolLabel}
@@ -5502,14 +6409,17 @@ const styles = StyleSheet.create({
     color: '#7B4716',
     lineHeight: 16.5,
   },
-  // 内容主源分组（书籍 / 漫画 / 影视）与精选源库样式
+  // 内容主源分组（书籍 / 漫画 / 影视 / 短剧）与精选源库样式
   mediaKindTabRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
     marginTop: 12,
   },
   mediaKindTabBtn: {
-    flex: 1,
+    flexGrow: 1,
+    flexBasis: '22%',
+    minWidth: 126,
     borderRadius: 14,
     paddingVertical: 9,
     paddingHorizontal: 10,
@@ -5733,6 +6643,20 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(31, 38, 34, 0.09)',
     backgroundColor: '#FAF8F4',
     overflow: 'hidden',
+  },
+  marketBatchPillBtn: {
+    borderRadius: 999,
+    minHeight: 32,
+    paddingHorizontal: 11,
+    justifyContent: 'center',
+    backgroundColor: '#E8F4EF',
+    borderWidth: 1,
+    borderColor: 'rgba(25, 94, 71, 0.28)',
+  },
+  marketBatchPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#195E47',
   },
   marketRow: {
     flexDirection: 'row',

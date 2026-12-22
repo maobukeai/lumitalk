@@ -8,6 +8,7 @@ export type SourcePreviewContent =
 
 interface SourcePreviewCardProps {
   comic: boolean;
+  previewHint?: string;
   load: (signal: AbortSignal, onProgress: (ratio: number | null) => void, forceRefresh: boolean) => Promise<SourcePreviewContent>;
 }
 
@@ -80,7 +81,7 @@ function PreviewImage({ page, onRetry }: { page: ComicPageRef; onRetry: () => vo
   );
 }
 
-export function SourcePreviewCard({ comic, load }: SourcePreviewCardProps) {
+export function SourcePreviewCard({ comic, previewHint, load }: SourcePreviewCardProps) {
   const [state, setState] = useState<PreviewState>({ status: 'idle' });
   const [imageIndex, setImageIndex] = useState(0);
   const request = useRef<AbortController | null>(null);
@@ -132,6 +133,7 @@ export function SourcePreviewCard({ comic, load }: SourcePreviewCardProps) {
         {state.status === 'idle' ? <PreviewButton label={comic ? '预览页图' : '试读正文'} onPress={retry} /> : null}
         {state.status === 'loading' ? <PreviewButton label="取消" onPress={cancelPreview} /> : null}
       </View>
+      {previewHint ? <Text style={styles.muted}>{previewHint}</Text> : null}
       {state.status === 'loading' ? (
         <View style={styles.loading} accessibilityLiveRegion="polite">
           <ActivityIndicator color="#195E47" size="small" />

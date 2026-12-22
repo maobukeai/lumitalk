@@ -618,6 +618,46 @@ describe('v3.1 private book source protocol core', () => {
     ).rejects.toThrow(/SHA-256/);
   });
 
+  it('joins a complete Wol EPUB and rejects ranges from a changed file', async () => {
+    const chunkSize = 2 * 1024 * 1024;
+    const bytes = new Uint8Array(chunkSize + 5);
+    bytes.set([0x50, 0x4b, 0x03, 0x04]);
+    bytes.set([2, 4, 6, 8, 10], chunkSize);
+    const ranges: string[] = [];
+    const progress: number[] = [];
+    let lastEtag = '"volume-1"';
+    const fetchImpl: BookSourceFetchLike = async (_url, init) => {
+      const range = new Headers(init?.headers).get('range')!;
+      ranges.push(range);
+      const start = range === `bytes=0-${chunkSize - 1}` ? 0 : chunkSize;
+      const end = start === 0 ? chunkSize - 1 : bytes.length - 1;
+      return new Response(bytes.slice(start, end + 1), {
+        status: 206,
+        headers: {
+          'content-type': 'application/epub+zip',
+          'content-range': `bytes ${start}-${end}/${bytes.length}`,
+          etag: start === 0 ? '"volume-1"' : lastEtag,
+        },
+      });
+    };
+    const params = {
+      url: 'https://opds.wol.moe/zh_CN/epub/2614.epub',
+      format: 'epub' as const,
+      authType: 'none' as const,
+      expectedSha256: await computeSha256Hex(bytes),
+      fetchImpl,
+    };
+
+    const result = await downloadBookBytes({ ...params, onProgress: ({ ratio }) => progress.push(ratio!) });
+    expect(ranges).toEqual([`bytes=0-${chunkSize - 1}`, `bytes=${chunkSize}-${bytes.length - 1}`]);
+    expect(result.bytes.length).toBe(bytes.length);
+    expect(result.bytes.subarray(chunkSize)).toEqual(bytes.subarray(chunkSize));
+    expect(progress.at(-1)).toBe(1);
+
+    lastEtag = '"volume-2"';
+    await expect(downloadBookBytes(params)).rejects.toThrow('文件版本已变更');
+  });
+
   it('reports an EPUB still being generated and allows a later download', async () => {
     let requests = 0;
     const fetchImpl: BookSourceFetchLike = async () => {

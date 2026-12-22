@@ -36,6 +36,7 @@ export interface FoliateVirtualSection {
   id: string;
   linear: 'yes';
   size: number;
+  loadMarkup: () => string;
   load: () => Promise<string>;
   unload: () => void;
   createDocument: () => Promise<Document>;
@@ -260,6 +261,7 @@ export function buildVirtualFoliateBook(
       id: sec.card.id,
       linear: 'yes',
       size: rawLen,
+      loadMarkup: () => getXhtml(sec),
       async load(): Promise<string> {
         const existing = blobUrls.get(sec.card.id);
         if (existing) return existing;

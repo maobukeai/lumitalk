@@ -1,5 +1,11 @@
-import { CURATED_VIDEO_SOURCE_PRESETS, type CuratedSourcePreset, type VideoSourceResolution } from '../content/curatedBookSources';
+import {
+  CURATED_DRAMA_SOURCE_PRESETS,
+  CURATED_VIDEO_SOURCE_PRESETS,
+  type CuratedSourcePreset,
+  type VideoSourceResolution,
+} from '../content/curatedBookSources';
 import type { BookSourceAuthType, BookSourceMediaKind } from '../domain/types';
+import type { MacCmsCategory, MacCmsVideo } from '../infrastructure/video/macCmsClient';
 import { isMacCmsCatalogUrl } from '../infrastructure/video/macCmsClient';
 import { isM3uPlaylistUrl } from '../infrastructure/video/m3uPlaylistClient';
 
@@ -26,21 +32,34 @@ function catalogKey(rawUrl: string, includeCategory = true): string {
     : endpoint;
 }
 
+const UNSAFE_DRAMA_CATEGORY_RE = /(?:擦边|福利|伦理|成人|色情|情色|三级|写真|理论片|18\+|nsfw)/iu;
+const DRAMA_CATEGORY_MATCH_RE = /(?:短剧|爽剧|女频恋爱|反转爽剧|反转爽文|古装仙侠|年代穿越|穿越年代|脑洞悬疑|都市脑洞|现代都市|成长逆袭|甜宠|逆袭|战神|萌宝|赘婿|霸总|豪门|古风权谋|穿越重生|都市情感|漫剧|ai漫剧|ai短剧|动态漫|沙雕漫|有声动漫)/iu;
+const GENERIC_NON_DRAMA_CATEGORY_RE = /(?:电影|连续剧|电视剧|国产剧|港台剧|日韩剧|欧美剧|综艺|动漫|纪录片|体育)/u;
+
+function isStreamMediaKind(mediaKind?: BookSourceMediaKind): mediaKind is 'video' | 'drama' {
+  return mediaKind === 'video' || mediaKind === 'drama';
+}
+
 const videoPresetsByUrl = new Map(
-  CURATED_VIDEO_SOURCE_PRESETS.map((preset) => [catalogKey(preset.catalogUrl), preset])
+  [...CURATED_VIDEO_SOURCE_PRESETS, ...CURATED_DRAMA_SOURCE_PRESETS].map((preset) => [
+    `${preset.mediaKind}:${catalogKey(preset.catalogUrl)}`,
+    preset,
+  ])
 );
 
 function findVideoPreset(source: SavedVideoSource, allowEndpointFallback = true): CuratedSourcePreset | undefined {
+  if (!isStreamMediaKind(source.mediaKind)) return undefined;
   try {
-    return videoPresetsByUrl.get(catalogKey(source.catalogUrl)) ??
-      (allowEndpointFallback ? videoPresetsByUrl.get(catalogKey(source.catalogUrl, false)) : undefined);
+    const kind = source.mediaKind;
+    return videoPresetsByUrl.get(`${kind}:${catalogKey(source.catalogUrl)}`) ??
+      (allowEndpointFallback ? videoPresetsByUrl.get(`${kind}:${catalogKey(source.catalogUrl, false)}`) : undefined);
   } catch {
     return undefined;
   }
 }
 
 export function getCuratedVideoQuality(source: SavedVideoSource): CuratedSourcePreset['videoQuality'] {
-  if (source.mediaKind !== 'video') return undefined;
+  if (!isStreamMediaKind(source.mediaKind)) return undefined;
   const exact = findVideoPreset(source, false);
   if (exact) return exact.adapterStatus === 'ready' ? exact.videoQuality : undefined;
   // Keep the minimum playback requirement on custom categories of a verified endpoint.
@@ -48,7 +67,7 @@ export function getCuratedVideoQuality(source: SavedVideoSource): CuratedSourceP
 }
 
 export function getCuratedVideoResolutions(source: SavedVideoSource): readonly VideoSourceResolution[] | undefined {
-  if (source.mediaKind !== 'video') return undefined;
+  if (!isStreamMediaKind(source.mediaKind)) return undefined;
   // A user-defined filter on a known endpoint has its own contents and sample quality.
   const preset = findVideoPreset(source, false);
   return preset?.adapterStatus === 'ready' ? preset.videoResolutions : undefined;
@@ -58,8 +77,81 @@ export function isCuratedChineseAnimationSource(source: SavedVideoSource): boole
   return source.mediaKind === 'video' && findVideoPreset(source, false)?.categoryId === 'video_cn_animation';
 }
 
+export function hasPlayableVideoItems(items: readonly MacCmsVideo[]): boolean {
+  return items.some((item) => item.lines.some((line) => line.episodes.length > 0));
+}
+
+/**
+ * 短剧频道专用分类过滤：
+ * 1. 强制剔除成人、擦边与福利等敏感类目；
+ * 2. 仅保留 pinned t= 的子类目或短剧垂直题材类目，避免混入电影/电视剧/综艺等非短剧分类；
+ * 3. 若命中唯一项且就是当前 pinned t= 本身（如非凡/百度 AI 单类目），返回空数组以省去冗余分类栏。
+ */
+export function filterDramaCategories(
+  categories: readonly MacCmsCategory[],
+  catalogUrl: string
+): MacCmsCategory[] {
+  let pinnedT: string | null = null;
+  try {
+    const t = new URL(catalogUrl.trim()).searchParams.get('t') ?? '';
+    if (/^\d+$/.test(t) && Number.isSafeInteger(Number(t)) && Number(t) > 0) {
+      pinnedT = String(Number(t));
+    }
+  } catch {
+    pinnedT = null;
+  }
+
+  const safeCategories = categories.filter(
+    (cat) => !cat.adult && !UNSAFE_DRAMA_CATEGORY_RE.test(cat.label)
+  );
+  const directChildren = pinnedT
+    ? safeCategories.filter((cat) => cat.parentId === pinnedT)
+    : [];
+  if (directChildren.length > 0) {
+    return directChildren;
+  }
+
+  // 当源默认锁定在某个子类（如暴风/光速/豪华/金鹰的 AI 漫剧）时，自动保留同父级下的全部短剧/漫剧题材并把当前类置顶。
+  if (pinnedT) {
+    const pinnedCat = safeCategories.find((cat) => cat.id === pinnedT);
+    if (pinnedCat?.parentId && pinnedCat.parentId !== '0') {
+      const siblings = safeCategories.filter((cat) => cat.parentId === pinnedCat.parentId);
+      if (siblings.length >= 2) {
+        return [pinnedCat, ...siblings.filter((cat) => cat.id !== pinnedCat.id)];
+      }
+    }
+  }
+
+  const matched = safeCategories.filter((cat) => {
+    if (pinnedT && cat.id === pinnedT) return true;
+    return DRAMA_CATEGORY_MATCH_RE.test(cat.label) && !GENERIC_NON_DRAMA_CATEGORY_RE.test(cat.label);
+  });
+
+  if (matched.length >= 2) {
+    return matched;
+  }
+  if (matched.length === 1 && matched[0]!.id !== pinnedT) {
+    return matched;
+  }
+  return [];
+}
+
+/**
+ * 短剧关键词搜索时去掉默认锁定的 `?t=分类ID`，让搜索覆盖该站点全部分区（例如光速 AI 漫剧源可一并搜出都市/古装/爽剧分区里的热门短剧）。
+ */
+export function buildDramaSearchCatalogUrl(catalogUrl: string): string {
+  const trimmed = catalogUrl.trim();
+  try {
+    const url = new URL(trimmed);
+    url.searchParams.delete('t');
+    return url.href;
+  } catch {
+    return trimmed;
+  }
+}
+
 export function getVideoSourceAccess(source: SavedVideoSource): VideoSourceAccess {
-  if (source.mediaKind !== 'video') {
+  if (!isStreamMediaKind(source.mediaKind)) {
     return { canBrowse: false, adult: false, protocol: null };
   }
 

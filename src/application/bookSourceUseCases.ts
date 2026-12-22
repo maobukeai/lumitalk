@@ -22,6 +22,8 @@ import type {
 } from '../domain/types';
 import { assertBookCredentialTransport } from '../domain/serviceAddress';
 import { isComicProtocol } from '../domain/storeCurator';
+import { NOVEL_17K_SEARCH_URL_TEMPLATE, is17kCatalogUrl } from '../infrastructure/bookSource/mainlandNovelSources';
+import { getBuiltinWebnovelSearchTemplate } from '../infrastructure/bookSource/publicWebnovelSources';
 import {
   buildBookSourceAuthHeaders,
   buildBookSourceCatalogScopeFingerprint,
@@ -175,7 +177,7 @@ export interface BookSourceUseCases {
   ): Promise<LoadBookSourceCatalogResult>;
   loadMoreCatalog(
     sourceId: string,
-    options?: { signal?: AbortSignal }
+    options?: { signal?: AbortSignal; categoryId?: string }
   ): Promise<LoadMoreCatalogResult>;
   searchRemoteCatalog(
     sourceId: string,
@@ -1388,12 +1390,21 @@ export function createBookSourceUseCases(
         cached.catalog.books.length <= 18;
       const isBundledComicCatalog = cached?.catalog.protocol === 'manhuazhijia_html' &&
         cached.catalog.sourceName === '漫画之家 · 国漫精选';
+      const isLegacyMergedNovelCache =
+        cached !== null &&
+        (cached.catalog.protocol === 'novel_17k_html' ||
+          cached.catalog.protocol === 'deqixs_html') &&
+        cached.catalog.categories.length > 1 &&
+        !cached.catalog.categories.some((cat) => Boolean(cat.nextPageUrl)) &&
+        Boolean(cached.catalog.nextPageUrl);
       const shouldSilentUpgradeLegacyCovers =
         !options?.forceRefresh &&
         cached !== null &&
         !isBundledComicCatalog &&
         !coverUpgradeCheckedKeys.has(upgradeSessionKey) &&
-        (isLegacyCatalogWithoutCovers(cached) || isLegacyCappedOpdsCache);
+        (isLegacyCatalogWithoutCovers(cached) ||
+          isLegacyCappedOpdsCache ||
+          isLegacyMergedNovelCache);
 
       if (!options?.forceRefresh && cached && !shouldSilentUpgradeLegacyCovers && !isBundledComicCatalog) {
         return {
@@ -1527,7 +1538,7 @@ export function createBookSourceUseCases(
 
     async loadMoreCatalog(
       sourceId: string,
-      options?: { signal?: AbortSignal }
+      options?: { signal?: AbortSignal; categoryId?: string }
     ): Promise<LoadMoreCatalogResult> {
       const cleanId = sourceId.trim();
       const source = await deps.store.getSource(cleanId);
@@ -1544,7 +1555,13 @@ export function createBookSourceUseCases(
         throw new Error('请先刷新书源目录，再加载更多书目。');
       }
 
-      const nextPageUrl = cached.catalog.nextPageUrl?.trim();
+      const requestedCategoryId = options?.categoryId?.trim() || undefined;
+      const targetCategory = requestedCategoryId
+        ? cached.catalog.categories.find((cat) => cat.id === requestedCategoryId)
+        : undefined;
+      const nextPageUrl = requestedCategoryId
+        ? targetCategory?.nextPageUrl?.trim()
+        : cached.catalog.nextPageUrl?.trim();
       if (!nextPageUrl) {
         return {
           catalog: cached.catalog,
@@ -1589,7 +1606,11 @@ export function createBookSourceUseCases(
       }
 
       const { catalog: mergedCatalog, addedCount } =
-        mergeBookSourceCatalogPages(cached.catalog, nextCatalog);
+        mergeBookSourceCatalogPages(
+          cached.catalog,
+          nextCatalog,
+          targetCategory ? { targetCategoryId: targetCategory.id } : undefined
+        );
       const fetchedAt = getNowIsoUtc(clock);
 
       await deps.store.saveCachedCatalog({
@@ -1610,7 +1631,9 @@ export function createBookSourceUseCases(
       return {
         catalog: mergedCatalog,
         addedCount,
-        hasMore: Boolean(mergedCatalog.nextPageUrl),
+        hasMore: targetCategory
+          ? Boolean(mergedCatalog.categories.find((c) => c.id === targetCategory.id)?.nextPageUrl)
+          : Boolean(mergedCatalog.nextPageUrl),
         fetchedAt,
       };
     },
@@ -1634,7 +1657,10 @@ export function createBookSourceUseCases(
         source.id,
         expectedFingerprint
       );
-      const searchUrlTemplate = cached?.catalog.searchUrlTemplate?.trim();
+      const searchUrlTemplate =
+        cached?.catalog.searchUrlTemplate?.trim() ||
+        (is17kCatalogUrl(source.catalogUrl) ? NOVEL_17K_SEARCH_URL_TEMPLATE : undefined) ||
+        getBuiltinWebnovelSearchTemplate(source.catalogUrl);
       if (!searchUrlTemplate) {
         throw new Error('当前书源暂未提供在线远程搜索接口。');
       }

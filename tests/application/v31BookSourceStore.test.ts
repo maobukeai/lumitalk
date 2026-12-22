@@ -6,6 +6,7 @@ import {
   resetAppRuntimeForTests,
   setAppRuntimeForTests,
 } from '../../src/bootstrap';
+import { CURATED_COMIC_SOURCE_PRESETS } from '../../src/content/curatedBookSources';
 import { LocalOfflineCoach } from '../../src/infrastructure/ai/offlineCoach';
 import {
   computeSha256Hex,
@@ -358,6 +359,29 @@ afterEach(async () => {
 });
 
 describe('v3.1 私有在线书源 Store 接线与状态流转回归', () => {
+  it('skips an archived preset saved as a book while keeping its configuration accessible', async () => {
+    const old = CURATED_COMIC_SOURCE_PRESETS.find((preset) => preset.id === 'mangadex-zh-latest')!;
+    const { bookSourceStore } = setupStoreRuntime({
+      bookSourceFetch: async () => Response.json(createSampleCatalog(new Uint8Array(), '0'.repeat(64))),
+    });
+    const timestamp = '2026-12-18T09:00:00Z';
+    await bookSourceStore.saveSource({
+      id: 'retired', name: old.name, catalogUrl: old.catalogUrl, authType: 'none', enabled: true,
+      mediaKind: 'book', createdAt: timestamp, updatedAt: timestamp, lastSyncedAt: null, lastBookCount: null,
+    });
+    const store = useAppStore.getState();
+    useAppStore.setState({ activeBookSourceId: 'retired' });
+    await store.saveBookSource({
+      id: 'private', name: '自建书库', catalogUrl: 'https://private.example/catalog.json', authType: 'none', enabled: true,
+    });
+    await store.loadBookSources();
+    store.selectBookSource('retired');
+
+    expect(useAppStore.getState().activeBookSourceId).toBe('private');
+    expect(useAppStore.getState().bookSources.map((source) => source.id)).toContain('retired');
+    expect(await store.loadBookSourceCatalog()).not.toBeNull();
+  });
+
   it('切换漫画后独立显示目录结果，并保留旧源错误供再次查看', async () => {
     const oldResponse = Promise.withResolvers<Response>();
     let oldRequests = 0;

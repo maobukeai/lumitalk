@@ -16,6 +16,7 @@ import type {
 import { LocalOfflineCoach } from '../../src/infrastructure/ai/offlineCoach';
 import { DeviceSpeechVoiceProvider } from '../../src/infrastructure/voice/deviceSpeechVoiceProvider';
 import { TurnAudioVoiceProvider } from '../../src/infrastructure/voice/turnAudioVoiceProvider';
+import { base64ToPcm16, pcm16ToBase64 } from '../../src/infrastructure/voice/webAudioBridge';
 import {
   computeSha256Hex,
   LocalBookSourceStore,
@@ -305,6 +306,8 @@ async function setupEnv(options?: {
   resolveVoiceProvider?: VoiceProviderResolver;
   bookSourceFetch?: BookSourceFetchLike;
   prefsStorage?: KeyValueStorage;
+  audioBridge?: AppRuntime['audioBridge'];
+  platform?: AppRuntime['platform'];
 }): Promise<TestEnv> {
   const db = new DatabaseSync(':memory:');
   const repository = new SqliteRepository(createNodeSqliteDriver(db));
@@ -325,9 +328,9 @@ async function setupEnv(options?: {
     defaultBookSource: null,
     resolveVoiceProvider: options?.resolveVoiceProvider,
     offlineCoach: new LocalOfflineCoach(),
-    audioBridge: null,
+    audioBridge: options?.audioBridge ?? null,
     clock: createFixedClock(),
-    platform: 'web',
+    platform: options?.platform ?? 'web',
   });
 
   setAppPreferencesStorageForTests(prefsStorage);
@@ -372,6 +375,78 @@ afterEach(() => {
 });
 
 describe('v5.3.0 Store 核心加固回归测试（Wave 2）', () => {
+  it('archives played OpenAI frames against the exact response and drops disabled audio', async () => {
+    let callbacks: VoiceConnectConfig | undefined;
+    const provider: VoiceProvider = {
+      transport: 'openai_realtime',
+      async connect(config) {
+        callbacks = config;
+        return {
+          transport: 'openai_realtime',
+          sendAudioChunk: vi.fn(),
+          sendToolResponse: vi.fn(),
+          interrupt: vi.fn(),
+          close: async () => {},
+        };
+      },
+    };
+    const playTrackedAudioChunk = vi.fn(() => true);
+    const env = await setupEnv({
+      platform: 'android',
+      audioBridge: {
+        supportsPcmStreaming: true,
+        startCapture: async () => {},
+        setMuted: vi.fn(),
+        playAudioChunk: vi.fn(),
+        playTrackedAudioChunk,
+        interruptPlayback: vi.fn(),
+        close: async () => {},
+      },
+      resolveVoiceProvider: async () => ({ provider, endpointId: 'openai-archive-test' }),
+    });
+    await env.runtime.services.settings.saveVoiceEndpointConfig({
+      id: 'openai-archive-test', providerId: 'openai-realtime', name: '档案测试',
+      baseUrl: 'https://voice.example.test', model: 'gpt-realtime-2.1-mini',
+      targetChannel: 'openai_realtime', apiKey: 'test-only-access-code',
+    });
+    await useAppStore.getState().bootstrap(TODAY);
+    useAppStore.getState().setVoiceScreenFocused(true);
+    await useAppStore.getState().startVoiceSession({
+      voiceMode: 'free_talk', transport: 'openai_realtime', enableMicrophone: false,
+    });
+    expect(callbacks).toBeDefined();
+    const call = callbacks!;
+    const pcm = (sample: number) => pcm16ToBase64(new Int16Array(480).fill(sample));
+    call.onAudioOut(pcm(123), 'r1');
+    call.onTranscript('assistant', '第一段完整的转写', undefined, 'r1');
+    call.onTurnComplete?.();
+    call.onAudioOut(pcm(456), 'r2');
+    call.onTranscript('assistant', '第二段不应被覆盖', undefined, 'r2');
+    call.onTurnComplete?.();
+    expect(useAppStore.getState().voiceTranscript.every((entry) => !entry.audioUri)).toBe(true);
+    call.onAssistantPlayback?.('r1', 240, true);
+    call.onAssistantPlayback?.('r2', 480, false);
+
+    call.onAudioOut(pcm(789), 'r3');
+    call.onTranscript('assistant', '关闭存储时仍保留文字', undefined, 'r3');
+    call.onTurnComplete?.();
+    await useAppStore.getState().saveVoicePreferences({ saveCallAudio: false });
+    await useAppStore.getState().saveVoicePreferences({ saveCallAudio: true });
+    call.onAudioOut(pcm(987), 'r3');
+    call.onAssistantPlayback?.('r3', 960, false);
+
+    const result = await useAppStore.getState().finishVoiceSession();
+    const stored = await env.repository.voiceRepo.getSession(result!.session.id);
+    const assistant = stored?.transcript.filter((entry) => entry.role === 'assistant') ?? [];
+    expect(assistant.map((entry) => entry.text)).toEqual([
+      '语音回应（播放已中断）', '第二段不应被覆盖', '关闭存储时仍保留文字',
+    ]);
+    const frames = (uri: string) => Array.from(base64ToPcm16(uri.split(',')[1]!).subarray(22));
+    expect(frames(assistant[0]!.audioUri!)).toEqual(new Array(240).fill(123));
+    expect(frames(assistant[1]!.audioUri!)).toEqual(new Array(480).fill(456));
+    expect(assistant[2]!.audioUri).toBeUndefined();
+  });
+
   // =========================================================================
   // P0-A：无损目录升级零丢数据 + 并发不覆盖 + 配额回滚 + 续聊同步 + #144 提示
   // =========================================================================

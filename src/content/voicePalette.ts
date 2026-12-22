@@ -67,9 +67,23 @@ export const voiceOrder: GeminiLiveVoiceName[] = [
   'Fenrir',
 ];
 
+/** OpenAI Realtime 全套 10 款官方音色配色表（用于首页音色胶囊与声音设置页） */
+export const openAIVoicePalette: Record<string, VoicePaletteEntry> = {
+  marin: ['自然温暖', 'OpenAI 推荐 · 清晰亲切', '#FCE0C6', '#A44425', [9, 18, 24, 12, 7]],
+  cedar: ['沉稳松弛', 'OpenAI 推荐 · 温和低沉', '#DDE6F9', '#435C93', [7, 19, 13, 21, 8]],
+  coral: ['明快友善', 'OpenAI · 活泼自然', '#FDE2D8', '#B8472A', [14, 9, 25, 16, 10]],
+  sage: ['冷静理性', 'OpenAI · 条理清晰', '#D9EDE4', '#13634F', [10, 20, 15, 22, 11]],
+  alloy: ['中性平衡', 'OpenAI · 标准通透', '#E5ECE9', '#2C4E44', [12, 16, 20, 16, 12]],
+  ash: ['干练直接', 'OpenAI · 节奏清晰', '#EAE6DF', '#4D473F', [15, 22, 14, 19, 10]],
+  ballad: ['柔和抒情', 'OpenAI · 温润舒缓', '#ECE0F2', '#714586', [8, 17, 22, 14, 9]],
+  echo: ['清朗男声', 'OpenAI · 干净稳重', '#DCEBF5', '#27597A', [11, 21, 17, 24, 12]],
+  shimmer: ['轻盈明亮', 'OpenAI · 清脆柔和', '#FAECC5', '#8B5C08', [14, 11, 24, 19, 13]],
+  verse: ['表现力强', 'OpenAI · 富有层次', '#F7E2EE', '#8C3867', [13, 24, 16, 25, 11]],
+};
+
 const FALLBACK_CATALOG_PALETTE: VoicePaletteEntry = [
   '在线音色',
-  '来自 Google 官方在线音色库',
+  '来自官方在线音色库',
   '#E2EFE8',
   '#10614C',
   [10, 20, 14, 24, 11],
@@ -82,6 +96,10 @@ export function getVoicePaletteEntry(voiceId: string): VoicePaletteEntry {
   }
   if (clean in voicePalette) {
     return voicePalette[clean as GeminiLiveVoiceName];
+  }
+  const lower = clean.toLowerCase();
+  if (lower in openAIVoicePalette) {
+    return openAIVoicePalette[lower]!;
   }
   return FALLBACK_CATALOG_PALETTE;
 }

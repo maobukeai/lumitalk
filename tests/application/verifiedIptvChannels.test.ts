@@ -1,11 +1,81 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CURATED_VIDEO_SOURCE_PRESETS, getCuratedPresetsByMediaKind } from '../../src/content/curatedBookSources';
-import { parseM3uPlaylist } from '../../src/infrastructure/video/m3uPlaylistClient';
+import {
+  clearM3uPlaylistCache,
+  fetchM3uCatalog,
+  IPTV_UNIFIED_CATALOG_URL,
+  IPTV_UNIFIED_SECTIONS,
+  parseM3uPlaylist,
+} from '../../src/infrastructure/video/m3uPlaylistClient';
 import { getVerifiedIptvChannels } from '../../src/infrastructure/video/verifiedIptvChannels';
 
 const taiwan = new URL('https://iptv-org.github.io/iptv/countries/tw.m3u');
 
+afterEach(() => {
+  clearM3uPlaylistCache();
+  vi.useRealTimers();
+});
+
+function singleVerifiedChannel(catalogUrl: string) {
+  const [id, stream] = getVerifiedIptvChannels(new URL(catalogUrl))![0]!;
+  return new Response(`#EXTM3U\n#EXTINF:-1 tvg-id="${id}",${id}\n${stream}`);
+}
+
 describe('verified curated IPTV quality', () => {
+  it('returns working groups before the overall timeout and retries only a missing section on refresh', async () => {
+    vi.useFakeTimers();
+    const [slowUrl, slowLabel] = IPTV_UNIFIED_SECTIONS[1]!;
+    let recovered = false;
+    let timedOutSignal: AbortSignal | null | undefined;
+    const fetchImpl = vi.fn(async (url: string, options?: RequestInit) => {
+      if (url === slowUrl && !recovered) {
+        timedOutSignal = options?.signal;
+        // Some transports ignore abort. The section deadline must still settle.
+        return new Promise<Response>(() => {});
+      }
+      if (url === IPTV_UNIFIED_CATALOG_URL || url === slowUrl) return singleVerifiedChannel(url);
+      return new Response('#EXTM3U\n');
+    });
+
+    const partial = fetchM3uCatalog({ catalogUrl: IPTV_UNIFIED_CATALOG_URL, fetchImpl });
+    let returned = false;
+    void partial.then(() => { returned = true; });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(returned).toBe(true);
+    const partialCatalog = await partial;
+    expect(partialCatalog.categories?.map((category) => category.label)).toEqual(['中国电视']);
+    expect(partialCatalog.unavailableSections).toEqual([slowLabel]);
+    expect(partialCatalog.nextPage).toBeNull();
+    expect(timedOutSignal?.aborted).toBe(true);
+
+    recovered = true;
+    const refreshed = await fetchM3uCatalog({ catalogUrl: IPTV_UNIFIED_CATALOG_URL, fetchImpl });
+    expect(refreshed.categories?.map((category) => category.label)).toEqual(['中国电视', slowLabel]);
+    expect(refreshed.total).toBe(2);
+    expect(refreshed.unavailableSections).toBeUndefined();
+    expect(fetchImpl.mock.calls.filter(([url]) => url === IPTV_UNIFIED_CATALOG_URL)).toHaveLength(1);
+    expect(fetchImpl.mock.calls.filter(([url]) => url === slowUrl)).toHaveLength(2);
+  });
+
+  it('propagates caller cancellation to every pending unified section', async () => {
+    const caller = new AbortController();
+    const signals: AbortSignal[] = [];
+    const fetchImpl = vi.fn(async (_url: string, options?: RequestInit) => {
+      if (options?.signal) signals.push(options.signal);
+      return new Promise<Response>(() => {});
+    });
+    const pending = fetchM3uCatalog({
+      catalogUrl: IPTV_UNIFIED_CATALOG_URL,
+      fetchImpl,
+      signal: caller.signal,
+    });
+    const cancelled = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    caller.abort();
+    await cancelled;
+    expect(signals).toHaveLength(IPTV_UNIFIED_SECTIONS.length);
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+  });
+
   it('projects only the exact reviewed channel and labels it from the measured track', () => {
     const [tvgId, url] = getVerifiedIptvChannels(taiwan)!.find((track) => track[3] === 720)!;
     const playlist = [
@@ -29,6 +99,7 @@ describe('verified curated IPTV quality', () => {
 
     const custom = parseM3uPlaylist(playlist, new URL('https://user.example.com/private.m3u'));
     expect(custom.total).toBe(2);
+    expect(custom.unavailableSections).toBeUndefined();
     expect(custom.items[0]).toMatchObject({ title: 'Same ID (4K)', remarks: '直播 · 4K' });
   });
 
@@ -38,7 +109,7 @@ describe('verified curated IPTV quality', () => {
     expect(presets.length).toBeGreaterThan(0);
     for (const preset of presets) {
       const channels = getVerifiedIptvChannels(new URL(preset.catalogUrl)) ?? [];
-      expect(channels.length, preset.id).toBeGreaterThanOrEqual(3);
+      expect(channels.length, preset.id).toBeGreaterThanOrEqual(2);
       expect(preset.videoQuality, preset.id).toMatch(/^(hd|premium)$/);
       for (const [, stream, width, height] of channels) {
         const premium = preset.videoQuality === 'premium';
@@ -49,16 +120,20 @@ describe('verified curated IPTV quality', () => {
     }
   });
 
-  it('exposes 4K only for market playlists with a 2160p track and keeps retired lists out of discovery', () => {
+  it('keeps unverified 4K channels and retired lists out of discovery', () => {
     const discovery = getCuratedPresetsByMediaKind('video');
-    const uhd = discovery.filter((preset) => preset.videoResolutions?.includes('4K'));
-    expect(uhd.map((preset) => preset.id)).toEqual(['iptv-cn-public']);
-    const china = new URL(uhd[0]!.catalogUrl);
-    const [id, stream] = getVerifiedIptvChannels(china)!.find(([, , w, h]) => w >= 3840 && h >= 2160)!;
-    const text = `#EXTM3U\n#EXTINF:-1 tvg-id="${id}",Guizhou TV (720p)\n${stream}`;
-    const catalog = parseM3uPlaylist(text, china, { query: '2160p' });
-    expect(catalog.items[0]).toMatchObject({ title: '贵州卫视', verifiedLiveResolution: '4K', remarks: '直播 · 4K · HEVC' });
-    expect(parseM3uPlaylist(text, china, { query: '720p' }).items).toHaveLength(0);
+    const chinese = discovery.find((preset) => preset.id === 'iptv-cn-public')!;
+    expect(chinese.videoResolutions).toEqual(['1080p', '720p']);
+    expect(discovery.some((preset) => preset.videoResolutions?.includes('4K'))).toBe(false);
+    expect(IPTV_UNIFIED_SECTIONS.map(([url]) => new URL(url).pathname)).toEqual([
+      '/iptv/countries/cn.m3u',
+      '/iptv/languages/zho.m3u',
+      '/iptv/countries/tw.m3u',
+    ]);
+    const china = new URL(chinese.catalogUrl);
+    const text = '#EXTM3U\n#EXTINF:-1 tvg-id="GuizhouTV.cn@SD",Guizhou TV (2160p)\nhttps://public.example.com/live.m3u8';
+    expect(parseM3uPlaylist(text, china).items).toHaveLength(0);
     expect(discovery.some((preset) => preset.id === 'iptv-animation' || preset.id === 'iptv-tw-public')).toBe(false);
+    expect(CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === 'iptv-animation')?.adapterStatus).toBe('preview_only');
   });
 });

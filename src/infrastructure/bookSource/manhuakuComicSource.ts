@@ -47,7 +47,7 @@ function hasClass(tag: string, name: string): boolean {
 }
 
 function cleanLabel(html: string): string {
-  return decodeXmlEntities(html.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 180);
+  return decodeXmlEntities(decodeXmlEntities(html.replace(/<[^>]*>/g, ' '))).replace(/\s+/g, ' ').trim().slice(0, 180);
 }
 
 function getCover(raw: string | undefined): { url: string; series: string } | null {

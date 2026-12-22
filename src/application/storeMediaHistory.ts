@@ -5,7 +5,7 @@ import type { VideoWatchRecord } from '../infrastructure/video/videoWatchHistory
 import { getNativePrefsStorage } from '../infrastructure/storage/nativePrefsStorage';
 import type { PersistedBookReadingProgress } from '../state/useAppStore';
 
-export type StoreHistoryKind = 'book' | 'comic' | 'video';
+export type StoreHistoryKind = 'book' | 'comic' | 'video' | 'drama';
 export type StoreHistoryFilter = 'all' | StoreHistoryKind;
 export type StoreHistoryDayGroup = 'today' | 'yesterday' | 'earlier';
 
@@ -51,6 +51,8 @@ export interface BuildUnifiedStoreHistoryParams {
   videoWatchHistory: readonly VideoWatchRecord[];
   videoSources: ReadonlyArray<{ id: string; name: string; adult?: boolean }>;
   activeVideoSourceId: string | null;
+  dramaSources?: ReadonlyArray<{ id: string; name: string; adult?: boolean }>;
+  activeDramaSourceId?: string | null;
 }
 
 const BOOK_HISTORY_HIDDEN_STORAGE_KEY = 'lumitalk.book.readHistoryHidden.v1';
@@ -255,6 +257,8 @@ export function buildUnifiedStoreHistory(
     videoWatchHistory,
     videoSources,
     activeVideoSourceId,
+    dramaSources = [],
+    activeDramaSourceId = null,
   } = params;
 
   const result: StoreMediaHistoryItem[] = [];
@@ -347,11 +351,15 @@ export function buildUnifiedStoreHistory(
     });
   }
 
-  // 3) 影视观看历史（严格执行分级隐私隔离）
+  // 3) 影视与短剧观看历史（按来源归属严格区分，并执行分级隐私隔离）
   const videoSourceById = new Map(videoSources.map((s) => [s.id, s]));
+  const dramaSourceById = new Map(dramaSources.map((s) => [s.id, s]));
   for (const rec of videoWatchHistory) {
-    const src = videoSourceById.get(rec.sourceId);
-    if ((rec.rating === 'adult' || src?.adult) && rec.sourceId !== activeVideoSourceId) {
+    const dramaSrc = dramaSourceById.get(rec.sourceId);
+    const isDramaRecord = Boolean(dramaSrc);
+    const src = dramaSrc ?? videoSourceById.get(rec.sourceId);
+    const currentChannelActiveSourceId = isDramaRecord ? activeDramaSourceId : activeVideoSourceId;
+    if ((rec.rating === 'adult' || src?.adult) && rec.sourceId !== currentChannelActiveSourceId) {
       continue;
     }
     const episodeLabel = rec.episodeTitle?.trim() || `第 ${Math.max(0, rec.episodeIndex) + 1} 集`;
@@ -369,14 +377,14 @@ export function buildUnifiedStoreHistory(
       progressPercent > 0 ? `${episodeLabel} · ${progressPercent}%` : progressText;
 
     result.push({
-      id: `video::${rec.key}`,
-      kind: 'video',
+      id: `${isDramaRecord ? 'drama' : 'video'}::${rec.key}`,
+      kind: isDramaRecord ? 'drama' : 'video',
       title: rec.title,
       progressText,
       shortProgressText,
       progressPercent,
       updatedAtMs: rec.updatedAt,
-      sourceName: src?.name || '影视片源',
+      sourceName: src?.name || (isDramaRecord ? '短剧源' : '影视片源'),
       coverUri: rec.posterUrl,
       videoRecord: rec,
     });

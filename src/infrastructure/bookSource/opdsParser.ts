@@ -63,6 +63,25 @@ const DIMENSION_DEFAULT_CATEGORY: Readonly<
   care: { id: 'opds-care', label: '文学与情感' },
 };
 
+const ARXIV_SUBJECT_CATEGORY_RULES: ReadonlyArray<
+  readonly [pattern: RegExp, category: BookSourceCategory]
+> = [
+  [/^cs\.AI$/i, { id: 'arxiv-ai', label: '人工智能', dimension: 'cognition' }],
+  [/^cs\.CL$/i, { id: 'arxiv-cl', label: '大模型与 NLP', dimension: 'expression' }],
+  [/^cs\.LG$/i, { id: 'arxiv-lg', label: '机器学习', dimension: 'cognition' }],
+  [/^q-fin(?:\.|$)/i, { id: 'arxiv-qfin', label: '量化金融', dimension: 'cognition' }],
+];
+
+function resolveArxivSubjectCategory(subjectLabels: readonly string[]): BookSourceCategory | null {
+  for (const label of subjectLabels) {
+    const trimmed = label.trim();
+    for (const [pattern, category] of ARXIV_SUBJECT_CATEGORY_RULES) {
+      if (pattern.test(trimmed)) return category;
+    }
+  }
+  return null;
+}
+
 const NOISE_CATEGORY_PATTERN =
   /^(?:text|ebooks?|books?|public\s+domain|dcmit?ype|general|misc|uncategorized|free|unknown|all)$/i;
 
@@ -777,6 +796,13 @@ export function parseOpds12AtomXml(
     }
   }
 
+  const isArxivFeed = (() => {
+    try {
+      return new URL(feedUrl).hostname.toLowerCase() === 'export.arxiv.org';
+    } catch {
+      return false;
+    }
+  })();
   const rawEntries = extractAllBlocks(cleanedXml, 'entry');
   const bookByDedup = new Map<
     string,
@@ -817,14 +843,15 @@ export function parseOpds12AtomXml(
       const coverUrl = pickBestCoverFromLinks(links, feedUrl);
       const preview = pickOpdsPreview(links, feedUrl);
 
-      // 优先使用晴语维度归类，确保书城分类条简洁清晰
-      const defaultCat = DIMENSION_DEFAULT_CATEGORY[dimension];
+      // arXiv 多学科合并目录优先按官方学科标签归类，其余源保持晴语维度归类
+      const arxivCat = isArxivFeed ? resolveArxivSubjectCategory(subjectLabels) : null;
+      const defaultCat = arxivCat ?? DIMENSION_DEFAULT_CATEGORY[dimension];
       const categoryId = defaultCat.id;
       if (!categoryMap.has(categoryId)) {
         categoryMap.set(categoryId, {
           id: categoryId,
           label: defaultCat.label,
-          dimension,
+          dimension: arxivCat?.dimension ?? dimension,
         });
       }
 
@@ -1327,15 +1354,35 @@ export function buildCatalogFromOpdsFeeds(
  */
 export function mergeBookSourceCatalogPages(
   current: BookSourceCatalog,
-  nextPage: BookSourceCatalog
+  nextPage: BookSourceCatalog,
+  options?: { targetCategoryId?: string }
 ): { catalog: BookSourceCatalog; addedCount: number } {
+  const targetCategoryId = options?.targetCategoryId?.trim() || undefined;
+  const targetCategory = targetCategoryId
+    ? current.categories.find((cat) => cat.id === targetCategoryId)
+    : undefined;
+
   const categoryById = new Map<string, BookSourceCategory>();
   for (const cat of current.categories) {
-    categoryById.set(cat.id, cat);
-  }
-  for (const cat of nextPage.categories) {
-    if (!categoryById.has(cat.id)) {
+    if (targetCategory && cat.id === targetCategory.id) {
+      const nextCatUrl =
+        nextPage.nextPageUrl && nextPage.nextPageUrl !== cat.nextPageUrl
+          ? nextPage.nextPageUrl
+          : undefined;
+      const { nextPageUrl: _dropCatNext, ...restCat } = cat;
+      categoryById.set(cat.id, {
+        ...restCat,
+        ...(nextCatUrl ? { nextPageUrl: nextCatUrl } : {}),
+      });
+    } else {
       categoryById.set(cat.id, cat);
+    }
+  }
+  if (!targetCategory) {
+    for (const cat of nextPage.categories) {
+      if (!categoryById.has(cat.id)) {
+        categoryById.set(cat.id, cat);
+      }
     }
   }
 
@@ -1345,14 +1392,23 @@ export function mergeBookSourceCatalogPages(
   for (const book of nextPage.books) {
     if (!seenBookIds.has(book.id)) {
       seenBookIds.add(book.id);
-      mergedBooks.push(book);
+      mergedBooks.push(
+        targetCategory
+          ? {
+              ...book,
+              categoryId: targetCategory.id,
+              dimension: targetCategory.dimension,
+            }
+          : book
+      );
       addedCount += 1;
     }
   }
 
-  // 若下一页指向相同 URL 或不再包含 nextPageUrl，则清除 nextPageUrl 避免死循环
-  const resolvedNextPageUrl =
-    nextPage.nextPageUrl && nextPage.nextPageUrl !== current.nextPageUrl
+  // 指定子分类翻页时仅更新该分类自身的 nextPageUrl，保留主目录 nextPageUrl
+  const resolvedNextPageUrl = targetCategory
+    ? current.nextPageUrl
+    : nextPage.nextPageUrl && nextPage.nextPageUrl !== current.nextPageUrl
       ? nextPage.nextPageUrl
       : undefined;
 

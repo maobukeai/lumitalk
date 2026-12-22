@@ -48,6 +48,7 @@ export interface MacCmsCatalogPage {
   total: number | null;
   nextPage: number | null;
   categories?: MacCmsCategory[];
+  unavailableSections?: string[];
 }
 
 export interface MacCmsCatalogParams {

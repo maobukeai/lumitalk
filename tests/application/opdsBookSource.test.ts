@@ -662,7 +662,7 @@ describe('OPDS 1.2 / 2.0 第三方书源支持与安全隔离', () => {
   });
 
   it('精选书籍/漫画主源仓库 URL 与协议全部合法，并支持 arXiv PDF Atom 自动分页与 mediaKind 持久化', async () => {
-    expect(MEDIA_KIND_TABS.map((t) => t.key)).toEqual(['book', 'comic', 'video']);
+    expect(MEDIA_KIND_TABS.map((t) => t.key)).toEqual(['book', 'comic', 'video', 'drama']);
     expect(CURATED_BOOK_SOURCE_PRESETS.length).toBeGreaterThanOrEqual(20);
     expect(CURATED_COMIC_SOURCE_PRESETS.length).toBeGreaterThanOrEqual(20);
 
@@ -691,26 +691,40 @@ describe('OPDS 1.2 / 2.0 第三方书源支持与安全隔离', () => {
 
     for (const { key } of MEDIA_KIND_TABS) {
       const presets = ALL_CURATED_SOURCE_PRESETS.filter((preset) => preset.mediaKind === key);
-      expect(groupCuratedPresets(presets)).toHaveLength(5);
+      expect(groupCuratedPresets(presets)).toHaveLength(
+        key === 'book' ? 8 : key === 'drama' ? 3 : 5
+      );
       const offered = getCuratedPresetsByMediaKind(key);
       expect(new Set(offered)).toEqual(new Set(presets.filter((preset) =>
         preset.showInMarket !== false && !isUnavailableCuratedSource(preset))));
-      expect(offered.some((preset) => preset.adapterStatus === 'ready')).toBe(true);
-      if (key === 'comic') expect(offered.filter((preset) => preset.adapterStatus === 'ready')
-        .every((preset) => preset.language === 'zh')).toBe(true);
-      if (key === 'video') expect(offered.filter((preset) => preset.adapterStatus === 'ready')
+      expect(offered.length).toBeGreaterThan(0);
+      expect(offered.every((preset) => preset.adapterStatus === 'ready')).toBe(true);
+      if (key === 'book' || key === 'comic') expect(offered.filter((preset) => preset.language !== 'zh').map((preset) => preset.id))
+        .toEqual([]);
+      if (key === 'book' || key === 'comic') expect(offered.filter((preset) =>
+        preset.tags.some((tag) => /繁體|繁体|繁中|英文/.test(tag))).map((preset) => preset.id)).toEqual([]);
+      if (key === 'video' || key === 'drama') expect(offered.filter((preset) => preset.adapterStatus === 'ready')
         .every((preset) => preset.videoQuality === 'hd' || preset.videoQuality === 'premium')).toBe(true);
     }
     expect(groupCuratedPresets(getCuratedPresetsByMediaKind('book')).map((group) => group.categoryLabel))
-      .toEqual(['小说', '综合书库', '学术', '成人 18+', '自建']);
+      .toEqual(['图书源', '热门网文', '轻小说', '综合书库']);
     expect(groupCuratedPresets(getCuratedPresetsByMediaKind('comic')).map((group) => group.categoryLabel))
-      .toEqual(['国漫直读', '连载与完结', '条漫与短篇', '成人 18+', '自建']);
+      .toEqual(['国漫直读', '连载与完结', '条漫与短篇', '成人 18+']);
     expect(groupCuratedPresets(getCuratedPresetsByMediaKind('video')).map((group) => group.categoryLabel))
-      .toEqual(['国漫', '电影剧集', '直播频道', '成人 18+', '自建']);
-    expect(getCuratedPresetsByMediaKind('comic').slice(0, 3).map((preset) => preset.id))
-      .toEqual(['manhuazhijia-guoman', 'mihoyo-bh3-official-comics', 'mangadex-zh-library']);
+      .toEqual(['国漫', '电影剧集', '直播频道', '成人 18+']);
+    expect(groupCuratedPresets(getCuratedPresetsByMediaKind('drama')).map((group) => group.categoryLabel))
+      .toEqual(['热门短剧', '漫剧 · AI 漫剧']);
+    expect(getCuratedPresetsByMediaKind('comic').map((preset) => preset.id))
+      .toEqual([
+        'manhuazhijia-guoman',
+        'manhuaku-zh-serials',
+        'mihoyo-bh3-official-comics',
+        'mangadex-zh-library',
+        'peppercarrot-open-comic',
+        'mangadex-zh-adult',
+      ]);
     expect(getComicQuickStartPresets().map((preset) => preset.id))
-      .toEqual(['mangadex-zh-library', 'manhuaku-zh-serials', 'manhuazhijia-guoman']);
+      .toEqual(['manhuazhijia-guoman', 'manhuaku-zh-serials']);
     expect(getCuratedPresetsByMediaKind('comic').some((preset) => preset.id === 'mixflavor-zh-rss')).toBe(false);
     for (const preset of CURATED_COMIC_SOURCE_PRESETS.filter((item) => item.id.startsWith('mangadex-'))) {
       const ratings = new URL(preset.catalogUrl).searchParams.getAll('contentRating[]');
@@ -753,37 +767,91 @@ describe('OPDS 1.2 / 2.0 第三方书源支持与安全隔离', () => {
     expect(parsedArxiv.searchUrlTemplate).toContain('search_query=all:{searchTerms}');
   });
 
-  it('hides overlapping comic listings without disabling the existing catalog URLs', () => {
+  it('retires unqualified comic listings and recognizes their existing catalog URLs', () => {
     const offeredIds = new Set(getCuratedPresetsByMediaKind('comic').map((preset) => preset.id));
-    const hiddenIds = [
-      'mangadex-manhua-cn', 'mangadex-zh-ongoing', 'mangadex-zh-hk', 'mangadex-manga-ja',
-      'mangadex-zh-slice-of-life', 'mangadex-zh-fantasy', 'maruschai-zh-rss', 'heartmelt-four-panel-zh-rss',
+    const retiredIds = [
+      'mangadex-zh-latest', 'mangadex-zh-hk-adult', 'mangadex-manhua-cn',
     ];
-    for (const id of hiddenIds) {
+    for (const id of retiredIds) {
       const preset = CURATED_COMIC_SOURCE_PRESETS.find((entry) => entry.id === id)!;
-      expect(preset.adapterStatus).toBe('ready');
+      expect(preset.adapterStatus).toBe('preview_only');
       expect(offeredIds.has(id)).toBe(false);
-      expect(isUnavailableCuratedSource({ catalogUrl: preset.catalogUrl, mediaKind: 'comic' })).toBe(false);
+      expect(isUnavailableCuratedSource({ catalogUrl: preset.catalogUrl, mediaKind: 'comic' })).toBe(true);
     }
-    const unsupported = CURATED_COMIC_SOURCE_PRESETS.find((entry) => entry.id === 'mixflavor-zh-rss')!;
-    expect(isUnavailableCuratedSource({ catalogUrl: unsupported.catalogUrl, mediaKind: 'comic' })).toBe(true);
+    const adult = CURATED_COMIC_SOURCE_PRESETS.find((entry) => entry.id === 'mangadex-zh-adult')!;
+    expect(isAdultCuratedSource({ catalogUrl: normalizeBookSourceCatalogUrl(adult.catalogUrl), mediaKind: 'comic' })).toBe(true);
   });
 
-  it('finds the adult book and comic collections in ordinary market search and marks their saved configurations', () => {
-    for (const [kind, adultCategory] of [['book', 'book_adult'], ['comic', 'comic_adult']] as const) {
-      const visible = getCuratedPresetsByMediaKind(kind);
-      const adultPresets = visible.filter((preset) => preset.categoryId === adultCategory);
-      expect(adultPresets.length).toBeGreaterThan(0);
-      for (const query of ['18禁', '１８＋', '成人']) {
-        expect(visible.filter((preset) => matchesCuratedSourceQuery(preset, query))).toEqual(adultPresets);
-      }
-      for (const preset of adultPresets) {
-        expect(preset.adult).toBe(true);
-        expect(isAdultCuratedSource({ catalogUrl: normalizeBookSourceCatalogUrl(preset.catalogUrl), mediaKind: kind })).toBe(true);
-      }
+  it('keeps only ready simplified-Chinese adult comic catalogs in the market', () => {
+    const offered = getCuratedPresetsByMediaKind('comic');
+    const adult = offered.filter((preset) => preset.categoryId === 'comic_adult');
+    expect(adult.map((preset) => preset.id)).toEqual(['mangadex-zh-adult']);
+    for (const preset of adult) {
+      expect(preset).toMatchObject({
+        categoryId: 'comic_adult',
+        adult: true,
+        language: 'zh',
+        adapterStatus: 'ready',
+      });
+      const url = new URL(preset.catalogUrl);
+      expect(url.searchParams.getAll('availableTranslatedLanguage[]')).toContain('zh');
+      expect(url.searchParams.getAll('availableTranslatedLanguage[]')).not.toContain('zh-hk');
+      expect(isAdultCuratedSource(preset)).toBe(true);
+      expect(isUnavailableCuratedSource(preset)).toBe(false);
     }
-    expect(getCuratedPresetsByMediaKind('comic').filter((preset) =>
-      matchesCuratedSourceQuery(preset, '简中 18+')).some((preset) => preset.id === 'mangadex-zh-adult')).toBe(true);
+    for (const id of [
+      'renta-tw-gentleman-comics-official', 'toomics-tc-official',
+      'mangadex-zh-hk-adult', 'mangadex-en-adult-latest',
+      'mangadex-ja-zh-adult', 'mangadex-ko-zh-adult',
+      'the-cummoner-adult-rss', 'wand-scum-adult-rss',
+    ]) {
+      const preset = CURATED_COMIC_SOURCE_PRESETS.find((entry) => entry.id === id)!;
+      expect(preset.adapterStatus).toBe('preview_only');
+      expect(getCuratedPresetsByMediaKind('comic')).not.toContain(preset);
+      expect(isUnavailableCuratedSource(preset)).toBe(true);
+    }
+  });
+
+  it('offers sources that need the Web proxy in the local preview', () => {
+    const presetId = 'mangadex-zh-library';
+    const isOffered = () => getCuratedPresetsByMediaKind('comic').some((preset) => preset.id === presetId);
+    try {
+      vi.stubEnv('EXPO_OS', 'web');
+      vi.stubGlobal('__DEV__', false);
+      vi.stubGlobal('window', { location: new URL('https://example.test') });
+      expect(isOffered()).toBe(false);
+
+      vi.stubGlobal('__DEV__', true);
+      expect(isOffered()).toBe(false);
+
+      vi.stubGlobal('window', { location: new URL('http://localhost:8083') });
+      expect(isOffered()).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('keeps age labels on archived adult book sources and hides non-simplified or mixed catalogs', () => {
+    const adultPresets = CURATED_BOOK_SOURCE_PRESETS.filter((preset) => preset.categoryId === 'book_adult');
+    const combined = adultPresets.find((preset) => preset.id === 'gutenberg-adult-zh')!;
+    const archived = adultPresets.find((preset) => preset.id === 'gutenberg-adult-en')!;
+    const penana = adultPresets.find((preset) => preset.id === 'penana-r18-zh')!;
+    const czbooks = adultPresets.find((preset) => preset.id === 'czbooks-adult-originals')!;
+    const english = adultPresets.find((preset) => preset.id === 'lust-in-pages-en')!;
+    const wikisource = adultPresets.find((preset) => preset.id === 'wikisource-adult-classics-zh')!;
+    expect(isAdultCuratedSource(combined)).toBe(true);
+    expect(isAdultCuratedSource(archived)).toBe(true);
+    expect(isUnavailableCuratedSource(archived)).toBe(true);
+    expect(isUnavailableCuratedSource(penana)).toBe(true);
+    for (const preset of [czbooks, english, wikisource, combined]) {
+      expect(isUnavailableCuratedSource(preset)).toBe(true);
+      expect(getCuratedPresetsByMediaKind('book')).not.toContain(preset);
+    }
+    for (const query of ['18禁', '１８＋', '成人']) {
+      expect(getCuratedPresetsByMediaKind('book').filter((preset) => matchesCuratedSourceQuery(preset, query)))
+        .toEqual([]);
+    }
   });
 
   it('matches the same source across market entries without folding catalog path or query case', () => {
@@ -795,12 +863,20 @@ describe('OPDS 1.2 / 2.0 第三方书源支持与安全隔离', () => {
     expect(getSourceCatalogKey({ catalogUrl: url, mediaKind: 'comic' })).not.toBe(key);
   });
 
-  it('relabels the former Mainland sample without changing a saved custom name or source availability', () => {
+  it('recognizes the saved Yuanqi updates feed as the curated book source', () => {
+    const preset = CURATED_BOOK_SOURCE_PRESETS.find(({ id }) => id === 'yuanqi-updates')!;
+    const savedUrl = 'https://www.yuanqinovel.com/feed/updates.atom';
+    expect(getSourceCatalogKey({ catalogUrl: savedUrl })).toBe(getSourceCatalogKey(preset));
+    expect(getSourceCatalogKey({ catalogUrl: `${preset.catalogUrl}?page=2` })).not.toBe(getSourceCatalogKey(preset));
+    expect(getSourceCatalogKey({ catalogUrl: 'https://www.yuanqinovel.com/category/xianxia' })).not.toBe(getSourceCatalogKey(preset));
+  });
+
+  it('relabels the retired Mainland sample and preserves a saved custom name', () => {
     const old = CURATED_COMIC_SOURCE_PRESETS.find((preset) => preset.id === 'mangadex-manhua-cn')!;
     expect(getSourceDisplayName({ ...old, name: 'MangaDex 原创国漫' })).toBe('MangaDex 华语漫画');
     expect(getSourceDisplayName({ ...old, name: 'MangaDex 华语漫画旧选集' })).toBe('MangaDex 华语漫画');
     expect(getSourceDisplayName({ ...old, name: '我的漫画选集' })).toBe('我的漫画选集');
-    expect(isUnavailableCuratedSource(old)).toBe(false);
+    expect(isUnavailableCuratedSource(old)).toBe(true);
   });
 
   it.each([

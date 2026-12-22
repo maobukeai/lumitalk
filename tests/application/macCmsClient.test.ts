@@ -78,7 +78,7 @@ describe('MacCMS video catalogs', () => {
   it('recognizes a dedicated adult category without tagging the rest of the same source', () => {
     const general = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === 'hhzy-vod')!;
     const adult = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === 'hhzy-adult-category-vod')!;
-    expect(getVideoSourceAccess(general)).toEqual({ canBrowse: false, adult: false, protocol: null });
+    expect(getVideoSourceAccess(general)).toEqual({ canBrowse: true, adult: false, protocol: 'mac_cms' });
     expect(getVideoSourceAccess(adult)).toEqual({ canBrowse: false, adult: true, protocol: null });
     const manualUrl = new URL(general.catalogUrl);
     manualUrl.searchParams.set('t', '08');
@@ -90,9 +90,13 @@ describe('MacCMS video catalogs', () => {
   });
 
   it('assigns a quality tier to audited sources and checks actual video dimensions in either orientation', () => {
-    const premium = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === '360zy-vod')!;
-    const retired = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === 'guangsu-vod')!;
+    const premium = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === 'lebo-adult-vod')!;
+    const mixedHd = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === '360zy-vod')!;
+    const restored = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === 'guangsu-vod')!;
+    const retired = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === 'jszy-vod')!;
     expect(getCuratedVideoQuality(premium)).toBe('premium');
+    expect(getCuratedVideoQuality(mixedHd)).toBe('hd');
+    expect(getCuratedVideoQuality(restored)).toBe('hd');
     expect(getCuratedVideoQuality(retired)).toBeUndefined();
     expect(getCuratedVideoQuality({ catalogUrl, mediaKind: 'video', authType: 'none' })).toBeUndefined();
     expect(classifyVideoDimensions(1280, 720)).toBe('hd');
@@ -131,7 +135,7 @@ describe('MacCMS video catalogs', () => {
     expect(iptvCn.adapterStatus).toBe('ready');
     expect(iptvCn.videoProtocol).toBe('m3u_iptv');
     expect(getVideoSourceAccess(iptvCn)).toEqual({ canBrowse: true, adult: false, protocol: 'm3u_iptv' });
-    expect(getVideoSourceAccess(iptvMovies)).toEqual({ canBrowse: true, adult: false, protocol: 'm3u_iptv' });
+    expect(getVideoSourceAccess(iptvMovies)).toEqual({ canBrowse: false, adult: false, protocol: null });
     expect(getVideoSourceAccess({
       mediaKind: 'video',
       authType: 'none',
@@ -143,7 +147,7 @@ describe('MacCMS video catalogs', () => {
       catalogUrl: m3uCatalogUrl,
     })).toEqual({ canBrowse: false, adult: false, protocol: null });
     expect(getVideoSourceAccess(nasa)).toEqual({ canBrowse: false, adult: false, protocol: null });
-    expect(getVideoSourceAccess(jszy)).toEqual({ canBrowse: true, adult: false, protocol: 'mac_cms' });
+    expect(getVideoSourceAccess(jszy)).toEqual({ canBrowse: false, adult: false, protocol: null });
   });
 
   it('loads and paginates a Chinese search with a public anonymous request', async () => {

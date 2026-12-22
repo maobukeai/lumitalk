@@ -38,11 +38,29 @@ import {
   resolveManhuakuWork,
 } from './manhuakuComicSource';
 import {
+  buildManwaChapterUrl,
+  parseManwaChapterPage,
+  parseManwaChapters,
+  resolveManwaPreviewWork,
+} from './manwaComicSource';
+import {
+  buildKxManhuaChapterUrl,
+  parseKxManhuaChapterPages,
+  parseKxManhuaChapters,
+  resolveKxManhuaWork,
+} from './kxmanhuaComicSource';
+import {
   buildManhuazhijiaChapterUrl,
   parseManhuazhijiaPages,
   parseManhuazhijiaWorkPage,
   resolveManhuazhijiaPreviewWork,
 } from './manhuazhijiaComicSource';
+import {
+  buildWordPressComicPostApiUrl,
+  getWordPressComicPostId,
+  isWordPressComicCatalogUrl,
+  parseWordPressComicPages,
+} from './wordpressComicSource';
 import type {
   BookSourceBookItem,
   BookSourceCatalog,
@@ -53,7 +71,7 @@ import {
   buildPepperCarrotVolumePayload,
   extractRssOrAtomComicItems,
   getChinesePepperCarrotEpisodes,
-  isMangaDexChineseLanguage,
+  getMangaDexChineseLanguages,
   MANGADEX_CHINESE_LANGUAGES,
   requiresMangaDexChinese,
   resolveMangaDexChapterPages,
@@ -390,7 +408,10 @@ export function detectComicPreviewProtocol(
   if (
     catalog?.protocol === 'mangadex_v5' ||
     catalog?.protocol === 'peppercarrot_json' ||
-    catalog?.protocol === 'comic_rss'
+    catalog?.protocol === 'comic_rss' ||
+    catalog?.protocol === 'manwa_html' ||
+    catalog?.protocol === 'kxmanhua_html' ||
+    catalog?.protocol === 'wordpress_comic'
   ) {
     return catalog.protocol;
   }
@@ -608,9 +629,8 @@ async function fetchMangaDexPreview(
         .map((l) => l.trim())
         .filter((l) => /^[a-zA-Z0-9-]+$/.test(l))
     : [];
-  const chineseLangs = requestedLangs.filter(isMangaDexChineseLanguage);
   const preferredLangs: readonly string[] = chineseOnly
-    ? [...new Set([...chineseLangs, ...MANGADEX_CHINESE_LANGUAGES])]
+    ? getMangaDexChineseLanguages(params.source.catalogUrl)
     : requestedLangs;
   const deadline = Date.now() + COMIC_PREVIEW_TIMEOUT_MS;
   const loadWindow = async (languages: readonly string[]) => {
@@ -640,7 +660,7 @@ async function fetchMangaDexPreview(
         (upstreamTotal !== undefined ? nextOffset < upstreamTotal : rawRowCount >= limit);
       const eligible = chineseOnly ? rows.filter((row) => {
         const attrs = row.attributes as Record<string, unknown> | undefined;
-        return isMangaDexChineseLanguage(attrs?.translatedLanguage);
+        return preferredLangs.includes(String(attrs?.translatedLanguage ?? ''));
       }) : rows;
       chapters = parseMangaDexPreviewChapters(eligible, limit, offset, languages);
       if (!hasMoreChapters && offset === 0) totalCount = chapters.length;
@@ -911,6 +931,88 @@ export async function fetchComicChapterPreviewList(
 
   if (protocol === 'mangadex_v5') {
     result = await fetchMangaDexPreview({ ...params, offset, limit });
+  } else if (protocol === 'wordpress_comic') {
+    let catalogUrl: URL;
+    try { catalogUrl = new URL(source.catalogUrl); } catch { throw new Error('177 漫画目录地址无效。'); }
+    if (!isWordPressComicCatalogUrl(catalogUrl)) throw new Error('177 漫画目录地址无效。');
+    const postId = getWordPressComicPostId(book.downloadUrl ?? '');
+    if (!postId) throw new Error('177 漫画作品地址无效。');
+    const apiUrl = buildWordPressComicPostApiUrl(postId);
+    const cachedPost = params.forceRefresh ? null : getCachedRawFeed(apiUrl);
+    const rawPostText = cachedPost ?? await fetchTextWithTimeout({
+      url: apiUrl,
+      accept: 'application/json',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedPost === null) setCachedRawFeed(apiUrl, rawPostText);
+    let rawPost: unknown;
+    try { rawPost = JSON.parse(rawPostText); } catch { throw new Error('177 漫画作品详情返回格式异常。'); }
+    const pages = parseWordPressComicPages(rawPost, apiUrl);
+    if (!pages.length) throw new Error('177 漫画图集没有返回可读页图。');
+    const chapters: ComicPreviewChapter[] = offset === 0
+      ? [{ index: 0, id: postId, title: `完整图集（${pages.length} 页）`, chapterNumber: '1', pagesCount: pages.length, language: 'zh-CN' }]
+      : [];
+    result = {
+      chapters,
+      totalCount: 1,
+      isOnlineStream: true,
+      hasMoreChapters: false,
+    };
+  } else if (protocol === 'manwa_html') {
+    const work = resolveManwaPreviewWork(source.catalogUrl, book);
+    if (!work) throw new Error('漫蛙作品地址无效。');
+    const cachedDetail = params.forceRefresh ? null : getCachedRawFeed(work.url);
+    const detail = cachedDetail ?? await fetchTextWithTimeout({
+      url: work.url,
+      accept: 'text/html',
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedDetail === null) setCachedRawFeed(work.url, detail);
+    const entries = parseManwaChapters(detail);
+    const chapters: ComicPreviewChapter[] = entries.slice(offset, offset + limit).map((entry, index) => ({
+      ...entry,
+      index: offset + index,
+      language: 'zh',
+    }));
+    const nextOffset = offset + chapters.length;
+    const hasMoreChapters = nextOffset < entries.length;
+    result = {
+      chapters,
+      totalCount: entries.length,
+      isOnlineStream: true,
+      hasMoreChapters,
+      ...(hasMoreChapters ? { nextOffset } : {}),
+    };
+  } else if (protocol === 'kxmanhua_html') {
+    const work = resolveKxManhuaWork(source.catalogUrl, book);
+    if (!work) throw new Error('开心看漫画作品地址无效。');
+    const cachedDetail = params.forceRefresh ? null : getCachedRawFeed(work.url);
+    const detail = cachedDetail ?? await fetchTextWithTimeout({
+      url: work.url,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedDetail === null) setCachedRawFeed(work.url, detail);
+    const entries = parseKxManhuaChapters(detail, work.id);
+    const chapters: ComicPreviewChapter[] = entries.slice(offset, offset + limit).map((entry, index) => ({
+      ...entry,
+      index: offset + index,
+      language: 'zh-CN',
+    }));
+    const nextOffset = offset + chapters.length;
+    const hasMoreChapters = nextOffset < entries.length;
+    result = {
+      chapters,
+      totalCount: entries.length,
+      isOnlineStream: true,
+      hasMoreChapters,
+      ...(hasMoreChapters ? { nextOffset } : {}),
+    };
   } else if (protocol === 'peppercarrot_json') {
     result = await fetchPepperCarrotPreview({ ...params, offset, limit });
   } else if (protocol === 'comic_rss') {
@@ -1028,8 +1130,9 @@ export async function resolveOnlineComicChapterPages(
   }
 
   if (protocol === 'mangadex_v5') {
+    const allowedLanguages = getMangaDexChineseLanguages(params.source.catalogUrl);
     if ((requiresMangaDexChinese(params.source.catalogUrl) || requiresMangaDexChinese(params.book.downloadUrl)) &&
-        params.chapter.language && !isMangaDexChineseLanguage(params.chapter.language)) {
+        params.chapter.language && !allowedLanguages.includes(params.chapter.language)) {
       throw new Error('此漫画源仅提供中文章节，请重新选择章节。');
     }
     return resolveMangaDexChapterPagesCached({
@@ -1044,6 +1147,120 @@ export async function resolveOnlineComicChapterPages(
   const cacheKey = `${protocol}|${params.source.id}|${params.source.catalogUrl}|${params.book.id}|${params.book.downloadUrl ?? params.book.path}|${params.chapter.id}|ds=${params.dataSaver ? 1 : 0}`;
   const cached = params.forceRefresh ? null : getCachedPages(cacheKey);
   if (cached) return cached;
+
+  if (protocol === 'wordpress_comic') {
+    let catalogUrl: URL;
+    try { catalogUrl = new URL(params.source.catalogUrl); } catch { throw new Error('177 漫画目录地址无效。'); }
+    if (!isWordPressComicCatalogUrl(catalogUrl)) throw new Error('177 漫画目录地址无效。');
+    const postId = getWordPressComicPostId(params.book.downloadUrl ?? '');
+    if (!postId || params.chapter.id !== postId) throw new Error('177 漫画图集编号不匹配。');
+    const apiUrl = buildWordPressComicPostApiUrl(postId);
+    const cachedPost = params.forceRefresh ? null : getCachedRawFeed(apiUrl);
+    const rawPostText = cachedPost ?? await fetchTextWithTimeout({
+      url: apiUrl,
+      accept: 'application/json',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedPost === null) setCachedRawFeed(apiUrl, rawPostText);
+    let rawPost: unknown;
+    try { rawPost = JSON.parse(rawPostText); } catch { throw new Error('177 漫画作品详情返回格式异常。'); }
+    const pages = parseWordPressComicPages(rawPost, apiUrl);
+    if (!pages.length) throw new Error('177 漫画图集没有返回可读页图。');
+    setCachedPages(cacheKey, pages);
+    return clonePageRefs(pages);
+  }
+
+  if (protocol === 'manwa_html') {
+    const work = resolveManwaPreviewWork(params.source.catalogUrl, params.book);
+    if (!work) throw new Error('漫蛙作品地址无效。');
+    const chapterId = params.chapter.id;
+    if (!/^\d{1,12}$/.test(chapterId)) throw new Error('漫蛙章节地址无效。');
+    let detailUrl = getCachedRawFeed(work.url);
+    if (detailUrl === null || params.forceRefresh) {
+      detailUrl = await fetchTextWithTimeout({
+        url: work.url,
+        accept: 'text/html',
+        signal: params.signal,
+        fetchImpl: params.fetchImpl,
+      });
+      setCachedRawFeed(work.url, detailUrl);
+    }
+    const chapters = parseManwaChapters(detailUrl);
+    if (!chapters.some((chapter) => chapter.id === chapterId)) {
+      throw new Error('漫蛙未在当前作品目录中找到该章节。');
+    }
+    const firstUrl = buildManwaChapterUrl(chapterId);
+    let firstHtml = getCachedRawFeed(firstUrl);
+    if (firstHtml === null || params.forceRefresh) {
+      firstHtml = await fetchTextWithTimeout({
+        url: firstUrl,
+        accept: 'text/html',
+        signal: params.signal,
+        fetchImpl: params.fetchImpl,
+      });
+      setCachedRawFeed(firstUrl, firstHtml);
+    }
+    const first = parseManwaChapterPage(firstHtml, firstUrl);
+    if (!first.pages.length) throw new Error('漫蛙章节没有返回可读取页图。');
+    const allPages = [...first.pages];
+    if (first.totalPages > 1) {
+      const rest = await Promise.all(Array.from({ length: first.totalPages - 1 }, async (_, index) => {
+        const pageNo = index + 2;
+        const url = buildManwaChapterUrl(chapterId, pageNo);
+        let html = getCachedRawFeed(url);
+        if (html === null || params.forceRefresh) {
+          html = await fetchTextWithTimeout({
+            url,
+            accept: 'text/html',
+            signal: params.signal,
+            fetchImpl: params.fetchImpl,
+          });
+          setCachedRawFeed(url, html);
+        }
+        const parsed = parseManwaChapterPage(html, url, allPages.length);
+        if (!parsed.pages.length) throw new Error(`漫蛙章节第 ${pageNo} 页没有返回可读取页图。`);
+        return parsed.pages;
+      }));
+      for (const pages of rest) allPages.push(...pages.map((page, index) => ({ ...page, index: allPages.length + index })));
+    }
+    setCachedPages(cacheKey, allPages);
+    return clonePageRefs(allPages);
+  }
+
+  if (protocol === 'kxmanhua_html') {
+    const work = resolveKxManhuaWork(params.source.catalogUrl, params.book);
+    if (!work) throw new Error('开心看漫画作品地址无效。');
+    const chapterId = params.chapter.id;
+    if (!/^\d{1,12}$/.test(chapterId)) throw new Error('开心看漫画章节地址无效。');
+    const cachedDetail = params.forceRefresh ? null : getCachedRawFeed(work.url);
+    const detail = cachedDetail ?? await fetchTextWithTimeout({
+      url: work.url,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedDetail === null) setCachedRawFeed(work.url, detail);
+    if (!parseKxManhuaChapters(detail, work.id).some((chapter) => chapter.id === chapterId)) {
+      throw new Error('开心看漫画未在当前作品目录中找到该章节。');
+    }
+    const url = buildKxManhuaChapterUrl(work.id, chapterId);
+    const cachedHtml = params.forceRefresh ? null : getCachedRawFeed(url);
+    const html = cachedHtml ?? await fetchTextWithTimeout({
+      url,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedHtml === null) setCachedRawFeed(url, html);
+    const pages = parseKxManhuaChapterPages(html, url, work.id);
+    if (!pages.length) throw new Error('开心看漫画这一话没有返回可读取页图。');
+    setCachedPages(cacheKey, pages);
+    return clonePageRefs(pages);
+  }
 
   if (protocol === 'manhuaku_html') {
     const work = resolveManhuakuWork(params.source.catalogUrl, params.book);

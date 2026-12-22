@@ -3,7 +3,12 @@
  * 纯 TypeScript 领域模块，零平台、零 DOM、零 React / React Native / I/O 依赖。
  */
 
-import type { Dimension, GeminiLiveVoiceName } from './types';
+import {
+  resolveOpenAIRealtimeVoiceId,
+  type Dimension,
+  type GeminiLiveVoiceName,
+  type OpenAIRealtimeVoiceId,
+} from './types';
 
 export const DEFAULT_GEMINI_LIVE_VOICE: GeminiLiveVoiceName = 'Aoede';
 export const DEFAULT_TTS_RATE = 1.0;
@@ -188,4 +193,38 @@ export function resolveGeminiLiveVoiceIdForScenario(
   }
 
   return matchScenarioRoleVoice(input.scenarioRole, input.dimension) ?? fallback;
+}
+
+const GEMINI_TO_OPENAI_ROLE_VOICE: Record<GeminiLiveVoiceName, OpenAIRealtimeVoiceId> = {
+  Aoede: 'marin',
+  Kore: 'coral',
+  Puck: 'verse',
+  Charon: 'cedar',
+  Fenrir: 'ash',
+};
+
+export interface ResolveOpenAIRealtimeVoiceInput {
+  preferredVoiceId?: string | null;
+  autoMatchRoleVoice?: boolean;
+  scenarioRole?: string | null;
+  dimension?: Dimension | null;
+}
+
+/**
+ * 按情景角色关键词与维度解析最贴合的 OpenAI Realtime 官方声线：
+ * - `autoMatchRoleVoice === false` 时严格锁定用户偏好音色（默认 marin）；
+ * - 空角色或无明显关键词时回退用户偏好音色。
+ */
+export function resolveOpenAIRealtimeVoiceForScenario(
+  input: ResolveOpenAIRealtimeVoiceInput
+): OpenAIRealtimeVoiceId {
+  const fallback = resolveOpenAIRealtimeVoiceId(input.preferredVoiceId);
+  if (input.autoMatchRoleVoice === false) {
+    return fallback;
+  }
+  const matchedGemini = matchScenarioRoleVoice(input.scenarioRole, input.dimension);
+  if (!matchedGemini) {
+    return fallback;
+  }
+  return GEMINI_TO_OPENAI_ROLE_VOICE[matchedGemini] ?? fallback;
 }

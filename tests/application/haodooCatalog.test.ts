@@ -14,7 +14,7 @@ describe('Haodoo public novel catalog', () => {
       '0103,外站,作者,奇幻小說,text,Z,https://example.com/0103.epub,',
       '0104,重複孤本,作者,[NA],text,Z,0104.epub,',
       '0101,重複編號,作者,小說園地,text,X,0101.epub,',
-      '246,紅樓夢,曹雪芹,小說園地,text,H,246.epub,../covers/x.jpg',
+      '246,《紅樓夢》,曹雪芹,小說園地,text,H,246.epub,../covers/x.jpg',
     ].join('\r\n'));
     expect(parsed.totalResults).toBe(2);
     expect(parsed.books[0]).toMatchObject({
@@ -22,6 +22,7 @@ describe('Haodoo public novel catalog', () => {
       coverUrl: 'https://haodoo.net/covers/0101.jpg', sizeBytes: 0,
     });
     expect(parsed.books[1]).not.toHaveProperty('coverUrl');
+    expect(parsed.books[1]?.title).toBe('紅樓夢');
     expect(parsed.categories.map((category) => category.label)).toEqual(['武俠小說', '小說園地']);
   });
 

@@ -10,7 +10,15 @@
  */
 
 import { archivedCall } from './archiveVoice';
-import { liveDestination, serviceAddressIssue } from '../domain/serviceAddress';
+import {
+  isOpenAIRealtimeDirectEndpoint,
+  liveDestination,
+  openAIRealtimeBrokerAccessCodeIssue,
+  openAIRealtimeDirectApiKeyIssue,
+  openAIRealtimeEndpointIssue,
+  openAIRealtimeModelIssue,
+  serviceAddressIssue,
+} from '../domain/serviceAddress';
 import {
   EndpointConfigSchema,
   VoicePreferencesSchema,
@@ -25,6 +33,11 @@ import type {
   VoiceRoutingBlockedCode,
   VoiceRoutingDecision,
   VoiceTransport,
+} from '../domain/types';
+import {
+  OPENAI_REALTIME_MODEL,
+  OPENAI_REALTIME_PROVIDER_ID,
+  OPENAI_REALTIME_TRANSPORT,
 } from '../domain/types';
 import { DEFAULT_FEATURED_LIVE_VOICE } from '../content/voicePalette';
 import {
@@ -125,6 +138,7 @@ export type TextChannelStatus = 'ready' | 'missing_api_key' | 'unconfigured';
 
 export type VoiceChannelStatus =
   | 'gemini_live_ready'
+  | 'openai_realtime_ready'
   | 'turn_audio_ready'
   | 'device_offline'
   | 'unconfigured'
@@ -349,8 +363,11 @@ export interface SettingsUseCases {
 const CAPABILITY_LABELS: Record<EndpointCapability, string> = {
   text: '文字',
   gemini_live: 'Gemini Live 实时语音',
+  [OPENAI_REALTIME_TRANSPORT]: 'OpenAI Realtime 实时语音',
   turn_audio: 'TurnAudio 回合语音',
 };
+
+const OPENAI_VOICE_SETTINGS_MESSAGE = '请在实时语音设置中配置 OpenAI Realtime。';
 
 export function resolveEndpointCapabilities(
   endpoint: Pick<
@@ -404,11 +421,14 @@ function normalizeVoicePreferences(prefs: VoicePreferences): VoicePreferences {
     ...(typeof resolvedLiveVoiceId === 'string' && resolvedLiveVoiceId.trim()
       ? { geminiLiveVoiceId: resolvedLiveVoiceId.trim() }
       : {}),
+    ...(prefs.openAIRealtimeVoiceId ? { openAIRealtimeVoiceId: prefs.openAIRealtimeVoiceId } : {}),
     autoMatchRoleVoice: prefs.autoMatchRoleVoice ?? false,
     ...(prefs.saveCallAudio === undefined ? {} : { saveCallAudio: prefs.saveCallAudio }),
     localTtsVoiceId: prefs.localTtsVoiceId ?? null,
     ttsRate: normalizeTtsRate(prefs.ttsRate),
     autoSpeakReplies: prefs.autoSpeakReplies ?? true,
+    ...(prefs.bookNarrationEngine ? { bookNarrationEngine: prefs.bookNarrationEngine } : {}),
+    ...(prefs.bookNarrationScope ? { bookNarrationScope: prefs.bookNarrationScope } : {}),
   };
 }
 
@@ -439,6 +459,7 @@ function assertVoiceEndpointCompatibility(params: {
 }): void {
   const { endpointName, capabilities, channel } = params;
   const supportsGeminiLive = capabilities.includes('gemini_live');
+  const supportsOpenAIRealtime = capabilities.includes(OPENAI_REALTIME_TRANSPORT);
   const supportsTurnAudio = capabilities.includes('turn_audio');
 
   if (channel === 'gemini_live' && !supportsGeminiLive) {
@@ -453,11 +474,27 @@ function assertVoiceEndpointCompatibility(params: {
     );
   }
 
-  if (!supportsGeminiLive && !supportsTurnAudio) {
+  if (channel === OPENAI_REALTIME_TRANSPORT && !supportsOpenAIRealtime) {
+    throw new Error(`端点「${endpointName}」使用 ${formatCapabilitiesLabel(capabilities)}。请选择 OpenAI Realtime 专用语音端点。`);
+  }
+
+  if (!supportsGeminiLive && !supportsOpenAIRealtime && !supportsTurnAudio) {
     throw new Error(
       `协议不兼容：端点「${endpointName}」仅支持${formatCapabilitiesLabel(capabilities)}，无法绑定为语音端点。请使用支持 Gemini Live / TurnAudio 的端点（如 Google Gemini Live），或切换为设备离线语音。`
     );
   }
+}
+
+function nextVoiceEndpointChannel(
+  target: VoiceChannelPreference | undefined,
+  current: VoiceChannelPreference,
+  capabilities: readonly EndpointCapability[]
+): VoiceChannelPreference {
+  if (target !== undefined) return target;
+  if (capabilities.includes(OPENAI_REALTIME_TRANSPORT)) return OPENAI_REALTIME_TRANSPORT;
+  if (current !== OPENAI_REALTIME_TRANSPORT) return current;
+  if (capabilities.includes('gemini_live')) return 'gemini_live';
+  return capabilities.includes('turn_audio') ? 'turn_audio' : current;
 }
 
 export function createSettingsUseCases(
@@ -535,6 +572,9 @@ export function createSettingsUseCases(
     if (validated.geminiLiveVoiceId !== undefined) {
       explicitPatch.geminiLiveVoiceId = validated.geminiLiveVoiceId;
     }
+    if (validated.openAIRealtimeVoiceId !== undefined) {
+      explicitPatch.openAIRealtimeVoiceId = validated.openAIRealtimeVoiceId;
+    }
     if (validated.saveCallAudio !== undefined) {
       explicitPatch.saveCallAudio = validated.saveCallAudio;
     }
@@ -549,6 +589,12 @@ export function createSettingsUseCases(
     }
     if (validated.autoSpeakReplies !== undefined) {
       explicitPatch.autoSpeakReplies = validated.autoSpeakReplies;
+    }
+    if (validated.bookNarrationEngine !== undefined) {
+      explicitPatch.bookNarrationEngine = validated.bookNarrationEngine;
+    }
+    if (validated.bookNarrationScope !== undefined) {
+      explicitPatch.bookNarrationScope = validated.bookNarrationScope;
     }
 
     if (supportsPatchVoicePreferences(deps.endpointConfigStore)) {
@@ -641,6 +687,12 @@ export function createSettingsUseCases(
       const existing = input.id?.trim()
         ? await deps.endpointConfigStore.getEndpoint(input.id.trim())
         : null;
+      if (
+        input.providerId.trim().toLowerCase() === OPENAI_REALTIME_PROVIDER_ID ||
+        existing?.providerId.toLowerCase() === OPENAI_REALTIME_PROVIDER_ID
+      ) {
+        throw new Error(OPENAI_VOICE_SETTINGS_MESSAGE);
+      }
 
       const issue = serviceAddressIssue(input.baseUrl, 'text', input.requiresApiKey || !!input.apiKey?.trim())
         ?? (input.wsBaseUrl?.trim() ? serviceAddressIssue(input.wsBaseUrl, 'socket') : null);
@@ -681,8 +733,7 @@ export function createSettingsUseCases(
         const currentPrefs = await deps.endpointConfigStore.getVoicePreferences();
         if (currentPrefs.voiceEndpointId === previousEndpointId) {
           const nextCaps = resolveEndpointCapabilities(savedConfig);
-          const stillSupportsVoice =
-            nextCaps.includes('gemini_live') || nextCaps.includes('turn_audio');
+          const stillSupportsVoice = nextCaps.some((capability) => capability !== 'text');
           await deps.endpointConfigStore.setActiveVoiceEndpoint(
             stillSupportsVoice ? savedConfig.id : null
           );
@@ -705,22 +756,33 @@ export function createSettingsUseCases(
       const currentPrefs = normalizeVoicePreferences(
         await deps.endpointConfigStore.getVoicePreferences()
       );
-      const effectiveChannel = input.targetChannel ?? currentPrefs.channel;
       const trimmedId = input.id?.trim();
       const existing = trimmedId
         ? await deps.endpointConfigStore.getEndpoint(trimmedId)
         : null;
+      const requestedProvider = input.providerId?.trim() || existing?.providerId || '';
+      const usesOpenAIRealtime = requestedProvider.toLowerCase() === OPENAI_REALTIME_PROVIDER_ID;
+      const editingExisting = existing &&
+        (existing.providerId.toLowerCase() === OPENAI_REALTIME_PROVIDER_ID) === usesOpenAIRealtime
+        ? existing
+        : null;
+
+      if (usesOpenAIRealtime) {
+        if (input.alsoActivateForText) throw new Error(OPENAI_VOICE_SETTINGS_MESSAGE);
+      }
 
       const isBindExistingOnly =
         Boolean(trimmedId) &&
         input.baseUrl === undefined &&
         input.model === undefined &&
-        input.providerId === undefined;
+        input.providerId === undefined &&
+        (!usesOpenAIRealtime || (input.wsBaseUrl === undefined && input.requiresApiKey === undefined));
 
       let savedConfig: EndpointConfig;
       let rotated = false;
       let previousEndpointId: string | null = null;
       let capabilities: EndpointCapability[];
+      let effectiveChannel: VoiceChannelPreference;
 
       if (isBindExistingOnly) {
         if (!existing) {
@@ -730,27 +792,37 @@ export function createSettingsUseCases(
           ...existing,
           capabilities: input.capabilities ?? existing.capabilities,
         });
+        effectiveChannel = nextVoiceEndpointChannel(input.targetChannel, currentPrefs.channel, capabilities);
         assertVoiceEndpointCompatibility({
           endpointName: existing.name,
           capabilities,
           channel: effectiveChannel,
         });
-        if (effectiveChannel === 'gemini_live' || capabilities.includes('gemini_live')) {
-          const issue = liveDestination(existing.baseUrl, existing.wsBaseUrl).issue;
-          if (issue) throw new Error(issue);
+        const issue = usesOpenAIRealtime
+          ? openAIRealtimeEndpointIssue(existing)
+          : capabilities.includes('gemini_live')
+            ? liveDestination(existing.baseUrl, existing.wsBaseUrl).issue
+            : null;
+        if (issue) throw new Error(issue);
+        if (usesOpenAIRealtime && input.apiKey?.trim()) {
+          const credIssue = isOpenAIRealtimeDirectEndpoint(existing)
+            ? openAIRealtimeDirectApiKeyIssue(input.apiKey)
+            : openAIRealtimeBrokerAccessCodeIssue(input.apiKey);
+          if (credIssue) throw new Error(credIssue);
         }
         savedConfig = existing;
       } else {
-        const providerId = input.providerId?.trim() || existing?.providerId || '';
-        const name = input.name?.trim() || existing?.name || '';
-        const baseUrl = input.baseUrl?.trim() || existing?.baseUrl || '';
+        const providerId = usesOpenAIRealtime ? OPENAI_REALTIME_PROVIDER_ID : requestedProvider;
+        const name = input.name?.trim() || editingExisting?.name || '';
+        const baseUrl = input.baseUrl?.trim() || editingExisting?.baseUrl || '';
         const wsBaseUrl =
           input.wsBaseUrl !== undefined
             ? input.wsBaseUrl.trim() || undefined
-            : existing?.wsBaseUrl;
-        const model = input.model?.trim() || existing?.model || '';
+            : editingExisting?.wsBaseUrl;
+        const model = input.model?.trim() || editingExisting?.model ||
+          (usesOpenAIRealtime ? OPENAI_REALTIME_MODEL : '');
         const requiresApiKey =
-          input.requiresApiKey ?? existing?.requiresApiKey ?? true;
+          input.requiresApiKey ?? editingExisting?.requiresApiKey ?? true;
 
         if (!providerId || !name || !baseUrl || !model) {
           throw new Error(
@@ -764,6 +836,7 @@ export function createSettingsUseCases(
           wsBaseUrl,
           capabilities: input.capabilities,
         });
+        effectiveChannel = nextVoiceEndpointChannel(input.targetChannel, currentPrefs.channel, capabilities);
 
         assertVoiceEndpointCompatibility({
           endpointName: name,
@@ -773,15 +846,15 @@ export function createSettingsUseCases(
 
         const nowIso = getNowIsoUtc(clock);
         const candidateId =
-          existing?.id ?? trimmedId ?? generateEndpointId(providerId);
+          editingExisting?.id ?? (!existing ? trimmedId : undefined) ?? generateEndpointId(providerId);
 
         // 仅保存语音端点时绝不覆盖当前文字激活端点（除非显式传入 alsoActivateForText: true）
         const preserveTextActive =
           input.alsoActivateForText === true
             ? true
-            : (existing?.isActive ?? false);
+            : (editingExisting?.isActive ?? false);
 
-        const candidate: EndpointConfig = EndpointConfigSchema.parse({
+        const candidate: EndpointConfig = {
           id: candidateId,
           providerId,
           name,
@@ -792,13 +865,21 @@ export function createSettingsUseCases(
           isActive: preserveTextActive,
           capabilities,
           updatedAt: nowIso,
-        });
+        };
 
-        const issue = capabilities.includes('gemini_live')
-          ? liveDestination(baseUrl, wsBaseUrl).issue
-          : serviceAddressIssue(baseUrl, 'voice') ?? (wsBaseUrl ? serviceAddressIssue(wsBaseUrl, 'socket') : null);
+        const issue = usesOpenAIRealtime
+          ? openAIRealtimeEndpointIssue(candidate)
+          : capabilities.includes('gemini_live')
+            ? liveDestination(baseUrl, wsBaseUrl).issue
+            : serviceAddressIssue(baseUrl, 'voice') ?? (wsBaseUrl ? serviceAddressIssue(wsBaseUrl, 'socket') : null);
         if (issue) throw new Error(issue);
-        const persisted = await persistEndpointConfig(candidate, existing);
+        if (usesOpenAIRealtime && input.apiKey?.trim()) {
+          const credIssue = isOpenAIRealtimeDirectEndpoint(candidate)
+            ? openAIRealtimeDirectApiKeyIssue(input.apiKey)
+            : openAIRealtimeBrokerAccessCodeIssue(input.apiKey);
+          if (credIssue) throw new Error(credIssue);
+        }
+        const persisted = await persistEndpointConfig(EndpointConfigSchema.parse(candidate), editingExisting);
         savedConfig = persisted.savedConfig;
         rotated = persisted.rotated;
         previousEndpointId = persisted.previousEndpointId;
@@ -809,8 +890,8 @@ export function createSettingsUseCases(
       // 局部 patch 仅更新绑定端点（及显式传入的目标通道），绝不回写旧缓存的 allowUserNoteInVoiceTools
       const voicePrefsPatch: Partial<VoicePreferences> = {
         voiceEndpointId: savedConfig.id,
-        ...(input.targetChannel !== undefined
-          ? { channel: input.targetChannel }
+        ...(input.targetChannel !== undefined || effectiveChannel !== currentPrefs.channel
+          ? { channel: effectiveChannel }
           : {}),
       };
       const persistedPrefs = await applyVoicePreferencesPatch(voicePrefsPatch);
@@ -832,6 +913,10 @@ export function createSettingsUseCases(
     saveVoiceEndpointConfig,
 
     async setActiveEndpoint(endpointId: string): Promise<SettingsStateSnapshot> {
+      const endpoint = await deps.endpointConfigStore.getEndpoint(endpointId);
+      if (endpoint?.providerId.toLowerCase() === OPENAI_REALTIME_PROVIDER_ID) {
+        throw new Error(OPENAI_VOICE_SETTINGS_MESSAGE);
+      }
       await deps.endpointConfigStore.setActiveEndpoint(endpointId);
       return loadSettingsState();
     },
@@ -844,13 +929,19 @@ export function createSettingsUseCases(
       prefs: Partial<VoicePreferences>
     ): Promise<VoicePreferences> {
       if (typeof prefs.voiceEndpointId === 'string') {
-        const exists = await deps.endpointConfigStore.getEndpoint(
+        const endpoint = await deps.endpointConfigStore.getEndpoint(
           prefs.voiceEndpointId
         );
-        if (!exists) {
+        if (!endpoint) {
           throw new Error(
             `找不到指定的语音端点配置，无法保存偏好：${prefs.voiceEndpointId}`
           );
+        }
+        if (prefs.channel === undefined) {
+          const current = await deps.endpointConfigStore.getVoicePreferences();
+          const capabilities = resolveEndpointCapabilities(endpoint);
+          const channel = nextVoiceEndpointChannel(undefined, current.channel, capabilities);
+          if (channel !== current.channel) return applyVoicePreferencesPatch({ ...prefs, channel });
         }
       }
 
@@ -932,6 +1023,8 @@ export function createSettingsUseCases(
       let voiceStatus: VoiceChannelStatus;
       if (voicePrefs.channel === 'device_speech') {
         voiceStatus = 'device_offline';
+      } else if (decision.canStartOnline && decision.effectiveTransport === OPENAI_REALTIME_TRANSPORT) {
+        voiceStatus = 'openai_realtime_ready';
       } else if (
         decision.canStartOnline &&
         decision.effectiveTransport === 'gemini_live'
@@ -944,7 +1037,12 @@ export function createSettingsUseCases(
         voiceStatus = 'turn_audio_ready';
       } else if (!voiceEndpoint) {
         voiceStatus = 'unconfigured';
-      } else if (decision.statusLabel.startsWith('协议不兼容')) {
+      } else if (
+        decision.statusLabel.startsWith('协议不兼容') ||
+        (voiceCaps.includes(OPENAI_REALTIME_TRANSPORT) &&
+          platform !== 'web' &&
+          (platform !== 'android' || deps.voiceRuntime?.nativeSupportsPcmStreaming !== true))
+      ) {
         voiceStatus = 'protocol_incompatible';
       } else {
         voiceStatus = 'missing_api_key';
@@ -1002,6 +1100,10 @@ export function createSettingsUseCases(
         ok: false, latencyMs: 0, errorCode: 'BAD_REQUEST', message,
       });
       const providerId = input?.providerId?.trim() || targetEndpoint?.providerId || 'custom';
+      if (
+        providerId.toLowerCase() === OPENAI_REALTIME_PROVIDER_ID ||
+        targetEndpoint?.providerId.toLowerCase() === OPENAI_REALTIME_PROVIDER_ID
+      ) return error(OPENAI_VOICE_SETTINGS_MESSAGE);
       const issue = serviceAddressIssue(baseUrl, 'text', requiresApiKey || !!input?.apiKey?.trim());
       if (issue) return error(issue);
       // A draft may name an existing endpoint. Never attach its secret to a different request.
@@ -1085,13 +1187,37 @@ export function createSettingsUseCases(
         errorCode,
       });
 
+      const isOpenAIRealtimeReq =
+        providerId.toLowerCase() === OPENAI_REALTIME_PROVIDER_ID ||
+        targetEndpoint?.providerId.toLowerCase() === OPENAI_REALTIME_PROVIDER_ID;
+      if (isOpenAIRealtimeReq) {
+        const directCheck = isOpenAIRealtimeDirectEndpoint({
+          baseUrl,
+          wsBaseUrl: wsBaseUrl || undefined,
+        });
+        if (!directCheck) {
+          return fail(`OpenAI Realtime 凭证服务使用 ${OPENAI_REALTIME_MODEL}。`);
+        }
+      }
+
       if (!baseUrl) {
         return fail('请先填写服务地址（Base URL）后再获取可用模型。');
       }
 
       if (input.channel === 'voice') {
-        const dest = liveDestination(baseUrl, wsBaseUrl || undefined);
-        if (dest.issue) return fail(dest.issue);
+        if (isOpenAIRealtimeReq) {
+          const issue = openAIRealtimeEndpointIssue({
+            baseUrl,
+            wsBaseUrl: wsBaseUrl || undefined,
+            model: OPENAI_REALTIME_MODEL,
+            requiresApiKey,
+            isActive: false,
+          });
+          if (issue) return fail(issue);
+        } else {
+          const dest = liveDestination(baseUrl, wsBaseUrl || undefined);
+          if (dest.issue) return fail(dest.issue);
+        }
       } else {
         const issue = serviceAddressIssue(
           baseUrl,
@@ -1143,15 +1269,22 @@ export function createSettingsUseCases(
       if (!existing) {
         throw new Error('找不到当前服务配置，请刷新设置页后重试。');
       }
-      const savedKey = await deps.secretStore.getApiKey(existing.id);
+      if (existing.providerId.toLowerCase() === OPENAI_REALTIME_PROVIDER_ID) {
+        if (!isOpenAIRealtimeDirectEndpoint(existing) && cleanModel !== OPENAI_REALTIME_MODEL) {
+          throw new Error(`OpenAI Realtime 凭证服务使用 ${OPENAI_REALTIME_MODEL}。`);
+        }
+        const mIssue = openAIRealtimeModelIssue(cleanModel);
+        if (mIssue) throw new Error(mIssue);
+      }
       if (existing.model.trim() === cleanModel) {
         return {
           config: existing,
           rotated: false,
           previousEndpointId: null,
-          hasApiKey: Boolean(savedKey),
+          hasApiKey: await deps.secretStore.hasApiKey(existing.id),
         };
       }
+      const savedKey = await deps.secretStore.getApiKey(existing.id);
 
       const [activeText, activeVoice] = await Promise.all([
         deps.endpointConfigStore.getActiveEndpoint(),

@@ -271,7 +271,7 @@ describe('Comic source protocol parsers (MangaDex, Pepper&Carrot, RSS, OPDS CBZ)
     expect(payload.chapters[0]?.pages[0]?.src).toBe('https://www.qwantz.com/comics/example.png');
   });
 
-  it('keeps adult ratings while the Chinese preview accepts either Chinese version', async () => {
+  it('keeps adult ratings and limits simplified catalogs to zh chapters', async () => {
     const catalogUrl = 'https://api.mangadex.org/manga?availableTranslatedLanguage[]=zh&contentRating[]=erotica&contentRating[]=pornographic';
     const catalog = parseMangaDexCatalog({
       data: [{ id: 'adult-preview', attributes: { title: { en: 'Example' } }, relationships: [] }],
@@ -285,7 +285,8 @@ describe('Comic source protocol parsers (MangaDex, Pepper&Carrot, RSS, OPDS CBZ)
         requests.push(new URL(value));
         return Response.json({ data: [
           { id: 'english', attributes: { chapter: '1', pages: 12, translatedLanguage: 'en' } },
-          { id: 'readable', attributes: { chapter: '1', pages: 3, translatedLanguage: 'zh-hk' } },
+          { id: 'traditional', attributes: { chapter: '1', pages: 4, translatedLanguage: 'zh-hk' } },
+          { id: 'readable', attributes: { chapter: '2', pages: 3, translatedLanguage: 'zh' } },
         ] });
       },
     });
@@ -294,7 +295,7 @@ describe('Comic source protocol parsers (MangaDex, Pepper&Carrot, RSS, OPDS CBZ)
       ['erotica', 'pornographic'],
     ]);
     expect(requests.map((url) => url.searchParams.getAll('translatedLanguage[]'))).toEqual([
-      ['zh', 'zh-hk'],
+      ['zh'],
     ]);
     expect(preview.chapters.map(({ id }) => id)).toEqual(['readable']);
   });
@@ -329,7 +330,7 @@ describe('Comic source protocol parsers (MangaDex, Pepper&Carrot, RSS, OPDS CBZ)
     const fetchImpl = vi.fn(async (value: string) => {
       const request = new URL(value);
       expect(request.searchParams.get('includeExternalUrl')).toBe('0');
-      expect(request.searchParams.getAll('translatedLanguage[]')).toEqual(['zh-hk', 'zh']);
+      expect(request.searchParams.getAll('translatedLanguage[]')).toEqual(['zh-hk']);
       expect(request.searchParams.getAll('includes[]')).toEqual(['scanlation_group']);
       const offset = Number(request.searchParams.get('offset') ?? 0);
       const limit = Number(request.searchParams.get('limit'));
@@ -341,7 +342,7 @@ describe('Comic source protocol parsers (MangaDex, Pepper&Carrot, RSS, OPDS CBZ)
     expect(preview.nextOffset).toBe(3);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const next = await fetchComicChapterPreviewList({ book: catalog.books[0]!, catalog, source, offset: preview.nextOffset, limit: 3, fetchImpl });
-    expect(next.chapters.map(({ id }) => id)).toEqual(['chapter-two', 'chapter-three']);
+    expect(next.chapters.map(({ id }) => id)).toEqual(['chapter-two']);
     expect(next.chapters[0]?.scanlationCredit).toBeUndefined();
     expect(next.hasMoreChapters).toBe(false);
   });
@@ -581,27 +582,19 @@ describe('Comic source protocol parsers (MangaDex, Pepper&Carrot, RSS, OPDS CBZ)
     expect(payload.chapters[0]!.remoteResolver?.chapterId).toBe('readable');
   });
 
-  it('paginates Chinese fallback chapters and retains the adult rating', async () => {
+  it('does not fall back from simplified to traditional chapters and retains the adult rating', async () => {
     const requests: URL[] = [];
-    const payload = await downloadMangaDexVolumePayload({
+    await expect(downloadMangaDexVolumePayload({
       feedUrl: 'https://api.mangadex.org/manga/example/feed?limit=2&translatedLanguage[]=zh&contentRating[]=pornographic',
       fetchImpl: async (input) => {
         const url = new URL(input);
         requests.push(url);
-        if (requests.length === 1) return new Response(JSON.stringify({ data: [], total: 0 }));
-        const offset = Number(url.searchParams.get('offset'));
-        const data = offset === 0
-          ? Array.from({ length: 96 }, (_, i) => ({
-              id: `unavailable-${i}`, attributes: { chapter: String(i), pages: 0 },
-            }))
-          : [{ id: 'fallback-readable', attributes: { chapter: '97', pages: 1, translatedLanguage: 'zh-hk' } }];
-        return new Response(JSON.stringify({ data, total: 97 }));
+        return new Response(JSON.stringify({ data: [], total: 0 }));
       },
-    });
-    expect(requests.map((url) => url.searchParams.get('offset'))).toEqual(['0', '0', '96']);
+    })).rejects.toThrow('中文章节');
+    expect(requests.map((url) => url.searchParams.get('offset'))).toEqual(['0']);
     expect(requests.every((url) => url.searchParams.get('contentRating[]') === 'pornographic')).toBe(true);
-    expect(requests.every((url) => !url.searchParams.getAll('translatedLanguage[]').includes('en'))).toBe(true);
-    expect(payload.chapters[0]!.remoteResolver?.chapterId).toBe('fallback-readable');
+    expect(requests.every((url) => url.searchParams.getAll('translatedLanguage[]').join() === 'zh')).toBe(true);
   });
 
   it('stops before requesting another page when cancelled', async () => {
@@ -637,7 +630,7 @@ describe('Comic source protocol parsers (MangaDex, Pepper&Carrot, RSS, OPDS CBZ)
         ] }), { status: 200 });
       },
     })).rejects.toThrow('中文章节');
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(1);
     for (const url of requests) {
       expect(new URL(url).searchParams.getAll('contentRating[]')).toEqual(['pornographic']);
       expect(new URL(url).searchParams.getAll('translatedLanguage[]')).not.toContain('en');
@@ -647,18 +640,19 @@ describe('Comic source protocol parsers (MangaDex, Pepper&Carrot, RSS, OPDS CBZ)
   it('keeps legacy Chinese originals in Chinese when an older cached book still asks for English', async () => {
     const catalogUrl = 'https://api.mangadex.org/manga?originalLanguage[]=zh&order[followedCount]=desc';
     const catalog = parseMangaDexCatalog({ data: [
-      { id: 'legacy-cn', attributes: { title: { zh: '原创漫画' }, availableTranslatedLanguages: ['zh-hk', 'en'] } },
+      { id: 'legacy-cn', attributes: { title: { zh: '原创漫画' }, availableTranslatedLanguages: ['zh', 'zh-hk', 'en'] } },
       { id: 'en-only', attributes: { title: { en: 'No Chinese chapters' }, availableTranslatedLanguages: ['en'] } },
     ] }, catalogUrl);
     expect(catalog.books.map(({ id }) => id)).toEqual(['md-legacy-cn']);
     const book = catalog.books[0]!;
-    expect(new URL(book.downloadUrl!).searchParams.getAll('translatedLanguage[]')).toEqual(['zh', 'zh-hk']);
+    expect(new URL(book.downloadUrl!).searchParams.getAll('translatedLanguage[]')).toEqual(['zh']);
     const legacyUrl = `${book.downloadUrl}&translatedLanguage[]=en`;
     const fetchImpl = vi.fn(async (url: string) => {
-      expect(new URL(url).searchParams.getAll('translatedLanguage[]')).toEqual(['zh', 'zh-hk']);
+      expect(new URL(url).searchParams.getAll('translatedLanguage[]')).toEqual(['zh']);
       return Response.json({ data: [
         { id: 'english', attributes: { chapter: '1', pages: 12, translatedLanguage: 'en' } },
         { id: 'chinese', attributes: { chapter: '1', pages: 4, translatedLanguage: 'zh-hk' } },
+        { id: 'simplified', attributes: { chapter: '2', pages: 5, translatedLanguage: 'zh' } },
       ] });
     });
 
@@ -672,9 +666,9 @@ describe('Comic source protocol parsers (MangaDex, Pepper&Carrot, RSS, OPDS CBZ)
       url: legacyUrl, catalogUrl, format: 'comic', authType: 'none', fetchImpl,
     });
     const payload = JSON.parse(new TextDecoder().decode(downloaded.bytes));
-    expect(preview.chapters.map(({ id }) => id)).toEqual(['chinese']);
+    expect(preview.chapters.map(({ id }) => id)).toEqual(['simplified']);
     expect(payload.chapters.map((chapter: { remoteResolver: { chapterId: string } }) =>
-      chapter.remoteResolver.chapterId)).toEqual(['chinese']);
+      chapter.remoteResolver.chapterId)).toEqual(['simplified']);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 

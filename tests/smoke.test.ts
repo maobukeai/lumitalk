@@ -265,6 +265,7 @@ describe('LumiTalk v2.0 engineering scaffold & shared contracts', () => {
     expect(VOICE_MODES).toEqual(['kb_rag', 'doc_quiz', 'free_talk']);
     expect(VOICE_TRANSPORTS).toEqual([
       'gemini_live',
+      'openai_realtime',
       'turn_audio',
       'device_speech',
     ]);
@@ -485,7 +486,7 @@ describe('LumiTalk v2.0 engineering scaffold & shared contracts', () => {
   });
 
   it('validates v2.1 endpoint capabilities, honest source markers, knowledge v2 defaults, and DynamicScenarioTurnSchema', () => {
-    expect(ENDPOINT_CAPABILITIES).toEqual(['text', 'gemini_live', 'turn_audio']);
+    expect(ENDPOINT_CAPABILITIES).toEqual(['text', 'gemini_live', 'openai_realtime', 'turn_audio']);
     expect(CONTENT_GENERATION_SOURCES).toEqual(['ai', 'offline_rule']);
 
     // 所有 AI 供应商模板必须声明 capabilities，且仅 Gemini 支持 gemini_live/turn_audio

@@ -1,20 +1,29 @@
+import { fetch as expoFetch } from 'expo/fetch';
 import { describe, expect, it, vi } from 'vitest';
 import { configureGoogle } from '../../src/application/googleSetup';
 import { createSettingsUseCases } from '../../src/application/settingsUseCases';
+import { createDefaultVoiceProviderResolver } from '../../src/bootstrap';
+import { LocalOfflineCoach } from '../../src/infrastructure/ai/offlineCoach';
 import { fetchCatalog, normalizeBookSourceCatalogUrl } from '../../src/infrastructure/bookSource';
 import { liveDestination, serviceAddressIssue } from '../../src/domain/serviceAddress';
-import type { EndpointConfig } from '../../src/domain/types';
+import {
+  OPENAI_REALTIME_MODEL, OPENAI_REALTIME_PROVIDER_ID, OPENAI_REALTIME_TRANSPORT,
+  type EndpointConfig,
+} from '../../src/domain/types';
 import type { AppRepository } from '../../src/ports/repository';
 import type { LLMProvider } from '../../src/ports/coach';
+import type { AudioBridge } from '../../src/infrastructure/voice/webAudioBridge';
 import {
   createMemoryKeyValueStorage, LocalEndpointConfigStore, MemorySecretStore,
 } from '../../src/infrastructure/storage/secretStore';
+
+vi.mock('expo/fetch', () => ({ fetch: vi.fn() }));
 
 const original = {
   providerId: 'custom', name: '我的服务', baseUrl: 'https://one.example/v1',
   model: 'old-model', requiresApiKey: true, isActive: true,
 };
-async function makeSettings() {
+async function makeSettings(voiceRuntime?: Parameters<typeof createSettingsUseCases>[0]['voiceRuntime']) {
   const secretStore = new MemorySecretStore();
   const endpointConfigStore = new LocalEndpointConfigStore({ storage: createMemoryKeyValueStorage() });
   const testConnection = vi.fn(async () => ({ ok: true, latencyMs: 7, message: '已连接' }));
@@ -22,7 +31,7 @@ async function makeSettings() {
     id: config.id, chat: vi.fn(), generateStructured: vi.fn(), testConnection,
   }));
   const settings = createSettingsUseCases({
-    repository: {} as AppRepository, endpointConfigStore, secretStore, createLLMProvider,
+    repository: {} as AppRepository, endpointConfigStore, secretStore, createLLMProvider, voiceRuntime,
   });
   const { config } = await settings.saveEndpointAndKey({ ...original, apiKey: 'original-credential' });
   return { settings, createLLMProvider, testConnection, endpointId: config.id, endpointConfigStore, secretStore };
@@ -141,6 +150,125 @@ describe('自定义实时语音连接', () => {
   it('中文输入法全角分隔符有具体提示，不推测或改写主机', () => {
     expect(liveDestination('https：／／relay.example', relay.wsBaseUrl).issue).toContain('全角');
     expect(liveDestination(relay.baseUrl, 'wss://example。org/stream').host).toBe('');
+  });
+});
+
+describe('OpenAI Realtime 正式语音设置', () => {
+  const openAI = {
+    providerId: OPENAI_REALTIME_PROVIDER_ID,
+    name: 'OpenAI Realtime',
+    baseUrl: 'https://voice.example:8443',
+    model: OPENAI_REALTIME_MODEL,
+    apiKey: 'broker-access.test',
+  };
+
+  it('保存即切换当前实时语音，且原有文字和 Gemini 配置可以继续使用', async () => {
+    const { settings, endpointId, secretStore } = await makeSettings({
+      platform: 'android', nativeSupportsPcmStreaming: true,
+    });
+    const gemini = await settings.saveVoiceEndpointConfig({
+      providerId: 'gemini-live', name: 'Gemini Live', model: 'gemini-live-model',
+      baseUrl: 'https://generativelanguage.googleapis.com', targetChannel: 'gemini_live', apiKey: 'gemini-test',
+    });
+    const saved = await settings.saveVoiceEndpointConfig({ ...openAI, id: gemini.config.id });
+
+    expect(saved.config.id).not.toBe(gemini.config.id);
+    expect(saved.capabilities).toEqual([OPENAI_REALTIME_TRANSPORT]);
+    expect(saved.voicePreferences.channel).toBe(OPENAI_REALTIME_TRANSPORT);
+    expect(await settings.getChannelDiagnostics()).toMatchObject({
+      text: { endpointId, ready: true },
+      voice: { effectiveTransport: OPENAI_REALTIME_TRANSPORT, status: 'openai_realtime_ready' },
+    });
+    expect(await settings.getChannelDiagnostics({ platform: 'ios' })).toMatchObject({
+      voice: { effectiveTransport: null, blockedCode: 'VOICE_ENDPOINT_MISMATCH' },
+    });
+    expect(await secretStore.getApiKey(endpointId)).toBe('original-credential');
+    expect(await secretStore.getApiKey(saved.config.id)).toBe(openAI.apiKey);
+    expect(await secretStore.getApiKey(gemini.config.id)).toBe('gemini-test');
+    expect((await settings.saveVoiceEndpointConfig({ id: gemini.config.id })).voicePreferences.channel).toBe('gemini_live');
+    expect((await settings.saveVoiceEndpointConfig({ id: saved.config.id })).voicePreferences.channel).toBe(OPENAI_REALTIME_TRANSPORT);
+  });
+
+  it('凭证服务模式拒绝非根路径、非法主机与原始 OpenAI API Key，同时支持官方直连与自定义中转安全校验', async () => {
+    const { settings, endpointConfigStore, createLLMProvider } = await makeSettings();
+    for (const baseUrl of [
+      'http://voice.example', 'https://%61pi.openai.com',
+      'https://voice.example/v1/..', 'https://voice.example?key=fake', 'https://a@voice.example',
+    ]) {
+      await expect(settings.saveVoiceEndpointConfig({ ...openAI, baseUrl })).rejects.toThrow(/HTTPS|地址/);
+    }
+    await expect(settings.saveVoiceEndpointConfig({ ...openAI, wsBaseUrl: 'ws://voice.example/realtime' })).rejects.toThrow(/服务地址|wss:\/\//);
+    await expect(settings.saveVoiceEndpointConfig({ ...openAI, wsBaseUrl: 'https://voice.example/realtime' })).rejects.toThrow('wss://');
+    await expect(settings.saveVoiceEndpointConfig({ ...openAI, apiKey: 'sk-fake-api-key' })).rejects.toThrow('访问码');
+    expect(await endpointConfigStore.getActiveVoiceEndpoint()).toBeNull();
+
+    // 自托管凭证服务模式保存成功，且不能被当成文字端点激活
+    const saved = await settings.saveVoiceEndpointConfig(openAI);
+    await expect(settings.setActiveEndpoint(saved.config.id)).rejects.toThrow('实时语音');
+    expect(await settings.testEndpointConnection({ endpointId: saved.config.id })).toMatchObject({ ok: false });
+    expect(createLLMProvider).not.toHaveBeenCalled();
+
+    // 官方直连模式与带 wss:// 的自定义中转模式均允许自带 API Key 并通过校验
+    const directSaved = await settings.saveVoiceEndpointConfig({
+      ...openAI,
+      id: saved.config.id,
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-realtime-2.1',
+      apiKey: 'sk-direct-test-key-1234',
+    });
+    expect(directSaved.config.model).toBe('gpt-realtime-2.1');
+    expect(directSaved.voicePreferences.channel).toBe(OPENAI_REALTIME_TRANSPORT);
+  });
+
+  it('Android 与 Web（带音频桥）随当前供应商切换，无音频桥时安全拒绝建连', async () => {
+    const { settings, endpointConfigStore, secretStore } = await makeSettings();
+    const testFetch = vi.mocked(expoFetch);
+    testFetch.mockClear();
+    const audioBridge: AudioBridge = {
+      supportsPcmStreaming: true, supportsTrackedPcmPlayback: true,
+      startCapture: vi.fn(), startLiveCapture: vi.fn(), setMuted: vi.fn(), close: vi.fn(),
+      playAudioChunk: vi.fn(), playTrackedAudioChunk: vi.fn(),
+      interruptPlayback: vi.fn(), interruptPlaybackAndGetFrames: vi.fn(),
+    };
+    const deps = { endpointConfigStore, secretStore, offlineCoach: new LocalOfflineCoach() };
+    const android = createDefaultVoiceProviderResolver({ ...deps, platform: 'android', audioBridge });
+    const webNoBridge = createDefaultVoiceProviderResolver({ ...deps, platform: 'web', audioBridge: null });
+    const webWithBridge = createDefaultVoiceProviderResolver({ ...deps, platform: 'web', audioBridge });
+    const options = { activeEndpoint: await endpointConfigStore.getActiveEndpoint(), apiKey: 'original-credential' };
+
+    const gemini = await settings.saveVoiceEndpointConfig({
+      providerId: 'gemini-live', name: 'Gemini Live', model: 'gemini-live-model',
+      baseUrl: 'https://generativelanguage.googleapis.com', targetChannel: 'gemini_live', apiKey: 'gemini-test',
+    });
+    expect(await android(options)).toMatchObject({ endpointId: gemini.config.id, provider: { transport: 'gemini_live' } });
+    expect(testFetch).not.toHaveBeenCalled();
+
+    const saved = await settings.saveVoiceEndpointConfig(openAI);
+    await expect(webNoBridge(options)).rejects.toThrow('音频桥未就绪');
+    expect(await webWithBridge(options)).toMatchObject({
+      endpointId: saved.config.id,
+      provider: { transport: OPENAI_REALTIME_TRANSPORT },
+    });
+    const unsupportedAndroid = createDefaultVoiceProviderResolver({
+      ...deps, platform: 'android', audioBridge: { ...audioBridge, supportsTrackedPcmPlayback: false },
+    });
+    await expect(unsupportedAndroid(options)).rejects.toThrow('需要更新');
+    const selected = await android(options);
+    expect(selected).toMatchObject({ endpointId: saved.config.id, provider: { transport: OPENAI_REALTIME_TRANSPORT } });
+    expect(testFetch).not.toHaveBeenCalled();
+
+    testFetch.mockRejectedValueOnce(new Error('synthetic broker failure'));
+    await expect(selected.provider.connect({
+      systemInstruction: '测试指令', tools: [],
+      onAudioOut: vi.fn(), onTranscript: vi.fn(), onToolCall: vi.fn(), onError: vi.fn(),
+    })).rejects.toThrow('无法连接凭证服务');
+    expect(testFetch).toHaveBeenCalledExactlyOnceWith(`${openAI.baseUrl}/v1/realtime/client-secret`, expect.objectContaining({
+      method: 'POST', redirect: 'error',
+      headers: { Authorization: `Bearer ${openAI.apiKey}`, Accept: 'application/json' },
+    }));
+
+    await settings.saveVoiceEndpointConfig({ id: gemini.config.id });
+    expect(await android(options)).toMatchObject({ endpointId: gemini.config.id, provider: { transport: 'gemini_live' } });
   });
 });
 

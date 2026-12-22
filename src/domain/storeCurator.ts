@@ -25,6 +25,9 @@ const COMIC_PROTOCOLS = new Set<BookSourceProtocol>([
   'bh3_html',
   'manhuazhijia_html',
   'manhuaku_html',
+  'manwa_html',
+  'kxmanhua_html',
+  'wordpress_comic',
 ]);
 
 export function isComicProtocol(
@@ -233,6 +236,8 @@ export function extractComicBadgeMeta(
     statusLabel = '单话全彩';
   } else if (book.chapterCount === 1 && catalog?.protocol === 'comic_rss') {
     statusLabel = '单篇短漫';
+  } else if (book.chapterCount === 1 && catalog?.protocol === 'wordpress_comic') {
+    statusLabel = '完整图集';
   } else if (mainland) {
     statusLabel = '可选话';
   } else {

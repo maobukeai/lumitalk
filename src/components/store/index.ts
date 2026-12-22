@@ -30,6 +30,7 @@ export {
 
 export {
   SourceMarketSheet,
+  type SourceMarketBatchResult,
   type SourceMarketSheetProps,
 } from './SourceMarketSheet';
 

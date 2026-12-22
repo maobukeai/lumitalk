@@ -134,7 +134,10 @@ export function resolveManhuazhijiaPreviewWork(catalogUrl: string, downloadUrl?:
 }
 
 function cleanLabel(html: string): string {
-  return decodeXmlEntities(decodeXmlEntities(html.replace(/<[^>]*>/g, ' '))).replace(/\s+/g, ' ').trim();
+  const text = decodeXmlEntities(html.replace(/<[^>]*>/g, ' '));
+  // Some titles from the catalog encode parentheses without a trailing semicolon.
+  const entities = text.replace(/(&#(?:x[\da-fA-F]+|\d+));?/g, '$1;');
+  return decodeXmlEntities(entities).replace(/\s+/g, ' ').trim();
 }
 
 function readCover(raw: string | undefined): URL | null {

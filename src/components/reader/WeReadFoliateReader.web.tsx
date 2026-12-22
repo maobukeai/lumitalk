@@ -37,6 +37,7 @@ import type {
   ReaderLineHeightPreset,
   ReadingNoteItem,
 } from '../../state/useAppStore';
+import { buildWebnovelTocEntries } from '../../domain/webnovelDirectory';
 import type { WeReadFoliateReaderProps } from './WeReadFoliateReader';
 import {
   IconBack,
@@ -72,11 +73,17 @@ interface FoliateOverlayerStatic {
 }
 
 interface FoliateRendererLike {
+  getAttribute: (name: string) => string | null;
+  hasAttribute: (name: string) => boolean;
   setAttribute: (name: string, value: string) => void;
   removeAttribute: (name: string) => void;
   setStyles?: (css: string) => void;
   getContents?: () => Array<{ doc?: Document; index: number; overlayer?: unknown }>;
   scrollToAnchor?: (anchor: unknown, select?: boolean) => void;
+  page?: number;
+  pages?: number;
+  scrolled?: boolean;
+  addEventListener?: (type: string, listener: EventListener) => void;
 }
 
 interface FoliateViewElement extends HTMLElement {
@@ -495,6 +502,8 @@ export function WeReadFoliateReader(
     audiobookOpen,
     audiobookParagraphIndex,
     audiobookSpeaking,
+    locateSpeakingNonce = 0,
+    modalOpen = false,
     searchLocate,
     initialTocOpen,
     canRefineChapter,
@@ -502,6 +511,8 @@ export function WeReadFoliateReader(
     onBack,
     onNavigateSection,
     onSyncSectionFromEngine,
+    onVisibleParagraphChange,
+    onSpeakingVisibilityChange,
     onSetFontSize,
     onSetLineHeight,
     onSetFontFamily,
@@ -511,6 +522,7 @@ export function WeReadFoliateReader(
     onStepSearchHit,
     onClearSearchLocate,
     onToggleAudiobook,
+    onJumpToAudiobookParagraph,
     onAskAi,
     onPractice,
     onSaveHighlightNote,
@@ -522,6 +534,10 @@ export function WeReadFoliateReader(
     onOpenQuiz,
     onMarkSectionRead,
     onShowToast,
+    webnovelContinuation,
+    webnovelDirectory,
+    webnovelPendingChapterIndex,
+    onOpenWebnovelChapter,
   } = props;
 
   useEffect(() => {
@@ -539,13 +555,21 @@ export function WeReadFoliateReader(
   useEffect(() => {
     const el = shellRef.current;
     if (el && typeof ResizeObserver !== 'undefined') {
+      let rafId = 0;
       const update = () => {
-        if (el.clientWidth > 0) setViewportWidth(el.clientWidth);
+        if (rafId) cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          if (el.clientWidth > 0) setViewportWidth(el.clientWidth);
+        });
       };
-      update();
+      if (el.clientWidth > 0) setViewportWidth(el.clientWidth);
       const ro = new ResizeObserver(update);
       ro.observe(el);
-      return () => ro.disconnect();
+      return () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        ro.disconnect();
+      };
     }
     if (typeof window === 'undefined') return;
     const onResize = () => setViewportWidth(window.innerWidth);
@@ -669,6 +693,81 @@ export function WeReadFoliateReader(
   visualPrefsRef.current = visualPrefs;
   const flatSectionsRef = useRef(flatSections);
   flatSectionsRef.current = flatSections;
+  const bookChaptersRef = useRef(book.chapters);
+  bookChaptersRef.current = book.chapters;
+  const webnovelDirectoryRef = useRef(webnovelDirectory);
+  webnovelDirectoryRef.current = webnovelDirectory;
+  const webnovelContinuationRef = useRef(webnovelContinuation);
+  webnovelContinuationRef.current = webnovelContinuation;
+  const webnovelPendingChapterIndexRef = useRef(webnovelPendingChapterIndex);
+  webnovelPendingChapterIndexRef.current = webnovelPendingChapterIndex;
+  const onOpenWebnovelChapterRef = useRef(onOpenWebnovelChapter);
+  onOpenWebnovelChapterRef.current = onOpenWebnovelChapter;
+
+  const findAdjacentUnloadedChapter = useCallback((dir: -1 | 1): number | null => {
+    const dirMeta = webnovelDirectoryRef.current;
+    if (!dirMeta) return null;
+    const sections = flatSectionsRef.current;
+    const curId = engineCurrentCardIdRef.current;
+    const curIdx = sections.findIndex((s) => s.card.id === curId);
+    const curSec = curIdx >= 0 ? sections[curIdx] : null;
+    if (!curSec) return null;
+    const neighborSec = sections[curIdx + dir];
+    // 当前章内部还有同章小节时，正常翻到同章下一节/上一节
+    if (neighborSec && neighborSec.chapter.chapterIndex === curSec.chapter.chapterIndex) {
+      return null;
+    }
+    const targetChapter = curSec.chapter.chapterIndex + dir;
+    if (targetChapter < 1 || targetChapter > dirMeta.totalChapters) return null;
+    const alreadyLoaded = bookChaptersRef.current.some(
+      (ch) => ch.chapterIndex === targetChapter && ch.cards.length > 0
+    );
+    return alreadyLoaded ? null : targetChapter;
+  }, []);
+
+  const handleDirectionalTurn = useCallback((dir: -1 | 1) => {
+    const view = viewRef.current;
+    // 引擎尚未完成初始化或正在切换/加载在线章节时忽略连续翻页，避免抢跑重置回第 1 章
+    if (
+      !view ||
+      !engineInitializedRef.current ||
+      webnovelPendingChapterIndexRef.current != null ||
+      webnovelContinuationRef.current?.loading
+    ) {
+      return;
+    }
+    const renderer = view.renderer;
+    const atSectionPageEdge =
+      renderer &&
+      !renderer.scrolled &&
+      typeof renderer.page === 'number' &&
+      typeof renderer.pages === 'number' &&
+      renderer.pages >= 3
+        ? dir > 0
+          ? renderer.page >= renderer.pages - 2
+          : renderer.page <= 1
+        : false;
+    if (atSectionPageEdge) {
+      const unloadedTarget = findAdjacentUnloadedChapter(dir);
+      if (unloadedTarget !== null) {
+        onOpenWebnovelChapterRef.current?.(unloadedTarget);
+        return;
+      }
+      if (dir > 0 && !webnovelDirectoryRef.current && webnovelContinuationRef.current?.hasMore) {
+        const curIdx = flatSectionsRef.current.findIndex(
+          (s) => s.card.id === engineCurrentCardIdRef.current
+        );
+        if (curIdx >= flatSectionsRef.current.length - 1) {
+          webnovelContinuationRef.current.onLoadMore();
+          return;
+        }
+      }
+    }
+    if (dir > 0) void view.goRight();
+    else void view.goLeft();
+  }, [findAdjacentUnloadedChapter]);
+  const handleDirectionalTurnRef = useRef(handleDirectionalTurn);
+  handleDirectionalTurnRef.current = handleDirectionalTurn;
   const bookReadingNotesRef = useRef(bookReadingNotes);
   bookReadingNotesRef.current = bookReadingNotes;
   const noteStylesRef = useRef(noteStyles);
@@ -678,16 +777,41 @@ export function WeReadFoliateReader(
   const justHitAnnotationRef = useRef(false);
   const onSyncSectionRef = useRef(onSyncSectionFromEngine);
   onSyncSectionRef.current = onSyncSectionFromEngine;
+  const onVisibleParagraphChangeRef = useRef(onVisibleParagraphChange);
+  onVisibleParagraphChangeRef.current = onVisibleParagraphChange;
+  const onSpeakingVisibilityChangeRef = useRef(onSpeakingVisibilityChange);
+  onSpeakingVisibilityChangeRef.current = onSpeakingVisibilityChange;
+  const modalOpenRef = useRef(modalOpen);
+  modalOpenRef.current = modalOpen;
+  const thoughtOpenRef = useRef(thoughtOpen);
+  thoughtOpenRef.current = thoughtOpen;
+  const onJumpToAudiobookParagraphRef = useRef(onJumpToAudiobookParagraph);
+  onJumpToAudiobookParagraphRef.current = onJumpToAudiobookParagraph;
+  const engineInitializedRef = useRef(false);
+  const pendingGoToCardIdRef = useRef<string | null>(null);
+  const lastScrolledSpeakKeyRef = useRef<string | null>(null);
+  const lastScrolledSearchKeyRef = useRef<string | null>(null);
+  const prevAudiobookOpenRef = useRef(audiobookOpen);
 
   // 监测纸书卡片实际宽度，准确控制双栏书脊显隐（与 foliate-paginator 断行宽度同步）
   useEffect(() => {
     const el = paperCardRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const update = () => setPaperCardWidth(el.clientWidth);
-    update();
+    let rafId = 0;
+    const update = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        setPaperCardWidth(el.clientWidth);
+      });
+    };
+    setPaperCardWidth(el.clientWidth);
     const ro = new ResizeObserver(update);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, [isDesktop, desktopSidebarOpen]);
 
   // ---- 构建注入到 foliate-js iframe 的实时 CSS ----
@@ -723,11 +847,20 @@ export function WeReadFoliateReader(
         border-left-color: ${t.accent} !important;
         color: ${t.inkMuted} !important;
       }
-      .lt-para.lt-speaking-active {
+      [data-para-idx].lt-speaking-active {
         background: ${t.accentSoft} !important;
         box-shadow: -6px 0 0 ${t.accentSoft}, 6px 0 0 ${t.accentSoft};
       }
-      .lt-para.lt-search-active {
+      .lt-audiobook-mode [data-para-idx] {
+        cursor: pointer !important;
+        border-radius: 6px;
+        transition: background 0.09s ease, box-shadow 0.09s ease;
+      }
+      .lt-audiobook-mode [data-para-idx]:hover:not(.lt-speaking-active) {
+        background: ${t.isDark ? 'rgba(92, 224, 174, 0.10)' : 'rgba(20, 108, 86, 0.07)'} !important;
+        box-shadow: -6px 0 0 ${t.isDark ? 'rgba(92, 224, 174, 0.10)' : 'rgba(20, 108, 86, 0.07)'}, 6px 0 0 ${t.isDark ? 'rgba(92, 224, 174, 0.10)' : 'rgba(20, 108, 86, 0.07)'};
+      }
+      [data-para-idx].lt-search-active {
         background: rgba(242, 178, 86, 0.28) !important;
         box-shadow: -6px 0 0 rgba(242, 178, 86, 0.28), 6px 0 0 rgba(242, 178, 86, 0.28);
       }
@@ -744,27 +877,35 @@ export function WeReadFoliateReader(
     const view = viewRef.current;
     const renderer = view?.renderer;
     if (!renderer) return;
+    const setAttrIfChanged = (name: string, value: string) => {
+      if (renderer.getAttribute(name) !== value) {
+        renderer.setAttribute(name, value);
+      }
+    };
     if (!isDesktop) {
-      renderer.setAttribute('flow', visualPrefs.mobileFlow);
-      renderer.setAttribute('max-column-count', '1');
-      renderer.setAttribute('max-inline-size', '640px');
-      renderer.setAttribute('margin', '18px');
-      renderer.setAttribute('gap', '5%');
+      setAttrIfChanged('flow', visualPrefs.mobileFlow);
+      setAttrIfChanged('max-column-count', '1');
+      setAttrIfChanged('max-inline-size', '640px');
+      setAttrIfChanged('margin', '18px');
+      setAttrIfChanged('gap', '5%');
       if (visualPrefs.mobileFlow === 'paginated') {
-        renderer.setAttribute('animated', '');
-      } else {
+        if (!renderer.hasAttribute('animated')) renderer.setAttribute('animated', '');
+      } else if (renderer.hasAttribute('animated')) {
         renderer.removeAttribute('animated');
       }
     } else {
       const isScroll = visualPrefs.desktopLayout === 'scroll';
       const isSpread = visualPrefs.desktopLayout === 'spread';
-      renderer.setAttribute('flow', isScroll ? 'scrolled' : 'paginated');
-      renderer.setAttribute('max-column-count', isSpread ? '2' : '1');
-      renderer.setAttribute('max-inline-size', isSpread ? '560px' : '690px');
-      renderer.setAttribute('margin', isScroll ? '34px' : '42px');
-      renderer.setAttribute('gap', isSpread ? '7%' : '6%');
-      if (!isScroll) renderer.setAttribute('animated', '');
-      else renderer.removeAttribute('animated');
+      setAttrIfChanged('flow', isScroll ? 'scrolled' : 'paginated');
+      setAttrIfChanged('max-column-count', isSpread ? '2' : '1');
+      setAttrIfChanged('max-inline-size', isSpread ? '560px' : '690px');
+      setAttrIfChanged('margin', isScroll ? '34px' : '42px');
+      setAttrIfChanged('gap', isSpread ? '7%' : '6%');
+      if (!isScroll) {
+        if (!renderer.hasAttribute('animated')) renderer.setAttribute('animated', '');
+      } else if (renderer.hasAttribute('animated')) {
+        renderer.removeAttribute('animated');
+      }
     }
     renderer.setStyles?.(buildInjectedCss());
   }, [isDesktop, visualPrefs.desktopLayout, visualPrefs.mobileFlow, buildInjectedCss]);
@@ -786,6 +927,67 @@ export function WeReadFoliateReader(
     searchLocate,
   };
 
+  const extractVisibleParagraphIndex = useCallback(
+    (range: Range | null | undefined, doc: Document | null | undefined): number | null => {
+      const readIdxFromNode = (node: Node | null | undefined): number | null => {
+        if (!node) return null;
+        const el =
+          node.nodeType === 1 ? (node as HTMLElement) : node.parentElement;
+        const paraEl = el?.closest?.('[data-para-idx]') as HTMLElement | null;
+        const raw = paraEl?.getAttribute?.('data-para-idx');
+        if (raw !== null && raw !== undefined && raw !== '') {
+          const parsed = Number(raw);
+          if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+        }
+        return null;
+      };
+
+      if (range) {
+        const direct = readIdxFromNode(range.startContainer);
+        if (direct !== null) return direct;
+        const ownerDoc =
+          doc ??
+          (range.startContainer.nodeType === 9
+            ? (range.startContainer as Document)
+            : range.startContainer.ownerDocument);
+        if (ownerDoc) {
+          const paras = ownerDoc.querySelectorAll('[data-para-idx]');
+          for (let i = 0; i < paras.length; i += 1) {
+            const p = paras[i] as HTMLElement;
+            try {
+              // 找到第一个与当前可见 Range 相交或位于其起始位置之后的段落
+              if (range.intersectsNode(p) || range.comparePoint(p, 0) >= 0) {
+                const raw = p.getAttribute('data-para-idx');
+                const parsed = raw !== null ? Number(raw) : NaN;
+                if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+              }
+            } catch {
+              // ignore cross-document compare errors
+            }
+          }
+        }
+      }
+      return null;
+    },
+    []
+  );
+
+  const isElementInVisibleRange = useCallback(
+    (el: HTMLElement): boolean => {
+      const lastRange = (
+        viewRef.current as unknown as { lastLocation?: { range?: Range } } | null
+      )?.lastLocation?.range;
+      if (!lastRange) return false;
+      try {
+        // 段落起点在当前可见 range 内，或段落与当前页相交，则说明已在视野内，无需强行重滚
+        return lastRange.comparePoint(el, 0) === 0 || lastRange.intersectsNode(el);
+      } catch {
+        return false;
+      }
+    },
+    []
+  );
+
   const applyActiveParagraphClasses = useCallback(
     (doc: Document, sectionIndex: number) => {
       const sec = flatSectionsRef.current[sectionIndex];
@@ -797,23 +999,38 @@ export function WeReadFoliateReader(
         el.classList.remove('lt-search-active')
       );
       const st = activeHighlightStateRef.current;
+      doc.documentElement.classList.toggle(
+        'lt-audiobook-mode',
+        Boolean(st.audiobookOpen && sec.card.id === st.activeCardId)
+      );
       if (sec.card.id !== st.activeCardId) return;
       if (st.audiobookOpen && st.audiobookSpeaking) {
         const speakEl = doc.getElementById(`p-${st.audiobookParagraphIndex}`);
         if (speakEl) {
           speakEl.classList.add('lt-speaking-active');
-          viewRef.current?.renderer?.scrollToAnchor?.(speakEl, false);
+          const scrollKey = `${sec.card.id}::${st.audiobookParagraphIndex}`;
+          if (
+            lastScrolledSpeakKeyRef.current !== scrollKey &&
+            !isElementInVisibleRange(speakEl)
+          ) {
+            lastScrolledSpeakKeyRef.current = scrollKey;
+            viewRef.current?.renderer?.scrollToAnchor?.(speakEl, false);
+          }
         }
       }
       if (st.searchLocate && st.searchLocate.cardId === st.activeCardId) {
         const hitEl = doc.getElementById(`p-${st.searchLocate.index}`);
         if (hitEl) {
           hitEl.classList.add('lt-search-active');
-          viewRef.current?.renderer?.scrollToAnchor?.(hitEl, false);
+          const searchKey = `${sec.card.id}::${st.searchLocate.index}::${st.searchLocate.query}`;
+          if (lastScrolledSearchKeyRef.current !== searchKey) {
+            lastScrolledSearchKeyRef.current = searchKey;
+            viewRef.current?.renderer?.scrollToAnchor?.(hitEl, false);
+          }
         }
       }
     },
-    []
+    [isElementInVisibleRange]
   );
 
   const paintHighlightsForSection = useCallback((sectionIndex: number): Promise<void> => {
@@ -1009,6 +1226,32 @@ export function WeReadFoliateReader(
               setMobileAaOpen(false);
               return;
             }
+            const hlState = activeHighlightStateRef.current;
+            const currentSection = flatSectionsRef.current[index];
+            if (
+              hlState.audiobookOpen &&
+              currentSection &&
+              currentSection.card.id === hlState.activeCardId &&
+              onJumpToAudiobookParagraphRef.current
+            ) {
+              const paraEl = target?.closest?.('[data-para-idx], .lt-para[id^="p-"]') as HTMLElement | null;
+              const attrIdx = paraEl?.getAttribute?.('data-para-idx');
+              const idMatch = paraEl?.id?.match(/^p-(\d+)$/);
+              const rawIdx = attrIdx ?? idMatch?.[1] ?? null;
+              if (rawIdx !== null) {
+                const clickedIdx = Number(rawIdx);
+                if (
+                  Number.isFinite(clickedIdx) &&
+                  (clickedIdx !== hlState.audiobookParagraphIndex || !hlState.audiobookSpeaking)
+                ) {
+                  if (mobileChromeOpenRef.current) {
+                    setMobileChromeOpen(false);
+                  }
+                  onJumpToAudiobookParagraphRef.current(clickedIdx);
+                  return;
+                }
+              }
+            }
             if (!isDesktopRef.current) {
               if (mobileChromeOpenRef.current) {
                 setMobileChromeOpen(false);
@@ -1024,8 +1267,8 @@ export function WeReadFoliateReader(
               if (cardRect && fRect && cardRect.width > 0) {
                 const vx = fRect.left + e.clientX;
                 const ratio = (vx - cardRect.left) / cardRect.width;
-                if (ratio < 0.28) void view.goLeft();
-                else if (ratio > 0.64) void view.goRight();
+                if (ratio < 0.28) handleDirectionalTurnRef.current(-1);
+                else if (ratio > 0.64) handleDirectionalTurnRef.current(1);
                 else setMobileChromeOpen(true);
               }
             }
@@ -1048,13 +1291,14 @@ export function WeReadFoliateReader(
                   ? Math.sign(e.deltaX)
                   : Math.sign(e.deltaY);
               setSelection(null);
-              if (dir > 0) void view.goRight();
-              else if (dir < 0) void view.goLeft();
+              if (dir > 0) handleDirectionalTurnRef.current(1);
+              else if (dir < 0) handleDirectionalTurnRef.current(-1);
             },
             { passive: false }
           );
 
           doc.addEventListener('keydown', (e: KeyboardEvent) => {
+            if (modalOpenRef.current) return;
             if (e.key === 'ArrowRight' || e.key === ' ') {
               const isScroll = isDesktopRef.current
                 ? visualPrefsRef.current.desktopLayout === 'scroll'
@@ -1062,7 +1306,7 @@ export function WeReadFoliateReader(
               if (!isScroll) {
                 e.preventDefault();
                 setSelection(null);
-                void view.goRight();
+                handleDirectionalTurnRef.current(1);
               }
             } else if (e.key === 'ArrowLeft') {
               const isScroll = isDesktopRef.current
@@ -1071,7 +1315,7 @@ export function WeReadFoliateReader(
               if (!isScroll) {
                 e.preventDefault();
                 setSelection(null);
-                void view.goLeft();
+                handleDirectionalTurnRef.current(-1);
               }
             } else if (e.key === 'Escape') {
               setSelection(null);
@@ -1135,10 +1379,13 @@ export function WeReadFoliateReader(
         });
 
         view.addEventListener('relocate', (ev: Event) => {
+          // 引擎尚未完成初始定位前忽略早期 0 号节 relocate，防止把外部恢复好的目标章节反向拉回第一章
+          if (!engineInitializedRef.current) return;
           const detail = (
             ev as CustomEvent<{
               fraction?: number;
               section?: { current: number; total: number };
+              range?: Range;
             }>
           ).detail;
           if (typeof detail.fraction === 'number' && Number.isFinite(detail.fraction)) {
@@ -1147,29 +1394,125 @@ export function WeReadFoliateReader(
           const secIdx = detail.section?.current;
           if (typeof secIdx === 'number' && flatSectionsRef.current[secIdx]) {
             const targetSec = flatSectionsRef.current[secIdx]!;
+            // 若正在异步跳转目标章节，忽略旧章节在切出前残留的 relocate，避免把页面反向拉回旧章/第一章
+            if (pendingGoToCardIdRef.current) {
+              if (targetSec.card.id !== pendingGoToCardIdRef.current) {
+                return;
+              }
+              pendingGoToCardIdRef.current = null;
+            }
             const prevId = engineCurrentCardIdRef.current;
             if (targetSec.card.id !== prevId) {
               const prevIdx = flatSectionsRef.current.findIndex(
                 (s) => s.card.id === prevId
               );
+              const prevSec = prevIdx >= 0 ? flatSectionsRef.current[prevIdx] : null;
               const movedForward = prevIdx >= 0 && secIdx > prevIdx;
+              // 若用户非目录跳转（手势划翻）跨过了未加载章节缺口（例如第 1 章直接滑进已缓存的第 500 章），自动改为加载紧邻的第 2 章
+              const dirMeta = webnovelDirectoryRef.current;
+              if (dirMeta && prevSec) {
+                const delta = targetSec.chapter.chapterIndex - prevSec.chapter.chapterIndex;
+                if (movedForward && delta > 1) {
+                  const expectedNext = prevSec.chapter.chapterIndex + 1;
+                  const loadedNext = bookChaptersRef.current.some(
+                    (ch) => ch.chapterIndex === expectedNext && ch.cards.length > 0
+                  );
+                  if (!loadedNext && expectedNext <= dirMeta.totalChapters) {
+                    onOpenWebnovelChapterRef.current?.(expectedNext);
+                    return;
+                  }
+                } else if (!movedForward && delta < -1) {
+                  const expectedPrev = prevSec.chapter.chapterIndex - 1;
+                  const loadedPrev = bookChaptersRef.current.some(
+                    (ch) => ch.chapterIndex === expectedPrev && ch.cards.length > 0
+                  );
+                  if (!loadedPrev && expectedPrev >= 1) {
+                    onOpenWebnovelChapterRef.current?.(expectedPrev);
+                    return;
+                  }
+                }
+              }
               engineCurrentCardIdRef.current = targetSec.card.id;
               onSyncSectionRef.current(
                 targetSec,
                 movedForward ? prevId : null
               );
             }
+            // 提取当前屏幕上最上方真实可见的段落号，供点「朗读」时精准从当前页起读
+            const activeContent = view.renderer?.getContents?.().find(
+              (c) => c.index === secIdx
+            );
+            const visibleParaIdx = extractVisibleParagraphIndex(
+              detail.range,
+              activeContent?.doc
+            );
+            if (visibleParaIdx !== null) {
+              onVisibleParagraphChangeRef.current?.(targetSec.card.id, visibleParaIdx);
+            }
+            // 同步当前朗读段是否仍在当前可见页内，用户手翻离页时显示「回到朗读处」
+            const hlSt = activeHighlightStateRef.current;
+            if (
+              hlSt.audiobookOpen &&
+              hlSt.audiobookSpeaking &&
+              targetSec.card.id === hlSt.activeCardId &&
+              activeContent?.doc &&
+              detail.range
+            ) {
+              const speakEl = activeContent.doc.getElementById(
+                `p-${hlSt.audiobookParagraphIndex}`
+              );
+              if (speakEl) {
+                let inView = false;
+                try {
+                  inView =
+                    detail.range.comparePoint(speakEl, 0) === 0 ||
+                    detail.range.intersectsNode(speakEl);
+                } catch {
+                  inView = false;
+                }
+                onSpeakingVisibilityChangeRef.current?.(inView);
+              }
+            }
           }
         });
 
         await view.open(vBook);
         if (cancelled) return;
+        view.renderer?.addEventListener?.('boundary-turn', (ev: Event) => {
+          if (
+            !engineInitializedRef.current ||
+            webnovelPendingChapterIndexRef.current != null ||
+            webnovelContinuationRef.current?.loading
+          ) {
+            return;
+          }
+          const dir = (ev as CustomEvent<{ dir?: -1 | 1 }>).detail?.dir;
+          if (dir !== 1 && dir !== -1) return;
+          const unloaded = findAdjacentUnloadedChapter(dir);
+          if (unloaded !== null) {
+            onOpenWebnovelChapterRef.current?.(unloaded);
+          } else if (dir === 1 && !webnovelDirectoryRef.current && webnovelContinuationRef.current?.hasMore) {
+            webnovelContinuationRef.current.onLoadMore();
+          }
+        });
         syncFoliateLayoutAndStyles();
 
-        engineCurrentCardIdRef.current = activeCard.id;
-        await view.init({ lastLocation: activeCard.id });
+        // 永远使用最新的 activeCardId，避免异步挂载完成时旧闭包把页面拉回第一章第 1 节
+        const targetInitCardId = activeHighlightStateRef.current.activeCardId;
+        engineCurrentCardIdRef.current = targetInitCardId;
+        engineInitializedRef.current = false;
+        await view.init({ lastLocation: targetInitCardId });
         if (!cancelled) {
+          engineInitializedRef.current = true;
           setEngineReady(true);
+          const initLoc = (
+            view as unknown as { lastLocation?: { range?: Range } }
+          ).lastLocation;
+          const initDoc = view.renderer?.getContents?.()[0]?.doc;
+          const initPara = extractVisibleParagraphIndex(initLoc?.range, initDoc);
+          if (initPara !== null) {
+            onVisibleParagraphChangeRef.current?.(targetInitCardId, initPara);
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -1183,6 +1526,8 @@ export function WeReadFoliateReader(
 
     return () => {
       cancelled = true;
+      engineInitializedRef.current = false;
+      pendingGoToCardIdRef.current = null;
       if (viewRef.current) {
         try {
           viewRef.current.close();
@@ -1215,8 +1560,14 @@ export function WeReadFoliateReader(
         ? `${activeCard.id}#p-${searchLocate.index}`
         : activeCard.id;
     if (engineCurrentCardIdRef.current !== activeCard.id) {
-      engineCurrentCardIdRef.current = activeCard.id;
-      void viewRef.current.goTo(targetHref);
+      const targetId = activeCard.id;
+      engineCurrentCardIdRef.current = targetId;
+      pendingGoToCardIdRef.current = targetId;
+      void viewRef.current.goTo(targetHref).finally(() => {
+        if (pendingGoToCardIdRef.current === targetId) {
+          pendingGoToCardIdRef.current = null;
+        }
+      });
     } else if (searchLocate && searchLocate.cardId === activeCard.id) {
       void viewRef.current.goTo(targetHref);
     }
@@ -1234,33 +1585,79 @@ export function WeReadFoliateReader(
   // ---- 听书伴读 & 搜索高亮段落同步 ----
   useEffect(() => {
     if (!engineReady || !viewRef.current?.renderer?.getContents) return;
-    const contents = viewRef.current.renderer.getContents();
-    for (const c of contents) {
-      const doc = c.doc;
-      const sec = flatSections[c.index];
-      if (!doc || !sec) continue;
-      doc.querySelectorAll('.lt-speaking-active').forEach((el) =>
-        el.classList.remove('lt-speaking-active')
-      );
-      doc.querySelectorAll('.lt-search-active').forEach((el) =>
-        el.classList.remove('lt-search-active')
-      );
-      if (sec.card.id === activeCard.id) {
-        if (audiobookOpen && audiobookSpeaking) {
-          const speakEl = doc.getElementById(`p-${audiobookParagraphIndex}`);
-          if (speakEl) {
-            speakEl.classList.add('lt-speaking-active');
-            viewRef.current.renderer.scrollToAnchor?.(speakEl, false);
+    const justOpenedAudiobook = audiobookOpen && !prevAudiobookOpenRef.current;
+    prevAudiobookOpenRef.current = audiobookOpen;
+    if (!audiobookOpen || !audiobookSpeaking) {
+      lastScrolledSpeakKeyRef.current = null;
+      onSpeakingVisibilityChangeRef.current?.(true);
+    }
+    if (!searchLocate) {
+      lastScrolledSearchKeyRef.current = null;
+    }
+    const syncOnce = (forceScrollToSpeak: boolean) => {
+      const contents = viewRef.current?.renderer?.getContents?.() ?? [];
+      for (const c of contents) {
+        const doc = c.doc;
+        const sec = flatSectionsRef.current[c.index];
+        if (!doc || !sec) continue;
+        doc.querySelectorAll('.lt-speaking-active').forEach((el) =>
+          el.classList.remove('lt-speaking-active')
+        );
+        doc.querySelectorAll('.lt-search-active').forEach((el) =>
+          el.classList.remove('lt-search-active')
+        );
+        doc.documentElement.classList.toggle(
+          'lt-audiobook-mode',
+          Boolean(audiobookOpen && sec.card.id === activeCard.id)
+        );
+        if (sec.card.id === activeCard.id) {
+          if (audiobookOpen && audiobookSpeaking) {
+            const speakEl = doc.getElementById(`p-${audiobookParagraphIndex}`);
+            if (speakEl) {
+              speakEl.classList.add('lt-speaking-active');
+              const scrollKey = `${sec.card.id}::${audiobookParagraphIndex}`;
+              const inView = isElementInVisibleRange(speakEl);
+              if (
+                forceScrollToSpeak ||
+                (lastScrolledSpeakKeyRef.current !== scrollKey && !inView)
+              ) {
+                lastScrolledSpeakKeyRef.current = scrollKey;
+                viewRef.current?.renderer?.scrollToAnchor?.(speakEl, false);
+                onSpeakingVisibilityChangeRef.current?.(true);
+              } else {
+                onSpeakingVisibilityChangeRef.current?.(inView);
+              }
+            }
           }
-        }
-        if (searchLocate && searchLocate.cardId === activeCard.id) {
-          const hitEl = doc.getElementById(`p-${searchLocate.index}`);
-          if (hitEl) {
-            hitEl.classList.add('lt-search-active');
-            viewRef.current.renderer.scrollToAnchor?.(hitEl, false);
+          if (searchLocate && searchLocate.cardId === activeCard.id) {
+            const hitEl = doc.getElementById(`p-${searchLocate.index}`);
+            if (hitEl) {
+              hitEl.classList.add('lt-search-active');
+              const searchKey = `${sec.card.id}::${searchLocate.index}::${searchLocate.query}`;
+              if (lastScrolledSearchKeyRef.current !== searchKey) {
+                lastScrolledSearchKeyRef.current = searchKey;
+                viewRef.current?.renderer?.scrollToAnchor?.(hitEl, false);
+              }
+            }
           }
         }
       }
+    };
+
+    syncOnce(false);
+    // 刚打开听书条时底部留白会收缩阅读区高度，等重排两帧后复核当前段是否被挤到下一页
+    if (justOpenedAudiobook && audiobookSpeaking) {
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => {
+          lastScrolledSpeakKeyRef.current = null;
+          syncOnce(false);
+        });
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        if (raf2) cancelAnimationFrame(raf2);
+      };
     }
   }, [
     engineReady,
@@ -1269,16 +1666,43 @@ export function WeReadFoliateReader(
     audiobookSpeaking,
     audiobookParagraphIndex,
     searchLocate,
-    flatSections,
+    isElementInVisibleRange,
   ]);
+
+  // ---- 点击「回到朗读处」时主动把视口滚回当前正在朗读的段落 ----
+  useEffect(() => {
+    if (!engineReady || locateSpeakingNonce <= 0 || !audiobookOpen) return;
+    const contents = viewRef.current?.renderer?.getContents?.() ?? [];
+    for (const c of contents) {
+      const sec = flatSectionsRef.current[c.index];
+      if (!c.doc || !sec || sec.card.id !== activeCard.id) continue;
+      const speakEl = c.doc.getElementById(`p-${audiobookParagraphIndex}`);
+      if (speakEl) {
+        lastScrolledSpeakKeyRef.current = `${sec.card.id}::${audiobookParagraphIndex}`;
+        viewRef.current?.renderer?.scrollToAnchor?.(speakEl, false);
+        onSpeakingVisibilityChangeRef.current?.(true);
+      }
+    }
+  }, [engineReady, locateSpeakingNonce, audiobookOpen, activeCard.id, audiobookParagraphIndex]);
 
   // ---- 全局键盘快捷键 ----
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') {
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
         if (e.key === 'Escape') setThoughtOpen(false);
+        return;
+      }
+      // 弹窗开启或焦点停在按钮上时不拦截空格/方向键，避免穿透背景翻页或抢走按钮操作
+      if (
+        modalOpenRef.current ||
+        thoughtOpenRef.current ||
+        tag === 'BUTTON' ||
+        targetEl?.closest?.('[role="button"], [role="dialog"], [aria-modal="true"]') ||
+        document.querySelector('[aria-modal="true"]')
+      ) {
         return;
       }
       const isScroll = isDesktop
@@ -1287,11 +1711,11 @@ export function WeReadFoliateReader(
       if ((e.key === 'ArrowRight' || e.key === ' ') && !isScroll) {
         e.preventDefault();
         setSelection(null);
-        void viewRef.current?.goRight();
+        handleDirectionalTurnRef.current(1);
       } else if (e.key === 'ArrowLeft' && !isScroll) {
         e.preventDefault();
         setSelection(null);
-        void viewRef.current?.goLeft();
+        handleDirectionalTurnRef.current(-1);
       } else if (e.key === 'Escape') {
         setSelection(null);
         setDesktopAaOpen(false);
@@ -2276,86 +2700,185 @@ export function WeReadFoliateReader(
   };
 
   // ---- 共享：侧边栏/手机抽屉内容（目录 / 笔记 / 书签 / 本节） ----
+  const tocEntries = useMemo(
+    () => buildWebnovelTocEntries(book.chapters, webnovelDirectory ?? null),
+    [book.chapters, webnovelDirectory]
+  );
+  const pendingChapterBusy = Boolean(webnovelPendingChapterIndex) || Boolean(webnovelContinuation?.loading);
+
   const renderSidebarBody = (closeOnSelect: boolean) => {
     if (panelTab === 'toc') {
       return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          {book.chapters.map((chapter) => (
-            <div key={chapter.chapterId} style={{ marginBottom: 6 }}>
-              <div
-                style={{
-                  fontSize: 11.5,
-                  fontWeight: 700,
-                  color: theme.inkMuted,
-                  padding: '6px 8px 4px',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                }}
-              >
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {chapter.chapterTitle}
-                </span>
-                <span style={{ flexShrink: 0, marginLeft: 8, opacity: 0.7 }}>
-                  {chapter.readCardsCount}/{chapter.totalCount}
-                </span>
-              </div>
-              {chapter.cards.map((card) => {
-                const isCur = card.id === activeCard.id;
-                const isBm = bookmarkedCardIds.has(card.id);
-                const isDone = completedCardIds.has(card.id);
-                const sec = flatSections.find((s) => s.card.id === card.id);
-                return (
-                  <button
-                    key={card.id}
-                    type="button"
-                    onClick={() => {
-                      if (sec) {
-                        engineCurrentCardIdRef.current = sec.card.id;
-                        void viewRef.current?.goTo(sec.card.id);
-                        onNavigateSection(sec);
-                      }
-                      if (closeOnSelect) setMobileDrawerOpen(false);
-                    }}
-                    style={{
-                      width: '100%',
-                      border: 'none',
-                      textAlign: 'left',
-                      padding: '10px 10px',
-                      borderRadius: 9,
-                      cursor: 'pointer',
-                      background: isCur ? theme.accentSoft : 'transparent',
-                      color: isCur ? theme.accent : theme.ink,
-                      fontWeight: isCur ? 700 : 500,
-                      fontSize: 13.2,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                    }}
-                  >
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {card.title}
-                    </span>
-                    <span
+          {webnovelDirectory ? (
+            <div
+              style={{
+                fontSize: 11.5,
+                color: theme.inkMuted,
+                padding: '2px 8px 8px',
+                display: 'flex',
+                justifyContent: 'space-between',
+                gap: 8,
+              }}
+            >
+              <span>共 {webnovelDirectory.totalChapters} 章</span>
+              <span>
+                已缓存 {webnovelContinuation?.loadedChapters ?? book.chapters.length} 章 · 点任意章节实时加载
+              </span>
+            </div>
+          ) : null}
+          {tocEntries.map((entry) => {
+            if (entry.kind === 'pending') {
+              const isOpening = webnovelPendingChapterIndex === entry.index;
+              return (
+                <button
+                  key={`pending-ch-${entry.index}`}
+                  type="button"
+                  disabled={pendingChapterBusy || !onOpenWebnovelChapter}
+                  onClick={() => {
+                    onOpenWebnovelChapter?.(entry.index);
+                    if (closeOnSelect) setMobileDrawerOpen(false);
+                  }}
+                  title="点击实时加载这一章"
+                  style={{
+                    width: '100%',
+                    border: 'none',
+                    textAlign: 'left',
+                    padding: '9px 10px',
+                    borderRadius: 9,
+                    background: 'transparent',
+                    color: theme.inkMuted,
+                    fontWeight: 500,
+                    fontSize: 13,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    cursor: pendingChapterBusy ? 'wait' : 'pointer',
+                    opacity: isOpening ? 0.6 : 0.82,
+                  }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {entry.title}
+                  </span>
+                  <span style={{ flexShrink: 0, fontSize: 11, whiteSpace: 'nowrap' }}>
+                    {isOpening ? '加载中…' : '在线'}
+                  </span>
+                </button>
+              );
+            }
+            const chapter = entry.chapter;
+            return (
+              <div key={chapter.chapterId} style={{ marginBottom: 6 }}>
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    color: theme.inkMuted,
+                    padding: '6px 8px 4px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                  }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {chapter.chapterTitle}
+                  </span>
+                  <span style={{ flexShrink: 0, marginLeft: 8, opacity: 0.7 }}>
+                    {chapter.readCardsCount}/{chapter.totalCount}
+                  </span>
+                </div>
+                {chapter.cards.map((card) => {
+                  const isCur = card.id === activeCard.id;
+                  const isBm = bookmarkedCardIds.has(card.id);
+                  const isDone = completedCardIds.has(card.id);
+                  const sec = flatSections.find((s) => s.card.id === card.id);
+                  return (
+                    <button
+                      key={card.id}
+                      type="button"
+                      onClick={() => {
+                        if (sec) {
+                          const targetId = sec.card.id;
+                          engineCurrentCardIdRef.current = targetId;
+                          pendingGoToCardIdRef.current = targetId;
+                          void viewRef.current?.goTo(targetId).finally(() => {
+                            if (pendingGoToCardIdRef.current === targetId) {
+                              pendingGoToCardIdRef.current = null;
+                            }
+                          });
+                          onNavigateSection(sec);
+                        }
+                        if (closeOnSelect) setMobileDrawerOpen(false);
+                      }}
                       style={{
-                        display: 'inline-flex',
+                        width: '100%',
+                        border: 'none',
+                        textAlign: 'left',
+                        padding: '10px 10px',
+                        borderRadius: 9,
+                        cursor: 'pointer',
+                        background: isCur ? theme.accentSoft : 'transparent',
+                        color: isCur ? theme.accent : theme.ink,
+                        fontWeight: isCur ? 700 : 500,
+                        fontSize: 13.2,
+                        display: 'flex',
                         alignItems: 'center',
-                        gap: 5,
-                        flexShrink: 0,
+                        justifyContent: 'space-between',
+                        gap: 8,
                       }}
                     >
-                      {isBm ? (
-                        <IconBookmark size={13} filled style={{ color: theme.warm }} />
-                      ) : null}
-                      {isDone ? (
-                        <IconCheck size={13} style={{ color: theme.accent, opacity: 0.8 }} />
-                      ) : null}
-                    </span>
-                  </button>
-                );
-              })}
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {card.title}
+                      </span>
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          flexShrink: 0,
+                        }}
+                      >
+                        {isBm ? (
+                          <IconBookmark size={13} filled style={{ color: theme.warm }} />
+                        ) : null}
+                        {isDone ? (
+                          <IconCheck size={13} style={{ color: theme.accent, opacity: 0.8 }} />
+                        ) : null}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
+          {webnovelContinuation?.hasMore && !webnovelDirectory ? (
+            <div style={{ padding: '10px 4px 16px' }}>
+              <button
+                type="button"
+                disabled={webnovelContinuation.loading || Boolean(webnovelPendingChapterIndex)}
+                onClick={webnovelContinuation.onLoadMore}
+                style={{
+                  width: '100%',
+                  border: `1px solid ${theme.accent}`,
+                  background: theme.accentSoft,
+                  color: theme.accent,
+                  borderRadius: 10,
+                  padding: '10px 12px',
+                  fontSize: 13,
+                  fontWeight: 700,
+                  cursor: webnovelContinuation.loading || webnovelPendingChapterIndex ? 'wait' : 'pointer',
+                  opacity: webnovelContinuation.loading || webnovelPendingChapterIndex ? 0.65 : 1,
+                }}
+              >
+                {webnovelContinuation.loading ? '正在加载下一章…' : '加载下一章'}
+              </button>
+              {webnovelContinuation.error ? (
+                <div style={{ marginTop: 6, fontSize: 11.5, color: '#C64B38', padding: '0 4px' }}>
+                  {webnovelContinuation.error}
+                </div>
+              ) : null}
             </div>
-          ))}
+          ) : null}
         </div>
       );
     }
@@ -3042,7 +3565,15 @@ export function WeReadFoliateReader(
                   userSelect: 'none',
                 }}
               >
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', paddingRight: 18 }}>
+                <span
+                  style={{
+                    minWidth: 0,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    paddingRight: 18,
+                  }}
+                >
                   {activeChapter.chapterTitle}
                 </span>
                 <span style={{ flexShrink: 0, marginRight: isBookmarked ? 14 : 0 }}>
@@ -3057,7 +3588,7 @@ export function WeReadFoliateReader(
                 style={{
                   position: 'absolute',
                   top: 24,
-                  bottom: 48,
+                  bottom: audiobookOpen ? 168 : 48,
                   left: '50%',
                   width: 24,
                   transform: 'translateX(-50%)',
@@ -3070,6 +3601,77 @@ export function WeReadFoliateReader(
 
             {/* 真正的 foliate-js EPUB 渲染宿主 */}
             <div ref={foliateHostRef} className="lt-wr-foliate-host" />
+
+            {/* 在线连载 TXT 读到当前章末节且下一章尚未缓存时，底部提供实时进入下一章入口 */}
+            {(() => {
+              const nextChIdx = findAdjacentUnloadedChapter(1);
+              const nextChTitle =
+                nextChIdx !== null
+                  ? webnovelDirectory?.chapters.find((c) => c.index === nextChIdx)?.title ||
+                    `第 ${nextChIdx} 章`
+                  : null;
+              const showLegacy = !webnovelDirectory && Boolean(webnovelContinuation?.hasMore) && activeGlobalIndex >= flatSections.length - 1;
+              if (nextChIdx === null && !showLegacy) return null;
+              const isBusy = Boolean(webnovelPendingChapterIndex) || Boolean(webnovelContinuation?.loading);
+              return (
+                <div
+                  style={{
+                    flexShrink: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 10,
+                    padding: isDesktop ? '8px 20px 6px' : '6px 16px 4px',
+                    zIndex: 12,
+                  }}
+                >
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      if (nextChIdx !== null) onOpenWebnovelChapter?.(nextChIdx);
+                      else webnovelContinuation?.onLoadMore();
+                    }}
+                    style={{
+                      border: `1px solid ${theme.accent}`,
+                      background: theme.accentSoft,
+                      color: theme.accent,
+                      borderRadius: 999,
+                      padding: '7px 18px',
+                      fontSize: 12.5,
+                      fontWeight: 700,
+                      cursor: isBusy ? 'wait' : 'pointer',
+                      opacity: isBusy ? 0.65 : 1,
+                      maxWidth: '90%',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {webnovelPendingChapterIndex
+                      ? `正在加载第 ${webnovelPendingChapterIndex} 章…`
+                      : webnovelContinuation?.loading
+                        ? '正在加载下一章…'
+                        : nextChTitle
+                          ? `下一章：${nextChTitle}`
+                          : '加载下一章'}
+                  </button>
+                </div>
+              );
+            })()}
+
+            {/* 听书控制条开启时为底部悬浮条预留净空区，防止遮挡正文底部文字 */}
+            {audiobookOpen ? (
+              <div
+                aria-hidden="true"
+                data-testid="audiobook-dock-spacer"
+                style={{
+                  height: isDesktop ? 118 : 112,
+                  flexShrink: 0,
+                  pointerEvents: 'none',
+                }}
+              />
+            ) : null}
 
             {engineError ? (
               <div
@@ -3150,7 +3752,7 @@ export function WeReadFoliateReader(
                   type="button"
                   onClick={() => {
                     setSelection(null);
-                    void viewRef.current?.goLeft();
+                    handleDirectionalTurn(-1);
                   }}
                   style={{
                     border: `1px solid ${glass.border}`,
@@ -3229,7 +3831,7 @@ export function WeReadFoliateReader(
                   type="button"
                   onClick={() => {
                     setSelection(null);
-                    void viewRef.current?.goRight();
+                    handleDirectionalTurn(1);
                   }}
                   style={{
                     border: `1px solid ${glass.border}`,
@@ -3397,26 +3999,36 @@ export function WeReadFoliateReader(
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <button
-                      type="button"
-                      disabled={activeGlobalIndex <= 0}
-                      onClick={() => {
-                        const prev = flatSections[activeGlobalIndex - 1];
-                        if (prev) onNavigateSection(prev);
-                      }}
-                      style={{
-                        border: 'none',
-                        background: 'transparent',
-                        color: glass.ink2,
-                        fontSize: 12,
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                        opacity: activeGlobalIndex <= 0 ? 0.35 : 1,
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      上一节
-                    </button>
+                    {(() => {
+                      const prevUnloaded = findAdjacentUnloadedChapter(-1);
+                      const prevDisabled = activeGlobalIndex <= 0 && prevUnloaded === null;
+                      return (
+                        <button
+                          type="button"
+                          disabled={prevDisabled}
+                          onClick={() => {
+                            if (prevUnloaded !== null) {
+                              onOpenWebnovelChapter?.(prevUnloaded);
+                              return;
+                            }
+                            const prev = flatSections[activeGlobalIndex - 1];
+                            if (prev) onNavigateSection(prev);
+                          }}
+                          style={{
+                            border: 'none',
+                            background: 'transparent',
+                            color: glass.ink2,
+                            fontSize: 12,
+                            fontWeight: 600,
+                            cursor: prevDisabled ? 'default' : 'pointer',
+                            opacity: prevDisabled ? 0.35 : 1,
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {prevUnloaded !== null ? '上一章' : '上一节'}
+                        </button>
+                      );
+                    })()}
                     <input
                       className="lt-frosted-slider"
                       type="range"
@@ -3440,26 +4052,36 @@ export function WeReadFoliateReader(
                         } as React.CSSProperties
                       }
                     />
-                    <button
-                      type="button"
-                      disabled={activeGlobalIndex >= flatSections.length - 1}
-                      onClick={() => {
-                        const next = flatSections[activeGlobalIndex + 1];
-                        if (next) onNavigateSection(next, { markPreviousRead: true });
-                      }}
-                      style={{
-                        border: 'none',
-                        background: 'transparent',
-                        color: glass.ink2,
-                        fontSize: 12,
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                        opacity: activeGlobalIndex >= flatSections.length - 1 ? 0.35 : 1,
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      下一节
-                    </button>
+                    {(() => {
+                      const nextUnloaded = findAdjacentUnloadedChapter(1);
+                      const nextDisabled = activeGlobalIndex >= flatSections.length - 1 && nextUnloaded === null;
+                      return (
+                        <button
+                          type="button"
+                          disabled={nextDisabled}
+                          onClick={() => {
+                            if (nextUnloaded !== null) {
+                              onOpenWebnovelChapter?.(nextUnloaded);
+                              return;
+                            }
+                            const next = flatSections[activeGlobalIndex + 1];
+                            if (next) onNavigateSection(next, { markPreviousRead: true });
+                          }}
+                          style={{
+                            border: 'none',
+                            background: 'transparent',
+                            color: glass.ink2,
+                            fontSize: 12,
+                            fontWeight: 600,
+                            cursor: nextDisabled ? 'default' : 'pointer',
+                            opacity: nextDisabled ? 0.35 : 1,
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {nextUnloaded !== null ? '下一章' : '下一节'}
+                        </button>
+                      );
+                    })()}
                   </div>
 
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)' }}>

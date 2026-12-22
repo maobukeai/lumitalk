@@ -21,6 +21,11 @@ export {
 } from './VideoDetailSheet';
 
 export {
+  ShortDramaPlayerSheet,
+  type ShortDramaPlayerSheetProps,
+} from './ShortDramaPlayerSheet';
+
+export {
   VideoGlassThemeContext,
   useVideoGlassTokens,
   type VideoGlassThemeKey,

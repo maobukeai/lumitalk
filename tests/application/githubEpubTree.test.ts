@@ -5,7 +5,12 @@ import {
   normalizeBookSourceCatalogUrl,
   resolveBookItemDownloadUrl,
 } from '../../src/infrastructure/bookSource/bookSourceClient';
-import { parseGitHubEpubTreeSource } from '../../src/infrastructure/bookSource/githubEpubTreeParser';
+import {
+  extractGitHubWebCommitOid,
+  isGitHubRawEpubUrl,
+  isGitHubWebFallbackUrl,
+  parseGitHubEpubTreeSource,
+} from '../../src/infrastructure/bookSource/githubEpubTreeParser';
 
 const catalogUrl = 'https://api.github.com/repos/JINGBODAI/ChineseClassicaPublicBooks/git/trees/main?recursive=1';
 const blobSha = 'a'.repeat(40);
@@ -114,5 +119,78 @@ describe('GitHub public EPUB tree sources', () => {
       await expect(fetchCatalog({ catalogUrl, authType: 'none', fetchImpl: async () => response }))
         .rejects.toThrow(message);
     }
+  });
+
+  it('automatically falls back to GitHub web tree-list and raw.githubusercontent.com when api.github.com is rate-limited', async () => {
+    const oid = 'b65e7f35f8b0506bd43c4b4c4f93c5491b3336af';
+    const treePageUrl = 'https://github.com/JINGBODAI/ChineseClassicaPublicBooks/tree/main';
+    const treeListUrl = `https://github.com/JINGBODAI/ChineseClassicaPublicBooks/tree-list/${oid}`;
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url === catalogUrl) {
+        return new Response(null, { status: 403, headers: { 'X-RateLimit-Remaining': '0' } });
+      }
+      if (url === treePageUrl) {
+        return new Response(`<script>{"currentOid":"${oid}"}</script>`, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (url === treeListUrl) {
+        return Response.json({
+          paths: [
+            '技术/深入理解 Linux.epub',
+            '../escape.epub',
+            'README.md',
+            'python/ibook.epub',
+          ],
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const { catalog } = await fetchCatalog({ catalogUrl, authType: 'none', fetchImpl });
+    expect(catalog.protocol).toBe('github_epub_tree');
+    expect(catalog.books.map((b) => b.title)).toEqual(['深入理解 Linux', 'python']);
+
+    const firstDownload = resolveBookItemDownloadUrl(catalogUrl, catalog, catalog.books[0]!);
+    expect(firstDownload).toBe(
+      `https://raw.githubusercontent.com/JINGBODAI/ChineseClassicaPublicBooks/${oid}/${encodeURIComponent('技术')}/${encodeURIComponent('深入理解 Linux.epub')}`
+    );
+    expect(isGitHubRawEpubUrl(new URL(firstDownload))).toBe(true);
+    expect(isGitHubWebFallbackUrl(new URL(treePageUrl))).toBe(true);
+    expect(isGitHubWebFallbackUrl(new URL(treeListUrl))).toBe(true);
+    expect(extractGitHubWebCommitOid(`&quot;currentOid&quot;:&quot;${oid}&quot;`)).toBe(oid);
+
+    // Reject untrusted raw/fallback URLs
+    expect(isGitHubRawEpubUrl(new URL(`https://raw.githubusercontent.com.evil.example/a/b/${oid}/x.epub`))).toBe(false);
+    expect(isGitHubRawEpubUrl(new URL(`https://raw.githubusercontent.com/a/b/${oid}/x.pdf`))).toBe(false);
+    expect(isGitHubRawEpubUrl(new URL(`https://raw.githubusercontent.com/a/b/not-a-sha/x.epub`))).toBe(false);
+
+    // Downloading raw GitHub EPUB stays anonymous and rejects redirects/credentials
+    const epubMagic = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+    const rawFetch = vi.fn(async () => new Response(epubMagic, {
+      status: 200,
+      headers: { 'Content-Type': 'application/octet-stream' },
+    }));
+    const downloaded = await downloadBookBytes({
+      url: firstDownload,
+      catalogUrl,
+      format: 'epub',
+      authType: 'none',
+      fetchImpl: rawFetch,
+    });
+    expect(downloaded.bytes.byteLength).toBe(epubMagic.byteLength);
+    expect(rawFetch).toHaveBeenCalledExactlyOnceWith(firstDownload, expect.objectContaining({
+      credentials: 'omit',
+      redirect: 'error',
+    }));
+    await expect(downloadBookBytes({
+      url: firstDownload,
+      catalogUrl,
+      format: 'epub',
+      authType: 'bearer',
+      secret: 'dummy',
+      fetchImpl: rawFetch,
+    })).rejects.toThrow('仅支持匿名');
   });
 });

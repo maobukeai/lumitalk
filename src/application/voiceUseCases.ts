@@ -48,6 +48,7 @@ import type {
   VoiceTranscriptToolCallMeta,
   VoiceTransport,
 } from '../domain/types';
+import { isRealtimeVoiceTransport, OPENAI_REALTIME_PROVIDER_ID, OPENAI_REALTIME_TRANSPORT } from '../domain/types';
 import { hasDirectChapterMethod } from '../content/dialogueScenarios';
 import { NormalizedRoleplayReviewSchema } from './coachUseCases';
 import {
@@ -55,6 +56,7 @@ import {
   buildBookChapterPracticeOpener,
   buildDeterministicRoleplayReview,
   buildOfflineVoiceReview,
+  buildPermittedBookOutline,
   buildVoiceSystemInstruction,
   classifyUserUtteranceIntent,
   formatKnowledgeCitationLabel,
@@ -105,6 +107,7 @@ export { redactSecretFromText };
 import type { DialogueTurn, LLMProvider } from '../ports/coach';
 import type {
   VoiceError,
+  VoiceConnectConfig,
   VoiceProvider,
   VoiceSessionHandle,
   VoiceToolCall,
@@ -200,11 +203,12 @@ export interface VoiceToolExecutionResult {
 }
 
 export interface StartVoiceCoachCallbacks {
-  onAudioOut: (pcm24Base64: string) => void;
+  onAudioOut: VoiceConnectConfig['onAudioOut'];
   /** 正在生成的字幕，只供当前通话显示，不作为已完成的回合。 */
   onCaption?: (role: 'user' | 'assistant', text: string) => void;
   /** typed 只标明键盘发送的回显。服务端转写不能与键盘回显共享录音。 */
-  onTranscript: (role: 'user' | 'assistant', text: string, source?: 'typed') => void;
+  onTranscript: VoiceConnectConfig['onTranscript'];
+  onAssistantPlayback?: VoiceConnectConfig['onAssistantPlayback'];
   onToolCall?: (call: VoiceToolCall) => void;
   onToolCallResult?: (
     call: VoiceToolCall,
@@ -507,7 +511,8 @@ export interface VoiceUseCases {
   attachAudioToLatestTurn(
     sessionId: string,
     role: ChatRole,
-    audioMeta: VoiceTranscriptAudioMeta
+    audioMeta: VoiceTranscriptAudioMeta,
+    target?: { timestamp: string; replacementText?: string }
   ): Promise<VoiceSession | null>;
   recordUserUtterance(
     input: RecordUserUtteranceInput
@@ -1221,6 +1226,9 @@ async function resolveLockedEndpointLLM(
       reason: `目标端点（${cleanId}）已不存在，已安全回落本地规则复盘`,
     };
   }
+  if (endpoint.providerId === OPENAI_REALTIME_PROVIDER_ID) {
+    return { ok: false, reason: '请使用独立配置的文字服务发起在线复盘。' };
+  }
   const apiKey = await deps.secretStore.getApiKey(endpoint.id);
   if (endpoint.requiresApiKey && (!apiKey || apiKey.trim().length === 0)) {
     return {
@@ -1665,6 +1673,16 @@ export function createVoiceUseCases(
       }
     }
 
+    let syncBookOutline = '';
+    const syncScopedBookId = currentScope?.scopedBookId?.trim() || null;
+    if (preservedBookScope === 'book_only' && syncScopedBookId) {
+      const allCardsForOutline = await deps.repository.knowledgeRepo.listItems();
+      const sameBookCards = allCardsForOutline.filter(
+        (c) => c.bookId?.trim() === syncScopedBookId || c.sourceGroupId?.trim() === syncScopedBookId
+      );
+      syncBookOutline = buildPermittedBookOutline(sameBookCards, isOnlineTransport);
+    }
+
     const nextInstruction = buildVoiceSystemInstruction(
       existingSession?.voiceMode ?? 'doc_quiz',
       instructionKnowledge,
@@ -1674,6 +1692,7 @@ export function createVoiceUseCases(
         topicId: prevSettings.topicId,
         enableLiveCoachingTips: prevSettings.enableLiveCoachingTips,
         bookScope: preservedBookScope,
+        ...(syncBookOutline ? { bookOutline: syncBookOutline } : {}),
         ...(preservedScopedCardId
           ? { scopedCardId: preservedScopedCardId }
           : {}),
@@ -1732,10 +1751,9 @@ export function createVoiceUseCases(
       };
     }
 
-    // Gemini Live WebSocket 握手已固化 setup.systemInstruction，协议不支持原地替换系统指令；
-    // 尝试发送一次上下文更新提示，同时返回 needsReconnect: true 让上层平滑重连彻底清空旧指令残留。
-    if (transport === 'gemini_live') {
-      if (targetHandle && typeof targetHandle.updateContext === 'function') {
+    // A new session keeps the previously authorized selection out of the current context.
+    if (isRealtimeVoiceTransport(transport)) {
+      if (transport === 'gemini_live' && targetHandle && typeof targetHandle.updateContext === 'function') {
         try {
           await targetHandle.updateContext(nextInstruction);
         } catch {
@@ -1748,7 +1766,9 @@ export function createVoiceUseCases(
         needsReconnect: true,
         systemInstruction: nextInstruction,
         reason:
-          'Gemini Live 实时 WebSocket 协议不支持在线覆盖握手系统指令，需平滑重连以彻底生效。',
+          transport === OPENAI_REALTIME_TRANSPORT
+            ? 'OpenAI Realtime 实时会话切换学习材料需平滑重连以彻底生效。'
+            : 'Gemini Live 实时 WebSocket 协议不支持在线覆盖握手系统指令，需平滑重连以彻底生效。',
       };
     }
 
@@ -3430,7 +3450,8 @@ export function createVoiceUseCases(
           !(prevEntry!.audioUri && entry.audioUri && prevEntry!.audioUri !== entry.audioUri) &&
           (input.mergeWithPreviousSameRole === true ||
             (existing.status === 'active' &&
-              existing.transport === 'gemini_live' &&
+              (existing.transport !== OPENAI_REALTIME_TRANSPORT || entry.role !== 'assistant') &&
+              isRealtimeVoiceTransport(existing.transport) &&
               activeLiveTurnRoles.get(cleanSessionId) === entry.role));
 
         let nextTranscript: VoiceTranscriptEntry[];
@@ -3480,7 +3501,7 @@ export function createVoiceUseCases(
           nextTranscript = [...existing.transcript, entry].slice(-500);
         }
 
-        if (existing.status === 'active' && existing.transport === 'gemini_live') {
+        if (existing.status === 'active' && isRealtimeVoiceTransport(existing.transport)) {
           activeLiveTurnRoles.set(cleanSessionId, entry.role);
         }
 
@@ -3533,11 +3554,12 @@ export function createVoiceUseCases(
   const attachAudioToLatestTurn = async (
     sessionId: string,
     role: ChatRole,
-    audioMeta: VoiceTranscriptAudioMeta
+    audioMeta: VoiceTranscriptAudioMeta,
+    target?: { timestamp: string; replacementText?: string }
   ): Promise<VoiceSession | null> => {
     const cleanSessionId = sessionId.trim();
     const safeAudioUri = audioMeta.audioUri?.trim();
-    if (!cleanSessionId || !safeAudioUri) {
+    if (!cleanSessionId || (!safeAudioUri && !target?.replacementText)) {
       return null;
     }
 
@@ -3555,16 +3577,17 @@ export function createVoiceUseCases(
         return null;
       }
 
-      // 优先挂载到最新一条尚未携带 audioUri 的对应角色转写，若均已挂载则更新最新一条
+      // Realtime playback can finish after a newer reply was added. Match its original turn when specified.
       let targetIdx = -1;
       for (let i = existing.transcript.length - 1; i >= 0; i -= 1) {
         const candidate = existing.transcript[i]!;
-        if (candidate.role === role && !candidate.audioUri) {
+        if (candidate.role === role &&
+            (target ? candidate.timestamp === target.timestamp : !candidate.audioUri)) {
           targetIdx = i;
           break;
         }
       }
-      if (targetIdx === -1) {
+      if (!target && targetIdx === -1) {
         for (let i = existing.transcript.length - 1; i >= 0; i -= 1) {
           if (existing.transcript[i]!.role === role) {
             targetIdx = i;
@@ -3576,10 +3599,11 @@ export function createVoiceUseCases(
         return null;
       }
 
-      const target = existing.transcript[targetIdx]!;
+      const original = existing.transcript[targetIdx]!;
       const updatedEntry = VoiceTranscriptEntrySchema.parse({
-        ...target,
-        audioUri: safeAudioUri,
+        ...original,
+        ...(target?.replacementText ? { text: target.replacementText, coachingTip: undefined } : {}),
+        ...(safeAudioUri ? { audioUri: safeAudioUri } : {}),
         ...(safeAudioDurationSec !== undefined
           ? { audioDurationSec: safeAudioDurationSec }
           : {}),
@@ -4353,6 +4377,11 @@ export function createVoiceUseCases(
             })
           : undefined;
 
+      const safeBookOutline =
+        initialBookScope === 'book_only' && bookPool.length > 0
+          ? buildPermittedBookOutline(bookPool, isOnlineTransport)
+          : '';
+
       const systemInstruction = buildVoiceSystemInstruction(
         input.voiceMode,
         instructionKnowledge,
@@ -4362,6 +4391,7 @@ export function createVoiceUseCases(
           topicId: resolvedTopicId,
           enableLiveCoachingTips: resolvedEnableLiveCoaching,
           bookScope: initialBookScope,
+          ...(safeBookOutline ? { bookOutline: safeBookOutline } : {}),
           ...(safeBookTitle ? { bookTitle: safeBookTitle } : {}),
           ...(safeChapterTitle ? { chapterTitle: safeChapterTitle } : {}),
           ...(safePracticeScenario
@@ -4534,7 +4564,7 @@ export function createVoiceUseCases(
       const sessionId = resumeId || input.id?.trim() || idGenerator('voice');
       const prior = resumeId ? await deps.repository.voiceRepo.getSession(resumeId) : null;
       if (resumeId && (!prior || prior.status !== 'pending_review' || prior.review ||
-          prior.transport !== 'gemini_live' || resolved.provider.transport !== prior.transport ||
+          !isRealtimeVoiceTransport(prior.transport) || resolved.provider.transport !== prior.transport ||
           prior.endpointId !== resolved.endpointId || prior.voiceMode !== input.voiceMode ||
           prior.isDemo !== (input.isDemo === true) || activeHandles.has(sessionId))) {
         throw new Error('通话或连接设置已有变化，请保存上次记录后重新拨打。');
@@ -4679,7 +4709,7 @@ export function createVoiceUseCases(
           onCaption: (role, text) => {
             if (!sessionClosedOrAborted) input.callbacks.onCaption?.(role, text);
           },
-          onTranscript: (role, text, source) => {
+          onTranscript: (role, text, source, responseId) => {
             if (sessionClosedOrAborted) return;
             if (role === 'user' && isRealUserUtteranceText(text)) {
               sessionRealUserUtteranceCounts.set(
@@ -4687,9 +4717,11 @@ export function createVoiceUseCases(
                 (sessionRealUserUtteranceCounts.get(sessionId) ?? 0) + 1
               );
             }
-            if (source) input.callbacks.onTranscript(role, text, source);
+            if (responseId) input.callbacks.onTranscript(role, text, source, responseId);
+            else if (source) input.callbacks.onTranscript(role, text, source);
             else input.callbacks.onTranscript(role, text);
           },
+          onAssistantPlayback: input.callbacks.onAssistantPlayback,
           onError: (err) => {
             input.callbacks.onError({
               ...err,
@@ -5480,6 +5512,22 @@ export function createVoiceUseCases(
         }
       }
 
+      let settingsBookOutline = '';
+      const settingsScopedBookId =
+        activeSessionBookScopes.get(cleanSessionId)?.scopedBookId?.trim() || null;
+      if (preservedBookScope === 'book_only' && settingsScopedBookId) {
+        const allCardsForOutline = await deps.repository.knowledgeRepo.listItems();
+        const sameBookCards = allCardsForOutline.filter(
+          (c) =>
+            c.bookId?.trim() === settingsScopedBookId ||
+            c.sourceGroupId?.trim() === settingsScopedBookId
+        );
+        settingsBookOutline = buildPermittedBookOutline(
+          sameBookCards,
+          isOnlineTransport
+        );
+      }
+
       const newInstruction = buildVoiceSystemInstruction(
         existingSession.voiceMode,
         instructionKnowledge,
@@ -5489,6 +5537,7 @@ export function createVoiceUseCases(
           topicId: nextTopicId,
           enableLiveCoachingTips: nextEnableLiveCoachingTips,
           bookScope: preservedBookScope,
+          ...(settingsBookOutline ? { bookOutline: settingsBookOutline } : {}),
           ...(preservedScopedCardId
             ? { scopedCardId: preservedScopedCardId }
             : {}),
@@ -5626,6 +5675,7 @@ export function createVoiceUseCases(
       } else {
         candidateEndpoint = await deps.endpointConfigStore.getActiveEndpoint();
       }
+      if (candidateEndpoint?.providerId === OPENAI_REALTIME_PROVIDER_ID) candidateEndpoint = null;
 
       const basePreviewLocalOnly = detectLocalOnlyKnowledgeExposure(
         {

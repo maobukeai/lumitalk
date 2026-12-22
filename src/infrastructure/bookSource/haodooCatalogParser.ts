@@ -76,7 +76,7 @@ export function parseHaodooCatalog(text: string): BookSourceCatalog {
     const code = value('book_code');
     const bin = value('bin_loc');
     const filename = value('file_epub');
-    const title = cleanText(value('book_title'), 200);
+    const title = cleanText(value('book_title'), 200).replace(/^(?:《(.+)》|【(.+)】)$/, '$1$2').trim();
     const category = value('category_name');
     const segment = NOVEL_CATEGORIES.get(category);
     if (!segment || !title || value('book_type') !== 'text' ||

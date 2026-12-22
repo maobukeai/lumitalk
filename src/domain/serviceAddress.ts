@@ -1,4 +1,8 @@
-import type { EndpointConfig } from './types';
+import {
+  OPENAI_OFFICIAL_REALTIME_WS_URL,
+  OPENAI_REALTIME_MODEL,
+  type EndpointConfig,
+} from './types';
 
 export function isGoogleVoiceEndpoint(endpoint: EndpointConfig | null): endpoint is EndpointConfig {
   if (!endpoint || endpoint.providerId !== 'gemini-live') return false;
@@ -40,6 +44,118 @@ export function serviceAddressIssue(
 }
 
 export const GOOGLE_LIVE_HOST = 'generativelanguage.googleapis.com';
+export const OPENAI_API_HOST = 'api.openai.com';
+
+function extractRawUrlHostname(address: string): string | null {
+  const m = /^(?:https|wss):\/\/(\[[\dA-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?(?:\/.*)?$/i.exec(
+    address.trim()
+  );
+  if (!m?.[1]) return null;
+  if (m[2] && Number(m[2]) > 65535) return null;
+  return m[1].toLowerCase();
+}
+
+export function isOfficialOpenAIHost(baseUrl: string): boolean {
+  const rawHost = extractRawUrlHostname(baseUrl);
+  if (!rawHost) return false;
+  if (serviceAddressIssue(baseUrl, 'voice')) return false;
+  return rawHost === OPENAI_API_HOST;
+}
+
+/**
+ * 判断 OpenAI Realtime 端点是否走「自带 API Key / 自定义中转直连」模式：
+ * - 官方地址 `https://api.openai.com`（或其 `/v1`）
+ * - 或显式填写了 `wss://` 实时语音地址的第三方 OpenAI Realtime 中转站
+ * 其余（仅填自建 HTTPS 根地址、未填 `wss://`）一律视为「自托管凭证服务（Broker）」模式。
+ */
+export function isOpenAIRealtimeDirectEndpoint(
+  endpoint: Pick<EndpointConfig, 'baseUrl' | 'wsBaseUrl'>
+): boolean {
+  if (endpoint.wsBaseUrl?.trim()) return true;
+  return isOfficialOpenAIHost(endpoint.baseUrl);
+}
+
+export function openAIRealtimeModelIssue(model: string): string | null {
+  const clean = model.trim();
+  if (!clean || !/^[A-Za-z0-9._:/-]{2,160}$/.test(clean)) {
+    return '请填写有效的 OpenAI 实时语音模型名称（仅限英文字母、数字与 . _ - : /）。';
+  }
+  return null;
+}
+
+export function openAIRealtimeDirectAddressIssue(
+  baseUrl: string,
+  wsBaseUrl?: string
+): string | null {
+  const address = baseUrl.trim();
+  const baseIssue = serviceAddressIssue(address, 'voice');
+  if (baseIssue) return baseIssue;
+  if (!extractRawUrlHostname(address)) {
+    return '请输入有效的 HTTPS 服务地址（例如 https://api.openai.com/v1）。';
+  }
+  const cleanWs = wsBaseUrl?.trim() ?? '';
+  if (cleanWs) {
+    const wsIssue = serviceAddressIssue(cleanWs, 'socket');
+    if (wsIssue) return wsIssue;
+    if (!extractRawUrlHostname(cleanWs)) {
+      return '请输入有效的 wss:// 实时语音地址（例如 wss://api.openai.com/v1/realtime）。';
+    }
+    return null;
+  }
+  if (!isOfficialOpenAIHost(address)) {
+    return '使用自定义 OpenAI 中转站时，请填写 wss:// 实时语音地址（例如 wss://relay.example.com/v1/realtime）。';
+  }
+  return null;
+}
+
+export function openAIRealtimeDirectApiKeyIssue(apiKey: string): string | null {
+  const clean = apiKey.trim();
+  if (clean.length < 8 || clean.length > 1024 || /[\s\u0000-\u001f]/.test(clean)) {
+    return '请粘贴完整的 OpenAI API 密钥或中转站密钥，并检查是否包含空格。';
+  }
+  return null;
+}
+
+export function resolveOpenAIRealtimeWsUrl(
+  endpoint: Pick<EndpointConfig, 'baseUrl' | 'wsBaseUrl' | 'model'>
+): string {
+  const wsBase = (endpoint.wsBaseUrl?.trim() || OPENAI_OFFICIAL_REALTIME_WS_URL).replace(/\/+$/, '');
+  const model = endpoint.model?.trim() || OPENAI_REALTIME_MODEL;
+  return `${wsBase}?model=${encodeURIComponent(model)}`;
+}
+
+export function openAIRealtimeBrokerAddressIssue(baseUrl: string): string | null {
+  const address = baseUrl.trim();
+  const issue = '请输入自托管凭证服务的 HTTPS 根地址（例如 https://voice.example.com）。';
+  // The native URL implementation does not normalize percent-encoded hostnames.
+  const origin = /^https:\/\/(\[[\dA-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?\/?$/.exec(address);
+  if (!origin?.[1] || (origin[2] && Number(origin[2]) > 65535) || serviceAddressIssue(address, 'voice')) return issue;
+  if (/(?:^|\.)openai\.com\.?$/i.test(origin[1])) return issue;
+  return null;
+}
+
+export function openAIRealtimeBrokerAccessCodeIssue(accessCode: string): string | null {
+  const code = accessCode.trim();
+  return /^(?:sk-|ek[_-])/i.test(code) || !/^[A-Za-z0-9._~+\/-]{1,1024}={0,2}$/.test(code)
+    ? '请输入凭证服务签发方提供的访问码。'
+    : null;
+}
+
+export function openAIRealtimeEndpointIssue(
+  endpoint: Pick<EndpointConfig, 'baseUrl' | 'wsBaseUrl' | 'model' | 'requiresApiKey' | 'isActive'>
+): string | null {
+  if (!endpoint.requiresApiKey) return 'OpenAI Realtime 需要填写密钥或凭证服务访问码。';
+  if (endpoint.isActive) return '请在实时语音设置中绑定 OpenAI Realtime。';
+  const modelIssue = openAIRealtimeModelIssue(endpoint.model);
+  if (modelIssue) return modelIssue;
+  if (isOpenAIRealtimeDirectEndpoint(endpoint)) {
+    return openAIRealtimeDirectAddressIssue(endpoint.baseUrl, endpoint.wsBaseUrl);
+  }
+  const addressIssue = openAIRealtimeBrokerAddressIssue(endpoint.baseUrl);
+  if (addressIssue) return addressIssue;
+  if (endpoint.model !== OPENAI_REALTIME_MODEL) return `OpenAI Realtime 凭证服务使用 ${OPENAI_REALTIME_MODEL}。`;
+  return null;
+}
 
 /** A blank socket can mean Google only when the entered base is Google. */
 export function liveDestination(baseUrl: string, wsBaseUrl?: string): { host: string; issue: string | null } {

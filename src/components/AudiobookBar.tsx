@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Animated,
   Easing,
   Platform,
@@ -26,6 +27,13 @@ export interface AudiobookBarProps {
   chapterTitle: string;
   currentParagraphIndex: number;
   totalParagraphs: number;
+  /** 可选自定义进度文案（例如整章连读模式显示「整章 · 第 1-19 段」） */
+  progressLabel?: string;
+  /** 正在连接语音模型或缓冲首包音频时显示加载态 */
+  buffering?: boolean;
+  /** 当前节已播完，显示「读下一节」快捷入口 */
+  sectionCompleted?: boolean;
+  onNextSection?: () => void;
   rate: AudiobookRate;
   sleepOption: AudiobookSleepOption;
   remainingSleepMinutes?: number | null;
@@ -267,6 +275,10 @@ export function AudiobookBar({
   chapterTitle,
   currentParagraphIndex,
   totalParagraphs,
+  progressLabel,
+  buffering = false,
+  sectionCompleted = false,
+  onNextSection,
   rate,
   sleepOption,
   remainingSleepMinutes,
@@ -387,7 +399,8 @@ export function AudiobookBar({
   const sleepLabel = formatSleepLabel(sleepOption, remainingSleepMinutes);
   const sleepActive = sleepOption !== null;
   const paragraphLabel =
-    safeTotal > 0 ? `第 ${displayIndex} / ${safeTotal} 段` : '准备朗读';
+    progressLabel?.trim() ||
+    (safeTotal > 0 ? `第 ${displayIndex} / ${safeTotal} 段` : '准备朗读');
 
   return (
     <Animated.View
@@ -407,6 +420,7 @@ export function AudiobookBar({
           borderColor: palette.containerBorder,
           opacity,
           transform: [{ translateY }],
+          ...(Platform.OS === 'web' ? ({ userSelect: 'none' } as object) : null),
         },
       ]}
     >
@@ -464,6 +478,7 @@ export function AudiobookBar({
             />
           </View>
           <Text
+            selectable={false}
             style={[
               styles.chapterTitle,
               isCompact && styles.chapterTitleCompact,
@@ -472,21 +487,49 @@ export function AudiobookBar({
             numberOfLines={1}
             ellipsizeMode="tail"
           >
-            {freeScroll && onLocate ? '回到朗读处' : chapterTitle.trim() || '当前章节'}
+            {freeScroll && onLocate
+              ? '回到朗读处'
+              : sectionCompleted && !isPlaying
+                ? `本节已读完 · ${chapterTitle.trim() || '当前章节'}`
+                : chapterTitle.trim() || '当前章节'}
           </Text>
         </Pressable>
 
         <View style={styles.metaRight}>
-          <Text
-            style={[
-              styles.paragraphCounter,
-              isCompact && styles.paragraphCounterCompact,
-              { color: palette.textSecondary },
-            ]}
-            numberOfLines={1}
-          >
-            {paragraphLabel}
-          </Text>
+          {sectionCompleted && !isPlaying && onNextSection ? (
+            <Pressable
+              onPress={onNextSection}
+              accessibilityRole="button"
+              accessibilityLabel="继续朗读下一节"
+              style={({ pressed }) => [
+                styles.nextSectionChip,
+                {
+                  backgroundColor: pressed ? palette.accentSolidPressed : palette.accentSoft,
+                  borderColor: palette.accentBorder,
+                },
+              ]}
+            >
+              <Text
+                selectable={false}
+                style={[styles.nextSectionChipText, { color: palette.accent }]}
+                numberOfLines={1}
+              >
+                读下一节
+              </Text>
+            </Pressable>
+          ) : (
+            <Text
+              selectable={false}
+              style={[
+                styles.paragraphCounter,
+                isCompact && styles.paragraphCounterCompact,
+                { color: palette.textSecondary },
+              ]}
+              numberOfLines={1}
+            >
+              {paragraphLabel}
+            </Text>
+          )}
           <Pressable
             onPress={onClose}
             accessibilityRole="button"
@@ -523,6 +566,7 @@ export function AudiobookBar({
           ]}
         >
           <Text
+            selectable={false}
             style={[
               styles.pillBtnText,
               isCompact && styles.pillBtnTextCompact,
@@ -571,7 +615,9 @@ export function AudiobookBar({
               },
             ]}
           >
-            {isPlaying ? (
+            {buffering && isPlaying ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : isPlaying ? (
               <PauseIcon size={17} color="#FFFFFF" />
             ) : (
               <PlayIcon size={17} color="#FFFFFF" />
@@ -625,6 +671,7 @@ export function AudiobookBar({
           ]}
         >
           <Text
+            selectable={false}
             style={[
               styles.pillBtnText,
               isCompact && styles.pillBtnTextCompact,
@@ -726,6 +773,19 @@ const styles = StyleSheet.create({
   },
   paragraphCounterCompact: {
     fontSize: 11,
+  },
+  nextSectionChip: {
+    borderWidth: 1,
+    borderRadius: radius.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  nextSectionChipText: {
+    fontSize: 11.5,
+    lineHeight: 15,
+    fontWeight: '700',
   },
   closeBtn: {
     width: 26,

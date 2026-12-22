@@ -16,6 +16,7 @@ import {
   LOCAL_VOICE_MISSING,
   sanitizeTextForSpeech,
   selectBestChineseVoice,
+  splitTextForChunkedSpeech,
   type TtsVoiceCandidate,
 } from './ttsEngine';
 
@@ -57,6 +58,18 @@ export interface BookReaderTtsBackend {
   isAvailable(): boolean;
   speak(text: string, callbacks: BookReaderTtsSpeakCallbacks): void;
   stop(): void;
+  /** Return true when the current audio can resume in place. */
+  pause?(): boolean;
+  resume?(): void;
+  /** 可选：播放当前段时预取下一段，消除跨段缓冲等待（绝不越过 localOnly 边界） */
+  prefetch?(
+    text: string,
+    options: { language: string; requireLocalVoiceOnly?: boolean }
+  ): void;
+  /** 可选：支持流式实时倍速调整，无需打断或重连 */
+  setPlaybackRate?(rate: number): void;
+  /** 可选：释放持久连接等资源 */
+  dispose?(): void;
 }
 
 export interface BookReaderTtsControllerDeps {
@@ -105,7 +118,93 @@ interface WebUtteranceLike {
 interface WebSpeechSynthesisLike {
   cancel(): void;
   speak(utterance: WebUtteranceLike): void;
+  resume?: () => void;
+  speaking?: boolean;
+  pending?: boolean;
+  paused?: boolean;
   getVoices?: () => readonly TtsVoiceCandidate[];
+  addEventListener?: (type: string, listener: () => void) => void;
+  removeEventListener?: (type: string, listener: () => void) => void;
+  onvoiceschanged?: (() => void) | null;
+}
+
+const WEB_CANCEL_BEFORE_SPEAK_DELAY_MS = 40;
+const WEB_VOICES_CHANGED_TIMEOUT_MS = 300;
+const activeWebUtterances = new Set<WebUtteranceLike>();
+let webSpeakGeneration = 0;
+let webSpeakDelayTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearWebSpeakDelayTimer(): void {
+  if (webSpeakDelayTimer !== null) {
+    clearTimeout(webSpeakDelayTimer);
+    webSpeakDelayTimer = null;
+  }
+}
+
+function waitWebVoicesIfEmpty(
+  synthesis: WebSpeechSynthesisLike
+): Promise<readonly TtsVoiceCandidate[]> {
+  if (typeof synthesis.getVoices !== 'function') {
+    return Promise.resolve([]);
+  }
+  const initial = synthesis.getVoices() ?? [];
+  if (initial.length > 0) {
+    return Promise.resolve(initial);
+  }
+  if (
+    typeof synthesis.addEventListener !== 'function' &&
+    !('onvoiceschanged' in synthesis)
+  ) {
+    return Promise.resolve(initial);
+  }
+  return new Promise<readonly TtsVoiceCandidate[]>((resolve) => {
+    let finished = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    const prevHandler = synthesis.onvoiceschanged ?? null;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      try {
+        synthesis.removeEventListener?.('voiceschanged', onVoicesChanged);
+      } catch {
+        // ignore
+      }
+      try {
+        if (synthesis.onvoiceschanged === onVoicesChanged) {
+          synthesis.onvoiceschanged = prevHandler;
+        }
+      } catch {
+        // ignore
+      }
+      try {
+        resolve(synthesis.getVoices?.() ?? []);
+      } catch {
+        resolve([]);
+      }
+    };
+    const onVoicesChanged = () => {
+      try {
+        prevHandler?.();
+      } catch {
+        // ignore
+      }
+      finish();
+    };
+    try {
+      if (typeof synthesis.addEventListener === 'function') {
+        synthesis.addEventListener('voiceschanged', onVoicesChanged);
+      } else {
+        synthesis.onvoiceschanged = onVoicesChanged;
+      }
+    } catch {
+      // ignore
+    }
+    timerId = setTimeout(finish, WEB_VOICES_CHANGED_TIMEOUT_MS);
+  });
 }
 
 const SUPPORTED_RATES: readonly BookReaderTtsRate[] = BOOK_RATES;
@@ -194,73 +293,155 @@ function createDefaultTtsBackend(): BookReaderTtsBackend {
       const web = getWebSpeechContext();
       if (web) {
         try {
-          web.synthesis.cancel();
-          const startedAt = Date.now();
-          let settled = false;
-          let bestVoice: TtsVoiceCandidate | null = null;
-          if (typeof web.synthesis.getVoices === 'function') {
-            try {
-              bestVoice = selectBestChineseVoice(
-                web.synthesis.getVoices() ?? [],
-                preferredVoiceId,
-                { requireLocalVoiceOnly }
-              );
-            } catch {
-              bestVoice = null;
-            }
-            if (requireLocalVoiceOnly && !bestVoice) {
-              callbacks.onError(
-                '当前章节为仅本机保护，未检测到本机离线中文语音包，已暂停朗读以防文字发送至在线语音服务。'
-              );
-              return;
-            }
-          }
-          if (requireLocalVoiceOnly && !bestVoice) {
-            callbacks.onError(LOCAL_VOICE_MISSING);
+          webSpeakGeneration += 1;
+          const myGen = webSpeakGeneration;
+          clearWebSpeakDelayTimer();
+          activeWebUtterances.clear();
+
+          const chunks = splitTextForChunkedSpeech(cleaned);
+          if (chunks.length === 0) {
+            callbacks.onDone();
             return;
           }
-          const utterance = new web.UtteranceCtor(cleaned);
-          utterance.lang = callbacks.language;
-          utterance.rate = callbacks.rate;
-          utterance.pitch = 1.0;
-          if (bestVoice) {
-            try {
-              utterance.voice = bestVoice;
-            } catch {
-              if (requireLocalVoiceOnly) {
-                callbacks.onError(LOCAL_VOICE_MISSING);
+
+          const startWithVoices = (voices: readonly TtsVoiceCandidate[]) => {
+            if (myGen !== webSpeakGeneration) return;
+            let bestVoice: TtsVoiceCandidate | null = null;
+            if (typeof web.synthesis.getVoices === 'function') {
+              try {
+                bestVoice = selectBestChineseVoice(voices, preferredVoiceId, {
+                  requireLocalVoiceOnly,
+                });
+              } catch {
+                bestVoice = null;
+              }
+              if (requireLocalVoiceOnly && !bestVoice) {
+                callbacks.onError(
+                  '当前章节为仅本机保护，未检测到本机离线中文语音包，已暂停朗读以防文字发送至在线语音服务。'
+                );
                 return;
               }
             }
+            if (requireLocalVoiceOnly && !bestVoice) {
+              callbacks.onError(LOCAL_VOICE_MISSING);
+              return;
+            }
+
+            const speakChunk = (chunkIdx: number) => {
+              if (myGen !== webSpeakGeneration) return;
+              if (chunkIdx >= chunks.length) {
+                activeWebUtterances.clear();
+                callbacks.onDone();
+                return;
+              }
+              const chunkText = chunks[chunkIdx]!;
+              const startedAt = Date.now();
+              let settled = false;
+              try {
+                if (
+                  web.synthesis.paused === true &&
+                  typeof web.synthesis.resume === 'function'
+                ) {
+                  try {
+                    web.synthesis.resume();
+                  } catch {
+                    // ignore resume failure
+                  }
+                }
+                const utterance = new web.UtteranceCtor(chunkText);
+                utterance.lang = callbacks.language;
+                utterance.rate = callbacks.rate;
+                utterance.pitch = 1.0;
+                if (bestVoice) {
+                  try {
+                    utterance.voice = bestVoice;
+                  } catch {
+                    if (requireLocalVoiceOnly) {
+                      activeWebUtterances.delete(utterance);
+                      callbacks.onError(LOCAL_VOICE_MISSING);
+                      return;
+                    }
+                  }
+                }
+                utterance.onend = () => {
+                  if (settled || myGen !== webSpeakGeneration) return;
+                  settled = true;
+                  activeWebUtterances.delete(utterance);
+                  const elapsedMs = Date.now() - startedAt;
+                  // 无语音包 / 无头浏览器中 speechSynthesis.speak 会在数毫秒内静默触发 onend，
+                  // 若放行会导致连续自动翻章并虚标 100% 已读；此处拦截并优雅暂停提示。
+                  if (chunkIdx === 0 && chunkText.length >= 6 && elapsedMs < 80) {
+                    callbacks.onError(
+                      '当前浏览器未检测到可用朗读语音包，已自动暂停听书（请检查系统语音引擎）'
+                    );
+                    return;
+                  }
+                  speakChunk(chunkIdx + 1);
+                };
+                utterance.onerror = (event) => {
+                  if (settled || myGen !== webSpeakGeneration) return;
+                  settled = true;
+                  activeWebUtterances.delete(utterance);
+                  const errCode = event?.error?.toLowerCase() ?? '';
+                  if (errCode === 'canceled' || errCode === 'interrupted') {
+                    return;
+                  }
+                  callbacks.onError(
+                    event?.error
+                      ? `浏览器语音朗读异常（${event.error}）`
+                      : '浏览器语音朗读发生未知异常'
+                  );
+                };
+                // 保持模块级强引用，避免 Chromium GC 提前回收 utterance 导致 onend 丢失
+                activeWebUtterances.add(utterance);
+                web.synthesis.speak(utterance);
+              } catch (err) {
+                activeWebUtterances.clear();
+                callbacks.onError(
+                  err instanceof Error ? err.message : '浏览器语音朗读启动失败'
+                );
+              }
+            };
+
+            // Chromium 在 Windows/macOS 上同一同步帧 cancel() 后立即 speak() 易把新语音一并冲掉；
+            // 仅当确实有活跃播报/排队时才先 cancel() 并短暂让出事件循环，空闲首次播报直接同步开念以保留用户手势。
+            const needsCancel =
+              web.synthesis.speaking === true || web.synthesis.pending === true;
+            if (needsCancel) {
+              try {
+                web.synthesis.cancel();
+              } catch {
+                // ignore cancel failure
+              }
+              webSpeakDelayTimer = setTimeout(() => {
+                webSpeakDelayTimer = null;
+                speakChunk(0);
+              }, WEB_CANCEL_BEFORE_SPEAK_DELAY_MS);
+            } else {
+              speakChunk(0);
+            }
+          };
+
+          if (typeof web.synthesis.getVoices === 'function') {
+            let syncVoices: readonly TtsVoiceCandidate[] = [];
+            try {
+              syncVoices = web.synthesis.getVoices() ?? [];
+            } catch {
+              syncVoices = [];
+            }
+            if (
+              syncVoices.length === 0 &&
+              (typeof web.synthesis.addEventListener === 'function' ||
+                'onvoiceschanged' in web.synthesis)
+            ) {
+              void waitWebVoicesIfEmpty(web.synthesis).then(startWithVoices);
+              return;
+            }
+            startWithVoices(syncVoices);
+            return;
           }
-          utterance.onend = () => {
-            if (settled) return;
-            settled = true;
-            const elapsedMs = Date.now() - startedAt;
-            // 无语音包 / 无头浏览器中 speechSynthesis.speak 会在数毫秒内静默触发 onend，
-            // 若放行会导致连续自动翻章并虚标 100% 已读；此处拦截并优雅暂停提示。
-            if (cleaned.length >= 6 && elapsedMs < 80) {
-              callbacks.onError(
-                '当前浏览器未检测到可用朗读语音包，已自动暂停听书（请检查系统语音引擎）'
-              );
-              return;
-            }
-            callbacks.onDone();
-          };
-          utterance.onerror = (event) => {
-            if (settled) return;
-            settled = true;
-            const errCode = event?.error?.toLowerCase() ?? '';
-            if (errCode === 'canceled' || errCode === 'interrupted') {
-              return;
-            }
-            callbacks.onError(
-              event?.error
-                ? `浏览器语音朗读异常（${event.error}）`
-                : '浏览器语音朗读发生未知异常'
-            );
-          };
-          web.synthesis.speak(utterance);
+
+          startWithVoices([]);
           return;
         } catch (err) {
           callbacks.onError(
@@ -286,6 +467,9 @@ function createDefaultTtsBackend(): BookReaderTtsBackend {
     },
 
     stop(): void {
+      webSpeakGeneration += 1;
+      clearWebSpeakDelayTimer();
+      activeWebUtterances.clear();
       const web = getWebSpeechContext();
       if (web) {
         try {
@@ -317,6 +501,7 @@ export function createBookReaderTtsController(
   let language = 'zh-CN';
   let requireLocalVoiceOnly = false;
   let runToken = 0;
+  let pausedInPlace = false;
 
   let sleepTimerMode: BookReaderSleepTimerSetting = null;
   let sleepRemainingSec: number | null = null;
@@ -372,6 +557,7 @@ export function createBookReaderTtsController(
 
   const stopInternal = (opts?: { clearSleep?: boolean }): void => {
     runToken += 1;
+    pausedInPlace = false;
     backend.stop();
     if (opts?.clearSleep !== false) {
       clearSleepInterval();
@@ -476,6 +662,20 @@ export function createBookReaderTtsController(
         notifyError(msg || UNSUPPORTED_TTS_MESSAGE);
       },
     });
+
+    if (!requireLocalVoiceOnly && typeof backend.prefetch === 'function') {
+      const followingIdx = findNextNonEmptyIndex(currentIndex + 1);
+      if (followingIdx >= 0) {
+        const nextText = sanitizeTextForSpeech(paragraphs[followingIdx] ?? '');
+        if (nextText) {
+          try {
+            backend.prefetch(nextText, { language, requireLocalVoiceOnly });
+          } catch {
+            // 预取失败绝不影响当前段正常播放
+          }
+        }
+      }
+    }
   };
 
   return {
@@ -485,10 +685,13 @@ export function createBookReaderTtsController(
     ): void {
       if (disposed) return;
 
-      // 防重入：先递增 token 并停止上一轮播报
+      // 防重入：先递增 token 并仅在已有播报状态时停止上一轮播报（避免首次开播多余 cancel 干扰 Chromium）
       runToken += 1;
       const myToken = runToken;
-      backend.stop();
+      pausedInPlace = false;
+      if (state !== 'idle') {
+        backend.stop();
+      }
       clearSleepInterval();
 
       activeOptions = { ...options };
@@ -529,8 +732,11 @@ export function createBookReaderTtsController(
 
     pause(): void {
       if (disposed || state !== 'playing') return;
-      runToken += 1;
-      backend.stop();
+      pausedInPlace = Boolean(backend.resume && backend.pause?.());
+      if (!pausedInPlace) {
+        runToken += 1;
+        backend.stop();
+      }
       clearSleepInterval();
       setState('paused');
     },
@@ -540,6 +746,13 @@ export function createBookReaderTtsController(
       if (!backend.isAvailable()) {
         setState('idle');
         notifyError(UNSUPPORTED_TTS_MESSAGE);
+        return;
+      }
+      if (pausedInPlace) {
+        pausedInPlace = false;
+        setState('playing');
+        ensureSleepIntervalRunning();
+        backend.resume?.();
         return;
       }
       runToken += 1;
@@ -560,7 +773,15 @@ export function createBookReaderTtsController(
       const normalized = normalizeRate(nextRate);
       if (normalized === rate) return;
       rate = normalized;
+      if (pausedInPlace) {
+        backend.setPlaybackRate?.(normalized);
+        return;
+      }
       if (state === 'playing') {
+        if (typeof backend.setPlaybackRate === 'function') {
+          backend.setPlaybackRate(normalized);
+          return;
+        }
         // 无缝以新倍速重播当前段，递增 token 防止旧段 onDone 误推进
         runToken += 1;
         const myToken = runToken;
@@ -610,6 +831,11 @@ export function createBookReaderTtsController(
       runToken += 1;
       clearSleepInterval();
       backend.stop();
+      try {
+        backend.dispose?.();
+      } catch {
+        // ignore dispose cleanup errors
+      }
       paragraphs = [];
       activeOptions = {};
       requireLocalVoiceOnly = false;

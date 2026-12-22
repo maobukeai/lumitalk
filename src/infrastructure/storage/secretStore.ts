@@ -887,6 +887,9 @@ export class LocalEndpointConfigStore implements EndpointConfigStore {
         if (validated.data.geminiLiveVoiceId !== undefined) {
           result.geminiLiveVoiceId = validated.data.geminiLiveVoiceId;
         }
+        if (validated.data.openAIRealtimeVoiceId !== undefined) {
+          result.openAIRealtimeVoiceId = validated.data.openAIRealtimeVoiceId;
+        }
         if (validated.data.autoMatchRoleVoice !== undefined) {
           result.autoMatchRoleVoice = validated.data.autoMatchRoleVoice;
         }
@@ -901,6 +904,12 @@ export class LocalEndpointConfigStore implements EndpointConfigStore {
         }
         if (validated.data.autoSpeakReplies !== undefined) {
           result.autoSpeakReplies = validated.data.autoSpeakReplies;
+        }
+        if (validated.data.bookNarrationEngine !== undefined) {
+          result.bookNarrationEngine = validated.data.bookNarrationEngine;
+        }
+        if (validated.data.bookNarrationScope !== undefined) {
+          result.bookNarrationScope = validated.data.bookNarrationScope;
         }
         return result;
       }
@@ -937,11 +946,14 @@ export class LocalEndpointConfigStore implements EndpointConfigStore {
       patch.voiceEndpointId !== undefined ||
       patch.geminiVoiceName !== undefined ||
       patch.geminiLiveVoiceId !== undefined ||
+      patch.openAIRealtimeVoiceId !== undefined ||
       patch.autoMatchRoleVoice !== undefined ||
       patch.saveCallAudio !== undefined ||
       patch.localTtsVoiceId !== undefined ||
       patch.ttsRate !== undefined ||
-      patch.autoSpeakReplies !== undefined;
+      patch.autoSpeakReplies !== undefined ||
+      patch.bookNarrationEngine !== undefined ||
+      patch.bookNarrationScope !== undefined;
 
     if (hasNonPrivacyPatch) {
       let existing: VoicePreferences | null = null;
@@ -986,6 +998,13 @@ export class LocalEndpointConfigStore implements EndpointConfigStore {
         merged.geminiLiveVoiceId = nextGeminiLiveVoiceId;
       }
 
+      const nextOpenAIRealtimeVoiceId = patch.openAIRealtimeVoiceId !== undefined
+        ? patch.openAIRealtimeVoiceId
+        : existing?.openAIRealtimeVoiceId;
+      if (nextOpenAIRealtimeVoiceId) {
+        merged.openAIRealtimeVoiceId = nextOpenAIRealtimeVoiceId;
+      }
+
       const nextAutoMatchRoleVoice =
         patch.autoMatchRoleVoice !== undefined
           ? patch.autoMatchRoleVoice
@@ -1009,6 +1028,20 @@ export class LocalEndpointConfigStore implements EndpointConfigStore {
         patch.ttsRate !== undefined ? patch.ttsRate : existing?.ttsRate;
       if (nextTtsRate !== undefined) {
         merged.ttsRate = nextTtsRate;
+      }
+      const nextBookNarrationEngine =
+        patch.bookNarrationEngine !== undefined
+          ? patch.bookNarrationEngine
+          : existing?.bookNarrationEngine;
+      if (nextBookNarrationEngine !== undefined) {
+        merged.bookNarrationEngine = nextBookNarrationEngine;
+      }
+      const nextBookNarrationScope =
+        patch.bookNarrationScope !== undefined
+          ? patch.bookNarrationScope
+          : existing?.bookNarrationScope;
+      if (nextBookNarrationScope !== undefined) {
+        merged.bookNarrationScope = nextBookNarrationScope;
       }
 
       const nextAutoSpeakReplies =

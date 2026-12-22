@@ -195,6 +195,10 @@ export class NativeAudioBridge implements AudioBridge {
     return this.pcm !== null;
   }
 
+  get supportsTrackedPcmPlayback(): boolean {
+    return Boolean(this.pcm?.enqueueTracked && this.pcm.interruptAndGetPlayedFrames);
+  }
+
   private readonly injectedAudioModule?: ExpoAudioModuleLike | null;
   private readonly injectedSpeechModule?: ExpoSpeechModuleLike | null;
   private readonly readUriAsBase64: (uri: string) => Promise<string>;
@@ -738,6 +742,11 @@ export class NativeAudioBridge implements AudioBridge {
     this.pumpFallbackAudioQueue();
   }
 
+  playTrackedAudioChunk(pcm24Base64: string): boolean {
+    if (!this.liveId || !this.pcm?.enqueueTracked) return false;
+    return this.pcm.enqueueTracked(this.liveId, pcm24Base64);
+  }
+
   async speakText(text: string): Promise<void> {
     const trimmed = text.trim();
     if (!trimmed) return;
@@ -758,6 +767,18 @@ export class NativeAudioBridge implements AudioBridge {
 
   interruptPlayback(): void {
     if (this.liveId) this.pcm?.interrupt(this.liveId);
+    this.stopFallbackPlayback();
+  }
+
+  interruptPlaybackAndGetFrames(): number | null {
+    const played = this.liveId && this.pcm?.interruptAndGetPlayedFrames
+      ? this.pcm.interruptAndGetPlayedFrames(this.liveId)
+      : null;
+    this.stopFallbackPlayback();
+    return played !== null && played >= 0 ? played : null;
+  }
+
+  private stopFallbackPlayback(): void {
     this.fallbackEpoch += 1;
     this.fallbackAudioQueue.length = 0;
     this.fallbackPlaying = false;

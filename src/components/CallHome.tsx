@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import Svg, { Path } from 'react-native-svg';
-import { BookIcon, KeyboardIcon, LockIcon, PhoneOffIcon, ShuffleIcon } from './Icons';
+import { BookIcon, KeyboardIcon, LockIcon, PhoneOffIcon, ShuffleIcon, SparkIcon } from './Icons';
 import { VoiceOrb } from './VoiceOrb';
 import { useReduceMotion, useResponsiveLayout } from './ScreenShell';
 
@@ -193,6 +193,9 @@ interface Props {
   compact: boolean;
   onBookScope: () => void;
   onShuffle: () => void;
+  isCustomScenario?: boolean;
+  generatingScenarios?: boolean;
+  onGenerateScenarios?: () => void;
   onKeyboard: () => void;
   onDial: () => void;
   onCancel: () => void;
@@ -214,7 +217,7 @@ export function CallDock(p: DockProps) {
   const hint = p.busy ? '正在连接，接通后会开启麦克风' :
     p.privateSection ? '本节仅限本机，尚未授权在线使用' :
     p.retry ? '准备好后，点下方重新拨打' :
-    p.connected ? '直接开口就好，想插话时随时说' : '首次连接需要你的 Google API 密钥';
+    p.connected ? '直接开口就好，想插话时随时说' : '首次连接需要配置语音 AI（支持 Google / OpenAI）';
   return (
     <View style={s.dock}>
       {height >= 690 && <Text style={s.guide} numberOfLines={2}>{hint}</Text>}
@@ -281,13 +284,41 @@ export function CallHome(p: Props) {
       { opacity: p.fade, transform: [{ translateY: p.offset }, { scale: p.sceneScale }] }]}>
       <View style={[s.roleRow, isWide && {justifyContent: 'flex-start'}]}>
         <Text style={s.role} numberOfLines={1}>{p.scenarioRole || '今日话题'}</Text>
+        {p.exercise === 'scene' && p.isCustomScenario ? (
+          <View style={s.customTag}>
+            <Text style={s.customTagText}>本章定制</Text>
+          </View>
+        ) : null}
         <View style={s.separator} />
-        <Pressable disabled={p.busy} onPress={p.onShuffle} accessibilityRole="button" hitSlop={6}
+        <Pressable disabled={p.busy || p.generatingScenarios} onPress={p.onShuffle} accessibilityRole="button" hitSlop={6}
           accessibilityLabel={p.exercise === 'scene' ? '换个场景，保持当前书籍不变' : '换个练习角度，保持当前书籍不变'}
           style={({pressed}) => [s.change, pressed && s.pressed]}>
           <ShuffleIcon size={14} color="#4A675F" strokeWidth={2}/>
           <Text style={s.changeLabel}>{p.exercise === 'scene' ? '换场景' : p.exercise === 'recite' ? '换重点' : '换角度'}</Text>
         </Pressable>
+        {p.exercise === 'scene' && p.onGenerateScenarios ? (
+          <>
+            <View style={s.separator} />
+            <Pressable
+              disabled={p.busy || p.generatingScenarios}
+              onPress={p.onGenerateScenarios}
+              accessibilityRole="button"
+              hitSlop={6}
+              accessibilityLabel={p.isCustomScenario ? '按本章正文重新生成场景' : '按当前章节正文用 AI 编场景'}
+              style={({pressed}) => [
+                s.change,
+                s.aiSceneBtn,
+                (p.busy || p.generatingScenarios) && { opacity: 0.55 },
+                pressed && s.pressed,
+              ]}
+            >
+              <SparkIcon size={13} color="#116954" strokeWidth={2} />
+              <Text style={s.aiSceneLabel}>
+                {p.generatingScenarios ? '生成中…' : p.isCustomScenario ? '重编场景' : 'AI 编场景'}
+              </Text>
+            </Pressable>
+          </>
+        ) : null}
       </View>
       <Text textBreakStrategy="balanced" style={[s.quote, condensed && {fontSize: 19, lineHeight: 28}, tiny && {fontSize: 17, lineHeight: 23}, isWide && s.wideQuote]} numberOfLines={isWide ? 5 : 4}>
         {p.exercise === 'scene' ? `“${p.quote}”` : p.quote}
@@ -344,11 +375,15 @@ const s = StyleSheet.create({
   selected: { backgroundColor: '#DF7036' },
   prompt: { paddingTop: 3, paddingHorizontal: 5, alignItems: 'center', gap: 5 },
   widePrompt: { paddingTop: 10, alignItems: 'flex-start', paddingHorizontal: 0, gap: 11 },
-  roleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, width: '100%' },
+  roleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', columnGap: 10, rowGap: 4, width: '100%' },
   role: { color: '#116954', fontSize: 14, fontWeight: '700', flexShrink: 1, lineHeight: 21 },
+  customTag: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: '#E5F3EC', borderWidth: 0.75, borderColor: 'rgba(17,105,84,0.18)' },
+  customTagText: { color: '#116954', fontSize: 11, fontWeight: '700', lineHeight: 15 },
   separator: { height: 13, width: 1, backgroundColor: '#BACCC1' },
   change: { flexDirection: 'row', gap: 4, alignItems: 'center', minHeight: 32 },
   changeLabel: { color: '#4A675F', fontWeight: '500', fontSize: 13 },
+  aiSceneBtn: { paddingHorizontal: 8, borderRadius: 999, backgroundColor: 'rgba(17,105,84,0.08)' },
+  aiSceneLabel: { color: '#116954', fontWeight: '600', fontSize: 12.5 },
   quote: { color: '#202F29', textAlign: 'center', fontSize: 21, fontWeight: '700', lineHeight: 32, letterSpacing: .3, maxWidth: 460, ...({textWrap: 'balance'} as object) },
   wideQuote: { fontSize: 32, lineHeight: 48, textAlign: 'left' },
   goal: { alignSelf: 'center', maxWidth: '96%', paddingHorizontal: 4 },

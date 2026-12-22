@@ -84,6 +84,9 @@ export function resolveChatCompletionsUrl(baseUrl: string): string {
   if (/^https?:\/\/generativelanguage\.googleapis\.com$/i.test(trimmed)) {
     return `${trimmed}/v1beta/openai/chat/completions`;
   }
+  if (/^https?:\/\/api\.openai\.com$/i.test(trimmed)) {
+    return `${trimmed}/v1/chat/completions`;
+  }
 
   return `${trimmed}/chat/completions`;
 }

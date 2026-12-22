@@ -127,6 +127,9 @@ export function resolveOpenAIModelsUrl(baseUrl: string): string {
   if (/^https?:\/\/generativelanguage\.googleapis\.com$/i.test(cleaned)) {
     return `${cleaned}/v1beta/openai/models`;
   }
+  if (/^https?:\/\/api\.openai\.com$/i.test(cleaned)) {
+    return `${cleaned}/v1/models`;
+  }
   return `${cleaned}/models`;
 }
 
@@ -152,9 +155,12 @@ function inferModelCapabilities(params: {
   const { id, methods, channel, hasMethodMetadata } = params;
   const methodSet = new Set(methods.map((m) => m.trim().toLowerCase()));
   const supportsTts = /(?:^|[-_/])tts(?:[-_/]|$)/i.test(id);
+  const isNonConversationalRealtime =
+    /realtime-(?:whisper|translate|transcribe)/i.test(id);
   const supportsLive =
     methodSet.has('bidigeneratecontent') ||
-    /(?:-live(?:[-_]|$)|^gemini-live-|native-audio|realtime)/i.test(id);
+    (!isNonConversationalRealtime &&
+      /(?:-live(?:[-_]|$)|^gemini-live-|native-audio|realtime)/i.test(id));
   const utilityOnly = isNonChatUtilityModel(id);
 
   let supportsChat: boolean;

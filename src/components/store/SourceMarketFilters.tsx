@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { CuratedSourceCategoryId, VideoSourceResolution } from '../../content/curatedBookSources';
 import { SearchIcon } from '../Icons';
@@ -15,6 +16,7 @@ interface SourceMarketFiltersProps {
   addedCount?: number;
   showCounts?: boolean;
   showCategories?: boolean;
+  trailingAction?: ReactNode;
   resolutionFilter?: {
     value: SourceMarketResolution;
     choices: readonly VideoSourceResolution[];
@@ -24,7 +26,7 @@ interface SourceMarketFiltersProps {
 
 export function SourceMarketFilters({
   query, onChangeQuery, searchLabel, filter, onChangeFilter, groups, addedCount, showCounts = true, showCategories = true,
-  resolutionFilter,
+  trailingAction, resolutionFilter,
 }: SourceMarketFiltersProps) {
   const choices: { key: SourceMarketFilter; label: string; count: number }[] = [
     { key: 'all', label: '全部', count: groups.reduce((total, group) => total + group.items.length, 0) },
@@ -71,6 +73,7 @@ export function SourceMarketFilters({
               </Pressable>
             );
           })}
+          {trailingAction}
         </View>
       ) : null}
       {resolutionFilter && resolutionFilter.choices.length > 0 ? (

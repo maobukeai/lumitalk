@@ -10,6 +10,7 @@ import {
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   AppState,
   Animated,
   BackHandler,
@@ -45,9 +46,31 @@ import Svg, {
 } from 'react-native-svg';
 import { RecitationSheet } from '../../src/components/RecitationSheet';
 import { GeminiSetupSheet } from '../../src/components/GeminiSetupSheet';
+import { OpenAISetupSheet } from '../../src/components/OpenAISetupSheet';
 import { getAppRuntime } from '../../src/bootstrap';
 import { createGoogleReader } from '../../src/platform/googleReader';
-import { requestNarration } from '../../src/infrastructure/voice/googleNarration';
+import { createLiveBookReader } from '../../src/platform/liveBookReader';
+import {
+  createOpenAILiveBookReader,
+  createOpenAIStreamBookReader,
+} from '../../src/platform/openAIReader';
+import { primeNarrationAudio } from '../../src/platform/clipPlayer';
+import {
+  buildChapterNarrationBatches,
+  CHAPTER_NARRATION_MAX_CHARS,
+  NARRATION_PRIVATE,
+  requestNarration,
+  resolveChapterBatchParagraphIndex,
+  streamNarration,
+  type ChapterNarrationBatch,
+} from '../../src/infrastructure/voice/googleNarration';
+import { isGoogleVoiceEndpoint, liveDestination, openAIRealtimeEndpointIssue } from '../../src/domain/serviceAddress';
+import {
+  OPENAI_REALTIME_PROVIDER_ID,
+  OPENAI_REALTIME_TRANSPORT,
+  type BookNarrationEngine,
+  type BookNarrationScope,
+} from '../../src/domain/types';
 import { DEFAULT_FEATURED_LIVE_VOICE } from '../../src/content/voicePalette';
 import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import {
@@ -82,6 +105,7 @@ import {
   WeReadFoliateReader,
   type WeReadFlatSection,
 } from '../../src/components/reader/WeReadFoliateReader';
+import { buildWebnovelTocEntries } from '../../src/domain/webnovelDirectory';
 import { ComicReader } from '../../src/components/reader/ComicReader';
 import {
   buildTintedFrostedTokens,
@@ -517,6 +541,14 @@ function getBookMasteryLabel(item: KnowledgeItem, today: string): string {
   return item.mastery === 'mastered' ? '已掌握' : '巩固中';
 }
 
+function hasSameReadingSource(current: KnowledgeItem, selected: KnowledgeItem): boolean {
+  return current.bookId === selected.bookId && current.chapterId === selected.chapterId &&
+    current.rawSourceText === selected.rawSourceText && current.title === selected.title &&
+    current.summary === selected.summary && current.coreMechanism === selected.coreMechanism &&
+    current.lifeCase === selected.lifeCase && current.exampleDialogue === selected.exampleDialogue &&
+    current.mantra === selected.mantra && current.commonPitfall === selected.commonPitfall;
+}
+
 function formatChapterHeading(chapter: EnhancedBookChapterSummary): string {
   const title = chapter.chapterTitle.trim();
   if (!title) return `第 ${chapter.chapterIndex} 章`;
@@ -580,6 +612,7 @@ export default function BookDetailScreen(): React.JSX.Element {
   const askAboutBookPassage = useAppStore((s) => s.askAboutBookPassage);
   const distillSingleChapter = useAppStore((s) => s.distillSingleChapter);
   const setKnowledgeLocalOnly = useAppStore((s) => s.setKnowledgeLocalOnly);
+  const setBookLocalOnly = useAppStore((s) => s.setBookLocalOnly);
   const saveKnowledgeNote = useAppStore((s) => s.saveKnowledgeNote);
   const markKnowledgeUnderstood = useAppStore((s) => s.markKnowledgeUnderstood);
   const setVoiceMode = useAppStore((s) => s.setVoiceMode);
@@ -587,6 +620,15 @@ export default function BookDetailScreen(): React.JSX.Element {
     (s) => s.selectDialogueBookTarget
   );
   const selectKnowledge = useAppStore((s) => s.selectKnowledge);
+  const getWebnovelContinuationForBook = useAppStore(
+    (s) => s.getWebnovelContinuationForBook
+  );
+  const loadMoreWebnovelChapters = useAppStore(
+    (s) => s.loadMoreWebnovelChapters
+  );
+  const prefetchWebnovelChapter = useAppStore(
+    (s) => s.prefetchWebnovelChapter
+  );
   const showToast = useAppStore((s) => s.showToast);
   const todayDate = useAppStore((s) => s.todayDate);
 
@@ -669,6 +711,81 @@ export default function BookDetailScreen(): React.JSX.Element {
   }, []);
 
   const book = useMemo(() => bookShelf.find(item => item.id === rawBookId) ?? null, [bookShelf, rawBookId]);
+  const webnovelDirectory = useAppStore(
+    (s) => (book ? s.webnovelDirectoriesByBookId[book.id] : undefined) ?? null
+  );
+  const loadWebnovelDirectoryForBook = useAppStore((s) => s.loadWebnovelDirectoryForBook);
+
+  const [loadingMoreWebnovel, setLoadingMoreWebnovel] = useState(false);
+  const [webnovelContinuationError, setWebnovelContinuationError] = useState<string | null>(null);
+  const [openingWebnovelChapterIndex, setOpeningWebnovelChapterIndex] = useState<number | null>(null);
+
+  const webnovelContinuationInfo = useMemo(() => {
+    if (!book) return null;
+    return getWebnovelContinuationForBook(book.id);
+  }, [book, getWebnovelContinuationForBook]);
+
+  // 旧版本导入的网文还没有完整目录：打开书页时后台补抓一次（只翻目录页，不抓正文）
+  useEffect(() => {
+    if (!book || webnovelDirectory || !webnovelContinuationInfo) return;
+    void loadWebnovelDirectoryForBook(book.id);
+  }, [book, webnovelDirectory, webnovelContinuationInfo, loadWebnovelDirectoryForBook]);
+
+  const selectedCardIdRef = useRef<string | null>(null);
+
+  const handleLoadMoreWebnovelChapters = useCallback(async () => {
+    if (!book || loadingMoreWebnovel) return;
+    setLoadingMoreWebnovel(true);
+    setWebnovelContinuationError(null);
+    try {
+      const currentBook = useAppStore.getState().getBookById(book.id) ?? book;
+      const activeId = selectedCardIdRef.current;
+      const currentChapterIdx =
+        currentBook.chapters.find((ch) =>
+          ch.cards.some((c) => c.id === activeId)
+        )?.chapterIndex ??
+        currentBook.chapters[currentBook.chapters.length - 1]?.chapterIndex ??
+        0;
+      const res = await loadMoreWebnovelChapters(book.id, {
+        afterChapterIndex: currentChapterIdx,
+      });
+      if (!res.ok) {
+        const msg = res.message || '加载下一章失败，请稍后重试。';
+        setWebnovelContinuationError(msg);
+        showToast(msg, 'error');
+        return;
+      }
+      if (res.addedChapters > 0) {
+        if (res.firstAddedCardId) {
+          setSelectedCardId(res.firstAddedCardId);
+        }
+      } else {
+        showToast(res.message || '已到达最新章节。', 'info');
+      }
+    } finally {
+      setLoadingMoreWebnovel(false);
+    }
+  }, [book, loadingMoreWebnovel, loadMoreWebnovelChapters, showToast]);
+
+  const webnovelContinuationProp = useMemo(
+    () =>
+      webnovelContinuationInfo?.hasMore
+        ? {
+            loadedChapters: webnovelContinuationInfo.loadedChapters,
+            totalChapters: webnovelContinuationInfo.totalChapters,
+            hasMore: webnovelContinuationInfo.hasMore,
+            loading: loadingMoreWebnovel,
+            error: webnovelContinuationError,
+            onLoadMore: () => void handleLoadMoreWebnovelChapters(),
+          }
+        : null,
+    [
+      webnovelContinuationInfo,
+      loadingMoreWebnovel,
+      webnovelContinuationError,
+      handleLoadMoreWebnovelChapters,
+    ]
+  );
 
   const flatSections = useMemo<FlatBookSection[]>(() => {
     if (!book) return [];
@@ -687,6 +804,11 @@ export default function BookDetailScreen(): React.JSX.Element {
     }
     return list;
   }, [book]);
+
+  const webnovelTocEntries = useMemo(
+    () => (book ? buildWebnovelTocEntries(book.chapters, webnovelDirectory) : []),
+    [book, webnovelDirectory]
+  );
 
   const savedBookProgress = book ? readingProgressByBook[book.id] : undefined;
   const bookmarkedCardIdSet = useMemo(() => {
@@ -707,9 +829,17 @@ export default function BookDetailScreen(): React.JSX.Element {
   const initialRestoreReadyRef = useRef<boolean>(false);
   const ignoreZeroScrollUntilRef = useRef<number>(0);
 
-  const [selectedCardId, setSelectedCardId] = useState<string | null>(
-    rawCardId?.trim() || null
-  );
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(() => {
+    const paramId = rawCardId?.trim();
+    if (paramId) return paramId;
+    if (rawBookId) {
+      const persistedId =
+        useAppStore.getState().readingProgressByBook[rawBookId]?.cardId?.trim();
+      if (persistedId) return persistedId;
+    }
+    return null;
+  });
+  selectedCardIdRef.current = selectedCardId;
 
   useEffect(() => {
     if (!book || flatSections.length === 0) return;
@@ -843,6 +973,55 @@ export default function BookDetailScreen(): React.JSX.Element {
   const activeChapter = activeSection?.chapter ?? null;
   const activeGlobalIndex = activeSection?.globalIndex ?? 0;
 
+  // 在线网文阅读当前章时，后台静默预取下一章到内存缓存（不改 store，避免中途闪烁重载）
+  useEffect(() => {
+    if (!book || !webnovelDirectory || !activeChapter) return;
+    const nextIdx = activeChapter.chapterIndex + 1;
+    if (nextIdx > webnovelDirectory.totalChapters) return;
+    const timer = setTimeout(() => {
+      prefetchWebnovelChapter(book.id, nextIdx);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [book, webnovelDirectory, activeChapter, prefetchWebnovelChapter]);
+
+  const nextUnloadedWebnovelChapter = useMemo(() => {
+    if (!book || !webnovelDirectory || !activeChapter) return null;
+    const isLastSectionOfChapter =
+      !flatSections[activeGlobalIndex + 1] ||
+      flatSections[activeGlobalIndex + 1]!.chapter.chapterIndex !== activeChapter.chapterIndex;
+    if (!isLastSectionOfChapter) return null;
+    const nextIdx = activeChapter.chapterIndex + 1;
+    if (nextIdx > webnovelDirectory.totalChapters) return null;
+    const alreadyLoaded = book.chapters.some(
+      (ch) => ch.chapterIndex === nextIdx && ch.cards.length > 0
+    );
+    if (alreadyLoaded) return null;
+    const dirEntry = webnovelDirectory.chapters.find((c) => c.index === nextIdx);
+    return {
+      index: nextIdx,
+      title: dirEntry?.title || `第 ${nextIdx} 章`,
+    };
+  }, [book, webnovelDirectory, activeChapter, flatSections, activeGlobalIndex]);
+
+  const prevUnloadedWebnovelChapter = useMemo(() => {
+    if (!book || !webnovelDirectory || !activeChapter) return null;
+    const isFirstSectionOfChapter =
+      activeGlobalIndex <= 0 ||
+      flatSections[activeGlobalIndex - 1]!.chapter.chapterIndex !== activeChapter.chapterIndex;
+    if (!isFirstSectionOfChapter) return null;
+    const prevIdx = activeChapter.chapterIndex - 1;
+    if (prevIdx < 1) return null;
+    const alreadyLoaded = book.chapters.some(
+      (ch) => ch.chapterIndex === prevIdx && ch.cards.length > 0
+    );
+    if (alreadyLoaded) return null;
+    const dirEntry = webnovelDirectory.chapters.find((c) => c.index === prevIdx);
+    return {
+      index: prevIdx,
+      title: dirEntry?.title || `第 ${prevIdx} 章`,
+    };
+  }, [book, webnovelDirectory, activeChapter, flatSections, activeGlobalIndex]);
+
   const prevSection =
     activeGlobalIndex > 0 ? flatSections[activeGlobalIndex - 1]! : null;
   const nextSection =
@@ -925,6 +1104,7 @@ export default function BookDetailScreen(): React.JSX.Element {
   const [distillingChapter, setDistillingChapter] = useState(false);
   const [confirmRefineId, setConfirmRefineId] = useState<string | null>(null);
   const activeText = useAppStore((s) => s.activeEndpoint);
+  const voiceEndpoint = useAppStore((s) => s.voiceEndpoint);
   const hasTextKey = useAppStore((s) => s.activeEndpointHasApiKey);
   const canRefine = Boolean(activeText && (!activeText.requiresApiKey || hasTextKey));
   const distillAbortRef = useRef<AbortController | null>(null);
@@ -950,10 +1130,24 @@ export default function BookDetailScreen(): React.JSX.Element {
 
   // ---- AI 听书状态（接线 createBookReaderTtsController） ----
   const ttsControllerRef = useRef<BookReaderTtsController | null>(null);
+  const startDeviceNarrationRef = useRef<(paragraphIndex: number) => void>(() => {});
   const [readOptions, setReadOptions] = useState(false);
   const [connectForReading, setConnectForReading] = useState(false);
   const [buffering, setBuffering] = useState(false);
+  const readerFocusedRef = useRef(false);
   const onlineCardRef = useRef<string | null>(null);
+  const onlineNarrationGuardRef = useRef<(() => boolean) | null>(null);
+  const onlineEngineRef = useRef<BookNarrationEngine | typeof OPENAI_REALTIME_TRANSPORT | null>(null);
+  const onlineScopeRef = useRef<BookNarrationScope>('paragraph');
+  const chapterBatchesRef = useRef<ChapterNarrationBatch[] | null>(null);
+  const activeChapterBatchIndexRef = useRef<number>(0);
+  const lastReportedChapterParaRef = useRef<number>(-1);
+  const preferredNarrationEngine = useAppStore(
+    (s) => s.voicePreferences.bookNarrationEngine ?? 'tts_stream'
+  );
+  const preferredNarrationScope = useAppStore(
+    (s) => s.voicePreferences.bookNarrationScope ?? 'chapter'
+  );
   const voiceName = useAppStore(
     s =>
       s.voicePreferences.geminiLiveVoiceId?.trim() ||
@@ -961,6 +1155,7 @@ export default function BookDetailScreen(): React.JSX.Element {
       DEFAULT_FEATURED_LIVE_VOICE
   );
   useFocusEffect(useCallback(() => {
+    readerFocusedRef.current = true;
     const pause = () => ttsControllerRef.current?.pause();
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'background') pause();
@@ -968,6 +1163,7 @@ export default function BookDetailScreen(): React.JSX.Element {
     const onVisibility = () => { if (document.hidden) pause(); };
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
     return () => {
+      readerFocusedRef.current = false;
       subscription.remove();
       distillAbortRef.current?.abort();
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
@@ -978,6 +1174,40 @@ export default function BookDetailScreen(): React.JSX.Element {
   const [audiobookState, setAudiobookState] =
     useState<AudiobookPlaybackState>('idle');
   const [audiobookParagraphIndex, setAudiobookParagraphIndex] = useState(0);
+  const audiobookParagraphIndexRef = useRef(0);
+  audiobookParagraphIndexRef.current = audiobookParagraphIndex;
+  const [audiobookCompleted, setAudiobookCompleted] = useState(false);
+  const [readOptionsMessage, setReadOptionsMessage] = useState<string>('');
+  const [readOptionsResumeIndex, setReadOptionsResumeIndex] = useState<number | null>(null);
+  const [locateSpeakingNonce, setLocateSpeakingNonce] = useState(0);
+  const [webSpeakingOffPage, setWebSpeakingOffPage] = useState(false);
+  const pendingNextSectionStartRef = useRef<{
+    cardId: string;
+    kind: 'online' | 'device';
+    engine?: BookNarrationEngine;
+    scope?: BookNarrationScope;
+  } | null>(null);
+  // 记录阅读器当前可视页的首段索引，点「朗读」时从用户当前看到的页面起读，而非每次跳回章节开头
+  const [visiblePageParagraph, setVisiblePageParagraph] = useState<{
+    cardId: string;
+    index: number;
+  } | null>(null);
+  const visiblePageParagraphRef = useRef<{
+    cardId: string;
+    index: number;
+  } | null>(null);
+  const handleVisibleParagraphChange = useCallback(
+    (cardId: string, paragraphIndex: number) => {
+      if (!Number.isFinite(paragraphIndex) || paragraphIndex < 0) return;
+      const safeIdx = Math.floor(paragraphIndex);
+      const prev = visiblePageParagraphRef.current;
+      if (prev && prev.cardId === cardId && prev.index === safeIdx) return;
+      const next = { cardId, index: safeIdx };
+      visiblePageParagraphRef.current = next;
+      setVisiblePageParagraph(next);
+    },
+    []
+  );
   const alignedInitialAudiobookRate = useMemo<BookReaderTtsRate>(
     () => resolveNearestBookReaderTtsRate(preferredTtsRate),
     [preferredTtsRate]
@@ -1198,6 +1428,8 @@ export default function BookDetailScreen(): React.JSX.Element {
   const lastRecordedSectionKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!book || !activeCard || !activeChapter) return;
+    // 首次定位未完成前绝不把默认首节（第一章）写回持久化阅读进度
+    if (initialPositionedBookIdRef.current !== book.id) return;
 
     const sectionKey = `${book.id}::${activeCard.id}`;
     if (lastRecordedSectionKeyRef.current === sectionKey) return;
@@ -1334,22 +1566,119 @@ export default function BookDetailScreen(): React.JSX.Element {
         activeChapter.cards.every((c) => c.localOnly === true))
   );
 
+  const narrationBookId = book?.id;
+  const narrationCardId = activeCard?.id;
+  const canSendReadingSection = useCallback(() => {
+    if (!readerFocusedRef.current || AppState.currentState === 'background' ||
+        (typeof document !== 'undefined' && document.hidden)) return false;
+    const current = latestPositionContextRef.current;
+    if (!narrationBookId || !narrationCardId || current?.bookId !== narrationBookId ||
+        current.cardId !== narrationCardId) return false;
+    const latestBook = useAppStore.getState().getBookById(narrationBookId);
+    const latestSection = latestBook?.chapters
+      .find((chapter) => chapter.chapterIndex === current.chapterIndex)
+      ?.cards.find((card) => card.id === narrationCardId);
+    return latestBook?.privacyScope !== 'all_local' && !!activeCard && !!latestSection &&
+      latestSection.localOnly !== true && hasSameReadingSource(latestSection, activeCard);
+  }, [narrationBookId, narrationCardId, activeCard]);
+
+  const beforeSendOnline = useCallback(async () => {
+    if (!activeCard || !canSendReadingSection()) return false;
+    const latest = await getAppRuntime().repository.knowledgeRepo.getItem(activeCard.id);
+    return !!latest && latest.localOnly !== true && hasSameReadingSource(latest, activeCard) &&
+      canSendReadingSection();
+  }, [canSendReadingSection, activeCard]);
+
+  const handleCloseAudiobook = useCallback(() => {
+    autoPlayNextAfterSwitchRef.current = false;
+    pendingNextSectionStartRef.current = null;
+    speakingCardRef.current = null;
+    lastReportedChapterParaRef.current = -1;
+    ttsControllerRef.current?.dispose();
+    ttsControllerRef.current = null;
+    onlineCardRef.current = null;
+    onlineNarrationGuardRef.current = null;
+    onlineEngineRef.current = null;
+    onlineScopeRef.current = 'paragraph';
+    chapterBatchesRef.current = null;
+    setBuffering(false);
+    setAudiobookCompleted(false);
+    setWebSpeakingOffPage(false);
+    setAudiobookOpen(false);
+    setAudiobookState('idle');
+    setAudiobookParagraphIndex(0);
+  }, []);
+
+  useEffect(() => {
+    const checkActiveNarration = () => {
+      if (onlineNarrationGuardRef.current?.() === false) handleCloseAudiobook();
+    };
+    checkActiveNarration();
+    return useAppStore.subscribe((current, previous) => {
+      if (current.bookShelf !== previous.bookShelf || current.voiceEndpoint !== previous.voiceEndpoint ||
+          current.voicePreferences.channel !== previous.voicePreferences.channel ||
+          current.hasVoiceApiKey !== previous.hasVoiceApiKey) checkActiveNarration();
+    });
+  }, [handleCloseAudiobook, narrationBookId, narrationCardId]);
+
   const startSpeakingFromIndex = useCallback(
-    (paragraphs: readonly string[], startIdx: number, rate: AudiobookRate) => {
+    (
+      paragraphs: readonly string[],
+      startIdx: number,
+      rate: AudiobookRate,
+      options?: {
+        chapterBatches?: ChapterNarrationBatch[] | null;
+      }
+    ) => {
       const ctrl = ttsControllerRef.current;
       if (!ctrl || paragraphs.length === 0) return;
 
       const ctx = latestPositionContextRef.current;
+      lastReportedChapterParaRef.current = -1;
+      setAudiobookCompleted(false);
       speakingCardRef.current = ctx
         ? { bookId: ctx.bookId, cardId: ctx.cardId }
         : null;
+      if (onlineNarrationGuardRef.current?.() === false) {
+        handleCloseAudiobook();
+        return;
+      }
+      const latestBook = ctx ? useAppStore.getState().getBookById(ctx.bookId) : null;
+      const latestCard = latestBook?.chapters.find(chapter => chapter.chapterIndex === ctx?.chapterIndex)
+        ?.cards.find(card => card.id === ctx?.cardId);
+      const effectiveLocalOnly = !onlineCardRef.current &&
+        (isCurrentChapterLocalOnly || latestBook?.privacyScope === 'all_local' || latestCard?.localOnly === true);
+      const activeBatches =
+        options?.chapterBatches !== undefined
+          ? options.chapterBatches
+          : chapterBatchesRef.current;
+      const isBatchPlayback = Boolean(activeBatches && activeBatches.length > 0);
+      const playbackTexts = isBatchPlayback
+        ? activeBatches!.map((b) => b.text)
+        : paragraphs;
+      const playbackStartIndex = isBatchPlayback
+        ? Math.max(0, Math.min(startIdx, activeBatches!.length - 1))
+        : startIdx;
 
-      ctrl.startParagraphs(paragraphs, {
-        startIndex: startIdx,
+      ctrl.startParagraphs(playbackTexts, {
+        startIndex: playbackStartIndex,
         rate,
         language: 'zh-CN',
-        requireLocalVoiceOnly: !onlineCardRef.current || onlineCardRef.current !== activeCard?.id || isCurrentChapterLocalOnly,
+        requireLocalVoiceOnly: effectiveLocalOnly,
         onParagraphChange: (idx) => {
+          if (isBatchPlayback && activeBatches) {
+            activeChapterBatchIndexRef.current = idx;
+            const batch = activeBatches[idx];
+            const mappedPara = batch?.startParagraphIndex ?? 0;
+            if (ctx && latestPositionContextRef.current?.cardId === ctx.cardId) {
+              void ctx.saveBookReadingPosition({
+                ...ctx,
+                listeningParagraph: mappedPara,
+              });
+            }
+            setAudiobookParagraphIndex(mappedPara);
+            return;
+          }
           if (ctx && latestPositionContextRef.current?.cardId === ctx.cardId) {
             void ctx.saveBookReadingPosition({ ...ctx, listeningParagraph: idx });
           }
@@ -1361,8 +1690,9 @@ export default function BookDetailScreen(): React.JSX.Element {
         onComplete: () => {
           // 真实读完时机 3：AI 听书朗读完本节最后一段触发 onComplete，标记该节已读
           const finishedSpeaking = speakingCardRef.current;
+          const lastParaIdx = Math.max(0, paragraphs.length - 1);
           if (ctx && latestPositionContextRef.current?.cardId === ctx.cardId) {
-            void ctx.saveBookReadingPosition({ ...ctx, listeningParagraph: 0, markRead: true });
+            void ctx.saveBookReadingPosition({ ...ctx, listeningParagraph: lastParaIdx, markRead: true });
           } else if (finishedSpeaking) {
             void markBookCardRead(
               finishedSpeaking.bookId,
@@ -1373,8 +1703,8 @@ export default function BookDetailScreen(): React.JSX.Element {
           if (onlineCardRef.current || sleepOptionRef.current === 'chapter_end') {
             setAudiobookSleepOption(null);
             setRemainingSleepMinutes(null);
+            setAudiobookCompleted(true);
             showToast('本节已读完', 'success');
-            setAudiobookParagraphIndex(0);
             return;
           }
           const upcoming = nextSectionRef.current;
@@ -1382,13 +1712,41 @@ export default function BookDetailScreen(): React.JSX.Element {
             autoPlayNextAfterSwitchRef.current = true;
             setSelectedCardId(upcoming.card.id);
           } else {
-            setAudiobookParagraphIndex(0);
+            setAudiobookCompleted(true);
             showToast('最后一节已读完', 'success');
           }
         },
         onError: (msg) => {
-          setAudiobookOpen(false);
-          setBuffering(false);
+          const failedOpenAI = onlineEngineRef.current === OPENAI_REALTIME_TRANSPORT;
+          const failedOnlineGoogle = Boolean(onlineCardRef.current) && !failedOpenAI;
+          const failedParagraph = chapterBatchesRef.current
+            ? audiobookParagraphIndexRef.current
+            : ctrl.getSnapshot().currentIndex;
+          handleCloseAudiobook();
+          if (failedOpenAI && ctx) {
+            Alert.alert('OpenAI 朗读已暂停', `${msg}\n\n可从第 ${failedParagraph + 1} 段继续。`, [
+              { text: '取消', style: 'cancel' },
+              {
+                text: '使用设备语音',
+                onPress: () => {
+                  const current = latestPositionContextRef.current;
+                  if (!readerFocusedRef.current || !current || ttsControllerRef.current ||
+                      current.bookId !== ctx.bookId || current.cardId !== ctx.cardId) return;
+                  startDeviceNarrationRef.current(failedParagraph);
+                },
+              },
+            ]);
+            return;
+          }
+          // 在线 Google 朗读出错（如 429 额度不足或连线中断）时，自动带着当前段号重新打开面板，方便用户一键切换引擎或设备朗读
+          if (failedOnlineGoogle && ctx && latestPositionContextRef.current?.cardId === ctx.cardId) {
+            const safeMsg =
+              msg || '在线朗读暂时不可用，可切换「实时极速」或「使用设备语音朗读」。';
+            setReadOptionsMessage(safeMsg);
+            setReadOptionsResumeIndex(failedParagraph);
+            setReadOptions(true);
+            return;
+          }
           showToast(
             msg ||
               (isCurrentChapterLocalOnly
@@ -1399,7 +1757,7 @@ export default function BookDetailScreen(): React.JSX.Element {
         },
       });
     },
-    [activeCard?.id, isCurrentChapterLocalOnly, markBookCardRead, showToast]
+    [activeCard?.id, handleCloseAudiobook, isCurrentChapterLocalOnly, markBookCardRead, showToast]
   );
 
   // 自动续读下一节时在段落更新后无缝启动朗读
@@ -1497,6 +1855,8 @@ export default function BookDetailScreen(): React.JSX.Element {
         markRead: false,
       });
     }
+    setReadOptions(false);
+    setConnectForReading(false);
     ttsControllerRef.current?.stop();
     if (router.canGoBack()) {
       router.back();
@@ -1541,6 +1901,55 @@ export default function BookDetailScreen(): React.JSX.Element {
       scrollOffset: 0,
       markRead: false,
     });
+  };
+
+  // 目录里点击章节或翻越章末：已缓存的直接打开；未缓存的实时单章按需加载（若命中预取缓存则 0ms 秒开）
+  const handleOpenWebnovelChapter = async (chapterIndex: number) => {
+    if (!book || openingWebnovelChapterIndex !== null || loadingMoreWebnovel) return;
+    const target = Math.floor(chapterIndex);
+    if (!Number.isFinite(target) || target < 1) return;
+    const currentBook = useAppStore.getState().getBookById(book.id) ?? book;
+    const existingChapter = currentBook.chapters.find(
+      (chapter) => chapter.chapterIndex === target && chapter.cards.length > 0
+    );
+    if (existingChapter) {
+      setTocOpen(false);
+      handleNavigateToSection({
+        card: existingChapter.cards[0]!,
+        chapter: existingChapter,
+        globalIndex: 0,
+        indexInChapter: 0,
+      });
+      return;
+    }
+    setOpeningWebnovelChapterIndex(target);
+    setWebnovelContinuationError(null);
+    try {
+      const res = await loadMoreWebnovelChapters(book.id, { targetChapterIndex: target });
+      if (!res.ok) {
+        const msg = res.message || '加载该章节失败，请稍后重试。';
+        setWebnovelContinuationError(msg);
+        showToast(msg, 'error');
+        return;
+      }
+      const freshBook = useAppStore.getState().getBookById(book.id);
+      const freshChapter = freshBook?.chapters.find(
+        (chapter) => chapter.chapterIndex === target && chapter.cards.length > 0
+      );
+      if (freshChapter) {
+        setTocOpen(false);
+        handleNavigateToSection({
+          card: freshChapter.cards[0]!,
+          chapter: freshChapter,
+          globalIndex: 0,
+          indexInChapter: 0,
+        });
+      } else {
+        showToast(res.message || `第 ${target} 章暂未加载成功，请稍后重试。`, 'info');
+      }
+    } finally {
+      setOpeningWebnovelChapterIndex(null);
+    }
   };
 
   const openBookSearch = () => {
@@ -1651,42 +2060,298 @@ export default function BookDetailScreen(): React.JSX.Element {
       return;
     }
     setTypographyOpen(false);
+    setReadOptionsMessage('');
+    setReadOptionsResumeIndex(null);
     setReadOptions(true);
   };
 
-  const startListening = (kind: 'google' | 'device', index: number) => {
-    if (!activeCard || (kind === 'google' && isCurrentChapterLocalOnly)) return;
+  const openNarrationSetup = () => {
     setReadOptions(false);
+    setReadOptionsMessage('');
+    setReadOptionsResumeIndex(null);
+    const endpoint = useAppStore.getState().voiceEndpoint;
+    if ((Platform.OS === 'web' || Platform.OS === 'android') && !endpoint) {
+      router.push({ pathname: '/settings', params: { section: 'voice' } });
+      return;
+    }
+    setConnectForReading(true);
+  };
+
+  const startListening = (
+    kind: 'online' | 'device',
+    index: number,
+    options?: {
+      engine?: BookNarrationEngine;
+      scope?: BookNarrationScope;
+    }
+  ) => {
+    if (!activeCard || !readerFocusedRef.current) return;
+    const isOnline = kind === 'online';
+    const state = useAppStore.getState();
+    const endpoint = isOnline ? state.voiceEndpoint : null;
+    const usesOpenAI = endpoint?.providerId === OPENAI_REALTIME_PROVIDER_ID;
+    const chosenEngine: BookNarrationEngine =
+      options?.engine ?? preferredNarrationEngine;
+    const chosenScope: BookNarrationScope =
+      isOnline ? (options?.scope ?? preferredNarrationScope) : 'paragraph';
+    const channel = state.voicePreferences.channel ?? 'auto';
+    if (isOnline) {
+      if (!canSendReadingSection()) {
+        showToast(NARRATION_PRIVATE, 'warning');
+        return;
+      }
+      const ready = endpoint && state.hasVoiceApiKey && (
+        usesOpenAI
+          ? (Platform.OS === 'web' || Platform.OS === 'android') &&
+            (channel === 'auto' || channel === OPENAI_REALTIME_TRANSPORT) &&
+            !openAIRealtimeEndpointIssue(endpoint)
+          : chosenEngine === 'live_realtime'
+            ? !liveDestination(endpoint.baseUrl, endpoint.wsBaseUrl).issue
+            : isGoogleVoiceEndpoint(endpoint)
+      );
+      if (!ready) {
+        showToast('语音服务设置已变化，请重新选择朗读方式。', 'warning');
+        return;
+      }
+      primeNarrationAudio();
+    }
+    const batches = isOnline && chosenScope === 'chapter'
+      ? buildChapterNarrationBatches(
+          readableParagraphs,
+          index,
+          chosenEngine === 'live_realtime' ? 1200 : CHAPTER_NARRATION_MAX_CHARS
+        )
+      : null;
+
+    setReadOptions(false);
+    setReadOptionsMessage('');
+    setReadOptionsResumeIndex(null);
+    setAudiobookCompleted(false);
+    setWebSpeakingOffPage(false);
     setSearchHit(null);
     following.manualCard.current = undefined;
     ttsControllerRef.current?.dispose();
-    onlineCardRef.current = kind === 'google' ? activeCard.id : null;
-    const online = kind === 'google' ? createGoogleReader({
-      voice: voiceName,
-      request: part => requestNarration(getAppRuntime(), part),
-      onBuffering: setBuffering,
-    }) : undefined;
+    const isStillAuthorized = () => {
+      const current = useAppStore.getState();
+      return current.hasVoiceApiKey && current.voiceEndpoint?.id === endpoint?.id &&
+        current.voiceEndpoint?.updatedAt === endpoint?.updatedAt &&
+        (current.voicePreferences.channel ?? 'auto') === channel &&
+        canSendReadingSection();
+    };
+    const beforeSend = async () => isStillAuthorized() && await beforeSendOnline() && isStillAuthorized();
+    onlineNarrationGuardRef.current = isOnline ? isStillAuthorized : null;
+    onlineCardRef.current = isOnline ? activeCard.id : null;
+    onlineEngineRef.current = isOnline ? chosenEngine : null;
+    onlineScopeRef.current = chosenScope;
+    chapterBatchesRef.current = batches && batches.length > 0 ? batches : null;
+    activeChapterBatchIndexRef.current = 0;
+    lastReportedChapterParaRef.current = -1;
+    const handleChapterPlaybackProgress = (info: {
+      playedSec: number;
+      receivedSec: number;
+      streamDone: boolean;
+    }) => {
+      // 若已切节或朗读已关闭，忽略旧流的延迟进度回调
+      if (
+        onlineCardRef.current !== activeCard.id ||
+        latestPositionContextRef.current?.cardId !== activeCard.id
+      ) {
+        return;
+      }
+      const activeBatches = chapterBatchesRef.current;
+      if (!activeBatches || activeBatches.length === 0) return;
+      const curBatch = activeBatches[activeChapterBatchIndexRef.current];
+      if (!curBatch) return;
+      const nextPara = resolveChapterBatchParagraphIndex(
+        curBatch,
+        info.playedSec,
+        info.receivedSec,
+        info.streamDone
+      );
+      if (nextPara === lastReportedChapterParaRef.current) return;
+      lastReportedChapterParaRef.current = nextPara;
+      setAudiobookParagraphIndex(nextPara);
+      const ctx = latestPositionContextRef.current;
+      if (ctx && ctx.cardId === activeCard.id) {
+        void ctx.saveBookReadingPosition({
+          ...ctx,
+          listeningParagraph: nextPara,
+        });
+      }
+    };
+    const approvedFetch: typeof fetch = async (input, init) => {
+      if (!(await beforeSend())) throw new Error(NARRATION_PRIVATE);
+      return fetch(input, init);
+    };
+    const online = endpoint
+      ? usesOpenAI
+        ? chosenEngine === 'live_realtime'
+          ? createOpenAILiveBookReader({
+              access: getAppRuntime(),
+              expectedEndpointId: endpoint.id,
+              mode: chosenScope,
+              beforeSend,
+              onBuffering: setBuffering,
+              onPlaybackProgress:
+                chosenScope === 'chapter' ? handleChapterPlaybackProgress : undefined,
+            })
+          : createOpenAIStreamBookReader({
+              access: getAppRuntime(),
+              expectedEndpointId: endpoint.id,
+              mode: chosenScope,
+              beforeSend,
+              onBuffering: setBuffering,
+              onPlaybackProgress:
+                chosenScope === 'chapter' ? handleChapterPlaybackProgress : undefined,
+            })
+        : chosenEngine === 'live_realtime'
+          ? createLiveBookReader({
+              access: getAppRuntime(),
+              voice: voiceName,
+              mode: chosenScope,
+              expectedEndpointId: endpoint.id,
+              beforeSend,
+              onBuffering: setBuffering,
+              onPlaybackProgress:
+                chosenScope === 'chapter' ? handleChapterPlaybackProgress : undefined,
+            })
+          : createGoogleReader({
+              voice: voiceName,
+              mode: chosenScope,
+              request: (part) => requestNarration(getAppRuntime(), part, approvedFetch),
+              stream: (part, onChunk, streamOpts) =>
+                streamNarration(getAppRuntime(), part, onChunk, approvedFetch, streamOpts),
+              onBuffering: setBuffering,
+              onPlaybackProgress:
+                chosenScope === 'chapter' ? handleChapterPlaybackProgress : undefined,
+            })
+      : undefined;
     ttsControllerRef.current = createBookReaderTtsController({ backend: online });
     setAudiobookOpen(true);
     setAudiobookSleepOption(null);
     sleepOptionRef.current = null;
     setAudiobookParagraphIndex(index);
-    startSpeakingFromIndex(readableParagraphs, index, audiobookRate);
+    startSpeakingFromIndex(
+      readableParagraphs,
+      chapterBatchesRef.current ? 0 : index,
+      audiobookRate,
+      {
+        chapterBatches: chapterBatchesRef.current,
+      }
+    );
+  };
+  startDeviceNarrationRef.current = index => startListening('device', index);
+  const startListeningRef = useRef(startListening);
+  startListeningRef.current = startListening;
+
+  // 用户在「本节已读完」点击「读下一节」并完成切节后，按用户刚才的选择在已授权章节启动续播
+  useEffect(() => {
+    const pending = pendingNextSectionStartRef.current;
+    if (!pending || !activeCard || activeCard.id !== pending.cardId) return;
+    if (readableParagraphs.length === 0) return;
+    pendingNextSectionStartRef.current = null;
+    startListeningRef.current(pending.kind, 0, {
+      engine: pending.engine,
+      scope: pending.scope,
+    });
+  }, [activeCard?.id, readableParagraphs.length]);
+
+  const handleContinueNextSectionFromAudiobook = () => {
+    const upcoming = nextSectionRef.current;
+    if (!upcoming || !book) return;
+    const wasOnline = Boolean(onlineCardRef.current);
+    const prevEngine =
+      onlineEngineRef.current && onlineEngineRef.current !== OPENAI_REALTIME_TRANSPORT
+        ? onlineEngineRef.current
+        : undefined;
+    const prevScope = onlineScopeRef.current;
+    const nextIsLocalOnly =
+      book.privacyScope === 'all_local' || upcoming.card.localOnly === true;
+
+    handleNavigateToSection(upcoming, { markPreviousRead: true });
+    if (wasOnline && nextIsLocalOnly) {
+      // 下一节为仅本机保护时绝不越权发送在线请求，自动弹出朗读面板由用户确认
+      setReadOptionsMessage('');
+      setReadOptionsResumeIndex(0);
+      setReadOptions(true);
+      return;
+    }
+    if (wasOnline) {
+      primeNarrationAudio();
+      pendingNextSectionStartRef.current = {
+        cardId: upcoming.card.id,
+        kind: 'online',
+        engine: prevEngine,
+        scope: prevScope,
+      };
+      return;
+    }
+    pendingNextSectionStartRef.current = {
+      cardId: upcoming.card.id,
+      kind: 'device',
+    };
+  };
+
+  const handleLocateSpeakingParagraphWeb = useCallback(() => {
+    setWebSpeakingOffPage(false);
+    setLocateSpeakingNonce((n) => n + 1);
+  }, []);
+
+  const handleUnlockSectionForReading = async (): Promise<boolean> => {
+    if (!activeCard || togglingLocalOnly) return false;
+    setTogglingLocalOnly(true);
+    try {
+      await setKnowledgeLocalOnly(activeCard.id, false);
+      setUnlockSectionId(null);
+      return true;
+    } catch {
+      showToast('本节的权限没有更新，请稍后再试。', 'error');
+      return false;
+    } finally {
+      setTogglingLocalOnly(false);
+    }
+  };
+
+  const handleUnlockBookForReading = async (): Promise<boolean> => {
+    if (!book || togglingLocalOnly) return false;
+    setTogglingLocalOnly(true);
+    try {
+      await setBookLocalOnly(book.id, false);
+      setUnlockSectionId(null);
+      showToast('已允许本书使用在线 AI 朗读', 'success');
+      return true;
+    } catch {
+      showToast('本书的权限没有更新，请稍后再试。', 'error');
+      return false;
+    } finally {
+      setTogglingLocalOnly(false);
+    }
   };
 
   const handleAudiobookTogglePlay = () => {
     const ctrl = ttsControllerRef.current;
     if (!ctrl || readableParagraphs.length === 0) return;
+    if (onlineNarrationGuardRef.current?.() === false) {
+      handleCloseAudiobook();
+      return;
+    }
     if (audiobookState === 'playing') {
       ctrl.pause();
     } else if (audiobookState === 'paused') {
+      if (onlineCardRef.current) primeNarrationAudio();
       ctrl.resume();
     } else {
-      startSpeakingFromIndex(
-        readableParagraphs,
-        audiobookParagraphIndex,
-        audiobookRate
-      );
+      if (onlineCardRef.current) primeNarrationAudio();
+      const targetStart = audiobookCompleted ? 0 : audiobookParagraphIndex;
+      setAudiobookCompleted(false);
+      if (chapterBatchesRef.current) {
+        handleAudiobookJumpToParagraph(targetStart);
+        return;
+      }
+      setAudiobookParagraphIndex(targetStart);
+      startSpeakingFromIndex(readableParagraphs, targetStart, audiobookRate, {
+        chapterBatches: null,
+      });
     }
   };
 
@@ -1716,20 +2381,54 @@ export default function BookDetailScreen(): React.JSX.Element {
       0,
       Math.min(readableParagraphs.length - 1, audiobookParagraphIndex + delta)
     );
+    if (nextIdx === audiobookParagraphIndex && audiobookState === 'playing') {
+      return;
+    }
+    if (chapterBatchesRef.current) {
+      handleAudiobookJumpToParagraph(nextIdx);
+      return;
+    }
+    if (onlineCardRef.current) {
+      primeNarrationAudio();
+    }
+    setAudiobookCompleted(false);
     following.restore();
     setAudiobookParagraphIndex(nextIdx);
-    startSpeakingFromIndex(readableParagraphs, nextIdx, audiobookRate);
+    startSpeakingFromIndex(readableParagraphs, nextIdx, audiobookRate, {
+      chapterBatches: null,
+    });
   };
 
-  const handleCloseAudiobook = () => {
-    autoPlayNextAfterSwitchRef.current = false;
-    ttsControllerRef.current?.dispose();
-    ttsControllerRef.current = null;
-    onlineCardRef.current = null;
-    setBuffering(false);
-    setAudiobookOpen(false);
-    setAudiobookState('idle');
-    setAudiobookParagraphIndex(0);
+  const handleAudiobookJumpToParagraph = (targetIndex: number) => {
+    if (!audiobookOpen || readableParagraphs.length === 0) return;
+    const nextIdx = Math.max(
+      0,
+      Math.min(readableParagraphs.length - 1, Math.floor(targetIndex))
+    );
+    if (nextIdx === audiobookParagraphIndex && audiobookState === 'playing') {
+      return;
+    }
+    if (onlineCardRef.current) {
+      primeNarrationAudio();
+    }
+    following.restore();
+    setAudiobookParagraphIndex(nextIdx);
+    if (chapterBatchesRef.current) {
+      const nextBatches = buildChapterNarrationBatches(
+        readableParagraphs,
+        nextIdx,
+        onlineEngineRef.current === 'tts_stream' ? CHAPTER_NARRATION_MAX_CHARS : 1200
+      );
+      chapterBatchesRef.current = nextBatches.length > 0 ? nextBatches : null;
+      activeChapterBatchIndexRef.current = 0;
+      startSpeakingFromIndex(readableParagraphs, 0, audiobookRate, {
+        chapterBatches: chapterBatchesRef.current,
+      });
+      return;
+    }
+    startSpeakingFromIndex(readableParagraphs, nextIdx, audiobookRate, {
+      chapterBatches: null,
+    });
   };
 
   // ---- 划词 / 选段问 AI 逻辑（严格锁定不可变 askAiSource，零漂移零越权） ----
@@ -2329,6 +3028,13 @@ export default function BookDetailScreen(): React.JSX.Element {
   const handleSyncSectionFromEngine = useCallback(
     (section: WeReadFlatSection, markPreviousCardId?: string | null) => {
       if (!book) return;
+      // 若用户在朗读期间手动翻越到了别的章节，干净停止旧章节朗读，避免旧音频与新章节互相拉扯
+      if (
+        speakingCardRef.current &&
+        speakingCardRef.current.cardId !== section.card.id
+      ) {
+        handleCloseAudiobook();
+      }
       if (markPreviousCardId) {
         void markBookCardRead(book.id, markPreviousCardId);
       }
@@ -2342,7 +3048,7 @@ export default function BookDetailScreen(): React.JSX.Element {
         markRead: false,
       });
     },
-    [book, markBookCardRead, saveBookReadingPosition]
+    [book, handleCloseAudiobook, markBookCardRead, saveBookReadingPosition]
   );
 
   const handleSaveHighlightNoteFromEngine = useCallback(
@@ -2734,6 +3440,15 @@ export default function BookDetailScreen(): React.JSX.Element {
     100, (activeGlobalIndex + scrollWireRatio) / Math.max(1, flatSections.length) * 100
   ));
   const chapterLine = formatChapterHeading(activeChapter);
+  const playingOpenAI = onlineEngineRef.current === OPENAI_REALTIME_TRANSPORT;
+  const playingLive = onlineEngineRef.current === 'live_realtime';
+  const playingChapter = onlineScopeRef.current === 'chapter';
+  const audiobookSource = playingOpenAI ? 'OpenAI 朗读' : onlineCardRef.current
+    ? `AI ${playingChapter ? '整章' : ''}${playingLive ? '实时' : '流式'}`
+    : '本机';
+  const audiobookTitle = buffering
+    ? (playingOpenAI ? '正在生成 OpenAI 语音…' : playingLive ? '正在连线实时语音…' : '正在连接流式朗读…')
+    : `${audiobookSource} · ${activeCard.title}`;
   const titleMatchesChapter = normalizeHeadingForCompare(activeCard.title.split(/\s*·\s*第\s*\d+\s*\//)[0] ?? '')
     === normalizeHeadingForCompare(activeChapter.chapterTitle);
   const webSerifDataSet = Platform.OS === 'web' ? { dawnSerif: '1' } : undefined;
@@ -2762,6 +3477,170 @@ export default function BookDetailScreen(): React.JSX.Element {
       : paperTheme === 'sepia'
         ? '#2A2218'
         : '#1B2622';
+
+  const renderTocChapterEntries = () =>
+    webnovelTocEntries.map((entry) => {
+      if (entry.kind === 'pending') {
+        const isOpening = openingWebnovelChapterIndex === entry.index;
+        const busy =
+          openingWebnovelChapterIndex !== null ||
+          Boolean(webnovelContinuationProp?.loading);
+        return (
+          <Pressable
+            key={`toc-pending-${entry.index}`}
+            disabled={busy}
+            onPress={() => void handleOpenWebnovelChapter(entry.index)}
+            accessibilityRole="button"
+            accessibilityLabel={`第 ${entry.index} 章 ${entry.title}，未加载，点击加载`}
+            style={({ pressed }) => [
+              styles.tocRow,
+              { opacity: busy ? 0.6 : pressed ? 0.78 : 0.9 },
+            ]}
+          >
+            <Text style={[styles.tocRowNum, { color: palette.textMuted }]}>
+              {String(entry.index).padStart(2, '0')}
+            </Text>
+            <View style={styles.tocRowCopy}>
+              <View style={styles.tocRowTitleLine}>
+                <Text
+                  style={[
+                    styles.tocRowTitle,
+                    { color: palette.textSecondary, fontWeight: '500' },
+                  ]}
+                  numberOfLines={2}
+                >
+                  {entry.title}
+                </Text>
+              </View>
+            </View>
+            <View style={styles.tocRowRight}>
+              <Text style={[styles.tocReadTag, { color: palette.textMuted }]}>
+                {isOpening ? '加载中…' : '在线'}
+              </Text>
+            </View>
+          </Pressable>
+        );
+      }
+
+      const chapter = entry.chapter;
+      return (
+        <View
+          key={chapter.chapterId}
+          style={[
+            styles.tocChapterGroup,
+            { borderBottomColor: palette.divider },
+          ]}
+        >
+          <View style={styles.tocChapterHead}>
+            <Text
+              style={[
+                styles.tocChapterTitle,
+                { color: palette.textPrimary, fontFamily: titleSerifFont },
+              ]}
+            >
+              {formatChapterHeading(chapter)}
+            </Text>
+            <Text
+              style={[styles.tocChapterMeta, { color: palette.textMuted }]}
+            >
+              已读 {chapter.readCardsCount}/{chapter.totalCount}
+            </Text>
+          </View>
+
+          {chapter.cards.map((card, idx) => {
+            const isCurrent = activeCard.id === card.id;
+            const isBookmarked = bookmarkedCardIdSet.has(card.id);
+            const isRead = completedCardIdSet.has(card.id);
+            const targetSection = flatSections.find(
+              (sec) => sec.card.id === card.id
+            );
+
+            return (
+              <Pressable
+                key={card.id}
+                onPress={() => {
+                  if (targetSection) {
+                    handleNavigateToSection(targetSection);
+                  }
+                }}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isCurrent }}
+                style={({ pressed }) => [
+                  styles.tocRow,
+                  isCurrent && {
+                    backgroundColor: palette.accentSoft,
+                    borderColor: palette.accentBorder,
+                    borderWidth: 1,
+                  },
+                  pressed && !isCurrent && {
+                    backgroundColor: palette.surfaceSoft,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.tocRowNum,
+                    {
+                      color: isCurrent ? palette.accent : palette.textMuted,
+                    },
+                  ]}
+                >
+                  {String(idx + 1).padStart(2, '0')}
+                </Text>
+
+                <View style={styles.tocRowCopy}>
+                  <View style={styles.tocRowTitleLine}>
+                    <Text
+                      style={[
+                        styles.tocRowTitle,
+                        {
+                          color: isCurrent
+                            ? palette.accent
+                            : palette.textPrimary,
+                          fontWeight: isCurrent ? '700' : '500',
+                        },
+                      ]}
+                      numberOfLines={2}
+                    >
+                      {card.title}
+                    </Text>
+                    {isBookmarked ? (
+                      <BookmarkIcon size={13} filled color={palette.warm} />
+                    ) : null}
+                    {card.localOnly ? (
+                      <LockIcon size={11} color={palette.accent} />
+                    ) : null}
+                  </View>
+                </View>
+
+                <View style={styles.tocRowRight}>
+                  {isCurrent ? (
+                    <Text
+                      style={[
+                        styles.tocCurrentTag,
+                        { color: palette.accent },
+                      ]}
+                    >
+                      在读
+                    </Text>
+                  ) : isRead ? (
+                    <Text
+                      style={[styles.tocReadTag, { color: palette.textMuted }]}
+                    >
+                      已读
+                    </Text>
+                  ) : null}
+                  <ChevronIcon
+                    size={13}
+                    color={isCurrent ? palette.accent : palette.textMuted}
+                  />
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+      );
+    });
 
   return (
     <SafeAreaView
@@ -2845,6 +3724,16 @@ export default function BookDetailScreen(): React.JSX.Element {
             audiobookOpen={audiobookOpen}
             audiobookParagraphIndex={audiobookParagraphIndex}
             audiobookSpeaking={audiobookState === 'playing' || audiobookState === 'paused'}
+            locateSpeakingNonce={locateSpeakingNonce}
+            modalOpen={Boolean(
+              readOptions ||
+                connectForReading ||
+                searchOpen ||
+                askAiVisible ||
+                unlockSectionId ||
+                confirmRefineId ||
+                editingNote
+            )}
             searchLocate={
               activeBookSearch
                 ? {
@@ -2862,6 +3751,8 @@ export default function BookDetailScreen(): React.JSX.Element {
             onBack={handleBack}
             onNavigateSection={handleNavigateToSection}
             onSyncSectionFromEngine={handleSyncSectionFromEngine}
+            onVisibleParagraphChange={handleVisibleParagraphChange}
+            onSpeakingVisibilityChange={(inView) => setWebSpeakingOffPage(!inView)}
             onSetFontSize={(sz) => void setReaderFontSize(sz)}
             onSetLineHeight={(lh) => void setReaderLineHeight(lh)}
             onSetFontFamily={(ff) => void setReaderFontFamily(ff)}
@@ -2871,6 +3762,7 @@ export default function BookDetailScreen(): React.JSX.Element {
             onStepSearchHit={stepSearchHit}
             onClearSearchLocate={() => setSearchHit(null)}
             onToggleAudiobook={handleToggleAudiobook}
+            onJumpToAudiobookParagraph={handleAudiobookJumpToParagraph}
             onAskAi={(passage, paraIdx) => openAskAiForCurrentCard(passage, paraIdx)}
             onPractice={(passage, paraIdx) =>
               void handlePracticeSection(
@@ -2898,35 +3790,67 @@ export default function BookDetailScreen(): React.JSX.Element {
             onOpenQuiz={handleOpenQuizForSection}
             onMarkSectionRead={() => void handleMarkCurrentSectionRead()}
             onShowToast={(msg, type) => showToast(msg, type ?? 'info')}
+            webnovelContinuation={webnovelContinuationProp}
+            webnovelDirectory={webnovelDirectory}
+            webnovelPendingChapterIndex={openingWebnovelChapterIndex}
+            onOpenWebnovelChapter={(chapterIndex) => void handleOpenWebnovelChapter(chapterIndex)}
           />
 
           {readOptions && readableParagraphs.length ? (
             <RecitationSheet
-              key={activeCard.id}
+              key={`${activeCard.id}::${readOptionsResumeIndex ?? 'cur'}::${readOptionsMessage ? 'err' : 'ok'}`}
               paragraphs={readableParagraphs}
               night={readerNightMode}
               localOnly={isCurrentChapterLocalOnly}
-              fromSearch={!!located}
+              canUnlockBook={flatSections.length > 1}
+              onUnlockSection={handleUnlockSectionForReading}
+              onUnlockBook={handleUnlockBookForReading}
+              beforeSendOnline={beforeSendOnline}
+              initialMessage={readOptionsMessage || undefined}
+              fromSearch={!!located && readOptionsResumeIndex === null}
+              fromCurrentPage={
+                !located &&
+                readOptionsResumeIndex === null &&
+                visiblePageParagraph?.cardId === activeCard.id
+              }
               startAt={
+                readOptionsResumeIndex ??
                 located?.index ??
+                (visiblePageParagraph?.cardId === activeCard.id
+                  ? visiblePageParagraph.index
+                  : undefined) ??
                 (savedBookProgress?.cardId === activeCard.id
                   ? savedBookProgress.listeningParagraph ?? 0
                   : 0)
               }
               onListen={startListening}
-              onClose={() => setReadOptions(false)}
+              onClose={() => {
+                setReadOptions(false);
+                setReadOptionsMessage('');
+                setReadOptionsResumeIndex(null);
+              }}
               onRecite={(text, index) => {
                 setReadOptions(false);
                 void handlePracticeSection(text, undefined, { index, recite: true });
               }}
-              onConnect={() => {
-                setReadOptions(false);
-                setConnectForReading(true);
-              }}
+              onConnect={openNarrationSetup}
             />
           ) : null}
           <GeminiSetupSheet
-            visible={connectForReading}
+            visible={connectForReading && voiceEndpoint?.providerId !== OPENAI_REALTIME_PROVIDER_ID}
+            night={readerNightMode}
+            onClose={() => setConnectForReading(false)}
+            onSaved={() => {
+              setConnectForReading(false);
+              setReadOptions(true);
+            }}
+            onAdvanced={() => {
+              setConnectForReading(false);
+              router.push('/settings');
+            }}
+          />
+          <OpenAISetupSheet
+            visible={connectForReading && voiceEndpoint?.providerId === OPENAI_REALTIME_PROVIDER_ID}
             night={readerNightMode}
             onClose={() => setConnectForReading(false)}
             onSaved={() => {
@@ -2943,25 +3867,33 @@ export default function BookDetailScreen(): React.JSX.Element {
               pointerEvents="box-none"
               style={[
                 styles.audiobookFloatWrap,
-                { bottom: 56, zIndex: 62, paddingHorizontal: isWide ? 24 : 12 },
+                {
+                  bottom: width >= 900 ? 62 : 34,
+                  zIndex: 62,
+                  paddingHorizontal: isWide ? 24 : 12,
+                },
               ]}
             >
               <AudiobookBar
                 visible={audiobookOpen}
                 nightMode={readerNightMode}
                 playbackState={audiobookState}
-                chapterTitle={
-                  buffering
-                    ? '正在生成朗读…'
-                    : `${onlineCardRef.current ? 'AI' : '本机'} · ${activeCard.title}`
-                }
+                chapterTitle={audiobookTitle}
                 currentParagraphIndex={audiobookParagraphIndex}
                 totalParagraphs={readableParagraphs.length}
+                progressLabel={
+                  playingChapter
+                    ? `整章 · 第 ${audiobookParagraphIndex + 1} / ${readableParagraphs.length} 段`
+                    : undefined
+                }
+                buffering={buffering}
+                sectionCompleted={audiobookCompleted}
+                onNextSection={nextSection ? handleContinueNextSectionFromAudiobook : undefined}
                 rate={audiobookRate}
                 sleepOption={audiobookSleepOption}
                 remainingSleepMinutes={remainingSleepMinutes}
-                onLocate={undefined}
-                freeScroll={false}
+                onLocate={audiobookState !== 'idle' ? handleLocateSpeakingParagraphWeb : undefined}
+                freeScroll={webSpeakingOffPage}
                 onTogglePlay={handleAudiobookTogglePlay}
                 onCycleRate={handleAudiobookCycleRate}
                 onCycleSleep={handleAudiobookCycleSleep}
@@ -3404,12 +4336,25 @@ export default function BookDetailScreen(): React.JSX.Element {
                       <View>{paraTextNode}</View>
                     ) : (
                       <Pressable
-                        onPress={handleNativeParagraphTap}
+                        onPress={() => {
+                          if (
+                            audiobookOpen &&
+                            (idx !== audiobookParagraphIndex || audiobookState !== 'playing')
+                          ) {
+                            handleAudiobookJumpToParagraph(idx);
+                            return;
+                          }
+                          handleNativeParagraphTap();
+                        }}
                         onLongPress={() =>
                           handleSelectParagraphForAi(paraObj.text, idx)
                         }
                         delayLongPress={320}
-                        accessibilityLabel={`第 ${idx + 1} 段：轻点进入沉浸，长按划选提问或存笔记`}
+                        accessibilityLabel={
+                          audiobookOpen
+                            ? `第 ${idx + 1} 段：轻点从本段开始朗读，长按划选提问或存笔记`
+                            : `第 ${idx + 1} 段：轻点进入沉浸，长按划选提问或存笔记`
+                        }
                       >
                         {paraTextNode}
                       </Pressable>
@@ -3832,12 +4777,53 @@ export default function BookDetailScreen(): React.JSX.Element {
             </View>
           ) : null}
 
-          {/* 6. 翻页导航：上一节 / 下一节（仅点击「下一节」时标记刚离开的上一节已读） */}
+          {/* 6. 翻页导航：上一节 / 下一节（在线网文支持按章实时加载） */}
+          {(nextUnloadedWebnovelChapter || (webnovelContinuationProp && !nextSection)) ? (
+            <Pressable
+              disabled={Boolean(openingWebnovelChapterIndex) || Boolean(webnovelContinuationProp?.loading)}
+              onPress={() => {
+                if (nextUnloadedWebnovelChapter) {
+                  void handleOpenWebnovelChapter(nextUnloadedWebnovelChapter.index);
+                } else {
+                  webnovelContinuationProp?.onLoadMore();
+                }
+              }}
+              accessibilityRole="button"
+              style={({ pressed }) => ({
+                marginBottom: 12,
+                paddingVertical: 12,
+                paddingHorizontal: 16,
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: palette.accentBorder,
+                backgroundColor: palette.accentSoft,
+                alignItems: 'center',
+                opacity:
+                  openingWebnovelChapterIndex || webnovelContinuationProp?.loading
+                    ? 0.65
+                    : pressed
+                      ? 0.82
+                      : 1,
+              })}
+            >
+              <Text style={{ fontSize: 13.5, fontWeight: '700', color: palette.accent }}>
+                {openingWebnovelChapterIndex
+                  ? `正在加载第 ${openingWebnovelChapterIndex} 章…`
+                  : webnovelContinuationProp?.loading
+                    ? '正在加载下一章…'
+                    : nextUnloadedWebnovelChapter
+                      ? `下一章：${nextUnloadedWebnovelChapter.title}`
+                      : '加载下一章'}
+              </Text>
+            </Pressable>
+          ) : null}
           <View style={styles.pagerRow}>
             <Pressable
-              disabled={!prevSection}
+              disabled={!prevSection && !prevUnloadedWebnovelChapter}
               onPress={() => {
-                if (prevSection) {
+                if (prevUnloadedWebnovelChapter) {
+                  void handleOpenWebnovelChapter(prevUnloadedWebnovelChapter.index);
+                } else if (prevSection) {
                   handleNavigateToSection(prevSection, {
                     markPreviousRead: false,
                   });
@@ -3845,22 +4831,34 @@ export default function BookDetailScreen(): React.JSX.Element {
               }}
               accessibilityRole="button"
               accessibilityLabel="上一节"
-              accessibilityState={{ disabled: !prevSection }}
+              accessibilityState={{ disabled: !prevSection && !prevUnloadedWebnovelChapter }}
               style={({ pressed }) => [
                 styles.pagerBtn,
                 {
                   backgroundColor: palette.surfaceBg,
                   borderColor: palette.border,
-                  opacity: !prevSection ? 0.42 : pressed ? 0.78 : 1,
+                  opacity:
+                    !prevSection && !prevUnloadedWebnovelChapter
+                      ? 0.42
+                      : pressed
+                        ? 0.78
+                        : 1,
                 },
               ]}
             >
               <Text
                 style={[styles.pagerBtnLabel, { color: palette.textPrimary }]}
               >
-                ‹ 上一节
+                {prevUnloadedWebnovelChapter ? '‹ 上一章' : '‹ 上一节'}
               </Text>
-              {prevSection ? (
+              {prevUnloadedWebnovelChapter ? (
+                <Text
+                  style={[styles.pagerBtnSub, { color: palette.textMuted }]}
+                  numberOfLines={1}
+                >
+                  {prevUnloadedWebnovelChapter.title}
+                </Text>
+              ) : prevSection ? (
                 <Text
                   style={[styles.pagerBtnSub, { color: palette.textMuted }]}
                   numberOfLines={1}
@@ -3871,9 +4869,11 @@ export default function BookDetailScreen(): React.JSX.Element {
             </Pressable>
 
             <Pressable
-              disabled={!nextSection}
+              disabled={!nextSection && !nextUnloadedWebnovelChapter}
               onPress={() => {
-                if (nextSection) {
+                if (nextUnloadedWebnovelChapter) {
+                  void handleOpenWebnovelChapter(nextUnloadedWebnovelChapter.index);
+                } else if (nextSection) {
                   handleNavigateToSection(nextSection, {
                     markPreviousRead: true,
                   });
@@ -3881,23 +4881,35 @@ export default function BookDetailScreen(): React.JSX.Element {
               }}
               accessibilityRole="button"
               accessibilityLabel="下一节"
-              accessibilityState={{ disabled: !nextSection }}
+              accessibilityState={{ disabled: !nextSection && !nextUnloadedWebnovelChapter }}
               style={({ pressed }) => [
                 styles.pagerBtn,
                 styles.pagerBtnRight,
                 {
                   backgroundColor: palette.surfaceBg,
                   borderColor: palette.border,
-                  opacity: !nextSection ? 0.42 : pressed ? 0.78 : 1,
+                  opacity:
+                    !nextSection && !nextUnloadedWebnovelChapter
+                      ? 0.42
+                      : pressed
+                        ? 0.78
+                        : 1,
                 },
               ]}
             >
               <Text
                 style={[styles.pagerBtnLabel, { color: palette.textPrimary }]}
               >
-                下一节 ›
+                {nextUnloadedWebnovelChapter ? '下一章 ›' : '下一节 ›'}
               </Text>
-              {nextSection ? (
+              {nextUnloadedWebnovelChapter ? (
+                <Text
+                  style={[styles.pagerBtnSub, { color: palette.textMuted }]}
+                  numberOfLines={1}
+                >
+                  {nextUnloadedWebnovelChapter.title}
+                </Text>
+              ) : nextSection ? (
                 <Text
                   style={[styles.pagerBtnSub, { color: palette.textMuted }]}
                   numberOfLines={1}
@@ -4115,18 +5127,47 @@ export default function BookDetailScreen(): React.JSX.Element {
 
       {/* 8. 底部悬浮 AI 听书控制条（位于 5AC1 底栏上方） */}
       {readOptions && readableParagraphs.length ? (
-        <RecitationSheet key={activeCard.id} paragraphs={readableParagraphs} night={readerNightMode}
+        <RecitationSheet
+          key={`${activeCard.id}::${readOptionsResumeIndex ?? 'cur'}::${readOptionsMessage ? 'err' : 'ok'}`}
+          paragraphs={readableParagraphs}
+          night={readerNightMode}
           localOnly={isCurrentChapterLocalOnly}
-          fromSearch={!!located}
-          startAt={located?.index ?? (savedBookProgress?.cardId === activeCard.id ? savedBookProgress.listeningParagraph ?? 0 : 0)}
-          onListen={startListening} onClose={() => setReadOptions(false)}
+          canUnlockBook={flatSections.length > 1}
+          onUnlockSection={handleUnlockSectionForReading}
+          onUnlockBook={handleUnlockBookForReading}
+          beforeSendOnline={beforeSendOnline}
+          initialMessage={readOptionsMessage || undefined}
+          fromSearch={!!located && readOptionsResumeIndex === null}
+          fromCurrentPage={
+            !located &&
+            readOptionsResumeIndex === null &&
+            visiblePageParagraph?.cardId === activeCard.id
+          }
+          startAt={
+            readOptionsResumeIndex ??
+            located?.index ??
+            (visiblePageParagraph?.cardId === activeCard.id
+              ? visiblePageParagraph.index
+              : undefined) ??
+            (savedBookProgress?.cardId === activeCard.id ? savedBookProgress.listeningParagraph ?? 0 : 0)
+          }
+          onListen={startListening}
+          onClose={() => {
+            setReadOptions(false);
+            setReadOptionsMessage('');
+            setReadOptionsResumeIndex(null);
+          }}
           onRecite={(text, index) => {
             setReadOptions(false);
             void handlePracticeSection(text, undefined, { index, recite: true });
           }}
-          onConnect={() => { setReadOptions(false); setConnectForReading(true); }} />
+          onConnect={openNarrationSetup} />
       ) : null}
-      <GeminiSetupSheet visible={connectForReading} night={readerNightMode}
+      <GeminiSetupSheet visible={connectForReading && voiceEndpoint?.providerId !== OPENAI_REALTIME_PROVIDER_ID} night={readerNightMode}
+        onClose={() => setConnectForReading(false)}
+        onSaved={() => { setConnectForReading(false); setReadOptions(true); }}
+        onAdvanced={() => { setConnectForReading(false); router.push('/settings'); }} />
+      <OpenAISetupSheet visible={connectForReading && voiceEndpoint?.providerId === OPENAI_REALTIME_PROVIDER_ID} night={readerNightMode}
         onClose={() => setConnectForReading(false)}
         onSaved={() => { setConnectForReading(false); setReadOptions(true); }}
         onAdvanced={() => { setConnectForReading(false); router.push('/settings'); }} />
@@ -4143,9 +5184,17 @@ export default function BookDetailScreen(): React.JSX.Element {
             visible={audiobookOpen}
             nightMode={readerNightMode}
             playbackState={audiobookState}
-            chapterTitle={buffering ? '正在生成朗读…' : `${onlineCardRef.current ? 'AI' : '本机'} · ${activeCard.title}`}
+            chapterTitle={audiobookTitle}
             currentParagraphIndex={audiobookParagraphIndex}
             totalParagraphs={readableParagraphs.length}
+            progressLabel={
+              playingChapter
+                ? `整章 · 第 ${audiobookParagraphIndex + 1} / ${readableParagraphs.length} 段`
+                : undefined
+            }
+            buffering={buffering}
+            sectionCompleted={audiobookCompleted}
+            onNextSection={nextSection ? handleContinueNextSectionFromAudiobook : undefined}
             rate={audiobookRate}
             sleepOption={audiobookSleepOption}
             remainingSleepMinutes={remainingSleepMinutes}
@@ -4717,7 +5766,10 @@ export default function BookDetailScreen(): React.JSX.Element {
                         { color: palette.textSecondary },
                       ]}
                     >
-                      {book.chapters.length} 章 · {book.totalCards} 节 · 阅读{' '}
+                      {webnovelDirectory
+                        ? `共 ${webnovelDirectory.totalChapters} 章（已载入 ${book.chapters.length} 章）`
+                        : `${book.chapters.length} 章`}{' '}
+                      · {book.totalCards} 节 · 阅读{' '}
                       {book.readProgressPercent}% · 掌握 {book.masteryPercent}%
                     </Text>
                   </View>
@@ -4750,137 +5802,32 @@ export default function BookDetailScreen(): React.JSX.Element {
                 contentContainerStyle={styles.tocScrollContent}
                 showsVerticalScrollIndicator={false}
               >
-                {book.chapters.map((chapter) => (
-                  <View
-                    key={chapter.chapterId}
-                    style={[
-                      styles.tocChapterGroup,
-                      { borderBottomColor: palette.divider },
-                    ]}
-                  >
-                    <View style={styles.tocChapterHead}>
-                      <Text
-                        style={[
-                          styles.tocChapterTitle,
-                          { color: palette.textPrimary, fontFamily: titleSerifFont },
-                        ]}
-                      >
-                        {formatChapterHeading(chapter)}
-                      </Text>
-                      <Text
-                        style={[
-                          styles.tocChapterMeta,
-                          { color: palette.textMuted },
-                        ]}
-                      >
-                        已读 {chapter.readCardsCount}/{chapter.totalCount}
-                      </Text>
-                    </View>
-
-                    {chapter.cards.map((card, idx) => {
-                      const isCurrent = activeCard.id === card.id;
-                      const isBookmarked = bookmarkedCardIdSet.has(card.id);
-                      const isRead = completedCardIdSet.has(card.id);
-                      const targetSection = flatSections.find(
-                        (sec) => sec.card.id === card.id
-                      );
-
-                      return (
-                        <Pressable
-                          key={card.id}
-                          onPress={() => {
-                            if (targetSection) {
-                              handleNavigateToSection(targetSection);
-                            }
-                          }}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: isCurrent }}
-                          style={({ pressed }) => [
-                            styles.tocRow,
-                            isCurrent && {
-                              backgroundColor: palette.accentSoft,
-                              borderColor: palette.accentBorder,
-                              borderWidth: 1,
-                            },
-                            pressed && !isCurrent && {
-                              backgroundColor: palette.surfaceSoft,
-                            },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.tocRowNum,
-                              {
-                                color: isCurrent
-                                  ? palette.accent
-                                  : palette.textMuted,
-                              },
-                            ]}
-                          >
-                            {String(idx + 1).padStart(2, '0')}
-                          </Text>
-
-                          <View style={styles.tocRowCopy}>
-                            <View style={styles.tocRowTitleLine}>
-                              <Text
-                                style={[
-                                  styles.tocRowTitle,
-                                  {
-                                    color: isCurrent
-                                      ? palette.accent
-                                      : palette.textPrimary,
-                                    fontWeight: isCurrent ? '700' : '500',
-                                  },
-                                ]}
-                                numberOfLines={2}
-                              >
-                                {card.title}
-                              </Text>
-                              {isBookmarked ? (
-                                <BookmarkIcon
-                                  size={13}
-                                  filled
-                                  color={palette.warm}
-                                />
-                              ) : null}
-                              {card.localOnly ? (
-                                <LockIcon size={11} color={palette.accent} />
-                              ) : null}
-                            </View>
-                          </View>
-
-                          <View style={styles.tocRowRight}>
-                            {isCurrent ? (
-                              <Text
-                                style={[
-                                  styles.tocCurrentTag,
-                                  { color: palette.accent },
-                                ]}
-                              >
-                                在读
-                              </Text>
-                            ) : isRead ? (
-                              <Text
-                                style={[
-                                  styles.tocReadTag,
-                                  { color: palette.textMuted },
-                                ]}
-                              >
-                                已读
-                              </Text>
-                            ) : null}
-                            <ChevronIcon
-                              size={13}
-                              color={
-                                isCurrent ? palette.accent : palette.textMuted
-                              }
-                            />
-                          </View>
-                        </Pressable>
-                      );
+                {renderTocChapterEntries()}
+                {webnovelContinuationProp && !webnovelDirectory ? (
+                  <Pressable
+                    disabled={webnovelContinuationProp.loading}
+                    onPress={webnovelContinuationProp.onLoadMore}
+                    accessibilityRole="button"
+                    style={({ pressed }) => ({
+                      marginTop: 12,
+                      marginBottom: 20,
+                      paddingVertical: 12,
+                      paddingHorizontal: 14,
+                      borderRadius: 12,
+                      borderWidth: 1,
+                      borderColor: palette.accentBorder,
+                      backgroundColor: palette.accentSoft,
+                      alignItems: 'center',
+                      opacity: webnovelContinuationProp.loading ? 0.65 : pressed ? 0.82 : 1,
                     })}
-                  </View>
-                ))}
+                  >
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: palette.accent }}>
+                      {webnovelContinuationProp.loading
+                        ? '正在加载下一章…'
+                        : '加载下一章'}
+                    </Text>
+                  </Pressable>
+                ) : null}
               </ScrollView>
             </View>
           </View>
@@ -4964,7 +5911,10 @@ export default function BookDetailScreen(): React.JSX.Element {
                           { color: palette.textSecondary },
                         ]}
                       >
-                        {book.chapters.length} 章 · {book.totalCards} 节 · 阅读进度{' '}
+                        {webnovelDirectory
+                          ? `共 ${webnovelDirectory.totalChapters} 章（已载入 ${book.chapters.length} 章）`
+                          : `${book.chapters.length} 章`}{' '}
+                        · {book.totalCards} 节 · 阅读进度{' '}
                         {book.readProgressPercent}% · 掌握度 {book.masteryPercent}%
                       </Text>
                     </View>
@@ -4997,138 +5947,7 @@ export default function BookDetailScreen(): React.JSX.Element {
                   contentContainerStyle={styles.tocScrollContent}
                   showsVerticalScrollIndicator
                 >
-                  {book.chapters.map((chapter) => (
-                    <View
-                      key={chapter.chapterId}
-                      style={[
-                        styles.tocChapterGroup,
-                        { borderBottomColor: palette.divider },
-                      ]}
-                    >
-                      <View style={styles.tocChapterHead}>
-                        <Text
-                          style={[
-                            styles.tocChapterTitle,
-                            { color: palette.textPrimary },
-                          ]}
-                        >
-                          {formatChapterHeading(chapter)}
-                        </Text>
-                        <Text
-                          style={[
-                            styles.tocChapterMeta,
-                            { color: palette.textMuted },
-                          ]}
-                        >
-                          已读 {chapter.readCardsCount}/{chapter.totalCount} · 掌握{' '}
-                          {chapter.masteryPercent}%
-                        </Text>
-                      </View>
-
-                      {chapter.cards.map((card, idx) => {
-                        const isCurrent = activeCard.id === card.id;
-                        const isBookmarked = bookmarkedCardIdSet.has(card.id);
-                        const isRead = completedCardIdSet.has(card.id);
-                        const targetSection = flatSections.find(
-                          (sec) => sec.card.id === card.id
-                        );
-
-                        return (
-                          <Pressable
-                            key={card.id}
-                            onPress={() => {
-                              if (targetSection) {
-                                handleNavigateToSection(targetSection);
-                              }
-                            }}
-                            accessibilityRole="button"
-                            accessibilityState={{ selected: isCurrent }}
-                            style={({ pressed }) => [
-                              styles.tocRow,
-                              isCurrent && {
-                                backgroundColor: palette.accentSoft,
-                                borderColor: palette.accentBorder,
-                                borderWidth: 1,
-                              },
-                              pressed && !isCurrent && {
-                                backgroundColor: palette.surfaceSoft,
-                              },
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.tocRowNum,
-                                {
-                                  color: isCurrent
-                                    ? palette.accent
-                                    : palette.textMuted,
-                                },
-                              ]}
-                            >
-                              {String(idx + 1).padStart(2, '0')}
-                            </Text>
-
-                            <View style={styles.tocRowCopy}>
-                              <View style={styles.tocRowTitleLine}>
-                                <Text
-                                  style={[
-                                    styles.tocRowTitle,
-                                    {
-                                      color: isCurrent
-                                        ? palette.accent
-                                        : palette.textPrimary,
-                                      fontWeight: isCurrent ? '700' : '500',
-                                    },
-                                  ]}
-                                  numberOfLines={2}
-                                >
-                                  {card.title}
-                                </Text>
-                                {isBookmarked ? (
-                                  <BookmarkIcon
-                                    size={13}
-                                    filled
-                                    color={palette.warm}
-                                  />
-                                ) : null}
-                                {card.localOnly ? (
-                                  <LockIcon size={11} color={palette.accent} />
-                                ) : null}
-                              </View>
-                            </View>
-
-                            <View style={styles.tocRowRight}>
-                              {isCurrent ? (
-                                <Text
-                                  style={[
-                                    styles.tocCurrentTag,
-                                    { color: palette.accent },
-                                  ]}
-                                >
-                                  在读
-                                </Text>
-                              ) : isRead ? (
-                                <Text
-                                  style={[
-                                    styles.tocReadTag,
-                                    { color: palette.textMuted },
-                                  ]}
-                                >
-                                  已读
-                                </Text>
-                              ) : null}
-                              <ChevronIcon
-                                size={13}
-                                color={
-                                  isCurrent ? palette.accent : palette.textMuted
-                                }
-                              />
-                            </View>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-                  ))}
+                  {renderTocChapterEntries()}
                 </ScrollView>
               </View>
             </View>

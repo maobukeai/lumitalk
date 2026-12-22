@@ -12,7 +12,7 @@ import {
   type MacCmsCategory,
   type MacCmsVideo,
 } from './macCmsClient';
-import { getVerifiedIptvChannels } from './verifiedIptvChannels';
+import { getVerifiedIptvChannels, IPTV_UNIFIED_CATALOG_URL, IPTV_UNIFIED_SECTIONS } from './verifiedIptvChannels';
 import { getVideoResolutionTier } from './videoResolution';
 
 const M3U_PLAYLIST_PATH = /\.(?:m3u8?)$/i;
@@ -22,7 +22,10 @@ const RESOLUTION_TAG = /\b(4K|2160p|1440p|1080p|720p|576p|480p|360p|HD|SD)\b/i;
 const M3U_PAGE_SIZE = 60;
 const M3U_CACHE_TTL_MS = 5 * 60 * 1000;
 const M3U_CACHE_MAX_ENTRIES = 20;
+const IPTV_SECTION_TIMEOUT_MS = 4_000;
 const MAX_PAGE = 100_000;
+
+export { IPTV_UNIFIED_CATALOG_URL, IPTV_UNIFIED_SECTIONS } from './verifiedIptvChannels';
 
 const GENERAL_M3U_GROUPS = new Set([
   'news', 'movies', 'movie', 'classic', 'documentary', 'animation', 'anime',
@@ -37,6 +40,12 @@ const GENERAL_M3U_GROUPS = new Set([
 interface CachedPlaylist {
   text: string;
   expiresAt: number;
+}
+
+interface ParsedM3uRecords {
+  items: MacCmsVideo[];
+  categories: MacCmsCategory[];
+  originalTitles: Map<string, string>;
 }
 
 const playlistCache = new Map<string, CachedPlaylist>();
@@ -112,11 +121,11 @@ export interface ParseM3uPlaylistOptions {
   adultSource?: boolean;
 }
 
-export function parseM3uPlaylist(
+function parseM3uPlaylistRecords(
   text: string,
   sourceUrl: URL,
-  options?: ParseM3uPlaylistOptions
-): MacCmsCatalogPage {
+  adultSource: boolean
+): ParsedM3uRecords {
   const normalized = text.replace(/^\uFEFF/, '');
   const hasHeader = /#EXTM3U\b/i.test(normalized);
   const hasEntries = /#EXTINF:/i.test(normalized);
@@ -124,7 +133,6 @@ export function parseM3uPlaylist(
     throw new Error('影视源未返回有效的 M3U 播放列表。');
   }
 
-  const adultSource = options?.adultSource ?? false;
   const lines = normalized.split(/\r?\n/);
   const allChannels: MacCmsVideo[] = [];
   const categories: MacCmsCategory[] = [];
@@ -242,16 +250,27 @@ export function parseM3uPlaylist(
     });
   }
 
+  return {
+    items: allChannels,
+    categories,
+    originalTitles,
+  };
+}
+
+function filterAndPaginateM3uRecords(
+  records: ParsedM3uRecords,
+  options?: ParseM3uPlaylistOptions
+): MacCmsCatalogPage {
   const categoryFilter = options?.categoryId?.trim().toLowerCase() ?? '';
   const queryFilter = options?.query?.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().toLowerCase().slice(0, 100) ?? '';
 
-  const filtered = allChannels.filter((channel) => {
+  const filtered = records.items.filter((channel) => {
     if (categoryFilter && (channel.category ?? '').toLowerCase() !== categoryFilter) {
       return false;
     }
     if (queryFilter) {
       const resolutionAlias = channel.verifiedLiveResolution === '4K' ? '2160p' : '';
-      const originalTitle = originalTitles.get(channel.id) ?? '';
+      const originalTitle = records.originalTitles.get(channel.id) ?? '';
       const haystack = `${channel.title} ${originalTitle} ${channel.category ?? ''} ${channel.remarks ?? ''} ${resolutionAlias}`.toLowerCase();
       if (!haystack.includes(queryFilter)) return false;
     }
@@ -274,8 +293,17 @@ export function parseM3uPlaylist(
     pageCount,
     total,
     nextPage,
-    categories,
+    categories: records.categories,
   };
+}
+
+export function parseM3uPlaylist(
+  text: string,
+  sourceUrl: URL,
+  options?: ParseM3uPlaylistOptions
+): MacCmsCatalogPage {
+  const records = parseM3uPlaylistRecords(text, sourceUrl, options?.adultSource ?? false);
+  return filterAndPaginateM3uRecords(records, options);
 }
 
 function getCachedPlaylist(urlKey: string): string | null {
@@ -324,23 +352,27 @@ export async function fetchM3uCatalog(params: MacCmsCatalogParams): Promise<MacC
     throw new Error('影视目录页码超出范围。');
   }
 
-  const cachedText = getCachedPlaylist(source.href);
-  if (cachedText !== null) {
-    return parseM3uPlaylist(cachedText, source, {
-      page,
-      query: params.query,
-      categoryId: params.categoryId,
-      adultSource: params.adultSource,
-    });
-  }
-
-  const proxyOrigin = params.fetchImpl ? null : getWebDevProxyOrigin();
-  const fetchTarget = proxyOrigin ? buildDevProxyUrl(proxyOrigin, source.href) : source.href;
-
-  const controller = new AbortController();
   const cancelled = new Error('已取消直播目录请求。');
   cancelled.name = 'AbortError';
   if (params.signal?.aborted) throw cancelled;
+
+  const isUnifiedIptv = source.href === IPTV_UNIFIED_CATALOG_URL;
+  if (!isUnifiedIptv) {
+    const cachedText = getCachedPlaylist(source.href);
+    if (cachedText !== null) {
+      return parseM3uPlaylist(cachedText, source, {
+        page,
+        query: params.query,
+        categoryId: params.categoryId,
+        adultSource: params.adultSource,
+      });
+    }
+  }
+
+  const proxyOrigin = params.fetchImpl ? null : getWebDevProxyOrigin();
+  const fetchFn = params.fetchImpl ?? globalThis.fetch.bind(globalThis);
+
+  const controller = new AbortController();
   let rejectInterrupted!: (error: Error) => void;
   const interruption = new Promise<never>((_resolve, reject) => { rejectInterrupted = reject; });
   const interrupt = (error: Error) => {
@@ -351,25 +383,128 @@ export async function fetchM3uCatalog(params: MacCmsCatalogParams): Promise<MacC
   params.signal?.addEventListener('abort', abort, { once: true });
   const timeout = setTimeout(() => interrupt(new Error('直播目录请求超时，请稍后重试。')), VIDEO_REQUEST_TIMEOUT_MS);
 
-  const load = async () => {
+  const loadSingle = async (target: URL, signal: AbortSignal): Promise<ParsedM3uRecords> => {
+    if (signal.aborted) throw cancelled;
+    const cachedText = getCachedPlaylist(target.href);
+    if (cachedText !== null) {
+      return parseM3uPlaylistRecords(cachedText, target, params.adultSource ?? false);
+    }
+
+    const fetchTarget = proxyOrigin ? buildDevProxyUrl(proxyOrigin, target.href) : target.href;
     const text = await fetchVideoCatalogText({
       url: fetchTarget,
-      fetchFn: params.fetchImpl ?? globalThis.fetch.bind(globalThis),
-      signal: controller.signal,
+      fetchFn,
+      signal,
       cancelledError: cancelled,
       accept: 'application/vnd.apple.mpegurl, audio/mpegurl, text/plain, */*',
       proxyOrigin,
       sourceLabel: '直播源',
-      isAllowedResponseUrl: (url) => isAllowedM3uResponseUrl(url, source.origin, proxyOrigin),
+      isAllowedResponseUrl: (url) => isAllowedM3uResponseUrl(url, target.origin, proxyOrigin),
     });
-    const parsed = parseM3uPlaylist(text, source, {
+    if (signal.aborted) throw cancelled;
+    const records = parseM3uPlaylistRecords(text, target, params.adultSource ?? false);
+    setCachedPlaylist(target.href, text);
+    return records;
+  };
+
+  const loadSection = async ([href, label]: readonly [string, string]) => {
+    const section = new AbortController();
+    let rejectSection!: (error: Error) => void;
+    const interrupted = new Promise<never>((_resolve, reject) => { rejectSection = reject; });
+    const interruptSection = (error: Error) => {
+      rejectSection(error);
+      section.abort();
+    };
+    const cancelSection = () => interruptSection(cancelled);
+    controller.signal.addEventListener('abort', cancelSection, { once: true });
+    const sectionTimeout = setTimeout(() => {
+      interruptSection(new Error('直播分组请求超时，请稍后重试。'));
+    }, IPTV_SECTION_TIMEOUT_MS);
+
+    try {
+      if (controller.signal.aborted) cancelSection();
+      const records = await Promise.race([loadSingle(new URL(href), section.signal), interrupted]);
+      return { label, records };
+    } finally {
+      clearTimeout(sectionTimeout);
+      controller.signal.removeEventListener('abort', cancelSection);
+    }
+  };
+
+  const load = async () => {
+    if (!isUnifiedIptv) {
+      const records = await loadSingle(source, controller.signal);
+      return filterAndPaginateM3uRecords(records, {
+        page,
+        query: params.query,
+        categoryId: params.categoryId,
+        adultSource: params.adultSource,
+      });
+    }
+
+    // Cache individual successes so a future refresh can retry any missing section.
+    const sectionResults = await Promise.allSettled(IPTV_UNIFIED_SECTIONS.map(loadSection));
+
+    const seenStreamUrls = new Set<string>();
+    const seenIds = new Set<string>();
+    const mergedItems: MacCmsVideo[] = [];
+    const mergedCategories: MacCmsCategory[] = [];
+    const mergedOriginalTitles = new Map<string, string>();
+    const unavailableSections: string[] = [];
+    let firstError: unknown = null;
+
+    for (const [index, res] of sectionResults.entries()) {
+      if (res.status === 'rejected') {
+        const section = IPTV_UNIFIED_SECTIONS[index];
+        if (section) unavailableSections.push(section[1]);
+        if (!firstError) firstError = res.reason;
+        continue;
+      }
+      const { label, records } = res.value;
+      let addedInSection = 0;
+      for (const item of records.items) {
+        const streamUrl = item.lines[0]?.episodes[0]?.url;
+        if (!streamUrl || seenStreamUrls.has(streamUrl)) continue;
+        seenStreamUrls.add(streamUrl);
+        let id = item.id;
+        if (seenIds.has(id)) {
+          id = `${item.id}-${mergedItems.length + 1}`;
+        }
+        seenIds.add(id);
+        const origTitle = records.originalTitles.get(item.id);
+        if (origTitle) mergedOriginalTitles.set(id, origTitle);
+        mergedItems.push({
+          ...item,
+          id,
+          category: label,
+          description: `${label} · 公开直播频道`,
+        });
+        addedInSection += 1;
+      }
+      if (addedInSection > 0) {
+        mergedCategories.push({ id: label, label, adult: false });
+      }
+    }
+
+    if (mergedItems.length === 0 && firstError) {
+      throw firstError instanceof Error ? firstError : new Error(String(firstError));
+    }
+
+    const unifiedRecords: ParsedM3uRecords = {
+      items: mergedItems,
+      categories: mergedCategories,
+      originalTitles: mergedOriginalTitles,
+    };
+    const catalog = filterAndPaginateM3uRecords(unifiedRecords, {
       page,
       query: params.query,
       categoryId: params.categoryId,
       adultSource: params.adultSource,
     });
-    setCachedPlaylist(source.href, text);
-    return parsed;
+    // Recover from page 1. Missing groups may be inserted before the current page.
+    return unavailableSections.length > 0
+      ? { ...catalog, nextPage: null, unavailableSections }
+      : catalog;
   };
 
   try {

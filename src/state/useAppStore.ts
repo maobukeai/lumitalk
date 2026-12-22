@@ -7,6 +7,7 @@
  */
 
 import { create } from 'zustand';
+import { isUnavailableCuratedSource } from '../content/curatedBookSources';
 import {
   clearAllComicAssets,
   deleteComicAssetsForBook,
@@ -33,7 +34,7 @@ import {
 import { clearCaption, displayCaption } from './liveCaption';
 import { practiceHistory, sessionOverview, textOnlyCall, type ConversationRecord } from '../domain/practiceHistory';
 import { DIALOGUE_RESUME_KEY, readDialogue, rememberDialogue, resolveDialogue } from './dialogueResume';
-import { sanitizeTextForExternal } from '../domain/knowledgeEngine';
+import { distillKnowledgeOffline, sanitizeTextForExternal } from '../domain/knowledgeEngine';
 import {
   estimateProsodyFromTranscript,
   findBookImportStatus,
@@ -87,6 +88,7 @@ import {
   type SaveVoiceEndpointConfigInput,
   type SaveVoiceEndpointConfigResult,
   type SendRoleplayMessageResult,
+  type SetBookLocalOnlyResult,
   type SubmitKnowledgeQuizInput,
   type SubmitKnowledgeQuizResult,
   type SubmitThoughtRecordInput,
@@ -157,6 +159,8 @@ import {
   type PrimaryQuizTypeDescriptor,
 } from '../domain/knowledgeEngine';
 import {
+  isRealtimeVoiceTransport,
+  OPENAI_REALTIME_TRANSPORT,
   DEFAULT_VOICE_ORB_STYLE,
   DIMENSION_META,
   READER_FONT_FAMILY_PRESETS,
@@ -243,9 +247,27 @@ import {
   resolveBookCoverUrl,
   sanitizeBookSourceErrorMessage,
 } from '../infrastructure/bookSource';
+import { getDefaultBookSourceFetch } from '../infrastructure/bookSource/bookSourceClient';
+import {
+  buildMainlandNovelContinuationTrailer,
+  downloadMainlandNovelChapterBatch,
+  fetchMainlandNovelFullDirectory,
+  isMainlandNovelBookUrl,
+  MAINLAND_NOVEL_IMPORT_CHAPTER_LIMIT,
+  parseMainlandNovelContinuationHint,
+  stripMainlandNovelTrailer,
+  supportsMainlandNovelContinuation,
+  type MainlandNovelChapterBatchResult,
+  type MainlandNovelFullDirectory,
+} from '../infrastructure/bookSource/mainlandNovelSources';
+import {
+  collectLoadedWebnovelChapterIndexes,
+  type WebnovelDirectory,
+} from '../domain/webnovelDirectory';
 import { isComicProtocol } from '../domain/storeCurator';
 import {
   parseDocument,
+  splitDocumentTextIntoChapters,
   type ParsedDocumentChapter,
   type ParsedDocumentResult,
   type SupportedDocumentFormat,
@@ -264,6 +286,7 @@ import {
   base64ToBytes,
   buildPcmWavDataUri,
   concatPcm16Base64Chunks,
+  MAX_PCM_CONCAT_BYTES,
   pcm16ToBase64,
   PCM_INPUT_SAMPLE_RATE,
   PCM_OUTPUT_SAMPLE_RATE,
@@ -715,10 +738,29 @@ export interface BookDownloadProgressState {
   sourceId: string;
   bookId: string;
   title: string;
+  format?: BookSourceFormat;
   loadedBytes: number;
   totalBytes: number | null;
   ratio: number | null;
+  unit?: 'bytes' | 'chapters';
   stage?: BookSourceDownloadStage;
+}
+
+export interface WebnovelContinuationInfo {
+  sourceUrl: string;
+  loadedChapters: number;
+  totalChapters: number | null;
+  hasMore: boolean;
+}
+
+export interface LoadMoreWebnovelChaptersResult {
+  ok: boolean;
+  addedChapters: number;
+  loadedChapters: number;
+  totalChapters: number | null;
+  hasMoreChapters: boolean;
+  firstAddedCardId?: string;
+  message?: string;
 }
 
 export type DownloadBookFromSourceResult = DownloadBookForPreviewResult & {
@@ -1145,6 +1187,8 @@ export interface AppStoreState {
   lastStudiedCardId: string | null;
   /** v4.0 持久化阅读位置、书签与已读节数（与答题掌握度彻底拆分） */
   readingProgressByBook: Record<string, PersistedBookReadingProgress>;
+  /** v5.10 在线 TXT 网文完整章节目录（只存元数据，正文按批懒加载） */
+  webnovelDirectoriesByBookId: Record<string, WebnovelDirectory>;
   /** v4.0 持久化阅读器排版偏好与个人中心开关 */
   readerFontSize: number;
   readerNightMode: boolean;
@@ -1201,6 +1245,10 @@ export interface AppStoreState {
   /** v5.0 当前情景对话场景与最近轮换记录（换场景不换书） */
   activeDialogueScenario: DialogueScenarioTemplate | null;
   recentDialogueScenarioIds: string[];
+  /** v5.10 按章节生成的定制口语场景本机缓存（key = bookId::ch::chapterId） */
+  chapterScenariosCache: Record<string, DialogueScenarioTemplate[]>;
+  /** v5.10 是否正在按当前章节正文生成定制口语场景 */
+  generatingChapterScenarios: boolean;
   /** v5.0 最近一轮的逐轮独立引用快照 */
   lastTurnGrounding: TurnGroundingSnapshot | null;
   interruptedVoiceSession: InterruptedVoiceSessionSnapshot | null;
@@ -1405,6 +1453,26 @@ export interface AppStoreState {
     knowledgeId: string,
     localOnly: boolean
   ): Promise<KnowledgeItem>;
+  setBookLocalOnly(
+    bookId: string,
+    localOnly: boolean
+  ): Promise<SetBookLocalOnlyResult>;
+  generateChapterScenarios(options?: {
+    bookId?: string;
+    chapterId?: string | null;
+    cardId?: string | null;
+    bookTitle?: string | null;
+    chapterTitle?: string | null;
+    force?: boolean;
+    signal?: AbortSignal;
+  }): Promise<{
+    ok: boolean;
+    scenarios: DialogueScenarioTemplate[];
+    fromCache: boolean;
+    message?: string;
+    needsTextSetup?: boolean;
+    blockedByLocalOnly?: boolean;
+  }>;
   markKnowledgeUnderstood(knowledgeId: string): Promise<void>;
   getFirstQuizPreviewMeta(
     knowledgeId: string,
@@ -1635,7 +1703,8 @@ export interface AppStoreState {
     options?: { forceRefresh?: boolean }
   ): Promise<BookSourceCatalog | null>;
   loadMoreBookSourceCatalog(
-    sourceId?: string
+    sourceId?: string,
+    options?: { categoryId?: string }
   ): Promise<BookSourceCatalogPage | null>;
   searchBookSourceRemote(
     sourceId: string,
@@ -1662,6 +1731,13 @@ export interface AppStoreState {
   importBookFromBookSource(
     input: ImportBookFromBookSourceInput
   ): Promise<ImportBookFromBookSourceResult>;
+  getWebnovelContinuationForBook(bookId: string): WebnovelContinuationInfo | null;
+  loadWebnovelDirectoryForBook(bookId: string): Promise<WebnovelDirectory | null>;
+  prefetchWebnovelChapter(bookId: string, targetChapterIndex: number): void;
+  loadMoreWebnovelChapters(
+    bookId: string,
+    options?: { batchSize?: number; targetChapterIndex?: number; afterChapterIndex?: number }
+  ): Promise<LoadMoreWebnovelChaptersResult>;
   resolvePrivateBookCover(
     sourceId: string,
     book: BookSourceBookItem,
@@ -1744,6 +1820,8 @@ function hasActiveKnowledgeFilter(
 }
 
 const READING_PROGRESS_STORAGE_KEY = 'lumitalk.v4.reading_progress.v1';
+const WEBNOVEL_DIRECTORIES_STORAGE_KEY = 'lumitalk.v5.webnovel_directories.v1';
+const WEBNOVEL_DIRECTORY_PREFETCH_TIMEOUT_MS = 90_000;
 const READER_PREFS_STORAGE_KEY = 'lumitalk.v4.reader_prefs.v1';
 const READING_NOTES_STORAGE_KEY = 'lumitalk.v4.reading_notes.v1';
 const FAVORITE_REPLIES_STORAGE_KEY = 'lumitalk.v4.favorite_replies.v1';
@@ -1753,6 +1831,8 @@ const BOOK_COVERS_STORAGE_KEY = 'lumitalk.v5.book_covers.v1';
 const BOOK_CATEGORIES_STORAGE_KEY = 'lumitalk.v55.book_categories.v1';
 const VOICE_PREFS_STORAGE_KEY = 'lumitalk.v2.voice_preferences';
 const APP_UPDATE_PREFS_STORAGE_KEY = 'lumitalk.v5.app_update_prefs.v1';
+const CHAPTER_SCENARIOS_CACHE_KEY = 'lumitalk.v5.chapter_scenarios.v1';
+const MAX_CACHED_CHAPTER_SCENARIO_KEYS = 40;
 export const CUSTOM_CHECKIN_TASKS_STORAGE_KEY = 'lumitalk.v5.custom_checkin_tasks.v1';
 export const MAX_CUSTOM_CHECKIN_TASKS = 12;
 export const CUSTOM_CHECKIN_TITLE_MAX_LENGTH = 60;
@@ -2064,6 +2144,149 @@ async function writeStoredReadingProgress(
   }
 }
 
+function sanitizeStoredWebnovelDirectory(raw: unknown): WebnovelDirectory | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const sourceUrl = typeof obj.sourceUrl === 'string' ? obj.sourceUrl.trim() : '';
+  if (!/^https:\/\//i.test(sourceUrl)) return null;
+  if (!Array.isArray(obj.chapters) || obj.chapters.length === 0) return null;
+  const chapters: WebnovelDirectory['chapters'] = [];
+  for (const value of obj.chapters) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const row = value as Record<string, unknown>;
+    const index = typeof row.index === 'number' && Number.isFinite(row.index) ? Math.floor(row.index) : NaN;
+    const id = typeof row.id === 'string' ? row.id.trim() : '';
+    const title = typeof row.title === 'string' ? row.title.trim() : '';
+    const url = typeof row.url === 'string' ? row.url.trim() : '';
+    if (!Number.isFinite(index) || index !== chapters.length + 1 || !id || !title || !/^https:\/\//i.test(url)) {
+      return null;
+    }
+    chapters.push({ index, id: id.slice(0, 120), title: title.slice(0, 200), url });
+  }
+  const totalChapters =
+    typeof obj.totalChapters === 'number' && Number.isFinite(obj.totalChapters)
+      ? Math.floor(obj.totalChapters)
+      : chapters.length;
+  if (totalChapters !== chapters.length) return null;
+  return {
+    version: 1,
+    sourceUrl,
+    sourceLabel: typeof obj.sourceLabel === 'string' ? obj.sourceLabel.trim().slice(0, 80) : '网文',
+    bookTitle: typeof obj.bookTitle === 'string' ? obj.bookTitle.trim().slice(0, 120) : '',
+    bookAuthor: typeof obj.bookAuthor === 'string' ? obj.bookAuthor.trim().slice(0, 80) : '',
+    totalChapters,
+    fetchedAt:
+      typeof obj.fetchedAt === 'string' && obj.fetchedAt.trim().length > 0
+        ? obj.fetchedAt.trim()
+        : new Date(0).toISOString(),
+    chapters,
+  };
+}
+
+async function readStoredWebnovelDirectories(): Promise<Record<string, WebnovelDirectory> | null> {
+  try {
+    const raw = await getPreferencesStorage().getItem(WEBNOVEL_DIRECTORIES_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const result: Record<string, WebnovelDirectory> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const bookId = key.trim();
+      if (!bookId) continue;
+      const directory = sanitizeStoredWebnovelDirectory(value);
+      if (directory) result[bookId] = directory;
+    }
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+async function writeStoredWebnovelDirectories(
+  map: Record<string, WebnovelDirectory>
+): Promise<void> {
+  try {
+    await getPreferencesStorage().setItem(
+      WEBNOVEL_DIRECTORIES_STORAGE_KEY,
+      JSON.stringify(map)
+    );
+  } catch {
+    // 目录缓存仅用于展示与定位；写入失败不阻断阅读与续抓
+  }
+}
+
+function toStoredWebnovelDirectory(directory: MainlandNovelFullDirectory): WebnovelDirectory {
+  return {
+    version: 1,
+    sourceUrl: directory.sourceUrl,
+    sourceLabel: directory.sourceLabel,
+    bookTitle: directory.bookTitle,
+    bookAuthor: directory.bookAuthor,
+    totalChapters: directory.chapters.length,
+    fetchedAt: new Date().toISOString(),
+    chapters: directory.chapters.map((chapter) => ({
+      index: chapter.index,
+      id: chapter.id,
+      title: chapter.title,
+      url: chapter.url,
+    })),
+  };
+}
+
+async function prefetchMainlandNovelDirectory(rawUrl: string): Promise<MainlandNovelFullDirectory | null> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  parsed.searchParams.delete('lumitalk_preview');
+  if (parsed.search) return null;
+  const cleanUrl = `${parsed.origin}${parsed.pathname}`;
+  if (!isMainlandNovelBookUrl(cleanUrl) || !supportsMainlandNovelContinuation(cleanUrl)) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), WEBNOVEL_DIRECTORY_PREFETCH_TIMEOUT_MS);
+  try {
+    return await fetchMainlandNovelFullDirectory({
+      url: cleanUrl,
+      fetchImpl: getDefaultBookSourceFetch(),
+      signal: controller.signal,
+    });
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function resolveWebnovelLoadedChapterCount(
+  book: { chapters: readonly { chapterIndex: number }[] },
+  directory: WebnovelDirectory
+): number {
+  const loaded = collectLoadedWebnovelChapterIndexes(book.chapters);
+  let count = 0;
+  for (const index of loaded) {
+    if (index >= 1 && index <= directory.totalChapters) count += 1;
+  }
+  return count;
+}
+
+function resolveNextMissingWebnovelChapterIndex(
+  book: { chapters: readonly { chapterIndex: number }[] },
+  directory: WebnovelDirectory,
+  afterChapterIndex = 0
+): number | null {
+  const loaded = collectLoadedWebnovelChapterIndexes(book.chapters);
+  const startFrom = Math.max(1, Math.floor(afterChapterIndex) + 1);
+  for (let chapterIndex = startFrom; chapterIndex <= directory.totalChapters; chapterIndex += 1) {
+    if (!loaded.has(chapterIndex)) return chapterIndex;
+  }
+  for (let chapterIndex = 1; chapterIndex < startFrom && chapterIndex <= directory.totalChapters; chapterIndex += 1) {
+    if (!loaded.has(chapterIndex)) return chapterIndex;
+  }
+  return null;
+}
+
 // 外观与排版共用一条记录。读、写及备份只提取允许持久化的字段。
 function readerPrefsSnapshot(
   prefs: Partial<Record<keyof StoredReaderPreferences, unknown>>
@@ -2234,10 +2457,148 @@ function writeStoredFavoriteReplies(
   }
 }
 
+function buildChapterScenarioCacheKey(
+  bookId: string | null | undefined,
+  chapterId?: string | null,
+  cardId?: string | null
+): string | null {
+  const cleanBookId = bookId?.trim() || '';
+  if (!cleanBookId) return null;
+  const cleanChapterId = chapterId?.trim() || '';
+  if (cleanChapterId) return `${cleanBookId}::ch::${cleanChapterId}`;
+  const cleanCardId = cardId?.trim() || '';
+  if (cleanCardId) return `${cleanBookId}::card::${cleanCardId}`;
+  return `${cleanBookId}::book`;
+}
+
+function getCachedChapterScenariosForTarget(
+  cache: Record<string, DialogueScenarioTemplate[]>,
+  bookId: string | null | undefined,
+  chapterId?: string | null,
+  cardId?: string | null
+): DialogueScenarioTemplate[] {
+  const cleanBookId = bookId?.trim() || '';
+  if (!cleanBookId) return [];
+  const candidates: string[] = [];
+  const cleanChapterId = chapterId?.trim() || '';
+  const cleanCardId = cardId?.trim() || '';
+  if (cleanChapterId) candidates.push(`${cleanBookId}::ch::${cleanChapterId}`);
+  if (cleanCardId) candidates.push(`${cleanBookId}::card::${cleanCardId}`);
+  candidates.push(`${cleanBookId}::book`);
+  for (const key of candidates) {
+    const list = cache[key];
+    if (Array.isArray(list) && list.length > 0) {
+      return list;
+    }
+  }
+  return [];
+}
+
+function normalizeStoredChapterScenarios(
+  raw: unknown
+): Record<string, DialogueScenarioTemplate[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, DialogueScenarioTemplate[]> = {};
+  const entries = Object.entries(raw as Record<string, unknown>).slice(
+    -MAX_CACHED_CHAPTER_SCENARIO_KEYS
+  );
+  for (const [key, value] of entries) {
+    const cleanKey = key.trim();
+    if (!cleanKey || !Array.isArray(value)) continue;
+    const validList: DialogueScenarioTemplate[] = [];
+    for (const item of value) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Partial<DialogueScenarioTemplate>;
+      if (
+        typeof rec.id !== 'string' ||
+        !rec.id.trim() ||
+        typeof rec.role !== 'string' ||
+        !rec.role.trim() ||
+        typeof rec.openingLine !== 'string' ||
+        !rec.openingLine.trim() ||
+        typeof rec.promptLine1 !== 'string' ||
+        typeof rec.promptLine2 !== 'string' ||
+        typeof rec.practiceGoal !== 'string' ||
+        typeof rec.sampleExpression !== 'string'
+      ) {
+        continue;
+      }
+      validList.push({
+        id: rec.id.trim(),
+        dimension: rec.dimension ?? 'expression',
+        tag: typeof rec.tag === 'string' && rec.tag.trim() ? rec.tag.trim() : '本章情景',
+        role: rec.role.trim(),
+        promptLine1: rec.promptLine1.trim(),
+        promptLine2: rec.promptLine2.trim(),
+        openingLine: rec.openingLine.trim(),
+        practiceGoal: rec.practiceGoal.trim(),
+        sampleExpression: rec.sampleExpression.trim(),
+        difficulty:
+          rec.difficulty === 'gentle' ||
+          rec.difficulty === 'realistic' ||
+          rec.difficulty === 'challenging'
+            ? rec.difficulty
+            : 'realistic',
+        interestIds: Array.isArray(rec.interestIds)
+          ? rec.interestIds.filter(
+              (id): id is UserInterestId =>
+                typeof id === 'string' && VALID_USER_INTEREST_SET.has(id)
+            )
+          : [],
+        ...(Array.isArray(rec.bookTitleKeywords)
+          ? {
+              bookTitleKeywords: rec.bookTitleKeywords.filter(
+                (k): k is string => typeof k === 'string' && k.trim().length > 0
+              ),
+            }
+          : {}),
+      });
+    }
+    if (validList.length > 0) {
+      out[cleanKey] = validList.slice(0, 3);
+    }
+  }
+  return out;
+}
+
+async function readStoredChapterScenarios(): Promise<Record<
+  string,
+  DialogueScenarioTemplate[]
+> | null> {
+  try {
+    const raw = await getPreferencesStorage().getItem(CHAPTER_SCENARIOS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return normalizeStoredChapterScenarios(parsed);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredChapterScenarios(
+  map: Record<string, DialogueScenarioTemplate[]>
+): Promise<void> {
+  try {
+    const trimmedEntries = Object.entries(map).slice(-MAX_CACHED_CHAPTER_SCENARIO_KEYS);
+    const payload = Object.fromEntries(trimmedEntries);
+    return Promise.resolve(
+      getPreferencesStorage().setItem(
+        CHAPTER_SCENARIOS_CACHE_KEY,
+        JSON.stringify(payload)
+      )
+    ).catch(() => undefined);
+  } catch {
+    return Promise.resolve();
+  }
+}
+
 async function clearDatasetScopedPreferencesStorage(): Promise<void> {
   const storage = getPreferencesStorage();
   await Promise.all([
     Promise.resolve(storage.removeItem(READING_PROGRESS_STORAGE_KEY)).catch(
+      () => undefined
+    ),
+    Promise.resolve(storage.removeItem(WEBNOVEL_DIRECTORIES_STORAGE_KEY)).catch(
       () => undefined
     ),
     Promise.resolve(storage.removeItem(READING_NOTES_STORAGE_KEY)).catch(
@@ -2254,6 +2615,9 @@ async function clearDatasetScopedPreferencesStorage(): Promise<void> {
       () => undefined
     ),
     Promise.resolve(storage.removeItem(CUSTOM_CHECKIN_TASKS_STORAGE_KEY)).catch(
+      () => undefined
+    ),
+    Promise.resolve(storage.removeItem(CHAPTER_SCENARIOS_CACHE_KEY)).catch(
       () => undefined
     ),
   ]);
@@ -2915,6 +3279,11 @@ function isCurrentBookSourceCatalogScope(
 
 let bookDownloadRunSeq = 0;
 let activeBookDownloadAbortController: AbortController | null = null;
+const webnovelContinuationsInFlight = new Set<string>();
+const webnovelDirectoryLoadsInFlight = new Map<string, Promise<WebnovelDirectory | null>>();
+/** 阅读中静默预取下一章的内存缓存（不触碰 store 状态，避免阅读引擎中途重载闪烁） */
+const MAX_WEBNOVEL_PREFETCH_CACHE = 8;
+const webnovelPrefetchedChapters = new Map<string, Promise<MainlandNovelChapterBatchResult | null>>();
 let allKnowledgeItemsSnapshot: KnowledgeItem[] = [];
 let lastObservedWallDate: LocalDateString = resolveTodayLocalDate();
 let datePinnedByExplicitArg = false;
@@ -3022,6 +3391,8 @@ let holdRecordingTimer: ReturnType<typeof setInterval> | null = null;
 let pendingOutgoingAudioMeta: VoiceTranscriptAudioMeta | null = null;
 let liveUserPcmChunks: string[] = [];
 let liveAssistantPcmChunks: string[] = [];
+const openAIAssistantPcm = new Map<string, { chunks: string[]; encodedLength: number } | null>();
+const OPENAI_INTERRUPTED_PLAYBACK_TEXT = '语音回应（播放已中断）';
 let pendingLiveUserWav: VoiceTranscriptAudioMeta | null = null;
 let pendingLiveAssistantWav: {
   meta: VoiceTranscriptAudioMeta;
@@ -3079,13 +3450,18 @@ function abortActiveBookDownload(): void {
   }
 }
 
+function isSelectableReadingSource(source: BookSourceSummary): boolean {
+  return source.enabled && source.mediaKind !== 'video' && source.mediaKind !== 'drama' &&
+    !isUnavailableCuratedSource(source);
+}
+
 function resolveActiveBookSourceId(
   sources: readonly BookSourceSummary[],
   currentActiveId: string | null,
   preferredId?: string | null
 ): string | null {
   const isBookKind = (s: BookSourceSummary) =>
-    s.enabled && (!s.mediaKind || s.mediaKind === 'book');
+    (!s.mediaKind || s.mediaKind === 'book') && isSelectableReadingSource(s);
   if (
     preferredId &&
     sources.some((s) => s.id === preferredId && isBookKind(s))
@@ -3094,7 +3470,7 @@ function resolveActiveBookSourceId(
   }
   if (
     currentActiveId &&
-    sources.some((s) => s.id === currentActiveId && s.enabled && s.mediaKind !== 'video')
+    sources.some((s) => s.id === currentActiveId && isSelectableReadingSource(s))
   ) {
     return currentActiveId;
   }
@@ -3171,12 +3547,32 @@ function resetLivePcmBuffers(): void {
   liveMeter.reset();
   liveUserPcmChunks = [];
   liveAssistantPcmChunks = [];
+  openAIAssistantPcm.clear();
   pendingLiveUserWav = null;
   pendingLiveAssistantWav = null;
   activeAssistantTurnSeq = null;
   expectedAssistantTurnSeq = null;
   liveAssistantTurnOpen = false;
   assistantTurnSeqByIndex.clear();
+}
+
+function rememberOpenAIAssistantPcm(responseId: string, pcm: string, save: boolean): void {
+  if (!save) {
+    openAIAssistantPcm.set(responseId, null);
+    return;
+  }
+  if (!openAIAssistantPcm.has(responseId)) {
+    openAIAssistantPcm.set(responseId, { chunks: [], encodedLength: 0 });
+  }
+  const audio = openAIAssistantPcm.get(responseId);
+  if (audio && audio.encodedLength < Math.ceil(MAX_PCM_CONCAT_BYTES / 3) * 4) {
+    audio.chunks.push(pcm);
+    audio.encodedLength += pcm.length;
+  }
+}
+
+function discardUnsavedOpenAIAssistantPcm(): void {
+  for (const responseId of openAIAssistantPcm.keys()) openAIAssistantPcm.set(responseId, null);
 }
 
 function clearPendingVoiceClipOwner(): void {
@@ -3276,6 +3672,7 @@ function createInitialDataState() {
     libraryStats: { ...EMPTY_LIBRARY_STATS },
     lastStudiedCardId: null as string | null,
     readingProgressByBook: {} as Record<string, PersistedBookReadingProgress>,
+  webnovelDirectoriesByBookId: {} as Record<string, WebnovelDirectory>,
     readerFontSize: DEFAULT_READER_FONT_SIZE,
     readerNightMode: false,
     showGrowthWidgets: true,
@@ -3329,6 +3726,8 @@ function createInitialDataState() {
     lastScopedBookTarget: null as ScopedBookTarget | null,
     activeDialogueScenario: null as DialogueScenarioTemplate | null,
     recentDialogueScenarioIds: [] as string[],
+    chapterScenariosCache: {} as Record<string, DialogueScenarioTemplate[]>,
+    generatingChapterScenarios: false,
     lastTurnGrounding: null as TurnGroundingSnapshot | null,
     interruptedVoiceSession: null as InterruptedVoiceSessionSnapshot | null,
     voiceMode: 'kb_rag' as VoiceMode,
@@ -4402,8 +4801,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   };
 
   const beginNewUserTurnEpoch = (sessionIdOverride?: string | null): void => {
-    const isGeminiLive = get().voiceTransport === 'gemini_live';
-    if (isGeminiLive) {
+    const isRealtime = isRealtimeVoiceTransport(get().voiceTransport);
+    if (isRealtime) {
       if (liveAssistantPcmChunks.length > 0 && activeAssistantTurnSeq !== null) {
         flushLiveAssistantPcm(sessionIdOverride, {
           targetTurnSeq: activeAssistantTurnSeq,
@@ -4429,10 +4828,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   const sealAndInterruptActiveVoiceHandle = (
     sessionIdOverride?: string | null
   ): void => {
-    const isGeminiLive = get().voiceTransport === 'gemini_live';
+    const isRealtime = isRealtimeVoiceTransport(get().voiceTransport);
     const targetSessionId = sessionIdOverride ?? get().activeVoiceSessionId;
 
-    if (isGeminiLive) {
+    if (isRealtime) {
       const hadChunks = liveAssistantPcmChunks.length > 0;
       const chunksSnapshot = liveAssistantPcmChunks;
       liveAssistantPcmChunks = [];
@@ -4472,7 +4871,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       // ignore provider interrupt errors
     }
 
-    if (isGeminiLive) {
+    if (isRealtime) {
       activeAssistantTurnSeq = null;
       assistantTurnSeq += 1;
       expectedAssistantTurnSeq = null;
@@ -4505,7 +4904,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     }
     try {
       liveMeter.interrupt();
-      getRuntime().audioBridge?.interruptPlayback();
+      if (activeVoiceHandle?.transport === OPENAI_REALTIME_TRANSPORT) {
+        // The provider must measure the native queue before it is flushed.
+        activeVoiceHandle.interrupt();
+      } else {
+        getRuntime().audioBridge?.interruptPlayback();
+      }
     } catch {
       // ignore
     }
@@ -4571,6 +4975,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       if (latestPrefs.saveCallAudio === false) {
         liveUserPcmChunks = [];
         liveAssistantPcmChunks = [];
+        discardUnsavedOpenAIAssistantPcm();
       }
       set({ voicePreferences: latestPrefs });
       syncRuntimeSpeechPreferences(latestPrefs);
@@ -4631,6 +5036,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           if (latestPrefs.saveCallAudio === false) {
             liveUserPcmChunks = [];
             liveAssistantPcmChunks = [];
+            discardUnsavedOpenAIAssistantPcm();
           }
           set({ voicePreferences: latestPrefs });
           syncRuntimeSpeechPreferences(latestPrefs);
@@ -5103,14 +5509,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     const state = get();
     if (
       activeVoiceHandle &&
-      (activeVoiceHandle.transport === 'gemini_live' ||
+      (isRealtimeVoiceTransport(activeVoiceHandle.transport) ||
         activeVoiceHandle.transport === 'turn_audio')
     ) {
       return true;
     }
     if (
       state.activeVoiceSessionId &&
-      (state.voiceTransport === 'gemini_live' ||
+      (isRealtimeVoiceTransport(state.voiceTransport) ||
         state.voiceTransport === 'turn_audio')
     ) {
       return true;
@@ -5228,7 +5634,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     const leavingSessionId = get().activeVoiceSessionId ?? call?.sessionId;
     const leavingTransport = get().voiceTransport ?? handle?.transport;
     const assistantSeq = activeAssistantTurnSeq;
-    if (leavingSessionId && leavingTransport === 'gemini_live') {
+    if (leavingSessionId && isRealtimeVoiceTransport(leavingTransport)) {
       try {
         handle?.flushPending?.();
       } catch {
@@ -5272,7 +5678,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     stopHoldRecordingTimer();
     cancelFullSessionReplayLoop();
 
-    if (leavingTransport === 'gemini_live' && leavingSessionId) {
+    if (isRealtimeVoiceTransport(leavingTransport) && leavingSessionId) {
       flushLiveUserPcm(leavingSessionId);
       flushLiveAssistantPcm(leavingSessionId, {
         targetTurnSeq: assistantSeq ?? activeAssistantTurnSeq,
@@ -5315,14 +5721,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     if (leavingSessionId) {
       const leavingTranscript = [...get().voiceTranscript];
-      if (leavingTransport === 'gemini_live' && (leavingTranscript.length || leavingDuration > 0)) {
+      if (isRealtimeVoiceTransport(leavingTransport) && (leavingTranscript.length || leavingDuration > 0)) {
         set({ interruptedVoiceSession: {
           sessionId: leavingSessionId, mode: leavingState.voiceMode,
           kbId: leavingState.voiceLoadedKnowledgeIds[0] ?? leavingState.selectedKnowledgeId,
           topicId: leavingState.voiceTopicId, bookId: leavingState.voiceBookId,
           bookTitle: leavingState.voiceBookTitle, chapterId: leavingState.voiceChapterId,
           chapterTitle: leavingState.voiceChapterTitle, bookScope: leavingState.voiceBookScope,
-          transport: 'gemini_live',
+          transport: leavingTransport,
           ...call,
           transcript: stripUiTranscriptFields(leavingTranscript), durationSec: leavingDuration,
           reason: audioFailure || '离开通话页，已关闭麦克风', interruptedAt: new Date().toISOString(),
@@ -5403,7 +5809,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         ) {
           return;
         }
-        if (handle.transport === 'gemini_live') {
+        if (isRealtimeVoiceTransport(handle.transport)) {
           if (audioBase64.trim().length > 0) {
             // 麦克风连续发帧（包含静音），不能据此宣告新轮次或截断 AI 正在播放的回复。
             liveMeter.feed('mic', audioBase64);
@@ -5425,7 +5831,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         }
         activeVoiceHandle.sendAudioChunk(audioBase64, mimeType);
     };
-    const captureHandle = handle.transport === 'gemini_live' && captureBridge.startLiveCapture
+    const captureHandle = isRealtimeVoiceTransport(handle.transport) && captureBridge.startLiveCapture
       ? await captureBridge.startLiveCapture(forwardAudio, (message) => {
           if (activeVoiceHandle !== handle) return;
           suspendVoiceSession(message);
@@ -5476,7 +5882,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     }
     const myGen = inheritedGen ?? ++voiceStartToken;
     const initialEndpoint = get().voiceEndpoint;
-    const resumeLive = options?.resumeAfter?.transport === 'gemini_live' ? options.resumeAfter : null;
+    const resumeLive = isRealtimeVoiceTransport(options?.resumeAfter?.transport) ? options?.resumeAfter ?? null : null;
     const startDatasetEpoch = datasetEpoch;
     const startToken = myGen;
     const startContextVersion = voiceContextVersion;
@@ -5785,6 +6191,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     let errorNotifiedForStart = false;
     let disconnectedDuringStart = false;
     let disconnectReasonDuringStart: string | undefined;
+    const openAITranscriptTimestamps = new Map<string, string>();
+    let lastOpenAITranscriptTime = Date.parse(resumeLive?.transcript.at(-1)?.timestamp ?? '') || 0;
 
     const isCurrentStartToken = (): boolean =>
       startDatasetEpoch === datasetEpoch &&
@@ -5792,12 +6200,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         ? activeVoiceHandle === sessionHandle
         : startToken === voiceStartToken);
 
-    const isActiveConnectedHandle = (): boolean =>
+    const isCurrentConnectedHandle = (): boolean =>
       startDatasetEpoch === datasetEpoch &&
-      get().voiceScreenFocused &&
       !connectAbortController.signal.aborted &&
       sessionHandle !== null &&
       activeVoiceHandle === sessionHandle;
+    const isActiveConnectedHandle = (): boolean => get().voiceScreenFocused && isCurrentConnectedHandle();
 
     try {
       const started = await runtime.services.voice.startVoiceCoachSession({
@@ -5826,19 +6234,19 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         isEpochCurrent: () => datasetEpoch === startDatasetEpoch,
         shouldProceed: () => isConnectTargetStillValid(),
         callbacks: {
-          onAudioOut: (pcm24Base64) => {
-            if (!isActiveConnectedHandle()) return;
+          onAudioOut: (pcm24Base64, responseId) => {
+            if (!isActiveConnectedHandle()) return false;
             const curView = get();
             if (
               curView.voiceQuietTextMode ||
               !curView.voiceScreenFocused ||
               curView.viewingHistoryVoiceSession !== null
             ) {
-              return;
+              return false;
             }
             const effectiveTransport =
               resolvedTransport ?? curView.voiceTransport;
-            if (effectiveTransport === 'gemini_live') {
+            if (isRealtimeVoiceTransport(effectiveTransport)) {
               if (!liveAssistantTurnOpen && liveUserPcmChunks.length > 0) {
                 flushLiveUserPcm(resolvedSessionId);
               }
@@ -5853,11 +6261,26 @@ export const useAppStore = create<AppStoreState>((set, get) => {
                   }
                 }
                 liveAssistantTurnOpen = true;
-                if (curView.voicePreferences.saveCallAudio !== false) rememberPcm(liveAssistantPcmChunks, pcm24Base64);
+                if (effectiveTransport !== OPENAI_REALTIME_TRANSPORT && curView.voicePreferences.saveCallAudio !== false) {
+                  rememberPcm(liveAssistantPcmChunks, pcm24Base64);
+                }
               }
             }
             if (curView.voiceHistoryVisible || curView.voicePreferences.autoSpeakReplies === false) {
-              return;
+              return false;
+            }
+            if (effectiveTransport === OPENAI_REALTIME_TRANSPORT) {
+              try {
+                if (runtime.audioBridge?.playTrackedAudioChunk?.(pcm24Base64) !== true) return false;
+                if (responseId) {
+                  rememberOpenAIAssistantPcm(responseId, pcm24Base64, curView.voicePreferences.saveCallAudio !== false);
+                }
+                if (curView.voiceStatus !== 'speaking') set({ voiceStatus: 'speaking' });
+                liveMeter.feed('speaker', pcm24Base64);
+                return true;
+              } catch {
+                return false;
+              }
             }
             if (curView.voiceStatus !== 'speaking') set({ voiceStatus: 'speaking' });
             try {
@@ -5873,8 +6296,42 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             if (!state.voiceScreenFocused || state.voiceQuietTextMode || state.viewingHistoryVoiceSession) return;
             displayCaption(role, text);
           },
-          onTranscript: (role, text, source) => {
-            if (!isActiveConnectedHandle()) return;
+          onAssistantPlayback: (responseId, playedFrames, interrupted) => {
+            const timestamp = openAITranscriptTimestamps.get(responseId);
+            openAITranscriptTimestamps.delete(responseId);
+            const audio = openAIAssistantPcm.get(responseId);
+            openAIAssistantPcm.delete(responseId);
+            if (!timestamp || !isCurrentConnectedHandle()) return;
+            const current = get();
+            const sid = current.activeVoiceSessionId ?? resolvedSessionId;
+            if (!sid) return;
+            // Native playback may have stopped inside a PCM chunk. Keep only its heard prefix.
+            const wav = audio && playedFrames > 0 && current.voicePreferences.saveCallAudio !== false
+              ? buildPcmWavDataUri(audio.chunks, PCM_OUTPUT_SAMPLE_RATE, Math.min(playedFrames * 2, MAX_PCM_CONCAT_BYTES))
+              : null;
+            if (!wav && !interrupted) return;
+            const audioMeta = wav ? {
+              audioUri: wav.audioUri, audioDurationSec: wav.durationSec, audioMimeType: wav.mimeType,
+            } : {};
+            const replacementText = interrupted ? OPENAI_INTERRUPTED_PLAYBACK_TEXT : undefined;
+            set((state) => ({
+              voiceTranscript: state.voiceTranscript.map((entry) =>
+                entry.role === 'assistant' && entry.timestamp === timestamp
+                  ? {
+                      ...entry,
+                      ...audioMeta,
+                      ...(replacementText ? { text: replacementText, coachingTip: undefined } : {}),
+                    }
+                  : entry
+              ),
+            }));
+            enqueueVoicePersist(
+              () => runtime.services.voice.attachAudioToLatestTurn(sid, 'assistant', audioMeta, { timestamp, replacementText }),
+              startDatasetEpoch
+            );
+          },
+          onTranscript: (role, text, source, responseId) => {
+            if (responseId ? !isCurrentConnectedHandle() : !isActiveConnectedHandle()) return;
             clearCaption(role);
             const rawCleaned = text.trim();
             if (!rawCleaned) return;
@@ -5912,7 +6369,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
                 attachedAudio = pendingLiveUserWav;
                 pendingLiveUserWav = null;
               } else if (
-                effectiveTransport === 'gemini_live' &&
+                isRealtimeVoiceTransport(effectiveTransport) &&
                 liveUserPcmChunks.length > 0
               ) {
                 const chunksSnapshot = liveUserPcmChunks;
@@ -5930,7 +6387,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
                 }
               }
             } else if (role === 'assistant') {
-              if (effectiveTransport === 'gemini_live') {
+              if (isRealtimeVoiceTransport(effectiveTransport)) {
                 if (activeAssistantTurnSeq === null) {
                   if (expectedAssistantTurnSeq !== null) {
                     activeAssistantTurnSeq = expectedAssistantTurnSeq;
@@ -5961,7 +6418,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
               coachingTip = split.coachingTip ?? undefined;
             }
 
-            const timestamp = new Date().toISOString();
+            if (responseId) lastOpenAITranscriptTime = Math.max(Date.now(), lastOpenAITranscriptTime + 1);
+            const timestamp = new Date(responseId ? lastOpenAITranscriptTime : Date.now()).toISOString();
             const safeDuration =
               typeof attachedAudio?.audioDurationSec === 'number' &&
               Number.isFinite(attachedAudio.audioDurationSec) &&
@@ -5997,7 +6455,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             set((state) => {
               // 防止离线开场情景被 provider 与建连收口重复追加为两条相同首轮转写
               if (
-                role === 'assistant' &&
+                role === 'assistant' && !responseId &&
                 state.voiceTranscript.length === 1 &&
                 state.voiceTranscript[0]!.role === 'assistant' &&
                 state.voiceOpeningPrompt &&
@@ -6021,7 +6479,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
                   ? assistantTurnSeqByIndex.get(state.voiceTranscript.length - 1)
                   : undefined;
               const shouldMergeSameTurn =
-                effectiveTransport === 'gemini_live' &&
+                isRealtimeVoiceTransport(effectiveTransport) &&
+                !responseId &&
                 Boolean(prevEntry) &&
                 prevEntry!.role === role &&
                 activeLiveTurnRole === role &&
@@ -6037,7 +6496,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
               let resolvedTurnId: string;
               const liveHeadTurn =
-                effectiveTransport === 'gemini_live'
+                isRealtimeVoiceTransport(effectiveTransport)
                   ? pendingLiveTurnQueue.find(
                       (q) =>
                         q.sessionId ===
@@ -6182,7 +6641,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
                 nextTranscript = [...state.voiceTranscript, stampedEntry];
               }
 
-              if (effectiveTransport === 'gemini_live') {
+              if (isRealtimeVoiceTransport(effectiveTransport)) {
                 activeLiveTurnRole = role;
               }
 
@@ -6234,6 +6693,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             });
 
             if (didUpdateTranscript && sessionIdToPersist) {
+              if (responseId) openAITranscriptTimestamps.set(responseId, timestamp);
               const sid = sessionIdToPersist;
               enqueueVoicePersist(
                 () =>
@@ -6265,7 +6725,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             clearCaption();
             const effectiveTransport =
               resolvedTransport ?? get().voiceTransport;
-            if (effectiveTransport === 'gemini_live') {
+            if (isRealtimeVoiceTransport(effectiveTransport)) {
               const targetSeq = activeAssistantTurnSeq;
               flushLiveAssistantPcm(resolvedSessionId, {
                 targetTurnSeq: targetSeq,
@@ -6293,7 +6753,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             const curState = get();
             const curSid = curState.activeVoiceSessionId ?? resolvedSessionId;
             let shiftedLiveTurn: PendingLiveTurnEntry | null = null;
-            if (effectiveTransport === 'gemini_live') {
+            if (isRealtimeVoiceTransport(effectiveTransport)) {
               const idxInQueue = pendingLiveTurnQueue.findIndex(
                 (q) => q.sessionId === curSid
               );
@@ -6408,7 +6868,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             clearCaption();
             const effectiveTransport =
               resolvedTransport ?? get().voiceTransport;
-            if (effectiveTransport === 'gemini_live') {
+            if (isRealtimeVoiceTransport(effectiveTransport)) {
               // 打断瞬间立刻把已收到的当前轮 AI 24kHz PCM 封装挂载到当前助手轮次 ID，绝不合并或错挂到其他轮次
               const targetSeq = activeAssistantTurnSeq;
               flushLiveAssistantPcm(resolvedSessionId, {
@@ -6424,7 +6884,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             }
             try {
               liveMeter.interrupt();
-              runtime.audioBridge?.interruptPlayback();
+              // OpenAI already stopped playback and measured this queue epoch.
+              if (effectiveTransport !== OPENAI_REALTIME_TRANSPORT) runtime.audioBridge?.interruptPlayback();
             } catch {
               // ignore
             }
@@ -6437,7 +6898,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             const curState = get();
             const curSid = curState.activeVoiceSessionId ?? resolvedSessionId;
             let shiftedLiveTurnAtInterrupt: PendingLiveTurnEntry | null = null;
-            if (effectiveTransport === 'gemini_live') {
+            if (isRealtimeVoiceTransport(effectiveTransport)) {
               const idxInQueue = pendingLiveTurnQueue.findIndex(
                 (q) => q.sessionId === curSid
               );
@@ -6591,7 +7052,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
                         pendingSendTurnId === null))
                 );
                 const queuedLiveHeadForTool =
-                  effectiveTransport === 'gemini_live'
+                  isRealtimeVoiceTransport(effectiveTransport)
                     ? pendingLiveTurnQueue.find((q) => q.sessionId === sid) ??
                       null
                     : null;
@@ -6728,7 +7189,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
               return;
             }
             if (activeVoiceHandle === sessionHandle) {
-              if (resolvedTransport === 'gemini_live') {
+              if (isRealtimeVoiceTransport(resolvedTransport)) {
                 flushLiveUserPcm(resolvedSessionId);
                 flushLiveAssistantPcm(resolvedSessionId, {
                   targetTurnSeq: activeAssistantTurnSeq,
@@ -6975,7 +7436,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       activeStartTransport = started.handle.transport;
       sessionHandle = started.handle as DeviceSpeechCapableHandle;
       activeVoiceHandle = sessionHandle;
-      if (started.handle.transport === 'gemini_live') {
+      if (isRealtimeVoiceTransport(started.handle.transport)) {
         liveCallContexts.set(sessionHandle, {
           sessionId: started.session.id,
           scenarioRole: effectiveScenarioRole,
@@ -7355,12 +7816,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         pendingVoiceSettingsSync = syncTask;
         await syncTask;
       }
-      if (started.handle.transport === 'gemini_live' && micActivated &&
+      if (isRealtimeVoiceTransport(started.handle.transport) && micActivated &&
           myGen === voiceStartToken && isActiveConnectedHandle() &&
           get().voiceScreenFocused && !get().voiceMuted && !get().voiceQuietTextMode) {
         const resume = options?.resumeAfter;
         const sameProvider = resume?.endpointId && resume.endpointId === started.session.endpointId;
-        const previousLine = sameProvider && resume.transport === 'gemini_live'
+        const previousLine = sameProvider && isRealtimeVoiceTransport(resume.transport)
           ? resume.transcript.filter(isRealUserUtterance).at(-1)?.text?.trim()
           : null;
         started.handle.greet?.(resume ? {
@@ -7379,7 +7840,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         get().voiceQuietTextMode ||
         get().voiceCapturePaused ||
         connectAbortController.signal.aborted ||
-        err instanceof VoiceConnectAbortedError
+        err instanceof VoiceConnectAbortedError || (err instanceof Error && err.name === 'AbortError')
       ) {
         const isSupersededByNewerStart =
           myGen !== voiceStartToken &&
@@ -7573,7 +8034,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         topicId: prevTopicId,
         enableLiveCoachingTips: prevLiveCoaching,
         enableMicrophone:
-          effectiveTransport === 'gemini_live' ? wasMicActive : false,
+          isRealtimeVoiceTransport(effectiveTransport) ? wasMicActive : false,
         isDemo: prevIsDemo,
       },
       reconnectGen
@@ -7702,7 +8163,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       ),
     }));
 
-    if (transport === 'gemini_live') {
+    if (isRealtimeVoiceTransport(transport)) {
       const originToken = voiceStartToken;
       const originEpoch = datasetEpoch;
       await reconnectVoiceSessionWithCurrentContext(
@@ -7775,8 +8236,28 @@ export const useAppStore = create<AppStoreState>((set, get) => {
               !state.activePracticePassage && !state.pendingPracticePassage) {
             const resume = resolveDialogue(saved, state.bookShelf, state.userInterests);
             if (resume) {
+              const prevId = saved.recent.at(-1) ?? '';
+              const isReadingDrill =
+                prevId.startsWith('reading-recite-') ||
+                prevId.startsWith('reading-retell-') ||
+                prevId.startsWith('reading-recall-');
+              const cachedResumeScenarios = !isReadingDrill
+                ? getCachedChapterScenariosForTarget(
+                    state.chapterScenariosCache,
+                    resume.target.bookId,
+                    resume.target.chapterId,
+                    resume.target.cardId
+                  )
+                : [];
+              const preferredOnResume =
+                cachedResumeScenarios.length > 0
+                  ? (cachedResumeScenarios.find((sc) => sc.id === prevId) ??
+                      cachedResumeScenarios[0]!)
+                  : resume.next;
               set({ recentDialogueScenarioIds: saved.recent });
-              await get().selectDialogueBookTarget(resume.target, resume.scope, { preferredScenario: resume.next });
+              await get().selectDialogueBookTarget(resume.target, resume.scope, {
+                preferredScenario: preferredOnResume,
+              });
             } else {
               await rememberDialogue(getPreferencesStorage(), null, '', []);
             }
@@ -7842,6 +8323,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         storedPersonalCovers,
         storedBookCategories,
         storedCustomCheckinTasks,
+        storedChapterScenarios,
+        storedWebnovelDirectories,
       ] = await Promise.all([
         services.checkin.loadTodayState(targetDate, {
           shuffleSeed: studyShuffleSeed,
@@ -7869,6 +8352,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         readStoredBookCovers(true),
         readStoredBookCategories(),
         readStoredCustomCheckinTasks(),
+        readStoredChapterScenarios(),
+        readStoredWebnovelDirectories(),
       ]);
 
       if (capturedEpoch !== datasetEpoch) {
@@ -7923,6 +8408,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         storedCustomCheckinTasks !== null
           ? storedCustomCheckinTasks
           : currentState.customCheckinTasks;
+      const hydratedChapterScenarios =
+        storedChapterScenarios !== null
+          ? storedChapterScenarios
+          : currentState.chapterScenariosCache;
+      const hydratedWebnovelDirectories =
+        storedWebnovelDirectories !== null
+          ? storedWebnovelDirectories
+          : currentState.webnovelDirectoriesByBookId;
 
       const libraryDerived = deriveLibraryState(
         allKnowledgeItems,
@@ -7953,6 +8446,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         favoriteReplies: hydratedFavoriteReplies,
         knowledgeItems,
         readingProgressByBook: hydratedReadingProgress,
+        webnovelDirectoriesByBookId: hydratedWebnovelDirectories,
         ...(pendingPrefs === readerPrefsWrites ? storedReaderPrefs : null),
         readingNotes: hydratedReadingNotes,
         userInterests: hydratedUserInterests,
@@ -7961,6 +8455,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         personalCoversByBookId: hydratedPersonalCovers,
         bookCategoriesByBookId: hydratedBookCategories,
         customCheckinTasks: hydratedCustomCheckinTasks,
+        chapterScenariosCache: hydratedChapterScenarios,
         ...libraryDerived,
         curriculumProgress,
         careProfiles,
@@ -9670,6 +10165,233 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
     },
 
+    async setBookLocalOnly(bookId, localOnly) {
+      const cleanBookId = bookId.trim();
+      if (!cleanBookId) {
+        throw new Error('请提供有效的书目 ID。');
+      }
+      try {
+        const stateBefore = get();
+        if (localOnly) {
+          voiceContextVersion += 1;
+        }
+        const affectsOnlineBefore =
+          localOnly &&
+          hasActiveOnlineVoiceSession() &&
+          (stateBefore.voiceBookId?.trim() === cleanBookId ||
+            stateBefore.lastScopedBookTarget?.bookId?.trim() === cleanBookId ||
+            stateBefore.voiceMode === 'doc_quiz' ||
+            stateBefore.voiceMode === 'kb_rag');
+        if (affectsOnlineBefore) {
+          abortPendingVoiceConnect();
+        }
+
+        const res = await getServices().knowledge.setBookLocalOnly(
+          cleanBookId,
+          localOnly
+        );
+        await Promise.all([refreshKnowledge(), refreshTodayAndGrowth()]);
+
+        set((cur) => {
+          if (cur.activeVoiceSessionId || cur.voiceStatus === 'connecting') {
+            return cur;
+          }
+          const currentBookId =
+            cur.voiceBookId?.trim() || cur.lastScopedBookTarget?.bookId?.trim() || '';
+          if (currentBookId !== cleanBookId) {
+            return cur;
+          }
+          const locked = Boolean(localOnly);
+          return {
+            voiceForcedOfflineForLocalOnly: locked,
+            voiceLocalOnlyNotice: locked ? LOCAL_ONLY_FORCED_OFFLINE_TOAST : null,
+            ...(cur.activePracticePassage &&
+            cur.activePracticePassage.bookId?.trim() === cleanBookId
+              ? {
+                  activePracticePassage: {
+                    ...cur.activePracticePassage,
+                    localOnly: locked,
+                  },
+                }
+              : {}),
+          };
+        });
+
+        let invalidated = false;
+        if (localOnly && (hasActiveOnlineVoiceSession() || affectsOnlineBefore)) {
+          const state = get();
+          const affectsActiveSession =
+            affectsOnlineBefore ||
+            state.voiceBookId?.trim() === cleanBookId ||
+            state.lastScopedBookTarget?.bookId?.trim() === cleanBookId ||
+            state.voiceMode === 'doc_quiz' ||
+            state.voiceMode === 'kb_rag';
+          if (affectsActiveSession) {
+            invalidated = await invalidateActiveOnlineVoiceSession(
+              '整本书已设为仅本机使用，已自动断开旧在线语音会话以防内容外发',
+              { force: affectsOnlineBefore }
+            );
+          }
+        }
+
+        if (!invalidated) {
+          const shelfBook = get().getBookById(cleanBookId);
+          const bookLabel = shelfBook?.title ? `《${shelfBook.title}》` : '本书';
+          const totalCards = shelfBook?.totalCards ?? res.updatedCount;
+          pushToast(
+            localOnly
+              ? `${bookLabel}已设为仅本机使用`
+              : `已允许 AI 在线使用${bookLabel}全部 ${totalCards} 节`,
+            'success'
+          );
+        }
+        return res;
+      } catch (err) {
+        pushToast(extractErrorMessage(err), 'error');
+        throw err;
+      }
+    },
+
+    async generateChapterScenarios(options) {
+      const state = get();
+      const targetBookId =
+        options?.bookId?.trim() ||
+        state.voiceBookId?.trim() ||
+        state.lastScopedBookTarget?.bookId?.trim() ||
+        '';
+      const targetCardId =
+        options?.cardId?.trim() ||
+        state.lastScopedBookTarget?.cardId?.trim() ||
+        state.selectedKnowledgeId?.trim() ||
+        null;
+      const matchedCard = targetCardId
+        ? allKnowledgeItemsSnapshot.find((it) => it.id === targetCardId) ?? null
+        : null;
+      const targetChapterId =
+        options?.chapterId?.trim() ||
+        state.voiceChapterId?.trim() ||
+        state.lastScopedBookTarget?.chapterId?.trim() ||
+        matchedCard?.chapterId?.trim() ||
+        null;
+      const shelfBook = targetBookId ? get().getBookById(targetBookId) : null;
+      const targetBookTitle =
+        options?.bookTitle?.trim() ||
+        state.voiceBookTitle?.trim() ||
+        state.lastScopedBookTarget?.bookTitle?.trim() ||
+        shelfBook?.title ||
+        matchedCard?.bookTitle ||
+        null;
+      const targetChapterTitle =
+        options?.chapterTitle?.trim() ||
+        state.voiceChapterTitle?.trim() ||
+        state.lastScopedBookTarget?.chapterTitle?.trim() ||
+        matchedCard?.chapterTitle ||
+        matchedCard?.title ||
+        null;
+
+      if (!targetBookId && !targetCardId) {
+        const msg = '请先选择一本书和章节后再生成场景。';
+        pushToast(msg, 'warning');
+        return { ok: false, scenarios: [], fromCache: false, message: msg };
+      }
+
+      const cacheKey = buildChapterScenarioCacheKey(
+        targetBookId || matchedCard?.bookId || matchedCard?.sourceGroupId || 'book',
+        targetChapterId,
+        targetCardId
+      );
+
+      if (!options?.force && cacheKey) {
+        const cached = state.chapterScenariosCache[cacheKey];
+        if (Array.isArray(cached) && cached.length > 0) {
+          const picked = cached[0]!;
+          set((cur) => ({
+            activeDialogueScenario: picked,
+            recentDialogueScenarioIds: [
+              ...cur.recentDialogueScenarioIds.filter((id) => id !== picked.id),
+              picked.id,
+            ].slice(-20),
+          }));
+          return { ok: true, scenarios: cached, fromCache: true };
+        }
+      }
+
+      set({ generatingChapterScenarios: true });
+      try {
+        const activeEp = get().activeEndpoint;
+        const res = await getServices().knowledge.generateChapterScenarios({
+          bookId: targetBookId,
+          chapterId: targetChapterId,
+          cardId: targetCardId,
+          bookTitle: targetBookTitle,
+          chapterTitle: targetChapterTitle,
+          confirmedService: activeEp
+            ? {
+                id: activeEp.id,
+                baseUrl: activeEp.baseUrl,
+                model: activeEp.model,
+              }
+            : undefined,
+          signal: options?.signal,
+        });
+
+        if (res.scenarios.length > 0) {
+          const picked = res.scenarios[0]!;
+          const previousBatchIds = new Set(
+            cacheKey
+              ? (get().chapterScenariosCache[cacheKey] ?? []).map((sc) => sc.id)
+              : []
+          );
+          let nextCache = get().chapterScenariosCache;
+          if (cacheKey) {
+            const withoutKey = Object.fromEntries(
+              Object.entries(nextCache).filter(([k]) => k !== cacheKey)
+            );
+            const entries = [
+              ...Object.entries(withoutKey),
+              [cacheKey, res.scenarios] as const,
+            ].slice(-MAX_CACHED_CHAPTER_SCENARIO_KEYS);
+            nextCache = Object.fromEntries(entries);
+            void writeStoredChapterScenarios(nextCache);
+          }
+          set((cur) => ({
+            chapterScenariosCache: nextCache,
+            activeDialogueScenario: picked,
+            recentDialogueScenarioIds: [
+              ...cur.recentDialogueScenarioIds.filter(
+                (id) => id !== picked.id && !previousBatchIds.has(id)
+              ),
+              picked.id,
+            ].slice(-20),
+          }));
+          pushToast(
+            `已按本章内容生成 ${res.scenarios.length} 个定制场景（已缓存本机）`,
+            'success'
+          );
+          return { ok: true, scenarios: res.scenarios, fromCache: false };
+        }
+
+        const reason = res.fallbackReason || '未能按本章生成定制场景，已保留现有场景。';
+        const blockedByLocalOnly = reason.includes('仅本机');
+        const needsTextSetup = reason.includes('文字 AI');
+        pushToast(reason, 'warning');
+        return {
+          ok: false,
+          scenarios: [],
+          fromCache: false,
+          message: reason,
+          needsTextSetup,
+          blockedByLocalOnly,
+        };
+      } catch (err) {
+        const msg = extractErrorMessage(err);
+        pushToast(`生成本章场景失败：${msg}`, 'warning');
+        return { ok: false, scenarios: [], fromCache: false, message: msg };
+      } finally {
+        set({ generatingChapterScenarios: false });
+      }
+    },
+
     async markKnowledgeUnderstood(knowledgeId) {
       const res = await getServices().knowledge.markKnowledgeUnderstood(
         knowledgeId,
@@ -9860,7 +10582,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const runtime = getRuntime();
       set({ voiceCapturePaused: false, voiceMuted: false });
 
-      if (state.voiceTransport === 'gemini_live') {
+      if (isRealtimeVoiceTransport(state.voiceTransport)) {
         const ok = await get().enableLiveMic();
         if (!ok && get().activeVoiceSessionId === state.activeVoiceSessionId) {
           set({ voiceCapturePaused: true, voiceMicActive: false });
@@ -10360,14 +11082,32 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       };
 
       const explicitPreferredScenario = options?.preferredScenario ?? null;
-      const firstScenario = explicitPreferredScenario ?? firstBookExercise({
-        source: shelfBook?.source,
-        title: cleanBookTitle || '沟通练习',
-        dimension: shelfBook?.dimension ?? 'empathy',
-        chapterTitle: cleanChapterTitle ?? undefined,
-        ...(resolvedCategoryId ? { categoryId: resolvedCategoryId } : {}),
-        userInterests: get().userInterests,
-      }, get().recentDialogueScenarioIds);
+      const cachedChapterScenarios = getCachedChapterScenariosForTarget(
+        get().chapterScenariosCache,
+        cleanBookId,
+        cleanChapterId,
+        cleanCardId
+      );
+      const cachedPick =
+        cachedChapterScenarios.find(
+          (sc) => !get().recentDialogueScenarioIds.includes(sc.id)
+        ) ??
+        cachedChapterScenarios[0] ??
+        null;
+      const firstScenario =
+        explicitPreferredScenario ??
+        cachedPick ??
+        firstBookExercise(
+          {
+            source: shelfBook?.source,
+            title: cleanBookTitle || '沟通练习',
+            dimension: shelfBook?.dimension ?? 'empathy',
+            chapterTitle: cleanChapterTitle ?? undefined,
+            ...(resolvedCategoryId ? { categoryId: resolvedCategoryId } : {}),
+            userInterests: get().userInterests,
+          },
+          get().recentDialogueScenarioIds
+        );
 
       // Step 3 & Step 4：一次性原子写入新目标、隐私状态、选段与场景（若传入 preferredScenario 则原子锁定）
       set((cur) => {
@@ -10506,11 +11246,55 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             ...(resolvedCategoryId ? { categoryId: resolvedCategoryId } : {}),
             userInterests: state.userInterests,
           };
-      const next = pickNextScenarioForBook(
-        { ...scenarioBook, source: shelfBook?.source },
-        state.recentDialogueScenarioIds,
-        state.activeDialogueScenario?.id ?? null
+      const targetChapterId =
+        state.voiceChapterId?.trim() ||
+        state.lastScopedBookTarget?.chapterId?.trim() ||
+        null;
+      const targetCardId =
+        state.lastScopedBookTarget?.cardId?.trim() ||
+        state.selectedKnowledgeId?.trim() ||
+        null;
+      const cachedChapterScenarios = getCachedChapterScenariosForTarget(
+        state.chapterScenariosCache,
+        targetBookId,
+        targetChapterId,
+        targetCardId
       );
+      const currentScenarioId = state.activeDialogueScenario?.id ?? null;
+      let next: DialogueScenarioTemplate | null = null;
+      if (cachedChapterScenarios.length > 0) {
+        const recentSet = new Set(state.recentDialogueScenarioIds);
+        const unseenCached = cachedChapterScenarios.find(
+          (sc) => sc.id !== currentScenarioId && !recentSet.has(sc.id)
+        );
+        if (unseenCached) {
+          next = unseenCached;
+        } else if (cachedChapterScenarios.length >= 2) {
+          const otherCached = cachedChapterScenarios.filter(
+            (sc) => sc.id !== currentScenarioId
+          );
+          if (otherCached.length > 0) {
+            otherCached.sort(
+              (a, b) =>
+                state.recentDialogueScenarioIds.indexOf(a.id) -
+                state.recentDialogueScenarioIds.indexOf(b.id)
+            );
+            next = otherCached[0]!;
+          }
+        } else if (
+          cachedChapterScenarios.length === 1 &&
+          cachedChapterScenarios[0]!.id !== currentScenarioId
+        ) {
+          next = cachedChapterScenarios[0]!;
+        }
+      }
+      if (!next) {
+        next = pickNextScenarioForBook(
+          { ...scenarioBook, source: shelfBook?.source },
+          state.recentDialogueScenarioIds,
+          currentScenarioId
+        );
+      }
       // 严禁修改 voiceBookId / lastScopedBookTarget：换场景绝不换书
       set((cur) => ({
         activeDialogueScenario: next,
@@ -10677,7 +11461,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           enableLiveCoachingTips: prevLiveCoaching,
           enableMicrophone:
             prevMicActive &&
-            prevTransport === 'gemini_live' &&
+            isRealtimeVoiceTransport(prevTransport) &&
             get().voiceScreenFocused &&
             !get().voiceCapturePaused,
           isDemo: prevIsDemo,
@@ -10900,7 +11684,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         return;
       }
       if (
-        activeVoiceHandle.transport === 'gemini_live' &&
+        isRealtimeVoiceTransport(activeVoiceHandle.transport) &&
         pcm16Base64.trim().length > 0
       ) {
         if (
@@ -11355,7 +12139,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             }
           : null;
 
-        if (effectiveTransport === 'gemini_live') {
+        if (isRealtimeVoiceTransport(effectiveTransport)) {
           pendingLiveTurnQueue.push({
             turnId,
             sessionId: originSessionId,
@@ -11439,7 +12223,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           if (
             !hasErrorAfterSend &&
             ((replyText && replyText.trim().length > 0) ||
-              effectiveTransport === 'gemini_live')
+              isRealtimeVoiceTransport(effectiveTransport))
           ) {
             clearConsumedPendingClipOnSuccess();
           }
@@ -11490,7 +12274,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         // v5.3 P1-B-4 & v5.5 P1-2：Gemini Live 异步回包（sendTextTurn 返回时尚未收到助手转写）时，
         // 保留 pendingLiveTurnQueue 队项与 pendingSendTurnId / pendingSendTurnGrounding 至 onTurnComplete / onInterrupted / onDisconnect 按 FIFO 消费！
         const keepPendingForLiveAsyncReply =
-          effectiveTransport === 'gemini_live' &&
+          isRealtimeVoiceTransport(effectiveTransport) &&
           !hasAssistantReplyForTurn &&
           !sendAbortedOrFailed &&
           isOriginStillCurrent();
@@ -11543,7 +12327,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         : resolveEffectiveVoiceTransport(options?.transport, isDemoForStart);
 
       // Gemini Live：严禁走 skipMicCapture + voiceClipRecorder，直接走唯一连续 WebAudioBridge 16kHz PCM 采集流
-      if (targetTransport === 'gemini_live') {
+      if (isRealtimeVoiceTransport(targetTransport)) {
         if (!hasActiveSession) {
           const targetBookId =
             options?.bookId !== undefined ? options.bookId : get().voiceBookId;
@@ -11574,7 +12358,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
               boundPassage: options?.boundPassage,
               scenarioRole: options?.scenarioRole,
               scenarioPrompt: options?.scenarioPrompt,
-              transport: 'gemini_live',
+              transport: targetTransport,
               topicId: options?.topicId ?? get().voiceTopicId,
               enableLiveCoachingTips:
                 options?.enableLiveCoachingTips ??
@@ -11709,7 +12493,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
 
       // 若实际建连结果落到了 gemini_live，同样绝不启动 voiceClipRecorder，改为直接开启连续 WebAudioBridge 采集
-      if (get().voiceTransport === 'gemini_live') {
+      if (isRealtimeVoiceTransport(get().voiceTransport)) {
         const runtime = getRuntime();
         if (!voiceCaptureEnabledForSession && runtime.audioBridge) {
           try {
@@ -12710,7 +13494,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     async pauseOrStopVoiceForViewSwitch(_reason) {
       const runtime = getRuntime();
-      const endStream = voiceCaptureEnabledForSession && activeVoiceHandle?.transport === 'gemini_live';
+      const endStream = voiceCaptureEnabledForSession && isRealtimeVoiceTransport(activeVoiceHandle?.transport);
       // v4.1 第一时间无条件递增 voiceStartToken / 失效在途启动、按住说话与模式切换任务，杜绝清理阶段（如 audioBridge.close 挂起）竞态漏网
       voiceStartToken += 1;
       voiceModeSwitchSeq += 1;
@@ -13086,7 +13870,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           activeVoiceHandle === handleSnapshot
         ) {
           if (
-            activeVoiceHandle?.transport === 'gemini_live' &&
+            isRealtimeVoiceTransport(activeVoiceHandle?.transport) &&
             audioBase64.trim().length > 0
           ) {
             liveMeter.feed('mic', audioBase64);
@@ -13621,7 +14405,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       pendingOutgoingAudioMeta = null;
       voiceCaptureEnabledForSession = false;
 
-      if (get().voiceTransport === 'gemini_live' && get().activeVoiceSessionId) {
+      if (isRealtimeVoiceTransport(get().voiceTransport) && get().activeVoiceSessionId) {
         flushLiveUserPcm(get().activeVoiceSessionId);
         flushLiveAssistantPcm(get().activeVoiceSessionId, {
           targetTurnSeq: activeAssistantTurnSeq,
@@ -13817,9 +14601,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         voiceStartToken += 1;
         voiceCaptureEnabledForSession = false;
         runtime.audioBridge?.setMuted(true);
-        if (activeVoiceHandle?.transport === 'gemini_live') activeVoiceHandle.endAudioStream?.();
+        if (isRealtimeVoiceTransport(activeVoiceHandle?.transport)) activeVoiceHandle?.endAudioStream?.();
         if (
-          get().voiceTransport === 'gemini_live' &&
+          isRealtimeVoiceTransport(get().voiceTransport) &&
           typeof runtime.audioBridge?.stopCapture === 'function'
         ) {
           void runtime.audioBridge.stopCapture({ commit: false }).catch(() => {
@@ -13846,7 +14630,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       if (
         activeId &&
         handleSnap &&
-        get().voiceTransport === 'gemini_live' &&
+        isRealtimeVoiceTransport(get().voiceTransport) &&
         runtime.audioBridge &&
         !voiceCaptureEnabledForSession
       ) {
@@ -13872,7 +14656,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           .catch((err) => {
             if (resumeGen !== voiceStartToken || activeVoiceHandle !== handleSnap) return;
             const msg = extractErrorMessage(err);
-            if (handleSnap.transport === 'gemini_live') {
+            if (isRealtimeVoiceTransport(handleSnap.transport)) {
               suspendVoiceSession(msg);
             } else {
               set({ voiceMicActive: false, voiceStatus: 'error', voiceError: msg, voiceErrorMessage: msg });
@@ -13892,7 +14676,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         !state.voiceScreenFocused ||
         !sessionId ||
         !handleSnap ||
-        state.voiceTransport !== 'gemini_live'
+        !isRealtimeVoiceTransport(state.voiceTransport)
       ) {
         return false;
       }
@@ -14099,7 +14883,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
 
       // 第二步：把尚未封口的用户/助手 PCM 缓冲编码为 WAV 绑定到对应轮次，并为未完成的助手回复补齐「（已中断）」标记
-      if (transportBeforeFinish === 'gemini_live') {
+      if (isRealtimeVoiceTransport(transportBeforeFinish)) {
         flushLiveUserPcm(currentActiveId);
         flushLiveAssistantPcm(currentActiveId, {
           targetTurnSeq: assistantTurnSeqBeforeFlush ?? activeAssistantTurnSeq,
@@ -14107,7 +14891,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         });
       }
 
-      if (hadIncompleteAssistantTurnBeforeFlush) {
+      if (hadIncompleteAssistantTurnBeforeFlush && transportBeforeFinish !== OPENAI_REALTIME_TRANSPORT) {
         let updatedInterruptedText: string | null = null;
         set((state) => {
           const lastIdx = state.voiceTranscript.length - 1;
@@ -14910,6 +15694,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       if (prefs.geminiLiveVoiceId !== undefined) {
         patch.geminiLiveVoiceId = prefs.geminiLiveVoiceId;
       }
+      if (prefs.openAIRealtimeVoiceId !== undefined) {
+        patch.openAIRealtimeVoiceId = prefs.openAIRealtimeVoiceId;
+      }
       if (prefs.saveCallAudio !== undefined) {
         patch.saveCallAudio = prefs.saveCallAudio;
       }
@@ -14924,6 +15711,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
       if (prefs.autoSpeakReplies !== undefined) {
         patch.autoSpeakReplies = prefs.autoSpeakReplies;
+      }
+      if (prefs.bookNarrationEngine !== undefined) {
+        patch.bookNarrationEngine = prefs.bookNarrationEngine;
+      }
+      if (prefs.bookNarrationScope !== undefined) {
+        patch.bookNarrationScope = prefs.bookNarrationScope;
       }
 
       const willTurnOffUserNote = prefs.allowUserNoteInVoiceTools === false;
@@ -14945,6 +15738,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       if (saved.saveCallAudio === false) {
         liveUserPcmChunks = [];
         liveAssistantPcmChunks = [];
+        discardUnsavedOpenAIAssistantPcm();
       }
       const nextAutoSpeak = saved.autoSpeakReplies !== false;
       if (prefs.autoSpeakReplies === false || !nextAutoSpeak) {
@@ -14981,6 +15775,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const touchedVoiceToneOrRate =
         prefs.geminiVoiceName !== undefined ||
         prefs.geminiLiveVoiceId !== undefined ||
+        prefs.openAIRealtimeVoiceId !== undefined ||
         prefs.autoMatchRoleVoice !== undefined ||
         prefs.localTtsVoiceId !== undefined ||
         prefs.ttsRate !== undefined;
@@ -15196,6 +15991,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           USER_INTERESTS_STORAGE_KEY,
           DIALOGUE_RESUME_KEY,
           CUSTOM_CHECKIN_TASKS_STORAGE_KEY,
+          CHAPTER_SCENARIOS_CACHE_KEY,
           'lumitalk.shelf.hiddenBookIds.v1',
           'lumitalk.reader.search_history.v1',
           'lumitalk.comic.pageProgress.v1',
@@ -15215,7 +16011,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           }
         }),
       ]);
-      set({ userInterests: [], hasCompletedInterestOnboarding: false, bookCategoriesByBookId: {}, customCheckinTasks: [] });
+      set({
+        userInterests: [],
+        hasCompletedInterestOnboarding: false,
+        bookCategoriesByBookId: {},
+        customCheckinTasks: [],
+        chapterScenariosCache: {},
+        generatingChapterScenarios: false,
+      });
       if (cleanup.some(r => r.status === 'rejected')) {
         pushToast('主记录已清除，部分缓存清理失败。请重试。', 'warning');
         return 'partial';
@@ -15618,6 +16421,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         libraryStats: { ...EMPTY_LIBRARY_STATS },
         lastStudiedCardId: null,
         readingProgressByBook: {},
+        webnovelDirectoriesByBookId: {},
         readingNotes: [],
         favoriteReplies: [],
         customCheckinTasks: [],
@@ -15810,6 +16614,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         await clearDatasetScopedPreferencesStorage();
         set({
           readingProgressByBook: {},
+          webnovelDirectoriesByBookId: {},
           readingNotes: [],
           favoriteReplies: [],
           bookCoversByBookId: {},
@@ -15820,6 +16625,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           viewingHistoryVoiceSession: null,
           lastFinishedVoiceSession: null,
           lastStudiedCardId: null,
+          chapterScenariosCache: {},
+          generatingChapterScenarios: false,
         });
         await get().refreshAll();
         set({
@@ -15878,6 +16685,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     selectBookSource(sourceId) {
       const nextId = sourceId?.trim() || null;
+      const source = get().bookSources.find((item) => item.id === nextId);
+      if (source && isUnavailableCuratedSource(source)) return;
       if (nextId !== get().activeBookSourceId) bookSourceSelectionSeq += 1;
       set({
         activeBookSourceId: nextId,
@@ -16143,8 +16952,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     async loadBookSourceCatalog(sourceId, options) {
       const targetId =
         sourceId?.trim() ||
-        get().activeBookSourceId ||
-        get().bookSources.find((s) => s.enabled)?.id ||
+        resolveActiveBookSourceId(get().bookSources, get().activeBookSourceId) ||
+        get().bookSources.find(isSelectableReadingSource)?.id ||
         null;
       if (!targetId) {
         const msg = '请先添加并启用一个私有书源。';
@@ -16271,7 +17080,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       return load;
     },
 
-    async loadMoreBookSourceCatalog(sourceId) {
+    async loadMoreBookSourceCatalog(sourceId, options) {
       const targetId =
         sourceId?.trim() ||
         get().activeBookSourceId ||
@@ -16293,7 +17102,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const run = async () => {
         let error: string | null = null;
         try {
-          const res = await getServices().bookSource.loadMoreCatalog(targetId);
+          const res = await getServices().bookSource.loadMoreCatalog(targetId, options);
           const refreshedSources = await getServices().bookSource.listBookSources();
           const refreshedTarget = refreshedSources.find((s) => s.id === targetId);
           const liveTarget = get().bookSources.find((s) => s.id === targetId);
@@ -16470,9 +17279,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           sourceId: cleanSourceId,
           bookId: input.book.id,
           title: input.book.title,
+          format: input.book.format,
           loadedBytes: 0,
           totalBytes: input.book.sizeBytes > 0 ? input.book.sizeBytes : null,
           ratio: input.book.sizeBytes > 0 ? 0 : null,
+          unit: 'bytes',
           stage: 'downloading',
         },
       });
@@ -16498,9 +17309,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
                   sourceId: cleanSourceId,
                   bookId: input.book.id,
                   title: input.book.title,
+                  format: input.book.format,
                   loadedBytes: progress.loadedBytes,
                   totalBytes: progress.totalBytes,
                   ratio: progress.ratio,
+                  unit: progress.unit ?? 'bytes',
                   stage: 'downloading',
                 },
               });
@@ -16659,6 +17472,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           });
           await writeStoredBookCategories(nextCategories);
         }
+        if (
+          book.format === 'txt' &&
+          typeof book.downloadUrl === 'string' &&
+          book.downloadUrl.trim() &&
+          !get().webnovelDirectoriesByBookId[existingStatus.importedBookId]
+        ) {
+          // 旧版本导入的网文没有完整目录：后台补抓一次，不阻塞本次返回
+          void get().loadWebnovelDirectoryForBook(existingStatus.importedBookId);
+        }
         const existingBook = get().getBookById(existingStatus.importedBookId);
         return {
           ok: true,
@@ -16676,6 +17498,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           message: '请先配置并选择一个可用的书源后再尝试。',
         };
       }
+
+      // 导入时先并行预取「只含章节标题/链接」的完整目录；失败不影响正文导入
+      const directoryPrefetchPromise =
+        book.format === 'txt' && typeof book.downloadUrl === 'string' && book.downloadUrl.trim()
+          ? prefetchMainlandNovelDirectory(book.downloadUrl.trim())
+          : Promise.resolve(null);
 
       // 2. 统一唯一书源下载与解析路径（严禁传 rawText 覆盖二进制目录结构）
       const downloaded = await get().downloadBookFromSource({
@@ -16895,6 +17723,30 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           });
           await writeStoredBookCategories(nextCategories);
         }
+        const persistPrefetchedDirectory = async (fetched: MainlandNovelFullDirectory | null) => {
+          if (!fetched) return;
+          const storedDirectory = toStoredWebnovelDirectory(fetched);
+          const nextDirectories = {
+            ...get().webnovelDirectoriesByBookId,
+            [finalBookId]: storedDirectory,
+          };
+          set({ webnovelDirectoriesByBookId: nextDirectories });
+          await writeStoredWebnovelDirectories(nextDirectories);
+        };
+        // 快速等待完整目录最多 1.2s，超时则先让读者秒开第 1 章、目录在后台异步落库
+        const fastDirResult = await Promise.race([
+          directoryPrefetchPromise.then((dir) => ({ settled: true as const, dir })),
+          new Promise<{ settled: false }>((resolve) =>
+            setTimeout(() => resolve({ settled: false }), 1200)
+          ),
+        ]);
+        if (fastDirResult.settled) {
+          await persistPrefetchedDirectory(fastDirResult.dir);
+        } else {
+          void directoryPrefetchPromise
+            .then((dir) => persistPrefetchedDirectory(dir))
+            .catch(() => {});
+        }
         const importedBook = get().getBookById(finalBookId);
         const chapterCount =
           importedBook?.chapters.length ??
@@ -16919,6 +17771,500 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           ok: false,
           message: `导入《${resolvedTitle}》失败：${extractErrorMessage(err)}`,
         };
+      }
+    },
+
+    getWebnovelContinuationForBook(bookId) {
+      const book = get().getBookById(bookId);
+      if (!book || book.chapters.length === 0) return null;
+      const directory = get().webnovelDirectoriesByBookId[book.id] ?? null;
+      if (directory) {
+        const loadedChapters = resolveWebnovelLoadedChapterCount(book, directory);
+        return {
+          sourceUrl: directory.sourceUrl,
+          loadedChapters,
+          totalChapters: directory.totalChapters,
+          hasMore: loadedChapters < directory.totalChapters,
+        };
+      }
+      const lastChapter = book.chapters[book.chapters.length - 1];
+      const lastCard = lastChapter?.cards[lastChapter.cards.length - 1];
+      if (!lastCard?.rawSourceText) return null;
+      const hint = parseMainlandNovelContinuationHint(lastCard.rawSourceText);
+      if (!hint || !supportsMainlandNovelContinuation(hint.sourceUrl)) return null;
+      return {
+        sourceUrl: hint.sourceUrl,
+        loadedChapters: hint.loadedChapters,
+        totalChapters: hint.totalChapters ?? null,
+        hasMore:
+          hint.totalChapters === undefined
+            ? true
+            : hint.totalChapters > hint.loadedChapters,
+      };
+    },
+
+    async loadWebnovelDirectoryForBook(bookId) {
+      const cleanId = bookId.trim();
+      if (!cleanId) return null;
+      const existing = get().webnovelDirectoriesByBookId[cleanId];
+      if (existing) return existing;
+      const inFlight = webnovelDirectoryLoadsInFlight.get(cleanId);
+      if (inFlight) return inFlight;
+      const book = get().getBookById(cleanId);
+      if (!book || book.chapters.length === 0) return null;
+
+      // 兼容升级前导入的书籍：从续读尾注里找原始作品地址，再补抓完整目录。
+      let sourceUrl = '';
+      for (const chapter of book.chapters) {
+        for (const card of chapter.cards) {
+          if (!card.rawSourceText) continue;
+          const hint = parseMainlandNovelContinuationHint(card.rawSourceText);
+          if (hint?.sourceUrl && supportsMainlandNovelContinuation(hint.sourceUrl)) {
+            sourceUrl = hint.sourceUrl;
+            break;
+          }
+        }
+        if (sourceUrl) break;
+      }
+      if (!sourceUrl) return null;
+
+      const task = (async () => {
+        const fetched = await prefetchMainlandNovelDirectory(sourceUrl);
+        if (!fetched) return null;
+        const stored = toStoredWebnovelDirectory(fetched);
+        const nextDirectories = {
+          ...get().webnovelDirectoriesByBookId,
+          [cleanId]: stored,
+        };
+        set({ webnovelDirectoriesByBookId: nextDirectories });
+        await writeStoredWebnovelDirectories(nextDirectories);
+        return stored;
+      })()
+        .catch(() => null)
+        .finally(() => {
+          webnovelDirectoryLoadsInFlight.delete(cleanId);
+        });
+      webnovelDirectoryLoadsInFlight.set(cleanId, task);
+      return task;
+    },
+
+    prefetchWebnovelChapter(bookId, targetChapterIndex) {
+      const cleanId = bookId.trim();
+      const target = Math.floor(targetChapterIndex);
+      if (!cleanId || !Number.isFinite(target) || target < 1) return;
+      const book = get().getBookById(cleanId);
+      const directory = get().webnovelDirectoriesByBookId[cleanId] ?? null;
+      if (!book || !directory || target > directory.totalChapters) return;
+      if (!supportsMainlandNovelContinuation(directory.sourceUrl)) return;
+      const loadedIndexes = collectLoadedWebnovelChapterIndexes(book.chapters);
+      if (loadedIndexes.has(target)) return;
+
+      const cacheKey = `${cleanId}#${target}`;
+      if (webnovelPrefetchedChapters.has(cacheKey)) return;
+      while (webnovelPrefetchedChapters.size >= MAX_WEBNOVEL_PREFETCH_CACHE) {
+        const oldest = webnovelPrefetchedChapters.keys().next().value;
+        if (oldest === undefined) break;
+        webnovelPrefetchedChapters.delete(oldest);
+      }
+
+      const task = downloadMainlandNovelChapterBatch({
+        url: directory.sourceUrl,
+        startChapterIndex: target - 1,
+        chapterCount: 1,
+        knownDirectory: directory,
+        fetchImpl: getDefaultBookSourceFetch(),
+      }).catch(() => {
+        webnovelPrefetchedChapters.delete(cacheKey);
+        return null;
+      });
+      webnovelPrefetchedChapters.set(cacheKey, task);
+    },
+
+    async loadMoreWebnovelChapters(bookId, options) {
+      const book = get().getBookById(bookId);
+      if (!book || book.chapters.length === 0) {
+        return {
+          ok: false,
+          addedChapters: 0,
+          loadedChapters: 0,
+          totalChapters: null,
+          hasMoreChapters: false,
+          message: '找不到这本书的本地记录。',
+        };
+      }
+      const directory = get().webnovelDirectoriesByBookId[book.id] ?? null;
+      const explicitBatchSize =
+        typeof options?.batchSize === 'number' && Number.isFinite(options.batchSize)
+          ? Math.max(1, Math.min(48, Math.floor(options.batchSize)))
+          : null;
+      const requestedTarget =
+        typeof options?.targetChapterIndex === 'number' && Number.isFinite(options.targetChapterIndex)
+          ? Math.floor(options.targetChapterIndex)
+          : null;
+      const afterChapterIndex =
+        typeof options?.afterChapterIndex === 'number' && Number.isFinite(options.afterChapterIndex)
+          ? Math.floor(options.afterChapterIndex)
+          : 0;
+      // 目录模式下默认实时单章按需加载（点哪章抓哪章）；未预取目录的历史书保留兼容批量大小
+      const blockSize = explicitBatchSize ?? (directory ? 1 : MAINLAND_NOVEL_IMPORT_CHAPTER_LIMIT);
+
+      const lastChapter = book.chapters[book.chapters.length - 1]!;
+      const prevLastCard = lastChapter.cards[lastChapter.cards.length - 1];
+      if (!prevLastCard) {
+        return {
+          ok: false,
+          addedChapters: 0,
+          loadedChapters: book.chapters.length,
+          totalChapters: directory?.totalChapters ?? null,
+          hasMoreChapters: false,
+          message: '这本书不支持在线加载后续章节。',
+        };
+      }
+
+      const directoryLoadedBefore = directory
+        ? resolveWebnovelLoadedChapterCount(book, directory)
+        : 0;
+      let sourceUrl = '';
+      let startChapterIndex = 0;
+      let chapterCount = blockSize;
+      let legacyHint: ReturnType<typeof parseMainlandNovelContinuationHint> = null;
+
+      if (directory) {
+        const loadedIndexes = collectLoadedWebnovelChapterIndexes(book.chapters);
+        if (requestedTarget !== null) {
+          if (requestedTarget < 1 || requestedTarget > directory.totalChapters) {
+            return {
+              ok: false,
+              addedChapters: 0,
+              loadedChapters: directoryLoadedBefore,
+              totalChapters: directory.totalChapters,
+              hasMoreChapters: directoryLoadedBefore < directory.totalChapters,
+              message: '该章节不在当前目录中。',
+            };
+          }
+          if (loadedIndexes.has(requestedTarget)) {
+            return {
+              ok: true,
+              addedChapters: 0,
+              loadedChapters: directoryLoadedBefore,
+              totalChapters: directory.totalChapters,
+              hasMoreChapters: directoryLoadedBefore < directory.totalChapters,
+              message: '这一章已经载入。',
+            };
+          }
+          // 按需精确加载目标章节，不再向上取整强抓整块 24 章
+          startChapterIndex = requestedTarget - 1;
+        } else {
+          const nextChapter = resolveNextMissingWebnovelChapterIndex(book, directory, afterChapterIndex);
+          if (nextChapter === null) {
+            return {
+              ok: true,
+              addedChapters: 0,
+              loadedChapters: directoryLoadedBefore,
+              totalChapters: directory.totalChapters,
+              hasMoreChapters: false,
+              message: '已到达原站最新章节，暂无更多章节。',
+            };
+          }
+          startChapterIndex = nextChapter - 1;
+        }
+        chapterCount = Math.max(1, Math.min(blockSize, directory.totalChapters - startChapterIndex));
+        sourceUrl = directory.sourceUrl;
+        if (!supportsMainlandNovelContinuation(sourceUrl) || webnovelContinuationsInFlight.has(book.id)) {
+          return {
+            ok: false,
+            addedChapters: 0,
+            loadedChapters: directoryLoadedBefore,
+            totalChapters: directory.totalChapters,
+            hasMoreChapters: directoryLoadedBefore < directory.totalChapters,
+            message: webnovelContinuationsInFlight.has(book.id)
+              ? '正在加载章节，请稍候。'
+              : '该来源的在线加载尚未验证。',
+          };
+        }
+      } else {
+        if (!prevLastCard.rawSourceText) {
+          return {
+            ok: false,
+            addedChapters: 0,
+            loadedChapters: book.chapters.length,
+            totalChapters: null,
+            hasMoreChapters: false,
+            message: '这本书不支持在线加载后续章节。',
+          };
+        }
+        legacyHint = parseMainlandNovelContinuationHint(prevLastCard.rawSourceText);
+        if (!legacyHint) {
+          return {
+            ok: false,
+            addedChapters: 0,
+            loadedChapters: book.chapters.length,
+            totalChapters: null,
+            hasMoreChapters: false,
+            message: '已加载到最新章节，没有更多可加载章节。',
+          };
+        }
+        if (!supportsMainlandNovelContinuation(legacyHint.sourceUrl) || webnovelContinuationsInFlight.has(book.id)) {
+          return {
+            ok: false,
+            addedChapters: 0,
+            loadedChapters: legacyHint.loadedChapters,
+            totalChapters: legacyHint.totalChapters ?? null,
+            hasMoreChapters: supportsMainlandNovelContinuation(legacyHint.sourceUrl),
+            message: webnovelContinuationsInFlight.has(book.id)
+              ? '正在加载章节，请稍候。'
+              : '该来源的在线加载尚未验证。',
+          };
+        }
+        sourceUrl = legacyHint.sourceUrl;
+        startChapterIndex = legacyHint.loadedChapters;
+        chapterCount = blockSize;
+      }
+
+      webnovelContinuationsInFlight.add(book.id);
+      try {
+        const prefetchKey = directory && chapterCount === 1 ? `${book.id}#${startChapterIndex + 1}` : null;
+        let batch: MainlandNovelChapterBatchResult | null = null;
+        if (prefetchKey && webnovelPrefetchedChapters.has(prefetchKey)) {
+          const cachedPromise = webnovelPrefetchedChapters.get(prefetchKey)!;
+          webnovelPrefetchedChapters.delete(prefetchKey);
+          batch = await cachedPromise;
+        }
+        if (!batch) {
+          batch = await downloadMainlandNovelChapterBatch({
+            url: sourceUrl,
+            startChapterIndex,
+            chapterCount,
+            ...(directory ? { knownDirectory: directory } : {}),
+            fetchImpl: getDefaultBookSourceFetch(),
+          });
+        }
+
+        const nowIso = new Date().toISOString();
+        const cleanedPrevLastCard: KnowledgeItem = prevLastCard.rawSourceText
+          ? KnowledgeItemSchema.parse({
+              ...prevLastCard,
+              rawSourceText: stripMainlandNovelTrailer(prevLastCard.rawSourceText),
+              updatedAt: nowIso,
+            })
+          : prevLastCard;
+
+        if (batch.chapters.length === 0) {
+          if (cleanedPrevLastCard !== prevLastCard) {
+            await getRuntime().repository.knowledgeRepo.upsertItem(cleanedPrevLastCard);
+            await refreshKnowledge();
+          }
+          const hasMore = directory
+            ? directoryLoadedBefore < directory.totalChapters
+            : false;
+          return {
+            ok: !hasMore,
+            addedChapters: 0,
+            loadedChapters: directory ? directoryLoadedBefore : batch.totalChapters,
+            totalChapters: directory ? directory.totalChapters : batch.totalChapters,
+            hasMoreChapters: hasMore,
+            message: hasMore ? '本批暂无可提取正文，请稍后重试。' : '已到达原站最新章节，暂无更多章节。',
+          };
+        }
+
+        const existingMaxChapterIndex = book.chapters.reduce(
+          (max, ch) => Math.max(max, ch.chapterIndex),
+          0
+        );
+        const existingMaxSectionIndex = book.chapters.reduce(
+          (max, ch) =>
+            ch.cards.reduce((m, c) => Math.max(m, c.sectionIndex ?? 0), max),
+          0
+        );
+        const seed = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const newItems: KnowledgeItem[] = [];
+        const addedChapterIndexes = new Set<number>();
+        let nextSectionIndex = existingMaxSectionIndex + 1;
+
+        if (directory) {
+          // 目录模式：按目录块懒加载，允许非连续块；每章单独切分，保证 chapterIndex 与原书目录严格一致。
+          const existingIndexes = collectLoadedWebnovelChapterIndexes(book.chapters);
+          for (const fetched of batch.chapters) {
+            const targetChapterIndex = fetched.chapterIndex;
+            if (!Number.isFinite(targetChapterIndex) || targetChapterIndex < 1 ||
+              existingIndexes.has(targetChapterIndex)) continue;
+            const perChapter = splitDocumentTextIntoChapters(
+              book.title,
+              `${fetched.title}\n\n${fetched.body}`,
+              1800
+            );
+            let subIndex = 1;
+            for (const parsedSec of perChapter.chapters) {
+              const rawSourceText = (parsedSec.rawSourceText || parsedSec.content || '').trim();
+              if (!rawSourceText) continue;
+              const chapterTitle =
+                fetched.title.trim() || parsedSec.chapterTitle.trim() || `第 ${targetChapterIndex} 章`;
+              const secTitle = parsedSec.sectionTitle.trim() || chapterTitle;
+              const offline = distillKnowledgeOffline(
+                secTitle,
+                prevLastCard.dimension,
+                rawSourceText,
+                prevLastCard.sourceLabel
+              );
+              const item = KnowledgeItemSchema.parse({
+                id: `kb-user-cont-${seed}-${nextSectionIndex}`,
+                title: offline.title || secTitle,
+                dimension: prevLastCard.dimension,
+                source: 'user',
+                sourceLabel: prevLastCard.sourceLabel,
+                summary: offline.summary,
+                coreMechanism: offline.coreMechanism,
+                commonPitfall: offline.commonPitfall,
+                mantra: offline.mantra,
+                exampleDialogue: offline.exampleDialogue,
+                userNote: '',
+                mastery: 'new',
+                nextReviewAt: null,
+                reviewCount: 0,
+                bookmarked: false,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+                rawSourceText,
+                sourceGroupId: prevLastCard.sourceGroupId,
+                sectionTitle: secTitle,
+                sectionIndex: nextSectionIndex,
+                contentHash: `cont-${book.id}-${targetChapterIndex}-${subIndex}`,
+                lastReviewedDate: null,
+                localOnly: prevLastCard.localOnly,
+                bookId: book.id,
+                bookTitle: prevLastCard.bookTitle || book.title,
+                bookAuthor: prevLastCard.bookAuthor || book.author,
+                bookCoverColor: prevLastCard.bookCoverColor || book.coverColor,
+                chapterId: `${book.id}-ch-${targetChapterIndex}`,
+                chapterIndex: targetChapterIndex,
+                chapterTitle,
+                lifeCase: '',
+              });
+              newItems.push(item);
+              addedChapterIndexes.add(targetChapterIndex);
+              nextSectionIndex += 1;
+              subIndex += 1;
+            }
+          }
+        } else {
+          // 旧尾注模式（未预取目录的历史书籍）：保持原有连续续抓逻辑
+          const trailer = buildMainlandNovelContinuationTrailer({
+            loadedChapters: startChapterIndex + batch.fetchedChapterCount,
+            totalChapters: batch.totalChapters,
+            cleanUrl: batch.cleanUrl,
+            isPreview: false,
+          });
+          const batchText = `${batch.chapters
+            .map((ch) => `${ch.title}\n\n${ch.body}`)
+            .join('\n\n')}${trailer}`;
+          const structured = splitDocumentTextIntoChapters(book.title, batchText, 1800);
+
+          for (let idx = 0; idx < structured.chapters.length; idx += 1) {
+            const parsedSec = structured.chapters[idx]!;
+            const targetChapterIndex =
+              existingMaxChapterIndex + Math.max(1, parsedSec.chapterIndex);
+            const chapterId = `${book.id}-ch-${targetChapterIndex}`;
+            const chapterTitle =
+              parsedSec.chapterTitle.trim() || `第 ${targetChapterIndex} 章`;
+            const secTitle = parsedSec.sectionTitle.trim() || chapterTitle;
+            const rawSourceText = (parsedSec.rawSourceText || parsedSec.content || '').trim();
+            if (!rawSourceText) continue;
+            const offline = distillKnowledgeOffline(
+              secTitle,
+              prevLastCard.dimension,
+              rawSourceText,
+              prevLastCard.sourceLabel
+            );
+            const item = KnowledgeItemSchema.parse({
+              id: `kb-user-cont-${seed}-${nextSectionIndex}`,
+              title: offline.title || secTitle,
+              dimension: prevLastCard.dimension,
+              source: 'user',
+              sourceLabel: prevLastCard.sourceLabel,
+              summary: offline.summary,
+              coreMechanism: offline.coreMechanism,
+              commonPitfall: offline.commonPitfall,
+              mantra: offline.mantra,
+              exampleDialogue: offline.exampleDialogue,
+              userNote: '',
+              mastery: 'new',
+              nextReviewAt: null,
+              reviewCount: 0,
+              bookmarked: false,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              rawSourceText,
+              sourceGroupId: prevLastCard.sourceGroupId,
+              sectionTitle: secTitle,
+              sectionIndex: nextSectionIndex,
+              contentHash: `cont-${book.id}-${targetChapterIndex}-${parsedSec.subSectionIndex}`,
+              lastReviewedDate: null,
+              localOnly: prevLastCard.localOnly,
+              bookId: book.id,
+              bookTitle: prevLastCard.bookTitle || book.title,
+              bookAuthor: prevLastCard.bookAuthor || book.author,
+              bookCoverColor: prevLastCard.bookCoverColor || book.coverColor,
+              chapterId,
+              chapterIndex: targetChapterIndex,
+              chapterTitle,
+              lifeCase: '',
+            });
+            newItems.push(item);
+            addedChapterIndexes.add(targetChapterIndex);
+            nextSectionIndex += 1;
+          }
+        }
+
+        if (newItems.length === 0) {
+          return {
+            ok: false,
+            addedChapters: 0,
+            loadedChapters: directory ? directoryLoadedBefore : legacyHint!.loadedChapters,
+            totalChapters: directory ? directory.totalChapters : batch.totalChapters,
+            hasMoreChapters: directory
+              ? directoryLoadedBefore < directory.totalChapters
+              : batch.hasMoreChapters,
+            message: '后续章节未提取到可阅读正文，请稍后再试。',
+          };
+        }
+
+        await getRuntime().repository.knowledgeRepo.upsertItems([
+          cleanedPrevLastCard,
+          ...newItems,
+        ]);
+        await refreshKnowledge();
+
+        if (directory) {
+          const addedChapters = addedChapterIndexes.size;
+          const loadedAfter = directoryLoadedBefore + addedChapters;
+          return {
+            ok: true,
+            addedChapters,
+            loadedChapters: loadedAfter,
+            totalChapters: directory.totalChapters,
+            hasMoreChapters: loadedAfter < directory.totalChapters,
+            firstAddedCardId: newItems[0]?.id,
+          };
+        }
+        return {
+          ok: true,
+          addedChapters: batch.chapters.length,
+          loadedChapters: startChapterIndex + batch.fetchedChapterCount,
+          totalChapters: batch.totalChapters,
+          hasMoreChapters: batch.hasMoreChapters,
+          firstAddedCardId: newItems[0]?.id,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          addedChapters: 0,
+          loadedChapters: directory ? directoryLoadedBefore : legacyHint!.loadedChapters,
+          totalChapters: directory ? directory.totalChapters : (legacyHint!.totalChapters ?? null),
+          hasMoreChapters: directory ? directoryLoadedBefore < directory.totalChapters : true,
+          message: sanitizeBookSourceErrorMessage(extractErrorMessage(err)),
+        };
+      } finally {
+        webnovelContinuationsInFlight.delete(book.id);
       }
     },
 
@@ -18470,6 +19816,9 @@ export function resetAppStoreForTests(): void {
   bookSourceCatalogLoadSeq += 1;
   bookSourceCatalogRequests.clear();
   bookDownloadRunSeq += 1;
+  webnovelContinuationsInFlight.clear();
+  webnovelDirectoryLoadsInFlight.clear();
+  webnovelPrefetchedChapters.clear();
   allKnowledgeItemsSnapshot = [];
   lastObservedWallDate = resolveTodayLocalDate();
   datePinnedByExplicitArg = false;

@@ -288,6 +288,14 @@ function ComicPosterCoverImpl({
   const shouldShowLang = (showLangBadge ?? !compact) && Boolean(languageLabel);
   const shouldShowStatus = (showStatusBadge ?? !compact) && Boolean(statusLabel);
   const modeDotColor = getModeDotColor(modeLabel, readingHint);
+  const isNarrowCover = width > 0 && width <= 120;
+  const displayModeLabel = useMemo(() => {
+    if (!modeLabel) return modeLabel;
+    if (!isNarrowCover) return modeLabel;
+    if (modeLabel.startsWith('日漫')) return '日漫';
+    if (modeLabel.startsWith('欧美')) return '欧美';
+    return modeLabel;
+  }, [isNarrowCover, modeLabel]);
 
   const webFrameAttr =
     Platform.OS === 'web'
@@ -367,12 +375,12 @@ function ComicPosterCoverImpl({
         ) : null}
 
         {shouldShowMode || (shouldShowLang && !shelved) || shelved ? (
-          <View pointerEvents="none" style={[styles.topCornerRow, compact && styles.topCornerRowCompact]}>
+          <View pointerEvents="none" style={[styles.topCornerRow, (compact || isNarrowCover) && styles.topCornerRowCompact]}>
             {shouldShowMode ? (
-              <View style={styles.modePill}>
+              <View style={[styles.modePill, isNarrowCover && styles.modePillNarrow]}>
                 <View style={[styles.modeDot, { backgroundColor: modeDotColor }]} />
                 <Text style={styles.modePillText} numberOfLines={1}>
-                  {modeLabel}
+                  {displayModeLabel}
                 </Text>
               </View>
             ) : (
@@ -384,7 +392,7 @@ function ComicPosterCoverImpl({
                 <CheckIcon size={compact ? 8 : 10} color="#FFFFFF" strokeWidth={2.8} />
               </View>
             ) : shouldShowLang ? (
-              <View style={styles.langPill}>
+              <View style={[styles.langPill, isNarrowCover && styles.langPillNarrow]}>
                 <Text style={styles.langPillText} numberOfLines={1}>
                   {languageLabel}
                 </Text>
@@ -592,7 +600,13 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: 6.5,
     paddingVertical: 2.5,
-    maxWidth: '76%',
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  modePillNarrow: {
+    paddingHorizontal: 5.5,
+    paddingVertical: 2,
+    gap: 3,
   },
   modeDot: {
     width: 5,
@@ -605,6 +619,7 @@ const styles = StyleSheet.create({
     fontSize: 9.5,
     fontWeight: '700',
     letterSpacing: 0.2,
+    flexShrink: 1,
   },
   langPill: {
     backgroundColor: 'rgba(250, 248, 244, 0.92)',
@@ -613,6 +628,11 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     borderWidth: 1,
     borderColor: 'rgba(20, 27, 30, 0.08)',
+    flexShrink: 0,
+  },
+  langPillNarrow: {
+    paddingHorizontal: 4.5,
+    paddingVertical: 1.5,
   },
   langPillText: {
     color: DAWN_INK,

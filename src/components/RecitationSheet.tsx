@@ -1,14 +1,50 @@
 import { useEffect, useRef, useState } from 'react';
+import { File } from 'expo-file-system';
 import { MIC_ACCESS_DENIED, MIC_ACCESS_INTERRUPTED } from '../platform/microphoneConsent';
 import { AppState, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { getAppRuntime } from '../bootstrap';
 import { DEFAULT_FEATURED_LIVE_VOICE, getVoicePaletteEntry } from '../content/voicePalette';
-import { isGoogleVoiceEndpoint, requestNarration } from '../infrastructure/voice/googleNarration';
-import { playClip, removePrivateClip } from '../platform/clipPlayer';
+import { isOpenAIRealtimeDirectEndpoint, liveDestination, openAIRealtimeEndpointIssue } from '../domain/serviceAddress';
+import { getOpenAIRealtimeVoiceLabel, OPENAI_REALTIME_PROVIDER_ID, OPENAI_REALTIME_TRANSPORT } from '../domain/types';
+import type { BookNarrationEngine, BookNarrationScope } from '../domain/types';
+import {
+  buildChapterNarrationBatches,
+  CHAPTER_NARRATION_MAX_CHARS,
+  isGoogleVoiceEndpoint,
+  requestNarration,
+  streamNarration,
+} from '../infrastructure/voice/googleNarration';
+import {
+  OPENAI_PRONUNCIATION_MAX_AUDIO_BYTES,
+  OPENAI_PRONUNCIATION_MAX_DURATION_SECONDS,
+  OPENAI_PRONUNCIATION_MAX_REFERENCE_CHARACTERS,
+  OpenAIPronunciationError,
+  requestOpenAIPronunciationFeedback,
+} from '../infrastructure/voice/openaiPronunciation';
+import {
+  createWavFromPcm16Base64,
+  downsampleTo16kHz,
+  float32ToPcm16,
+  pcm16ToBase64,
+  PCM_INPUT_SAMPLE_RATE,
+} from '../infrastructure/voice/webAudioBridge';
+import { playClip, primeNarrationAudio, removePrivateClip } from '../platform/clipPlayer';
 import { createGoogleReader } from '../platform/googleReader';
+import { createLiveBookReader } from '../platform/liveBookReader';
+import {
+  createOpenAILiveBookReader,
+  createOpenAIStreamBookReader,
+} from '../platform/openAIReader';
 import { startRecitation, type Take } from '../platform/recitation';
 import { LocalVoiceHelp } from './LocalVoiceHelp';
-import { hasLocalReaderVoice, LOCAL_VOICE_MISSING, speakCleanChunkedText, stopCleanSpeech } from '../platform/ttsEngine';
+import {
+  hasLocalReaderVoice,
+  listAvailableChineseTtsVoices,
+  LOCAL_VOICE_MISSING,
+  selectBestChineseVoice,
+  speakCleanChunkedText,
+  stopCleanSpeech,
+} from '../platform/ttsEngine';
 import { useAppStore } from '../state/useAppStore';
 import { ChevronIcon, LockIcon, MicIcon, SoundWaveIcon } from './Icons';
 import { SheetModal } from './ScreenShell';
@@ -17,17 +53,81 @@ type Props = {
   paragraphs: readonly string[];
   startAt: number;
   fromSearch?: boolean;
+  fromCurrentPage?: boolean;
+  /** 外部朗读异常恢复打开面板时带入的提示文案（例如 429 额度不足引导切换引擎） */
+  initialMessage?: string;
   night?: boolean;
   localOnly: boolean;
+  canUnlockBook?: boolean;
+  onUnlockSection?: () => Promise<boolean> | boolean;
+  onUnlockBook?: () => Promise<boolean> | boolean;
+  beforeSendOnline?: () => Promise<boolean> | boolean;
   onRecite(text: string, index: number): void;
-  onListen(kind: 'device' | 'google', index: number): void;
+  onListen(
+    kind: 'device' | 'online',
+    index: number,
+    options?: {
+      unlockedOnline?: boolean;
+      engine?: BookNarrationEngine;
+      scope?: BookNarrationScope;
+    }
+  ): void;
   onConnect(): void;
   onClose(): void;
 };
-type State = 'idle' | 'waiting' | 'record' | 'saving' | 'checking' | 'sample' | 'replay';
+type State = 'idle' | 'waiting' | 'record' | 'saving' | 'checking' | 'sample' | 'replay' | 'feedback';
+type Feedback = Awaited<ReturnType<typeof requestOpenAIPronunciationFeedback>>;
+const localRecordingLimitSeconds = 90;
+// Leave the recorder time to stop and finalize before the 15-second upload limit.
+const shortRecordingLimitSeconds = OPENAI_PRONUNCIATION_MAX_DURATION_SECONDS - 1;
 const labelTime = (s: number) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 
-export function RecitationSheet({ paragraphs, startAt, fromSearch, night = false, localOnly, onRecite, onListen, onConnect, onClose }: Props) {
+function pronunciationExcerpt(text: string): string {
+  const limit = Math.min(48, OPENAI_PRONUNCIATION_MAX_REFERENCE_CHARACTERS);
+  const excerpt = Array.from(text.trim()).slice(0, limit).join('');
+  return (excerpt.match(/^[^。！？!?]+[。！？!?]/u)?.[0] ?? excerpt).trim();
+}
+
+async function encodeWebClipToWavBase64(clipUrl: string): Promise<{ base64: string; bytes: number }> {
+  const res = await fetch(clipUrl);
+  if (!res.ok) throw new OpenAIPronunciationError('找不到这段录音，请重新录制。');
+  const rawBuffer = await res.arrayBuffer();
+  const Ctor = (globalThis as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }).AudioContext ??
+    (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (typeof Ctor !== 'function') {
+    throw new OpenAIPronunciationError('当前浏览器不支持音频解码，录音仍可在本机回听。');
+  }
+  const ctx = new Ctor();
+  try {
+    const decoded = await ctx.decodeAudioData(rawBuffer.slice(0));
+    const channelData = decoded.getChannelData(0);
+    const mono16k = downsampleTo16kHz(channelData, decoded.sampleRate, PCM_INPUT_SAMPLE_RATE);
+    const pcm16 = float32ToPcm16(mono16k);
+    const wavBase64 = createWavFromPcm16Base64(pcm16ToBase64(pcm16), PCM_INPUT_SAMPLE_RATE);
+    const estimatedBytes = Math.floor((wavBase64.length * 3) / 4);
+    return { base64: wavBase64, bytes: estimatedBytes };
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+}
+
+export function RecitationSheet({
+  paragraphs,
+  startAt,
+  fromSearch,
+  fromCurrentPage,
+  initialMessage,
+  night = false,
+  localOnly,
+  canUnlockBook = false,
+  onUnlockSection,
+  onUnlockBook,
+  beforeSendOnline,
+  onRecite,
+  onListen,
+  onConnect,
+  onClose,
+}: Props) {
   const s = night ? nightStyles : dayStyles;
   const voice = useAppStore(
     s =>
@@ -35,8 +135,47 @@ export function RecitationSheet({ paragraphs, startAt, fromSearch, night = false
       s.voicePreferences.geminiVoiceName ||
       DEFAULT_FEATURED_LIVE_VOICE
   );
-  const ready = useAppStore(s => s.hasVoiceApiKey && isGoogleVoiceEndpoint(s.voiceEndpoint));
-  const tone = getVoicePaletteEntry(voice)[0] || voice;
+  const narrationEngine = useAppStore(
+    s => s.voicePreferences.bookNarrationEngine ?? 'tts_stream'
+  );
+  const narrationScope = useAppStore(
+    s => s.voicePreferences.bookNarrationScope ?? 'chapter'
+  );
+  const saveVoicePreferences = useAppStore(s => s.saveVoicePreferences);
+  const openAIEndpoint = useAppStore(s => {
+    const endpoint = s.voiceEndpoint;
+    const channel = s.voicePreferences.channel;
+    return endpoint?.providerId === OPENAI_REALTIME_PROVIDER_ID &&
+      (channel === 'auto' || channel === OPENAI_REALTIME_TRANSPORT) ? endpoint : null;
+  });
+  const usesOpenAI = !!openAIEndpoint;
+  const openAIVoiceLabel = useAppStore(s => getOpenAIRealtimeVoiceLabel(s.voicePreferences.openAIRealtimeVoiceId));
+  const ready = useAppStore(s => {
+    if (!s.hasVoiceApiKey || !s.voiceEndpoint) return false;
+    if (s.voiceEndpoint.providerId === OPENAI_REALTIME_PROVIDER_ID) {
+      const channel = s.voicePreferences.channel;
+      return (Platform.OS === 'web' || Platform.OS === 'android') &&
+        (channel === 'auto' || channel === OPENAI_REALTIME_TRANSPORT) &&
+        !openAIRealtimeEndpointIssue(s.voiceEndpoint);
+    }
+    if ((s.voicePreferences.bookNarrationEngine ?? 'tts_stream') === 'live_realtime') {
+      return !liveDestination(s.voiceEndpoint.baseUrl, s.voiceEndpoint.wsBaseUrl).issue;
+    }
+    return isGoogleVoiceEndpoint(s.voiceEndpoint);
+  });
+  const tone = usesOpenAI ? openAIVoiceLabel : getVoicePaletteEntry(voice)[0] || voice;
+  const providerName = usesOpenAI ? 'OpenAI' : 'Google';
+  const onlineEngineLabel = narrationEngine === 'live_realtime' ? '实时' : '流式';
+  const selectNarrationEngine = (next: BookNarrationEngine) => {
+    if (next === narrationEngine) return;
+    setMessage('');
+    void saveVoicePreferences({ bookNarrationEngine: next }).catch(() => undefined);
+  };
+  const selectNarrationScope = (next: BookNarrationScope) => {
+    if (next === narrationScope) return;
+    setMessage('');
+    void saveVoicePreferences({ bookNarrationScope: next }).catch(() => undefined);
+  };
   const [practice, setPractice] = useState(false);
   const [index, setIndex] = useState(Math.max(0, Math.min(startAt, paragraphs.length - 1)));
   const [state, setState] = useState<State>('idle');
@@ -44,32 +183,56 @@ export function RecitationSheet({ paragraphs, startAt, fromSearch, night = false
   const [level, setLevel] = useState<number | null>(null);
   const heard = useRef(false);
   const measured = useRef(false);
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState(initialMessage?.trim() ?? '');
+  const [unlocking, setUnlocking] = useState<'section' | 'book' | null>(null);
   const [clip, setClip] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
   const clipRef = useRef<string | null>(null);
+  const clipDuration = useRef(0);
+  const recordedExcerpt = useRef('');
   const pending = useRef<AbortController | null>(null);
+  const onlineAction = useRef(false);
   const permissionDialog = useRef(false);
   const visitingVoiceSettings = useRef(false);
   const recording = useRef<Take | null>(null);
   const startedAt = useRef(0);
-  const busy = state !== 'idle';
+  const recordingLimit = useRef(localRecordingLimitSeconds);
+  const busy = state !== 'idle' || unlocking !== null;
   const canSwitch = !busy || state === 'sample' || state === 'replay';
   const canStream = !localOnly && ready;
   const text = paragraphs[index] ?? '';
+  const excerpt = usesOpenAI && canStream ? pronunciationExcerpt(text) : '';
+  const onlineContext = useRef({ localOnly, beforeSendOnline, excerpt, text });
+  onlineContext.current = { localOnly, beforeSendOnline, excerpt, text };
+  const matchesRecordedExcerpt = !!excerpt && recordedExcerpt.current === excerpt;
+  const shortRecording = clipDuration.current <= OPENAI_PRONUNCIATION_MAX_DURATION_SECONDS * 1000;
+  const remainingParagraphCount = Math.max(1, paragraphs.length - index);
+  const estimatedChapterRequests = Math.max(
+    1,
+    buildChapterNarrationBatches(
+      paragraphs,
+      index,
+      narrationEngine === 'live_realtime' ? 1200 : CHAPTER_NARRATION_MAX_CHARS
+    ).length
+  );
 
   const discard = () => {
     removePrivateClip(clipRef.current);
     clipRef.current = null;
+    clipDuration.current = 0;
+    recordedExcerpt.current = '';
   };
   const stop = () => {
     pending.current?.abort();
     pending.current = null;
+    onlineAction.current = false;
     recording.current = null;
   };
   const reset = () => {
     stop();
     discard();
     setClip(null);
+    setFeedback(null);
     setMessage('');
     setState('idle');
     setElapsed(0);
@@ -85,6 +248,7 @@ export function RecitationSheet({ paragraphs, startAt, fromSearch, night = false
       stop();
       discard();
       setClip(null);
+      setFeedback(null);
       setElapsed(0);
       setState('idle');
     });
@@ -97,6 +261,13 @@ export function RecitationSheet({ paragraphs, startAt, fromSearch, night = false
       discard();
     };
   }, []);
+  useEffect(() => {
+    setFeedback(null);
+    if (!onlineAction.current) return;
+    stop();
+    setState('idle');
+    setMessage('');
+  }, [localOnly, ready, openAIEndpoint, text, index]);
 
   const begin = (next: State) => {
     stop();
@@ -109,6 +280,7 @@ export function RecitationSheet({ paragraphs, startAt, fromSearch, night = false
   const done = (signal: AbortSignal, error = '') => {
     if (signal.aborted) return;
     pending.current = null;
+    onlineAction.current = false;
     setState('idle');
     setMessage(error);
   };
@@ -118,7 +290,7 @@ export function RecitationSheet({ paragraphs, startAt, fromSearch, night = false
     if (!take || !signal || signal.aborted) return;
     recording.current = null;
     setState('saving');
-    const duration = Math.min(90_000, Date.now() - startedAt.current);
+    const duration = performance.now() - startedAt.current;
     const uri = await take.finish().catch(() => null);
     if (signal.aborted) { removePrivateClip(uri); return; }
     if (!uri || duration < 600) {
@@ -127,6 +299,7 @@ export function RecitationSheet({ paragraphs, startAt, fromSearch, night = false
       return;
     }
     clipRef.current = uri;
+    clipDuration.current = duration;
     setElapsed(Math.round(duration / 1000));
     setClip(uri);
     done(signal, measured.current && !heard.current
@@ -134,18 +307,21 @@ export function RecitationSheet({ paragraphs, startAt, fromSearch, night = false
   };
   useEffect(() => {
     if (state !== 'record') return;
+    const remainingMs = startedAt.current + recordingLimit.current * 1000 - performance.now();
+    const deadline = setTimeout(() => void finish(), Math.max(0, remainingMs));
     const interval = setInterval(() => {
-      const s = Math.floor((Date.now() - startedAt.current) / 1000);
-      setElapsed(s);
+      setElapsed(Math.floor((performance.now() - startedAt.current) / 1000));
       const sample = recording.current?.level();
       if (sample !== null && sample !== undefined) {
         measured.current = true;
         if (sample > .12) heard.current = true;
         setLevel(Math.round(sample * 18));
       }
-      if (s >= 90) void finish();
     }, 100);
-    return () => clearInterval(interval);
+    return () => {
+      clearTimeout(deadline);
+      clearInterval(interval);
+    };
   }, [state]);
 
   const record = async () => {
@@ -158,8 +334,11 @@ export function RecitationSheet({ paragraphs, startAt, fromSearch, night = false
       recording.current = take;
       discard();
       setClip(null);
+      setFeedback(null);
+      recordedExcerpt.current = onlineContext.current.text === text ? onlineContext.current.excerpt : '';
+      recordingLimit.current = recordedExcerpt.current ? shortRecordingLimitSeconds : localRecordingLimitSeconds;
       setElapsed(0);
-      startedAt.current = Date.now();
+      startedAt.current = performance.now();
       heard.current = measured.current = false;
       setLevel(null);
       setState('record');
@@ -176,31 +355,208 @@ export function RecitationSheet({ paragraphs, startAt, fromSearch, night = false
     try { await playClip(clip, 1, signal); done(signal); }
     catch { done(signal, '回放失败，请重新录一段。'); }
   };
+  const unlockAndListen = async (scope: 'section' | 'book') => {
+    if (busy) return;
+    const action = scope === 'book' ? onUnlockBook : onUnlockSection;
+    if (!action) return;
+    primeNarrationAudio();
+    setMessage('');
+    setUnlocking(scope);
+    try {
+      const ok = await action();
+      if (!ok) {
+        setMessage('本节权限未能更新，请稍后再试。');
+        return;
+      }
+      if (ready) {
+        onListen('online', index, {
+          unlockedOnline: true,
+          engine: narrationEngine,
+          scope: narrationScope,
+        });
+      } else {
+        onConnect();
+      }
+    } catch {
+      setMessage('本节权限未能更新，请稍后再试。');
+    } finally {
+      setUnlocking(null);
+    }
+  };
+
+  const triggerDeviceReading = () => {
+    if (busy) return;
+    // Web 端若浏览器已同步加载可用中文音色，直接同步启动朗读以保留用户点击手势
+    if (Platform.OS === 'web') {
+      const synth = (globalThis as { speechSynthesis?: { getVoices?: () => readonly { name: string; lang: string; voiceURI?: string; localService?: boolean }[] } }).speechSynthesis;
+      if (synth && typeof synth.getVoices === 'function') {
+        try {
+          const voices = synth.getVoices() ?? [];
+          if (voices.length > 0) {
+            const matched = selectBestChineseVoice(voices, null, {
+              requireLocalVoiceOnly: localOnly,
+            });
+            if (matched) {
+              setMessage('');
+              onListen('device', index);
+              return;
+            }
+          }
+        } catch {
+          // 回落异步检测
+        }
+      }
+    }
+    void checkOffline(true);
+  };
+
   const checkOffline = async (play: boolean) => {
     if (pending.current) return;
     const signal = begin('checking');
-    const available = await hasLocalReaderVoice().catch(() => false);
+    const available = localOnly
+      ? await hasLocalReaderVoice().catch(() => false)
+      : await listAvailableChineseTtsVoices()
+          .then((list) => list.length > 0)
+          .catch(() => false);
     if (signal.aborted) return;
-    done(signal, !available ? LOCAL_VOICE_MISSING : play ? '' : '已找到离线中文音色，可以开始朗读。');
+    done(
+      signal,
+      !available
+        ? LOCAL_VOICE_MISSING
+        : play
+          ? ''
+          : localOnly
+            ? '已找到离线中文音色，可以开始朗读。'
+            : '已找到可用中文音色，可以开始朗读。'
+    );
     if (available && play) onListen('device', index);
   };
-  const sample = () => {
+  const maySendExcerpt = async (signal: AbortSignal, source: string) => {
+    const current = onlineContext.current;
+    if (signal.aborted || current.text !== source || current.localOnly || !current.beforeSendOnline) {
+      return false;
+    }
+    const allowed = await current.beforeSendOnline();
+    const latest = onlineContext.current;
+    return allowed && !signal.aborted && latest.text === source && !latest.localOnly;
+  };
+  const analyze = async () => {
+    if (pending.current || !clip || !openAIEndpoint || !matchesRecordedExcerpt || !shortRecording) return;
+    const signal = begin('feedback');
+    onlineAction.current = true;
+    setFeedback(null);
+    try {
+      const runtime = getAppRuntime();
+      const nativeFetch = Platform.OS !== 'web' ? (await import('expo/fetch')).fetch : undefined;
+      const secret = await runtime.secretStore.getApiKey(openAIEndpoint.id);
+      if (!secret) return done(signal, '请先在设置中重新连接 OpenAI 语音。');
+      let audioBase64: string;
+      let mimeType: string;
+      if (Platform.OS === 'web') {
+        const encoded = await encodeWebClipToWavBase64(clip);
+        if (encoded.bytes > OPENAI_PRONUNCIATION_MAX_AUDIO_BYTES) {
+          return done(signal, '这段录音太长，请重新录一小句。');
+        }
+        audioBase64 = encoded.base64;
+        mimeType = 'audio/wav';
+      } else {
+        const file = new File(clip);
+        if (!file.exists) return done(signal, '找不到这段录音，请重新录制。');
+        if (file.size > OPENAI_PRONUNCIATION_MAX_AUDIO_BYTES) {
+          return done(signal, '这段录音太长，请重新录一小句。');
+        }
+        audioBase64 = await file.base64();
+        mimeType = clip.toLowerCase().endsWith('.wav') ? 'audio/wav' : 'audio/mp4';
+      }
+      if (!(await maySendExcerpt(signal, text))) {
+        return done(signal, '这段内容的在线权限已改变。');
+      }
+      const current = useAppStore.getState();
+      const active = current.voiceEndpoint;
+      if (clipRef.current !== clip || onlineContext.current.excerpt !== excerpt ||
+          !current.hasVoiceApiKey || active?.id !== openAIEndpoint.id ||
+          active.baseUrl !== openAIEndpoint.baseUrl || active.updatedAt !== openAIEndpoint.updatedAt ||
+          active.providerId !== OPENAI_REALTIME_PROVIDER_ID ||
+          !['auto', OPENAI_REALTIME_TRANSPORT].includes(current.voicePreferences.channel)) {
+        return done(signal, '当前录音或语音连接已变更，请重试。');
+      }
+      const isDirect = isOpenAIRealtimeDirectEndpoint(active);
+      const result = await requestOpenAIPronunciationFeedback({
+        ...(isDirect
+          ? {
+              direct: true,
+              baseUrl: active.baseUrl,
+              apiKey: secret,
+              mimeType,
+            }
+          : {
+              brokerUrl: active.baseUrl,
+              accessCode: secret,
+              mimeType,
+            }),
+        referenceText: excerpt,
+        audioBase64,
+        signal,
+        ...(nativeFetch ? { fetchImpl: nativeFetch } : {}),
+      });
+      if (!signal.aborted) setFeedback(result);
+      done(signal);
+    } catch (error) {
+      done(signal, error instanceof OpenAIPronunciationError
+        ? error.message : '暂时无法分析这段跟读。录音仍可在本机回听。');
+    }
+  };
+  const sample = async () => {
     if (state === 'sample') { stop(); setState('idle'); return; }
     if (pending.current) return;
     const signal = begin('sample');
     if (canStream) {
-      const online = createGoogleReader({
-        voice, request: part => requestNarration(getAppRuntime(), part),
-      });
-      signal.addEventListener('abort', () => online.stop(), { once: true });
-      online.speak(text, {
+      onlineAction.current = true;
+      primeNarrationAudio();
+      const beforeSend = () => maySendExcerpt(signal, text);
+      try {
+        if (!(await beforeSend())) return done(signal, '这段内容的在线权限已改变。');
+      } catch {
+        return done(signal, '无法确认这段内容的在线权限，请重试。');
+      }
+      if (signal.aborted) return;
+      const access = getAppRuntime();
+      const online = openAIEndpoint
+        ? narrationEngine === 'live_realtime'
+          ? createOpenAILiveBookReader({ access, expectedEndpointId: openAIEndpoint.id, beforeSend })
+          : createOpenAIStreamBookReader({ access, expectedEndpointId: openAIEndpoint.id, beforeSend })
+        : narrationEngine === 'live_realtime'
+          ? createLiveBookReader({ access, voice, beforeSend })
+          : createGoogleReader({
+            voice,
+            request: async part => {
+              if (!(await beforeSend())) throw new Error('这段内容的在线权限已改变。');
+              return requestNarration(access, part);
+            },
+            stream: async (part, onChunk) => {
+              if (!(await beforeSend())) throw new Error('这段内容的在线权限已改变。');
+              return streamNarration(access, part, onChunk);
+            },
+          });
+      signal.addEventListener('abort', () => {
+        online.stop();
+        online.dispose?.();
+      }, { once: true });
+      online.speak(excerpt || text, {
         language: 'zh-CN', rate: 1, requireLocalVoiceOnly: localOnly,
-        onDone: () => done(signal), onError: e => done(signal, e),
+        onDone: () => {
+          online.dispose?.();
+          done(signal);
+        },
+        onError: e => {
+          online.dispose?.();
+          done(signal, e);
+        },
       });
     } else {
       signal.addEventListener('abort', stopCleanSpeech, { once: true });
       speakCleanChunkedText(text, {
-        requireLocalVoiceOnly: true, onEnded: () => done(signal),
+        requireLocalVoiceOnly: localOnly, onEnded: () => done(signal),
         onError: e => done(signal, e.message),
       });
     }
@@ -211,7 +567,7 @@ export function RecitationSheet({ paragraphs, startAt, fromSearch, night = false
   };
   const recordLabel = {
     checking: '正在检测音色', waiting: '正在打开麦克风', record: '停止录音', saving: '正在保存',
-    idle: clip ? '重新录制' : '开始跟读', sample: '开始跟读', replay: '重新录制',
+    idle: clip ? '重新录制' : '开始跟读', sample: '开始跟读', replay: '重新录制', feedback: '正在分析',
   }[state];
   return (
     <SheetModal visible nightMode={night} title="朗读与跟读" onClose={onClose} maxHeightRatio={0.92}>
@@ -232,32 +588,173 @@ export function RecitationSheet({ paragraphs, startAt, fromSearch, night = false
               disabled={!canSwitch || !index} style={[s.step, (!canSwitch || !index) && s.muted]}>
               <View style={{ transform: [{ rotate: '180deg' }] }}><ChevronIcon size={18} color={night ? "#97E7C6" : "#145B49"} /></View>
             </Pressable>
-            <Text style={s.meta}>{index === startAt && fromSearch ? '搜索定位 · ' : index > 0 && index === startAt ? '上次读到 · ' : ''}第 {index + 1} 段  /  共 {paragraphs.length} 段</Text>
+            <Text style={s.meta}>{index === startAt && fromSearch ? '搜索定位 · ' : index === startAt && fromCurrentPage ? '当前页 · ' : index > 0 && index === startAt ? '上次读到 · ' : ''}第 {index + 1} 段  /  共 {paragraphs.length} 段</Text>
             <Pressable accessibilityRole="button" accessibilityLabel="下一段" onPress={() => step(1)}
               disabled={!canSwitch || index === paragraphs.length - 1} style={[s.step, (!canSwitch || index === paragraphs.length - 1) && s.muted]}>
               <ChevronIcon size={18} color={night ? "#97E7C6" : "#145B49"} />
             </Pressable>
           </View>
-          <Text selectable numberOfLines={practice ? undefined : 3} style={s.read}>{text}</Text>
+          {practice && excerpt ? <Text style={s.note}>跟读短句 · {OPENAI_PRONUNCIATION_MAX_DURATION_SECONDS} 秒内</Text> : null}
+          <Text selectable numberOfLines={practice ? undefined : 3} style={s.read}>
+            {practice && excerpt ? excerpt : text}
+          </Text>
         </View>
         {!practice ? <>
-          {localOnly ? <View style={s.line}><LockIcon size={15} color={night ? "#9EDBC7" : "#316954"} />
-            <Text style={s.note}>本节仅限本机使用，可离线朗读或自己跟读。</Text></View> : <>
-            <Pressable disabled={busy} accessibilityRole="button" onPress={ready ? () => onListen('google', index) : onConnect} style={s.main}>
+          <View style={s.engineBar}>
+            <View style={s.engineGroup}>
+              {([
+                {
+                  id: 'chapter',
+                  title: '整章连读',
+                  sub:
+                    estimatedChapterRequests === 1
+                      ? '1次·省额'
+                      : `${estimatedChapterRequests}批·省额`,
+                },
+                {
+                  id: 'paragraph',
+                  title: '逐段精听',
+                  sub: `${remainingParagraphCount}段·跟随`,
+                },
+              ] as const).map((opt) => {
+                const active = narrationScope === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: active }}
+                    disabled={busy}
+                    onPress={() => selectNarrationScope(opt.id)}
+                    style={[s.engineCard, active && s.engineCardActive, busy && s.muted]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[s.engineTitle, active && s.engineTitleActive]}
+                    >
+                      {opt.title}
+                    </Text>
+                    <Text numberOfLines={1} style={s.engineSub}>
+                      {opt.sub}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <View style={s.engineDivider} />
+            <View style={s.engineGroup}>
+              {([
+                { id: 'tts_stream', title: '流式逐字', sub: '1.3s·原文' },
+                { id: 'live_realtime', title: '实时极速', sub: '0.4s·Live' },
+              ] as const).map((opt) => {
+                const active = narrationEngine === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: active }}
+                    disabled={busy}
+                    onPress={() => selectNarrationEngine(opt.id)}
+                    style={[s.engineCard, active && s.engineCardActive, busy && s.muted]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[s.engineTitle, active && s.engineTitleActive]}
+                    >
+                      {opt.title}
+                    </Text>
+                    <Text numberOfLines={1} style={s.engineSub}>
+                      {opt.sub}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+          {localOnly ? <>
+            <View style={s.line}>
+              <LockIcon size={15} color={night ? "#9EDBC7" : "#316954"} />
+              <Text style={s.note}>本节当前为仅本机保护。允许在线后即可用 AI 语音模型朗读，或直接使用设备离线朗读。</Text>
+            </View>
+            {onUnlockSection ? (
+              <Pressable
+                disabled={busy}
+                accessibilityRole="button"
+                onPress={() => void unlockAndListen('section')}
+                style={[s.main, busy && s.muted]}
+              >
+                <SoundWaveIcon size={20} color="white" />
+                <Text style={s.white}>
+                  {unlocking === 'section'
+                    ? '正在开启本节 AI 朗读…'
+                    : ready
+                      ? `允许本节并${onlineEngineLabel}${narrationScope === 'chapter' ? '整章' : ''}朗读  ·  ${tone}`
+                      : `允许本节并连接 ${providerName} 语音`}
+                </Text>
+              </Pressable>
+            ) : null}
+            {canUnlockBook && onUnlockBook ? (
+              <Pressable
+                disabled={busy}
+                accessibilityRole="button"
+                onPress={() => void unlockAndListen('book')}
+                style={[s.light, busy && s.muted]}
+              >
+                <Text style={s.green}>
+                  {unlocking === 'book'
+                    ? '正在开启本书 AI 朗读…'
+                    : ready
+                      ? '允许整本书使用 AI 朗读'
+                      : '允许整本书在线并连接语音'}
+                </Text>
+              </Pressable>
+            ) : null}
+          </> : <>
+            <Pressable
+              disabled={busy}
+              accessibilityRole="button"
+              onPress={
+                ready
+                  ? () => {
+                      primeNarrationAudio();
+                      onListen('online', index, {
+                        engine: narrationEngine,
+                        scope: narrationScope,
+                      });
+                    }
+                  : onConnect
+              }
+              style={[s.main, busy && s.muted]}
+            >
               <SoundWaveIcon size={20} color="white" />
-              <Text style={s.white}>{ready ? 'AI 朗读本节  ·  ' + tone : '连接 Google 语音'}</Text>
+              <Text style={s.white}>
+                {ready
+                  ? `${onlineEngineLabel}${narrationScope === 'chapter' ? '整章' : ''}朗读  ·  ${tone}`
+                  : `连接 ${providerName} 语音`}
+              </Text>
             </Pressable>
-            <Text style={s.note}>在线朗读将从所选段落开始，逐段发送给 Google。本节结束即停，会使用你的 API 额度。</Text>
+            <Text style={s.note}>
+              {narrationScope === 'chapter'
+                ? `从第 ${index + 1} 段起整章一口气连续朗读（预计仅 ${estimatedChapterRequests} 次请求，大幅省额度、段间不断开），播放中仍可直接点正文任意段跳转。`
+                : narrationEngine === 'live_realtime'
+                  ? '逐段实时模式通过 Live 长连接约 0.4 秒开口，念到哪段正文实时标绿跟随，本节结束即停。'
+                  : '逐段流式模式收到首包约 1.3 秒开口，念到哪段正文实时标绿跟随，严格照原文朗读。'}
+            </Text>
           </>}
           {message !== LOCAL_VOICE_MISSING && <Pressable disabled={busy} accessibilityRole="button"
-            onPress={() => void checkOffline(true)} style={s.light}>
-            <Text style={s.green}>{state === 'checking' ? '正在检测音色…' : '使用设备离线朗读'}</Text>
+            onPress={triggerDeviceReading} style={[s.light, busy && s.muted]}>
+            <Text style={s.green}>
+              {state === 'checking'
+                ? '正在检测音色…'
+                : localOnly
+                  ? '使用设备离线朗读'
+                  : '使用设备语音朗读'}
+            </Text>
           </Pressable>}
         </> : <>
           <View style={s.row}>
             <Pressable accessibilityRole="button" disabled={busy && state !== 'sample'}
-              onPress={sample} style={[s.light, s.half, busy && state !== 'sample' && s.muted]}>
-              <Text style={s.green}>{state === 'sample' ? '停止示范' : canStream ? '听 AI 示范' : '听本机示范'}</Text>
+              onPress={() => void sample()} style={[s.light, s.half, busy && state !== 'sample' && s.muted]}>
+              <Text style={s.green}>{state === 'sample' ? '停止示范' : excerpt ? '听短句示范' : canStream ? '听 AI 示范' : '听本机示范'}</Text>
             </Pressable>
             <Pressable accessibilityRole="button" disabled={!clip || (busy && state !== 'replay')}
               onPress={() => void replay()} style={[s.light, s.half, (!clip || (busy && state !== 'replay')) && s.muted]}>
@@ -270,10 +767,38 @@ export function RecitationSheet({ paragraphs, startAt, fromSearch, night = false
             <MicIcon size={20} color="white" />
             <Text style={s.white}>{recordLabel}{state === 'record' ? '   ' + labelTime(elapsed) : ''}</Text>
           </Pressable>
+          {excerpt && clip && state !== 'record' ? <View style={s.monitor}>
+            <Pressable accessibilityRole="button" disabled={busy || !matchesRecordedExcerpt || !shortRecording}
+              onPress={() => void analyze()}
+              style={[s.light, (busy || !matchesRecordedExcerpt || !shortRecording) && s.muted]}>
+              <Text style={s.green}>{state === 'feedback' ? '正在分析跟读…' : '分析这次跟读'}</Text>
+            </Pressable>
+            <Text style={s.note}>
+              {matchesRecordedExcerpt && shortRecording
+                ? '点击分析会将这次录音和短句经你配置的语音服务发送给 OpenAI，使用你的 API 额度。'
+                : `请按页面短句重新录制，控制在 ${OPENAI_PRONUNCIATION_MAX_DURATION_SECONDS} 秒内。`}
+            </Text>
+            {feedback ? <View style={s.feedback}>
+              <View accessibilityLiveRegion="polite">
+                {feedback.kind === 'suggestion' ? <Text style={s.green}>{feedback.word}</Text> : null}
+                <Text style={s.note}>{feedback.feedback}</Text>
+              </View>
+              {feedback.kind === 'suggestion' ? <View style={s.row}>
+                <Pressable accessibilityRole="button" disabled={busy && state !== 'sample'}
+                  onPress={() => void sample()} style={[s.light, s.half, busy && state !== 'sample' && s.muted]}>
+                  <Text style={s.green}>{state === 'sample' ? '停止这句示范' : '听这句示范'}</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" disabled={busy}
+                  onPress={() => void record()} style={[s.light, s.half, busy && s.muted]}>
+                  <Text style={s.green}>再读一次</Text>
+                </Pressable>
+              </View> : null}
+            </View> : null}
+          </View> : null}
           {state === 'record' ? <View style={s.monitor}>
             <View style={s.row}>
               <Text style={s.green}>{level === null ? '正在录音' : '麦克风音量'}</Text>
-              <Text style={s.note}>还可录 {labelTime(Math.max(0, 90 - elapsed))}</Text>
+              <Text style={s.note}>还可录 {labelTime(Math.max(0, recordingLimit.current - elapsed))}</Text>
             </View>
             {level !== null && <View style={s.bars} accessible accessibilityLabel="麦克风输入音量">
               {Array.from({length: 18}, (_, i) => <View key={i} style={[s.bar,
@@ -293,7 +818,11 @@ export function RecitationSheet({ paragraphs, startAt, fromSearch, night = false
             </View>
             <ChevronIcon size={16} color={night ? "#FFBD88" : "#9B491D"} />
           </Pressable>}
-          <Text style={s.note}>每段最多 90 秒。录音只供本机回听，换段、重录或退出后清除。{canStream ? '点 AI 示范会将本段文字发送给 Google，使用你的 API 额度。' : ''}</Text>
+          <Text style={s.note}>
+            {excerpt
+              ? '录音留在本机，换段、重录或退出后清除。点短句示范会将原文发送给 OpenAI。'
+              : `每段最多 90 秒。录音用于本机回听，换段、重录或退出后清除。${canStream ? '点 AI 示范会将本段文字发送给 Google，使用你的 API 额度。' : ''}`}
+          </Text>
         </>}
         {message === LOCAL_VOICE_MISSING
           ? <LocalVoiceHelp night={night}
@@ -318,12 +847,48 @@ const makeStyles = (night: boolean) => StyleSheet.create({
   segment: { flexDirection: 'row', gap: 4, padding: 4, borderRadius: 18, backgroundColor: night ? '#26342F' : '#EBF0EB' },
   tab: { flex: 1, borderRadius: 15, alignItems: 'center', justifyContent: 'center', minHeight: 42 },
   selected: { backgroundColor: night ? '#3A5048' : '#FFF' },
+  engineBar: { flexDirection: 'row', alignItems: 'stretch', gap: 6 },
+  engineGroup: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    gap: 5,
+    padding: 3,
+    borderRadius: 15,
+    backgroundColor: night ? '#23302B' : '#EEF2EE',
+  },
+  engineDivider: {
+    width: 1,
+    marginVertical: 8,
+    backgroundColor: night ? 'rgba(255,255,255,0.10)' : 'rgba(20,91,73,0.12)',
+  },
+  engineCard: {
+    flex: 1,
+    minWidth: 0,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'transparent',
+    backgroundColor: 'transparent',
+    paddingHorizontal: 4,
+    paddingVertical: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 1,
+  },
+  engineCardActive: {
+    borderColor: night ? '#6AD8AE' : '#136D56',
+    backgroundColor: night ? '#28453B' : '#FFFFFF',
+  },
+  engineTitle: { fontSize: 12, fontWeight: '700', color: night ? '#C9D6CF' : '#435750' },
+  engineTitleActive: { color: night ? '#A5F7D6' : '#0F5C48' },
+  engineSub: { fontSize: 10, color: night ? '#94ABA0' : '#6A7E76' },
   bold: { fontSize: 15, fontWeight: '700', color: night ? '#C5D1C9' : '#54665F' },
   quote: { gap: 6, backgroundColor: night ? '#302E27' : '#FBF3E7', borderRadius: 20, padding: 14, paddingTop: 9, paddingBottom: 18 },
   step: { width: 42, height: 42, borderRadius: 24, backgroundColor: night ? '#41433B' : '#FFFDF9', alignItems: 'center', justifyContent: 'center' },
   read: { fontSize: 18, lineHeight: 31, color: night ? '#F2EEE6' : '#2D352E', paddingHorizontal: 4, fontWeight: '500' },
   main: { minHeight: 54, paddingHorizontal: 10, flexDirection: 'row', gap: 8, backgroundColor: night ? '#176B56' : '#10624E', borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
   monitor: { minHeight: 72, gap: 8, backgroundColor: night ? '#26362F' : '#F0F6F3', paddingHorizontal: 15, paddingVertical: 13, borderRadius: 18 },
+  feedback: { gap: 8 },
   bars: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   bar: { flex: 1, height: 12, borderRadius: 3, backgroundColor: night ? '#40544C' : '#CFDED5' },
   live: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 18, backgroundColor: night ? '#3B2E24' : '#FFF0DC', paddingHorizontal: 15, paddingVertical: 12 },

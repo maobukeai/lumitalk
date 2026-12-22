@@ -554,6 +554,30 @@ describe('v5.4.0 Wave 2A: 语音通道接线（声线自动映射 + 清洗流式
       expect(legacyCleared.geminiLiveVoiceId).toBeUndefined();
     });
 
+    it('reloads the selected OpenAI voice without changing Google or offline preferences', async () => {
+      const storage = createMemoryKeyValueStorage();
+      const endpointConfigStore = new LocalEndpointConfigStore({ storage });
+      const settings = createSettingsUseCases({
+        endpointConfigStore,
+        secretStore: new MemorySecretStore(),
+        repository: {
+          knowledgeRepo: { listItems: async () => [] },
+        } as unknown as Parameters<typeof createSettingsUseCases>[0]['repository'],
+      });
+      await settings.saveVoicePreferences({
+        channel: 'gemini_live', geminiVoiceName: 'Kore', localTtsVoiceId: 'local-voice',
+      });
+      const selected = await settings.saveVoicePreferences({ openAIRealtimeVoiceId: 'cedar' });
+      expect(selected.openAIRealtimeVoiceId).toBe('cedar');
+      const reloaded = new LocalEndpointConfigStore({ storage });
+      expect(await reloaded.getVoicePreferences()).toMatchObject({
+        channel: 'gemini_live', geminiVoiceName: 'Kore', localTtsVoiceId: 'local-voice',
+        openAIRealtimeVoiceId: 'cedar',
+      });
+      await settings.saveVoicePreferences({ openAIRealtimeVoiceId: 'marin' });
+      expect((await reloaded.getVoicePreferences()).openAIRealtimeVoiceId).toBe('marin');
+    });
+
     it('createDefaultVoiceProviderResolver 锁定 geminiLiveVoiceId=Sulafat，且 turn_audio 回退到 GOOGLE_CHAT_MODEL', async () => {
       const endpointConfigStore = new LocalEndpointConfigStore({
         storage: createMemoryKeyValueStorage(),

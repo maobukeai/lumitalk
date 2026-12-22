@@ -109,6 +109,7 @@ import type {
   VoiceSession,
   VoiceTransport,
 } from '../../src/domain/types';
+import { getOpenAIRealtimeVoiceLabel, isRealtimeVoiceTransport, OPENAI_REALTIME_PROVIDER_ID, OPENAI_REALTIME_TRANSPORT } from '../../src/domain/types';
 import {
   BUILTIN_BOOKS,
   getScenariosForBook,
@@ -989,6 +990,12 @@ export default function SpeakScreen(): React.JSX.Element {
     (s) => s.clearActivePracticePassage
   );
   const shuffleDialogueScenario = useAppStore((s) => s.shuffleDialogueScenario);
+  const generateChapterScenarios = useAppStore(
+    (s) => s.generateChapterScenarios
+  );
+  const generatingChapterScenarios = useAppStore(
+    (s) => s.generatingChapterScenarios
+  );
   const switchVoiceMode = useAppStore((s) => s.switchVoiceMode);
   const setVoiceTopicId = useAppStore((s) => s.setVoiceTopicId);
   const setVoiceLiveCoachingEnabled = useAppStore(
@@ -1095,7 +1102,15 @@ export default function SpeakScreen(): React.JSX.Element {
       DEFAULT_FEATURED_LIVE_VOICE
   );
   const followRole = useAppStore(s => s.voicePreferences.autoMatchRoleVoice === true);
-  const [tone, , tint, ink] = getVoicePaletteEntry(homeVoice);
+  const openAIHomeVoice = useAppStore(s =>
+    s.voiceEndpoint?.providerId === OPENAI_REALTIME_PROVIDER_ID &&
+    (s.voicePreferences.channel === 'auto' || s.voicePreferences.channel === OPENAI_REALTIME_TRANSPORT)
+      ? getOpenAIRealtimeVoiceLabel(s.voicePreferences.openAIRealtimeVoiceId)
+      : null
+  );
+  const [tone, , tint, ink] = getVoicePaletteEntry(openAIHomeVoice ?? homeVoice);
+  const toneLabel = openAIHomeVoice ?? (followRole ? '自动' : tone);
+  const toneAccessibilityLabel = openAIHomeVoice ?? (followRole ? '跟随角色' : homeVoice + '，' + tone);
   const { fontScale } = useWindowDimensions();
   const showToneName = width >= 355 && (fontScale <= 1.2 || width >= 440);
   const [sectionConsent, setSectionConsent] = useState(false);
@@ -1849,13 +1864,21 @@ export default function SpeakScreen(): React.JSX.Element {
     : null;
   const isActiveOnlineSession = Boolean(
     isLiveSessionActive &&
-      (activeVoiceTransport === 'gemini_live' ||
+      (isRealtimeVoiceTransport(activeVoiceTransport) ||
         activeVoiceTransport === 'turn_audio')
   );
   const hasLocalOnlyTarget = Boolean(
     currentDoc?.localOnly === true ||
       matchedBoundPassage?.localOnly === true ||
       activeBook?.privacyScope === 'all_local'
+  );
+  const activeBookAllCards = useMemo(
+    () => (activeBook ? activeBook.chapters.flatMap((ch) => ch.cards) : []),
+    [activeBook]
+  );
+  const lockedBookCardCount = useMemo(
+    () => activeBookAllCards.filter((card) => card.localOnly === true).length,
+    [activeBookAllCards]
   );
 
   const effectiveVoiceChannel = useMemo(() => {
@@ -1866,16 +1889,18 @@ export default function SpeakScreen(): React.JSX.Element {
         : voiceDiag?.routingDecision?.effectiveTransport ??
           voiceDiag?.effectiveTransport ??
           'device_speech';
-    const isOnline = transport === 'gemini_live' || transport === 'turn_audio';
+    const isOnline = transport !== 'device_speech';
     const endpointName =
       voiceDiag?.routingDecision?.selectedEndpoint?.name ??
       voiceDiag?.endpointName ??
       voiceEndpoint?.name ??
-      (transport === 'gemini_live' ? 'Gemini Live 端点' : 'TurnAudio 端点');
+      (transport === OPENAI_REALTIME_TRANSPORT ? 'OpenAI Realtime' : transport === 'gemini_live' ? 'Gemini Live' : '在线语音');
     const transportLabel =
-      transport === 'gemini_live'
-        ? 'Gemini Live 在线语音'
-        : transport === 'turn_audio'
+      transport === OPENAI_REALTIME_TRANSPORT
+        ? 'OpenAI Realtime 在线语音'
+        : transport === 'gemini_live'
+          ? 'Gemini Live 在线语音'
+          : transport === 'turn_audio'
           ? '在线分段语音'
           : '本机离线模式 · 零外发';
     return {
@@ -1892,7 +1917,7 @@ export default function SpeakScreen(): React.JSX.Element {
     voiceEndpoint,
   ]);
 
-  const isGeminiLiveMode = effectiveVoiceChannel.transport === 'gemini_live';
+  const isRealtimeVoiceMode = isRealtimeVoiceTransport(effectiveVoiceChannel.transport);
   const hasVoiceError =
     voiceStatus === 'error' || Boolean(voiceErrorMessage?.trim());
 
@@ -1956,8 +1981,8 @@ export default function SpeakScreen(): React.JSX.Element {
       };
     }
     return {
-      headline: '连接 Google 语音',
-      subtitle: '用自己的密钥接通 Gemini Live。配置前可以阅读、离线朗读和录音跟读。',
+      headline: '连接实时语音',
+      subtitle: '在语音设置选择 Gemini Live 或 OpenAI Realtime。也可以直接阅读、离线朗读和录音跟读。',
       badge: '待连接',
     };
   }, [hasVoiceError, voiceErrorMessage, isLiveSessionActive, voiceDurationSec,
@@ -2015,7 +2040,7 @@ export default function SpeakScreen(): React.JSX.Element {
 
   // ---- Audio Level Animation & VoiceOrb 4-State Motion Wiring ----
   const isGeminiLiveSession = Boolean(
-    isLiveSessionActive && voiceTransport === 'gemini_live'
+    isLiveSessionActive && isRealtimeVoiceTransport(voiceTransport)
   );
   const isPlayingCoachReplyAudio = Boolean(
     (playingAudioKey &&
@@ -2544,6 +2569,10 @@ export default function SpeakScreen(): React.JSX.Element {
     setLastFinishedSession(null);
     setLastFinishNotice(null);
 
+    const keepBookScope =
+      Boolean(chapter) &&
+      activeBook?.id === book.id &&
+      voiceBookScope === 'book_only';
     await selectDialogueBookTarget(
       {
         bookId: book.id,
@@ -2552,7 +2581,7 @@ export default function SpeakScreen(): React.JSX.Element {
         chapterTitle: targetChapter?.chapterTitle ?? null,
         cardId: targetCard?.id ?? null,
       },
-      chapter ? 'section_only' : 'book_only'
+      chapter ? (keepBookScope ? 'book_only' : 'section_only') : 'book_only'
     );
     setVoiceMode('doc_quiz');
     showToast(
@@ -2576,13 +2605,20 @@ export default function SpeakScreen(): React.JSX.Element {
     );
   };
 
+  const openVoiceSetup = () => router.push({ pathname: '/settings', params: { section: 'voice' } });
+
+  const openSetupFor = (channel: SpeakChannel) => {
+    if (channel === 'voice') openVoiceSetup();
+    else setSetupChannel('text');
+  };
+
   const checkCallReady = () => {
     if (hasLocalOnlyTarget) {
       setSectionConsent(true);
       return false;
     }
-    if (!isGeminiLiveMode || !isRealtimeVoiceReady) {
-      setSetupChannel('voice');
+    if (!isRealtimeVoiceMode || !isRealtimeVoiceReady) {
+      openVoiceSetup();
       return false;
     }
     return true;
@@ -2606,11 +2642,89 @@ export default function SpeakScreen(): React.JSX.Element {
       }
       setVoiceBookScope('section_only');
       setSectionConsent(false);
-      if (channel === 'voice' ? !isRealtimeVoiceReady : !isTextOnlineReady) setSetupChannel(channel);
+      if (channel === 'voice' ? !isRealtimeVoiceReady : !isTextOnlineReady) openSetupFor(channel);
     } catch {
       showToast('权限更新失败，本次没有发起通话。', 'error');
     } finally {
       setGrantingSection(false);
+    }
+  };
+
+  const grantWholeBook = async () => {
+    const bookId = activeBook?.id;
+    if (grantingSection || !bookId) return;
+    setGrantingSection(true);
+    try {
+      const state = useAppStore.getState();
+      await state.setBookLocalOnly(bookId, false);
+      const passage = useAppStore.getState().activePracticePassage;
+      if (passage?.bookId === bookId) {
+        state.setActivePracticePassage({ ...passage, localOnly: false });
+      }
+      setVoiceBookScope('book_only');
+      setSectionConsent(false);
+      if (channel === 'voice' ? !isRealtimeVoiceReady : !isTextOnlineReady) {
+        openSetupFor(channel);
+      }
+    } catch {
+      showToast('整书权限更新失败，请稍后重试。', 'error');
+    } finally {
+      setGrantingSection(false);
+    }
+  };
+
+  const isCustomChapterScenario = Boolean(
+    resolvedScenario.id.startsWith('sc-ai-')
+  );
+
+  const handleGenerateChapterScenarios = async () => {
+    if (generatingChapterScenarios) return;
+    if (!activeBook || !currentDoc) {
+      showToast('请先选择一本书和章节，再按本章生成场景。', 'warning');
+      return;
+    }
+    if (hasLocalOnlyTarget) {
+      setSectionConsent(true);
+      return;
+    }
+    if (!isTextOnlineReady) {
+      showToast('请先连接文字 AI，即可按当前章节正文现编场景。', 'info');
+      setSetupChannel('text');
+      return;
+    }
+    const res = await generateChapterScenarios({
+      bookId: activeBook.id,
+      chapterId: activeChapterId,
+      cardId: currentDoc.id,
+      bookTitle: activeBook.title,
+      chapterTitle: activeChapterTitle,
+      force: isCustomChapterScenario,
+    });
+    if (res.blockedByLocalOnly) {
+      setSectionConsent(true);
+      return;
+    }
+    if (res.needsTextSetup) {
+      setSetupChannel('text');
+      return;
+    }
+    if (res.ok && !reduceMotion) {
+      scenarioFadeAnim.setValue(0.35);
+      scenarioSlideAnim.setValue(8);
+      Animated.parallel([
+        Animated.timing(scenarioFadeAnim, {
+          toValue: 1,
+          duration: 240,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: useNativeMotionDriver,
+        }),
+        Animated.timing(scenarioSlideAnim, {
+          toValue: 0,
+          duration: 240,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: useNativeMotionDriver,
+        }),
+      ]).start();
     }
   };
 
@@ -2651,7 +2765,7 @@ export default function SpeakScreen(): React.JSX.Element {
     if (useAppStore.getState().voiceQuietTextMode) {
       switchBackToVoiceFromQuietText();
     }
-    const targetTransport = 'gemini_live' as const;
+    const targetTransport = effectiveVoiceChannel.transport;
     const shouldEnableLiveMic = true;
     const isDemo = false;
 
@@ -2710,7 +2824,7 @@ export default function SpeakScreen(): React.JSX.Element {
     try {
       if (!useAppStore.getState().activeVoiceSessionId) {
         if (!checkCallReady()) return;
-        const startTransport: VoiceTransport = 'gemini_live';
+        const startTransport = effectiveVoiceChannel.transport;
         const scenarioPayload = getScenarioStartPayload();
         if (activeBook?.id) {
           await startBookChapterVoicePractice({
@@ -3513,9 +3627,9 @@ export default function SpeakScreen(): React.JSX.Element {
       if (isTurnAudioMode && !isEffectiveOfflineChannel) {
         return '正在上传思考…';
       }
-      return isGeminiLiveMode ? '正在连接…' : '翻书思考中…';
+      return isRealtimeVoiceMode ? '正在连接…' : '翻书思考中…';
     }
-    if (isGeminiLiveMode) {
+    if (isRealtimeVoiceMode) {
       if (!isLiveSessionActive) return hasVoiceError ? '重新连接' : '开始对话';
       if (!voiceMicActive) return '开启麦克风';
       if (voiceMuted) return '继续对话';
@@ -3532,7 +3646,7 @@ export default function SpeakScreen(): React.JSX.Element {
     voiceStatus,
     isTurnAudioMode,
     isEffectiveOfflineChannel,
-    isGeminiLiveMode,
+    isRealtimeVoiceMode,
     hasVoiceError,
     voiceMicActive,
     voiceMuted,
@@ -3694,21 +3808,39 @@ export default function SpeakScreen(): React.JSX.Element {
         </View>
       </Pressable>
 
-      <Pressable
-        onPress={() => {
-          setBookPickerSelectedBookId(null);
-          setBookPickerOpen(true);
-        }}
-        accessibilityRole="button"
-        accessibilityLabel="换一本书"
-        style={({ pressed }) => [
-          styles.switchBookBtn,
-          pressed && styles.btnPressed,
-        ]}
-      >
-        <LinkBookIcon size={12} color="#FFFFFF" strokeWidth={2.1} />
-        <Text style={styles.switchBookBtnText}>换书 ▾</Text>
-      </Pressable>
+      <View style={styles.sourceBoxActions}>
+        {activeBook && activeBook.chapters.length > 0 ? (
+          <Pressable
+            onPress={() => {
+              setBookPickerSelectedBookId(activeBook.id);
+              setBookPickerOpen(true);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={`选择《${activeBook.title}》章节`}
+            style={({ pressed }) => [
+              styles.switchChapterBtn,
+              pressed && styles.btnPressed,
+            ]}
+          >
+            <Text style={styles.switchChapterBtnText}>选章</Text>
+          </Pressable>
+        ) : null}
+        <Pressable
+          onPress={() => {
+            setBookPickerSelectedBookId(null);
+            setBookPickerOpen(true);
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="换一本书"
+          style={({ pressed }) => [
+            styles.switchBookBtn,
+            pressed && styles.btnPressed,
+          ]}
+        >
+          <LinkBookIcon size={12} color="#FFFFFF" strokeWidth={2.1} />
+          <Text style={styles.switchBookBtnText}>换书 ▾</Text>
+        </Pressable>
+      </View>
     </View>
   );
 
@@ -3891,7 +4023,7 @@ export default function SpeakScreen(): React.JSX.Element {
         )}
         {/麦克风|MIC_PERMISSION|microphone/i.test(voiceErrorMessage ?? '')
           ? <GhostButton label="改用打字" tone="sage" onPress={handleToggleChannel} />
-          : <GhostButton label="重新配置" tone="sage" onPress={() => setSetupChannel('voice')} />}
+          : <GhostButton label="重新配置" tone="sage" onPress={() => openVoiceSetup()} />}
       </View>
     </PaperCard>
   ) : null;
@@ -3902,7 +4034,7 @@ export default function SpeakScreen(): React.JSX.Element {
     scope: getScopeShortLabel(voiceBookScope),
     bookScope: voiceBookScope,
     onSelectScope: handleSelectScope,
-    connected: isRealtimeVoiceReady && isGeminiLiveMode,
+    connected: isRealtimeVoiceReady && isRealtimeVoiceMode,
     privateSection: hasLocalOnlyTarget,
     busy: voiceStatus === 'connecting' || isVoiceBusy,
     retry: hasVoiceError,
@@ -3937,6 +4069,27 @@ export default function SpeakScreen(): React.JSX.Element {
             </Pressable>
           </View>
         ) : null}
+        {voiceBookScope === 'book_only' &&
+        activeBook &&
+        lockedBookCardCount > 0 &&
+        !hasLocalOnlyTarget ? (
+          <View style={styles.retryGoalPill}>
+            <Text style={styles.retryGoalText} numberOfLines={2}>
+              本书还有 {lockedBookCardCount} 节为「仅本机」，AI 暂无法检索其他章节
+            </Text>
+            <Pressable
+              disabled={grantingSection}
+              onPress={() => void grantWholeBook()}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`允许整本《${activeBook.title}》在线使用`}
+            >
+              <Text style={styles.retryGoalClear}>
+                {grantingSection ? '更新中…' : '允许整本书'}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
         {retryTargetSentence ? (
           <View style={styles.retryGoalPill}>
             <Text style={styles.retryGoalText} numberOfLines={2}>再试一句「{retryTargetSentence}」</Text>
@@ -3956,6 +4109,13 @@ export default function SpeakScreen(): React.JSX.Element {
       reduceMotion={restMotion}
       compact={Boolean(matchedBoundPassage || hasVoiceError)}
       onShuffle={handleShuffleScenario}
+      isCustomScenario={isCustomChapterScenario}
+      generatingScenarios={generatingChapterScenarios}
+      onGenerateScenarios={
+        activeBook && currentDoc
+          ? () => void handleGenerateChapterScenarios()
+          : undefined
+      }
       onPressIn={handleOrbPressIn}
       onPressOut={handleOrbPressOut}
       scale={orbPressScale}
@@ -4089,7 +4249,7 @@ export default function SpeakScreen(): React.JSX.Element {
 
     const capsuleLabel =
       effectiveKind === 'tool_retrieved'
-        ? '📖 本轮检索命中（已供 AI 参考）'
+        ? '📖 本轮检索命中'
         : effectiveKind === 'model_context' && grounding.sentToModel === true
           ? '📖 已提供给 AI 的原书依据'
           : effectiveKind === 'local_offline'
@@ -4571,7 +4731,7 @@ export default function SpeakScreen(): React.JSX.Element {
                 }
               />
             ) : null}
-            <GhostButton label="检查 AI 连接" tone="sage" onPress={() => setSetupChannel('voice')} />
+            <GhostButton label="检查 AI 连接" tone="sage" onPress={() => openVoiceSetup()} />
           </View>
         ) : (
           <Text style={styles.pendingClipHint}>
@@ -4800,7 +4960,7 @@ export default function SpeakScreen(): React.JSX.Element {
             继续对话
           </Text>
         </Pressable>
-      ) : isGeminiLiveMode ? (
+      ) : isRealtimeVoiceMode ? (
         <Pressable
           onPress={() => void handleGeminiLivePrimaryAction()}
           disabled={primaryButtonDisabled}
@@ -5169,7 +5329,7 @@ export default function SpeakScreen(): React.JSX.Element {
   const activeCompactTopBar = (
     <View style={styles.activeTopWrap}>
       <View style={[styles.dlgTopFloatBar, silkGlassWeb]}>
-        {isGeminiLiveMode ? (
+        {isRealtimeVoiceMode ? (
           <Pressable
             onPress={() => void handleGeminiLivePrimaryAction()}
             disabled={primaryButtonDisabled}
@@ -5902,7 +6062,7 @@ export default function SpeakScreen(): React.JSX.Element {
                     return;
                   }
                   if (!isLiveSessionActive && hasLocalOnlyTarget) setSectionConsent(true);
-                  else if (!isLiveSessionActive && !isRealtimeVoiceReady) setSetupChannel('voice');
+                  else if (!isLiveSessionActive && !isRealtimeVoiceReady) openVoiceSetup();
                   else setChannelInfoSheetOpen(true);
                 }}
                 hitSlop={8}
@@ -5954,13 +6114,13 @@ export default function SpeakScreen(): React.JSX.Element {
             <View style={[styles.topRight, isCompact && styles.topRightCompact]}>
               {isIdleVoiceHome && !dockProps.busy && <Pressable
                 accessibilityRole="button" hitSlop={4}
-                accessibilityLabel={`选择对话音色，当前${followRole ? '跟随角色' : homeVoice + '，' + tone}`}
+                accessibilityLabel={`选择对话音色，当前${toneAccessibilityLabel}`}
                 onPress={() => router.push('/speech-settings' as Href)}
                 style={({pressed}) => [styles.topIconBtn, styles.voiceBadge, { backgroundColor: tint },
                   showToneName && styles.voiceBadgeNamed, pressed && styles.btnPressed]}>
                 <SoundWaveIcon size={17} color={ink} />
                 {showToneName && <Text style={[styles.toneName, { color: ink }]} numberOfLines={1}>
-                  {followRole ? '自动' : tone}
+                  {toneLabel}
                 </Text>}
               </Pressable>}
               {channel === 'voice' ? (
@@ -6049,10 +6209,24 @@ export default function SpeakScreen(): React.JSX.Element {
             <Text style={{color: '#465950', lineHeight: 22}} numberOfLines={3}>{activeChapterTitle}</Text>
           </View>
           <Text style={{color: '#435951', fontSize: 15, lineHeight: 24}}>
-            开启后，晴语可以把本节文字和选中的段落发给所配置的 AI。其他章节的权限不变。你随时可以在阅读页改回「仅本机」。
+            允许本节后仅开放当前小节给所配置的 AI；若想在「仅本书」模式下畅聊整本书，也可以一键允许整本书在线使用。随时可在阅读页改回「仅本机」。
           </Text>
           <PrimaryButton label={grantingSection ? '正在更新…' : '允许本节在线使用'}
             disabled={grantingSection} onPress={() => void grantCurrentSection()} />
+          {activeBook && activeBookAllCards.length > 1 && lockedBookCardCount > 0 ? (
+            <GhostButton
+              label={
+                grantingSection
+                  ? '正在更新…'
+                  : activeBook.chapters.length !== activeBookAllCards.length
+                    ? `允许整本书在线使用（共 ${activeBook.chapters.length} 章 ${activeBookAllCards.length} 节）`
+                    : `允许整本书在线使用（共 ${activeBookAllCards.length} 节）`
+              }
+              tone="sage"
+              disabled={grantingSection}
+              onPress={() => void grantWholeBook()}
+            />
+          ) : null}
           <GhostButton label="保持仅本机，换一本书" tone="sage" onPress={() => {
             setSectionConsent(false);
             setBookPickerSelectedBookId(null);
@@ -6137,7 +6311,10 @@ export default function SpeakScreen(): React.JSX.Element {
                   </Text>
                   <Text style={styles.pickerBookMeta} numberOfLines={1}>
                     {selectedPickerBook.author || selectedPickerBook.categoryLabel} ·{' '}
-                    {selectedPickerBook.chapters.length} 节
+                    {selectedPickerBook.chapters.length} 章
+                    {selectedPickerBook.totalCards > selectedPickerBook.chapters.length
+                      ? ` · ${selectedPickerBook.totalCards} 节`
+                      : ''}
                   </Text>
                   <Text style={styles.pickerDetailProgress}>
                     {selectedPickerBook.source === 'builtin' ? '内置精选' : '已入架'} · 已读{' '}
@@ -6621,7 +6798,7 @@ export default function SpeakScreen(): React.JSX.Element {
               <Text style={styles.prefSub}>
                 {!isEffectiveOfflineChannel
                   ? `${effectiveVoiceChannel.transportLabel} · ${effectiveVoiceChannel.endpointName}`
-                  : '请先连接 Google 语音'}
+                  : '请先连接实时语音'}
               </Text>
             </View>
             <Pressable
@@ -6715,7 +6892,7 @@ export default function SpeakScreen(): React.JSX.Element {
             />
             {!isLiveSessionActive ? (
               <GhostButton label="连接语音 AI" tone="sage"
-                onPress={() => { setMoreSettingsSheetOpen(false); setSetupChannel('voice'); }}
+                onPress={() => { setMoreSettingsSheetOpen(false); openVoiceSetup(); }}
               />
             ) : null}
           </View>
@@ -7324,6 +7501,28 @@ const styles = StyleSheet.create({
   },
   inlineGroundingLinkText: {
     fontSize: 11.5,
+    fontWeight: '700',
+    color: PINE_GREEN,
+  },
+  sourceBoxActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  switchChapterBtn: {
+    height: 32,
+    paddingHorizontal: 10,
+    borderRadius: radius.pill,
+    backgroundColor: PINE_GREEN_SOFT,
+    borderWidth: 1,
+    borderColor: PINE_GREEN_BORDER,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  switchChapterBtnText: {
+    fontSize: 12,
     fontWeight: '700',
     color: PINE_GREEN,
   },

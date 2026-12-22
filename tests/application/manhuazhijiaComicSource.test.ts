@@ -22,7 +22,7 @@ const catalogPage = `
   <a href="/comic/douluodaluiijueshitangmen" class="comics-card"><p class="title">斗罗大陆 II 绝世唐门</p></a>
   <a href="/category?theme=全部&amp;region=国漫&amp;page=2" class="page-btn">下一页</a>`;
 const nextCatalogPage = `
-  <a href="/comic/jueshishenhuangqiwendongman" class="comics-card"><p class="title">绝世神皇 - 奇文动漫</p></a>
+  <a href="/comic/jueshishenhuangqiwendongman" class="comics-card"><p class="title">绝世神皇 &amp;#40奇文动漫&amp;#41</p></a>
   <a href="/category?theme=全部&amp;region=国漫&amp;page=1" class="page-btn">上一页</a>`;
 const readerHeading = (title: string) => `<div id="topBar"><a href="/comic/157472">返回</a><div class="title">${title}</div></div>`;
 const chapterHtml = `
@@ -111,6 +111,7 @@ describe('漫画之家在线漫画源', () => {
     expect(catalog.nextPageUrl).toBeUndefined();
     const book = catalog.books[0]!;
     expect(book.id).toBe('manhuazhijia-jueshishenhuangqiwendongman');
+    expect(book.title).toBe('绝世神皇 (奇文动漫)');
     expect(book.comicLanguageTag).toBeUndefined();
     const pages = await resolveOnlineComicChapterPages({
       book, source, chapter: { id: '443322', index: 0, title: '第一话' }, fetchImpl,

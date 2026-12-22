@@ -257,6 +257,22 @@ function decodeTextBytes(bytes: Uint8Array): string {
   if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
     return decodeUtf16Le(bytes);
   }
+  const hasUtf8Bom =
+    bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  if (!hasUtf8Bom && typeof TextDecoder !== 'undefined') {
+    try {
+      const strictUtf8 = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      return strictUtf8.startsWith('\uFEFF') ? strictUtf8.slice(1) : strictUtf8;
+    } catch {
+      // 非合法 UTF-8（常见于国内 GBK / GB18030 编码 TXT 书源），尝试用 gb18030 自动解码
+      try {
+        const gbText = new TextDecoder('gb18030', { fatal: false }).decode(bytes);
+        return gbText.startsWith('\uFEFF') ? gbText.slice(1) : gbText;
+      } catch {
+        // 运行环境不支持 gb18030 时回退宽松 UTF-8
+      }
+    }
+  }
   const text = decodeUtf8(bytes);
   return text.startsWith('\uFEFF') ? text.slice(1) : text;
 }

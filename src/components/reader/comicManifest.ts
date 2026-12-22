@@ -34,6 +34,8 @@ export interface ComicPageRef {
   height?: number;
   /** 可选图注或无障碍替代文本（如 XKCD hovertext / 漫画分镜标题） */
   alt?: string;
+  /** 章节页图在显示前需要执行的公开源格式转换。 */
+  contentTransform?: 'manwa_aes128_cbc';
 }
 
 export interface ComicRemoteChapterResolver {
@@ -112,6 +114,7 @@ export function serializeComicChapterManifest(
     ...(typeof p.width === 'number' && p.width > 0 ? { width: Math.round(p.width) } : {}),
     ...(typeof p.height === 'number' && p.height > 0 ? { height: Math.round(p.height) } : {}),
     ...(p.alt ? { alt: p.alt.slice(0, 600) } : {}),
+    ...(p.contentTransform === 'manwa_aes128_cbc' ? { contentTransform: p.contentTransform } : {}),
   }));
   const payload: ComicChapterManifest = {
     v: 1,
@@ -167,6 +170,7 @@ export function parseComicChapterManifest(
         ...(typeof p.width === 'number' && p.width > 0 ? { width: p.width } : {}),
         ...(typeof p.height === 'number' && p.height > 0 ? { height: p.height } : {}),
         ...(typeof p.alt === 'string' && p.alt.trim() ? { alt: p.alt.trim() } : {}),
+        ...(p.contentTransform === 'manwa_aes128_cbc' ? { contentTransform: p.contentTransform } : {}),
       });
     }
     return {
@@ -762,7 +766,7 @@ export function resolveComicImageUrlForWeb(
     const target = new URL(trimmed);
     const needsProxy =
       options?.forceProxy === true ||
-      /(?:^|\.)(?:mangadex\.(?:org|network)|wol\.moe|unglue\.it)$/i.test(target.hostname);
+      /(?:^|\.)(?:mangadex\.(?:org|network)|wol\.moe|unglue\.it|17k\.com|deqixs\.com|litmemo\.com|yuanqinovel\.com|kxgxs\.com|zaobook\.com|dsltools\.net|bqquge\.org|shuhaige\.net|jiuxiaozw\.com|miaodong\.cc|177picyy\.com|imh99\.top)$/i.test(target.hostname);
     if (needsProxy && target.origin !== window.location.origin) {
       return `${window.location.origin}/__dev_opds_proxy?url=${encodeURIComponent(trimmed)}`;
     }

@@ -28,6 +28,7 @@ import {
   CompassIcon,
   FlameIcon,
   PlusIcon,
+  SettingsIcon,
   SparkIcon,
 } from '../Icons';
 import { resolveComicImageUrlForWeb } from '../reader/comicManifest';
@@ -244,7 +245,8 @@ function StoreHeroCarouselImpl({
   style,
   testID,
 }: StoreHeroCarouselProps): React.JSX.Element | null {
-  const { isWide } = useResponsiveLayout();
+  const { isWide, width } = useResponsiveLayout();
+  const isMobileCompact = !isWide && width > 0 && width < 600;
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [containerWidth, setContainerWidth] = useState(0);
@@ -292,16 +294,27 @@ function StoreHeroCarouselImpl({
     }
   };
 
-  const coverW = isWide ? (isComic ? 124 : 114) : isComic ? 96 : 88;
-  const coverH = isComic ? Math.round(coverW * 1.5) : Math.round(coverW * 1.42);
+  const coverW = isWide
+    ? isComic
+      ? 124
+      : 114
+    : isMobileCompact
+      ? isComic
+        ? 74
+        : 72
+      : isComic
+        ? 96
+        : 88;
+  const coverH = isComic ? Math.round(coverW * 1.48) : Math.round(coverW * 1.4);
   const showArrows = isWide && visibleItems.length > 1;
 
   return (
-    <View style={[styles.heroWrap, style]} testID={testID}>
+    <View style={[styles.heroWrap, isMobileCompact && styles.heroWrapCompact, style]} testID={testID}>
       <View
         onLayout={handleLayout}
         style={[
           styles.heroFrame,
+          isMobileCompact && styles.heroFrameCompact,
           isComic ? styles.heroFrameComic : styles.heroFrameBook,
           Platform.OS === 'web'
             ? ({
@@ -346,22 +359,25 @@ function StoreHeroCarouselImpl({
                 key={item.id}
                 style={[
                   styles.heroSlide,
+                  isMobileCompact && styles.heroSlideCompact,
                   isWide && styles.heroSlideWide,
                   showArrows && styles.heroSlideWithArrows,
                   slideWidth ? { width: slideWidth } : styles.heroSlideFallbackWidth,
                 ]}
               >
-                <View style={styles.heroCopy}>
+                <View style={[styles.heroCopy, isMobileCompact && styles.heroCopyCompact]}>
                   <View style={styles.heroEyebrowRow}>
                     <View
                       style={[
                         styles.heroEyebrowPill,
+                        isMobileCompact && styles.heroEyebrowPillCompact,
                         isComic ? styles.heroEyebrowPillComic : styles.heroEyebrowPillBook,
                       ]}
                     >
                       <Text
                         style={[
                           styles.heroEyebrowText,
+                          isMobileCompact && styles.heroEyebrowTextCompact,
                           isComic ? styles.heroEyebrowTextComic : styles.heroEyebrowTextBook,
                         ]}
                         numberOfLines={1}
@@ -380,11 +396,12 @@ function StoreHeroCarouselImpl({
                     <Text
                       style={[
                         styles.heroTitle,
+                        isMobileCompact && styles.heroTitleCompact,
                         isWide && styles.heroTitleWide,
                         isComic ? styles.heroTitleComic : styles.heroTitleBook,
                         !isComic && { fontFamily: DAWN_SERIF },
                       ]}
-                      numberOfLines={2}
+                      numberOfLines={isMobileCompact ? 1 : 2}
                     >
                       {item.title}
                     </Text>
@@ -394,6 +411,7 @@ function StoreHeroCarouselImpl({
                     <Text
                       style={[
                         styles.heroAuthor,
+                        isMobileCompact && styles.heroAuthorCompact,
                         isComic ? styles.heroAuthorComic : styles.heroAuthorBook,
                       ]}
                       numberOfLines={1}
@@ -405,32 +423,35 @@ function StoreHeroCarouselImpl({
                   <Text
                     style={[
                       styles.heroDesc,
+                      isMobileCompact && styles.heroDescCompact,
                       isComic ? styles.heroDescComic : styles.heroDescBook,
                     ]}
-                    numberOfLines={2}
+                    numberOfLines={isMobileCompact ? 1 : 2}
                   >
                     {summary}
                   </Text>
 
-                  <View style={styles.heroCtaRow}>
+                  <View style={[styles.heroCtaRow, isMobileCompact && styles.heroCtaRowCompact]}>
                     <Pressable
                       onPress={() => onPrimaryPress(item)}
                       accessibilityRole="button"
                       accessibilityLabel={`${resolvedPrimaryLabel}：${item.title}`}
                       style={({ pressed }) => [
                         styles.heroPrimaryBtn,
+                        isMobileCompact && styles.heroPrimaryBtnCompact,
                         isComic ? styles.heroPrimaryBtnComic : styles.heroPrimaryBtnBook,
                         pressed && styles.btnPressed,
                       ]}
                     >
                       {isComic ? (
-                        <SparkIcon size={14} color={COMIC_SLATE} strokeWidth={2} />
+                        <SparkIcon size={isMobileCompact ? 13 : 14} color={COMIC_SLATE} strokeWidth={2} />
                       ) : (
-                        <ChatIcon size={14} color="#FFFFFF" strokeWidth={2} />
+                        <ChatIcon size={isMobileCompact ? 13 : 14} color="#FFFFFF" strokeWidth={2} />
                       )}
                       <Text
                         style={[
                           styles.heroPrimaryBtnText,
+                          isMobileCompact && styles.heroPrimaryBtnTextCompact,
                           isComic
                             ? styles.heroPrimaryBtnTextComic
                             : styles.heroPrimaryBtnTextBook,
@@ -446,6 +467,7 @@ function StoreHeroCarouselImpl({
                       accessibilityLabel={`${detailLabel}：${item.title}`}
                       style={({ pressed }) => [
                         styles.heroSecondaryBtn,
+                        isMobileCompact && styles.heroSecondaryBtnCompact,
                         isComic ? styles.heroSecondaryBtnComic : styles.heroSecondaryBtnBook,
                         pressed && styles.btnPressed,
                       ]}
@@ -453,6 +475,7 @@ function StoreHeroCarouselImpl({
                       <Text
                         style={[
                           styles.heroSecondaryBtnText,
+                          isMobileCompact && styles.heroSecondaryBtnTextCompact,
                           isComic
                             ? styles.heroSecondaryBtnTextComic
                             : styles.heroSecondaryBtnTextBook,
@@ -461,7 +484,7 @@ function StoreHeroCarouselImpl({
                         {detailLabel}
                       </Text>
                       <ChevronIcon
-                        size={14}
+                        size={isMobileCompact ? 13 : 14}
                         color={isComic ? '#DCE7E2' : INK_GREEN}
                         strokeWidth={2}
                       />
@@ -641,14 +664,16 @@ function StoreQuickLinksBarImpl({
   const { width } = useResponsiveLayout();
   if (items.length === 0) return null;
   const isComic = variant === 'comic';
-  const useTwoByTwo = width > 0 && width < 380 && items.length === 4;
+  const useStackedRow = width > 0 && width < 580;
+  const isUltraNarrow = width > 0 && width < 360;
 
   return (
     <View
       testID={testID}
       style={[
         styles.quickRow,
-        useTwoByTwo && styles.quickRowWrap,
+        useStackedRow && styles.quickRowCompact,
+        isUltraNarrow && styles.quickRowUltraNarrow,
         style,
       ]}
     >
@@ -677,26 +702,39 @@ function StoreQuickLinksBarImpl({
             accessibilityLabel={item.label}
             style={({ pressed }) => [
               styles.quickPill,
-              useTwoByTwo ? styles.quickPillHalf : styles.quickPillFlex,
+              styles.quickPillFlex,
+              useStackedRow && styles.quickPillStacked,
               WEB_CONTAIN_LAYOUT_STYLE,
               pressed && styles.quickPillPressed,
             ]}
           >
-            <View style={[styles.quickIconCircle, { backgroundColor: iconBg }]}>
+            <View
+              style={[
+                styles.quickIconCircle,
+                useStackedRow && styles.quickIconCircleStacked,
+                { backgroundColor: iconBg },
+              ]}
+            >
               {renderQuickLinkIcon(item.icon, iconColor)}
             </View>
-            <View style={styles.quickCopy}>
-              <Text style={styles.quickLabel} numberOfLines={1}>
+            <View style={useStackedRow ? styles.quickCopyStacked : styles.quickCopy}>
+              <Text
+                style={[styles.quickLabel, useStackedRow && styles.quickLabelStacked]}
+                numberOfLines={1}
+              >
                 {item.label}
               </Text>
               {item.sublabel ? (
-                <Text style={styles.quickSublabel} numberOfLines={1}>
+                <Text
+                  style={[styles.quickSublabel, useStackedRow && styles.quickSublabelStacked]}
+                  numberOfLines={1}
+                >
                   {item.sublabel}
                 </Text>
               ) : null}
             </View>
             {item.badge ? (
-              <View style={styles.quickBadge}>
+              <View style={[styles.quickBadge, useStackedRow && styles.quickBadgeStacked]}>
                 <Text style={styles.quickBadgeText} numberOfLines={1}>
                   {item.badge}
                 </Text>
@@ -1101,6 +1139,7 @@ function StoreFilterSortBarImpl({
   testID,
 }: StoreFilterSortBarProps): React.JSX.Element {
   const isComic = variant === 'comic';
+  const [filtersExpanded, setFiltersExpanded] = useState(false);
   const formatsToShow: readonly BookSourceFormat[] =
     availableFormats ?? (isComic ? ['comic', 'cbz'] : ['epub', 'pdf', 'txt', 'md']);
   const hintsToShow: readonly ComicReadingHint[] =
@@ -1116,137 +1155,56 @@ function StoreFilterSortBarImpl({
     onChangeFilter({ ...filter, ...patch });
   };
 
+  const activeFilterCount =
+    (filter.status !== 'all' ? 1 : 0) +
+    (isComic ? (filter.comicHint !== 'all' ? 1 : 0) : filter.format !== 'all' ? 1 : 0) +
+    (filter.hasCoverOnly ? 1 : 0);
+
   const countText =
     typeof filteredCount === 'number'
       ? typeof totalCount === 'number' && filteredCount !== totalCount
-        ? `${filteredCount} / ${totalCount}`
+        ? `${filteredCount}/${totalCount}`
         : `${filteredCount}`
       : null;
 
+  const accentColor = isComic ? COMIC_SLATE : INK_GREEN;
+
   return (
     <View style={[styles.filterBarRoot, style]} testID={testID}>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.filterChipRow}
-      >
-        {statusChips.map((chip) => {
-          const active = filter.status === chip.key;
-          return (
-            <Pressable
-              key={chip.key}
-              onPress={() => update({ status: chip.key })}
-              accessibilityRole="button"
-              accessibilityState={{ selected: active }}
-              style={({ pressed }) => [
-                styles.filterChip,
-                active && (isComic ? styles.filterChipActiveComic : styles.filterChipActiveBook),
-                pressed && { opacity: 0.78 },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.filterChipText,
-                  active && styles.filterChipTextActive,
-                ]}
-              >
-                {chip.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-
-        <View style={styles.filterDivider} />
-
-        {isComic
-          ? hintsToShow.map((hint) => {
-              const active = filter.comicHint === hint;
-              return (
-                <Pressable
-                  key={hint}
-                  onPress={() =>
-                    update({ comicHint: active ? 'all' : hint })
-                  }
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  style={({ pressed }) => [
-                    styles.filterChip,
-                    active && styles.filterChipActiveComic,
-                    pressed && { opacity: 0.78 },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.filterChipText,
-                      active && styles.filterChipTextActive,
-                    ]}
-                  >
-                    {COMIC_HINT_LABELS[hint]}
-                  </Text>
-                </Pressable>
-              );
-            })
-          : formatsToShow.map((fmt) => {
-              const active = filter.format === fmt;
-              return (
-                <Pressable
-                  key={fmt}
-                  onPress={() => update({ format: active ? 'all' : fmt })}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  style={({ pressed }) => [
-                    styles.filterChip,
-                    active && styles.filterChipActiveBook,
-                    pressed && { opacity: 0.78 },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.filterChipText,
-                      active && styles.filterChipTextActive,
-                    ]}
-                  >
-                    {FORMAT_LABELS[fmt]}
-                  </Text>
-                </Pressable>
-              );
-            })}
-
-        <View style={styles.filterDivider} />
-
+      <View style={styles.sortAndViewRow}>
         <Pressable
-          onPress={() => update({ hasCoverOnly: !filter.hasCoverOnly })}
+          onPress={() => setFiltersExpanded((prev) => !prev)}
           accessibilityRole="button"
-          accessibilityState={{ selected: filter.hasCoverOnly }}
+          accessibilityLabel={activeFilterCount > 0 ? `筛选，已启用 ${activeFilterCount} 项` : '展开筛选条件'}
+          accessibilityState={{ expanded: filtersExpanded }}
           style={({ pressed }) => [
-            styles.filterChip,
-            styles.filterToggleChip,
-            filter.hasCoverOnly &&
-              (isComic ? styles.filterChipActiveComic : styles.filterChipActiveBook),
+            styles.filterToggleTrigger,
+            (filtersExpanded || activeFilterCount > 0) &&
+              (isComic ? styles.filterToggleTriggerActiveComic : styles.filterToggleTriggerActiveBook),
             pressed && { opacity: 0.78 },
           ]}
         >
-          {filter.hasCoverOnly ? (
-            <CheckIcon size={11} color="#FFFFFF" strokeWidth={2.5} />
-          ) : null}
+          <SettingsIcon
+            size={13}
+            color={activeFilterCount > 0 ? '#FFFFFF' : accentColor}
+            strokeWidth={1.9}
+          />
           <Text
             style={[
-              styles.filterChipText,
-              filter.hasCoverOnly && styles.filterChipTextActive,
+              styles.filterToggleTriggerText,
+              { color: activeFilterCount > 0 ? '#FFFFFF' : accentColor },
             ]}
           >
-            仅看有封面
+            {activeFilterCount > 0 ? `筛选 ${activeFilterCount}` : '筛选'}
           </Text>
         </Pressable>
-      </ScrollView>
 
-      <View style={styles.sortAndViewRow}>
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          style={styles.sortScroll}
           contentContainerStyle={styles.sortChipRow}
         >
-          <Text style={styles.sortPrefix}>排序</Text>
           {SORT_OPTIONS.map((opt) => {
             const active = filter.sortBy === opt.key;
             return (
@@ -1277,7 +1235,7 @@ function StoreFilterSortBarImpl({
         <View style={styles.viewRightGroup}>
           {countText ? (
             <Text style={styles.countLabel} numberOfLines={1}>
-              {countText} {isComic ? '部' : '本'}
+              {countText}{isComic ? '部' : '本'}
             </Text>
           ) : null}
 
@@ -1296,14 +1254,6 @@ function StoreFilterSortBarImpl({
                 size={13}
                 color={viewMode === 'grid' ? DAWN_INK : DAWN_SUBTLE}
               />
-              <Text
-                style={[
-                  styles.viewToggleText,
-                  viewMode === 'grid' && styles.viewToggleTextActive,
-                ]}
-              >
-                网格
-              </Text>
             </Pressable>
             <Pressable
               onPress={() => onChangeViewMode('list')}
@@ -1319,18 +1269,143 @@ function StoreFilterSortBarImpl({
                 size={13}
                 color={viewMode === 'list' ? DAWN_INK : DAWN_SUBTLE}
               />
-              <Text
-                style={[
-                  styles.viewToggleText,
-                  viewMode === 'list' && styles.viewToggleTextActive,
-                ]}
-              >
-                列表
-              </Text>
             </Pressable>
           </View>
         </View>
       </View>
+
+      {filtersExpanded ? (
+        <View style={styles.filterDrawerWrap}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterChipRow}
+          >
+            {statusChips.map((chip) => {
+              const active = filter.status === chip.key;
+              return (
+                <Pressable
+                  key={chip.key}
+                  onPress={() => update({ status: chip.key })}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  style={({ pressed }) => [
+                    styles.filterChip,
+                    active && (isComic ? styles.filterChipActiveComic : styles.filterChipActiveBook),
+                    pressed && { opacity: 0.78 },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.filterChipText,
+                      active && styles.filterChipTextActive,
+                    ]}
+                  >
+                    {chip.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+
+            <View style={styles.filterDivider} />
+
+            {isComic
+              ? hintsToShow.map((hint) => {
+                  const active = filter.comicHint === hint;
+                  return (
+                    <Pressable
+                      key={hint}
+                      onPress={() =>
+                        update({ comicHint: active ? 'all' : hint })
+                      }
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      style={({ pressed }) => [
+                        styles.filterChip,
+                        active && styles.filterChipActiveComic,
+                        pressed && { opacity: 0.78 },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.filterChipText,
+                          active && styles.filterChipTextActive,
+                        ]}
+                      >
+                        {COMIC_HINT_LABELS[hint]}
+                      </Text>
+                    </Pressable>
+                  );
+                })
+              : formatsToShow.map((fmt) => {
+                  const active = filter.format === fmt;
+                  return (
+                    <Pressable
+                      key={fmt}
+                      onPress={() => update({ format: active ? 'all' : fmt })}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      style={({ pressed }) => [
+                        styles.filterChip,
+                        active && styles.filterChipActiveBook,
+                        pressed && { opacity: 0.78 },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.filterChipText,
+                          active && styles.filterChipTextActive,
+                        ]}
+                      >
+                        {FORMAT_LABELS[fmt]}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+
+            <View style={styles.filterDivider} />
+
+            <Pressable
+              onPress={() => update({ hasCoverOnly: !filter.hasCoverOnly })}
+              accessibilityRole="button"
+              accessibilityState={{ selected: filter.hasCoverOnly }}
+              style={({ pressed }) => [
+                styles.filterChip,
+                styles.filterToggleChip,
+                filter.hasCoverOnly &&
+                  (isComic ? styles.filterChipActiveComic : styles.filterChipActiveBook),
+                pressed && { opacity: 0.78 },
+              ]}
+            >
+              {filter.hasCoverOnly ? (
+                <CheckIcon size={11} color="#FFFFFF" strokeWidth={2.5} />
+              ) : null}
+              <Text
+                style={[
+                  styles.filterChipText,
+                  filter.hasCoverOnly && styles.filterChipTextActive,
+                ]}
+              >
+                仅看有封面
+              </Text>
+            </Pressable>
+
+            {activeFilterCount > 0 ? (
+              <Pressable
+                onPress={() => update({ status: 'all', format: 'all', comicHint: 'all', hasCoverOnly: false })}
+                accessibilityRole="button"
+                accessibilityLabel="重置筛选"
+                style={({ pressed }) => [
+                  styles.filterResetChip,
+                  pressed && { opacity: 0.75 },
+                ]}
+              >
+                <Text style={[styles.filterResetChipText, { color: accentColor }]}>重置</Text>
+              </Pressable>
+            ) : null}
+          </ScrollView>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -1343,11 +1418,17 @@ const styles = StyleSheet.create({
   heroWrap: {
     gap: 10,
   },
+  heroWrapCompact: {
+    gap: 6,
+  },
   heroFrame: {
     borderRadius: 20,
     overflow: 'hidden',
     position: 'relative',
     borderWidth: 1,
+  },
+  heroFrameCompact: {
+    borderRadius: 17,
   },
   heroFrameBook: {
     backgroundColor: '#F7F1E6',
@@ -1365,6 +1446,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingVertical: 18,
   },
+  heroSlideCompact: {
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
   heroSlideWide: {
     gap: 28,
     paddingHorizontal: 32,
@@ -1381,6 +1467,9 @@ const styles = StyleSheet.create({
     minWidth: 0,
     gap: 6,
   },
+  heroCopyCompact: {
+    gap: 3,
+  },
   heroEyebrowRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1390,6 +1479,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 3,
     maxWidth: '100%',
+  },
+  heroEyebrowPillCompact: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
   },
   heroEyebrowPillBook: {
     backgroundColor: 'rgba(25, 94, 71, 0.10)',
@@ -1404,6 +1497,9 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 0.3,
   },
+  heroEyebrowTextCompact: {
+    fontSize: 10.5,
+  },
   heroEyebrowTextBook: {
     color: INK_GREEN,
   },
@@ -1415,6 +1511,10 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     lineHeight: 27,
     letterSpacing: 0.1,
+  },
+  heroTitleCompact: {
+    fontSize: 17,
+    lineHeight: 22,
   },
   heroTitleWide: {
     fontSize: 26,
@@ -1430,6 +1530,9 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '500',
   },
+  heroAuthorCompact: {
+    fontSize: 11.5,
+  },
   heroAuthorBook: {
     color: DAWN_MUTED,
   },
@@ -1440,6 +1543,11 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 19,
     marginTop: 2,
+  },
+  heroDescCompact: {
+    fontSize: 12,
+    lineHeight: 16,
+    marginTop: 0,
   },
   heroDescBook: {
     color: '#4F5A54',
@@ -1454,6 +1562,10 @@ const styles = StyleSheet.create({
     gap: 10,
     marginTop: 8,
   },
+  heroCtaRowCompact: {
+    gap: 8,
+    marginTop: 5,
+  },
   heroPrimaryBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1461,6 +1573,11 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: 15,
     paddingVertical: 9,
+  },
+  heroPrimaryBtnCompact: {
+    paddingHorizontal: 12,
+    paddingVertical: 6.5,
+    gap: 5,
   },
   heroPrimaryBtnBook: {
     backgroundColor: INK_GREEN,
@@ -1471,6 +1588,9 @@ const styles = StyleSheet.create({
   heroPrimaryBtnText: {
     fontSize: 13,
     fontWeight: '700',
+  },
+  heroPrimaryBtnTextCompact: {
+    fontSize: 12.5,
   },
   heroPrimaryBtnTextBook: {
     color: '#FFFFFF',
@@ -1487,6 +1607,10 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderWidth: 1,
   },
+  heroSecondaryBtnCompact: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
   heroSecondaryBtnBook: {
     borderColor: 'rgba(25, 94, 71, 0.22)',
     backgroundColor: 'rgba(255, 255, 255, 0.65)',
@@ -1498,6 +1622,9 @@ const styles = StyleSheet.create({
   heroSecondaryBtnText: {
     fontSize: 12.5,
     fontWeight: '600',
+  },
+  heroSecondaryBtnTextCompact: {
+    fontSize: 12,
   },
   heroSecondaryBtnTextBook: {
     color: INK_GREEN,
@@ -1571,8 +1698,11 @@ const styles = StyleSheet.create({
     alignItems: 'stretch',
     gap: 10,
   },
-  quickRowWrap: {
-    flexWrap: 'wrap',
+  quickRowCompact: {
+    gap: 8,
+  },
+  quickRowUltraNarrow: {
+    gap: 6,
   },
   quickPill: {
     flexDirection: 'row',
@@ -1589,9 +1719,14 @@ const styles = StyleSheet.create({
   quickPillFlex: {
     flex: 1,
   },
-  quickPillHalf: {
-    width: '48%',
-    flexGrow: 1,
+  quickPillStacked: {
+    position: 'relative',
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingHorizontal: 4,
+    paddingVertical: 7,
   },
   quickPillPressed: {
     opacity: 0.82,
@@ -1605,9 +1740,19 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     flexShrink: 0,
   },
+  quickIconCircleStacked: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+  },
   quickCopy: {
     flex: 1,
     minWidth: 0,
+    gap: 1,
+  },
+  quickCopyStacked: {
+    width: '100%',
+    alignItems: 'center',
     gap: 1,
   },
   quickLabel: {
@@ -1615,9 +1760,21 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: DAWN_INK,
   },
+  quickLabelStacked: {
+    fontSize: 12,
+    lineHeight: 16,
+    textAlign: 'center',
+    maxWidth: '100%',
+  },
   quickSublabel: {
     fontSize: 10.5,
     color: DAWN_SUBTLE,
+  },
+  quickSublabelStacked: {
+    fontSize: 10,
+    lineHeight: 13,
+    textAlign: 'center',
+    maxWidth: '100%',
   },
   quickBadge: {
     backgroundColor: WARM_ORANGE_SOFT,
@@ -1625,6 +1782,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 2,
     flexShrink: 0,
+  },
+  quickBadgeStacked: {
+    position: 'absolute',
+    top: 5,
+    right: 5,
   },
   quickBadgeText: {
     fontSize: 9.5,
@@ -1805,20 +1967,49 @@ const styles = StyleSheet.create({
     color: '#2B3A3F',
   },
 
-  // Filter & Sort Bar
+  // Filter & Sort Bar (compact 1-row toolbar + expandable filter drawer)
   filterBarRoot: {
-    gap: 10,
+    gap: 8,
     backgroundColor: PAPER_SURFACE,
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: CARD_BORDER,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+  },
+  filterToggleTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minHeight: 30,
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    backgroundColor: '#F4F1EA',
+    borderWidth: 1,
+    borderColor: 'transparent',
+    flexShrink: 0,
+  },
+  filterToggleTriggerActiveBook: {
+    backgroundColor: INK_GREEN,
+    borderColor: INK_GREEN,
+  },
+  filterToggleTriggerActiveComic: {
+    backgroundColor: COMIC_SLATE_SOFT,
+    borderColor: COMIC_SLATE_SOFT,
+  },
+  filterToggleTriggerText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  filterDrawerWrap: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(25, 74, 59, 0.09)',
+    paddingTop: 7,
   },
   filterChipRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
+    gap: 6,
     paddingRight: 4,
   },
   filterChip: {
@@ -1826,11 +2017,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     borderRadius: 999,
-    paddingHorizontal: 11,
-    paddingVertical: 5.5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     backgroundColor: '#F4F1EA',
     borderWidth: 1,
     borderColor: 'transparent',
+  },
+  filterResetChip: {
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    backgroundColor: 'rgba(25, 74, 59, 0.07)',
+  },
+  filterResetChipText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   filterToggleChip: {
     borderColor: 'rgba(25, 74, 59, 0.12)',
@@ -1853,24 +2054,25 @@ const styles = StyleSheet.create({
   },
   filterDivider: {
     width: 1,
-    height: 16,
+    height: 14,
     backgroundColor: 'rgba(27, 33, 30, 0.12)',
-    marginHorizontal: 2,
+    marginHorizontal: 1,
   },
   sortAndViewRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: 'rgba(25, 74, 59, 0.08)',
-    paddingTop: 9,
+    gap: 7,
+    minHeight: 32,
+  },
+  sortScroll: {
+    flex: 1,
+    minWidth: 0,
   },
   sortChipRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingRight: 6,
+    gap: 4,
+    paddingRight: 4,
   },
   sortPrefix: {
     fontSize: 11.5,
@@ -1879,9 +2081,9 @@ const styles = StyleSheet.create({
     marginRight: 2,
   },
   sortChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 3.5,
-    borderRadius: 8,
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    borderRadius: 7,
   },
   sortChipActive: {
     backgroundColor: '#F1EFEA',
@@ -1902,11 +2104,11 @@ const styles = StyleSheet.create({
   viewRightGroup: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
     flexShrink: 0,
   },
   countLabel: {
-    fontSize: 11.5,
+    fontSize: 11,
     color: DAWN_SUBTLE,
     fontVariant: ['tabular-nums'],
   },
@@ -1914,17 +2116,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#F3F0E9',
-    borderRadius: 9,
+    borderRadius: 8,
     padding: 2,
     gap: 2,
   },
   viewToggleBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 7,
+    justifyContent: 'center',
+    width: 26,
+    height: 24,
+    borderRadius: 6,
   },
   viewToggleBtnActive: {
     backgroundColor: '#FFFFFF',

@@ -69,6 +69,9 @@ import {
   MIGRATION_V2_INDEX_STATEMENTS,
   MIGRATION_V3_COLUMNS,
   MIGRATION_V4_COLUMNS,
+  MIGRATION_V5_COLUMNS,
+  MIGRATION_V6_COLUMNS,
+  MIGRATION_V7_CLIPS,
   runSqliteMigrations,
   SQLITE_SCHEMA_VERSION,
 } from '../../src/infrastructure/database/migrations';
@@ -1489,6 +1492,40 @@ describe.each(REPO_FACTORIES)('AppRepository 双端契约测试: $label', (facto
 // ---------------------------------------------------------------------------
 
 describe('跨引擎 11 表互导与 expo-sqlite 驱动适配', () => {
+  it('SQLite v8 升级保留旧会话与录音并支持存储 OpenAI Realtime 会话', async () => {
+    const rawDb = new DatabaseSync(':memory:');
+    const driver = createNodeSqliteDriver(rawDb);
+    const repository = new SqliteRepository(driver);
+    rawDb.exec('PRAGMA foreign_keys = ON;');
+    for (const stmt of MIGRATION_V1_STATEMENTS) rawDb.exec(stmt);
+    for (const { ddl } of [
+      ...MIGRATION_V2_COLUMNS, ...MIGRATION_V3_COLUMNS,
+      ...MIGRATION_V5_COLUMNS, ...MIGRATION_V6_COLUMNS,
+    ]) rawDb.exec(ddl);
+    rawDb.exec(MIGRATION_V7_CLIPS);
+    rawDb.exec('PRAGMA user_version = 7;');
+
+    const legacy = makeVoiceSession({
+      id: 'gemini-before-upgrade', transport: 'gemini_live', isDemo: true,
+      transcript: [{ role: 'user', text: '以前的录音', audioUri: 'data:audio/wav;base64,QUJD' }],
+    });
+    await repository.voiceRepo.upsertSession(legacy);
+    const originalClip = rawDb.prepare('SELECT * FROM voice_clips').get();
+    const openAI = makeVoiceSession({ id: 'openai-after-upgrade', transport: 'openai_realtime' });
+    expect(originalClip?.session_id).toBe(legacy.id);
+    await expect(repository.voiceRepo.upsertSession(openAI)).rejects.toThrow(/CHECK constraint/);
+
+    await repository.initialize();
+    expect(await repository.voiceRepo.getSession(legacy.id)).toMatchObject({
+      isDemo: true, transport: 'gemini_live', transcript: legacy.transcript,
+    });
+    expect(rawDb.prepare('SELECT * FROM voice_clips').get()).toEqual(originalClip);
+    expect(rawDb.prepare('PRAGMA foreign_key_check;').all()).toEqual([]);
+    await repository.voiceRepo.upsertSession(openAI);
+    expect(await repository.voiceRepo.getSession(openAI.id)).toMatchObject({ transport: 'openai_realtime' });
+    await repository.close();
+  });
+
   it('SQLite v7 按句追加原声，回滚与恢复时不复用已失效的录音', async () => {
     const db = new DatabaseSync(':memory:');
     const repository = new SqliteRepository(createNodeSqliteDriver(db));
@@ -1711,7 +1748,7 @@ describe('跨引擎 11 表互导与 expo-sqlite 驱动适配', () => {
       'PRAGMA user_version;'
     );
     expect(Number(versionRow?.user_version)).toBe(SQLITE_SCHEMA_VERSION);
-    expect(SQLITE_SCHEMA_VERSION).toBe(7);
+    expect(SQLITE_SCHEMA_VERSION).toBe(8);
 
     // 3. 验证老数据完整保留且 v2 6 字段、v3 localOnly、v4 8 字段与 isDemo 自动回落默认值
     const migratedKb = await repo.knowledgeRepo.getItem('kb-v1-row');

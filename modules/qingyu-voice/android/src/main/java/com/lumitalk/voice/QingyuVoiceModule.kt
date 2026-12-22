@@ -27,6 +27,7 @@ private const val INPUT_RATE = 16000
 private const val OUTPUT_RATE = 24000
 private const val FRAME_BYTES = INPUT_RATE * 2 / 25 // 40 ms
 private const val MAX_QUEUE_BYTES = OUTPUT_RATE * 2 * 120
+private const val UNKNOWN_PLAYED_FRAMES = -1L
 
 /** No audio files or network access. Only an explicit foreground call owns audio focus. */
 class QingyuVoiceModule : Module() {
@@ -96,18 +97,25 @@ class QingyuVoiceModule : Module() {
       }
     }
     Function("enqueue") { id: Int, base64: String ->
-      if (activeId == id && base64.isNotEmpty()) {
-        val data = runCatching { Base64.decode(base64, Base64.NO_WRAP) }.getOrNull()
-        val accepted = synchronized(lock) {
-          activeId != id || (data != null && data.isNotEmpty() && data.size % 2 == 0 &&
-            output?.enqueue(data) == true)
-        }
-        if (!accepted) fail(id, "PLAYBACK")
+      if (activeId == id && base64.isNotEmpty() && !enqueuePcm(id, base64)) {
+        fail(id, "PLAYBACK")
+      }
+    }
+    Function("enqueueTracked") { id: Int, base64: String -> enqueuePcm(id, base64) }
+    Function("playedFrames") { id: Int ->
+      synchronized(lock) {
+        (outputForLocked(id)?.playedFrames() ?: UNKNOWN_PLAYED_FRAMES).toDouble()
       }
     }
     Function("interrupt") { id: Int ->
       synchronized(lock) {
-        if (activeId == id) output?.interrupt()
+        outputForLocked(id)?.interrupt()
+      }
+      Unit
+    }
+    Function("interruptAndGetPlayedFrames") { id: Int ->
+      synchronized(lock) {
+        (outputForLocked(id)?.interruptAndGetPlayedFrames() ?: UNKNOWN_PLAYED_FRAMES).toDouble()
       }
     }
     AsyncFunction("close") { id: Int ->
@@ -127,6 +135,15 @@ class QingyuVoiceModule : Module() {
       reader.destroy()
       synchronized(lock) { closeLocked() }
     }
+  }
+
+  private fun outputForLocked(id: Int): CallOutput? = if (id != 0 && activeId == id) output else null
+
+  private fun enqueuePcm(id: Int, base64: String): Boolean {
+    if (id == 0 || activeId != id || base64.isEmpty()) return false
+    val data = runCatching { Base64.decode(base64, Base64.NO_WRAP) }.getOrNull() ?: return false
+    if (data.isEmpty() || data.size % 2 != 0) return false
+    return synchronized(lock) { outputForLocked(id)?.enqueue(data) == true }
   }
 
   private fun fail(id: Int, code: String) {
@@ -273,6 +290,10 @@ private class CallOutput(attributes: AudioAttributes, onError: (CallOutput) -> U
   @Volatile private var epoch = 0
   @Volatile private var released = false
   private val track: AudioTrack
+  // Playback counters are read or changed only while holding the track lock.
+  private var writtenBytes = 0L
+  private var lastPlayedFrames = 0L
+  private var playbackHeadValid = true
   private val writer: Thread
 
   init {
@@ -300,7 +321,9 @@ private class CallOutput(attributes: AudioAttributes, onError: (CallOutput) -> U
             val n = synchronized(track) {
               if (released || frame.epoch != epoch) return@synchronized 0
               if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
-              track.write(frame.bytes, offset, frame.bytes.size - offset, AudioTrack.WRITE_NON_BLOCKING)
+              val written = track.write(frame.bytes, offset, frame.bytes.size - offset, AudioTrack.WRITE_NON_BLOCKING)
+              if (written > 0) writtenBytes += written.toLong()
+              written
             }
             check(n >= 0)
             if (n == 0) Thread.sleep(4) else offset += n
@@ -320,16 +343,43 @@ private class CallOutput(attributes: AudioAttributes, onError: (CallOutput) -> U
     return false
   }
 
+  fun playedFrames(): Long = synchronized(track) { playedFramesLocked() }
+
+  private fun playedFramesLocked(): Long {
+    if (released || !playbackHeadValid) return UNKNOWN_PLAYED_FRAMES
+    if (writtenBytes == 0L) return 0L
+    val frames = runCatching { track.playbackHeadPosition.toLong() and 0xffff_ffffL }
+      .getOrDefault(UNKNOWN_PLAYED_FRAMES)
+    // A route or device can report a reset or an unusable counter. Do not claim
+    // those frames were played, and wait for a clean flush before tracking again.
+    if (frames < lastPlayedFrames || frames > writtenBytes / 2) {
+      playbackHeadValid = false
+      return UNKNOWN_PLAYED_FRAMES
+    }
+    lastPlayedFrames = frames
+    return frames
+  }
+
   fun interrupt() {
+    interruptAndGetPlayedFrames()
+  }
+
+  fun interruptAndGetPlayedFrames(): Long = synchronized(track) {
     epoch++
+    val paused = runCatching {
+      if (track.playState == AudioTrack.PLAYSTATE_PLAYING) track.pause()
+      track.playState != AudioTrack.PLAYSTATE_PLAYING
+    }.getOrDefault(false)
+    val frames = if (paused) playedFramesLocked() else UNKNOWN_PLAYED_FRAMES
+    val flushed = runCatching { track.flush() }.isSuccess
     while (true) {
       val removed = queue.poll() ?: break
       pending.addAndGet(-removed.bytes.size)
     }
-    synchronized(track) {
-      runCatching { track.pause() }
-      runCatching { track.flush() }
-    }
+    writtenBytes = 0L
+    lastPlayedFrames = 0L
+    playbackHeadValid = paused && flushed
+    if (playbackHeadValid) frames else UNKNOWN_PLAYED_FRAMES
   }
 
   fun release() {

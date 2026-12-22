@@ -18,7 +18,7 @@ import {
   type StoreMediaHistoryItem,
 } from '../../application/storeMediaHistory';
 import { BookIcon, ChevronIcon } from '../Icons';
-import { SheetModal } from '../ScreenShell';
+import { SheetModal, useResponsiveLayout } from '../ScreenShell';
 import { VideoPosterCover } from '../video/VideoPosterCard';
 import { ComicPosterCover } from './ComicPosterCard';
 
@@ -36,6 +36,7 @@ const KIND_LABELS: Record<StoreHistoryKind, string> = {
   book: '图书',
   comic: '漫画',
   video: '影视',
+  drama: '短剧',
 };
 
 const FILTER_LABELS: Record<StoreHistoryFilter, string> = {
@@ -43,18 +44,21 @@ const FILTER_LABELS: Record<StoreHistoryFilter, string> = {
   book: '图书',
   comic: '漫画',
   video: '影视',
+  drama: '短剧',
 };
 
 const STRIP_TITLES: Record<StoreHistoryKind, string> = {
   book: '最近在读',
   comic: '最近在追',
   video: '最近在看',
+  drama: '最近在追',
 };
 
 const ACTION_LABELS: Record<StoreHistoryKind, string> = {
   book: '续读',
   comic: '续漫',
   video: '续播',
+  drama: '续播',
 };
 
 const WEB_NOWRAP_STYLE =
@@ -97,7 +101,7 @@ function HistoryItemCover({
       />
     );
   }
-  if (item.kind === 'video') {
+  if (item.kind === 'video' || item.kind === 'drama') {
     return (
       <VideoPosterCover
         width={width}
@@ -151,12 +155,109 @@ export function StoreRecentHistoryStrip({
   onOpenAllHistory,
   onChatBook,
 }: StoreRecentHistoryStripProps): React.JSX.Element | null {
+  const { width } = useResponsiveLayout();
   if (items.length === 0) return null;
 
   const isBook = channel === 'book';
   const accentColor = isBook ? INK_GREEN : WARM_ORANGE;
   const visibleItems = items.slice(0, 6);
   const singleItem = visibleItems.length === 1 ? visibleItems[0]! : null;
+  const isMobileCompact = width > 0 && width < 600;
+
+  if (isMobileCompact) {
+    const latest = visibleItems[0]!;
+    const isBusy = busyItemId === latest.id;
+    const relativeTime = formatRelativeHistoryTime(latest.updatedAtMs);
+    const metaLine = [latest.progressText, relativeTime].filter(Boolean).join(' · ');
+
+    return (
+      <View style={styles.mobileBarRoot} testID="store-recent-history-strip">
+        <View style={styles.mobileBarCard}>
+          <Pressable
+            onPress={() => onResumeItem(latest)}
+            disabled={isBusy}
+            accessibilityRole="button"
+            accessibilityLabel={`${ACTION_LABELS[channel]}《${latest.title}》`}
+            style={({ pressed }) => [styles.mobileBarMain, pressed && styles.pressed]}
+          >
+            <HistoryItemCover item={latest} width={28} height={38} />
+            <View style={styles.mobileBarCopy}>
+              <View style={styles.mobileBarTitleRow}>
+                <View
+                  style={[
+                    styles.mobileBarBadge,
+                    { backgroundColor: isBook ? INK_GREEN_SOFT : WARM_ORANGE_SOFT },
+                  ]}
+                >
+                  <View style={[styles.mobileBarDot, { backgroundColor: accentColor }]} />
+                  <Text
+                    style={[
+                      styles.mobileBarBadgeText,
+                      { color: isBook ? INK_GREEN : '#B8541A' },
+                      WEB_NOWRAP_STYLE,
+                    ]}
+                  >
+                    {STRIP_TITLES[channel]}
+                  </Text>
+                </View>
+                <Text style={styles.mobileBarTitle} numberOfLines={1}>
+                  《{latest.title}》
+                </Text>
+              </View>
+              <Text style={styles.mobileBarMeta} numberOfLines={1}>
+                {metaLine}
+              </Text>
+            </View>
+          </Pressable>
+
+          <View style={styles.mobileBarActions}>
+            <Pressable
+              onPress={() => onResumeItem(latest)}
+              disabled={isBusy}
+              accessibilityRole="button"
+              accessibilityLabel={`${ACTION_LABELS[channel]}《${latest.title}》`}
+              style={({ pressed }) => [
+                styles.mobileResumeBtn,
+                { backgroundColor: accentColor },
+                pressed && styles.pressed,
+              ]}
+            >
+              {isBusy ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Text style={[styles.mobileResumeBtnText, WEB_NOWRAP_STYLE]}>
+                  {ACTION_LABELS[channel]}
+                </Text>
+              )}
+            </Pressable>
+            <Pressable
+              onPress={onOpenAllHistory}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="查看全部阅读与观看历史"
+              style={({ pressed }) => [styles.mobileHistoryBtn, pressed && styles.pressed]}
+            >
+              <Text style={[styles.mobileHistoryBtnText, WEB_NOWRAP_STYLE]}>
+                {items.length > 1 ? `${items.length}条` : '历史'}
+              </Text>
+              <ChevronIcon size={11} color={INK_GREEN} />
+            </Pressable>
+          </View>
+
+          {latest.progressPercent > 0 ? (
+            <View pointerEvents="none" style={styles.mobileBarProgressTrack}>
+              <View
+                style={[
+                  styles.mobileBarProgressFill,
+                  { width: `${latest.progressPercent}%`, backgroundColor: accentColor },
+                ]}
+              />
+            </View>
+          ) : null}
+        </View>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.stripRoot} testID="store-recent-history-strip">
@@ -364,12 +465,14 @@ function StoreHistorySheetContent({
     let book = 0;
     let comic = 0;
     let video = 0;
+    let drama = 0;
     for (const item of items) {
       if (item.kind === 'book') book += 1;
       else if (item.kind === 'comic') comic += 1;
+      else if (item.kind === 'drama') drama += 1;
       else video += 1;
     }
-    return { all: items.length, book, comic, video };
+    return { all: items.length, book, comic, video, drama };
   }, [items]);
 
   const filteredItems = useMemo(
@@ -401,7 +504,7 @@ function StoreHistorySheetContent({
     onClearFilter(activeFilter);
   };
 
-  const filterKeys: readonly StoreHistoryFilter[] = ['all', 'book', 'comic', 'video'];
+  const filterKeys: readonly StoreHistoryFilter[] = ['all', 'book', 'comic', 'video', 'drama'];
 
   const toolbar = (
     <View style={styles.sheetToolbar}>
@@ -486,7 +589,7 @@ function StoreHistorySheetContent({
             暂无{activeFilter === 'all' ? '阅读或观看' : FILTER_LABELS[activeFilter]}历史
           </Text>
           <Text style={styles.emptyDesc}>
-            打开图书、漫画或影视开始浏览后，这里会自动记录上次看到的位置。
+            打开图书、漫画、影视或短剧开始浏览后，这里会自动记录上次看到的位置。
           </Text>
         </View>
       ) : (
@@ -594,6 +697,114 @@ const styles = StyleSheet.create({
     transform: [{ scale: 0.97 }],
   },
   // Plan C: 频道内最近在看横滑带
+  mobileBarRoot: {
+    marginBottom: 8,
+  },
+  mobileBarCard: {
+    position: 'relative',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: CARD_BORDER,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    overflow: 'hidden',
+  },
+  mobileBarMain: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  mobileBarCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  mobileBarTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minWidth: 0,
+  },
+  mobileBarBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 999,
+    flexShrink: 0,
+  },
+  mobileBarDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 3,
+  },
+  mobileBarBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  mobileBarTitle: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: DAWN_INK,
+  },
+  mobileBarMeta: {
+    fontSize: 11,
+    color: DAWN_SUBTLE,
+  },
+  mobileBarActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 0,
+  },
+  mobileResumeBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  mobileResumeBtnText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  mobileHistoryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 1,
+    paddingHorizontal: 7,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: INK_GREEN_SOFT,
+  },
+  mobileHistoryBtnText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: INK_GREEN,
+  },
+  mobileBarProgressTrack: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 2.5,
+    backgroundColor: 'rgba(25, 74, 59, 0.06)',
+  },
+  mobileBarProgressFill: {
+    height: '100%',
+    borderRadius: 999,
+  },
   stripRoot: {
     gap: 8,
     marginBottom: 10,

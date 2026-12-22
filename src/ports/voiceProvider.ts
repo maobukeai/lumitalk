@@ -2,6 +2,7 @@
  * 晴语（LumiTalk）v2.0 语音优先引擎端口定义
  * 严格对齐设计规格说明书 v2.0 第 6.1 节，统一适配：
  * - gemini_live   (Web & 原生 Dev Build 实时 WebSocket PCM 双向流)
+ * - openai_realtime (Android 实时 WebSocket PCM 双向流)
  * - turn_audio    (Expo Go 调试期分段音频理解 + TTS)
  * - device_speech (无网 / 无 Key 零成本系统原生语音)
  */
@@ -30,11 +31,14 @@ export interface VoiceError {
 export interface VoiceConnectConfig {
   systemInstruction: string;
   tools: unknown[];
-  onAudioOut: (pcm24Base64: string) => void;
+  /** 可返回 false 表示这一帧未送入播放队列。 */
+  onAudioOut: (pcm24Base64: string, responseId?: string) => unknown;
   /** 正在生成的字幕，只供当前通话显示，不作为已完成的回合。 */
   onCaption?: (role: 'user' | 'assistant', text: string) => void;
   /** typed 只标明键盘发送的回显。服务端转写不能与键盘回显共享录音。 */
-  onTranscript: (role: 'user' | 'assistant', text: string, source?: 'typed') => void;
+  onTranscript: (role: 'user' | 'assistant', text: string, source?: 'typed', responseId?: string) => void;
+  /** Frames confirmed by the native output for this reply's original-audio archive. */
+  onAssistantPlayback?: (responseId: string, playedFrames: number, interrupted: boolean) => void;
   onToolCall: (call: VoiceToolCall) => void;
   onError: (err: VoiceError) => void;
   onTurnComplete?: () => void;
@@ -42,6 +46,7 @@ export interface VoiceConnectConfig {
   onDisconnect?: (reason?: string) => void;
   signal?: AbortSignal;
   beforeSendSetup?: () => Promise<boolean> | boolean;
+  beforeFollowUpRequest?: () => Promise<boolean> | boolean;
 }
 
 export interface VoiceSessionHandle {

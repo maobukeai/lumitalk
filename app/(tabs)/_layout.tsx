@@ -25,6 +25,7 @@ import {
 } from '../../src/components';
 import { useSoftKeyboardVisible } from '../../src/components/useSoftKeyboardVisible';
 import { FrostedGlassBackdrop } from '../../src/components/FrostedGlassBackdrop';
+import { isRealtimeVoiceTransport } from '../../src/domain/types';
 import { useAppStore } from '../../src/state/useAppStore';
 import { typography } from '../../src/theme/tokens';
 
@@ -369,7 +370,7 @@ export default function TabsLayout(): React.JSX.Element {
   const { isWide } = useResponsiveLayout();
   const keyboardVisible = useSoftKeyboardVisible();
   const datasetEpoch = useAppStore(s => s.datasetEpoch);
-  const inCall = useAppStore(s => !!s.activeVoiceSessionId && s.voiceTransport === 'gemini_live'
+  const inCall = useAppStore(s => !!s.activeVoiceSessionId && isRealtimeVoiceTransport(s.voiceTransport)
     && !s.voiceQuietTextMode && s.voiceScreenFocused);
   const router = useRouter();
 

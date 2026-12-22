@@ -6,6 +6,7 @@
 
 import { z } from 'zod';
 import { COMIC_LANGUAGE_TAG_PATTERN } from './comicSourceMetadata';
+import { openAIRealtimeEndpointIssue } from './serviceAddress';
 import {
   BOOK_SOURCE_AUTH_TYPES,
   BOOK_SOURCE_FORMATS,
@@ -28,6 +29,9 @@ import {
   GEMINI_LIVE_VOICE_NAMES,
   KNOWLEDGE_SOURCES,
   MASTERY_LEVELS,
+  OPENAI_REALTIME_PROVIDER_ID,
+  OPENAI_REALTIME_TRANSPORT,
+  OPENAI_REALTIME_VOICE_OPTIONS,
   QUIZ_EVAL_LIMITS,
   QUIZ_QUESTION_TYPES,
   READER_FONT_FAMILY_PRESETS,
@@ -1146,7 +1150,23 @@ export const EndpointConfigSchema = z
     capabilities: z.array(EndpointCapabilitySchema).max(5).optional(),
     updatedAt: IsoUtcSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((endpoint, context) => {
+    const usesOpenAIRealtime = endpoint.providerId.toLowerCase() === OPENAI_REALTIME_PROVIDER_ID;
+    const capabilities = endpoint.capabilities ?? [];
+    if (usesOpenAIRealtime) {
+      const issue = openAIRealtimeEndpointIssue(endpoint);
+      if (issue) context.addIssue({ code: 'custom', message: issue });
+    }
+    if (
+      (usesOpenAIRealtime && capabilities.some((cap) => cap !== OPENAI_REALTIME_TRANSPORT)) ||
+      (!usesOpenAIRealtime && capabilities.includes(OPENAI_REALTIME_TRANSPORT))
+    ) {
+      context.addIssue({
+        code: 'custom', path: ['capabilities'], message: 'OpenAI Realtime 使用专用实时语音协议。',
+      });
+    }
+  });
 
 export const VoicePreferencesSchema = z
   .object({
@@ -1155,11 +1175,14 @@ export const VoicePreferencesSchema = z
     allowUserNoteInVoiceTools: z.boolean().optional(),
     geminiVoiceName: GeminiLiveVoiceNameSchema.optional(),
     geminiLiveVoiceId: z.string().trim().min(1).max(120).nullable().optional(),
+    openAIRealtimeVoiceId: z.enum(OPENAI_REALTIME_VOICE_OPTIONS.map(voice => voice.id)).nullable().optional(),
     autoMatchRoleVoice: z.boolean().optional(),
     saveCallAudio: z.boolean().optional(),
     localTtsVoiceId: z.string().trim().min(1).max(200).nullable().optional(),
     ttsRate: z.number().min(0.75).max(1.6).optional(),
     autoSpeakReplies: z.boolean().optional(),
+    bookNarrationEngine: z.enum(['tts_stream', 'live_realtime']).optional(),
+    bookNarrationScope: z.enum(['chapter', 'paragraph']).optional(),
   })
   .strict();
 
@@ -1290,6 +1313,15 @@ export const BookSourceCategorySchema = z
     id: z.string().trim().min(1).max(120),
     label: z.string().trim().min(1).max(120),
     dimension: DimensionSchema,
+    nextPageUrl: z
+      .string()
+      .trim()
+      .min(1)
+      .max(1000)
+      .refine(isSafeExternalBookHttpUrl, {
+        message: '分类分页下一页地址必须为合法 http/https 地址且不含凭证或路径穿越',
+      })
+      .optional(),
   })
   .strict();
 

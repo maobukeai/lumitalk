@@ -72,4 +72,20 @@ describe('Chinese Wikisource category catalog', () => {
       .rejects.toThrow(/匿名/);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
+
+  it('keeps only the verified editions in the adult classics catalog', async () => {
+    const adult = CURATED_BOOK_SOURCE_PRESETS.find((item) => item.id === 'wikisource-adult-classics-zh')!;
+    const fetchImpl = vi.fn(async () => Response.json({ query: { pages: [
+      { ns: 0, pageid: 1052810, title: '金瓶梅詞話（萬曆本）' },
+      { ns: 0, pageid: 172060, title: '浪史奇觀' },
+      { ns: 0, pageid: 108688, title: '其他作品' },
+      { ns: 0, pageid: 7223, title: '三國演義' },
+    ] } }));
+    const { catalog } = await fetchCatalog({ catalogUrl: adult.catalogUrl, authType: 'none', fetchImpl });
+    expect(catalog.books.map(({ title }) => title)).toEqual(['金瓶梅詞話（萬曆本）', '浪史奇觀']);
+    expect(new URL(catalog.books[0]!.downloadUrl!).searchParams.get('page')).toBe('金瓶梅詞話（萬曆本）');
+    const differentPages = new URL(adult.catalogUrl);
+    differentPages.searchParams.set('pageids', '7223');
+    expect(getChineseWikisourceCategory(differentPages)).toBeNull();
+  });
 });

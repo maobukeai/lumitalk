@@ -8,7 +8,13 @@ export interface LivePcmModule {
   startInput(id: number): Promise<void>;
   stopInput(id: number): Promise<void>;
   enqueue(id: number, pcm24: string): void;
+  /** Returns whether the native playback queue accepted this PCM16 chunk. */
+  enqueueTracked?(id: number, pcm24: string): boolean;
+  /** 24 kHz mono frames played by AudioTrack since the last flush, or -1 if unavailable. */
+  playedFrames?(id: number): number;
   interrupt(id: number): void;
+  /** Stops, reads the old playback cursor, then flushes atomically. Returns -1 if unavailable. */
+  interruptAndGetPlayedFrames?(id: number): number;
   close(id: number): Promise<void>;
   addListener(
     name: 'onPcm' | 'onAudioFailure' | 'onOutputChange',

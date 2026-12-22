@@ -41,6 +41,7 @@ export interface AudioCaptureHandle {
 
 export interface AudioBridge {
   readonly supportsPcmStreaming?: boolean;
+  readonly supportsTrackedPcmPlayback?: boolean;
   /** Native duplex stream. startCapture remains available for utterance/file transports. */
   startLiveCapture?(
     onAudioChunk: (audioBase64: string) => void,
@@ -57,6 +58,10 @@ export interface AudioBridge {
   setMuted(muted: boolean): void;
   playAudioChunk(pcm24Base64: string): void;
   interruptPlayback(): void;
+  /** Enqueue into the tracked native stream. False means no frames entered its queue. */
+  playTrackedAudioChunk?(pcm24Base64: string): boolean;
+  /** Stop playback and return played 24 kHz frames for the previous queue epoch. */
+  interruptPlaybackAndGetFrames?(): number | null;
   close(): Promise<void>;
 }
 
@@ -849,6 +854,7 @@ export class WebPcm24Player {
   private readonly maxJitterLeadSec: number;
   private audioContext: WebAudioContextLike | null = null;
   private activeSources = new Set<WebAudioBufferSourceLike>();
+  private trackedChunks: Array<{ startTime: number; endTime: number; frames: number }> = [];
   private nextPlayTime = 0;
   private hasScheduledInTurn = false;
   private underrunCount = 0;
@@ -892,10 +898,21 @@ export class WebPcm24Player {
   }
 
   enqueue(pcm24Base64: string): void {
-    if (!pcm24Base64.trim()) return;
+    this.enqueueInternal(pcm24Base64, false);
+  }
+
+  /**
+   * 写入带精确帧进度追踪的 24kHz PCM 音频帧（供 OpenAI Realtime 打断截断与原声归档使用）。
+   */
+  enqueueTracked(pcm24Base64: string): boolean {
+    return this.enqueueInternal(pcm24Base64, true);
+  }
+
+  private enqueueInternal(pcm24Base64: string, tracked: boolean): boolean {
+    if (!pcm24Base64.trim()) return false;
 
     const pcm16 = base64ToPcm16(pcm24Base64);
-    if (pcm16.length === 0) return;
+    if (pcm16.length === 0) return false;
 
     const floats = pcm16ToFloat32(pcm16);
     const ctx = this.ensureContext();
@@ -926,8 +943,16 @@ export class WebPcm24Player {
     );
     const startAt = isGapOrColdStart ? now + leadSec : this.nextPlayTime;
     const durationSec = floats.length / this.sampleRate;
-    this.nextPlayTime = startAt + durationSec;
+    const endAt = startAt + durationSec;
+    this.nextPlayTime = endAt;
     this.hasScheduledInTurn = true;
+    if (tracked) {
+      this.trackedChunks.push({
+        startTime: startAt,
+        endTime: endAt,
+        frames: pcm16.length,
+      });
+    }
 
     this.activeSources.add(source);
     source.onended = () => {
@@ -944,6 +969,28 @@ export class WebPcm24Player {
     };
 
     source.start(startAt);
+    return true;
+  }
+
+  /**
+   * 计算自上次 interrupt 以来用户实际听到的 24kHz PCM 帧数并立即清空播放队列。
+   */
+  interruptAndGetPlayedFrames(): number {
+    const now = this.audioContext ? this.audioContext.currentTime : 0;
+    let playedFrames = 0;
+    for (const chunk of this.trackedChunks) {
+      if (now >= chunk.endTime) {
+        playedFrames += chunk.frames;
+      } else if (now > chunk.startTime && chunk.endTime > chunk.startTime) {
+        const ratio = Math.min(
+          1,
+          Math.max(0, (now - chunk.startTime) / (chunk.endTime - chunk.startTime))
+        );
+        playedFrames += Math.floor(ratio * chunk.frames);
+      }
+    }
+    this.interrupt();
+    return playedFrames;
   }
 
   /**
@@ -964,6 +1011,7 @@ export class WebPcm24Player {
       }
     }
     this.activeSources.clear();
+    this.trackedChunks = [];
     this.hasScheduledInTurn = false;
     this.underrunCount = 0;
     this.nextPlayTime = this.audioContext ? this.audioContext.currentTime : 0;
@@ -988,6 +1036,8 @@ export class WebPcm24Player {
 // ---------------------------------------------------------------------------
 
 export class WebAudioBridge implements AudioBridge {
+  readonly supportsPcmStreaming = true;
+  readonly supportsTrackedPcmPlayback = true;
   readonly microphone: WebMicrophoneCapture;
   readonly player: WebPcm24Player;
 
@@ -1022,8 +1072,16 @@ export class WebAudioBridge implements AudioBridge {
     this.player.enqueue(pcm24Base64);
   }
 
+  playTrackedAudioChunk(pcm24Base64: string): boolean {
+    return this.player.enqueueTracked(pcm24Base64);
+  }
+
   interruptPlayback(): void {
     this.player.interrupt();
+  }
+
+  interruptPlaybackAndGetFrames(): number | null {
+    return this.player.interruptAndGetPlayedFrames();
   }
 
   async close(): Promise<void> {

@@ -170,12 +170,60 @@ export interface VoiceConversationTopic {
   readonly coachingFocus: string;
 }
 
+export const OPENAI_REALTIME_PROVIDER_ID = 'openai-realtime';
+export const OPENAI_REALTIME_MODEL = 'gpt-realtime-2.1-mini';
+export const OPENAI_OFFICIAL_BASE_URL = 'https://api.openai.com/v1';
+export const OPENAI_OFFICIAL_REALTIME_WS_URL = 'wss://api.openai.com/v1/realtime';
+export const OPENAI_REALTIME_TRANSPORT = 'openai_realtime';
+export const OPENAI_REALTIME_MODEL_OPTIONS = [
+  { id: 'gpt-realtime-2.1-mini', label: 'gpt-realtime-2.1-mini', badge: '推荐', desc: '轻量低延迟，性价比高' },
+  { id: 'gpt-realtime-2.1', label: 'gpt-realtime-2.1', badge: '旗舰', desc: '语气细腻，复杂场景更稳' },
+  { id: 'gpt-realtime', label: 'gpt-realtime', badge: '通用', desc: 'OpenAI GA 实时语音主线别名' },
+  { id: 'gpt-4o-realtime-preview', label: 'gpt-4o-realtime-preview', badge: '兼容', desc: '兼容旧版权限与多数第三方中转站' },
+] as const;
+export const OPENAI_REALTIME_VOICE_OPTIONS = [
+  { id: 'marin', label: 'Marin', tone: '自然温暖', desc: '推荐 · 清晰亲切，适合日常陪练与朗读' },
+  { id: 'cedar', label: 'Cedar', tone: '沉稳松弛', desc: '推荐 · 温和低沉，适合深度读书讨论' },
+  { id: 'coral', label: 'Coral', tone: '明快友善', desc: '语气活泼自然，适合情景对话' },
+  { id: 'sage', label: 'Sage', tone: '冷静理性', desc: '条理清晰克制，适合逻辑复盘' },
+  { id: 'alloy', label: 'Alloy', tone: '中性平衡', desc: '标准通透，适合各类沟通话题' },
+  { id: 'ash', label: 'Ash', tone: '干练直接', desc: '节奏紧凑清晰，适合职场演练' },
+  { id: 'ballad', label: 'Ballad', tone: '柔和抒情', desc: '语调温润舒缓，适合慢读与共情' },
+  { id: 'echo', label: 'Echo', tone: '清朗男声', desc: '干净稳重，发音咬字清楚' },
+  { id: 'shimmer', label: 'Shimmer', tone: '轻盈明亮', desc: '清脆柔和，轻松不压迫' },
+  { id: 'verse', label: 'Verse', tone: '表现力强', desc: '情绪起伏丰富，适合角色扮演' },
+] as const;
+export type OpenAIRealtimeVoiceOption = (typeof OPENAI_REALTIME_VOICE_OPTIONS)[number];
+export type OpenAIRealtimeVoiceId = OpenAIRealtimeVoiceOption['id'];
+export const DEFAULT_OPENAI_REALTIME_VOICE_ID: OpenAIRealtimeVoiceId = 'marin';
+
+export function resolveOpenAIRealtimeVoiceId(input: unknown): OpenAIRealtimeVoiceId {
+  return OPENAI_REALTIME_VOICE_OPTIONS.find(option => option.id === input)?.id
+    ?? DEFAULT_OPENAI_REALTIME_VOICE_ID;
+}
+
+export function getOpenAIRealtimeVoiceOption(input: unknown): OpenAIRealtimeVoiceOption {
+  return OPENAI_REALTIME_VOICE_OPTIONS.find(option => option.id === input)
+    ?? OPENAI_REALTIME_VOICE_OPTIONS[0];
+}
+
+export function getOpenAIRealtimeVoiceLabel(input: unknown): string {
+  return getOpenAIRealtimeVoiceOption(input).label;
+}
+
 export const VOICE_TRANSPORTS = [
   'gemini_live',
+  OPENAI_REALTIME_TRANSPORT,
   'turn_audio',
   'device_speech',
 ] as const;
 export type VoiceTransport = (typeof VOICE_TRANSPORTS)[number];
+
+export function isRealtimeVoiceTransport(
+  transport?: VoiceTransport | null
+): transport is 'gemini_live' | typeof OPENAI_REALTIME_TRANSPORT {
+  return transport === 'gemini_live' || transport === OPENAI_REALTIME_TRANSPORT;
+}
 
 export const VOICE_AUDIO_MIME_TYPES = [
   'audio/pcm',
@@ -215,6 +263,7 @@ export type QuizQuestionType = (typeof QUIZ_QUESTION_TYPES)[number];
 export const ENDPOINT_CAPABILITIES = [
   'text',
   'gemini_live',
+  OPENAI_REALTIME_TRANSPORT,
   'turn_audio',
 ] as const;
 export type EndpointCapability = (typeof ENDPOINT_CAPABILITIES)[number];
@@ -883,6 +932,9 @@ export interface EndpointConfig {
   updatedAt: IsoUtcString;
 }
 
+export type BookNarrationEngine = 'tts_stream' | 'live_realtime';
+export type BookNarrationScope = 'chapter' | 'paragraph';
+
 export interface VoicePreferences {
   channel: VoiceChannelPreference;
   /** 独立绑定的语音端点 ID，严禁默认复用非 Gemini 文字端点 */
@@ -893,6 +945,8 @@ export interface VoicePreferences {
   geminiVoiceName?: GeminiLiveVoiceName;
   /** 可选：从 Google 官方音色目录选用的最新 Gemini Live 预置音色 ID（优先级高于默认 5 个经典音色） */
   geminiLiveVoiceId?: string | null;
+  /** OpenAI 实时通话、试听和书页朗读使用的预置音色。 */
+  openAIRealtimeVoiceId?: OpenAIRealtimeVoiceId | null;
   /** 情景对话是否按角色切换声线（默认关闭，全程保持选中的声音） */
   autoMatchRoleVoice?: boolean;
   /** 保留实时通话双方的语音片段用于本机回听，关闭后只保存文字。 */
@@ -903,6 +957,10 @@ export interface VoicePreferences {
   ttsRate?: number;
   /** 收到回复后是否自动朗读（默认 true） */
   autoSpeakReplies?: boolean;
+  /** 书籍 AI 朗读引擎：tts_stream（流式逐字 TTS，默认）或 live_realtime（Gemini Live 实时流） */
+  bookNarrationEngine?: BookNarrationEngine;
+  /** 书籍 AI 朗读粒度：chapter（整章连读省额度，默认）或 paragraph（逐段高亮跟随） */
+  bookNarrationScope?: BookNarrationScope;
 }
 
 export type VoiceRoutingBlockedCode =
@@ -940,11 +998,19 @@ export const BOOK_SOURCE_PROTOCOLS = [
   'bh3_html',
   'manhuazhijia_html',
   'manhuaku_html',
+  'manwa_html',
+    'kxmanhua_html',
+  'wordpress_comic',
+  'novel_17k_html',
+  'deqixs_html',
+  'novel_zongheng_html',
+  'novel_heiyan_html',
+  'novel_quanben_html',
 ] as const;
 export type BookSourceProtocol = (typeof BOOK_SOURCE_PROTOCOLS)[number];
 
-/** 内容源主分类：书籍（已适配）、漫画（已适配条漫+日漫双模阅读）、影视（预留扩展） */
-export const BOOK_SOURCE_MEDIA_KINDS = ['book', 'comic', 'video'] as const;
+/** 内容源主分类：书籍（已适配）、漫画（已适配条漫+日漫双模阅读）、影视（点播+直播）、短剧（竖屏微短剧） */
+export const BOOK_SOURCE_MEDIA_KINDS = ['book', 'comic', 'video', 'drama'] as const;
 export type BookSourceMediaKind = (typeof BOOK_SOURCE_MEDIA_KINDS)[number];
 
 export const BOOK_SOURCE_FORMATS = [
@@ -993,6 +1059,8 @@ export interface BookSourceCategory {
   id: string;
   label: string;
   dimension: Dimension;
+  /** 聚合书源中该子分类专属的远程下一页地址（可选） */
+  nextPageUrl?: string;
 }
 
 export interface BookSourceBookItem {

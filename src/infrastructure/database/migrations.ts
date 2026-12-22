@@ -2,7 +2,7 @@
  * 晴语（LumiTalk）v3.0 SQLite 11 张业务表 DDL 与幂等迁移脚本
  *
  * 严格对齐设计规格第 4.1 节与 src/domain/types.ts：
- * - schema_version = 5（通过 PRAGMA user_version = 5 持久化）
+ * - schema_version = 8（通过 PRAGMA user_version 持久化）
  * - 开启 PRAGMA foreign_keys = ON 与 PRAGMA journal_mode = WAL
  * - 完整覆盖 11 张业务表的 PRIMARY KEY / CHECK / UNIQUE / FOREIGN KEY / 索引
  * - v1 -> v2 平滑幂等升级：补充 knowledge_items 6 个新字段与 voice_sessions.is_demo
@@ -10,7 +10,7 @@
  * - v3 -> v4 平滑幂等升级：补充 knowledge_items 8 个四层图书结构字段与 idx_knowledge_items_book_id 索引
  */
 
-export const SQLITE_SCHEMA_VERSION = 7 as const;
+export const SQLITE_SCHEMA_VERSION = 8 as const;
 
 export const BUSINESS_TABLE_NAMES = [
   'daily_checkins',
@@ -358,14 +358,55 @@ export const MIGRATION_V4_COLUMNS: readonly ColumnMigration[] = [
   },
 ] as const;
 
-/** Internal storage only. Export reassembles the original 11-table backup format. */
-export const MIGRATION_V7_CLIPS = `CREATE TABLE IF NOT EXISTS voice_clips (
+function createVoiceClipsSql(table: 'voice_clips' | 'voice_clips_v8', sessionsTable: 'voice_sessions' | 'voice_sessions_v8') {
+  return `CREATE TABLE IF NOT EXISTS ${table} (
   clip_id INTEGER PRIMARY KEY AUTOINCREMENT,
-  session_id TEXT NOT NULL REFERENCES voice_sessions(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL REFERENCES ${sessionsTable}(id) ON DELETE CASCADE,
   seq INTEGER NOT NULL CHECK (seq >= 0),
   uri TEXT NOT NULL,
   UNIQUE (session_id, seq)
 );`;
+}
+
+/** Internal storage only. Export reassembles the original 11-table backup format. */
+export const MIGRATION_V7_CLIPS = createVoiceClipsSql('voice_clips', 'voice_sessions');
+
+const V8_VOICE_SESSION_COLUMNS = `id, voice_mode, transport, endpoint_id,
+  loaded_knowledge_ids_json, cited_knowledge_ids_json, duration_sec, prosody_json,
+  transcript_json, review_json, status, created_at, updated_at, is_demo, overview_json`;
+
+const MIGRATION_V8_VOICE_STATEMENTS = [
+  `CREATE TABLE voice_sessions_v8 (
+    id TEXT PRIMARY KEY,
+    voice_mode TEXT NOT NULL CHECK (voice_mode IN ('kb_rag', 'doc_quiz', 'free_talk')),
+    transport TEXT NOT NULL CHECK (transport IN ('gemini_live', 'openai_realtime', 'turn_audio', 'device_speech')),
+    endpoint_id TEXT,
+    loaded_knowledge_ids_json TEXT NOT NULL,
+    cited_knowledge_ids_json TEXT NOT NULL,
+    duration_sec INTEGER NOT NULL DEFAULT 0 CHECK (duration_sec >= 0),
+    prosody_json TEXT,
+    transcript_json TEXT NOT NULL,
+    review_json TEXT,
+    status TEXT NOT NULL CHECK (status IN ('active', 'pending_review', 'reviewed')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    is_demo INTEGER NOT NULL DEFAULT 0 CHECK (is_demo IN (0, 1)),
+    overview_json TEXT
+  );`,
+  `INSERT INTO voice_sessions_v8 (${V8_VOICE_SESSION_COLUMNS})
+    SELECT ${V8_VOICE_SESSION_COLUMNS} FROM voice_sessions;`,
+  createVoiceClipsSql('voice_clips_v8', 'voice_sessions_v8'),
+  `INSERT INTO voice_clips_v8 (clip_id, session_id, seq, uri)
+    SELECT clip_id, session_id, seq, uri FROM voice_clips;`,
+  `UPDATE sqlite_sequence SET seq = MAX(seq, COALESCE(
+    (SELECT seq FROM sqlite_sequence WHERE name = 'voice_clips'), 0
+  )) WHERE name = 'voice_clips_v8';`,
+  'DROP TABLE voice_clips;',
+  'DROP TABLE voice_sessions;',
+  'ALTER TABLE voice_sessions_v8 RENAME TO voice_sessions;',
+  'ALTER TABLE voice_clips_v8 RENAME TO voice_clips;',
+  'CREATE INDEX idx_voice_sessions_mode ON voice_sessions(voice_mode, created_at DESC);',
+] as const;
 
 /** 只读列表索引不参与备份。旧会话在初始化时逐条补齐。 */
 export const MIGRATION_V6_COLUMNS: readonly ColumnMigration[] = [
@@ -451,7 +492,7 @@ async function applyV4Migration(driver: MigrationSqlExecutor): Promise<void> {
 }
 
 /**
- * 幂等执行 SQLite PRAGMA 配置与 v1 -> v2 -> v3 -> v4 -> v5 -> v6 -> v7 表结构迁移。
+ * 幂等执行 SQLite PRAGMA 配置与 v1 至 v8 表结构迁移。
  * - 始终启用外键约束（PRAGMA foreign_keys = ON）
  * - 尝试开启 WAL 模式（内存库会自动保持 memory，不影响执行）
  * - 基于 PRAGMA user_version 保证重复调用零副作用，兼容全新建库与 v1/v2/v3 老库平滑升级
@@ -501,6 +542,11 @@ export async function runSqliteMigrations(
         await applyColumnMigrations(driver, MIGRATION_V6_COLUMNS);
       }
       if (currentVersion < 7) await driver.exec(MIGRATION_V7_CLIPS);
+      if (currentVersion < 8) {
+        for (const stmt of MIGRATION_V8_VOICE_STATEMENTS) {
+          await driver.exec(stmt);
+        }
+      }
       await driver.exec(`PRAGMA user_version = ${SQLITE_SCHEMA_VERSION};`);
       await driver.exec('COMMIT;');
     } catch (migrationError) {

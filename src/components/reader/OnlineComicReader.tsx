@@ -22,6 +22,7 @@ import type {
   BookSourceConfig,
 } from '../../domain/types';
 import { getNativePrefsStorage } from '../../infrastructure/storage/nativePrefsStorage';
+import { decodeManwaImage } from '../../infrastructure/bookSource/manwaImageDecoder';
 import {
   detectComicPreviewProtocol,
   fetchComicChapterPreviewList,
@@ -563,6 +564,7 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
   const [useFallbackSrc, setUseFallbackSrc] = useState(false);
   const [forceProxy, setForceProxy] = useState(false);
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const [decodedImageUri, setDecodedImageUri] = useState('');
   const [measuredRatio, setMeasuredRatio] = useState<number>(() =>
     stripPageRatio(page)
   );
@@ -573,14 +575,59 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
   useEffect(() => {
     setUseFallbackSrc(false);
     setForceProxy(false);
+    setDecodedImageUri('');
     setStatus(activeRawSrc ? 'loading' : 'error');
   }, [page.src, page.fallbackSrc]);
 
+  useEffect(() => {
+    if (page.contentTransform !== 'manwa_aes128_cbc') {
+      setDecodedImageUri('');
+      return;
+    }
+    if (!current || !activeRawSrc) return;
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+    const requestUrl = Platform.OS === 'web'
+      ? resolveComicImageUrlForWeb(activeRawSrc, { forceProxy: true })
+      : activeRawSrc;
+    setStatus('loading');
+    setDecodedImageUri('');
+    const deadline = setTimeout(() => controller.abort(), VISIBLE_IMAGE_TIMEOUT_MS);
+    void fetch(requestUrl, {
+      method: 'GET',
+      headers: { Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8' },
+      credentials: 'omit',
+      signal: controller.signal,
+    }).then(async (response) => {
+      if (!response.ok) throw new Error(`图片请求失败（HTTP ${response.status}）。`);
+      const decoded = decodeManwaImage(new Uint8Array(await response.arrayBuffer()));
+      if (Platform.OS === 'web') {
+        const buffer = decoded.bytes.buffer.slice(
+          decoded.bytes.byteOffset,
+          decoded.bytes.byteOffset + decoded.bytes.byteLength
+        ) as ArrayBuffer;
+        objectUrl = URL.createObjectURL(new Blob([buffer], { type: decoded.mimeType }));
+        return objectUrl;
+      }
+      return `data:${decoded.mimeType};base64,${decoded.base64}`;
+    }).then((uri) => {
+      setDecodedImageUri(uri);
+    }).catch(() => {
+      if (!controller.signal.aborted) setStatus('error');
+    }).finally(() => clearTimeout(deadline));
+    return () => {
+      clearTimeout(deadline);
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [activeRawSrc, current, page.contentTransform]);
+
   const resolvedUri = useMemo(() => {
     if (!activeRawSrc) return '';
+    if (page.contentTransform === 'manwa_aes128_cbc') return decodedImageUri;
     if (Platform.OS !== 'web') return activeRawSrc;
     return resolveComicImageUrlForWeb(activeRawSrc, { forceProxy });
-  }, [activeRawSrc, forceProxy]);
+  }, [activeRawSrc, decodedImageUri, forceProxy, page.contentTransform]);
 
   const handleLoad = useCallback(
     (e: { nativeEvent?: { source?: { width?: number; height?: number } } }) => {
@@ -622,7 +669,7 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
     return () => clearTimeout(deadline);
   }, [current, status, resolvedUri, handleError]);
 
-  if (status === 'error' || !resolvedUri) {
+  if (status === 'error' || (!resolvedUri && status !== 'loading')) {
     return (
       <View
         style={[

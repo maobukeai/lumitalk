@@ -210,7 +210,9 @@ export function ComicChapterPreviewList({
         </View>
       ) : visibleChapters.length === 0 ? (
         <View style={styles.emptyBox}>
-          <Text style={styles.emptyText}>{hasMore ? '当前页没有可读章节，可以继续加载。' : '该来源暂未返回可读章节。'}</Text>
+          <Text style={styles.emptyText}>
+            {hasMore ? '当前页没有可读章节，可以继续加载。' : note || '该来源暂未返回站内可读章节。'}
+          </Text>
           {!hasMore && onRetry ? (
             <Pressable onPress={onRetry} accessibilityRole="button" style={styles.retryBtn}>
               <RefreshIcon size={13} color={INK_GREEN} strokeWidth={2.1} />
@@ -290,7 +292,7 @@ export function ComicChapterPreviewList({
           </Pressable>
         </View>
       ) : null}
-      {note ? <Text style={styles.noteText}>{note}</Text> : null}
+      {note && (loading || error || visibleChapters.length > 0 || hasMore) ? <Text style={styles.noteText}>{note}</Text> : null}
     </View>
   );
 }

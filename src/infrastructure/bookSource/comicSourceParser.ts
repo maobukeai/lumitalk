@@ -88,6 +88,17 @@ export function isMangaDexChineseLanguage(language: unknown): boolean {
   return language === 'zh' || language === 'zh-hk';
 }
 
+/** Keep a source's configured Chinese locale exact, falling back to both only for legacy catalogs. */
+export function getMangaDexChineseLanguages(rawUrl?: string | null): string[] {
+  if (!rawUrl || !isMangaDexApiUrl(rawUrl)) return [...MANGADEX_CHINESE_LANGUAGES];
+  const query = new URL(rawUrl).searchParams;
+  for (const key of ['translatedLanguage[]', 'availableTranslatedLanguage[]', 'originalLanguage[]']) {
+    const selected = [...new Set(query.getAll(key).filter(isMangaDexChineseLanguage))];
+    if (selected.length) return selected;
+  }
+  return [...MANGADEX_CHINESE_LANGUAGES];
+}
+
 export function requiresMangaDexChinese(url?: string | null): boolean {
   if (!url || !isMangaDexApiUrl(url)) return false;
   const query = new URL(url).searchParams;
@@ -211,8 +222,9 @@ export function parseMangaDexCatalog(
     'availableTranslatedLanguage[]'
   );
   const chineseOnly = requiresMangaDexChinese(catalogUrl);
+  const preferredChineseLangs = getMangaDexChineseLanguages(catalogUrl);
   const preferLangs =
-    translatedLangs.length > 0 ? translatedLangs : chineseOnly ? MANGADEX_CHINESE_LANGUAGES : ['zh', 'zh-hk', 'en'];
+    translatedLangs.length > 0 ? translatedLangs : chineseOnly ? preferredChineseLangs : ['zh', 'zh-hk', 'en'];
 
   const data = Array.isArray(rawJson.data)
     ? (rawJson.data as Record<string, unknown>[])
@@ -246,7 +258,7 @@ export function parseMangaDexCatalog(
         ? (item.attributes as Record<string, unknown>)
         : {};
     if (chineseOnly && Array.isArray(attrs.availableTranslatedLanguages) &&
-        !attrs.availableTranslatedLanguages.some(isMangaDexChineseLanguage)) continue;
+        !attrs.availableTranslatedLanguages.some((language) => preferredChineseLangs.includes(String(language)))) continue;
     const relationships = Array.isArray(item.relationships)
       ? (item.relationships as Record<string, unknown>[])
       : [];
@@ -392,10 +404,11 @@ export async function downloadMangaDexVolumePayload(params: {
   parsed.searchParams.set('includeExternalUrl', '0');
   const chineseOnly = params.chineseOnly || requiresMangaDexChinese(params.feedUrl);
   const preferredLanguages = parsed.searchParams.getAll('translatedLanguage[]');
+  const chineseLanguages = [...new Set(preferredLanguages.filter(isMangaDexChineseLanguage))];
+  const allowedChineseLanguages = chineseLanguages.length ? chineseLanguages : [...MANGADEX_CHINESE_LANGUAGES];
   if (chineseOnly) {
-    const chineseLanguages = preferredLanguages.filter(isMangaDexChineseLanguage);
     parsed.searchParams.delete('translatedLanguage[]');
-    for (const language of chineseLanguages.length ? chineseLanguages : MANGADEX_CHINESE_LANGUAGES) {
+    for (const language of allowedChineseLanguages) {
       parsed.searchParams.append('translatedLanguage[]', language);
     }
   }
@@ -457,12 +470,12 @@ export async function downloadMangaDexVolumePayload(params: {
       const pages = typeof attrs?.pages === 'number' ? attrs.pages : 0;
       const externalUrl = attrs?.externalUrl;
       return pages > 0 && !externalUrl &&
-        (!chineseOnly || isMangaDexChineseLanguage(attrs?.translatedLanguage));
+        (!chineseOnly || allowedChineseLanguages.includes(String(attrs?.translatedLanguage ?? '')));
     });
 
   let readable = filterReadable(rawChapters);
 
-  const fallbackLanguages = chineseOnly ? MANGADEX_CHINESE_LANGUAGES : [...MANGADEX_CHINESE_LANGUAGES, 'en'];
+  const fallbackLanguages = chineseOnly ? allowedChineseLanguages : [...MANGADEX_CHINESE_LANGUAGES, 'en'];
   if (readable.length === 0 && mangaId &&
       !fallbackLanguages.every((lang) => parsed.searchParams.getAll('translatedLanguage[]').includes(lang))) {
     const fallbackUrl = new URL(

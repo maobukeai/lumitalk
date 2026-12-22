@@ -29,6 +29,7 @@ describe('domain layer purity & unified exports', () => {
       'storeCurator.ts',
       'types.ts',
       'voiceSessionEngine.ts',
+      'webnovelDirectory.ts',
     ]);
 
     const forbiddenPatterns: Array<[RegExp, string]> = [

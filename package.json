@@ -18,6 +18,8 @@
     "brand": "node scripts/render-brand.mjs"
   },
   "dependencies": {
+    "@types/crypto-js": "^4.2.2",
+    "crypto-js": "^4.1.1",
     "expo": "~58.1.4",
     "expo-asset": "~58.0.21",
     "expo-audio": "~58.0.12",

@@ -143,11 +143,15 @@ function VideoPosterFallback({
   category,
   compact,
   width,
+  hasBottomBadge,
+  hasTopCategoryBadge,
 }: {
   title: string;
   category?: string | null;
   compact: boolean;
   width: number;
+  hasBottomBadge?: boolean;
+  hasTopCategoryBadge?: boolean;
 }): React.JSX.Element {
   const palette = useMemo(() => getCinemaFallbackPalette(title), [title]);
   return (
@@ -165,8 +169,14 @@ function VideoPosterFallback({
         <Circle cx="60" cy="70" r="19" stroke={palette.accent} strokeOpacity="0.32" strokeWidth="1.5" fill="none" />
         <Path d="M55 62 L69 70 L55 78 Z" fill={palette.accent} fillOpacity="0.38" />
       </Svg>
-      <View style={[styles.fallbackContent, compact && styles.fallbackContentCompact]}>
-        {!compact && category ? (
+      <View
+        style={[
+          styles.fallbackContent,
+          compact && styles.fallbackContentCompact,
+          !compact && hasBottomBadge && styles.fallbackContentWithBottomBadge,
+        ]}
+      >
+        {!compact && category && !hasTopCategoryBadge ? (
           <View style={styles.fallbackKicker}>
             <Text style={styles.fallbackKickerText} numberOfLines={1}>
               {category}
@@ -300,6 +310,8 @@ function VideoPosterCoverImpl({
             category={category}
             compact={compact}
             width={width}
+            hasBottomBadge={Boolean(bottomRightText || showWatchPill)}
+            hasTopCategoryBadge={topLeftBadge?.tone === 'category'}
           />
         ) : null}
 
@@ -623,6 +635,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingBottom: 12,
     gap: 5,
+  },
+  fallbackContentWithBottomBadge: {
+    paddingBottom: 30,
   },
   fallbackContentCompact: {
     paddingHorizontal: 6,

@@ -218,6 +218,8 @@ class View {
     #column = true
     #size
     #layout = {}
+    #lastExpandedSize = 0
+    #lastPadding = '0'
     constructor({ container, onExpand }) {
         this.container = container
         this.onExpand = onExpand
@@ -250,36 +252,43 @@ class View {
     get document() {
         return this.#iframe.contentDocument
     }
-    async load(src, afterLoad, beforeRender) {
-        if (typeof src !== 'string') throw new Error(`${src} is not string`)
-        return new Promise(resolve => {
-            this.#iframe.addEventListener('load', () => {
+    async load(src, afterLoad, beforeRender, markup) {
+        if (typeof src !== 'string' && markup == null) throw new Error(`${src} is not string`)
+        return new Promise((resolve, reject) => {
+            const onLoad = () => {
                 const doc = this.document
-                afterLoad?.(doc)
+                if (doc?.URL === 'about:blank' && (markup != null || src !== 'about:blank')) return
+                this.#iframe.removeEventListener('load', onLoad)
+                try {
+                    if (!doc?.body) throw new Error('Reading section did not load a body')
+                    afterLoad?.(doc)
 
-                // it needs to be visible for Firefox to get computed style
-                this.#iframe.style.display = 'block'
-                const { vertical, rtl } = getDirection(doc)
-                const background = getBackground(doc)
-                this.#iframe.style.display = 'none'
+                    // it needs to be visible for Firefox to get computed style
+                    this.#iframe.style.display = 'block'
+                    const { vertical, rtl } = getDirection(doc)
+                    const background = getBackground(doc)
+                    this.#iframe.style.display = 'none'
 
-                this.#vertical = vertical
-                this.#rtl = rtl
+                    this.#vertical = vertical
+                    this.#rtl = rtl
 
-                this.#contentRange.selectNodeContents(doc.body)
-                const layout = beforeRender?.({ vertical, rtl, background })
-                this.#iframe.style.display = 'block'
-                this.render(layout)
-                this.#observer.observe(doc.body)
+                    this.#contentRange.selectNodeContents(doc.body)
+                    const layout = beforeRender?.({ vertical, rtl, background })
+                    this.#iframe.style.display = 'block'
+                    this.render(layout)
+                    this.#observer.observe(doc.body)
 
-                // the resize observer above doesn't work in Firefox
-                // (see https://bugzilla.mozilla.org/show_bug.cgi?id=1832939)
-                // until the bug is fixed we can at least account for font load
-                doc.fonts.ready.then(() => this.expand())
-
-                resolve()
-            }, { once: true })
-            this.#iframe.src = src
+                    // Firefox does not always observe edits inside the frame.
+                    doc.fonts.ready.then(() => this.expand())
+                    resolve()
+                } catch (error) {
+                    reject(error)
+                }
+            }
+            this.#iframe.addEventListener('load', onLoad)
+            // 晴语的虚拟章节是已转义的正文，可直接在不支持 blob 导航的 WebView 中显示。
+            if (markup != null) this.#iframe.srcdoc = markup
+            else this.#iframe.src = src
         })
     }
     render(layout) {
@@ -373,19 +382,15 @@ class View {
             const contentSize = contentStart + contentRect[side]
             const pageCount = Math.ceil(contentSize / this.#size)
             const expandedSize = pageCount * this.#size
+            this.#lastExpandedSize = expandedSize
+            this.#lastPadding = '0'
             this.#element.style.padding = '0'
             this.#iframe.style[side] = `${expandedSize}px`
             this.#element.style[side] = `${expandedSize + this.#size * 2}px`
             this.#iframe.style[otherSide] = '100%'
             this.#element.style[otherSide] = '100%'
             documentElement.style[side] = `${this.#size}px`
-            if (this.#overlayer) {
-                this.#overlayer.element.style.margin = '0'
-                this.#overlayer.element.style.left = this.#vertical ? '0' : `${this.#size}px`
-                this.#overlayer.element.style.top = this.#vertical ? `${this.#size}px` : '0'
-                this.#overlayer.element.style[side] = `${expandedSize}px`
-                this.#overlayer.redraw()
-            }
+            this.#syncOverlayer()
         } else {
             const side = this.#vertical ? 'width' : 'height'
             const otherSide = this.#vertical ? 'height' : 'width'
@@ -393,31 +398,55 @@ class View {
             const expandedSize = contentSize
             const { margin } = this.#layout
             const padding = this.#vertical ? `0 ${margin}px` : `${margin}px 0`
+            this.#lastExpandedSize = expandedSize
+            this.#lastPadding = padding
             this.#element.style.padding = padding
             this.#iframe.style[side] = `${expandedSize}px`
             this.#element.style[side] = `${expandedSize}px`
             this.#iframe.style[otherSide] = '100%'
             this.#element.style[otherSide] = '100%'
-            if (this.#overlayer) {
-                this.#overlayer.element.style.margin = padding
-                this.#overlayer.element.style.left = '0'
-                this.#overlayer.element.style.top = '0'
-                this.#overlayer.element.style[side] = `${expandedSize}px`
-                this.#overlayer.redraw()
-            }
+            this.#syncOverlayer()
         }
         this.onExpand()
+    }
+    #syncOverlayer() {
+        if (!this.#overlayer) return
+        if (this.#column) {
+            if (!this.#size) return
+            const side = this.#vertical ? 'height' : 'width'
+            this.#overlayer.element.style.margin = '0'
+            this.#overlayer.element.style.left = this.#vertical ? '0' : `${this.#size}px`
+            this.#overlayer.element.style.top = this.#vertical ? `${this.#size}px` : '0'
+            this.#overlayer.element.style[side] = `${this.#lastExpandedSize}px`
+            this.#overlayer.redraw()
+        } else {
+            const side = this.#vertical ? 'width' : 'height'
+            this.#overlayer.element.style.margin = this.#lastPadding
+            this.#overlayer.element.style.left = '0'
+            this.#overlayer.element.style.top = '0'
+            this.#overlayer.element.style[side] = `${this.#lastExpandedSize}px`
+            this.#overlayer.redraw()
+        }
     }
     set overlayer(overlayer) {
         this.#overlayer = overlayer
         this.#element.append(overlayer.element)
+        this.#syncOverlayer()
     }
     get overlayer() {
         return this.#overlayer
     }
     destroy() {
-        if (this.document) this.#observer.unobserve(this.document.body)
+        if (this.document?.body) this.#observer.unobserve(this.document.body)
+        this.#observer.disconnect()
     }
+}
+
+const sameStyles = (a, b) => {
+    if (a === b) return true
+    if (Array.isArray(a) && Array.isArray(b))
+        return a.length === b.length && a.every((v, i) => v === b[i])
+    return false
 }
 
 // NOTE: everything here assumes the so-called "negative scroll type" for RTL
@@ -430,10 +459,17 @@ export class Paginator extends HTMLElement {
     #observer = new ResizeObserver(() => this.render())
     #top
     #background
-    #container
+    #viewport
     #header
     #footer
     #view
+    #activeSlot = null
+    #slots = new Map()
+    #preloadTimer = null
+    #peekSlot = null
+    #peekDir = 0
+    #navToken = 0
+    #stylesVersion = 0
     #vertical = false
     #rtl = false
     #margin = 0
@@ -503,15 +539,37 @@ export class Paginator extends HTMLElement {
             grid-column: 1 / -1;
             grid-row: 1 / -1;
         }
-        #container {
+        #viewport {
             grid-column: 2 / 5;
             grid-row: 2;
+            position: relative;
             overflow: hidden;
         }
-        :host([flow="scrolled"]) #container {
+        :host([flow="scrolled"]) #viewport {
             grid-column: 1 / -1;
             grid-row: 1 / -1;
+        }
+        .slot {
+            position: absolute;
+            inset: 0;
+            overflow: hidden;
+            visibility: hidden;
+            pointer-events: none;
+            z-index: 1;
+            will-change: transform;
+        }
+        :host([flow="scrolled"]) .slot {
             overflow: auto;
+        }
+        .slot[data-active="true"] {
+            visibility: visible;
+            pointer-events: auto;
+            z-index: 2;
+        }
+        .slot[data-peeking="true"] {
+            visibility: visible;
+            pointer-events: none;
+            z-index: 3;
         }
         #header {
             grid-column: 3 / 4;
@@ -544,25 +602,18 @@ export class Paginator extends HTMLElement {
         <div id="top">
             <div id="background" part="filter"></div>
             <div id="header"></div>
-            <div id="container"></div>
+            <div id="viewport"></div>
             <div id="footer"></div>
         </div>
         `
 
         this.#top = this.#root.getElementById('top')
         this.#background = this.#root.getElementById('background')
-        this.#container = this.#root.getElementById('container')
+        this.#viewport = this.#root.getElementById('viewport')
         this.#header = this.#root.getElementById('header')
         this.#footer = this.#root.getElementById('footer')
 
-        this.#observer.observe(this.#container)
-        this.#container.addEventListener('scroll', () => this.dispatchEvent(new Event('scroll')))
-        this.#container.addEventListener('scroll', debounce(() => {
-            if (this.scrolled) {
-                if (this.#justAnchored) this.#justAnchored = false
-                else this.#afterScroll('scroll')
-            }
-        }, 250))
+        this.#observer.observe(this.#viewport)
 
         const opts = { passive: false }
         this.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
@@ -663,78 +714,75 @@ export class Paginator extends HTMLElement {
                     `break-${x}: ${y ?? ''}column`))
         })
     }
-    #createView() {
-        if (this.#view) {
-            this.#view.destroy()
-            this.#container.removeChild(this.#view.element)
-        }
-        this.#view = new View({
-            container: this,
-            onExpand: () => this.#scrollToAnchor(this.#anchor),
-        })
-        this.#container.append(this.#view.element)
-        return this.#view
+    get #activeContainer() {
+        return this.#activeSlot?.container ?? this.#viewport
     }
-    #beforeRender({ vertical, rtl, background }) {
-        this.#vertical = vertical
-        this.#rtl = rtl
-        this.#top.classList.toggle('vertical', vertical)
-
-        // set background to `doc` background
-        // this is needed because the iframe does not fill the whole element
-        this.#background.style.background = background
-
-        const { width, height } = this.#container.getBoundingClientRect()
+    get preloadedIndices() {
+        const result = []
+        for (const [idx, slot] of this.#slots) {
+            if (slot !== this.#activeSlot && slot.ready && !slot.destroyed) {
+                result.push(idx)
+            }
+        }
+        return result
+    }
+    #applyStylesToDoc(doc, styles) {
+        const $$styles = this.#styleMap.get(doc)
+        if (!$$styles || styles == null) return
+        const [$beforeStyle, $style] = $$styles
+        if (Array.isArray(styles)) {
+            const [beforeStyle, style] = styles
+            $beforeStyle.textContent = beforeStyle
+            $style.textContent = style
+        } else $style.textContent = styles
+    }
+    #computeLayout({ vertical, rtl }) {
+        const { width, height } = this.#viewport.getBoundingClientRect()
         const size = vertical ? height : width
 
         const style = getComputedStyle(this.#top)
         const maxInlineSize = parseFloat(style.getPropertyValue('--_max-inline-size'))
         const maxColumnCount = parseInt(style.getPropertyValue('--_max-column-count-spread'))
         const margin = parseFloat(style.getPropertyValue('--_margin'))
-        this.#margin = margin
 
         const g = parseFloat(style.getPropertyValue('--_gap')) / 100
-        // The gap will be a percentage of the #container, not the whole view.
-        // This means the outer padding will be bigger than the column gap. Let
-        // `a` be the gap percentage. The actual percentage for the column gap
-        // will be (1 - a) * a. Let us call this `b`.
-        //
-        // To make them the same, we start by shrinking the outer padding
-        // setting to `b`, but keep the column gap setting the same at `a`. Then
-        // the actual size for the column gap will be (1 - b) * a. Repeating the
-        // process again and again, we get the sequence
-        //     x₁ = (1 - b) * a
-        //     x₂ = (1 - x₁) * a
-        //     ...
-        // which converges to x = (1 - x) * a. Solving for x, x = a / (1 + a).
-        // So to make the spacing even, we must shrink the outer padding with
-        //     f(x) = x / (1 + x).
-        // But we want to keep the outer padding, and make the inner gap bigger.
-        // So we apply the inverse, f⁻¹ = -x / (x - 1) to the column gap.
         const gap = -g / (g - 1) * size
 
         const flow = this.getAttribute('flow')
         if (flow === 'scrolled') {
-            // FIXME: vertical-rl only, not -lr
-            this.setAttribute('dir', vertical ? 'rtl' : 'ltr')
-            this.#top.style.padding = '0'
-            const columnWidth = maxInlineSize
-
-            this.heads = null
-            this.feet = null
-            this.#header.replaceChildren()
-            this.#footer.replaceChildren()
-
-            return { flow, margin, gap, columnWidth }
+            return { flow, margin, gap, columnWidth: maxInlineSize, vertical, rtl }
         }
 
         const divisor = Math.min(maxColumnCount, Math.ceil(size / maxInlineSize))
         const columnWidth = (size / divisor) - gap
-        this.setAttribute('dir', rtl ? 'rtl' : 'ltr')
-
         const marginalDivisor = vertical
             ? Math.min(2, Math.ceil(width / maxInlineSize))
             : divisor
+
+        return { height, width, margin, gap, columnWidth, marginalDivisor, vertical, rtl }
+    }
+    #applyChromeLayout(slot) {
+        const { vertical, rtl, background, layout } = slot
+        this.#vertical = vertical
+        this.#rtl = rtl
+        this.#margin = layout?.margin ?? this.#margin
+        this.#top.classList.toggle('vertical', vertical)
+        if (background != null) this.#background.style.background = background
+
+        const flow = this.getAttribute('flow')
+        if (flow === 'scrolled') {
+            this.setAttribute('dir', vertical ? 'rtl' : 'ltr')
+            this.#top.style.padding = '0'
+            this.heads = null
+            this.feet = null
+            this.#header.replaceChildren()
+            this.#footer.replaceChildren()
+            return
+        }
+
+        this.setAttribute('dir', rtl ? 'rtl' : 'ltr')
+        const marginalDivisor = layout?.marginalDivisor ?? 1
+        const gap = layout?.gap ?? 0
         const marginalStyle = {
             gridTemplateColumns: `repeat(${marginalDivisor}, 1fr)`,
             gap: `${gap}px`,
@@ -748,16 +796,285 @@ export class Paginator extends HTMLElement {
         this.feet = feet.map(el => el.children[0])
         this.#header.replaceChildren(...heads)
         this.#footer.replaceChildren(...feet)
+    }
+    #positionSlotAtEdge(slot, edge) {
+        if (!slot || slot.destroyed) return
+        const vertical = slot.vertical
+        const rtl = slot.rtl
+        const scrolled = this.scrolled
+        const scrollProp = vertical
+            ? (scrolled ? 'scrollLeft' : 'scrollTop')
+            : (scrolled ? 'scrollTop' : 'scrollLeft')
+        const sideProp = vertical
+            ? (scrolled ? 'width' : 'height')
+            : (scrolled ? 'height' : 'width')
+        const size = this.#viewport.getBoundingClientRect()[sideProp]
+        if (!size) return
+        const viewSize = slot.view.element.getBoundingClientRect()[sideProp]
+        if (scrolled) {
+            const target = edge === 1 ? Math.max(0, viewSize - size) : 0
+            slot.container[scrollProp] = vertical ? -target : target
+            return
+        }
+        const pages = Math.max(3, Math.round(viewSize / size))
+        const targetPage = edge === 1 ? Math.max(1, pages - 2) : 1
+        const offset = size * (rtl ? -targetPage : targetPage)
+        slot.container[scrollProp] = offset
+    }
+    #destroySlot(slot) {
+        if (!slot || slot.destroyed) return
+        slot.destroyed = true
+        if (this.#slots.get(slot.index) === slot) this.#slots.delete(slot.index)
+        if (this.#peekSlot === slot) {
+            this.#peekSlot = null
+            this.#peekDir = 0
+        }
+        slot.view.destroy()
+        slot.container.remove()
+        this.sections?.[slot.index]?.unload?.()
+    }
+    #pruneSlots() {
+        const keep = new Set()
+        if (this.#index >= 0) keep.add(this.#index)
+        const nextIdx = this.#adjacentIndex(1)
+        const prevIdx = this.#adjacentIndex(-1)
+        if (nextIdx != null) keep.add(nextIdx)
+        if (prevIdx != null) keep.add(prevIdx)
+        for (const [idx, slot] of Array.from(this.#slots.entries())) {
+            if (!keep.has(idx) && slot !== this.#activeSlot && slot !== this.#peekSlot) {
+                this.#destroySlot(slot)
+            }
+        }
+    }
+    #schedulePreload() {
+        if (this.#preloadTimer) {
+            clearTimeout(this.#preloadTimer)
+            this.#preloadTimer = null
+        }
+        const baseIndex = this.#index
+        if (baseIndex < 0 || !this.sections?.length) return
+        this.#preloadTimer = setTimeout(async () => {
+            this.#preloadTimer = null
+            if (this.#index !== baseIndex) return
+            this.#pruneSlots()
+            const nextIdx = this.#adjacentIndex(1)
+            if (nextIdx != null && this.#index === baseIndex) {
+                await this.#ensureSlot(nextIdx, 0)
+            }
+            const prevIdx = this.#adjacentIndex(-1)
+            if (prevIdx != null && this.#index === baseIndex) {
+                await this.#ensureSlot(prevIdx, 1)
+            }
+        }, 40)
+    }
+    #ensureSlot(index, edgeAnchor = 0) {
+        if (!this.#canGoToIndex(index)) return Promise.resolve(null)
+        const existing = this.#slots.get(index)
+        if (existing && !existing.destroyed) {
+            if (existing !== this.#activeSlot) {
+                existing.edgeAnchor = edgeAnchor
+                if (existing.ready) {
+                    if (existing.stylesVersion !== this.#stylesVersion) {
+                        this.#applyStylesToDoc(existing.view.document, this.#styles)
+                        existing.stylesVersion = this.#stylesVersion
+                        const layout = this.#computeLayout({
+                            vertical: existing.vertical,
+                            rtl: existing.rtl,
+                        })
+                        existing.layout = layout
+                        existing.view.render(layout)
+                    } else {
+                        this.#positionSlotAtEdge(existing, edgeAnchor)
+                    }
+                }
+            }
+            return existing.loadPromise
+        }
 
-        return { height, width, margin, gap, columnWidth }
+        const container = document.createElement('div')
+        container.className = 'slot'
+
+        const slot = {
+            index,
+            container,
+            view: null,
+            vertical: false,
+            rtl: false,
+            background: '',
+            layout: null,
+            ready: false,
+            loadPromise: null,
+            overlayerCreated: false,
+            edgeAnchor,
+            stylesVersion: this.#stylesVersion,
+            destroyed: false,
+        }
+
+        const view = new View({
+            container: this,
+            onExpand: () => {
+                if (slot.destroyed) return
+                if (slot === this.#activeSlot) {
+                    this.#scrollToAnchor(this.#anchor)
+                } else if (slot.edgeAnchor !== null) {
+                    this.#positionSlotAtEdge(slot, slot.edgeAnchor)
+                }
+            },
+        })
+        slot.view = view
+        container.append(view.element)
+        this.#viewport.append(container)
+
+        container.addEventListener('scroll', () => {
+            if (slot === this.#activeSlot) this.dispatchEvent(new Event('scroll'))
+        })
+        container.addEventListener('scroll', debounce(() => {
+            if (slot === this.#activeSlot && this.scrolled) {
+                if (this.#justAnchored) this.#justAnchored = false
+                else this.#afterScroll('scroll')
+            }
+        }, 250))
+
+        this.#slots.set(index, slot)
+
+        const section = this.sections[index]
+        const chapterMarkup = section.loadMarkup?.()
+        slot.loadPromise = Promise.resolve(chapterMarkup == null ? section.load() : null)
+            .then(async src => {
+                if (slot.destroyed || (!src && chapterMarkup == null)) return null
+                const afterLoad = doc => {
+                    if (doc.head) {
+                        const $styleBefore = doc.createElement('style')
+                        doc.head.prepend($styleBefore)
+                        const $style = doc.createElement('style')
+                        doc.head.append($style)
+                        this.#styleMap.set(doc, [$styleBefore, $style])
+                    }
+                    this.#applyStylesToDoc(doc, this.#styles)
+                    this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
+                }
+                const beforeRender = ({ vertical, rtl, background }) => {
+                    slot.vertical = vertical
+                    slot.rtl = rtl
+                    slot.background = background
+                    const layout = this.#computeLayout({ vertical, rtl })
+                    slot.layout = layout
+                    if (slot === this.#activeSlot) this.#applyChromeLayout(slot)
+                    return layout
+                }
+                await view.load(src, afterLoad, beforeRender, chapterMarkup)
+                if (slot.destroyed) return null
+                slot.stylesVersion = this.#stylesVersion
+                slot.ready = true
+                if (slot !== this.#activeSlot && slot.edgeAnchor !== null) {
+                    this.#positionSlotAtEdge(slot, slot.edgeAnchor)
+                }
+                return slot
+            })
+            .catch(e => {
+                console.warn(e)
+                console.warn(new Error(`Failed to load section ${index}`))
+                this.#destroySlot(slot)
+                return null
+            })
+
+        return slot.loadPromise
+    }
+    #attachOverlayerIfNeeded(slot) {
+        if (!slot || slot.destroyed || slot.overlayerCreated) return
+        slot.overlayerCreated = true
+        this.dispatchEvent(new CustomEvent('create-overlayer', {
+            detail: {
+                doc: slot.view.document,
+                index: slot.index,
+                attach: overlayer => slot.view.overlayer = overlayer,
+            },
+        }))
+    }
+    #clearPeek() {
+        if (this.#peekSlot) {
+            this.#peekSlot.container.removeAttribute('data-peeking')
+            this.#peekSlot.container.style.transform = ''
+            this.#peekSlot = null
+            this.#peekDir = 0
+        }
+    }
+    #syncPeekDuringDrag() {
+        if (this.scrolled || this.#vertical || this.#rtl || !this.#activeSlot) {
+            this.#clearPeek()
+            return
+        }
+        const size = this.size
+        const pages = this.pages
+        if (!size || pages < 3) {
+            this.#clearPeek()
+            return
+        }
+        const pos = this.#activeSlot.container.scrollLeft
+        const firstPageOffset = size
+        const lastPageOffset = (pages - 2) * size
+
+        if (pos > lastPageOffset + 0.5) {
+            const overscroll = Math.min(size, pos - lastPageOffset)
+            const nextIdx = this.#adjacentIndex(1)
+            const nextSlot = nextIdx != null ? this.#slots.get(nextIdx) : null
+            if (nextSlot && nextSlot.ready && !nextSlot.destroyed) {
+                if (this.#peekSlot && this.#peekSlot !== nextSlot) this.#clearPeek()
+                if (this.#peekSlot !== nextSlot) {
+                    this.#positionSlotAtEdge(nextSlot, 0)
+                    nextSlot.container.setAttribute('data-peeking', 'true')
+                    this.#peekSlot = nextSlot
+                    this.#peekDir = 1
+                }
+                nextSlot.container.style.transform = `translate3d(${size - overscroll}px, 0, 0)`
+            } else {
+                this.#clearPeek()
+                if (nextIdx != null) void this.#ensureSlot(nextIdx, 0)
+            }
+        } else if (pos < firstPageOffset - 0.5) {
+            const overscroll = Math.min(size, firstPageOffset - pos)
+            const prevIdx = this.#adjacentIndex(-1)
+            const prevSlot = prevIdx != null ? this.#slots.get(prevIdx) : null
+            if (prevSlot && prevSlot.ready && !prevSlot.destroyed) {
+                if (this.#peekSlot && this.#peekSlot !== prevSlot) this.#clearPeek()
+                if (this.#peekSlot !== prevSlot) {
+                    this.#positionSlotAtEdge(prevSlot, 1)
+                    prevSlot.container.setAttribute('data-peeking', 'true')
+                    this.#peekSlot = prevSlot
+                    this.#peekDir = -1
+                }
+                prevSlot.container.style.transform = `translate3d(${-(size - overscroll)}px, 0, 0)`
+            } else {
+                this.#clearPeek()
+                if (prevIdx != null) void this.#ensureSlot(prevIdx, 1)
+            }
+        } else {
+            this.#clearPeek()
+        }
     }
     render() {
-        if (!this.#view) return
-        this.#view.render(this.#beforeRender({
-            vertical: this.#vertical,
-            rtl: this.#rtl,
-        }))
+        this.#clearPeek()
+        if (!this.#activeSlot || !this.#view) return
+        const activeLayout = this.#computeLayout({
+            vertical: this.#activeSlot.vertical,
+            rtl: this.#activeSlot.rtl,
+        })
+        this.#activeSlot.layout = activeLayout
+        this.#applyChromeLayout(this.#activeSlot)
+        this.#activeSlot.view.render(activeLayout)
         this.#scrollToAnchor(this.#anchor)
+
+        requestAnimationFrame(() => {
+            for (const slot of this.#slots.values()) {
+                if (slot === this.#activeSlot || !slot.ready || slot.destroyed) continue
+                const slotLayout = this.#computeLayout({
+                    vertical: slot.vertical,
+                    rtl: slot.rtl,
+                })
+                slot.layout = slotLayout
+                slot.view.render(slotLayout)
+            }
+        })
     }
     get scrolled() {
         return this.getAttribute('flow') === 'scrolled'
@@ -773,13 +1090,13 @@ export class Paginator extends HTMLElement {
             : scrolled ? 'height' : 'width'
     }
     get size() {
-        return this.#container.getBoundingClientRect()[this.sideProp]
+        return this.#viewport.getBoundingClientRect()[this.sideProp]
     }
     get viewSize() {
-        return this.#view.element.getBoundingClientRect()[this.sideProp]
+        return this.#view ? this.#view.element.getBoundingClientRect()[this.sideProp] : 0
     }
     get start() {
-        return Math.abs(this.#container[this.scrollProp])
+        return Math.abs(this.#activeContainer[this.scrollProp])
     }
     get end() {
         return this.start + this.size
@@ -792,7 +1109,7 @@ export class Paginator extends HTMLElement {
     }
     scrollBy(dx, dy) {
         const delta = this.#vertical ? dy : dx
-        const element = this.#container
+        const element = this.#activeContainer
         const { scrollProp } = this
         const [offset, a, b] = this.#scrollBounds
         const rtl = this.#rtl
@@ -800,27 +1117,96 @@ export class Paginator extends HTMLElement {
         const max = rtl ? offset + a : offset + b
         element[scrollProp] = Math.max(min, Math.min(max,
             element[scrollProp] + delta))
+        this.#syncPeekDuringDrag()
     }
     snap(vx, vy) {
+        if (this.#locked || !this.#activeSlot) return
         const velocity = this.#vertical ? vy : vx
         const [offset, a, b] = this.#scrollBounds
         const { start, end, pages, size } = this
         const min = Math.abs(offset) - a
         const max = Math.abs(offset) + b
         const d = velocity * (this.#rtl ? -size : size)
-        const page = Math.floor(
-            Math.max(min, Math.min(max, (start + end) / 2
-                + (isNaN(d) ? 0 : d))) / size)
+        const clamped = Math.max(min, Math.min(max, (start + end) / 2
+            + (isNaN(d) ? 0 : d)))
+        const page = Math.floor(clamped / size)
 
-        this.#scrollToPage(page, 'snap').then(() => {
-            const dir = page <= 0 ? -1 : page >= pages - 1 ? 1 : null
-            if (dir) return this.#goTo({
-                index: this.#adjacentIndex(dir),
-                anchor: dir < 0 ? () => 1 : () => 0,
-            })
-        })
+        let dir = page <= 0 ? -1 : page >= pages - 1 ? 1 : null
+        // 当已处于当前载入书目首尾时 scrollBounds 会把偏移夹紧，这里通过滑动力度识别“翻越边界加载上/下一章”
+        if (!dir && !this.scrolled) {
+            const rawDir = this.#rtl ? -velocity : velocity
+            if (this.atEnd && rawDir > 0.14) dir = 1
+            else if (this.atStart && rawDir < -0.14) dir = -1
+        }
+        if (dir) {
+            const targetIdx = this.#adjacentIndex(dir)
+            if (targetIdx == null) {
+                const clampPage = dir > 0 ? Math.max(1, pages - 2) : 1
+                void this.#scrollToPage(clampPage, 'snap').then(() => this.#clearPeek())
+                this.dispatchEvent(new CustomEvent('boundary-turn', { detail: { dir } }))
+                return
+            }
+            this.#locked = true
+            const finishBoundarySnap = async () => {
+                try {
+                    const edge = dir > 0 ? 0 : 1
+                    const canLivePeek = !this.scrolled && !this.#vertical && !this.#rtl
+                    if (canLivePeek) {
+                        let targetSlot = this.#slots.get(targetIdx)
+                        if (!targetSlot?.ready) {
+                            targetSlot = await this.#ensureSlot(targetIdx, edge)
+                        }
+                        if (targetSlot && !targetSlot.destroyed && targetSlot.ready) {
+                            this.#syncPeekDuringDrag()
+                            if (this.#peekSlot !== targetSlot) {
+                                this.#clearPeek()
+                                this.#positionSlotAtEdge(targetSlot, edge)
+                                targetSlot.container.setAttribute('data-peeking', 'true')
+                                this.#peekSlot = targetSlot
+                                this.#peekDir = dir
+                                this.#syncPeekDuringDrag()
+                            }
+                            const targetOffset = size * (this.#rtl ? -page : page)
+                            const el = this.#activeContainer
+                            const sp = this.scrollProp
+                            if (this.hasAttribute('animated') && el[sp] !== targetOffset) {
+                                await animate(el[sp], targetOffset, 220, easeOutQuad, x => {
+                                    el[sp] = x
+                                    this.#syncPeekDuringDrag()
+                                })
+                            } else {
+                                el[sp] = targetOffset
+                                this.#syncPeekDuringDrag()
+                            }
+                            await this.#activateSlot(targetSlot, {
+                                anchor: dir < 0 ? () => 1 : () => 0,
+                                transitionDir: 0,
+                                fromPeek: true,
+                            })
+                            return
+                        }
+                    }
+                    await this.#goTo({
+                        index: targetIdx,
+                        anchor: dir < 0 ? () => 1 : () => 0,
+                        transitionDir: dir,
+                    })
+                } finally {
+                    this.#clearPeek()
+                    this.#locked = false
+                }
+            }
+            void finishBoundarySnap()
+            return
+        }
+
+        void this.#scrollToPage(page, 'snap').then(() => this.#clearPeek())
     }
     #onTouchStart(e) {
+        if (this.#locked) {
+            this.#touchState = null
+            return
+        }
         const touch = e.changedTouches[0]
         this.#touchState = {
             x: touch?.screenX, y: touch?.screenY,
@@ -830,7 +1216,7 @@ export class Paginator extends HTMLElement {
     }
     #onTouchMove(e) {
         const state = this.#touchState
-        if (state.pinched) return
+        if (!state || this.#locked || state.pinched) return
         state.pinched = globalThis.visualViewport.scale > 1
         if (this.scrolled || state.pinched) return
         if (e.touches.length > 1) {
@@ -845,21 +1231,22 @@ export class Paginator extends HTMLElement {
         state.x = x
         state.y = y
         state.t = e.timeStamp
-        state.vx = dx / dt
-        state.vy = dy / dt
+        state.vx = dt > 0 ? dx / dt : 0
+        state.vy = dt > 0 ? dy / dt : 0
         this.#touchScrolled = true
         this.scrollBy(dx, dy)
     }
     #onTouchEnd() {
         this.#touchScrolled = false
-        if (this.scrolled) return
+        if (this.scrolled || !this.#touchState || this.#locked) return
 
         // XXX: Firefox seems to report scale as 1... sometimes...?
         // at this point I'm basically throwing `requestAnimationFrame` at
         // anything that doesn't work
+        const { vx, vy } = this.#touchState
         requestAnimationFrame(() => {
             if (globalThis.visualViewport.scale === 1)
-                this.snap(this.#touchState.vx, this.#touchState.vy)
+                this.snap(vx, vy)
         })
     }
     // allows one to process rects as if they were LTR and horizontal
@@ -889,7 +1276,7 @@ export class Paginator extends HTMLElement {
         return this.#scrollToPage(Math.floor(offset / this.size) + (this.#rtl ? -1 : 1), reason)
     }
     async #scrollTo(offset, reason, smooth) {
-        const element = this.#container
+        const element = this.#activeContainer
         const { scrollProp, size } = this
         if (element[scrollProp] === offset) {
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
@@ -899,8 +1286,11 @@ export class Paginator extends HTMLElement {
         // FIXME: vertical-rl only, not -lr
         if (this.scrolled && this.#vertical) offset = -offset
         if ((reason === 'snap' || smooth) && this.hasAttribute('animated')) return animate(
-            element[scrollProp], offset, 300, easeOutQuad,
-            x => element[scrollProp] = x,
+            element[scrollProp], offset, 260, easeOutQuad,
+            x => {
+                element[scrollProp] = x
+                if (reason === 'snap') this.#syncPeekDuringDrag()
+            },
         ).then(() => {
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
             this.#afterScroll(reason)
@@ -968,56 +1358,86 @@ export class Paginator extends HTMLElement {
         }
         this.dispatchEvent(new CustomEvent('relocate', { detail }))
     }
-    async #display(promise) {
-        const { index, src, anchor, onLoad, select } = await promise
-        this.#index = index
-        const hasFocus = this.#view?.document?.hasFocus()
-        if (src) {
-            const view = this.#createView()
-            const afterLoad = doc => {
-                if (doc.head) {
-                    const $styleBefore = doc.createElement('style')
-                    doc.head.prepend($styleBefore)
-                    const $style = doc.createElement('style')
-                    doc.head.append($style)
-                    this.#styleMap.set(doc, [$styleBefore, $style])
-                }
-                onLoad?.({ doc, index })
-            }
-            const beforeRender = this.#beforeRender.bind(this)
-            await view.load(src, afterLoad, beforeRender)
-            this.dispatchEvent(new CustomEvent('create-overlayer', {
-                detail: {
-                    doc: view.document, index,
-                    attach: overlayer => view.overlayer = overlayer,
-                },
-            }))
-            this.#view = view
+    async #activateSlot(slot, { anchor, select, transitionDir = 0, fromPeek = false } = {}) {
+        const oldSlot = this.#activeSlot
+        const hasFocus = oldSlot?.view?.document?.hasFocus?.()
+        const resolvedAnchor = (typeof anchor === 'function'
+            ? anchor(slot.view.document) : anchor) ?? 0
+
+        const shouldCrossSlide = Boolean(
+            oldSlot && oldSlot !== slot && !fromPeek && transitionDir !== 0 &&
+            !this.scrolled && this.hasAttribute('animated') &&
+            !slot.vertical && !slot.rtl && !oldSlot.vertical && !oldSlot.rtl
+        )
+
+        if (shouldCrossSlide) {
+            const edge = transitionDir > 0 ? 0 : 1
+            this.#positionSlotAtEdge(slot, edge)
+            slot.container.style.transform = `translate3d(${transitionDir * 100}%, 0, 0)`
+            slot.container.setAttribute('data-peeking', 'true')
+            await animate(0, 1, 220, easeOutQuad, t => {
+                oldSlot.container.style.transform = `translate3d(${-transitionDir * t * 100}%, 0, 0)`
+                slot.container.style.transform = `translate3d(${transitionDir * (1 - t) * 100}%, 0, 0)`
+            })
+            // Keep `slot` at translate3d(0%,0,0) with data-peeking (z-index: 3)
+            // until scrollToAnchor completes so oldSlot never flashes back for 1 frame.
+            slot.container.style.transform = 'translate3d(0%, 0, 0)'
         }
-        await this.scrollToAnchor((typeof anchor === 'function'
-            ? anchor(this.#view.document) : anchor) ?? 0, select)
+
+        this.#index = slot.index
+        this.#activeSlot = slot
+        this.#view = slot.view
+        this.#applyChromeLayout(slot)
+        this.#attachOverlayerIfNeeded(slot)
+
+        await this.#scrollToAnchor(
+            resolvedAnchor,
+            select ? 'selection' : (transitionDir !== 0 || fromPeek ? 'page' : 'navigation'),
+        )
+
+        slot.container.setAttribute('data-active', 'true')
+        slot.container.removeAttribute('data-peeking')
+        slot.container.style.transform = ''
+
+        if (oldSlot && oldSlot !== slot && !oldSlot.destroyed) {
+            oldSlot.container.removeAttribute('data-active')
+            oldSlot.container.removeAttribute('data-peeking')
+            oldSlot.container.style.transform = ''
+            oldSlot.edgeAnchor = oldSlot.index < slot.index ? 1 : 0
+            this.#positionSlotAtEdge(oldSlot, oldSlot.edgeAnchor)
+        }
+        this.#peekSlot = null
+        this.#peekDir = 0
+
         if (hasFocus) this.focusView()
+        this.#pruneSlots()
+        this.#schedulePreload()
     }
     #canGoToIndex(index) {
         return index >= 0 && index <= this.sections.length - 1
     }
-    async #goTo({ index, anchor, select}) {
-        if (index === this.#index) await this.#display({ index, anchor, select })
-        else {
-            const oldIndex = this.#index
-            const onLoad = detail => {
-                this.sections[oldIndex]?.unload?.()
-                this.setStyles(this.#styles)
-                this.dispatchEvent(new CustomEvent('load', { detail }))
-            }
-            await this.#display(Promise.resolve(this.sections[index].load())
-                .then(src => ({ index, src, anchor, onLoad, select }))
-                .catch(e => {
-                    console.warn(e)
-                    console.warn(new Error(`Failed to load section ${index}`))
-                    return {}
-                }))
+    async #goTo({ index, anchor, select, transitionDir = 0, fromPeek = false }) {
+        const token = ++this.#navToken
+        if (index === this.#index && this.#activeSlot?.ready) {
+            const resolvedAnchor = (typeof anchor === 'function'
+                ? anchor(this.#view.document) : anchor) ?? 0
+            await this.scrollToAnchor(resolvedAnchor, select)
+            return
         }
+        const edgeHint = transitionDir < 0 ? 1 : 0
+        const slot = await this.#ensureSlot(index, edgeHint)
+        if (!slot || slot.destroyed || token !== this.#navToken) return
+        if (slot.stylesVersion !== this.#stylesVersion) {
+            this.#applyStylesToDoc(slot.view.document, this.#styles)
+            slot.stylesVersion = this.#stylesVersion
+            const layout = this.#computeLayout({
+                vertical: slot.vertical,
+                rtl: slot.rtl,
+            })
+            slot.layout = layout
+            slot.view.render(layout)
+        }
+        await this.#activateSlot(slot, { anchor, select, transitionDir, fromPeek })
     }
     async goTo(target) {
         if (this.#locked) return
@@ -1060,14 +1480,42 @@ export class Paginator extends HTMLElement {
     async #turnPage(dir, distance) {
         if (this.#locked) return
         this.#locked = true
-        const prev = dir === -1
-        const shouldGo = await (prev ? this.#scrollPrev(distance) : this.#scrollNext(distance))
-        if (shouldGo) await this.#goTo({
-            index: this.#adjacentIndex(dir),
-            anchor: prev ? () => 1 : () => 0,
-        })
-        if (shouldGo || !this.hasAttribute('animated')) await wait(100)
-        this.#locked = false
+        try {
+            const prev = dir === -1
+            if (!this.scrolled && this.#view && this.pages >= 3) {
+                const atEdge = prev ? this.page <= 1 : this.page >= this.pages - 2
+                if (atEdge) {
+                    const targetIdx = this.#adjacentIndex(dir)
+                    if (targetIdx != null) {
+                        await this.#goTo({
+                            index: targetIdx,
+                            anchor: prev ? () => 1 : () => 0,
+                            transitionDir: dir,
+                        })
+                        if (!this.hasAttribute('animated')) await wait(60)
+                    } else {
+                        this.dispatchEvent(new CustomEvent('boundary-turn', { detail: { dir } }))
+                    }
+                    return
+                }
+            }
+            const shouldGo = await (prev ? this.#scrollPrev(distance) : this.#scrollNext(distance))
+            if (shouldGo) {
+                const targetIdx = this.#adjacentIndex(dir)
+                if (targetIdx != null) {
+                    await this.#goTo({
+                        index: targetIdx,
+                        anchor: prev ? () => 1 : () => 0,
+                        transitionDir: this.scrolled ? 0 : dir,
+                    })
+                } else {
+                    this.dispatchEvent(new CustomEvent('boundary-turn', { detail: { dir } }))
+                }
+            }
+            if (!this.hasAttribute('animated')) await wait(60)
+        } finally {
+            this.#locked = false
+        }
     }
     prev(distance) {
         return this.#turnPage(-1, distance)
@@ -1098,31 +1546,49 @@ export class Paginator extends HTMLElement {
         return []
     }
     setStyles(styles) {
+        const changed = !sameStyles(this.#styles, styles)
         this.#styles = styles
-        const $$styles = this.#styleMap.get(this.#view?.document)
-        if (!$$styles) return
-        const [$beforeStyle, $style] = $$styles
-        if (Array.isArray(styles)) {
-            const [beforeStyle, style] = styles
-            $beforeStyle.textContent = beforeStyle
-            $style.textContent = style
-        } else $style.textContent = styles
+        if (changed) this.#stylesVersion += 1
 
-        // NOTE: needs `requestAnimationFrame` in Chromium
-        requestAnimationFrame(() =>
-            this.#background.style.background = getBackground(this.#view.document))
+        if (this.#view?.document) {
+            this.#applyStylesToDoc(this.#view.document, styles)
+            // NOTE: needs `requestAnimationFrame` in Chromium
+            requestAnimationFrame(() => {
+                if (this.#view?.document)
+                    this.#background.style.background = getBackground(this.#view.document)
+            })
+            // needed because the resize observer doesn't work in Firefox
+            this.#view.document.fonts?.ready?.then(() => this.#view?.expand())
+        }
 
-        // needed because the resize observer doesn't work in Firefox
-        this.#view?.document?.fonts?.ready?.then(() => this.#view.expand())
+        if (changed) {
+            for (const slot of this.#slots.values()) {
+                if (slot === this.#activeSlot || !slot.ready || slot.destroyed) continue
+                if (slot.view?.document) {
+                    this.#applyStylesToDoc(slot.view.document, styles)
+                    slot.stylesVersion = this.#stylesVersion
+                    slot.view.expand()
+                }
+            }
+        }
     }
     focusView() {
-        this.#view.document.defaultView.focus()
+        this.#view?.document?.defaultView?.focus()
     }
     destroy() {
-        this.#observer.unobserve(this)
-        this.#view.destroy()
+        if (this.#preloadTimer) {
+            clearTimeout(this.#preloadTimer)
+            this.#preloadTimer = null
+        }
+        this.#observer.disconnect()
+        for (const slot of Array.from(this.#slots.values())) {
+            this.#destroySlot(slot)
+        }
+        this.#slots.clear()
+        this.#activeSlot = null
         this.#view = null
-        this.sections[this.#index]?.unload?.()
+        this.#peekSlot = null
+        this.#peekDir = 0
         this.#mediaQuery.removeEventListener('change', this.#mediaQueryListener)
     }
 }
