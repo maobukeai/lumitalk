@@ -8,6 +8,8 @@ import type { BookSourceAuthType, BookSourceMediaKind } from '../domain/types';
 import type { MacCmsCategory, MacCmsVideo } from '../infrastructure/video/macCmsClient';
 import { isMacCmsCatalogUrl } from '../infrastructure/video/macCmsClient';
 import { isM3uPlaylistUrl } from '../infrastructure/video/m3uPlaylistClient';
+import { isHuangguoCatalogUrl } from '../infrastructure/video/huangguoDramaSource';
+import { isFanqieOfficialManjuCatalogUrl } from '../infrastructure/video/fanqieDramaSource';
 
 export type VideoSourceProtocol = 'mac_cms' | 'm3u_iptv';
 
@@ -34,7 +36,7 @@ function catalogKey(rawUrl: string, includeCategory = true): string {
 
 const UNSAFE_DRAMA_CATEGORY_RE = /(?:擦边|福利|伦理|成人|色情|情色|三级|写真|理论片|18\+|nsfw)/iu;
 const DRAMA_CATEGORY_MATCH_RE = /(?:短剧|爽剧|女频恋爱|反转爽剧|反转爽文|古装仙侠|年代穿越|穿越年代|脑洞悬疑|都市脑洞|现代都市|成长逆袭|甜宠|逆袭|战神|萌宝|赘婿|霸总|豪门|古风权谋|穿越重生|都市情感|漫剧|ai漫剧|ai短剧|动态漫|沙雕漫|有声动漫)/iu;
-const GENERIC_NON_DRAMA_CATEGORY_RE = /(?:电影|连续剧|电视剧|国产剧|港台剧|日韩剧|欧美剧|综艺|动漫|纪录片|体育)/u;
+const GENERIC_NON_DRAMA_CATEGORY_RE = /(?:电影|连续剧|电视剧|国产剧|香港剧|港台剧|台湾剧|韩国剧|日韩剧|日本剧|欧美剧|海外剧|泰国剧|综艺|动漫|纪录片|体育)/u;
 
 function isStreamMediaKind(mediaKind?: BookSourceMediaKind): mediaKind is 'video' | 'drama' {
   return mediaKind === 'video' || mediaKind === 'drama';
@@ -74,7 +76,8 @@ export function getCuratedVideoResolutions(source: SavedVideoSource): readonly V
 }
 
 export function isCuratedChineseAnimationSource(source: SavedVideoSource): boolean {
-  return source.mediaKind === 'video' && findVideoPreset(source, false)?.categoryId === 'video_cn_animation';
+  const categoryId = findVideoPreset(source, false)?.categoryId;
+  return source.mediaKind === 'video' && (categoryId === 'video_cn_animation' || categoryId === 'video_jp_animation');
 }
 
 export function hasPlayableVideoItems(items: readonly MacCmsVideo[]): boolean {
@@ -111,12 +114,13 @@ export function filterDramaCategories(
     return directChildren;
   }
 
-  // 当源默认锁定在某个子类（如暴风/光速/豪华/金鹰的 AI 漫剧）时，自动保留同父级下的全部短剧/漫剧题材并把当前类置顶。
+  // 当源默认锁定在某个子类（如暴风/光速/虎牙的 AI 漫剧或题材子类）时，仅在同父级确实是纯短剧/漫剧集合（不含普通电视剧地区类）时展开全部题材。
   if (pinnedT) {
     const pinnedCat = safeCategories.find((cat) => cat.id === pinnedT);
     if (pinnedCat?.parentId && pinnedCat.parentId !== '0') {
       const siblings = safeCategories.filter((cat) => cat.parentId === pinnedCat.parentId);
-      if (siblings.length >= 2) {
+      const hasGenericTvSibling = siblings.some((cat) => GENERIC_NON_DRAMA_CATEGORY_RE.test(cat.label));
+      if (!hasGenericTvSibling && siblings.length >= 2) {
         return [pinnedCat, ...siblings.filter((cat) => cat.id !== pinnedCat.id)];
       }
     }
@@ -150,16 +154,34 @@ export function buildDramaSearchCatalogUrl(catalogUrl: string): string {
   }
 }
 
+/**
+ * 影视源若锁定了 `?t=分类ID`（如国漫分区源），当分区内关键词搜索无结果时，可回退到去掉 `t` 的全站搜索地址。
+ */
+export function buildVideoFallbackSearchCatalogUrl(catalogUrl: string): string | null {
+  const trimmed = catalogUrl.trim();
+  try {
+    const url = new URL(trimmed);
+    if (!url.searchParams.has('t')) return null;
+    url.searchParams.delete('t');
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
 export function getVideoSourceAccess(source: SavedVideoSource): VideoSourceAccess {
   if (!isStreamMediaKind(source.mediaKind)) {
     return { canBrowse: false, adult: false, protocol: null };
   }
 
-  const detectedProtocol: VideoSourceProtocol | null = isMacCmsCatalogUrl(source.catalogUrl)
-    ? 'mac_cms'
-    : isM3uPlaylistUrl(source.catalogUrl)
-      ? 'm3u_iptv'
-      : null;
+  const detectedProtocol: VideoSourceProtocol | null =
+    isMacCmsCatalogUrl(source.catalogUrl) ||
+    isHuangguoCatalogUrl(source.catalogUrl) ||
+    isFanqieOfficialManjuCatalogUrl(source.catalogUrl)
+      ? 'mac_cms'
+      : isM3uPlaylistUrl(source.catalogUrl)
+        ? 'm3u_iptv'
+        : null;
 
   if (!detectedProtocol) {
     return { canBrowse: false, adult: false, protocol: null };

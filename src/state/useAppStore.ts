@@ -1708,7 +1708,8 @@ export interface AppStoreState {
   ): Promise<BookSourceCatalogPage | null>;
   searchBookSourceRemote(
     sourceId: string,
-    query: string
+    query: string,
+    options?: { silent?: boolean; signal?: AbortSignal }
   ): Promise<{ books: BookSourceBookItem[]; catalog: BookSourceCatalog } | null>;
   findBookImportStatusForCatalogBook(
     book: BookSourceBookItem,
@@ -1837,7 +1838,7 @@ export const CUSTOM_CHECKIN_TASKS_STORAGE_KEY = 'lumitalk.v5.custom_checkin_task
 export const MAX_CUSTOM_CHECKIN_TASKS = 12;
 export const CUSTOM_CHECKIN_TITLE_MAX_LENGTH = 60;
 const AUTO_UPDATE_CHECK_COOLDOWN_MS = 30 * 60 * 1000;
-const FALLBACK_APP_VERSION = '5.10.1';
+const FALLBACK_APP_VERSION = '5.11.0';
 const VALID_USER_INTEREST_SET = new Set<string>(USER_INTEREST_IDS);
 
 const DEFAULT_READER_FONT_SIZE = 18;
@@ -17169,21 +17170,25 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       return load;
     },
 
-    async searchBookSourceRemote(sourceId, query) {
+    async searchBookSourceRemote(sourceId, query, options) {
       const cleanSourceId = sourceId.trim();
       const cleanQuery = query.trim();
       if (!cleanSourceId || !cleanQuery) return null;
       try {
         const res = await getServices().bookSource.searchRemoteCatalog(
           cleanSourceId,
-          cleanQuery
+          cleanQuery,
+          options?.signal ? { signal: options.signal } : undefined
         );
         return { books: res.books, catalog: res.catalog };
       } catch (err) {
-        const safeMsg = sanitizeBookSourceErrorMessage(
-          extractErrorMessage(err)
-        );
-        pushToast(safeMsg, 'error');
+        if (options?.signal?.aborted) return null;
+        if (!options?.silent) {
+          const safeMsg = sanitizeBookSourceErrorMessage(
+            extractErrorMessage(err)
+          );
+          pushToast(safeMsg, 'error');
+        }
         return null;
       }
     },

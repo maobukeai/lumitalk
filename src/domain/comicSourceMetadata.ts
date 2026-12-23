@@ -3,7 +3,13 @@ import type { BookSourceProtocol } from './types';
 export const COMIC_LANGUAGE_TAG_PATTERN = /^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,3}$/i;
 
 export function isMainlandComicProtocol(protocol: BookSourceProtocol | undefined): boolean {
-  return protocol === 'bh3_html' || protocol === 'manhuazhijia_html' || protocol === 'manhuaku_html';
+  return protocol === 'bh3_html' ||
+    protocol === 'manhuazhijia_html' ||
+    protocol === 'manhuaku_html' ||
+    protocol === 'zaimanhua_api' ||
+    protocol === 'guazimanhua_html' ||
+    protocol === 'bzmanga_html' ||
+    protocol === 'kanman_api';
 }
 
 export function normalizeComicLanguageTag(value: string | undefined): string | undefined {

@@ -2,7 +2,7 @@
   "expo": {
     "name": "晴语",
     "slug": "lumitalk",
-    "version": "5.10.1",
+    "version": "5.11.0",
     "scheme": "lumitalk",
     "orientation": "portrait",
     "icon": "./assets/brand/icon.png",
@@ -10,7 +10,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.lumitalk.app",
-      "buildNumber": "51001",
+      "buildNumber": "51100",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       }
@@ -22,7 +22,7 @@
         "backgroundColor": "#FFF4DF",
         "monochromeImage": "./assets/brand/monochrome.png"
       },
-      "versionCode": 51001,
+      "versionCode": 51100,
       "allowBackup": false,
       "blockedPermissions": [
         "android.permission.READ_EXTERNAL_STORAGE",

@@ -6,7 +6,8 @@ const DOWNLOAD_ROOT = `${ORIGIN}/stable/download/epub/`;
 const WORK_CODE = /^([A-Z]{1,3})\d{3,5}[a-z]?$/;
 const SEARCH_PAGE_SIZE = 40;
 export const CBETA_BOOK_CATALOG_URL = `${ORIGIN}/stable/download/all-works.json`;
-const SEARCH_TEMPLATE = `${ORIGIN}${SEARCH_PATH}?q={searchTerms}&rows=${SEARCH_PAGE_SIZE}`;
+export const CBETA_SEARCH_URL_TEMPLATE = `${ORIGIN}${SEARCH_PATH}?q={searchTerms}&rows=${SEARCH_PAGE_SIZE}`;
+const SEARCH_TEMPLATE = CBETA_SEARCH_URL_TEMPLATE;
 const COLLECTIONS: Readonly<Record<string, string>> = { T: '大正藏', X: '卍续藏', A: '赵城金藏' };
 
 export function isCbetaBookCatalogUrl(url: URL): boolean {

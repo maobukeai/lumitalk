@@ -26,7 +26,11 @@ import {
   type VideoSourceResolution,
 } from '../../content/curatedBookSources';
 import { getCuratedVideoQuality, getCuratedVideoResolutions, getVideoSourceAccess } from '../../application/videoSourceAccess';
-import { getChineseAnimationMarketShortcuts, getSavedShortcutDestination } from '../../application/videoMarketShortcuts';
+import {
+  getChineseAnimationMarketShortcuts,
+  getJapaneseAnimationMarketShortcuts,
+  getSavedShortcutDestination,
+} from '../../application/videoMarketShortcuts';
 import { VIDEO_SECTION_LABELS, type VideoSourceSection } from '../../application/videoSourceSections';
 import type { MacCmsCategory } from '../../infrastructure/video/macCmsClient';
 import type { BookSourceConfig } from '../../domain/types';
@@ -196,7 +200,9 @@ function SourceMarketSheetContent({
   const comicQuickStart = useMemo(() => isComic ? getComicQuickStartPresets() : [], [isComic]);
   const rawPresets = useMemo(() => getCuratedPresetsByMediaKind(activeChannel), [activeChannel]);
   const animationShortcuts = useMemo(
-    () => videoDiscovery ? getChineseAnimationMarketShortcuts(rawPresets) : [],
+    () => videoDiscovery
+      ? [...getChineseAnimationMarketShortcuts(rawPresets), ...getJapaneseAnimationMarketShortcuts(rawPresets)]
+      : [],
     [rawPresets, videoDiscovery],
   );
   const animationPresets = useMemo(() => animationShortcuts.map((item) => item.displayPreset), [animationShortcuts]);
@@ -212,7 +218,27 @@ function SourceMarketSheetContent({
   );
   const normalizedQuery = query.trim().normalize('NFKC').toLowerCase();
   const queryTerms = normalizedQuery.split(/\s+/);
-  const candidateSources = isSwitchMode && switchableSources ? switchableSources : channelExistingSources;
+  const candidateSources = useMemo(() => {
+    const raw = isSwitchMode && switchableSources ? switchableSources : channelExistingSources;
+    // 同源去重：优先保留当前使用项，其次优先保留不带历史误拼 /catalog.json 的干净地址
+    const byKey = new Map<string, BookSourceConfig>();
+    for (const src of raw) {
+      const key = getSourceCatalogKey(src);
+      const prev = byKey.get(key);
+      if (!prev) {
+        byKey.set(key, src);
+        continue;
+      }
+      const prevActive = prev.id === activeSourceId;
+      const curActive = src.id === activeSourceId;
+      const prevDirty = /\/catalog\.json$/i.test(prev.catalogUrl);
+      const curDirty = /\/catalog\.json$/i.test(src.catalogUrl);
+      if ((curActive && !prevActive) || (prevActive === curActive && prevDirty && !curDirty)) {
+        byKey.set(key, src);
+      }
+    }
+    return [...byKey.values()];
+  }, [isSwitchMode, switchableSources, channelExistingSources, activeSourceId]);
   const { sections, loading, partial } = useVideoSourceSections(visible && videoSwitch, candidateSources, videoCategories);
   const hasAdult = videoSwitch && [...sections.values()].some((targets) => targets.some((entry) => entry.section === 'adult'));
   const checkingGenre = videoSwitch && (section === 'anime' || section === 'variety');
@@ -240,7 +266,9 @@ function SourceMarketSheetContent({
 
   const filteredGroups = useMemo(() => {
     if (isSwitchMode || filterTab === 'added') return [];
-    const presets = filterTab === 'video_cn_animation' ? animationPresets : rawPresets;
+    const presets = filterTab === 'video_cn_animation' || filterTab === 'video_jp_animation'
+      ? [...rawPresets, ...animationPresets]
+      : rawPresets;
     const matched = presets.filter((preset) =>
       (filterTab === 'all' || preset.categoryId === filterTab) &&
       (!streamDiscovery || resolution === 'all' || preset.videoResolutions?.includes(resolution)) &&
@@ -712,11 +740,20 @@ function SourceMarketSheetContent({
                     <View key={preset.id} style={styles.presetCard}>
                       <View style={styles.presetTopRow}>
                         <View style={styles.presetCopy}>
-                          <Text style={styles.presetName} numberOfLines={1}>
-                            {preset.name}
-                          </Text>
+                          <View style={styles.presetTitleLine}>
+                            <Text style={styles.presetName} numberOfLines={1}>
+                              {preset.name}
+                            </Text>
+                            {(preset.scaleLabel || preset.dailyUpdateLabel) ? (
+                              <Text style={styles.presetScaleText} numberOfLines={1}>
+                                {[preset.scaleLabel, preset.dailyUpdateLabel].filter(Boolean).join(' · ')}
+                              </Text>
+                            ) : null}
+                          </View>
                           <View style={styles.presetMetaRow}>
-                            {preset.bookQuality === 'premium' || preset.videoQuality === 'premium' ? (
+                            {preset.officialBadge ? (
+                              <PremiumSourceBadge variant="official" label="优质官方" />
+                            ) : preset.bookQuality === 'premium' || preset.videoQuality === 'premium' ? (
                               <PremiumSourceBadge sparkle={sparkleId &&
                                 (preset.id === sparkleId || filterTab === 'book_adult' || filterTab === 'zh_book_sources') ? sparkle : undefined} />
                             ) : preset.videoQuality && !preset.videoResolutions?.length ? (
@@ -737,7 +774,10 @@ function SourceMarketSheetContent({
                                 {preset.protocolLabel}
                               </Text>
                             </View>
-                            {!isVideo && preset.tags.slice(0, 2).map((tag) => (
+                            {!isVideo && preset.tags
+                              .filter((tag) => !(preset.officialBadge && tag === '优质官方'))
+                              .slice(0, 2)
+                              .map((tag) => (
                               <View key={tag} style={styles.tagPill}>
                                 <Text style={styles.tagPillText} numberOfLines={1}>
                                   {tag}
@@ -777,7 +817,11 @@ function SourceMarketSheetContent({
                                   : styles.actionBtnTextSwitch,
                               ]}
                             >
-                              {isActive ? '当前使用' : shortcut ? '进入国漫' : '切换'}
+                              {isActive
+                                ? '当前使用'
+                                : shortcut
+                                  ? preset.categoryId === 'video_jp_animation' ? '进入日漫' : '进入国漫'
+                                  : '切换'}
                             </Text>
                           </Pressable>
                         ) : (
@@ -814,6 +858,11 @@ function SourceMarketSheetContent({
                       <Text style={styles.presetDesc} numberOfLines={2}>
                         {preset.description}
                       </Text>
+                      {!isSwitchMode && actionError?.presetId === preset.id ? (
+                        <Text accessibilityRole="alert" style={[styles.errorBannerText, { marginTop: 6 }]} numberOfLines={3}>
+                          添加失败：{actionError.message}
+                        </Text>
+                      ) : null}
                     </View>
                   );
                 })}
@@ -1005,10 +1054,24 @@ const styles = StyleSheet.create({
     minWidth: 0,
     gap: 5,
   },
+  presetTitleLine: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    flexWrap: 'nowrap',
+    gap: 6,
+    minWidth: 0,
+  },
   presetName: {
     fontSize: 14,
     fontWeight: '700',
     color: DAWN_INK,
+    flexShrink: 1,
+  },
+  presetScaleText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#2F6F58',
+    flexShrink: 0,
   },
   presetMetaRow: {
     flexDirection: 'row',

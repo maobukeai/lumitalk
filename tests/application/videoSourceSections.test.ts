@@ -30,7 +30,7 @@ describe('video source sections', () => {
   });
 
   it('identifies curated domestic animation without refreshing the source and keeps the preset partition', () => {
-    const preset = CURATED_VIDEO_SOURCE_PRESETS.find((entry) => entry.id === 'modu-domestic-animation')!;
+    const preset = CURATED_VIDEO_SOURCE_PRESETS.find((entry) => entry.id === 'changzhang-domestic-animation')!;
     expect(getVideoSourceSections(preset, [])).toEqual([{ section: 'anime', categoryId: null }]);
     expect(getVideoSourceSections(preset, categories)).toEqual([{ section: 'anime', categoryId: null }]);
   });

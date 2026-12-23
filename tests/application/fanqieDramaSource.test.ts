@@ -1,0 +1,231 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  buildFanqieSeriesPlaceholder,
+  clearFanqieManjuCache,
+  FANQIE_OFFICIAL_DRAMA_CATALOG_URL,
+  FANQIE_OFFICIAL_MANJU_CATALOG_URL,
+  fetchFanqieManjuCatalog,
+  isFanqieOfficialManjuCatalogUrl,
+  isFanqiePlaybackPlaceholder,
+  parseFanqiePlaceholder,
+  parseHongguoSsrCategoryHtml,
+  parseJsonWithBigInts,
+  resolveFanqiePlaybackUrl,
+} from '../../src/infrastructure/video/fanqieDramaSource';
+import { fetchVideoSourceCatalog } from '../../src/infrastructure/video/m3uPlaylistClient';
+import { getVideoSourceAccess } from '../../src/application/videoSourceAccess';
+
+function buildSsrHtml(items: Record<string, unknown>[], pagination: Record<string, unknown>): string {
+  const payload = {
+    loaderData: {
+      category_layout: null,
+      category_$: {
+        recommendList: items,
+        pagination,
+      },
+    },
+    errors: null,
+  };
+  return `<!doctype html><html><body><script>_ROUTER_DATA = ${JSON.stringify(payload)};window.__OTHER__ = 1;</script></body></html>`;
+}
+
+describe('fanqieDramaSource 番茄/红果官方短剧与漫剧适配器', () => {
+  beforeEach(() => {
+    clearFanqieManjuCache();
+  });
+
+  it('仅放行官方短剧/漫剧/AI剧分类 URL 并通过 drama 频道访问校验', () => {
+    expect(isFanqieOfficialManjuCatalogUrl(FANQIE_OFFICIAL_MANJU_CATALOG_URL)).toBe(true);
+    expect(isFanqieOfficialManjuCatalogUrl(FANQIE_OFFICIAL_DRAMA_CATALOG_URL)).toBe(true);
+    expect(isFanqieOfficialManjuCatalogUrl('https://hongguoduanju.com/category/ai-drama')).toBe(true);
+    expect(isFanqieOfficialManjuCatalogUrl('https://hongguoduanju.com/category/real-drama/catalog.json')).toBe(true);
+    expect(isFanqieOfficialManjuCatalogUrl('http://hongguoduanju.com/category/comic-drama')).toBe(false);
+    expect(isFanqieOfficialManjuCatalogUrl('https://evil.example/category/comic-drama')).toBe(false);
+
+    expect(
+      getVideoSourceAccess({
+        catalogUrl: FANQIE_OFFICIAL_MANJU_CATALOG_URL,
+        authType: 'none',
+        mediaKind: 'drama',
+      })
+    ).toEqual({ canBrowse: true, adult: false, protocol: 'mac_cms' });
+  });
+
+  it('安全解析 19 位大整数而不损坏小数与字符串内容', () => {
+    const raw =
+      '{"cell_id":6952850996422770718,"ratio":1.3333333333333333,"note":"id:1234567890123456789","nested":{"item_id":7716029213534325784}}';
+    const parsed = parseJsonWithBigInts(raw) as Record<string, unknown>;
+    expect(parsed.cell_id).toBe('6952850996422770718');
+    expect(parsed.ratio).toBeCloseTo(1.3333333333333333, 12);
+    expect(parsed.note).toBe('id:1234567890123456789');
+    expect((parsed.nested as Record<string, unknown>).item_id).toBe('7716029213534325784');
+  });
+
+  it('正确构造与解析剧集和单集占位地址', () => {
+    const ph = buildFanqieSeriesPlaceholder('7617687367452724249', 10);
+    expect(isFanqiePlaybackPlaceholder(ph)).toBe(true);
+    expect(parseFanqiePlaceholder(ph)).toEqual({
+      kind: 'series',
+      seriesId: '7617687367452724249',
+      epIndex: 10,
+    });
+    expect(parseFanqiePlaceholder('https://hongguoduanju.com/__fanqie_ep__/7617694487933897752.mp4')).toEqual({
+      kind: 'item',
+      itemId: '7617694487933897752',
+    });
+  });
+
+  it('优先解析红果官网 SSR 分类页，保留真实标签、热度、千集上限与精确分页', () => {
+    const ssrItems = Array.from({ length: 24 }, (_, idx) => ({
+      series_id: String(7716027118269770000n + BigInt(idx)),
+      series_name: `测试短剧 ${idx + 1}`,
+      series_cover: `https://p6-novel.byteimg.com/novel-pic/cover_${idx + 1}.image`,
+      series_intro: `简介 ${idx + 1}`,
+      tags: idx === 0 ? ['爱情', '先婚后爱'] : [],
+      episode_right_text: idx === 1 ? '全1000集' : '全84集',
+      series_episode_info: { episode_cnt: idx === 1 ? 1000 : 84 },
+      hot_score_data: { text: '6046万热度' },
+    }));
+
+    const html = buildSsrHtml(ssrItems, { total: 800, pageNum: 1, pageSize: 24, totalPages: 34 });
+    const page1 = parseHongguoSsrCategoryHtml(
+      html,
+      { defaultCategory: '真人短剧', lineLabel: '红果官方（1080p）' },
+      1
+    );
+    expect(page1).not.toBeNull();
+    expect(page1?.items).toHaveLength(24);
+    expect(page1?.total).toBe(800);
+    expect(page1?.pageCount).toBe(34);
+    expect(page1?.nextPage).toBe(2);
+    expect(page1?.items[0]?.category).toBe('爱情');
+    expect(page1?.items[0]?.remarks).toBe('6046万热度 · 全84集');
+    expect(page1?.items[1]?.category).toBe('真人短剧');
+    expect(page1?.items[1]?.lines[0]?.episodes).toHaveLength(1000);
+
+    const lastHtml = buildSsrHtml(ssrItems.slice(0, 8), { total: 800, pageNum: 34, pageSize: 24, totalPages: 34 });
+    const lastPage = parseHongguoSsrCategoryHtml(
+      lastHtml,
+      { defaultCategory: '真人短剧', lineLabel: '红果官方（1080p）' },
+      34
+    );
+    expect(lastPage?.nextPage).toBeNull();
+  });
+
+  it('目录请求优先走 SSR，SSR 失败时回退到 fqapi 频道并保持 19 位 cell_id 与正确默认标签', async () => {
+    const ssrHtml = buildSsrHtml(
+      [
+        {
+          series_id: '7716027118269778969',
+          series_name: '闪婚老公动了心',
+          series_cover: 'https://p6-novel.byteimg.com/novel-pic/real.image',
+          tags: ['爱情'],
+          series_episode_info: { episode_cnt: 84 },
+          episode_right_text: '全84集',
+          hot_score_data: { text: '6046万热度' },
+        },
+      ],
+      { total: 800, pageNum: 1, pageSize: 24, totalPages: 34 }
+    );
+
+    const fetchMock = vi
+      .fn()
+      // 1) real-drama SSR 成功
+      .mockResolvedValueOnce({
+        ok: true,
+        text: async () => ssrHtml,
+      } as Response)
+      // 2) comic-drama page=2 SSR 失败 -> 回退 fqapi channels/series-feed
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        text: async () => '',
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        text: async () =>
+          '{"data":{"tab_item":[{"tab_type":8,"cell_data":[{"cell_id":6952850996422770718,"cell_data":[{"video_data":[{"series_id":7705448833852902425,"title":"全能渔夫","episode_cnt":120}]}]}]}]}}',
+      } as Response);
+
+    const ssrCat = await fetchVideoSourceCatalog({
+      catalogUrl: FANQIE_OFFICIAL_DRAMA_CATALOG_URL,
+      page: 1,
+      fetchImpl: fetchMock,
+    });
+    expect(ssrCat.items).toHaveLength(1);
+    expect(ssrCat.items[0]?.title).toBe('闪婚老公动了心');
+    expect(ssrCat.items[0]?.category).toBe('爱情');
+    expect(ssrCat.nextPage).toBe(2);
+
+    const fallbackCat = await fetchFanqieManjuCatalog({
+      catalogUrl: FANQIE_OFFICIAL_DRAMA_CATALOG_URL,
+      page: 1,
+      fetchImpl: fetchMock,
+    });
+    expect(fallbackCat.items[0]?.title).toBe('全能渔夫');
+    expect(fallbackCat.items[0]?.id).toBe('7705448833852902425');
+    expect(fallbackCat.items[0]?.category).toBe('真人短剧');
+
+    // 验证第 2 页兜底传入了未被抹零的 19 位 cell_id
+    fetchMock
+      .mockResolvedValueOnce({ ok: false, status: 503, text: async () => '' } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        text: async () =>
+          '{"data":{"has_more":true,"next_offset":6,"cell_view":{"cell_data":[{"video_data":[{"series_id":7705448833852902999,"title":"第二页新剧","episode_cnt":80}]}]}}}',
+      } as Response);
+    const fallbackPage2 = await fetchFanqieManjuCatalog({
+      catalogUrl: FANQIE_OFFICIAL_DRAMA_CATALOG_URL,
+      page: 2,
+      fetchImpl: fetchMock,
+    });
+    const lastCallUrl = String(fetchMock.mock.calls[4]?.[0] ?? '');
+    expect(lastCallUrl).toContain('cell_id=6952850996422770718');
+    expect(fallbackPage2.items[0]?.category).toBe('真人短剧');
+
+    const srch = await fetchFanqieManjuCatalog({
+      catalogUrl: FANQIE_OFFICIAL_MANJU_CATALOG_URL,
+      query: '万妖图录传',
+      page: 1,
+      fetchImpl: vi.fn().mockResolvedValueOnce({
+        ok: true,
+        text: async () =>
+          JSON.stringify({
+            search_tabs: [
+              {
+                tab_type: 11,
+                has_more: true,
+                data: [
+                  {
+                    book_id: '7617687367452724249',
+                    video_data: [{ series_id: '7617687367452724249', title: '万妖图录传', episode_cnt: 60 }],
+                  },
+                ],
+              },
+            ],
+          }),
+      } as Response),
+    });
+    expect(srch.items[0]?.id).toBe('7617687367452724249');
+    expect(srch.items[0]?.category).toBe('漫剧');
+    expect(srch.nextPage).toBe(2);
+  });
+
+  it('按需拉取完整分集并解析 /src/{itemId}.mp4 解密流', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        text: async () =>
+          '{"data":{"item_data_list":[{"item_id":7617694489640963096,"title":"第1集"},{"item_id":7617694487933897752,"title":"第2集"}]}}',
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        text: async () => JSON.stringify({ video_url: '/src/7617694487933897752.mp4' }),
+      } as Response);
+
+    const ph = buildFanqieSeriesPlaceholder('7617687367452724249', 2);
+    const resolved = await resolveFanqiePlaybackUrl(ph, { fetchImpl: fetchMock });
+    expect(resolved).toBe('http://127.0.0.1:18921/src/7617694487933897752.mp4');
+  });
+});

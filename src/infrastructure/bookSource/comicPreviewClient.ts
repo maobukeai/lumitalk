@@ -50,6 +50,95 @@ import {
   resolveKxManhuaWork,
 } from './kxmanhuaComicSource';
 import {
+  buildZaimanhuaChapterUrl,
+  buildZaimanhuaDetailUrl,
+  parseZaimanhuaChapterPages,
+  parseZaimanhuaChapters,
+  resolveZaimanhuaWorkId,
+} from './zaimanhuaComicSource';
+import {
+  buildGuazimanhuaChapterUrl,
+  buildGuazimanhuaWorkUrl,
+  parseGuazimanhuaChapterPages,
+  parseGuazimanhuaChapters,
+  resolveGuazimanhuaWorkId,
+} from './guazimanhuaComicSource';
+import {
+  buildBzmangaChapterUrl,
+  buildBzmangaWorkUrl,
+  parseBzmangaChapterPages,
+  parseBzmangaChapters,
+  resolveBzmangaWorkSlug,
+} from './bzmangaComicSource';
+import {
+  buildKanmanDetailUrl,
+  parseKanmanChapterPages,
+  parseKanmanChapters,
+  resolveKanmanWorkId,
+} from './kanmanComicSource';
+import {
+  buildRehanmanChapterUrl,
+  buildRehanmanWorkUrl,
+  parseRehanmanChapterPages,
+  parseRehanmanChapters,
+  resolveRehanmanWorkId,
+} from './rehanmanComicSource';
+import {
+  buildJjmhwChapterUrl,
+  buildJjmhwWorkUrl,
+  parseJjmhwChapterPages,
+  parseJjmhwChapters,
+  resolveJjmhwWorkId,
+} from './jjmhwComicSource';
+import {
+  buildHentaiclapReaderUrl,
+  buildHentaiclapWorkUrl,
+  parseHentaiclapGalleryChapters,
+  parseHentaiclapReaderPages,
+  resolveHentaiclapWorkId,
+} from './hentaiclapComicSource';
+import {
+  buildWoimhChapterUrl,
+  buildWoimhWorkUrl,
+  parseWoimhChapterPages,
+  parseWoimhChapters,
+  resolveWoimhWorkId,
+} from './woimhComicSource';
+import {
+  buildGodaChapterApiUrl,
+  buildGodaMangaApiUrl,
+  buildGodaWorkUrl,
+  extractGodaMidFromDetail,
+  parseGodaChapterPagesJson,
+  parseGodaChaptersJson,
+  resolveGodaWorkSlug,
+} from './godaComicSource';
+import {
+  buildManhuauoChapterUrl,
+  buildManhuauoWorkUrl,
+  parseManhuauoChapterPages,
+  parseManhuauoChapters,
+  resolveManhuauoWorkId,
+} from './manhuauoComicSource';
+import {
+  buildWmh1234ChapterUrl,
+  buildWmh1234WorkUrl,
+  isWmh1234PublicPageUrl,
+  parseWmh1234ChapterPages,
+  parseWmh1234Chapters,
+  parseWmh1234ReaderRedirectUrl,
+  resolveWmh1234WorkId,
+} from './wmh1234ComicSource';
+import {
+  buildWmanhuaChaptersApiUrl,
+  buildWmanhuaChapterUrl,
+  buildWmanhuaWorkUrl,
+  parseWmanhuaChapterPages,
+  parseWmanhuaChaptersHtml,
+  parseWmanhuaChaptersJson,
+  resolveWmanhuaWorkId,
+} from './wmanhuaComicSource';
+import {
   buildManhuazhijiaChapterUrl,
   parseManhuazhijiaPages,
   parseManhuazhijiaWorkPage,
@@ -320,7 +409,10 @@ function normalizePagination(offset?: number, limit?: number): { offset: number;
 async function fetchTextWithTimeout(params: {
   url: string;
   accept: string;
+  method?: 'GET' | 'POST';
   publicOnly?: boolean;
+  redirect?: RequestRedirect;
+  validateFinalUrl?: (finalUrl: URL) => boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
   fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
@@ -333,15 +425,26 @@ async function fetchTextWithTimeout(params: {
   const fetchFn = params.fetchImpl ?? globalThis.fetch.bind(globalThis);
   return withComicRequestTimeout(async (signal) => {
     const options: RequestInit = {
-      method: 'GET',
+      method: params.method ?? 'GET',
       headers: { Accept: params.accept },
       signal,
-      ...(params.publicOnly ? { credentials: 'omit', redirect: 'error' } : {}),
+      ...(params.publicOnly ? { credentials: 'omit', redirect: params.redirect ?? 'error' } : {}),
     };
     const relay = params.fetchImpl ? undefined : validated.origin === 'https://api.mangadex.org'
       ? resolveMangaDexDevApiUrl(requestUrl, options)
       : resolveMainlandComicDevUrl(requestUrl, options) ?? (params.publicOnly ? null : resolvePreviewRelayUrl(requestUrl));
     const response = await fetchFn(relay ?? requestUrl, relay ? { ...options, credentials: 'omit' } : options);
+    if (!relay && params.validateFinalUrl && response.url && !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/__dev_opds_proxy/i.test(response.url)) {
+      let finalParsed: URL | null = null;
+      try {
+        finalParsed = new URL(response.url);
+      } catch {
+        finalParsed = null;
+      }
+      if (!finalParsed || !params.validateFinalUrl(finalParsed)) {
+        throw new Error('在线章节跳转到了不受信任的地址。');
+      }
+    }
     if (!response.ok) {
       throw new Error(`在线章节预览请求失败（HTTP ${response.status}）。`);
     }
@@ -405,12 +508,36 @@ export function detectComicPreviewProtocol(
   if (resolveBh3PreviewBookId(source.catalogUrl, book.downloadUrl)) return 'bh3_html';
   if (resolveManhuakuWork(source.catalogUrl, book)) return 'manhuaku_html';
   if (resolveManhuazhijiaPreviewWork(source.catalogUrl, book.downloadUrl)) return 'manhuazhijia_html';
+  if (resolveZaimanhuaWorkId(source.catalogUrl, book)) return 'zaimanhua_api';
+  if (resolveGuazimanhuaWorkId(source.catalogUrl, book)) return 'guazimanhua_html';
+  if (resolveBzmangaWorkSlug(source.catalogUrl, book)) return 'bzmanga_html';
+  if (resolveKanmanWorkId(source.catalogUrl, book)) return 'kanman_api';
+  if (resolveRehanmanWorkId(source.catalogUrl, book)) return 'rehanman_html';
+  if (resolveJjmhwWorkId(source.catalogUrl, book)) return 'jjmhw_html';
+  if (resolveHentaiclapWorkId(source.catalogUrl, book)) return 'hentaiclap_html';
+  if (resolveWoimhWorkId(source.catalogUrl, book)) return 'woimh_html';
+  if (resolveGodaWorkSlug(source.catalogUrl, book)) return 'goda_html';
+  if (resolveManhuauoWorkId(source.catalogUrl, book)) return 'manhuauo_html';
+  if (resolveWmh1234WorkId(source.catalogUrl, book)) return 'wmh1234_html';
+  if (resolveWmanhuaWorkId(source.catalogUrl, book)) return 'wmanhua_html';
   if (
     catalog?.protocol === 'mangadex_v5' ||
     catalog?.protocol === 'peppercarrot_json' ||
     catalog?.protocol === 'comic_rss' ||
     catalog?.protocol === 'manwa_html' ||
     catalog?.protocol === 'kxmanhua_html' ||
+    catalog?.protocol === 'zaimanhua_api' ||
+    catalog?.protocol === 'guazimanhua_html' ||
+    catalog?.protocol === 'bzmanga_html' ||
+    catalog?.protocol === 'kanman_api' ||
+    catalog?.protocol === 'rehanman_html' ||
+    catalog?.protocol === 'jjmhw_html' ||
+    catalog?.protocol === 'hentaiclap_html' ||
+    catalog?.protocol === 'woimh_html' ||
+    catalog?.protocol === 'goda_html' ||
+    catalog?.protocol === 'manhuauo_html' ||
+    catalog?.protocol === 'wmh1234_html' ||
+    catalog?.protocol === 'wmanhua_html' ||
     catalog?.protocol === 'wordpress_comic'
   ) {
     return catalog.protocol;
@@ -986,6 +1113,372 @@ export async function fetchComicChapterPreviewList(
       hasMoreChapters,
       ...(hasMoreChapters ? { nextOffset } : {}),
     };
+  } else if (protocol === 'zaimanhua_api') {
+    const comicId = resolveZaimanhuaWorkId(source.catalogUrl, book);
+    if (!comicId) throw new Error('再漫画作品地址无效。');
+    const detailUrl = buildZaimanhuaDetailUrl(comicId);
+    const cachedDetail = params.forceRefresh ? null : getCachedRawFeed(detailUrl);
+    const detail = cachedDetail ?? await fetchTextWithTimeout({
+      url: detailUrl,
+      accept: 'application/json',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedDetail === null) setCachedRawFeed(detailUrl, detail);
+    const entries = parseZaimanhuaChapters(detail);
+    const chapters: ComicPreviewChapter[] = entries.slice(offset, offset + limit).map((entry, index) => ({
+      ...entry,
+      index: offset + index,
+      language: 'zh-CN',
+    }));
+    const nextOffset = offset + chapters.length;
+    const hasMoreChapters = nextOffset < entries.length;
+    result = {
+      chapters,
+      totalCount: entries.length,
+      isOnlineStream: true,
+      hasMoreChapters,
+      ...(hasMoreChapters ? { nextOffset } : {}),
+    };
+  } else if (protocol === 'guazimanhua_html') {
+    const comicId = resolveGuazimanhuaWorkId(source.catalogUrl, book);
+    if (!comicId) throw new Error('瓜子漫画作品地址无效。');
+    const detailUrl = buildGuazimanhuaWorkUrl(comicId);
+    const cachedDetail = params.forceRefresh ? null : getCachedRawFeed(detailUrl);
+    const detail = cachedDetail ?? await fetchTextWithTimeout({
+      url: detailUrl,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedDetail === null) setCachedRawFeed(detailUrl, detail);
+    const entries = parseGuazimanhuaChapters(detail);
+    const chapters: ComicPreviewChapter[] = entries.slice(offset, offset + limit).map((entry, index) => ({
+      ...entry,
+      index: offset + index,
+      language: 'zh-CN',
+    }));
+    const nextOffset = offset + chapters.length;
+    const hasMoreChapters = nextOffset < entries.length;
+    result = {
+      chapters,
+      totalCount: entries.length,
+      isOnlineStream: true,
+      hasMoreChapters,
+      ...(hasMoreChapters ? { nextOffset } : {}),
+    };
+  } else if (protocol === 'bzmanga_html') {
+    const slug = resolveBzmangaWorkSlug(source.catalogUrl, book);
+    if (!slug) throw new Error('包子漫画作品地址无效。');
+    const detailUrl = buildBzmangaWorkUrl(slug);
+    const cachedDetail = params.forceRefresh ? null : getCachedRawFeed(detailUrl);
+    const detail = cachedDetail ?? await fetchTextWithTimeout({
+      url: detailUrl,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedDetail === null) setCachedRawFeed(detailUrl, detail);
+    const entries = parseBzmangaChapters(detail, slug);
+    const chapters: ComicPreviewChapter[] = entries.slice(offset, offset + limit).map((entry, index) => ({
+      ...entry,
+      index: offset + index,
+      language: 'zh-CN',
+    }));
+    const nextOffset = offset + chapters.length;
+    const hasMoreChapters = nextOffset < entries.length;
+    result = {
+      chapters,
+      totalCount: entries.length,
+      isOnlineStream: true,
+      hasMoreChapters,
+      ...(hasMoreChapters ? { nextOffset } : {}),
+    };
+  } else if (protocol === 'kanman_api') {
+    const comicId = resolveKanmanWorkId(source.catalogUrl, book);
+    if (!comicId) throw new Error('看漫作品地址无效。');
+    const detailUrl = buildKanmanDetailUrl(comicId);
+    const cachedDetail = params.forceRefresh ? null : getCachedRawFeed(detailUrl);
+    const detail = cachedDetail ?? await fetchTextWithTimeout({
+      url: detailUrl,
+      accept: 'application/json',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedDetail === null) setCachedRawFeed(detailUrl, detail);
+    const entries = parseKanmanChapters(detail);
+    const chapters: ComicPreviewChapter[] = entries.slice(offset, offset + limit).map((entry, index) => ({
+      ...entry,
+      index: offset + index,
+      language: 'zh-CN',
+    }));
+    const nextOffset = offset + chapters.length;
+    const hasMoreChapters = nextOffset < entries.length;
+    result = {
+      chapters,
+      totalCount: entries.length,
+      isOnlineStream: true,
+      hasMoreChapters,
+      ...(hasMoreChapters ? { nextOffset } : {}),
+    };
+  } else if (protocol === 'rehanman_html') {
+    const workId = resolveRehanmanWorkId(source.catalogUrl, book);
+    if (!workId) throw new Error('Rehanman 作品地址无效。');
+    const detailUrl = buildRehanmanWorkUrl(workId);
+    const cachedDetail = params.forceRefresh ? null : getCachedRawFeed(detailUrl);
+    const detail = cachedDetail ?? await fetchTextWithTimeout({
+      url: detailUrl,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedDetail === null) setCachedRawFeed(detailUrl, detail);
+    const entries = parseRehanmanChapters(detail, workId);
+    const chapters: ComicPreviewChapter[] = entries.slice(offset, offset + limit).map((entry, index) => ({
+      ...entry,
+      index: offset + index,
+      language: 'zh-CN',
+    }));
+    const nextOffset = offset + chapters.length;
+    const hasMoreChapters = nextOffset < entries.length;
+    result = {
+      chapters,
+      totalCount: entries.length,
+      isOnlineStream: true,
+      hasMoreChapters,
+      ...(hasMoreChapters ? { nextOffset } : {}),
+    };
+  } else if (protocol === 'jjmhw_html') {
+    const workId = resolveJjmhwWorkId(source.catalogUrl, book);
+    if (!workId) throw new Error('漫小肆作品地址无效。');
+    const detailUrl = buildJjmhwWorkUrl(workId);
+    const cachedDetail = params.forceRefresh ? null : getCachedRawFeed(detailUrl);
+    const detail = cachedDetail ?? await fetchTextWithTimeout({
+      url: detailUrl,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedDetail === null) setCachedRawFeed(detailUrl, detail);
+    const entries = parseJjmhwChapters(detail);
+    const chapters: ComicPreviewChapter[] = entries.slice(offset, offset + limit).map((entry, index) => ({
+      ...entry,
+      index: offset + index,
+      language: 'zh',
+    }));
+    const nextOffset = offset + chapters.length;
+    const hasMoreChapters = nextOffset < entries.length;
+    result = {
+      chapters,
+      totalCount: entries.length,
+      isOnlineStream: true,
+      hasMoreChapters,
+      ...(hasMoreChapters ? { nextOffset } : {}),
+    };
+  } else if (protocol === 'hentaiclap_html') {
+    const workId = resolveHentaiclapWorkId(source.catalogUrl, book);
+    if (!workId) throw new Error('HentaiClap 作品地址无效。');
+    const detailUrl = buildHentaiclapWorkUrl(workId);
+    const cachedDetail = params.forceRefresh ? null : getCachedRawFeed(detailUrl);
+    const detail = cachedDetail ?? await fetchTextWithTimeout({
+      url: detailUrl,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedDetail === null) setCachedRawFeed(detailUrl, detail);
+    const entries = parseHentaiclapGalleryChapters(detail, workId);
+    const chapters: ComicPreviewChapter[] = entries.slice(offset, offset + limit).map((entry, index) => ({
+      ...entry,
+      index: offset + index,
+      language: 'zh',
+    }));
+    result = {
+      chapters,
+      totalCount: entries.length,
+      isOnlineStream: true,
+      hasMoreChapters: false,
+    };
+  } else if (protocol === 'woimh_html') {
+    const workId = resolveWoimhWorkId(source.catalogUrl, book);
+    if (!workId) throw new Error('我爱漫画作品地址无效。');
+    const detailUrl = buildWoimhWorkUrl(workId);
+    const cachedDetail = params.forceRefresh ? null : getCachedRawFeed(detailUrl);
+    const detail = cachedDetail ?? await fetchTextWithTimeout({
+      url: detailUrl,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedDetail === null) setCachedRawFeed(detailUrl, detail);
+    const entries = parseWoimhChapters(detail);
+    const chapters: ComicPreviewChapter[] = entries.slice(offset, offset + limit).map((entry, index) => ({
+      ...entry,
+      index: offset + index,
+      language: 'zh',
+    }));
+    const nextOffset = offset + chapters.length;
+    const hasMoreChapters = nextOffset < entries.length;
+    result = {
+      chapters,
+      totalCount: entries.length,
+      isOnlineStream: true,
+      hasMoreChapters,
+      ...(hasMoreChapters ? { nextOffset } : {}),
+    };
+  } else if (protocol === 'goda_html') {
+    const slug = resolveGodaWorkSlug(source.catalogUrl, book);
+    if (!slug) throw new Error('GoDa 漫画作品地址无效。');
+    const detailUrl = buildGodaWorkUrl(slug);
+    const cachedDetail = params.forceRefresh ? null : getCachedRawFeed(detailUrl);
+    const detail = cachedDetail ?? await fetchTextWithTimeout({
+      url: detailUrl,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedDetail === null) setCachedRawFeed(detailUrl, detail);
+    const mid = extractGodaMidFromDetail(detail);
+    if (!mid) throw new Error('该作品在 GoDa 漫画暂无可用章节目录或已下架。');
+    const apiUrl = buildGodaMangaApiUrl(mid);
+    const cachedApi = params.forceRefresh ? null : getCachedRawFeed(apiUrl);
+    const apiJson = cachedApi ?? await fetchTextWithTimeout({
+      url: apiUrl,
+      accept: 'application/json',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedApi === null) setCachedRawFeed(apiUrl, apiJson);
+    const entries = parseGodaChaptersJson(apiJson);
+    const chapters: ComicPreviewChapter[] = entries.slice(offset, offset + limit).map((entry, index) => ({
+      ...entry,
+      index: offset + index,
+      language: 'zh',
+    }));
+    const nextOffset = offset + chapters.length;
+    const hasMoreChapters = nextOffset < entries.length;
+    result = {
+      chapters,
+      totalCount: entries.length,
+      isOnlineStream: true,
+      hasMoreChapters,
+      ...(hasMoreChapters ? { nextOffset } : {}),
+    };
+  } else if (protocol === 'manhuauo_html') {
+    const workId = resolveManhuauoWorkId(source.catalogUrl, book);
+    if (!workId) throw new Error('喵趣漫画作品地址无效。');
+    const detailUrl = buildManhuauoWorkUrl(workId);
+    const cachedDetail = params.forceRefresh ? null : getCachedRawFeed(detailUrl);
+    const detail = cachedDetail ?? await fetchTextWithTimeout({
+      url: detailUrl,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedDetail === null) setCachedRawFeed(detailUrl, detail);
+    const entries = parseManhuauoChapters(detail, workId);
+    const chapters: ComicPreviewChapter[] = entries.slice(offset, offset + limit).map((entry, index) => ({
+      ...entry,
+      index: offset + index,
+      language: 'zh',
+    }));
+    const nextOffset = offset + chapters.length;
+    const hasMoreChapters = nextOffset < entries.length;
+    result = {
+      chapters,
+      totalCount: entries.length,
+      isOnlineStream: true,
+      hasMoreChapters,
+      ...(hasMoreChapters ? { nextOffset } : {}),
+    };
+  } else if (protocol === 'wmh1234_html') {
+    const workId = resolveWmh1234WorkId(source.catalogUrl, book);
+    if (!workId) throw new Error('漫画1234 作品地址无效。');
+    const detailUrl = buildWmh1234WorkUrl(workId);
+    const cachedDetail = params.forceRefresh ? null : getCachedRawFeed(detailUrl);
+    const detail = cachedDetail ?? await fetchTextWithTimeout({
+      url: detailUrl,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedDetail === null) setCachedRawFeed(detailUrl, detail);
+    const entries = parseWmh1234Chapters(detail, workId);
+    const chapters: ComicPreviewChapter[] = entries.slice(offset, offset + limit).map((entry, index) => ({
+      ...entry,
+      index: offset + index,
+      language: 'zh',
+    }));
+    const nextOffset = offset + chapters.length;
+    const hasMoreChapters = nextOffset < entries.length;
+    result = {
+      chapters,
+      totalCount: entries.length,
+      isOnlineStream: true,
+      hasMoreChapters,
+      ...(hasMoreChapters ? { nextOffset } : {}),
+    };
+  } else if (protocol === 'wmanhua_html') {
+    const workId = resolveWmanhuaWorkId(source.catalogUrl, book);
+    if (!workId) throw new Error('W漫画 作品地址无效。');
+    const apiUrl = buildWmanhuaChaptersApiUrl(workId);
+    const cacheKey = `wmanhua-chapters:${workId}`;
+    const cachedRaw = params.forceRefresh ? null : getCachedRawFeed(cacheKey);
+    let entries;
+    if (cachedRaw !== null) {
+      entries = cachedRaw.trim().startsWith('{')
+        ? parseWmanhuaChaptersJson(cachedRaw, workId)
+        : parseWmanhuaChaptersHtml(cachedRaw, workId);
+    } else {
+      try {
+        const json = await fetchTextWithTimeout({
+          url: apiUrl,
+          accept: 'application/json',
+          method: 'POST',
+          publicOnly: true,
+          signal: params.signal,
+          fetchImpl: params.fetchImpl,
+        });
+        entries = parseWmanhuaChaptersJson(json, workId);
+        setCachedRawFeed(cacheKey, json);
+      } catch {
+        const detailHtml = await fetchTextWithTimeout({
+          url: buildWmanhuaWorkUrl(workId),
+          accept: 'text/html',
+          publicOnly: true,
+          signal: params.signal,
+          fetchImpl: params.fetchImpl,
+        });
+        entries = parseWmanhuaChaptersHtml(detailHtml, workId);
+        setCachedRawFeed(cacheKey, detailHtml);
+      }
+    }
+    const chapters: ComicPreviewChapter[] = entries.slice(offset, offset + limit).map((entry, index) => ({
+      ...entry,
+      index: offset + index,
+      language: 'zh',
+    }));
+    const nextOffset = offset + chapters.length;
+    const hasMoreChapters = nextOffset < entries.length;
+    result = {
+      chapters,
+      totalCount: entries.length,
+      isOnlineStream: true,
+      hasMoreChapters,
+      ...(hasMoreChapters ? { nextOffset } : {}),
+    };
   } else if (protocol === 'kxmanhua_html') {
     const work = resolveKxManhuaWork(source.catalogUrl, book);
     if (!work) throw new Error('开心看漫画作品地址无效。');
@@ -1227,6 +1720,248 @@ export async function resolveOnlineComicChapterPages(
     }
     setCachedPages(cacheKey, allPages);
     return clonePageRefs(allPages);
+  }
+
+  if (protocol === 'zaimanhua_api') {
+    const comicId = resolveZaimanhuaWorkId(params.source.catalogUrl, params.book);
+    if (!comicId) throw new Error('再漫画作品地址无效。');
+    const url = buildZaimanhuaChapterUrl(comicId, params.chapter.id);
+    const cachedText = params.forceRefresh ? null : getCachedRawFeed(url);
+    const rawText = cachedText ?? await fetchTextWithTimeout({
+      url,
+      accept: 'application/json',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedText === null) setCachedRawFeed(url, rawText);
+    const pages = parseZaimanhuaChapterPages(rawText);
+    setCachedPages(cacheKey, pages);
+    return clonePageRefs(pages);
+  }
+
+  if (protocol === 'guazimanhua_html') {
+    const comicId = resolveGuazimanhuaWorkId(params.source.catalogUrl, params.book);
+    if (!comicId) throw new Error('瓜子漫画作品地址无效。');
+    const url = buildGuazimanhuaChapterUrl(params.chapter.id);
+    const cachedHtml = params.forceRefresh ? null : getCachedRawFeed(url);
+    const html = cachedHtml ?? await fetchTextWithTimeout({
+      url,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedHtml === null) setCachedRawFeed(url, html);
+    const pages = parseGuazimanhuaChapterPages(html);
+    setCachedPages(cacheKey, pages);
+    return clonePageRefs(pages);
+  }
+
+  if (protocol === 'bzmanga_html') {
+    const slug = resolveBzmangaWorkSlug(params.source.catalogUrl, params.book);
+    if (!slug) throw new Error('包子漫画作品地址无效。');
+    const url = buildBzmangaChapterUrl(slug, params.chapter.id);
+    const cachedHtml = params.forceRefresh ? null : getCachedRawFeed(url);
+    const html = cachedHtml ?? await fetchTextWithTimeout({
+      url,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedHtml === null) setCachedRawFeed(url, html);
+    const pages = parseBzmangaChapterPages(html, slug);
+    setCachedPages(cacheKey, pages);
+    return clonePageRefs(pages);
+  }
+
+  if (protocol === 'kanman_api') {
+    const comicId = resolveKanmanWorkId(params.source.catalogUrl, params.book);
+    if (!comicId) throw new Error('看漫作品地址无效。');
+    const detailUrl = buildKanmanDetailUrl(comicId);
+    const cachedDetail = params.forceRefresh ? null : getCachedRawFeed(detailUrl);
+    const detail = cachedDetail ?? await fetchTextWithTimeout({
+      url: detailUrl,
+      accept: 'application/json',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedDetail === null) setCachedRawFeed(detailUrl, detail);
+    const pages = parseKanmanChapterPages(detail, params.chapter.id);
+    setCachedPages(cacheKey, pages);
+    return clonePageRefs(pages);
+  }
+
+  if (protocol === 'rehanman_html') {
+    const workId = resolveRehanmanWorkId(params.source.catalogUrl, params.book);
+    if (!workId) throw new Error('Rehanman 作品地址无效。');
+    const url = buildRehanmanChapterUrl(workId, params.chapter.id);
+    const cachedHtml = params.forceRefresh ? null : getCachedRawFeed(url);
+    const html = cachedHtml ?? await fetchTextWithTimeout({
+      url,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedHtml === null) setCachedRawFeed(url, html);
+    const pages = parseRehanmanChapterPages(html, workId);
+    setCachedPages(cacheKey, pages);
+    return clonePageRefs(pages);
+  }
+
+  if (protocol === 'jjmhw_html') {
+    const workId = resolveJjmhwWorkId(params.source.catalogUrl, params.book);
+    if (!workId) throw new Error('漫小肆作品地址无效。');
+    const url = buildJjmhwChapterUrl(params.chapter.id);
+    const cachedHtml = params.forceRefresh ? null : getCachedRawFeed(url);
+    const html = cachedHtml ?? await fetchTextWithTimeout({
+      url,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedHtml === null) setCachedRawFeed(url, html);
+    const pages = parseJjmhwChapterPages(html);
+    setCachedPages(cacheKey, pages);
+    return clonePageRefs(pages);
+  }
+
+  if (protocol === 'hentaiclap_html') {
+    const workId = resolveHentaiclapWorkId(params.source.catalogUrl, params.book);
+    if (!workId) throw new Error('HentaiClap 作品地址无效。');
+    const url = buildHentaiclapReaderUrl(workId);
+    const cachedHtml = params.forceRefresh ? null : getCachedRawFeed(url);
+    const html = cachedHtml ?? await fetchTextWithTimeout({
+      url,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedHtml === null) setCachedRawFeed(url, html);
+    const pages = parseHentaiclapReaderPages(html);
+    setCachedPages(cacheKey, pages);
+    return clonePageRefs(pages);
+  }
+
+  if (protocol === 'woimh_html') {
+    const workId = resolveWoimhWorkId(params.source.catalogUrl, params.book);
+    if (!workId) throw new Error('我爱漫画作品地址无效。');
+    const url = buildWoimhChapterUrl(params.chapter.id);
+    const cachedHtml = params.forceRefresh ? null : getCachedRawFeed(url);
+    const html = cachedHtml ?? await fetchTextWithTimeout({
+      url,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedHtml === null) setCachedRawFeed(url, html);
+    const pages = parseWoimhChapterPages(html, workId);
+    setCachedPages(cacheKey, pages);
+    return clonePageRefs(pages);
+  }
+
+  if (protocol === 'goda_html') {
+    const slug = resolveGodaWorkSlug(params.source.catalogUrl, params.book);
+    if (!slug) throw new Error('GoDa 漫画作品地址无效。');
+    const detailUrl = buildGodaWorkUrl(slug);
+    const cachedDetail = params.forceRefresh ? null : getCachedRawFeed(detailUrl);
+    const detail = cachedDetail ?? await fetchTextWithTimeout({
+      url: detailUrl,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedDetail === null) setCachedRawFeed(detailUrl, detail);
+    const mid = extractGodaMidFromDetail(detail);
+    if (!mid) throw new Error('该作品在 GoDa 漫画暂无可用章节目录或已下架。');
+    const url = buildGodaChapterApiUrl(mid, params.chapter.id);
+    const cachedJson = params.forceRefresh ? null : getCachedRawFeed(url);
+    const json = cachedJson ?? await fetchTextWithTimeout({
+      url,
+      accept: 'application/json',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedJson === null) setCachedRawFeed(url, json);
+    const pages = parseGodaChapterPagesJson(json);
+    setCachedPages(cacheKey, pages);
+    return clonePageRefs(pages);
+  }
+
+  if (protocol === 'manhuauo_html') {
+    const workId = resolveManhuauoWorkId(params.source.catalogUrl, params.book);
+    if (!workId) throw new Error('喵趣漫画作品地址无效。');
+    const url = buildManhuauoChapterUrl(params.chapter.id);
+    const cachedHtml = params.forceRefresh ? null : getCachedRawFeed(url);
+    const html = cachedHtml ?? await fetchTextWithTimeout({
+      url,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedHtml === null) setCachedRawFeed(url, html);
+    const pages = parseManhuauoChapterPages(html);
+    setCachedPages(cacheKey, pages);
+    return clonePageRefs(pages);
+  }
+
+  if (protocol === 'wmh1234_html') {
+    const workId = resolveWmh1234WorkId(params.source.catalogUrl, params.book);
+    if (!workId) throw new Error('漫画1234 作品地址无效。');
+    const url = buildWmh1234ChapterUrl(workId, params.chapter.id);
+    const cachedHtml = params.forceRefresh ? null : getCachedRawFeed(url);
+    const interstitial = cachedHtml ?? await fetchTextWithTimeout({
+      url,
+      accept: 'text/html',
+      publicOnly: true,
+      redirect: 'follow',
+      validateFinalUrl: isWmh1234PublicPageUrl,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedHtml === null) setCachedRawFeed(url, interstitial);
+    const readerUrl = parseWmh1234ReaderRedirectUrl(interstitial);
+    const readerHtml = readerUrl
+      ? await fetchTextWithTimeout({
+          url: readerUrl,
+          accept: 'text/html',
+          publicOnly: true,
+          redirect: 'follow',
+          validateFinalUrl: isWmh1234PublicPageUrl,
+          signal: params.signal,
+          fetchImpl: params.fetchImpl,
+        })
+      : interstitial;
+    const pages = parseWmh1234ChapterPages(readerHtml);
+    setCachedPages(cacheKey, pages);
+    return clonePageRefs(pages);
+  }
+
+  if (protocol === 'wmanhua_html') {
+    const workId = resolveWmanhuaWorkId(params.source.catalogUrl, params.book);
+    if (!workId) throw new Error('W漫画 作品地址无效。');
+    const url = buildWmanhuaChapterUrl(workId, params.chapter.id);
+    const cachedHtml = params.forceRefresh ? null : getCachedRawFeed(url);
+    const html = cachedHtml ?? await fetchTextWithTimeout({
+      url,
+      accept: 'text/html',
+      publicOnly: true,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (cachedHtml === null) setCachedRawFeed(url, html);
+    const pages = parseWmanhuaChapterPages(html);
+    setCachedPages(cacheKey, pages);
+    return clonePageRefs(pages);
   }
 
   if (protocol === 'kxmanhua_html') {

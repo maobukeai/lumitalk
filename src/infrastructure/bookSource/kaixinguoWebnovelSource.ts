@@ -192,6 +192,7 @@ function resolveFetchUrl(url: URL): string {
 
 export const kaixinguoWebnovelSource = {
   label: '开心果小说',
+  supportsChapterContinuation: true,
   searchUrlTemplate: KAIXINGUO_SEARCH_URL_TEMPLATE,
   resolveFetchUrl,
   matchesCatalogUrl,

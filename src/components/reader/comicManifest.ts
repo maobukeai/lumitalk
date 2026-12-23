@@ -766,7 +766,7 @@ export function resolveComicImageUrlForWeb(
     const target = new URL(trimmed);
     const needsProxy =
       options?.forceProxy === true ||
-      /(?:^|\.)(?:mangadex\.(?:org|network)|wol\.moe|unglue\.it|17k\.com|deqixs\.com|litmemo\.com|yuanqinovel\.com|kxgxs\.com|zaobook\.com|dsltools\.net|bqquge\.org|shuhaige\.net|jiuxiaozw\.com|miaodong\.cc|177picyy\.com|imh99\.top)$/i.test(target.hostname);
+      /(?:^|\.)(?:mangadex\.(?:org|network)|wol\.moe|unglue\.it|17k\.com|deqixs\.com|deqitxt\.com|sjks88\.com|fanqianxs\.com|ranwena\.com|linovel\.net|qingrenyouxi\.com|yuwangshe\.one|haitangwx\.com|litmemo\.com|yuanqinovel\.com|kxgxs\.com|zaobook\.com|dsltools\.net|bqquge\.org|shuhaige\.net|jiuxiaozw\.com|miaodong\.cc|177picyy\.com|imh99\.top|rehanman\.com|jjmhw\.cc|hentaiclap\.com|woimh\.com|tu\.petatt\.cn|baozimh\.org|v2\.apikk\.top|6wm\.top|manhuauo\.com|wmh1234\.wszwhg\.net|image4\.wmanhua\.com|manhuaku\.com\.cn|guazicdn\.com|yqmh\.com|kgbook\.com|txt80\.cc|txt80\.com|luoxia123\.com|gushiwen\.cn|libgen\.gl|libgen\.bz|archive\.org|shencou\.net|wowenku\.com|trxs\.cc|qbtr\.cc|esjzone\.cc|p\.sda1\.dev|blxsw\.cc|dmxs\.org|cool18\.com|quanben\.io|img\.c0m\.io|wanwx\.com|bixiange\.top|dawenxue\.net|dephui\.com|alicesw\.homes|diyibanzhu\.me|roushuwu\.com|xbookcn\.net|sanjiusw\.com|rucedu\.net|bxetv\.com|ssdzgj\.com|bqg6\.com|txt808\.cc|txt8080\.com|8080txt\.com|txt8080\.cc|xuges\.com|bookstack\.cn)$/i.test(target.hostname);
     if (needsProxy && target.origin !== window.location.origin) {
       return `${window.location.origin}/__dev_opds_proxy?url=${encodeURIComponent(trimmed)}`;
     }

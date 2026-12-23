@@ -9,6 +9,7 @@ const CHAPTER_PATH = /^\/chapter\/(\d{1,12})\/?$/;
 const PAGE_LIMIT = 100;
 
 export const MANWA_ADULT_CATALOG_URL = `${MANWA_ORIGIN}/booklist?page=1&gender=1&sort=-1`;
+export const MANWA_SEARCH_URL_TEMPLATE = `${MANWA_ORIGIN}/search?keyword={searchTerms}&page=1`;
 export const MANWA_IMAGE_TRANSFORM = 'manwa_aes128_cbc' as const;
 
 export interface ManwaChapterRef {
@@ -143,7 +144,8 @@ export function parseManwaAdultCatalog(html: string, requestedUrl: URL): BookSou
     });
   }
 
-  if (!books.size) throw new Error('漫蛙没有返回成人中文漫画目录，请稍后重试。');
+  const isSearch = requestedUrl.pathname === '/search';
+  if (!books.size && !isSearch) throw new Error('漫蛙没有返回成人中文漫画目录，请稍后重试。');
   const pageUrl = new URL(requestedUrl.href);
   pageUrl.searchParams.set('page', String(page + 1));
   if (!nextPageUrl && /下一页/.test(html)) nextPageUrl = pageUrl.href;
@@ -155,7 +157,7 @@ export function parseManwaAdultCatalog(html: string, requestedUrl: URL): BookSou
     basePath: './',
     categories: [CATEGORY],
     books: [...books.values()],
-    searchUrlTemplate: `${MANWA_ORIGIN}/search?keyword={searchTerms}&page=1`,
+    searchUrlTemplate: MANWA_SEARCH_URL_TEMPLATE,
     ...(nextPageUrl ? { nextPageUrl } : {}),
   };
 }

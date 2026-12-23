@@ -846,6 +846,23 @@ function waitRetryDelay(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+export function decodeNovelHtmlBytes(bytes: Uint8Array, contentType?: string | null): string {
+  const utf8 = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  const metaSample = utf8.slice(0, 1200);
+  const declaresGb =
+    /charset\s*=\s*["']?(?:gbk|gb2312|gb18030)/i.test(contentType ?? '') ||
+    /<meta\b[^>]*\bcharset\s*=\s*["']?(?:gbk|gb2312|gb18030)/i.test(metaSample) ||
+    /<meta\b[^>]*content=["'][^"']*charset\s*=\s*(?:gbk|gb2312|gb18030)/i.test(metaSample);
+  if (declaresGb) {
+    try {
+      return new TextDecoder('gb18030', { fatal: false }).decode(bytes);
+    } catch {
+      // 运行环境不支持 gb18030 时保留 UTF-8 解码结果
+    }
+  }
+  return utf8;
+}
+
 async function fetchHtmlPage(
   url: string,
   fetchImpl: MainlandNovelFetchLike,
@@ -873,6 +890,11 @@ async function fetchHtmlPage(
       throw error;
     }
     if (response.ok) {
+      if (typeof response.arrayBuffer === 'function') {
+        const buf = await response.arrayBuffer();
+        const ct = typeof response.headers?.get === 'function' ? response.headers.get('content-type') : null;
+        return decodeNovelHtmlBytes(new Uint8Array(buf), ct);
+      }
       return await response.text();
     }
     lastStatus = response.status;
@@ -949,29 +971,39 @@ export async function fetchMainlandNovelFullDirectory(
 ): Promise<MainlandNovelFullDirectory> {
   const parsed = new URL(params.url);
   parsed.searchParams.delete('lumitalk_preview');
-  if (parsed.search) throw new Error('小说作品地址包含多余的查询参数。');
-  const bookUrl = new URL(`${parsed.origin}${parsed.pathname}`);
-  const publicSource = getPublicWebnovelBookSource(bookUrl);
+  const publicSource = getPublicWebnovelBookSource(parsed);
   if (!publicSource) throw new Error('该来源暂不支持预取完整目录。');
+  if (parsed.search && !publicSource.preservesBookQuery) throw new Error('小说作品地址包含多余的查询参数。');
+  const bookUrl = publicSource.preservesBookQuery ? new URL(parsed.href) : new URL(`${parsed.origin}${parsed.pathname}`);
   const cleanUrl = bookUrl.href;
 
   const bookHtml = await fetchHtmlPage(cleanUrl, params.fetchImpl, params.signal, true);
-  const first = publicSource.parseBook(bookHtml, bookUrl);
+  const first = publicSource.fetchBookDirectory
+    ? await publicSource.fetchBookDirectory(bookUrl, bookHtml, params.fetchImpl, params.signal)
+    : publicSource.parseBook(bookHtml, bookUrl);
   let totalChapters = first.totalChapters;
   let firstChapters: MainlandNovelChapterRef[] = [...first.chapters];
   const firstOffset = first.chapterOffset ?? 0;
 
-  // 目录在独立「卷目录」地址里的来源（如 LitMemo / 九霄）：先取一次该目录页。
+  let directoryState = first;
+  // 目录在独立「卷目录」地址里的来源（如 LitMemo / 九霄 / 海棠文学）：先取一次该目录页。
   if (first.chapterCatalogUrl && firstChapters.length === 0) {
     const chapterCatalog = new URL(first.chapterCatalogUrl);
     if (chapterCatalog.origin !== parsed.origin || chapterCatalog.search ||
-      chapterCatalog.href === cleanUrl || !publicSource.matchesBookUrl(chapterCatalog)) {
+      chapterCatalog.href === cleanUrl ||
+      !(publicSource.matchesBookUrl(chapterCatalog) || publicSource.matchesChapterCatalogPageUrl?.(chapterCatalog, bookUrl))) {
       throw new Error('小说来源返回了无效的章节目录地址。');
     }
     const chapterListHtml = await fetchHtmlPage(chapterCatalog.href, params.fetchImpl, params.signal, true);
     const directory = publicSource.parseBook(chapterListHtml, chapterCatalog);
     firstChapters = [...directory.chapters];
     totalChapters = directory.totalChapters ?? totalChapters;
+    directoryState = {
+      ...first,
+      ...directory,
+      title: first.title || directory.title,
+      author: first.author || directory.author,
+    };
   }
 
   let chapters: MainlandNovelChapterRef[] = firstChapters;
@@ -986,8 +1018,8 @@ export async function fetchMainlandNovelFullDirectory(
       return publicSource.parseBook(pageHtml, pageUrl);
     };
 
-    if (totalChapters === undefined && first.lastChapterCatalogUrl) {
-      lastPage = await fetchCatalogPage(new URL(first.lastChapterCatalogUrl));
+    if (totalChapters === undefined && directoryState.lastChapterCatalogUrl) {
+      lastPage = await fetchCatalogPage(new URL(directoryState.lastChapterCatalogUrl));
       if (lastPage.totalChapters === undefined || !lastPage.chapters.length) {
         throw new Error('小说来源未返回完整的末页章节目录。');
       }
@@ -1015,9 +1047,9 @@ export async function fetchMainlandNovelFullDirectory(
     });
 
     const pageResults = await runPool(pageStarts, DIRECTORY_PAGE_CONCURRENCY, async (start) => {
-      const pageUrl = publicSource.resolveChapterCatalogPageUrl?.(bookUrl, start, first);
+      const pageUrl = publicSource.resolveChapterCatalogPageUrl?.(bookUrl, start, directoryState);
       if (!pageUrl) throw new Error('小说来源返回了无效的章节目录分页。');
-      const page = lastPage && pageUrl.href === first.lastChapterCatalogUrl
+      const page = lastPage && pageUrl.href === directoryState.lastChapterCatalogUrl
         ? lastPage
         : await fetchCatalogPage(pageUrl);
       if (page.totalChapters !== undefined && page.totalChapters !== declaredTotalChapters) {
@@ -1133,8 +1165,10 @@ export async function downloadMainlandNovelChapterBatch(
     throw new Error('不支持的国内小说地址。');
   }
 
-  // 去除本地试读标记再请求源站，保证代理白名单严格无多余 query
-  const cleanUrl = `${parsed.origin}${parsed.pathname}`;
+  // 仅去除本地试读标记再请求源站，保留源站自身必要 query（如 forum threadview 的 tid）
+  const cleanUrlObj = new URL(parsed.href);
+  cleanUrlObj.searchParams.delete('lumitalk_preview');
+  const cleanUrl = cleanUrlObj.href;
 
   let bookInfo: {
     title: string;
@@ -1186,17 +1220,27 @@ export async function downloadMainlandNovelChapterBatch(
       sourceLabel = '得奇小说网';
       parseBody = parseDeqixsChapterBody;
     } else if (publicSource) {
-      const book = publicSource.parseBook(listHtml, new URL(cleanUrl));
+      const bookUrl = new URL(cleanUrl);
+      let book = publicSource.fetchBookDirectory
+        ? await publicSource.fetchBookDirectory(bookUrl, listHtml, params.fetchImpl, params.signal)
+        : publicSource.parseBook(listHtml, bookUrl);
       bookInfo = book;
       if (book.chapterCatalogUrl) {
         const chapterCatalog = new URL(book.chapterCatalogUrl);
         if (chapterCatalog.origin !== parsed.origin || chapterCatalog.search ||
-          chapterCatalog.href === cleanUrl || !publicSource.matchesBookUrl(chapterCatalog)) {
+          chapterCatalog.href === cleanUrl ||
+          !(publicSource.matchesBookUrl(chapterCatalog) || publicSource.matchesChapterCatalogPageUrl?.(chapterCatalog, bookUrl))) {
           throw new Error('小说来源返回了无效的章节目录地址。');
         }
         const chapterListHtml = await fetchHtmlPage(chapterCatalog.href, params.fetchImpl, params.signal, true);
         const directory = publicSource.parseBook(chapterListHtml, chapterCatalog);
-        bookInfo = { ...book, chapters: directory.chapters, totalChapters: directory.totalChapters };
+        book = {
+          ...book,
+          ...directory,
+          title: book.title || directory.title,
+          author: book.author || directory.author,
+        };
+        bookInfo = book;
       }
       if (publicSource.resolveChapterCatalogPageUrl &&
           (bookInfo.totalChapters !== undefined || book.lastChapterCatalogUrl)) {

@@ -5222,6 +5222,13 @@ export default function SettingsScreen(): React.JSX.Element {
                       <Text style={styles.marketRowTitle} numberOfLines={1}>
                         {preset.label}
                       </Text>
+                      {(preset.scaleLabel || preset.dailyUpdateLabel) ? (
+                        <View style={styles.pineTinyTag}>
+                          <Text style={styles.pineTinyTagText} numberOfLines={1}>
+                            {[preset.scaleLabel, preset.dailyUpdateLabel].filter(Boolean).join(' · ')}
+                          </Text>
+                        </View>
+                      ) : null}
                       {preset.bookQuality === 'premium' ? (
                         <PremiumSourceBadge sparkle={marketSparkleId &&
                           (preset.id === marketSparkleId || presetCategoryFilter === 'book_adult')

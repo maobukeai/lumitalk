@@ -22,6 +22,10 @@ import { useAppStore } from '../../state/useAppStore';
 import { useResponsiveLayout } from '../ScreenShell';
 import { VideoPlayer, type VideoPlayerDisplayControls } from './VideoPlayer';
 import {
+  isHuangguoPlaybackPlaceholder,
+  resolveHuangguoPlaybackUrl,
+} from '../../infrastructure/video/huangguoDramaSource';
+import {
   VideoPlayerOverlay,
   formatVideoTime,
   type PlayerPane,
@@ -287,6 +291,42 @@ function ViewingSession({
   const episodes = activeLine?.episodes ?? [];
   const activeEpisodeIndex = episodes.findIndex((ep) => ep.id === selectedEpisodeId);
   const activeEpisode = episodes[activeEpisodeIndex];
+  const needsDynamicResolve = Boolean(
+    activeEpisode && isHuangguoPlaybackPlaceholder(activeEpisode.url)
+  );
+  const [resolvedPlayState, setResolvedPlayState] = useState<{ key: string; url: string | null; error: string | null }>({
+    key: '',
+    url: null,
+    error: null,
+  });
+  useEffect(() => {
+    if (!activeEpisode || !needsDynamicResolve) return;
+    let cancelled = false;
+    const reqKey = activeEpisode.url;
+    setResolvedPlayState({ key: reqKey, url: null, error: null });
+    void resolveHuangguoPlaybackUrl(reqKey)
+      .then((realUrl) => {
+        if (!cancelled) setResolvedPlayState({ key: reqKey, url: realUrl, error: null });
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setResolvedPlayState({
+            key: reqKey,
+            url: null,
+            error: err instanceof Error ? err.message : '黄果短剧播放地址解析失败。',
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeEpisode, needsDynamicResolve]);
+  const effectiveMediaUrl = needsDynamicResolve
+    ? (resolvedPlayState.key === activeEpisode?.url ? resolvedPlayState.url : null)
+    : (activeEpisode?.url ?? null);
+  const resolveError = needsDynamicResolve && resolvedPlayState.key === activeEpisode?.url
+    ? resolvedPlayState.error
+    : null;
   const playbackKey = JSON.stringify([selectedLineId, selectedEpisodeId]);
   playbackKeyRef.current = playbackKey;
   const hasEpisodes = !isLive && episodes.length > 1;
@@ -1038,6 +1078,7 @@ function ViewingSession({
                     >
                       <View style={[styles.canvas, expandedCanvas]}>
                         {activeEpisode && activeLine ? (
+                          effectiveMediaUrl ? (
                           <>
                             <FrostedBlurTarget
                               targetRef={stageBlurTargetRef}
@@ -1046,8 +1087,8 @@ function ViewingSession({
                               <VideoPlayer
                                 key={playbackKey}
                                 integratedControls
-                                mediaUrl={activeEpisode.url}
-                                enforceHd={enforceHd}
+                                mediaUrl={effectiveMediaUrl}
+                                enforceHd={needsDynamicResolve ? false : enforceHd}
                                 type={activeEpisode.contentType}
                                 title={caption}
                                 posterUrl={video.posterUrl}
@@ -1146,6 +1187,13 @@ function ViewingSession({
                               </VideoPlayerOverlay>
                             </FrostedBlurTargetContext.Provider>
                           </>
+                          ) : (
+                            <View style={styles.emptyStage}>
+                              <Text style={styles.emptyStageText}>
+                                {resolveError ?? '正在加载剧集…'}
+                              </Text>
+                            </View>
+                          )
                         ) : (
                           <Pressable
                             accessibilityRole="button"

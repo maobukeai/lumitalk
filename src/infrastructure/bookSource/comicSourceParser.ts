@@ -133,6 +133,19 @@ export function enhanceMangaDexCatalogUrl(rawUrl: string): string {
   }
 }
 
+export function buildMangaDexSearchUrlTemplate(catalogUrl: string): string | undefined {
+  if (!isMangaDexApiUrl(catalogUrl)) return undefined;
+  try {
+    const parsed = new URL(enhanceMangaDexCatalogUrl(catalogUrl));
+    if (!/^\/manga\/?$/i.test(parsed.pathname)) return undefined;
+    parsed.searchParams.delete('offset');
+    parsed.searchParams.set('title', 'LUMITALK_SEARCH_SLOT');
+    return parsed.toString().replace('LUMITALK_SEARCH_SLOT', '{searchTerms}');
+  } catch {
+    return undefined;
+  }
+}
+
 export function looksLikeMangaDexMangaCollection(rawJson: unknown): boolean {
   if (!rawJson || typeof rawJson !== 'object' || Array.isArray(rawJson)) {
     return false;
@@ -367,12 +380,7 @@ export function parseMangaDexCatalog(
     nextPageUrl = nextUrl.toString();
   }
 
-  const searchUrlObj = new URL(parsedUrl.toString());
-  searchUrlObj.searchParams.delete('offset');
-  searchUrlObj.searchParams.set('title', 'LUMITALK_SEARCH_SLOT');
-  const searchUrlTemplate = searchUrlObj
-    .toString()
-    .replace('LUMITALK_SEARCH_SLOT', '{searchTerms}');
+  const searchUrlTemplate = buildMangaDexSearchUrlTemplate(parsedUrl.toString());
 
   return {
     schemaVersion: 1,

@@ -692,7 +692,7 @@ describe('OPDS 1.2 / 2.0 第三方书源支持与安全隔离', () => {
     for (const { key } of MEDIA_KIND_TABS) {
       const presets = ALL_CURATED_SOURCE_PRESETS.filter((preset) => preset.mediaKind === key);
       expect(groupCuratedPresets(presets)).toHaveLength(
-        key === 'book' ? 8 : key === 'drama' ? 3 : 5
+        key === 'book' ? 8 : key === 'video' ? 6 : key === 'drama' ? 4 : 5
       );
       const offered = getCuratedPresetsByMediaKind(key);
       expect(new Set(offered)).toEqual(new Set(presets.filter((preset) =>
@@ -707,24 +707,36 @@ describe('OPDS 1.2 / 2.0 第三方书源支持与安全隔离', () => {
         .every((preset) => preset.videoQuality === 'hd' || preset.videoQuality === 'premium')).toBe(true);
     }
     expect(groupCuratedPresets(getCuratedPresetsByMediaKind('book')).map((group) => group.categoryLabel))
-      .toEqual(['图书源', '热门网文', '轻小说', '综合书库']);
+      .toEqual(['图书源', '热门网文', '轻小说', '综合书库', '成人 18+']);
     expect(groupCuratedPresets(getCuratedPresetsByMediaKind('comic')).map((group) => group.categoryLabel))
       .toEqual(['国漫直读', '连载与完结', '条漫与短篇', '成人 18+']);
     expect(groupCuratedPresets(getCuratedPresetsByMediaKind('video')).map((group) => group.categoryLabel))
-      .toEqual(['国漫', '电影剧集', '直播频道', '成人 18+']);
+      .toEqual(['国漫', '日漫', '电影剧集', '直播频道', '成人 18+']);
     expect(groupCuratedPresets(getCuratedPresetsByMediaKind('drama')).map((group) => group.categoryLabel))
-      .toEqual(['热门短剧', '漫剧 · AI 漫剧']);
+      .toEqual(['热门短剧', '漫剧 · AI 漫剧', '短剧 18+']);
     expect(getCuratedPresetsByMediaKind('comic').map((preset) => preset.id))
       .toEqual([
-        'manhuazhijia-guoman',
+        'zaimanhua-guoman',
+        'bzmanga-guoman',
+        'guazimanhua-guoman',
+        'kanman-guoman',
+        'wmh1234-guoman',
+        'wmanhua-guoman',
         'manhuaku-zh-serials',
-        'mihoyo-bh3-official-comics',
         'mangadex-zh-library',
+        'woimh-serial-cn',
+        'goda-serial-cn',
         'peppercarrot-open-comic',
+        'manhuauo-webstrip-cn',
         'mangadex-zh-adult',
+        '177-comic-18-cn',
+        'kxmanhua-18-cn',
+        'rehanman-18-cn',
+        'jjmhw-18-cn',
+        'hentaiclap-18-sm',
       ]);
     expect(getComicQuickStartPresets().map((preset) => preset.id))
-      .toEqual(['manhuazhijia-guoman', 'manhuaku-zh-serials']);
+      .toEqual(['zaimanhua-guoman', 'bzmanga-guoman']);
     expect(getCuratedPresetsByMediaKind('comic').some((preset) => preset.id === 'mixflavor-zh-rss')).toBe(false);
     for (const preset of CURATED_COMIC_SOURCE_PRESETS.filter((item) => item.id.startsWith('mangadex-'))) {
       const ratings = new URL(preset.catalogUrl).searchParams.getAll('contentRating[]');
@@ -785,7 +797,14 @@ describe('OPDS 1.2 / 2.0 第三方书源支持与安全隔离', () => {
   it('keeps only ready simplified-Chinese adult comic catalogs in the market', () => {
     const offered = getCuratedPresetsByMediaKind('comic');
     const adult = offered.filter((preset) => preset.categoryId === 'comic_adult');
-    expect(adult.map((preset) => preset.id)).toEqual(['mangadex-zh-adult']);
+    expect(adult.map((preset) => preset.id)).toEqual([
+      'mangadex-zh-adult',
+      '177-comic-18-cn',
+      'kxmanhua-18-cn',
+      'rehanman-18-cn',
+      'jjmhw-18-cn',
+      'hentaiclap-18-sm',
+    ]);
     for (const preset of adult) {
       expect(preset).toMatchObject({
         categoryId: 'comic_adult',
@@ -793,9 +812,11 @@ describe('OPDS 1.2 / 2.0 第三方书源支持与安全隔离', () => {
         language: 'zh',
         adapterStatus: 'ready',
       });
-      const url = new URL(preset.catalogUrl);
-      expect(url.searchParams.getAll('availableTranslatedLanguage[]')).toContain('zh');
-      expect(url.searchParams.getAll('availableTranslatedLanguage[]')).not.toContain('zh-hk');
+      if (preset.id === 'mangadex-zh-adult') {
+        const url = new URL(preset.catalogUrl);
+        expect(url.searchParams.getAll('availableTranslatedLanguage[]')).toContain('zh');
+        expect(url.searchParams.getAll('availableTranslatedLanguage[]')).not.toContain('zh-hk');
+      }
       expect(isAdultCuratedSource(preset)).toBe(true);
       expect(isUnavailableCuratedSource(preset)).toBe(false);
     }
@@ -849,8 +870,9 @@ describe('OPDS 1.2 / 2.0 第三方书源支持与安全隔离', () => {
       expect(getCuratedPresetsByMediaKind('book')).not.toContain(preset);
     }
     for (const query of ['18禁', '１８＋', '成人']) {
-      expect(getCuratedPresetsByMediaKind('book').filter((preset) => matchesCuratedSourceQuery(preset, query)))
-        .toEqual([]);
+      const matched = getCuratedPresetsByMediaKind('book').filter((preset) => matchesCuratedSourceQuery(preset, query));
+      expect(matched.length).toBeGreaterThanOrEqual(3);
+      expect(matched.every((preset) => preset.categoryId === 'book_adult' && preset.adult === true)).toBe(true);
     }
   });
 

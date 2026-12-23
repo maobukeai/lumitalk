@@ -86,7 +86,9 @@ export function VideoSpotlight({ video, drama, compact, onPlay }: { video: MacCm
       <View style={styles.spotlightCopy}>
         <View style={styles.spotlightKicker}>
           <View style={styles.spotlightDot} />
-          <Text style={styles.spotlightKickerText}>{drama ? '短剧推荐' : video.rating === 'adult' ? '片源推荐 · 18+' : '片源推荐'}</Text>
+          <Text style={styles.spotlightKickerText}>
+            {drama ? (video.rating === 'adult' ? '短剧推荐 · 18+' : '短剧推荐') : video.rating === 'adult' ? '片源推荐 · 18+' : '片源推荐'}
+          </Text>
         </View>
         <Text accessibilityRole="header" numberOfLines={2} style={[styles.spotlightTitle, compact && styles.spotlightTitleCompact]}>{video.title}</Text>
         {meta ? <Text numberOfLines={1} style={styles.spotlightMeta}>{meta}</Text> : null}

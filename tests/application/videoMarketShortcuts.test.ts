@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { getChineseAnimationMarketShortcuts, getSavedShortcutDestination } from '../../src/application/videoMarketShortcuts';
+import {
+  getChineseAnimationMarketShortcuts,
+  getJapaneseAnimationMarketShortcuts,
+  getSavedShortcutDestination,
+} from '../../src/application/videoMarketShortcuts';
 import { getCuratedPresetsByMediaKind, getSourceCatalogKey, type CuratedSourcePreset } from '../../src/content/curatedBookSources';
 import type { BookSourceConfig } from '../../src/domain/types';
 
@@ -21,7 +25,12 @@ describe('Chinese animation shortcuts in the video market', () => {
     const offered = getCuratedPresetsByMediaKind('video');
     const shortcuts = getChineseAnimationMarketShortcuts(offered);
     expect(shortcuts.map(({ sourcePreset, categoryId }) => [sourcePreset.id, categoryId])).toEqual([
-      ['modu-vod', '1'],
+      ['juliang-vod', '301'],
+      ['changzhang-vod', '401'],
+      ['huya-vod', '24'],
+      ['360zy-vod', '38'],
+      ['bfzy-vod', '40'],
+      ['wujin-vod', '29'],
     ]);
     expect(offered.some((preset) => preset.id === 'niuniu-domestic-animation')).toBe(true);
     expect(offered.some((preset) => preset.id === 'niuniu-vod')).toBe(false);
@@ -41,6 +50,21 @@ describe('Chinese animation shortcuts in the video market', () => {
     expect(getSavedShortcutDestination(shortcut, new Map())).toBeNull();
     expect(getSavedShortcutDestination(shortcut, saved)).toEqual({ source: legacy, categoryId: null });
     saved.set(getSourceCatalogKey(complete), complete);
-    expect(getSavedShortcutDestination(shortcut, saved)).toEqual({ source: complete, categoryId: '1' });
+    expect(getSavedShortcutDestination(shortcut, saved)).toEqual({ source: complete, categoryId: '301' });
+  });
+
+  it('exposes verified Japanese animation sources and shortcuts', () => {
+    const offered = getCuratedPresetsByMediaKind('video');
+    expect(offered.filter((preset) => preset.categoryId === 'video_jp_animation').map((preset) => preset.id)).toEqual([
+      'zuida-jp-animation',
+      'wsy-jp-animation',
+    ]);
+    const jpShortcuts = getJapaneseAnimationMarketShortcuts(offered);
+    expect(jpShortcuts.map(({ sourcePreset, categoryId }) => [sourcePreset.id, categoryId])).toEqual([
+      ['modu-api-domestic-animation', '2'],
+      ['suoni-domestic-animation', '30'],
+      ['360zy-vod', '40'],
+      ['wujin-vod', '30'],
+    ]);
   });
 });

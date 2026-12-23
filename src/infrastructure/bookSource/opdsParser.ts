@@ -205,7 +205,7 @@ function buildSafeSearchUrlTemplate(
   return finalTemplate.length <= 1000 ? finalTemplate : null;
 }
 
-function inferDefaultSearchTemplateForFeed(feedUrl: string): string | null {
+export function inferDefaultSearchTemplateForFeed(feedUrl: string): string | null {
   try {
     const parsed = new URL(feedUrl);
     const host = parsed.hostname.toLowerCase();

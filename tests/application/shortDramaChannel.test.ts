@@ -22,13 +22,29 @@ describe('短剧频道（drama）源配置、访问隔离、分类过滤与历�
     const offered = getCuratedPresetsByMediaKind('drama');
     const ready = offered.filter((p) => p.adapterStatus === 'ready');
     expect(ready.map((p) => p.id)).toEqual([
+      'hongguo-official-drama',
+      'modu-drama',
+      'juliang-drama',
       '360zy-drama',
       'changzhang-drama',
+      'huya-drama',
       'uku-drama',
       'ffzy-drama',
+      'fanqie-official-manju',
+      'suoni-manju',
+      'maotai-manju',
       'guangsu-manju',
+      'lzi-manju',
+      'yz1080-manju',
       'bfzy-manju',
       'wujin-manju',
+      'huangguo-adult-drama',
+      'jingpin-adult-drama',
+      'danaizi-adult-drama',
+      '155-adult-drama',
+      'douapi-adult-drama',
+      'xingba-adult-drama',
+      'slapibf-adult-drama',
     ]);
     // 仍排除未通过/重复的旧源
     for (const removedId of [
@@ -57,9 +73,23 @@ describe('短剧频道（drama）源配置、访问隔离、分类过滤与历�
       });
       expect(parsed.mediaKind).toBe('drama');
 
-      const host = new URL(preset.catalogUrl).hostname.toLowerCase();
-      expect(seenHosts.has(host)).toBe(false);
-      seenHosts.add(host);
+      const parsedUrl = new URL(preset.catalogUrl);
+      const dedupeKey = parsedUrl.hostname.toLowerCase() === 'hongguoduanju.com'
+        ? `${parsedUrl.hostname.toLowerCase()}${parsedUrl.pathname}`
+        : parsedUrl.hostname.toLowerCase();
+      expect(seenHosts.has(dedupeKey)).toBe(false);
+      seenHosts.add(dedupeKey);
+    }
+
+    // 全部短剧 18+ 源必须显式标记 adult 与 requireAgeConfirmation
+    const adultPresets = ready.filter((p) => p.categoryId === 'drama_adult');
+    expect(adultPresets.length).toBe(7);
+    for (const preset of adultPresets) {
+      expect(preset.adult).toBe(true);
+      expect(preset.requireAgeConfirmation).toBe(true);
+      expect(
+        getVideoSourceAccess({ catalogUrl: preset.catalogUrl, authType: 'none', mediaKind: 'drama' }).adult
+      ).toBe(true);
     }
   });
 
@@ -71,6 +101,15 @@ describe('短剧频道（drama）源配置、访问隔离、分类过滤与历�
       buildDramaSearchCatalogUrl('https://360zy.com/api.php/provide/vod/?ac=detail&t=46')
     ).toBe('https://360zy.com/api.php/provide/vod/?ac=detail');
     expect(buildDramaSearchCatalogUrl('not-a-url')).toBe('not-a-url');
+    expect(getSourceCatalogKey({
+      catalogUrl: 'https://hongguoduanju.com/category/comic-drama/catalog.json',
+      mediaKind: 'drama',
+    })).toBe(
+      getSourceCatalogKey({
+        catalogUrl: 'https://hongguoduanju.com/category/comic-drama',
+        mediaKind: 'drama',
+      })
+    );
   });
 
   it('同域名下短剧源与影视源键隔离，quality/resolution/access 互不串扰', () => {
@@ -93,7 +132,7 @@ describe('短剧频道（drama）源配置、访问隔离、分类过滤与历�
       catalogUrl: drama360.catalogUrl,
       authType: 'none',
       mediaKind: 'drama',
-    })).toEqual(['720p']);
+    })).toEqual(['1080p', '720p']);
 
     expect(getCuratedVideoQuality(video360)).toBe('hd');
     expect(getCuratedVideoResolutions(video360)).toEqual(['1080p', '720p']);
@@ -169,6 +208,31 @@ describe('短剧频道（drama）源配置、访问隔离、分类过滤与历�
       filterDramaCategories(guangsuCategories, 'https://api.guangsuapi.com/api.php/provide/vod/?ac=detail&t=52')
         .map((c) => c.label)
     ).toEqual(['AI漫剧', '古装仙侠', '现代都市', '穿越年代', '反转爽剧']);
+
+    // 魔都短剧 t=38 挂在连续剧父级下，不得把国产剧/韩国剧/欧美剧串入短剧频道分类栏
+    const moduCategories: MacCmsCategory[] = [
+      { id: '8', label: '连续剧' },
+      { id: '26', label: '国产剧', parentId: '8' },
+      { id: '28', label: '韩国剧', parentId: '8' },
+      { id: '29', label: '欧美剧', parentId: '8' },
+      { id: '38', label: '短剧', parentId: '8' },
+    ];
+    expect(
+      filterDramaCategories(moduCategories, 'https://caiji.moduapi.cc/api.php/provide/vod/?ac=detail&t=38')
+    ).toEqual([]);
+
+    // 剧浪 t=5 保留 7 个干净子类并严格过滤擦边短剧
+    const juliangCategories: MacCmsCategory[] = [
+      { id: '5', label: '短剧' },
+      { id: '501', label: '古装仙侠短剧', parentId: '5' },
+      { id: '504', label: '现代都市短剧', parentId: '5' },
+      { id: '590', label: '擦边短剧', parentId: '5' },
+      { id: '599', label: '其他短剧', parentId: '5' },
+    ];
+    expect(
+      filterDramaCategories(juliangCategories, 'https://api.juliang.live/api/provide/vod/?ac=detail&t=5')
+        .map((c) => c.label)
+    ).toEqual(['古装仙侠短剧', '现代都市短剧', '其他短剧']);
   });
 
   it('buildUnifiedStoreHistory 将短剧观看记录与影视观看记录分开归类', () => {

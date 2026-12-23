@@ -27,6 +27,18 @@ const COMIC_PROTOCOLS = new Set<BookSourceProtocol>([
   'manhuaku_html',
   'manwa_html',
   'kxmanhua_html',
+  'zaimanhua_api',
+  'guazimanhua_html',
+  'bzmanga_html',
+  'kanman_api',
+  'rehanman_html',
+  'jjmhw_html',
+  'hentaiclap_html',
+  'woimh_html',
+  'goda_html',
+  'manhuauo_html',
+  'wmh1234_html',
+  'wmanhua_html',
   'wordpress_comic',
 ]);
 

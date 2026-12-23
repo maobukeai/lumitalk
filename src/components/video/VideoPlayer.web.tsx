@@ -53,6 +53,39 @@ function canProxyOnLocalhost(rawUrl: string): boolean {
   }
 }
 
+// 记忆本会话内确认「直连被 CORS / ORB / 防盗链拦截、经本地代理可播」的域名，
+// 同一剧源后续剧集直接走代理秒开，避免重复等待失败重试。
+const proxyPreferredHosts = new Set<string>();
+const MAX_PROXY_PREFERRED_HOSTS = 100;
+
+function getStreamHostname(rawUrl: string): string | null {
+  try {
+    return new URL(rawUrl).hostname.toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
+
+function shouldPreferProxyForUrl(rawUrl: string): boolean {
+  const host = getStreamHostname(rawUrl);
+  return host !== null && proxyPreferredHosts.has(host);
+}
+
+function rememberProxyPreferredHost(rawUrl: string): void {
+  const host = getStreamHostname(rawUrl);
+  if (!host) return;
+  if (proxyPreferredHosts.size >= MAX_PROXY_PREFERRED_HOSTS && !proxyPreferredHosts.has(host)) {
+    const oldest = proxyPreferredHosts.values().next().value;
+    if (oldest) proxyPreferredHosts.delete(oldest);
+  }
+  proxyPreferredHosts.add(host);
+}
+
+function forgetProxyPreferredHost(rawUrl: string): void {
+  const host = getStreamHostname(rawUrl);
+  if (host) proxyPreferredHosts.delete(host);
+}
+
 function buildLocalProxyUrl(rawUrl: string, rewriteHls: boolean): string {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   return `${origin}/__dev_opds_proxy?url=${encodeURIComponent(rawUrl)}${
@@ -133,10 +166,11 @@ function WebPlaybackSession({
   hasAlternateLines = false,
 }: VideoPlayerProps) {
   const isHls = isHlsStream(mediaUrl, type);
+  const canProxy = canProxyOnLocalhost(mediaUrl);
   const videoRef = useRef<VideoElement | null>(null);
   const stageRef = useRef<HTMLElement | null>(null);
 
-  const [useProxy, setUseProxy] = useState(false);
+  const [useProxy, setUseProxy] = useState(() => canProxy && shouldPreferProxyForUrl(mediaUrl));
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [playing, setPlaying] = useState(false);
@@ -318,7 +352,6 @@ function WebPlaybackSession({
     onProgressRef.current?.(rawPos, safeDur);
   }, []);
 
-  const canProxy = canProxyOnLocalhost(mediaUrl);
   const activeUrl = useProxy && canProxy ? buildLocalProxyUrl(mediaUrl, isHls) : mediaUrl;
   const useAnonymousCors = useProxy || usingHlsJs;
   const ready = status === 'ready';
@@ -462,6 +495,7 @@ function WebPlaybackSession({
 
     const handleLoadedMetadata = () => {
       if (!cancelled && confirmHd()) {
+        if (useProxy) rememberProxyPreferredHost(mediaUrl);
         recordResolution();
         applyInitialSeekAndRate();
       }
@@ -588,6 +622,7 @@ function WebPlaybackSession({
         setUseProxy(true);
         return;
       }
+      if (useProxy) forgetProxyPreferredHost(mediaUrl);
       failPlayback('视频暂时无法播放，请重试或切换其他线路。');
     };
 
@@ -674,6 +709,8 @@ function WebPlaybackSession({
               // Keep adaptive switching inside the HD variants while still starting at the best one.
               hd.remove.forEach((index) => hls.removeLevel(index));
               hls.startLevel = hd.start;
+              hls.currentLevel = hd.start;
+              hls.loadLevel = hd.start;
             }
           }
         });
@@ -683,7 +720,20 @@ function WebPlaybackSession({
 
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
             const httpStatus = data.response?.code;
+            // 直连遇到跨域 / ORB / 防盗链 403 时立即切至本地开发代理（注入源站 Referer + 重写 HLS），
+            // 避免空等多次 startLoad 重试浪费 5~8 秒。
+            if (
+              !useProxy &&
+              canProxy &&
+              (!httpStatus || httpStatus === 0 || httpStatus === 403 || httpStatus === 451)
+            ) {
+              hls.destroy();
+              hlsInstance = null;
+              setUseProxy(true);
+              return;
+            }
             if (httpStatus === 401 || httpStatus === 403 || httpStatus === 429 || httpStatus === 451) {
+              if (useProxy) forgetProxyPreferredHost(mediaUrl);
               hls.destroy();
               hlsInstance = null;
               failPlayback(`视频源限制了播放请求（HTTP ${httpStatus}）。`);
@@ -694,12 +744,7 @@ function WebPlaybackSession({
               hls.startLoad();
               return;
             }
-            if (!useProxy && canProxy) {
-              hls.destroy();
-              hlsInstance = null;
-              setUseProxy(true);
-              return;
-            }
+            if (useProxy) forgetProxyPreferredHost(mediaUrl);
             hls.destroy();
             hlsInstance = null;
             failPlayback('视频流加载失败，可能存在网络波动或跨域限制。');

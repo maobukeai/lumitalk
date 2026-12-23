@@ -1,10 +1,95 @@
 const { once } = require('node:events');
+const crypto = require('node:crypto');
+const http = require('node:http');
 const https = require('node:https');
 const { Readable } = require('node:stream');
 const zlib = require('node:zlib');
 const { getDefaultConfig } = require('expo/metro-config');
 
 const DEV_OPDS_PROXY_PATH = '/__dev_opds_proxy';
+const FQAPI_PROXY_PREFIX = '/__fqapi';
+const FQAPI_LOCAL_ORIGIN = process.env.FQAPI_LOCAL_ORIGIN || 'http://127.0.0.1:18921';
+const FQAPI_LOCAL_TOKEN = process.env.FQAPI_LOCAL_TOKEN || 'lumitalk-fqapi-local';
+
+function handleFqApiProxy(req, res) {
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+      'Access-Control-Allow-Headers': 'Accept, Range',
+      'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
+    });
+    res.end();
+    return;
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Method Not Allowed');
+    return;
+  }
+  const subPath = req.url.slice(FQAPI_PROXY_PREFIX.length) || '/';
+  if (!/^\/(?:api\/v1\/|src\/|healthz|readyz)/.test(subPath)) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Forbidden fqapi path');
+    return;
+  }
+  let target;
+  try {
+    target = new URL(subPath, FQAPI_LOCAL_ORIGIN);
+    if (target.hostname !== '127.0.0.1' && target.hostname !== 'localhost') {
+      throw new Error('non-local');
+    }
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Invalid fqapi URL');
+    return;
+  }
+  const headers = {
+    Authorization: `Bearer ${FQAPI_LOCAL_TOKEN}`,
+  };
+  if (typeof req.headers.range === 'string' && req.headers.range.trim()) {
+    headers.Range = req.headers.range.trim();
+  }
+  if (typeof req.headers.accept === 'string' && req.headers.accept.trim()) {
+    headers.Accept = req.headers.accept.trim();
+  }
+  const upReq = http.request(
+    {
+      protocol: target.protocol,
+      hostname: target.hostname,
+      port: target.port || 18921,
+      path: `${target.pathname}${target.search}`,
+      method: req.method,
+      headers,
+      timeout: 45_000,
+    },
+    (upRes) => {
+      const outHeaders = {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
+      };
+      for (const key of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control']) {
+        const val = upRes.headers[key];
+        if (val !== undefined) outHeaders[key] = val;
+      }
+      res.writeHead(upRes.statusCode || 502, outHeaders);
+      upRes.pipe(res);
+    }
+  );
+  upReq.on('timeout', () => upReq.destroy(new Error('timeout')));
+  upReq.on('error', () => {
+    if (!res.headersSent) {
+      res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Local fqapi-server unavailable');
+    } else {
+      res.destroy();
+    }
+  });
+  res.once('close', () => {
+    if (!res.writableFinished) upReq.destroy();
+  });
+  upReq.end();
+}
 const MAX_PROXY_BYTES = 200 * 1024 * 1024; // 200 MB 支持大型插图轻小说 EPUB、漫画 CBZ 卷与高清图片流式代理
 const MAX_HLS_MANIFEST_BYTES = 4 * 1024 * 1024; // 4 MB HLS .m3u8 播放列表重写上限
 const PROXY_TIMEOUT_MS = 180_000;
@@ -45,7 +130,7 @@ function createAbortError() {
  * 绕过 http_proxy / https_proxy 环境变量发起直连 HTTPS 请求（仅作为系统代理访问国内站点被拦截/失败时的回退）。
  * 依然经由外部的逐跳 validatePublicHttpsUrl 校验，保持与 fetch 同等 SSRF 安全边界。
  */
-function directHttpsFetch(targetUrl, headers, signal) {
+function directHttpsFetch(targetUrl, headers, signal, method = 'GET', bodyText = undefined) {
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) {
       reject(createAbortError());
@@ -56,13 +141,15 @@ function directHttpsFetch(targetUrl, headers, signal) {
       'Accept-Encoding': 'gzip, deflate, br',
       ...headers,
     };
+    const bodyBuf = typeof bodyText === 'string' && bodyText.length > 0 ? Buffer.from(bodyText, 'utf8') : null;
+    if (bodyBuf) reqHeaders['Content-Length'] = String(bodyBuf.length);
     const request = https.request(
       {
         protocol: parsed.protocol,
         hostname: parsed.hostname,
         port: parsed.port || 443,
         path: `${parsed.pathname}${parsed.search}`,
-        method: 'GET',
+        method,
         headers: reqHeaders,
       },
       (incoming) => {
@@ -108,6 +195,7 @@ function directHttpsFetch(targetUrl, headers, signal) {
       if (signal) signal.removeEventListener('abort', onAbort);
       reject(err);
     });
+    if (bodyBuf) request.write(bodyBuf);
     request.end();
   });
 }
@@ -251,18 +339,58 @@ function rewriteHlsManifest(manifestText, baseUrl) {
   return rewritten.join('\n');
 }
 
+const HUANGGUO_COVER_KEY = Buffer.from('f5d965df75336270', 'utf8');
+const HUANGGUO_COVER_IV = Buffer.from('97b60394abc2fbe1', 'utf8');
+
+function detectImageContentType(buf) {
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  if (buf.subarray(0, 4).toString('ascii') === 'GIF8') return 'image/gif';
+  return null;
+}
+
+function decryptHuangguoCoverBuffer(rawBuf) {
+  const plainType = detectImageContentType(rawBuf);
+  if (plainType) return { buffer: rawBuf, contentType: plainType };
+  if (!rawBuf || rawBuf.length === 0 || rawBuf.length % 16 !== 0) return null;
+  try {
+    const decipher = crypto.createDecipheriv('aes-128-cbc', HUANGGUO_COVER_KEY, HUANGGUO_COVER_IV);
+    decipher.setAutoPadding(false);
+    let out = Buffer.concat([decipher.update(rawBuf), decipher.final()]);
+    const pad = out[out.length - 1];
+    if (pad > 0 && pad <= 16) {
+      let validPad = true;
+      for (let i = 1; i <= pad; i += 1) {
+        if (out[out.length - i] !== pad) { validPad = false; break; }
+      }
+      if (validPad) out = out.subarray(0, out.length - pad);
+    }
+    const imgType = detectImageContentType(out);
+    if (!imgType) return null;
+    if (imgType === 'image/jpeg') {
+      const eoi = out.lastIndexOf(Buffer.from([0xff, 0xd9]));
+      if (eoi > 0) out = out.subarray(0, eoi + 2);
+    }
+    return { buffer: out, contentType: imgType };
+  } catch {
+    return null;
+  }
+}
+
 async function handleDevOpdsProxy(req, res) {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, OPTIONS',
-      'Access-Control-Allow-Headers': 'Accept, Authorization, Range',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Accept, Authorization, Range, Content-Type, X-Proxy-Referer, X-Reader-Client, X-Reader-Token, X-Reader-Shield',
       'Access-Control-Expose-Headers': PROXY_EXPOSED_HEADERS,
     });
     res.end();
     return;
   }
-  if (req.method !== 'GET') {
+  if (req.method !== 'GET' && req.method !== 'POST') {
     res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Method Not Allowed');
     return;
@@ -271,11 +399,13 @@ async function handleDevOpdsProxy(req, res) {
   let targetRaw = '';
   let rewriteHls = false;
   let rejectRedirects = false;
+  let decryptMode = '';
   try {
     const reqUrl = new URL(req.url, 'http://localhost');
     targetRaw = (reqUrl.searchParams.get('url') || '').trim();
     rewriteHls = reqUrl.searchParams.get('rewrite') === 'hls';
     rejectRedirects = reqUrl.searchParams.get('redirect') === 'error';
+    decryptMode = (reqUrl.searchParams.get('decrypt') || '').trim().toLowerCase();
   } catch {
     res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Invalid proxy request');
@@ -289,6 +419,43 @@ async function handleDevOpdsProxy(req, res) {
     return;
   }
 
+  const isAliceswTicketPost =
+    req.method === 'POST' &&
+    parsedTarget.origin === 'https://www.alicesw.homes' &&
+    parsedTarget.pathname === '/api/v1/reader/ticket' &&
+    !parsedTarget.search;
+  const isHuangguoPlaybackPost =
+    req.method === 'POST' &&
+    parsedTarget.origin === 'https://huangguoai.com' &&
+    /^\/api\/videos\/\d{1,12}\/episodes\/\d{1,4}\/playback$/.test(parsedTarget.pathname) &&
+    !parsedTarget.search;
+  const isWmanhuaChaptersPost =
+    req.method === 'POST' &&
+    parsedTarget.origin === 'https://www.wmanhua.com' &&
+    /^\/comic\/\d{1,12}$/.test(parsedTarget.pathname) &&
+    !parsedTarget.search;
+  const isAllowedPost = isAliceswTicketPost || isHuangguoPlaybackPost || isWmanhuaChaptersPost;
+  if (req.method === 'POST' && !isAllowedPost) {
+    res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('POST is only allowed for approved ticket endpoints');
+    return;
+  }
+  let postBodyText = undefined;
+  if (isAllowedPost) {
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of req) {
+      total += chunk.length;
+      if (total > 1024) {
+        res.writeHead(413, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Payload Too Large');
+        return;
+      }
+      chunks.push(chunk);
+    }
+    postBodyText = Buffer.concat(chunks).toString('utf8');
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PROXY_TIMEOUT_MS);
   const onClientClose = () => {
@@ -297,10 +464,35 @@ async function handleDevOpdsProxy(req, res) {
   res.once('close', onClientClose);
 
   try {
-    const upstreamHeaders = {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.10.1',
-      Referer: `${parsedTarget.origin}/`,
+    const CDN_REFERER_OVERRIDES = {
+      'img.guazicdn.com': 'https://www.guazimanhua.com/',
+      'pic.hfdqcn.cn': 'https://huangguoai.com/',
+      'mhpic.yqmh.com': 'https://www.kanman.com/',
+      'image.yqmh.com': 'https://www.kanman.com/',
+      'c-nc-1.6wm.top': 'https://baozimh.org/',
+      'c-nd2-1.6wm.top': 'https://baozimh.org/',
+      'c-nd3-1.6wm.top': 'https://baozimh.org/',
+      't-nd2-1.6wm.top': 'https://baozimh.org/',
+      't-nd3-1.6wm.top': 'https://baozimh.org/',
     };
+    const targetHost = parsedTarget.hostname.toLowerCase();
+    const isMangaDexHost = targetHost === 'api.mangadex.org' || targetHost.endsWith('.mangadex.org') || targetHost.endsWith('.mangadex.network');
+    const upstreamHeaders = {
+      // MangaDex 对浏览器 UA 会返回 bot-challenge HTML，需使用标准非浏览器客户端标识。
+      'User-Agent': isMangaDexHost
+        ? 'LumiTalk/5.11.0'
+        : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.11.0',
+      Referer: CDN_REFERER_OVERRIDES[targetHost] || `${parsedTarget.origin}/`,
+    };
+    const rawProxyReferer = typeof req.headers['x-proxy-referer'] === 'string' ? req.headers['x-proxy-referer'].trim() : '';
+    if (rawProxyReferer) {
+      try {
+        const refUrl = new URL(rawProxyReferer);
+        if (refUrl.origin === parsedTarget.origin && !refUrl.username && !refUrl.password && !refUrl.hash) {
+          upstreamHeaders.Referer = refUrl.href;
+        }
+      } catch {}
+    }
     if (typeof req.headers.accept === 'string' && req.headers.accept.trim()) {
       upstreamHeaders.Accept = req.headers.accept;
     }
@@ -310,8 +502,23 @@ async function handleDevOpdsProxy(req, res) {
     ) {
       upstreamHeaders.Authorization = req.headers.authorization;
     }
+    if (parsedTarget.origin === 'https://www.alicesw.homes') {
+      if (isAliceswTicketPost) {
+        upstreamHeaders['Content-Type'] = 'application/json; charset=utf-8';
+      }
+      for (const h of ['x-reader-client', 'x-reader-token', 'x-reader-shield']) {
+        const val = req.headers[h];
+        if (typeof val === 'string' && val.trim()) {
+          upstreamHeaders[h] = val.trim();
+        }
+      }
+    }
+    if (isHuangguoPlaybackPost) {
+      upstreamHeaders['Content-Type'] = 'application/json; charset=utf-8';
+    }
     if (
       !rewriteHls &&
+      req.method === 'GET' &&
       typeof req.headers.range === 'string' &&
       /^bytes=\d*-\d*(?:,\s*\d*-\d*)*$/i.test(req.headers.range.trim())
     ) {
@@ -321,16 +528,18 @@ async function handleDevOpdsProxy(req, res) {
 
     const defaultTransport = (url, headers, signal) =>
       fetch(url, {
-        method: 'GET',
+        method: req.method,
         headers,
+        ...(isAllowedPost ? { body: postBodyText } : {}),
         redirect: 'manual',
         signal,
       });
 
-    const targetHost = parsedTarget.hostname.toLowerCase();
     const preferDirectFirst = HAS_ENV_PROXY && directPreferredHosts.has(targetHost);
-    const primaryTransport = preferDirectFirst ? directHttpsFetch : defaultTransport;
-    const secondaryTransport = preferDirectFirst ? defaultTransport : directHttpsFetch;
+    const wrappedDirectFetch = (url, headers, signal) =>
+      directHttpsFetch(url, headers, signal, req.method, postBodyText);
+    const primaryTransport = preferDirectFirst ? wrappedDirectFetch : defaultTransport;
+    const secondaryTransport = preferDirectFirst ? defaultTransport : wrappedDirectFetch;
 
     // 手动逐跳校验重定向落点（最多 5 跳），在发出请求前阻断指向本机/内网的盲 SSRF
     let result = null;
@@ -477,6 +686,43 @@ async function handleDevOpdsProxy(req, res) {
 
     const reader = upstream.body.getReader();
     let totalBytes = 0;
+    const isHuangguoCoverDecrypt =
+      decryptMode === 'huangguo' &&
+      upstream.ok &&
+      /(?:^|\.)hfdqcn\.cn$/i.test(parsedTarget.hostname);
+    if (isHuangguoCoverDecrypt) {
+      const chunks = [];
+      let size = 0;
+      const MAX_COVER_BYTES = 10 * 1024 * 1024;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        size += value.byteLength;
+        if (size > MAX_COVER_BYTES) {
+          await reader.cancel();
+          res.writeHead(413, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Cover too large');
+          return;
+        }
+        chunks.push(Buffer.from(value));
+      }
+      const decrypted = decryptHuangguoCoverBuffer(Buffer.concat(chunks));
+      if (!decrypted) {
+        res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Failed to decrypt cover');
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': decrypted.contentType,
+        'Content-Length': String(decrypted.buffer.byteLength),
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'public, max-age=3600',
+      });
+      res.end(decrypted.buffer);
+      return;
+    }
+
     try {
       if (rewriteHls && upstream.ok) {
         let firstChunk = null;
@@ -589,6 +835,15 @@ config.server = {
         ? prevEnhance(metroMiddleware, server)
         : metroMiddleware;
     return (req, res, next) => {
+      if (
+        typeof req.url === 'string' &&
+        (req.url === FQAPI_PROXY_PREFIX ||
+          req.url.startsWith(`${FQAPI_PROXY_PREFIX}/`) ||
+          req.url.startsWith(`${FQAPI_PROXY_PREFIX}?`))
+      ) {
+        handleFqApiProxy(req, res);
+        return;
+      }
       if (
         typeof req.url === 'string' &&
         (req.url === DEV_OPDS_PROXY_PATH ||

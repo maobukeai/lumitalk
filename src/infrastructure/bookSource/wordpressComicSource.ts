@@ -12,6 +12,8 @@ const CATEGORY = { id: '177-cn-adult', label: '成人 18+', dimension: 'cognitio
 
 export const WORDPRESS_COMIC_CATALOG_URL =
   `${ORIGIN}${POSTS_PATH}?categories=${ADULT_CHINESE_CATEGORY_ID}&per_page=${PAGE_SIZE}&_embed=1&orderby=date&order=desc&page=1`;
+export const WORDPRESS_COMIC_SEARCH_URL_TEMPLATE =
+  `${ORIGIN}${POSTS_PATH}?categories=${ADULT_CHINESE_CATEGORY_ID}&per_page=${PAGE_SIZE}&_embed=1&orderby=date&order=desc&page=1&search={searchTerms}`;
 
 type WordPressPost = {
   id?: unknown;
@@ -227,7 +229,7 @@ export function parseWordPressComicCatalog(
   });
   const pageCount = headers?.totalPages ?? (rawJson.length >= PAGE_SIZE ? page + 1 : page);
   const totalResults = headers?.totalResults;
-  const searchTemplate = `${ORIGIN}${POSTS_PATH}?categories=${ADULT_CHINESE_CATEGORY_ID}&per_page=${PAGE_SIZE}&_embed=1&orderby=date&order=desc&page=1&search={searchTerms}`;
+  const searchTemplate = WORDPRESS_COMIC_SEARCH_URL_TEMPLATE;
   const newestDate = posts.map(postDate).filter((date): date is string => Boolean(date)).sort().reverse()[0];
   const nextPageUrl = page < pageCount
     ? (() => { const next = new URL(requestedUrl.href); next.searchParams.set('page', String(page + 1)); return next.href; })()

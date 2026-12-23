@@ -10,6 +10,7 @@ import React, {
 } from 'react';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
+  ActivityIndicator,
   Animated,
   Modal,
   PanResponder,
@@ -27,6 +28,14 @@ import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { BackIcon, CheckIcon, ChevronIcon } from '../Icons';
 import { VideoPlayer, type VideoPlayerDisplayControls } from './VideoPlayer';
+import {
+  isHuangguoPlaybackPlaceholder,
+  resolveHuangguoPlaybackUrl,
+} from '../../infrastructure/video/huangguoDramaSource';
+import {
+  isFanqiePlaybackPlaceholder,
+  resolveFanqiePlaybackUrl,
+} from '../../infrastructure/video/fanqieDramaSource';
 import { formatVideoTime } from './VideoPlayerOverlay';
 import { VideoPosterCover, type VideoItemLike } from './VideoPosterCard';
 import { formatVideoRemarks, hasMeaningfulVideoText } from './VideoEpisodePanel';
@@ -429,6 +438,49 @@ function ShortDramaSession({
     episodes.findIndex((ep) => ep.id === selectedEpisodeId)
   );
   const activeEpisode = episodes[activeEpisodeIndex] ?? episodes[0];
+  const needsHuangguoResolve = Boolean(
+    activeEpisode && isHuangguoPlaybackPlaceholder(activeEpisode.url)
+  );
+  const needsFanqieResolve = Boolean(
+    activeEpisode && isFanqiePlaybackPlaceholder(activeEpisode.url)
+  );
+  const needsDynamicResolve = needsHuangguoResolve || needsFanqieResolve;
+  const [resolvedPlayState, setResolvedPlayState] = useState<{
+    key: string;
+    url: string | null;
+    error: string | null;
+  }>({ key: '', url: null, error: null });
+  const [resolveAttempt, setResolveAttempt] = useState(0);
+  useEffect(() => {
+    if (!activeEpisode || !needsDynamicResolve) return;
+    let cancelled = false;
+    const reqKey = activeEpisode.url;
+    setResolvedPlayState({ key: reqKey, url: null, error: null });
+    const resolver = needsFanqieResolve ? resolveFanqiePlaybackUrl : resolveHuangguoPlaybackUrl;
+    void resolver(reqKey)
+      .then((realUrl) => {
+        if (!cancelled) setResolvedPlayState({ key: reqKey, url: realUrl, error: null });
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setResolvedPlayState({
+            key: reqKey,
+            url: null,
+            error: err instanceof Error ? err.message : '动态播放地址解析失败。',
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeEpisode, needsDynamicResolve, needsFanqieResolve, resolveAttempt]);
+  const effectiveMediaUrl = needsDynamicResolve
+    ? (resolvedPlayState.key === activeEpisode?.url ? resolvedPlayState.url : null)
+    : (activeEpisode?.url ?? null);
+  const resolveError = needsDynamicResolve && resolvedPlayState.key === activeEpisode?.url
+    ? resolvedPlayState.error
+    : null;
+  const effectiveEnforceHd = needsHuangguoResolve ? false : enforceHd;
   const currentDramaIndex = useMemo(
     () => catalog.findIndex((item) => item.id === video.id),
     [catalog, video.id]
@@ -436,7 +488,12 @@ function ShortDramaSession({
   const episodeCount = episodes.length;
   const hasPrevEpisode = episodeCount > 1 && activeEpisodeIndex > 0;
   const hasNextEpisode = episodeCount > 1 && activeEpisodeIndex < episodeCount - 1;
-  const nextEpisodeUrl = hasNextEpisode ? (episodes[activeEpisodeIndex + 1]?.url ?? null) : null;
+  const nextEpisodeRawUrl = hasNextEpisode ? (episodes[activeEpisodeIndex + 1]?.url ?? '') : '';
+  const nextEpisodeUrl = nextEpisodeRawUrl &&
+    !isHuangguoPlaybackPlaceholder(nextEpisodeRawUrl) &&
+    !isFanqiePlaybackPlaceholder(nextEpisodeRawUrl)
+    ? nextEpisodeRawUrl
+    : null;
   const episodeBadge = formatDramaEpisodeBadge(activeEpisode?.title, activeEpisodeIndex, episodeCount);
   const playbackKey = `${selectedLineId}::${selectedEpisodeId}`;
   playbackKeyRef.current = playbackKey;
@@ -866,33 +923,55 @@ function ShortDramaSession({
             ]}
           >
             {activeEpisode ? (
-              <VideoPlayer
-                mediaUrl={activeEpisode.url}
-                type={activeEpisode.contentType}
-                title={`${video.title} ${activeEpisode.title}`}
-                enforceHd={enforceHd}
-                posterUrl={video.posterUrl}
-                isLive={false}
-                autoPlay
-                initialPositionSec={resumePositionSec}
-                initialMuted={audioRef.current.muted}
-                initialVolume={audioRef.current.volume}
-                playbackRate={effectiveRate}
-                aspectMode={aspectMode}
-                integratedControls
-                showToolbar={false}
-                hasPrevEpisode={hasPrevEpisode}
-                hasNextEpisode={hasNextEpisode}
-                nextEpisodeUrl={nextEpisodeUrl}
-                onPrevEpisode={() => performSwipe('prev')}
-                onNextEpisode={() => performSwipe('next')}
-                onDisplayControlsChange={handleDisplayControls}
-                onTimeSnapshot={handleTimeSnapshot}
-                onProgress={handleProgress}
-                onEnded={handleEnded}
-                hasAlternateLines={availableLines.length > 1}
-                onSwitchLine={handleCycleLine}
-              />
+              effectiveMediaUrl ? (
+                <VideoPlayer
+                  mediaUrl={effectiveMediaUrl}
+                  type={activeEpisode.contentType}
+                  title={`${video.title} ${activeEpisode.title}`}
+                  enforceHd={effectiveEnforceHd}
+                  posterUrl={video.posterUrl}
+                  isLive={false}
+                  autoPlay
+                  initialPositionSec={resumePositionSec}
+                  initialMuted={audioRef.current.muted}
+                  initialVolume={audioRef.current.volume}
+                  playbackRate={effectiveRate}
+                  aspectMode={aspectMode}
+                  integratedControls
+                  showToolbar={false}
+                  hasPrevEpisode={hasPrevEpisode}
+                  hasNextEpisode={hasNextEpisode}
+                  nextEpisodeUrl={nextEpisodeUrl}
+                  onPrevEpisode={() => performSwipe('prev')}
+                  onNextEpisode={() => performSwipe('next')}
+                  onDisplayControlsChange={handleDisplayControls}
+                  onTimeSnapshot={handleTimeSnapshot}
+                  onProgress={handleProgress}
+                  onEnded={handleEnded}
+                  hasAlternateLines={availableLines.length > 1}
+                  onSwitchLine={handleCycleLine}
+                />
+              ) : (
+                <View style={styles.emptyStage}>
+                  {resolveError ? (
+                    <>
+                      <Text style={styles.emptyStageText}>{resolveError}</Text>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => setResolveAttempt((n) => n + 1)}
+                        style={{ marginTop: 12, paddingHorizontal: 18, paddingVertical: 8, borderRadius: 999, backgroundColor: '#FFFFFF' }}
+                      >
+                        <Text style={{ color: '#111111', fontWeight: '600' }}>重试加载</Text>
+                      </Pressable>
+                    </>
+                  ) : (
+                    <>
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                      <Text style={[styles.emptyStageText, { marginTop: 10 }]}>正在加载剧集…</Text>
+                    </>
+                  )}
+                </View>
+              )
             ) : (
               <View style={styles.emptyStage}>
                 <Text style={styles.emptyStageText}>暂无可播放的剧集地址</Text>

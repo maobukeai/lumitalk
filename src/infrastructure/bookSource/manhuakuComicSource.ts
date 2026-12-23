@@ -10,7 +10,8 @@ const CHAPTER_PATH = /^\/chapter\/(\d{1,12})-(\d{1,12})\.html$/;
 const COVER_PATH = /^\/mh\/([a-f0-9]{32})\/cover\.(?:webp|jpe?g|png)$/i;
 const PAGE_PATH = /^\/mh\/([a-f0-9]{32})\/[^/]+\/([1-9]\d*)\.(?:webp|jpe?g|png)$/i;
 
-export const MANHUAKU_CATALOG_URL = `${ORIGIN}/categories?category=3`;
+export const MANHUAKU_CATALOG_URL = `${ORIGIN}/categories?page=1`;
+export const MANHUAKU_SEARCH_URL_TEMPLATE = `${ORIGIN}/search?query={searchTerms}`;
 
 function sourceUrl(value: string, origin = ORIGIN): URL | null {
   if (/[\\\r\n\t]|(?:^|\/)(?:\.|%2e){1,2}(?=[/?#]|$)/i.test(value)) return null;
@@ -23,12 +24,23 @@ function sourceUrl(value: string, origin = ORIGIN): URL | null {
 }
 
 export function isManhuakuCatalogUrl(url: URL): boolean {
-  if (url.origin !== ORIGIN || url.pathname !== '/categories' || url.username || url.password || url.hash) return false;
+  if (url.origin !== ORIGIN || url.username || url.password || url.hash) return false;
   const params = url.searchParams;
   const pages = params.getAll('page');
-  return params.getAll('category').length === 1 && params.get('category') === '3' &&
-    pages.length <= 1 && (!pages.length || /^[1-9]\d{0,3}$/.test(pages[0] ?? '')) &&
-    [...params.keys()].every((key) => key === 'category' || key === 'page');
+  if (url.pathname === '/categories') {
+    const categories = params.getAll('category');
+    return categories.length <= 1 && (!categories.length || /^[123]$/.test(categories[0] ?? '')) &&
+      pages.length <= 1 && (!pages.length || /^[1-9]\d{0,3}$/.test(pages[0] ?? '')) &&
+      [...params.keys()].every((key) => key === 'category' || key === 'page');
+  }
+  if (url.pathname === '/search') {
+    const queries = params.getAll('query');
+    const q = queries[0]?.trim() ?? '';
+    return queries.length === 1 && q.length > 0 && q.length <= 200 &&
+      pages.length <= 1 && (!pages.length || /^[1-9]\d{0,3}$/.test(pages[0] ?? '')) &&
+      [...params.keys()].every((key) => key === 'query' || key === 'page');
+  }
+  return false;
 }
 
 export function isManhuakuPublicPageUrl(url: URL): boolean {
@@ -91,15 +103,16 @@ export function parseManhuakuCatalog(html: string, requestedUrl: URL): BookSourc
       comicLanguageTag: 'zh',
     });
   }
-  if (!books.size) throw new Error('漫画库未返回可读的中文漫画目录。');
+  if (!books.size && requestedUrl.pathname !== '/search') throw new Error('漫画库未返回可读的中文漫画目录。');
   return {
     schemaVersion: 1,
     protocol: 'manhuaku_html',
-    sourceName: '漫画库 中文连载',
+    sourceName: '漫画库 全站连载与完结',
     updatedAt: new Date().toISOString(),
     basePath: './',
     categories: [CATEGORY],
     books: [...books.values()],
+    searchUrlTemplate: MANHUAKU_SEARCH_URL_TEMPLATE,
     ...(nextPageUrl ? { nextPageUrl } : {}),
   };
 }

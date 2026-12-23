@@ -14,6 +14,7 @@ const MAX_CHAPTERS = 600;
 const MAX_PAGES_PER_CHAPTER = 1200;
 
 export const KXMANHUA_ADULT_CATALOG_URL = `${ORIGIN}/manga/library?type=2`;
+export const KXMANHUA_SEARCH_URL_TEMPLATE = `${ORIGIN}/manga/search?keyword={searchTerms}`;
 
 export interface KxManhuaChapterRef {
   id: string;
@@ -172,7 +173,6 @@ export function parseKxManhuaCatalog(html: string, requestedUrl: URL): BookSourc
       break;
     }
   }
-  const searchUrlTemplate = `${ORIGIN}/manga/search?keyword={searchTerms}`;
   return {
     schemaVersion: 1,
     protocol: 'kxmanhua_html',
@@ -181,7 +181,7 @@ export function parseKxManhuaCatalog(html: string, requestedUrl: URL): BookSourc
     basePath: './',
     categories: [CATEGORY],
     books,
-    searchUrlTemplate,
+    searchUrlTemplate: KXMANHUA_SEARCH_URL_TEMPLATE,
     ...(nextPageUrl ? { nextPageUrl } : {}),
   };
 }

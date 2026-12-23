@@ -26,8 +26,8 @@ const catalogHtml = `
     <div class="thumb" style="background-image:url('https://other.example/mh/${series}/cover.webp')"></div>
     <h3>未确认的作品</h3>
   </a>
-  <a href="https://outside.example/categories?page=2&amp;category=3">下一页</a>
-  <a href="/categories?page=2&amp;category=3">下一页</a>`;
+  <a href="https://outside.example/categories?page=2">下一页</a>
+  <a href="/categories?page=2">下一页</a>`;
 const detailHtml = `
   <meta property="og:image" content="${cdn}/cover.webp">
   <a class="btn" id="readBtn" href="/chapter/442-81133.html">开始阅读</a>
@@ -49,7 +49,7 @@ describe('漫画库 中文连载', () => {
   it('follows the public catalog pagination, then reads the complete chapter list and reuses its HTML for the first chapter', async () => {
     const fetchImpl = vi.fn(async (address: string) => {
       if (address === MANHUAKU_CATALOG_URL) return new Response(catalogHtml);
-      if (address === `${ORIGIN}/categories?page=2&category=3`) {
+      if (address === `${ORIGIN}/categories?page=2`) {
         return new Response(catalogHtml.replace('一人之下', '狐妖小红娘').replace('/comic/442.html', '/comic/1653.html'));
       }
       if (address === workUrl) return new Response(detailHtml);
@@ -60,7 +60,8 @@ describe('漫画库 中文连载', () => {
     const { catalog } = await fetchCatalog({ catalogUrl: MANHUAKU_CATALOG_URL, authType: 'none', fetchImpl });
     expect(catalog.protocol).toBe('manhuaku_html');
     expect(catalog.books).toHaveLength(1);
-    expect(catalog.nextPageUrl).toBe(`${ORIGIN}/categories?page=2&category=3`);
+    expect(catalog.nextPageUrl).toBe(`${ORIGIN}/categories?page=2`);
+    expect(catalog.searchUrlTemplate).toBe(`${ORIGIN}/search?query={searchTerms}`);
     const next = await fetchCatalog({ catalogUrl: catalog.nextPageUrl!, authType: 'none', fetchImpl });
     expect(next.catalog.books[0]?.title).toBe('狐妖小红娘');
     expect(next.catalog.nextPageUrl).toBeUndefined();
@@ -75,7 +76,7 @@ describe('漫画库 中文连载', () => {
     const pages = await resolveOnlineComicChapterPages({ book, source, chapter: first.chapters[0]!, fetchImpl });
     expect(pages).toEqual([{ index: 0, src: readerPage(1) }, { index: 1, src: readerPage(2) }]);
     expect(fetchImpl.mock.calls.map(([address]) => address)).toEqual([
-      MANHUAKU_CATALOG_URL, `${ORIGIN}/categories?page=2&category=3`, workUrl, readerUrl,
+      MANHUAKU_CATALOG_URL, `${ORIGIN}/categories?page=2`, workUrl, readerUrl,
     ]);
   });
 
@@ -85,7 +86,8 @@ describe('漫画库 中文连载', () => {
     vi.stubGlobal('__DEV__', true);
     expect(resolveMainlandComicDevUrl(MANHUAKU_CATALOG_URL)).toContain('/__dev_opds_proxy?url=');
     expect(resolveMainlandComicDevUrl(readerUrl)).toContain('/__dev_opds_proxy?url=');
-    expect(resolveMainlandComicDevUrl(`${ORIGIN}/search?query=一人`)).toBeUndefined();
+    expect(resolveMainlandComicDevUrl(`${ORIGIN}/search?query=一人`)).toContain('/__dev_opds_proxy?url=');
+    expect(resolveMainlandComicDevUrl(`${ORIGIN}/search?token=secret`)).toBeUndefined();
     expect(resolveMainlandComicDevUrl(`${ORIGIN}/categories?category=3&token=secret`)).toBeUndefined();
     expect(resolveMainlandComicDevUrl(`${ORIGIN}/categories?category=4`)).toBeUndefined();
     expect(resolveMainlandComicDevUrl(readerUrl, { method: 'POST' })).toBeUndefined();

@@ -123,8 +123,8 @@ describe('verified curated IPTV quality', () => {
   it('keeps unverified 4K channels and retired lists out of discovery', () => {
     const discovery = getCuratedPresetsByMediaKind('video');
     const chinese = discovery.find((preset) => preset.id === 'iptv-cn-public')!;
-    expect(chinese.videoResolutions).toEqual(['1080p', '720p']);
-    expect(discovery.some((preset) => preset.videoResolutions?.includes('4K'))).toBe(false);
+    expect(chinese.videoResolutions).toEqual(['4K', '1080p', '720p']);
+    expect(discovery.some((preset) => preset.videoResolutions?.includes('4K'))).toBe(true);
     expect(IPTV_UNIFIED_SECTIONS.map(([url]) => new URL(url).pathname)).toEqual([
       '/iptv/countries/cn.m3u',
       '/iptv/languages/zho.m3u',

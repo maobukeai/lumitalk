@@ -22,8 +22,6 @@ import type {
 } from '../domain/types';
 import { assertBookCredentialTransport } from '../domain/serviceAddress';
 import { isComicProtocol } from '../domain/storeCurator';
-import { NOVEL_17K_SEARCH_URL_TEMPLATE, is17kCatalogUrl } from '../infrastructure/bookSource/mainlandNovelSources';
-import { getBuiltinWebnovelSearchTemplate } from '../infrastructure/bookSource/publicWebnovelSources';
 import {
   buildBookSourceAuthHeaders,
   buildBookSourceCatalogScopeFingerprint,
@@ -38,6 +36,7 @@ import {
   normalizeBookSourceCatalogUrl,
   resolveBookCoverUrl,
   resolveBookItemDownloadUrl,
+  resolveEffectiveSearchUrlTemplate,
   sanitizeBookSourceErrorMessage,
   searchOpdsCatalog,
   type BookSourceDownloadProgress,
@@ -1657,10 +1656,10 @@ export function createBookSourceUseCases(
         source.id,
         expectedFingerprint
       );
-      const searchUrlTemplate =
-        cached?.catalog.searchUrlTemplate?.trim() ||
-        (is17kCatalogUrl(source.catalogUrl) ? NOVEL_17K_SEARCH_URL_TEMPLATE : undefined) ||
-        getBuiltinWebnovelSearchTemplate(source.catalogUrl);
+      const searchUrlTemplate = resolveEffectiveSearchUrlTemplate(
+        source.catalogUrl,
+        cached?.catalog
+      );
       if (!searchUrlTemplate) {
         throw new Error('当前书源暂未提供在线远程搜索接口。');
       }

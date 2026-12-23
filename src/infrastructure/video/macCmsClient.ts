@@ -62,6 +62,7 @@ export interface MacCmsCatalogParams {
 }
 
 export const VIDEO_MAX_RESPONSE_BYTES = 3 * 1024 * 1024;
+export const M3U_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 export const VIDEO_REQUEST_TIMEOUT_MS = 12_000;
 const MAX_URL_LENGTH = 2048;
 const MAX_PAGE = 100_000;
@@ -73,7 +74,7 @@ const CATEGORY_CACHE_TTL_MS = 10 * 60 * 1000;
 const CATEGORY_HYDRATE_TIMEOUT_MS = 4_000;
 const OPTIONAL_CATEGORY_DEADLINE_MARGIN_MS = 150;
 const TRANSIENT_CATALOG_STATUSES = new Set([408, 502, 503, 504]);
-const MAC_CMS_VOD_PATH = /(?:^|\/)api\.php\/provide\/vod\/?$/i;
+const MAC_CMS_VOD_PATH = /(?:^|\/)(?:(?:api\.php|api)\/provide\/vod|inc\/apijson\.php)\/?$/i;
 const UNSAFE_URL_CHARACTERS = /[\s\\<>\u0000-\u001f\u007f]|%(?:00|0a|0d|5c)/i;
 const EXTRA_CREDENTIAL_KEYS = new Set(['pass', 'passwd', 'pwd', 'username', 'apitoken', 'api_token', '_token', 'cookie']);
 const LOCAL_WEB_ORIGIN = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i;
@@ -330,10 +331,13 @@ function parseCatalogPage(
   };
 }
 
-export async function readLimitedResponseText(response: Response): Promise<string> {
+export async function readLimitedResponseText(
+  response: Response,
+  maxBytes = VIDEO_MAX_RESPONSE_BYTES
+): Promise<string> {
   const oversized = new Error('影视目录超过大小上限，已停止读取。');
   const declaredLength = toNonNegativeInteger(response.headers.get('content-length'));
-  if (declaredLength !== null && declaredLength > VIDEO_MAX_RESPONSE_BYTES) {
+  if (declaredLength !== null && declaredLength > maxBytes) {
     void response.body?.cancel().catch(() => {});
     throw oversized;
   }
@@ -348,7 +352,7 @@ export async function readLimitedResponseText(response: Response): Promise<strin
         const { done, value } = await reader.read();
         if (done) break;
         size += value.byteLength;
-        if (size > VIDEO_MAX_RESPONSE_BYTES) {
+        if (size > maxBytes) {
           void reader.cancel().catch(() => {});
           throw oversized;
         }
@@ -363,7 +367,7 @@ export async function readLimitedResponseText(response: Response): Promise<strin
 
   // React Native's fetch may expose only a buffered body.
   const buffer = await response.arrayBuffer();
-  if (buffer.byteLength > VIDEO_MAX_RESPONSE_BYTES) throw oversized;
+  if (buffer.byteLength > maxBytes) throw oversized;
   return new TextDecoder().decode(buffer);
 }
 
@@ -371,6 +375,9 @@ function parseCatalogBody(text: string): unknown {
   try {
     return JSON.parse(text) as unknown;
   } catch {
+    if (/暂不支持搜索|not\s*ser?arch|search\s+disabled/i.test(text.slice(0, 120))) {
+      throw new Error('该影视源暂不支持关键词搜索，请浏览分类或切换其他片源。');
+    }
     throw new Error('影视源未返回可解析的 JSON 目录。');
   }
 }
@@ -385,6 +392,7 @@ export async function fetchVideoCatalogText(params: {
   proxyOrigin: string | null;
   sourceLabel: '影视源' | '直播源';
   isAllowedResponseUrl: (url: string) => boolean;
+  maxBytes?: number;
 }): Promise<string> {
   const options: RequestInit = {
     method: 'GET',
@@ -415,7 +423,7 @@ export async function fetchVideoCatalogText(params: {
       throw new Error(`${params.sourceLabel}请求失败（HTTP ${response.status}）。`);
     }
     try {
-      return await readLimitedResponseText(response);
+      return await readLimitedResponseText(response, params.maxBytes);
     } catch (error) {
       if (params.signal.aborted) throw params.cancelledError;
       if (!(error instanceof TypeError)) throw error;

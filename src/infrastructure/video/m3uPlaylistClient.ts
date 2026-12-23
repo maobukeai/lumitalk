@@ -5,6 +5,7 @@ import {
   fetchMacCmsCatalog,
   fetchVideoCatalogText,
   getWebDevProxyOrigin,
+  M3U_MAX_RESPONSE_BYTES,
   parsePublicVideoHttpUrl,
   VIDEO_REQUEST_TIMEOUT_MS,
   type MacCmsCatalogPage,
@@ -400,6 +401,7 @@ export async function fetchM3uCatalog(params: MacCmsCatalogParams): Promise<MacC
       proxyOrigin,
       sourceLabel: '直播源',
       isAllowedResponseUrl: (url) => isAllowedM3uResponseUrl(url, target.origin, proxyOrigin),
+      maxBytes: M3U_MAX_RESPONSE_BYTES,
     });
     if (signal.aborted) throw cancelled;
     const records = parseM3uPlaylistRecords(text, target, params.adultSource ?? false);
@@ -515,7 +517,16 @@ export async function fetchM3uCatalog(params: MacCmsCatalogParams): Promise<MacC
   }
 }
 
+import { fetchHuangguoCatalog, isHuangguoCatalogUrl } from './huangguoDramaSource';
+import { fetchFanqieManjuCatalog, isFanqieOfficialManjuCatalogUrl } from './fanqieDramaSource';
+
 export async function fetchVideoSourceCatalog(params: MacCmsCatalogParams): Promise<MacCmsCatalogPage> {
+  if (isFanqieOfficialManjuCatalogUrl(params.catalogUrl)) {
+    return fetchFanqieManjuCatalog(params);
+  }
+  if (isHuangguoCatalogUrl(params.catalogUrl)) {
+    return fetchHuangguoCatalog(params);
+  }
   if (isM3uPlaylistUrl(params.catalogUrl)) {
     return fetchM3uCatalog(params);
   }

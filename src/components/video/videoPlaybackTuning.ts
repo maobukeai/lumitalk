@@ -168,7 +168,7 @@ export function prefetchNextEpisodeManifest(rawUrl?: string | null): void {
     if (/\.m3u8(?:\?|$)/i.test(rawUrl)) {
       void fetch(rawUrl, {
         method: 'GET',
-        mode: 'no-cors',
+        mode: 'cors',
         credentials: 'omit',
       }).catch(() => {});
     }

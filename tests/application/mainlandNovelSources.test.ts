@@ -945,17 +945,39 @@ describe('国内活跃网文书源（17K / 得奇）', () => {
     const bookVisible = getCuratedPresetsByMediaKind('book');
     const bookGroups = groupCuratedPresets(bookVisible);
     expect(bookGroups.map((g) => [g.categoryLabel, g.items.length])).toEqual([
-      ['图书源', 1],
-      ['热门网文', 5],
-      ['轻小说', 1],
-      ['综合书库', 6],
+      ['图书源', 8],
+      ['热门网文', 13],
+      ['轻小说', 6],
+      ['综合书库', 5],
+      ['成人 18+', 10],
     ]);
     expect(bookVisible.every((preset) => preset.adapterStatus === 'ready')).toBe(true);
     expect(bookVisible.filter((preset) => preset.language !== 'zh').map(({ id }) => id)).toEqual([]);
     const adultBooks = bookGroups.find((group) => group.categoryId === 'book_adult')?.items ?? [];
-    expect(adultBooks).toEqual([]);
+    expect(adultBooks.map(({ id }) => id)).toEqual([
+      'qingrenyouxi-adult',
+      'yuwangshe-adult',
+      'haitangwx-adult',
+      'blxsw-adult',
+      'dmxs-adult',
+      'cool18-adult',
+      'alicesw-adult',
+      'diyibanzhu-adult',
+      'roushuwu-adult',
+      'xbookcn-sm-adult',
+    ]);
+    expect(adultBooks.every((preset) => preset.adult === true)).toBe(true);
     const fullBooks = bookGroups.find((group) => group.categoryId === 'zh_book_sources')?.items ?? [];
-    expect(fullBooks.map(({ id }) => id)).toEqual(['cybercommy-chinese-tech-ebooks']);
+    expect(fullBooks.map(({ id }) => id)).toEqual([
+      'libgen-chinese-epub',
+      'archive-org-chinese-epub',
+      'kgbook-published-ebooks',
+      'txt80-full-books',
+      'txt8080-full-books',
+      'xuges-published-classics',
+      'bookstack-tech-books',
+      'luoxia123-classic-books',
+    ]);
     expect(isAdultCuratedSource({ catalogUrl: PENANA_CATALOG_URL, mediaKind: 'book' })).toBe(true);
     expect(bookVisible.filter((preset) => matchesCuratedSourceQuery(preset, '高质量')).map(({ id }) => id))
       .toEqual([]);
@@ -964,23 +986,27 @@ describe('国内活跃网文书源（17K / 得奇）', () => {
     const comicVisible = getCuratedPresetsByMediaKind('comic');
     const comicGroups = groupCuratedPresets(comicVisible);
     expect(comicGroups.map((g) => [g.categoryLabel, g.items.length])).toEqual([
-      ['国漫直读', 3],
-      ['连载与完结', 1],
-      ['条漫与短篇', 1],
-      ['成人 18+', 1],
+      ['国漫直读', 6],
+      ['连载与完结', 4],
+      ['条漫与短篇', 2],
+      ['成人 18+', 6],
     ]);
     assertUniqueSites(comicVisible, '漫画');
 
     const videoVisible = getCuratedPresetsByMediaKind('video');
     const videoGroups = groupCuratedPresets(videoVisible);
     expect(videoGroups.map((g) => [g.categoryLabel, g.items.length])).toEqual([
-      ['国漫', 1],
-      ['电影剧集', 13],
-      ['直播频道', 1],
-      ['成人 18+', 4],
+      ['国漫', 4],
+      ['日漫', 2],
+      ['电影剧集', 17],
+      ['直播频道', 12],
+      ['成人 18+', 9],
     ]);
     assertUniqueSites(videoVisible, '影视');
-    expect(videoVisible.some((preset) => preset.id === 'baidu-vod')).toBe(true);
+    expect(videoVisible.some((preset) => preset.id === 'juliang-vod')).toBe(true);
+    for (const retiredVodId of ['baidu-vod', 'modu-vod', 'lzi-vod', 'ibert-cn-movie-tv', 'lajiao-adult-vod', 'aosika-adult-vod']) {
+      expect(videoVisible.some((preset) => preset.id === retiredVodId)).toBe(false);
+    }
     for (const restoredId of ['huya-vod', 'guangsu-vod']) {
       expect(videoVisible.find((preset) => preset.id === restoredId)?.videoResolutions).toEqual(['1080p', '720p']);
     }
@@ -991,15 +1017,15 @@ describe('国内活跃网文书源（17K / 得奇）', () => {
       expect(isUnavailableCuratedSource(preset)).toBe(false);
     }
     for (const restoredId of [
-      'netkiller-chinese-tutorials', 'saberongo-classics-zh-epub',
-      'amusewiki-zh-library', 'gutenberg-zh', 'zaobook-updates', 'shuhai-updates',
-      'wenku8-zh-cn-anime', 'miaoshuge-updates',
+      'gutenberg-zh', 'zaobook-updates', 'shuhai-updates', 'kaixinguo-updates',
+      'wenku8-zh-cn-anime',
       'yuanqi-updates', 'luoba-completed',
     ]) {
       expect(bookVisible.some((preset) => preset.id === restoredId)).toBe(true);
     }
     for (const retiredId of [
-      'bqquge-updates', 'jiuxiao-updates', 'deqixs-xuanhuan', 'kaixinguo-updates', 'litmemo-updates', 'penana-r18-zh',
+      'netkiller-chinese-tutorials', 'saberongo-classics-zh-epub', 'amusewiki-zh-library',
+      'miaoshuge-updates', 'bqquge-updates', 'jiuxiao-updates', 'deqixs-xuanhuan', 'litmemo-updates', 'penana-r18-zh',
       'czbooks-adult-originals', 'lust-in-pages-en', 'wikisource-adult-classics-zh', 'gutenberg-adult-zh',
       'haodoo-full-ebooks', 'cbeta-full-ebooks', 'occultschool-zh-ebooks', 'xingchake-serials',
       'wenku8-zh-cn-allvisit',
@@ -1016,6 +1042,11 @@ describe('国内活跃网文书源（17K / 得奇）', () => {
     expect(isUnavailableCuratedSource({ catalogUrl: 'https://opds.wol.moe/zh_CN/anime.xml?page=2' })).toBe(false);
     expect(comicVisible.filter((preset) => preset.adult).map((preset) => preset.id)).toEqual([
       'mangadex-zh-adult',
+      '177-comic-18-cn',
+      'kxmanhua-18-cn',
+      'rehanman-18-cn',
+      'jjmhw-18-cn',
+      'hentaiclap-18-sm',
     ]);
     for (const hiddenId of [
       'mangadex-zh-latest', 'mangadex-zh-hk-adult',
@@ -1029,12 +1060,15 @@ describe('国内活跃网文书源（17K / 得奇）', () => {
       expect(comicVisible).not.toContain(preset);
       expect(isUnavailableCuratedSource(preset)).toBe(true);
     }
-    for (const hiddenId of ['iptv-zh-public', 'modu-domestic-animation']) {
+    for (const hiddenId of ['iptv-zh-public']) {
       const preset = CURATED_VIDEO_SOURCE_PRESETS.find((p) => p.id === hiddenId)!;
       expect(preset.showInMarket).toBe(false);
       expect(isUnavailableCuratedSource(preset)).toBe(false);
     }
-    expect(videoVisible.some((p) => p.id === 'modu-vod')).toBe(true);
+    const moduAnim = CURATED_VIDEO_SOURCE_PRESETS.find((p) => p.id === 'modu-domestic-animation')!;
+    expect(moduAnim.showInMarket).toBe(false);
+    expect(isUnavailableCuratedSource(moduAnim)).toBe(true);
+    expect(videoVisible.some((p) => p.id === 'changzhang-vod')).toBe(true);
     expect(videoVisible.some((p) => p.id === 'niuniu-domestic-animation')).toBe(true);
     expect(videoVisible.some((p) => p.id === 'niuniu-vod')).toBe(false);
   });
@@ -1553,5 +1587,501 @@ describe('国内活跃网文书源（17K / 得奇）', () => {
     expect(firstChapterAttempts).toBe(2);
     expect(batch.fetchedChapterCount).toBe(2);
     expect(batch.chapters.map((chapter) => chapter.body)).toEqual(['第一章正文。', '第二章正文。']);
+  });
+
+  it('新增简体中文网文与成人书源（得奇新站/手机看书/西红柿/燃文/PO文阁/欲望社/海棠文学）解析与 GB18030 解码正常', async () => {
+    const { decodeNovelHtmlBytes } = await import('../../src/infrastructure/bookSource/mainlandNovelSources');
+    const gbkSample = new Uint8Array([
+      0x3c, 0x6d, 0x65, 0x74, 0x61, 0x20, 0x63, 0x68, 0x61, 0x72, 0x73, 0x65, 0x74, 0x3d, 0x22,
+      0x67, 0x62, 0x6b, 0x22, 0x3e, 0x3c, 0x74, 0x69, 0x74, 0x6c, 0x65, 0x3e,
+      0xb2, 0xe2, 0xca, 0xd4,
+      0x3c, 0x2f, 0x74, 0x69, 0x74, 0x6c, 0x65, 0x3e,
+    ]);
+    expect(decodeNovelHtmlBytes(gbkSample, 'text/html; charset=gbk')).toContain('测试');
+
+    const { deqitxtWebnovelSource, sjks88WebnovelSource, fanqianxsWebnovelSource, ranwenaWebnovelSource } =
+      await import('../../src/infrastructure/bookSource/jieqiNovelSources');
+    const dqCat = deqitxtWebnovelSource.parseCatalog(
+      '<ul><li><a href="/85/"><img src="https://www.deqitxt.com/files/cover/1.jpg">神宠供应商</a></li></ul>',
+      new URL('https://www.deqitxt.com/')
+    );
+    expect(dqCat.books[0]).toMatchObject({ title: '神宠供应商', coverUrl: 'https://www.deqitxt.com/files/cover/1.jpg' });
+    const dqBook = deqitxtWebnovelSource.parseBook(
+      '<h1><i>103.9万字</i><a href="/85/#dir">神宠供应商</a></h1><div id="list"><a href="/85/10.html">第一章</a></div>',
+      new URL('https://www.deqitxt.com/85/')
+    );
+    expect(dqBook.title).toBe('神宠供应商');
+    expect(deqitxtWebnovelSource.parseChapterBody('<div class="con"><p>正文内容。</p></div>')).toBe('正文内容。');
+
+    const sjCat = sjks88WebnovelSource.parseCatalog(
+      '<ul><li><a href="/erciyuan/123.html">[同人]名义：重生(1-20) 作者:鱼王2026-12-23 简介：测试简介</a></li></ul>',
+      new URL('https://www.sjks88.com/latest/')
+    );
+    expect(sjCat.books[0]).toMatchObject({ title: '名义：重生(1-20)', author: '鱼王' });
+    expect(sjks88WebnovelSource.parseChapterBody('<div class="content"><p>第一章内容。</p></div>')).toBe('第一章内容。');
+
+    const fqCat = fanqianxsWebnovelSource.parseCatalog(
+      '<ul><li><span class="s1">[都市]</span><span class="s2"><a href="/book/28883/">娱乐测试</a></span><span class="s5">作者甲</span></li></ul>',
+      new URL('https://www.fanqianxs.com/')
+    );
+    expect(fqCat.books[0]).toMatchObject({ title: '娱乐测试', author: '作者甲', coverUrl: 'https://www.fanqianxs.com/img/28/28883.jpg' });
+    expect(fanqianxsWebnovelSource.parseChapterBody('<div id="htmlContent"><p>番茄正文。</p></div>')).toBe('番茄正文。');
+
+    const rwCat = ranwenaWebnovelSource.parseCatalog(
+      '<ul><li><span class="s1">[科幻]</span><span class="s2"><a href="/files/article/29/29244/">燃文测试</a></span><span class="s5">作者乙</span></li></ul>',
+      new URL('https://www.ranwena.com/')
+    );
+    expect(rwCat.books[0]).toMatchObject({ title: '燃文测试', author: '作者乙', coverUrl: 'https://www.ranwena.com/img/29/29244.jpg' });
+
+    const { qingrenyouxiAdultSource, haitangwxAdultSource } =
+      await import('../../src/infrastructure/bookSource/poMobileAdultSources');
+    const poCat = qingrenyouxiAdultSource.parseCatalog(
+      '<div class="content_link"><p class="p1">[都市]</p><p class="p2"><a href="/11/22/">成人测试</a></p><p class="p3">作者丙</p></div>',
+      new URL('https://m.qingrenyouxi.com/full/1/')
+    );
+    expect(poCat.books[0]).toMatchObject({ title: '成人测试', author: '作者丙' });
+    const poBook = qingrenyouxiAdultSource.parseBook(
+      '<h1>成人测试</h1>作者：作者丙<a href="/11/22/9.html">立即阅读</a><a href="/11/22/2.html">第二章</a><a href="/11/22/1.html">第一章</a>',
+      new URL('https://m.qingrenyouxi.com/11/22/')
+    );
+    expect(poBook.chapters.map((c) => c.title)).toEqual(['第一章', '第二章']);
+    const poPaged1 = qingrenyouxiAdultSource.parseBook(
+      '<h1>长篇测试</h1>作者：作者丙<ul class="p2"><li><a href="/11/22/99.html">第99章</a></li></ul><ul class="p2"><li><a href="/11/22/1.html">第1章</a></li><li><a href="/11/22/2.html">第2章</a></li></ul><select><option value="/11/22_1/#all">1-20章</option><option value="/11/22_2/#all">21-40章</option><option value="/11/22_3/#all">41-60章</option></select>',
+      new URL('https://m.qingrenyouxi.com/11/22/')
+    );
+    expect(poPaged1.chapters.map((c) => c.title)).toEqual(['第1章', '第2章']);
+    expect(poPaged1.lastChapterCatalogUrl).toBe('https://m.qingrenyouxi.com/11/22_3/');
+    expect(
+      qingrenyouxiAdultSource.resolveChapterCatalogPageUrl(
+        new URL('https://m.qingrenyouxi.com/11/22/'),
+        25
+      )?.href
+    ).toBe('https://m.qingrenyouxi.com/11/22_2/');
+    const poPagedLast = qingrenyouxiAdultSource.parseBook(
+      '<h1>长篇测试</h1><ul class="p2"><li><a href="/11/22/99.html">第99章</a></li></ul><ul class="p2"><li><a href="/11/22/41.html">第41章</a></li></ul><select><option value="/11/22_1/#all">1-20章</option><option value="/11/22_2/#all">21-40章</option><option value="/11/22_3/#all">41-60章</option></select>',
+      new URL('https://m.qingrenyouxi.com/11/22_3/')
+    );
+    expect(poPagedLast.chapterOffset).toBe(40);
+    expect(poPagedLast.totalChapters).toBe(41);
+
+    const htCat = haitangwxAdultSource.parseCatalog(
+      '<ul><li class="tjimg"><a href="/book/99.html"><img src="https://img.haitangwx.com/image/0/99/99s.jpg"></a><span class="xsm"><a href="/book/99.html">海棠测试</a></span>作者：作者丁</li></ul>',
+      new URL('https://m.haitangwx.com/full/1/')
+    );
+    expect(htCat.books[0]).toMatchObject({ title: '海棠测试', author: '作者丁', coverUrl: 'https://img.haitangwx.com/image/0/99/99s.jpg' });
+    expect(haitangwxAdultSource.parseChapterBody('<article id="nr">海棠正文第一行。<br/>海棠正文第二行。</article>')).toBe('海棠正文第一行。\n\n海棠正文第二行。');
+    const htDetail = haitangwxAdultSource.parseBook(
+      '<title>海棠测试-海棠文学</title>作者：作者丁<a href="/106/99/27147455.html">第97章</a><a href="/106/99/">查看目录</a>',
+      new URL('https://m.haitangwx.com/book/99.html')
+    );
+    expect(htDetail.chapters).toEqual([]);
+    expect(htDetail.chapterCatalogUrl).toBe('https://m.haitangwx.com/106/99/');
+    const htPage1 = haitangwxAdultSource.parseBook(
+      '<title>海棠测试</title><a href="/106/99/1.html">第1章</a><a href="/106/99/2.html">第2章</a><a href="/106/99_2/">41-80章</a><a href="/106/99_3/">81-120章</a>',
+      new URL('https://m.haitangwx.com/106/99/')
+    );
+    expect(htPage1.chapters.map((c) => c.title)).toEqual(['第1章', '第2章']);
+    expect(htPage1.lastChapterCatalogUrl).toBe('https://m.haitangwx.com/106/99_3/');
+    expect(
+      haitangwxAdultSource.resolveChapterCatalogPageUrl(
+        new URL('https://m.haitangwx.com/book/99.html'),
+        40,
+        htPage1
+      )?.href
+    ).toBe('https://m.haitangwx.com/106/99_2/');
+    const htLastPage = haitangwxAdultSource.parseBook(
+      '<title>海棠测试</title><a href="/106/99/81.html">第81章</a><a href="/106/99_1/">1-40章</a><a href="/106/99_2/">41-80章</a>',
+      new URL('https://m.haitangwx.com/106/99_3/')
+    );
+    expect(htLastPage.chapterOffset).toBe(80);
+    expect(htLastPage.totalChapters).toBe(81);
+  });
+
+  it('新增出版图书源（苦瓜书盘 / 八零电子书 / 落霞123）目录与下载解析正常', async () => {
+    const { extractKgbookEpubDownloadUrl, parseKgbookCatalog } =
+      await import('../../src/infrastructure/bookSource/kgbookEpubSource');
+    const kgCat = parseKgbookCatalog(
+      '<div class="channel-item"><div class="bd"><h3 class="list-title"><a href="https://kgbook.com/jiaoyuxuexi/9952.html">学会如何学习</a> <span class="list-author"><em>刘澜</em></span></h3><div class="list-content"><p>发布时间: 2026-02-18 | 格式: epub<br/>学习实战指南</p></div></div></div><a href="index_2.html">2</a>',
+      new URL('https://kgbook.com/list/index.html')
+    );
+    expect(kgCat.books[0]).toMatchObject({
+      title: '学会如何学习',
+      author: '刘澜',
+      format: 'epub',
+      categoryId: 'kgbook-jiaoyuxuexi',
+    });
+    expect(kgCat.nextPageUrl).toBe('https://kgbook.com/list/index_2.html');
+    const kgDl = extractKgbookEpubDownloadUrl(
+      '<a href="https://kgbook.com/e/DownSys/GetDown?classid=15&amp;id=9952&amp;pathid=0">azw3格式</a><a href="https://kgbook.com/e/DownSys/GetDown?classid=15&amp;id=9952&amp;pathid=2">epub格式</a>',
+      new URL('https://kgbook.com/jiaoyuxuexi/9952.html')
+    );
+    expect(kgDl?.href).toContain('pathid=2');
+
+    const { extractTxt80DownPageUrl, extractTxt80FileUrls, parseTxt80Catalog } =
+      await import('../../src/infrastructure/bookSource/txt80BookSource');
+    const t80Cat = parseTxt80Catalog(
+      '<div class="slist"><div class="pic"><a href="/wenxue/txt61555.html"><img src="https://img.txt80.cc/d/file/pic/1.jpg" Alt="礼记图片"></a></div><div class="info"><h4><a href="/wenxue/txt61555.html">《礼记》TXT下载</a></h4><p class="xm"><b>小说类别：<a href="/wenxue/">文学名著</a> 小说作者：<a href="/writer/x/">孔丘等</a></b></p><p><b>小说简介：</b>经典礼制。<span></span></p><p class="l">发布时间：2026-05-11 | 小说大小：368 KB</p></div></div><a href="index_2.html">2</a>',
+      new URL('https://www.txt80.com/wenxue/')
+    );
+    expect(t80Cat.books[0]).toMatchObject({
+      title: '礼记',
+      author: '孔丘等',
+      format: 'txt',
+      coverUrl: 'https://img.txt80.cc/d/file/pic/1.jpg',
+    });
+    expect(t80Cat.nextPageUrl).toBe('https://www.txt80.com/wenxue/index_2.html');
+    expect(
+      extractTxt80DownPageUrl('<a href="/down/txt8c61555b0.html">进入</a>', new URL('https://www.txt80.com/wenxue/txt61555.html'))?.href
+    ).toBe('https://www.txt80.com/down/txt8c61555b0.html');
+    expect(
+      extractTxt80FileUrls('<a href="https://d.txt80.la/d/file/down/2025/12/19/礼记.txt  ">下载</a>')[0]?.hostname
+    ).toBe('d.txt80.la');
+
+    const { luoxia123BookSource } =
+      await import('../../src/infrastructure/bookSource/bookstoreNovelSources');
+    const lxCat = luoxia123BookSource.parseCatalog(
+      '<table class="table"><tbody><tr><td><a href="https://www.luoxia123.com/boendetongdie/">伯恩的通牒</a></td><td>罗伯特·陆德伦</td><td>2022-11-10</td></tr></tbody></table><a href="index_2.html">2</a>',
+      new URL('https://www.luoxia123.com/wenxue/')
+    );
+    expect(lxCat.books[0]).toMatchObject({
+      title: '伯恩的通牒',
+      author: '罗伯特·陆德伦',
+      format: 'txt',
+    });
+    expect(lxCat.nextPageUrl).toBe('https://www.luoxia123.com/wenxue/index_2.html');
+    const lxBook = luoxia123BookSource.parseBook(
+      '<h1>伯恩的通牒 <small>作者:罗伯特·陆德伦</small></h1><a href="/boendetongdie/452754.html">开始阅读</a><a href="/boendetongdie/452754.html">1.序幕</a>',
+      new URL('https://www.luoxia123.com/boendetongdie/')
+    );
+    expect(lxBook.chapters.map((c) => c.title)).toEqual(['1.序幕']);
+    expect(luoxia123BookSource.parseChapterBody('<div id="content"><p>黑暗降临。</p></div>')).toBe('黑暗降临。');
+
+    const { extractLibgenGetPath, parseLibgenCatalog } =
+      await import('../../src/infrastructure/bookSource/libgenEpubSource');
+    const lgCat = parseLibgenCatalog(
+      '<table><tr><td><a href="edition.php?id=1">《活着》<i>副标题</i></a></td><td>余华</td><td>作家出版社</td><td>2011</td><td>Chinese</td><td>12</td><td>243 kB</td><td>epub</td><td><a href="/ads.php?md5=8df5df80ca92ead87860c81befecf712">1</a></td></tr></table>',
+      new URL('https://libgen.bz/index.php?req=%E6%B4%BB%E7%9D%80&res=25')
+    );
+    expect(lgCat.books[0]).toMatchObject({
+      title: '活着',
+      author: '余华',
+      format: 'epub',
+      downloadUrl: 'https://libgen.bz/ads.php?md5=8df5df80ca92ead87860c81befecf712',
+    });
+    expect(
+      extractLibgenGetPath(
+        '<a href="get.php?md5=8df5df80ca92ead87860c81befecf712&amp;key=ABC123">GET</a>',
+        new URL('https://libgen.bz/ads.php?md5=8df5df80ca92ead87860c81befecf712')
+      )?.href
+    ).toBe('https://libgen.bz/get.php?md5=8df5df80ca92ead87860c81befecf712&key=ABC123');
+
+    const { extractArchiveOrgEpubFileName, parseArchiveOrgCatalog } =
+      await import('../../src/infrastructure/bookSource/archiveOrgEpubSource');
+    const iaCat = parseArchiveOrgCatalog(
+      JSON.stringify({
+        response: {
+          numFound: 2199,
+          docs: [
+            { identifier: 'non_zh_1', title: 'English Only Title', creator: 'A', item_size: 100000 },
+            { identifier: 'pg25559', title: '中國小說史略', creator: '鲁迅', addeddate: '2026-12-08T00:00:00Z', item_size: 1300000 },
+          ],
+        },
+      }),
+      new URL('https://archive.org/advancedsearch.php?q=language%3Achi&rows=40&page=1&output=json')
+    );
+    expect(iaCat.books).toHaveLength(1);
+    expect(iaCat.books[0]).toMatchObject({
+      title: '中國小說史略',
+      author: '鲁迅',
+      format: 'epub',
+      coverUrl: 'https://archive.org/services/img/pg25559',
+    });
+    expect(iaCat.nextPageUrl).toContain('page=2');
+    expect(
+      extractArchiveOrgEpubFileName(
+        JSON.stringify({
+          result: [
+            { name: 'private.epub', size: 100000, private: 'true' },
+            { name: 'book.epub', size: 1200000 },
+          ],
+        })
+      )
+    ).toBe('book.epub');
+  });
+
+  it('新增轻小说源（神凑 / 同人小说网 / 全本同人 / ESJ Zone）目录与正文解析正常', async () => {
+    const {
+      esjzoneLightnovelSource,
+      qbtrLightnovelSource,
+      shencouLightnovelSource,
+      trxsLightnovelSource,
+    } = await import('../../src/infrastructure/bookSource/lightnovelSources');
+
+    const scCat = shencouLightnovelSource.parseCatalog(
+      '<div style="width:382px"><a href="https://www.wowenku.com/books/read_5038.html"><img src="https://www.wowenku.com/5038s.jpg"></a><b><a href="https://www.wowenku.com/books/read_5038.html">梦幻之星online</a></b><p>著作作者：庄司卓 ·来自 角川文库</p></div>page=2',
+      new URL('https://www.shencou.net/modules/article/toplist.php?sort=lastupdate&page=1')
+    );
+    expect(scCat.books[0]).toMatchObject({
+      title: '梦幻之星online',
+      author: '庄司卓',
+      downloadUrl: 'https://www.shencou.net/books/read_5038.html',
+    });
+    expect(scCat.nextPageUrl).toContain('page=2');
+    const scIdx = shencouLightnovelSource.parseBook(
+      '<h1>刀剑神域</h1><a href="1.html">彩页插图</a><a href="2.html">第一章</a>',
+      new URL('https://www.shencou.net/read/0/23/index.html')
+    );
+    expect(scIdx.chapters.map((c) => c.title)).toEqual(['第一章']);
+    expect(shencouLightnovelSource.parseChapterBody('<!--go-->正文内容。<br/>第二行。<!--over-->')).toBe('正文内容。\n\n第二行。');
+
+    const trCat = trxsLightnovelSource.parseCatalog(
+      '<div class="bk"><a href="/tongren/13000.html"><img src="/d/file/1.jpg"><h3>杀死魔女(全本)</h3><div class="booknews">作者:九时</div><p>测试简介</p></a></div>index_2.html',
+      new URL('https://www.trxs.cc/tongren/')
+    );
+    expect(trCat.books[0]).toMatchObject({
+      title: '杀死魔女(全本)',
+      author: '九时',
+      coverUrl: 'https://www.trxs.cc/d/file/1.jpg',
+    });
+    expect(trCat.nextPageUrl).toBe('https://www.trxs.cc/tongren/index_2.html');
+    expect(trxsLightnovelSource.parseChapterBody('<div class="read_chapterDetail"><p>同人正文。</p></div>')).toBe('同人正文。');
+
+    const qbCat = qbtrLightnovelSource.parseCatalog(
+      '<div class="bk"><a href="/tongren/10334.html"><h3>崩坏星穹铁道的观影体</h3><div class="booknews">作者:超爱吃椰子</div><p>简介</p></a></div>',
+      new URL('https://www.qbtr.cc/tongren/')
+    );
+    expect(qbCat.books[0]).toMatchObject({ title: '崩坏星穹铁道的观影体', author: '超爱吃椰子' });
+
+    const esjCat = esjzoneLightnovelSource.parseCatalog(
+      '<div class="card mb-30"><div class="product-badge top">18+</div><a href="/detail/1111111.html"></a><h5 class="card-title">应过滤</h5></div>' +
+      '<div class="card mb-30"><div class="lazyload" data-src="https://p.sda1.dev/a.png"></div><a href="/detail/2222222.html"></a><h5 class="card-title">纯净日轻</h5></div>',
+      new URL('https://www.esjzone.cc/list-11/')
+    );
+    expect(esjCat.books).toHaveLength(1);
+    expect(esjCat.books[0]).toMatchObject({
+      title: '纯净日轻',
+      coverUrl: 'https://p.sda1.dev/a.png',
+    });
+    expect(esjzoneLightnovelSource.parseChapterBody('<div class="forum-content mt-3"><p>日轻正文。</p></div>')).toBe('日轻正文。');
+  });
+
+  it('新增成人 18+ 书源（耽美小说网 / 耽美小说 / 禁忌书屋）目录与正文解析正常', async () => {
+    const { blxswAdultSource, cool18AdultSource, dmxsAdultSource } =
+      await import('../../src/infrastructure/bookSource/adultBookSourcesRound2');
+
+    const blCat = blxswAdultSource.parseCatalog(
+      '<ul><li><a href="/xiandaidushi/38387.html"><span class="list-class-name-1">[现代都市] </span>咬合<span class="list-author-1">作者：鸭九九ya</span></a><span class="list-news-time">2026-12-23</span></li></ul>index_2.html',
+      new URL('https://www.blxsw.cc/xiandaidushi/')
+    );
+    expect(blCat.books[0]).toMatchObject({ title: '咬合', author: '鸭九九ya' });
+    expect(blCat.nextPageUrl).toBe('https://www.blxsw.cc/xiandaidushi/index_2.html');
+    const blBook = blxswAdultSource.parseBook(
+      '<h1>咬合</h1><a href="/xiandaidushi/38387_3.html">尾页</a>',
+      new URL('https://www.blxsw.cc/xiandaidushi/38387.html')
+    );
+    expect(blBook.chapters).toHaveLength(4);
+    expect(blxswAdultSource.parseChapterBody('<table><tr><td id="text"><p>成人正文。</p></td></tr></table>')).toBe('成人正文。');
+
+    const dmCat = dmxsAdultSource.parseCatalog(
+      '<div class="bk"><a href="/book/26270.html"><h3>ABO校草</h3><div class="booknews">作者：烁桔</div><p>简介</p></a></div>index_2.html',
+      new URL('https://www.dmxs.org/book/')
+    );
+    expect(dmCat.books[0]).toMatchObject({ title: 'ABO校草', author: '烁桔' });
+    expect(dmxsAdultSource.parseChapterBody('<div class="read_chapterDetail"><p>BL正文。</p></div>')).toBe('BL正文。');
+
+    const c18Cat = cool18AdultSource.parseCatalog(
+      '<a href="index.php?app=forum&act=threadview&tid=14653157">辞旧迎新征文公告</a>' +
+      '<a href="index.php?app=forum&act=threadview&tid=14656105">【美少女一家之主】(完)作:齐人</a>',
+      new URL('https://www.cool18.com/bbs4/index.php')
+    );
+    expect(c18Cat.books).toHaveLength(1);
+    expect(c18Cat.books[0]).toMatchObject({ author: '齐人' });
+    expect(
+      cool18AdultSource.parseChapterBody('<pre>第一段成人文学正文。<br/>第二段正文。</pre>')
+    ).toBe('第一段成人文学正文。\n\n第二段正文。');
+  });
+
+  it('新增综合书库（全本小说网 / 玩文学 / 笔仙阁 / 大文学）目录、章节与正文解析正常', async () => {
+    const {
+      bixiangeSource,
+      dawenxueSource,
+      quanbenIoSource,
+      wanwxSource,
+    } = await import('../../src/infrastructure/bookSource/generalLibrarySources');
+
+    const qbCat = quanbenIoSource.parseCatalog(
+      '<div class="list2"><img src="//img.c0m.io/quanben.io/a.jpg" /><h3><a href="/n/doupocangqiong/"><span>斗破苍穹</span></a></h3><p>作者: <span itemprop="author">天蚕土豆</span></p><p itemprop="description">斗气大陆</p></div><p class="page_next"><a href="/c/dushi_2.html" rel="next">下一页</a></p>',
+      new URL('https://quanben.io/c/dushi.html')
+    );
+    expect(qbCat.books[0]).toMatchObject({
+      title: '斗破苍穹',
+      author: '天蚕土豆',
+      coverUrl: 'https://img.c0m.io/quanben.io/a.jpg',
+      downloadUrl: 'https://quanben.io/n/doupocangqiong/list.html',
+    });
+    expect(qbCat.nextPageUrl).toBe('https://quanben.io/c/dushi_2.html');
+    expect(quanbenIoSource.parseChapterBody('<div id="content"><span id="ad"></span><p>斗之力，三段！</p></div>')).toBe('斗之力，三段！');
+
+    const wwCat = wanwxSource.parseCatalog(
+      '<table><tr><td><a href="https://www.wanwx.com/book/yjdz.html">一剑独尊</a></td><td>第100章</td><td>青鸾峰上</td><td>2026-12-23</td></tr></table><a href="https://www.wanwx.com/shuku?page=2">下一页</a>',
+      new URL('https://www.wanwx.com/shuku/')
+    );
+    expect(wwCat.books[0]).toMatchObject({ title: '一剑独尊', author: '青鸾峰上' });
+    expect(wwCat.nextPageUrl).toBe('https://www.wanwx.com/shuku/?page=2');
+    const wwBook = wanwxSource.parseBook(
+      '<h1>一剑独尊</h1><a href="https://www.wanwx.com/book/yjdz/99.html">最新章</a><a href="https://www.wanwx.com/book/yjdz/1.html">第一章</a><a href="https://www.wanwx.com/book/yjdz/99.html">最新章</a>',
+      new URL('https://www.wanwx.com/book/yjdz.html')
+    );
+    expect(wwBook.chapters.map((c) => c.title)).toEqual(['第一章', '最新章']);
+    expect(wanwxSource.parseChapterBody('<div id="htmlContent">青城叶家祖祠。</div>')).toBe('青城叶家祖祠。');
+
+    const bxCat = bixiangeSource.parseCatalog(
+      '<li><a href="/dsyq/24583"><img src="/d/file/dsyq/1.jpg" /></a><a href="/dsyq/24583">彪悍人生(1-895)</a><span>作者：温和的上校</span><div class="descript">川藏线</div></li><a href="/dsyq/index_2.html">下一页</a>',
+      new URL('https://www.bixiange.top/dsyq/')
+    );
+    expect(bxCat.books[0]).toMatchObject({ title: '彪悍人生', author: '温和的上校', coverUrl: 'https://www.bixiange.top/d/file/dsyq/1.jpg' });
+    expect(bxCat.nextPageUrl).toBe('https://www.bixiange.top/dsyq/index_2.html');
+    expect(bixiangeSource.parseChapterBody('<div id="mycontent"><p>退伍兵江大川上了跑拉萨的大货车。</p></div>')).toBe('退伍兵江大川上了跑拉萨的大货车。');
+
+    const dwCat = dawenxueSource.parseCatalog(
+      '<li><span class="s1">[都市小说]</span><span class="s2"><a href="/73360/">舔狗反派</a></span><span class="s3">第2872章</span><span class="s4">我是愤怒</span><span class="s5">12-23</span></li>',
+      new URL('https://www.dephui.com/fenlei4/')
+    );
+    expect(dwCat.books[0]).toMatchObject({
+      title: '舔狗反派',
+      author: '我是愤怒',
+      coverUrl: 'https://www.dephui.com/img/73/73360.jpg',
+    });
+    expect(dawenxueSource.parseChapterBody('<div id="htmlContent">持国继续宣读。</div>')).toBe('持国继续宣读。');
+  });
+
+  it('新增 SM / 18+ 书源（爱丽丝书屋 / 第一版主 / 肉书屋 / 性爱调教专区）目录与正文解析正常', async () => {
+    const { parseAliceswCatalog } = await import('../../src/infrastructure/bookSource/aliceswAdultSource');
+    const { diyibanzhuMeSource, roushuwuSource, xbookcnSmSource } =
+      await import('../../src/infrastructure/bookSource/smAdultBookSources');
+
+    const aliceCat = parseAliceswCatalog(
+      JSON.stringify({
+        code: 0,
+        data: {
+          page: 1,
+          total_pages: 50,
+          items: [{ id: 51209, title: 'SM调教录', author_name: '作者甲', cover_url: '/api/v1/media/abc', chapter_count: 3, last_chapter_at: '2026-12-23T17:00:00+08:00' }],
+        },
+      }),
+      new URL('https://www.alicesw.homes/api/v1/search?sort=latest&page=1')
+    );
+    expect(aliceCat.books[0]).toMatchObject({
+      title: 'SM调教录',
+      author: '作者甲',
+      coverUrl: 'https://www.alicesw.homes/api/v1/media/abc',
+      downloadUrl: 'https://www.alicesw.homes/api/v1/books/51209/chapters',
+    });
+    expect(aliceCat.nextPageUrl).toBe('https://www.alicesw.homes/api/v1/search?sort=latest&page=2');
+
+    const dyCat = diyibanzhuMeSource.parseCatalog(
+      '<a class="name" href="/wap.php?action=list&id=26719&uid=">调教测试</a><span>2026-12-23</span><p class="update">最新章节：<a href="/wap.php?action=article&id=808487">第四章</a></p><p class="info">作者：<a class="author">作者乙</a></p>pageno=2',
+      new URL('https://www.diyibanzhu.me/wap.php?action=shuku&tid=&over=&order=3&uid=&totalresult=17577&pageno=1')
+    );
+    expect(dyCat.books[0]).toMatchObject({ title: '调教测试', author: '作者乙', downloadUrl: 'https://www.diyibanzhu.me/wap.php?action=list&id=26719' });
+    expect(dyCat.nextPageUrl).toContain('pageno=2');
+    expect(diyibanzhuMeSource.parseChapterBody('<div id="nr1">夜幕降临，华灯初上。</div>')).toBe('夜幕降临，华灯初上。');
+
+    const rsCat = roushuwuSource.parseCatalog(
+      '<div class="novel_box"><div class="pic"><a href="https://www.roushuwu.com/105/105010/"><img src="http://img.roushuwu.com/image/105/105010/105010s.jpg" /></a></div><div class="novel_info"><p class="novel_name"><a href="https://www.roushuwu.com/105/105010/">女皇的神途（NPH，重口，SM）</a></p><p class="novel_author"><a>小丑鱼不丑</a></p><p class="novel_intro">简介</p></div></div>/xuanhuan/2.html',
+      new URL('https://www.roushuwu.com/xuanhuan/1.html')
+    );
+    expect(rsCat.books[0]).toMatchObject({
+      title: '女皇的神途（NPH，重口，SM）',
+      author: '小丑鱼不丑',
+      coverUrl: 'https://img.roushuwu.com/image/105/105010/105010s.jpg',
+    });
+    expect(rsCat.nextPageUrl).toBe('https://www.roushuwu.com/xuanhuan/2.html');
+    expect(roushuwuSource.parseChapterBody('<div class="chapter_content">今日的早餐是格里斯牛排。</div>')).toBe('今日的早餐是格里斯牛排。');
+
+    const xbCat = xbookcnSmSource.parseCatalog(
+      '<h3 class="post-title"><a href="https://blog.xbookcn.net/2022/02/blog-post_2.html">黑丝追魂腿</a></h3><a class="blog-pager-older-link" href="https://blog.xbookcn.net/search/label/%E6%80%A7%E7%88%B1%E8%B0%83%E6%95%99?start=20">较早的帖子</a>',
+      new URL('https://blog.xbookcn.net/search/label/%E6%80%A7%E7%88%B1%E8%B0%83%E6%95%99')
+    );
+    expect(xbCat.books[0]).toMatchObject({ title: '黑丝追魂腿' });
+    expect(xbCat.nextPageUrl).toContain('start=20');
+    expect(xbookcnSmSource.parseChapterBody('<div id="post-body-123"><p>调教短篇正文。</p></div><div style="clear: both;"></div>')).toBe('调教短篇正文。');
+    const xbBook = xbookcnSmSource.parseBook(
+      '<h3 class="post-title">黑丝追魂腿</h3><div id="post-body-123"><p>作者：坑神</p><p>调教短篇正文。</p></div><div style="clear: both;"></div>',
+      new URL('https://blog.xbookcn.net/2022/02/blog-post_2.html')
+    );
+    expect(xbBook.chapters[0]?.inlineBody).toContain('调教短篇正文。');
+  });
+
+  it('新增热门网文日更书源（趣书吧 / 思路客 / 笔趣阁 bxetv / 大文学新站 / 笔趣阁 bqg6）解析正常', async () => {
+    const {
+      bqg6Source,
+      bxetvSource,
+      ruceduSource,
+      sanjiuswSource,
+      ssdzgjSource,
+    } = await import('../../src/infrastructure/bookSource/hotWebnovelSourcesRound3');
+
+    const sjCat = sanjiuswSource.parseCatalog(
+      '<li><span class="s1">[玄幻小说]</span><span class="s2"><a href="/shu45849/">全民金手指</a></span><span class="s3">第10章</span><span class="s4">寻梦观星</span><span class="s5">12-23</span></li>',
+      new URL('https://www.sanjiusw.com/xuanhuanxiaoshuo/')
+    );
+    expect(sjCat.books[0]).toMatchObject({ title: '全民金手指', author: '寻梦观星', coverUrl: 'https://www.sanjiusw.com/img/45/45849.jpg' });
+    expect(sanjiuswSource.parseChapterBody('<div id="htmlContent">黑暗。无边无际。</div>')).toBe('黑暗。无边无际。');
+
+    const rcCat = ruceduSource.parseCatalog(
+      '<table><tr bgcolor="#FFFFFF"><td class="L"><a href="/36/36689/">领袖</a></td><td class="L">第437章</td><td class="C">三脚架</td><td class="R">100</td><td class="C">12-23</td></tr></table>',
+      new URL('https://www.rucedu.net/fenlei2/')
+    );
+    expect(rcCat.books[0]).toMatchObject({ title: '领袖', author: '三脚架', coverUrl: 'https://www.rucedu.net/img/36/36689.jpg' });
+    expect(ruceduSource.parseChapterBody('<div id="htmlContent">魔都阵雨。</div>')).toBe('魔都阵雨。');
+
+    const bxCat = bxetvSource.parseCatalog(
+      '<li><span class="s1">[玄幻]</span><span class="s2"><a href="/52/52788/">武圣</a></span><span class="s3">第1章</span><span class="s4">作者甲</span><span class="s5">12-23</span></li>',
+      new URL('https://www.bxetv.com/list/1/')
+    );
+    expect(bxCat.books[0]).toMatchObject({ title: '武圣', author: '作者甲', coverUrl: 'https://www.bxetv.com/img/52/52788.jpg' });
+    expect(bxetvSource.parseChapterBody('<div id="htmlContent">德拉卡行星防卫军。</div>')).toBe('德拉卡行星防卫军。');
+
+    const ssCat = ssdzgjSource.parseCatalog(
+      '<table><tr><td class="L"><a href="/shu33059.html">[简介]</a><a href="/shu33059/">剑烛大荒</a></td><td class="L">第六章</td><td class="C">爱潜水的乌贼</td><td class="R">100</td><td class="C">12-23</td></tr></table>',
+      new URL('https://www.ssdzgj.com/sort/1/')
+    );
+    expect(ssCat.books[0]).toMatchObject({ title: '剑烛大荒', author: '爱潜水的乌贼', coverUrl: 'https://www.ssdzgj.com/img/33/33059.jpg' });
+    expect(ssdzgjSource.parseChapterBody('<div id="htmlContent">玄城大街上。</div>')).toBe('玄城大街上。');
+
+    const bqCat = bqg6Source.parseCatalog(
+      '<li><span class="s1">玄幻</span><span class="s2"><a href="/52_52312/">穿书八零</a></span><span class="s5">尹家老六</span></li>',
+      new URL('https://www.bqg6.com/fenlei/1_1/')
+    );
+    expect(bqCat.books[0]).toMatchObject({ title: '穿书八零', author: '尹家老六', coverUrl: 'https://www.bqg6.com/img/52312.jpg' });
+    expect(bqg6Source.parseChapterBody('<div id="content">风行空淡然说道。</div>')).toBe('风行空淡然说道。');
+  });
+
+  it('新增出版图书源（8080 电子书 / 虚阁网 / 书栈网）目录与正文解析正常', async () => {
+    const { bookstackSource, parseTxt8080Catalog, xugesSource } =
+      await import('../../src/infrastructure/bookSource/publishedBookSourcesRound2');
+
+    const t8Cat = parseTxt8080Catalog(
+      '<div class="slist"><a href="/wuxia/txt67263.html"><img src="https://pic.8080txt.com/a.jpg"></a><h4><a href="/wuxia/txt67263.html">《仙行记》全本TXT小说下载</a></h4><p>作者：溪黄草狐 2026-12-23</p></div>/new/index_2.html',
+      new URL('https://www.txt808.cc/new/')
+    );
+    expect(t8Cat.books[0]).toMatchObject({ title: '仙行记', author: '溪黄草狐', coverUrl: 'https://pic.8080txt.com/a.jpg' });
+    expect(t8Cat.nextPageUrl).toBe('https://www.txt808.cc/new/index_2.html');
+
+    const xgCat = xugesSource.parseCatalog(
+      '<a href="ddgd/index.htm">等待戈多</a>',
+      new URL('https://www.xuges.com/wg/index.htm')
+    );
+    expect(xgCat.books[0]).toMatchObject({ title: '等待戈多', downloadUrl: 'https://www.xuges.com/wg/ddgd/index.htm' });
+    expect(xugesSource.parseChapterBody('<table><tr><td>踏入玄关后，他们看到的是连接厕所和浴室的走廊。</td></tr></table>')).toContain('踏入玄关后');
+
+    const bsCat = bookstackSource.parseCatalog(
+      '<dl class="manual-item-standard"><dt><a href="/books/linux-command-1.21-zh" title="Linux命令大全"><img src="https://static.bookstack.cn/a.png/cover"></a></dt></dl>page=2',
+      new URL('https://www.bookstack.cn/explore?tab=popular&page=1')
+    );
+    expect(bsCat.books[0]).toMatchObject({ title: 'Linux命令大全', coverUrl: 'https://static.bookstack.cn/a.png/cover' });
+    expect(bsCat.nextPageUrl).toContain('page=2');
+    expect(bookstackSource.parseChapterBody('<article><p>安全容器运行时。</p></article>')).toBe('安全容器运行时。');
   });
 });

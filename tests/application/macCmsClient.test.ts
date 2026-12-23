@@ -73,6 +73,15 @@ describe('MacCMS video catalogs', () => {
       adult: false,
       protocol: 'mac_cms',
     });
+    expect(getVideoSourceAccess({
+      mediaKind: 'video',
+      authType: 'none',
+      catalogUrl: 'https://api.juliang.live/api/provide/vod/?ac=detail',
+    })).toEqual({
+      canBrowse: true,
+      adult: false,
+      protocol: 'mac_cms',
+    });
   });
 
   it('recognizes a dedicated adult category without tagging the rest of the same source', () => {
@@ -342,6 +351,7 @@ describe('MacCMS video catalogs', () => {
       await expect(fetchMacCmsCatalog({ catalogUrl: url, fetchImpl })).rejects.toThrow('HTTPS MacCMS');
     }
     expect(isMacCmsCatalogUrl(catalogUrl)).toBe(true);
+    expect(isMacCmsCatalogUrl('https://api.1080zyku.com/inc/apijson.php?ac=detail&t=117')).toBe(true);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 

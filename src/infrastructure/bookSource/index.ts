@@ -6,3 +6,4 @@ export * from './bookSourceStore';
 export * from './bookSourceClient';
 export * from './opdsParser';
 export * from './comicSourceParser';
+export * from './builtinSearchTemplates';

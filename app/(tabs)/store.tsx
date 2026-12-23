@@ -23,6 +23,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo
 import { getAppRuntime } from '../../src/bootstrap';
 import {
   buildDramaSearchCatalogUrl,
+  buildVideoFallbackSearchCatalogUrl,
   filterDramaCategories,
   getCuratedVideoQuality,
   getVideoSourceAccess,
@@ -110,8 +111,7 @@ import {
   type CuratedSourcePreset,
 } from '../../src/content/curatedBookSources';
 import { isMainlandComicProtocol } from '../../src/domain/comicSourceMetadata';
-import { is17kCatalogUrl } from '../../src/infrastructure/bookSource/mainlandNovelSources';
-import { getBuiltinWebnovelSearchTemplate } from '../../src/infrastructure/bookSource/publicWebnovelSources';
+import { resolveEffectiveSearchUrlTemplate } from '../../src/infrastructure/bookSource/builtinSearchTemplates';
 import {
   DEFAULT_STORE_FILTER_STATE,
   buildStoreRankings,
@@ -1045,10 +1045,24 @@ export default function BookstoreScreen(): React.JSX.Element {
   const [selectedVideoSourceIdModal, setSelectedVideoSourceIdModal] = useState<
     string | null
   >(null);
-  const [videoRemoteSearchMap, setVideoRemoteSearchMap] = useState<
+  const [videoCurrentRemoteMap, setVideoCurrentRemoteMap] = useState<
     Record<string, MacCmsVideo[]>
   >({});
-  const [videoRemoteSearchTag, setVideoRemoteSearchTag] = useState<string>('');
+  const [videoCurrentRemoteMeta, setVideoCurrentRemoteMeta] = useState<{
+    channel: StoreTabChannel;
+    sourceId: string;
+    query: string;
+    failed: boolean;
+  } | null>(null);
+  const [videoCrossRemoteMap, setVideoCrossRemoteMap] = useState<
+    Record<string, MacCmsVideo[]>
+  >({});
+  const [videoCrossRemoteMeta, setVideoCrossRemoteMeta] = useState<{
+    channel: StoreTabChannel;
+    query: string;
+    searchedCount: number;
+    failedCount: number;
+  } | null>(null);
   const lastHandledRouteParamKeyRef = useRef<string>('');
 
   const hasMountedFocusRef = useRef(false);
@@ -1138,14 +1152,58 @@ export default function BookstoreScreen(): React.JSX.Element {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [remoteSearching, setRemoteSearching] = useState<boolean>(false);
   const remoteSearchSeqRef = useRef<number>(0);
+  const remoteSearchAbortRef = useRef<AbortController | null>(null);
   const [remoteSearchBooks, setRemoteSearchBooks] = useState<
     BookSourceBookItem[] | null
   >(null);
-  const [remoteSearchQueryTag, setRemoteSearchQueryTag] = useState<string>('');
+  const [remoteSearchMeta, setRemoteSearchMeta] = useState<{
+    channel: StoreTabChannel;
+    sourceId: string;
+    query: string;
+    failed: boolean;
+  } | null>(null);
   const [crossSourceRemoteMap, setCrossSourceRemoteMap] = useState<
     Record<string, BookSourceBookItem[]>
   >({});
-  const [crossSourceRemoteTag, setCrossSourceRemoteTag] = useState<string>('');
+  const [crossSourceRemoteMeta, setCrossSourceRemoteMeta] = useState<{
+    channel: StoreTabChannel;
+    query: string;
+    remoteSearchedCount: number;
+    localOnlyCount: number;
+    failedCount: number;
+  } | null>(null);
+
+  const cancelInFlightRemoteSearch = useCallback(() => {
+    remoteSearchSeqRef.current += 1;
+    remoteSearchAbortRef.current?.abort();
+    remoteSearchAbortRef.current = null;
+    setRemoteSearching(false);
+  }, []);
+
+  const clearRemoteSearchResults = useCallback(() => {
+    cancelInFlightRemoteSearch();
+    setRemoteSearchBooks(null);
+    setRemoteSearchMeta(null);
+    setCrossSourceRemoteMap({});
+    setCrossSourceRemoteMeta(null);
+    setVideoCurrentRemoteMap({});
+    setVideoCurrentRemoteMeta(null);
+    setVideoCrossRemoteMap({});
+    setVideoCrossRemoteMeta(null);
+  }, [cancelInFlightRemoteSearch]);
+
+  // 切换频道时清理搜索状态，避免图书/漫画/影视/短剧搜索词与远程缓存串台
+  useEffect(() => {
+    setSearchQuery('');
+    clearRemoteSearchResults();
+  }, [activeChannel, clearRemoteSearchResults]);
+
+  // 关闭搜索抽屉时立即中止在途远程检索请求
+  useEffect(() => {
+    if (!searchOpen) {
+      cancelInFlightRemoteSearch();
+    }
+  }, [searchOpen, cancelInFlightRemoteSearch]);
 
   // 选书/漫画详情 Sheet
   const [selectedBook, setSelectedBook] = useState<BookSourceBookItem | null>(
@@ -1578,7 +1636,7 @@ export default function BookstoreScreen(): React.JSX.Element {
         if (categories?.length) {
           bySource.set(
             source.id,
-            isDramaChannel ? filterDramaCategories(categories, source.catalogUrl) : categories
+            isDramaChannel && !source.adult ? filterDramaCategories(categories, source.catalogUrl) : categories
           );
         }
       }
@@ -2386,11 +2444,8 @@ export default function BookstoreScreen(): React.JSX.Element {
       videoCatalogCache[baseKey]?.categories ??
       activeVideoData?.categories ??
       [];
-    if (isDramaChannel) {
-      return filterDramaCategories(cats, resolvedActiveVideoSource?.catalogUrl ?? '');
-    }
-    if (resolvedActiveVideoSource?.adult) return cats;
-    return cats.filter((cat) => !cat.adult);
+    const dramaCatalog = isDramaChannel && !resolvedActiveVideoSource?.adult;
+    return dramaCatalog ? filterDramaCategories(cats, resolvedActiveVideoSource?.catalogUrl ?? '') : (resolvedActiveVideoSource?.adult ? cats : cats.filter((cat) => !cat.adult));
   }, [
     isStreamVideoChannel,
     isDramaChannel,
@@ -2466,6 +2521,34 @@ export default function BookstoreScreen(): React.JSX.Element {
     [visibleVideoItems, videoGridColumns]
   );
 
+  const collectCachedVideosForSource = useCallback(
+    (sourceId: string): MacCmsVideo[] => {
+      const prefix = `${sourceId}::`;
+      const seen = new Set<string>();
+      const out: MacCmsVideo[] = [];
+      const baseEntry = videoCatalogCache[prefix];
+      if (baseEntry) {
+        for (const v of baseEntry.items) {
+          if (!seen.has(v.id)) {
+            seen.add(v.id);
+            out.push(v);
+          }
+        }
+      }
+      for (const [key, entry] of Object.entries(videoCatalogCache)) {
+        if (key === prefix || !key.startsWith(prefix)) continue;
+        for (const v of entry.items) {
+          if (!seen.has(v.id)) {
+            seen.add(v.id);
+            out.push(v);
+          }
+        }
+      }
+      return out;
+    },
+    [videoCatalogCache]
+  );
+
   // 影视/短剧频道搜索结果（仅搜索抽屉打开且在对应频道时计算，零空转开销）
   const videoCurrentSearchResults = useMemo<MacCmsVideo[]>(() => {
     if (!searchOpen || !isStreamVideoChannel || !activeVideoSourceId) return [];
@@ -2473,14 +2556,22 @@ export default function BookstoreScreen(): React.JSX.Element {
     if (!q) {
       return safeDiscoveryVideoItems.slice(0, 12);
     }
-    const localHits = rawVideoItems.filter((v) => {
-      const hay = `${v.title} ${v.category ?? ''} ${v.actors ?? ''} ${v.director ?? ''} ${v.area ?? ''} ${v.year ?? ''}`.toLowerCase();
+    const cachedAll = collectCachedVideosForSource(activeVideoSourceId);
+    const localPool = cachedAll.length > 0 ? cachedAll : rawVideoItems;
+    const localHits = localPool.filter((v) => {
+      if (!resolvedActiveVideoSource?.adult && v.rating === 'adult') return false;
+      const hay = `${v.title} ${v.category ?? ''} ${v.actors ?? ''} ${v.director ?? ''} ${v.area ?? ''} ${v.year ?? ''} ${v.remarks ?? ''}`.toLowerCase();
       return hay.includes(q);
     });
-    const remoteHits =
-      videoRemoteSearchTag.trim().toLowerCase() === q
-        ? (videoRemoteSearchMap[activeVideoSourceId] ?? [])
-        : [];
+    const hasCurrentRemote = Boolean(
+      videoCurrentRemoteMeta &&
+        videoCurrentRemoteMeta.channel === activeChannel &&
+        videoCurrentRemoteMeta.sourceId === activeVideoSourceId &&
+        videoCurrentRemoteMeta.query.trim().toLowerCase() === q
+    );
+    const remoteHits = hasCurrentRemote
+      ? (videoCurrentRemoteMap[activeVideoSourceId] ?? [])
+      : [];
     if (remoteHits.length === 0) return localHits;
     const seen = new Set(localHits.map((v) => v.id));
     const merged = [...localHits];
@@ -2494,30 +2585,38 @@ export default function BookstoreScreen(): React.JSX.Element {
   }, [
     searchOpen,
     isStreamVideoChannel,
+    activeChannel,
     activeVideoSourceId,
+    resolvedActiveVideoSource?.adult,
     searchQuery,
     safeDiscoveryVideoItems,
+    collectCachedVideosForSource,
     rawVideoItems,
-    videoRemoteSearchTag,
-    videoRemoteSearchMap,
+    videoCurrentRemoteMeta,
+    videoCurrentRemoteMap,
   ]);
 
   const videoCrossSourceSearchGroups = useMemo<VideoSearchGroup[]>(() => {
     if (!searchOpen || !isStreamVideoChannel) return [];
     const q = searchQuery.trim().toLowerCase();
-    const hasRemote = q.length > 0 && videoRemoteSearchTag.trim().toLowerCase() === q;
+    const hasRemote = Boolean(
+      q.length > 0 &&
+        videoCrossRemoteMeta &&
+        videoCrossRemoteMeta.channel === activeChannel &&
+        videoCrossRemoteMeta.query.trim().toLowerCase() === q
+    );
     const groups: VideoSearchGroup[] = [];
     for (const src of activeStreamChannelSources) {
       if (!q && src.adult && src.id !== activeVideoSourceId) continue;
-      const baseEntry = videoCatalogCache[`${src.id}::`];
-      const cachedItems = baseEntry?.items ?? [];
+      const cachedItems = collectCachedVideosForSource(src.id);
       const localHits = q
         ? cachedItems.filter((v) => {
-            const hay = `${v.title} ${v.category ?? ''} ${v.actors ?? ''} ${v.director ?? ''}`.toLowerCase();
+            if (!src.adult && v.rating === 'adult') return false;
+            const hay = `${v.title} ${v.category ?? ''} ${v.actors ?? ''} ${v.director ?? ''} ${v.area ?? ''} ${v.year ?? ''} ${v.remarks ?? ''}`.toLowerCase();
             return hay.includes(q);
           })
         : cachedItems.filter((v) => src.adult || v.rating !== 'adult').slice(0, 4);
-      const remoteHits = hasRemote ? (videoRemoteSearchMap[src.id] ?? []) : [];
+      const remoteHits = hasRemote ? (videoCrossRemoteMap[src.id] ?? []) : [];
       const seen = new Set<string>();
       const merged: MacCmsVideo[] = [];
       for (const v of [...localHits, ...remoteHits]) {
@@ -2534,12 +2633,13 @@ export default function BookstoreScreen(): React.JSX.Element {
   }, [
     searchOpen,
     isStreamVideoChannel,
+    activeChannel,
     searchQuery,
-    videoRemoteSearchTag,
-    videoRemoteSearchMap,
+    videoCrossRemoteMeta,
+    videoCrossRemoteMap,
     activeStreamChannelSources,
     activeVideoSourceId,
-    videoCatalogCache,
+    collectCachedVideosForSource,
   ]);
 
   const videoCrossSourceTotalHits = useMemo(
@@ -2608,16 +2708,30 @@ export default function BookstoreScreen(): React.JSX.Element {
     return slice;
   }, [categoryScenariosPool, scenarioBatchIndex]);
 
-  // 搜索 Sheet 当前源过滤结果（仅搜索抽屉打开时计算，避免切换源/筛选时全量扫描）
+  const currentSingleSourceCatalog = activeCatalogEntry?.catalog ?? null;
+
+  const currentSingleSourceCategoryLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!currentSingleSourceCatalog) return map;
+    for (const cat of currentSingleSourceCatalog.categories) {
+      map.set(cat.id, cat.label);
+    }
+    return map;
+  }, [currentSingleSourceCatalog]);
+
+  // 搜索 Sheet 当前源过滤结果（严格基于当前单源目录 + 当前单源远程检索，避免全站混合浏览时与全源聚合语义冲突）
   const searchResults = useMemo<BookSourceBookItem[]>(() => {
-    if (!searchOpen || !activeCatalog) return [];
+    if (!searchOpen || isStreamVideoChannel) return [];
     const q = searchQuery.trim().toLowerCase();
     if (!q) {
-      return rankedFeaturedPool.slice(0, 12);
+      if (!isBookAllSourcesActive && rankedFeaturedPool.length > 0) {
+        return rankedFeaturedPool.slice(0, 12);
+      }
+      return (currentSingleSourceCatalog?.books ?? []).slice(0, 12);
     }
-    const localMatches = activeCatalog.books.filter((book) => {
+    const localMatches = (currentSingleSourceCatalog?.books ?? []).filter((book) => {
       const catLabel =
-        categoryLabelMap.get(book.categoryId)?.toLowerCase() ?? '';
+        currentSingleSourceCategoryLabelMap.get(book.categoryId)?.toLowerCase() ?? '';
       return (
         book.title.toLowerCase().includes(q) ||
         book.author.toLowerCase().includes(q) ||
@@ -2626,38 +2740,58 @@ export default function BookstoreScreen(): React.JSX.Element {
         catLabel.includes(q)
       );
     });
-    if (
+    const hasCurrentRemote = Boolean(
       remoteSearchBooks &&
-      remoteSearchQueryTag.trim().toLowerCase() === q
-    ) {
-      const seen = new Set(localMatches.map((b) => b.id));
-      const merged = [...localMatches];
-      for (const b of remoteSearchBooks) {
-        if (!seen.has(b.id)) {
-          seen.add(b.id);
-          merged.push(b);
-        }
-      }
-      return merged;
+        remoteSearchMeta &&
+        remoteSearchMeta.channel === activeChannel &&
+        remoteSearchMeta.sourceId === activeSourceId &&
+        remoteSearchMeta.query.trim().toLowerCase() === q
+    );
+    if (!hasCurrentRemote || !remoteSearchBooks || remoteSearchBooks.length === 0) {
+      return localMatches;
     }
-    return localMatches;
+    const mergedGroups = mergeCrossSourceSearchResults([
+      {
+        sourceId: activeSourceId ?? 'current',
+        sourceName: resolvedActiveSource?.name ?? '当前源',
+        mediaKind: isComicChannel ? 'comic' : 'book',
+        items: localMatches,
+      },
+      {
+        sourceId: activeSourceId ?? 'current',
+        sourceName: resolvedActiveSource?.name ?? '当前源',
+        mediaKind: isComicChannel ? 'comic' : 'book',
+        items: remoteSearchBooks,
+      },
+    ]);
+    return mergedGroups[0]?.items ?? localMatches;
   }, [
     searchOpen,
-    activeCatalog,
+    isStreamVideoChannel,
+    isBookAllSourcesActive,
+    isComicChannel,
+    activeChannel,
+    activeSourceId,
+    resolvedActiveSource?.name,
+    currentSingleSourceCatalog,
+    currentSingleSourceCategoryLabelMap,
     searchQuery,
     rankedFeaturedPool,
-    categoryLabelMap,
     remoteSearchBooks,
-    remoteSearchQueryTag,
+    remoteSearchMeta,
   ]);
 
   // 搜索 Sheet 全源聚合结果（仅搜索抽屉打开时计算；跨当前频道所有已启用源）
   const crossSourceSearchGroups = useMemo<MergedCrossSourceGroup[]>(() => {
-    if (!searchOpen) return [];
+    if (!searchOpen || isStreamVideoChannel) return [];
     const q = searchQuery.trim().toLowerCase();
     const rawGroups: CrossSourceSearchGroup[] = [];
-    const hasMatchingRemote =
-      q.length > 0 && crossSourceRemoteTag.trim().toLowerCase() === q;
+    const hasMatchingRemote = Boolean(
+      q.length > 0 &&
+        crossSourceRemoteMeta &&
+        crossSourceRemoteMeta.channel === activeChannel &&
+        crossSourceRemoteMeta.query.trim().toLowerCase() === q
+    );
 
     for (const src of activeChannelSources) {
       const catalog = bookSourceCatalogs[src.id]?.catalog ?? null;
@@ -2708,11 +2842,13 @@ export default function BookstoreScreen(): React.JSX.Element {
     return mergeCrossSourceSearchResults(rawGroups);
   }, [
     searchOpen,
+    isStreamVideoChannel,
+    activeChannel,
     activeChannelSources,
     bookSourceCatalogs,
     searchQuery,
     crossSourceRemoteMap,
-    crossSourceRemoteTag,
+    crossSourceRemoteMeta,
   ]);
 
   const crossSourceTotalHits = useMemo(
@@ -2720,14 +2856,20 @@ export default function BookstoreScreen(): React.JSX.Element {
     [crossSourceSearchGroups]
   );
 
-  const hasRemoteSearchTemplate = (sourceId: string | null | undefined): boolean => {
-    if (!sourceId) return false;
-    const src = activeChannelSources.find((item) => item.id === sourceId);
-    return Boolean(
-      bookSourceCatalogs[sourceId]?.catalog?.searchUrlTemplate ||
-        (src && (is17kCatalogUrl(src.catalogUrl) || getBuiltinWebnovelSearchTemplate(src.catalogUrl)))
-    );
-  };
+  const hasRemoteSearchTemplate = useCallback(
+    (sourceId: string | null | undefined): boolean => {
+      if (!sourceId) return false;
+      const src = activeChannelSources.find((item) => item.id === sourceId);
+      if (!src) return false;
+      return Boolean(
+        resolveEffectiveSearchUrlTemplate(
+          src.catalogUrl,
+          bookSourceCatalogs[sourceId]?.catalog
+        )
+      );
+    },
+    [activeChannelSources, bookSourceCatalogs]
+  );
 
   const unloadedCrossSourceCount = useMemo(
     () =>
@@ -2740,13 +2882,39 @@ export default function BookstoreScreen(): React.JSX.Element {
     () =>
       activeChannelSources.filter((src) =>
         Boolean(
-          bookSourceCatalogs[src.id]?.catalog?.searchUrlTemplate ||
-            is17kCatalogUrl(src.catalogUrl) ||
-            getBuiltinWebnovelSearchTemplate(src.catalogUrl)
+          resolveEffectiveSearchUrlTemplate(
+            src.catalogUrl,
+            bookSourceCatalogs[src.id]?.catalog
+          )
         )
       ).length,
     [activeChannelSources, bookSourceCatalogs]
   );
+
+  const canRunRemoteSearchForCurrentScope = useMemo(() => {
+    if (isStreamVideoChannel) {
+      return searchScope === 'all'
+        ? activeStreamChannelSources.length > 0
+        : Boolean(resolvedActiveVideoSource);
+    }
+    if (searchScope === 'all') {
+      return crossSourceRemoteCapableCount > 0 || unloadedCrossSourceCount > 0;
+    }
+    return Boolean(
+      activeSourceId &&
+        (hasRemoteSearchTemplate(activeSourceId) || !currentSingleSourceCatalog)
+    );
+  }, [
+    isStreamVideoChannel,
+    searchScope,
+    activeStreamChannelSources.length,
+    resolvedActiveVideoSource,
+    crossSourceRemoteCapableCount,
+    unloadedCrossSourceCount,
+    activeSourceId,
+    hasRemoteSearchTemplate,
+    currentSingleSourceCatalog,
+  ]);
 
   // 当前可见书目集合（仅覆盖实际已渲染批次，避免对 600+ 未渲染书目做同步情景计算与封面预取）
   const visibleCatalogBooks = useMemo<BookSourceBookItem[]>(() => {
@@ -2767,6 +2935,13 @@ export default function BookstoreScreen(): React.JSX.Element {
     }
     if (searchOpen) {
       searchResults.forEach(add);
+      if (searchScope === 'all' && activeSourceId) {
+        for (const group of crossSourceSearchGroups) {
+          if (group.sourceId === activeSourceId) {
+            group.items.forEach(add);
+          }
+        }
+      }
     }
     return Array.from(map.values());
   }, [
@@ -2777,7 +2952,10 @@ export default function BookstoreScreen(): React.JSX.Element {
     visibleLibraryBooks,
     visibleCategoryBooks,
     searchOpen,
+    searchScope,
+    activeSourceId,
     searchResults,
+    crossSourceSearchGroups,
     selectedBook,
   ]);
 
@@ -3353,10 +3531,10 @@ export default function BookstoreScreen(): React.JSX.Element {
     getBookStructureUpgradeHint,
   ]);
 
-  // 切换书源时重置搜索、筛选与展开状态
+  // 切换书源时重置单源搜索、筛选与展开状态
   useEffect(() => {
     setRemoteSearchBooks(null);
-    setRemoteSearchQueryTag('');
+    setRemoteSearchMeta(null);
     setActiveTabId(FEATURED_TAB_ID);
     setFilterState(DEFAULT_STORE_FILTER_STATE);
   }, [activeSourceId]);
@@ -3368,12 +3546,7 @@ export default function BookstoreScreen(): React.JSX.Element {
     setActiveTabId(FEATURED_TAB_ID);
     setFilterState(DEFAULT_STORE_FILTER_STATE);
     setVideoFilterState(DEFAULT_VIDEO_FILTER_STATE);
-    setRemoteSearchBooks(null);
-    setRemoteSearchQueryTag('');
-    setCrossSourceRemoteMap({});
-    setCrossSourceRemoteTag('');
-    setVideoRemoteSearchMap({});
-    setVideoRemoteSearchTag('');
+    clearRemoteSearchResults();
     if (nextChannel === 'video' || nextChannel === 'drama') {
       const candidates = nextChannel === 'drama' ? dramaChannelSources : videoChannelSources;
       const rememberedId = lastSourceIdByChannelRef.current[nextChannel];
@@ -4272,12 +4445,18 @@ export default function BookstoreScreen(): React.JSX.Element {
     void handleLoadMoreRemoteBooks();
   };
 
-  const handleRemoteSearchSubmit = async () => {
-    const cleanQuery = searchQuery.trim();
+  const handleRemoteSearchSubmit = async (overrideQuery?: string) => {
+    const cleanQuery = (overrideQuery ?? searchQuery).trim();
     if (!cleanQuery) {
       return;
     }
+    remoteSearchAbortRef.current?.abort();
+    const controller = new AbortController();
+    remoteSearchAbortRef.current = controller;
+    const { signal } = controller;
     const seq = ++remoteSearchSeqRef.current;
+    const capturedChannel = activeChannel;
+
     if (isStreamVideoChannel) {
       const targetSources =
         searchScope === 'all'
@@ -4287,37 +4466,100 @@ export default function BookstoreScreen(): React.JSX.Element {
             : [];
       if (targetSources.length === 0) return;
       setRemoteSearching(true);
-      try {
-        const nextMap: Record<string, MacCmsVideo[]> = {};
-        const batchSize = 5;
-        for (let start = 0; start < targetSources.length; start += batchSize) {
-          if (seq !== remoteSearchSeqRef.current) return;
-          const settled = await Promise.allSettled(
-            targetSources.slice(start, start + batchSize).map(async (src) => {
-              const res = await fetchVideoSourceCatalog({
-                catalogUrl: isDramaChannel
-                  ? buildDramaSearchCatalogUrl(src.catalogUrl)
-                  : src.catalogUrl,
-                page: 1,
-                query: cleanQuery,
-                adultSource: src.adult,
-              });
-              const items = isDramaChannel && !src.adult
-                ? res.items.filter((v) => v.rating !== 'adult')
-                : res.items;
-              return { sourceId: src.id, items };
-            })
-          );
-          if (seq !== remoteSearchSeqRef.current) return;
-          for (const item of settled) {
-            if (item.status === 'fulfilled' && item.value.items.length > 0) {
-              nextMap[item.value.sourceId] = item.value.items;
-            }
+
+      const searchOneVideoSource = async (
+        src: (typeof activeStreamChannelSources)[number]
+      ): Promise<MacCmsVideo[]> => {
+        const primaryUrl = isDramaChannel
+          ? buildDramaSearchCatalogUrl(src.catalogUrl)
+          : src.catalogUrl;
+        const primaryRes = await fetchVideoSourceCatalog({
+          catalogUrl: primaryUrl,
+          page: 1,
+          query: cleanQuery,
+          adultSource: src.adult,
+          signal,
+        });
+        let items =
+          !src.adult
+            ? primaryRes.items.filter((v) => v.rating !== 'adult')
+            : primaryRes.items;
+        // 影视分区源（如国漫 ?t=301）在分区内搜不到时，自动退回全站检索一次（非成人源仍严格过滤成人条目）
+        if (!isDramaChannel && items.length === 0 && src.videoProtocol !== 'm3u_iptv') {
+          const fallbackUrl = buildVideoFallbackSearchCatalogUrl(src.catalogUrl);
+          if (fallbackUrl) {
+            const fallbackRes = await fetchVideoSourceCatalog({
+              catalogUrl: fallbackUrl,
+              page: 1,
+              query: cleanQuery,
+              adultSource: src.adult,
+              signal,
+            });
+            items = !src.adult
+              ? fallbackRes.items.filter((v) => v.rating !== 'adult')
+              : fallbackRes.items;
           }
         }
-        if (seq !== remoteSearchSeqRef.current) return;
-        setVideoRemoteSearchMap(nextMap);
-        setVideoRemoteSearchTag(cleanQuery);
+        return items;
+      };
+
+      try {
+        if (searchScope === 'all') {
+          const nextMap: Record<string, MacCmsVideo[]> = {};
+          let searchedCount = 0;
+          let failedCount = 0;
+          const batchSize = 5;
+          for (let start = 0; start < targetSources.length; start += batchSize) {
+            if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
+            const batch = targetSources.slice(start, start + batchSize);
+            const settled = await Promise.allSettled(
+              batch.map(async (src) => ({
+                sourceId: src.id,
+                items: await searchOneVideoSource(src),
+              }))
+            );
+            if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
+            for (const item of settled) {
+              if (item.status === 'fulfilled') {
+                searchedCount += 1;
+                if (item.value.items.length > 0) {
+                  nextMap[item.value.sourceId] = item.value.items;
+                }
+              } else {
+                failedCount += 1;
+              }
+            }
+            setVideoCrossRemoteMap({ ...nextMap });
+            setVideoCrossRemoteMeta({
+              channel: capturedChannel,
+              query: cleanQuery,
+              searchedCount,
+              failedCount,
+            });
+          }
+        } else {
+          const target = targetSources[0]!;
+          try {
+            const items = await searchOneVideoSource(target);
+            if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
+            setVideoCurrentRemoteMap({ [target.id]: items });
+            setVideoCurrentRemoteMeta({
+              channel: capturedChannel,
+              sourceId: target.id,
+              query: cleanQuery,
+              failed: false,
+            });
+          } catch {
+            if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
+            setVideoCurrentRemoteMap({});
+            setVideoCurrentRemoteMeta({
+              channel: capturedChannel,
+              sourceId: target.id,
+              query: cleanQuery,
+              failed: true,
+            });
+          }
+        }
       } finally {
         if (seq === remoteSearchSeqRef.current) {
           setRemoteSearching(false);
@@ -4330,45 +4572,120 @@ export default function BookstoreScreen(): React.JSX.Element {
       const searchableSources = activeChannelSources.filter((src) =>
         hasRemoteSearchTemplate(src.id)
       );
-      const unloadedLocalSources = isComicChannel
-        ? []
-        : activeChannelSources.filter(
-            (src) => !hasRemoteSearchTemplate(src.id) && !bookSourceCatalogs[src.id]?.catalog
-          );
-      if (searchableSources.length === 0 && unloadedLocalSources.length === 0) {
+      const unloadedOtherSources = activeChannelSources.filter(
+        (src) => !hasRemoteSearchTemplate(src.id) && !bookSourceCatalogs[src.id]?.catalog
+      );
+      const loadedLocalOnlyCount = activeChannelSources.filter(
+        (src) => !hasRemoteSearchTemplate(src.id) && Boolean(bookSourceCatalogs[src.id]?.catalog)
+      ).length;
+      if (searchableSources.length === 0 && unloadedOtherSources.length === 0) {
         return;
       }
       setRemoteSearching(true);
       try {
         const nextMap: Record<string, BookSourceBookItem[]> = {};
-        const batchSize = isComicChannel ? 3 : 4;
+        let remoteSearchedCount = 0;
+        let failedCount = 0;
+        let localOnlyCount = loadedLocalOnlyCount;
+        const batchSize = 4;
+
         for (let index = 0; index < searchableSources.length; index += batchSize) {
-          if (seq !== remoteSearchSeqRef.current) return;
+          if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
           const settled = await Promise.allSettled(
             searchableSources.slice(index, index + batchSize).map(async (src) => {
-              const res = await searchBookSourceRemote(src.id, cleanQuery);
-              return { sourceId: src.id, books: res?.books ?? [] };
+              const res = await searchBookSourceRemote(src.id, cleanQuery, {
+                silent: true,
+                signal,
+              });
+              return { sourceId: src.id, ok: res !== null, books: res?.books ?? [] };
             })
           );
-          if (seq !== remoteSearchSeqRef.current) return;
+          if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
           for (const item of settled) {
-            if (item.status === 'fulfilled' && item.value.books.length > 0) {
-              nextMap[item.value.sourceId] = item.value.books;
+            if (item.status === 'fulfilled' && item.value.ok) {
+              remoteSearchedCount += 1;
+              if (item.value.books.length > 0) {
+                nextMap[item.value.sourceId] = item.value.books;
+              }
+            } else {
+              failedCount += 1;
             }
           }
+          setCrossSourceRemoteMap({ ...nextMap });
+          setCrossSourceRemoteMeta({
+            channel: capturedChannel,
+            query: cleanQuery,
+            remoteSearchedCount,
+            localOnlyCount,
+            failedCount,
+          });
         }
-        // 对未提供远程搜索接口但尚未加载目录的书源自动补拉目录，保证全站搜索不漏源
-        for (let index = 0; index < unloadedLocalSources.length; index += 3) {
-          if (seq !== remoteSearchSeqRef.current) return;
-          await Promise.allSettled(
-            unloadedLocalSources
-              .slice(index, index + 3)
-              .map((src) => loadBookSourceCatalog(src.id))
+
+        // 对未静态识别出远程搜索模板且尚未加载目录的源（含图书与漫画、自定义 OPDS 等）自动补拉目录；
+        // 若目录声明了 searchUrlTemplate，则立即追加在线全库检索，否则自动纳入本地目录搜索。
+        for (let index = 0; index < unloadedOtherSources.length; index += 3) {
+          if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
+          const batch = unloadedOtherSources.slice(index, index + 3);
+          const loadedBatch = await Promise.allSettled(
+            batch.map(async (src) => ({
+              src,
+              catalog: await loadBookSourceCatalog(src.id),
+            }))
           );
+          if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
+          const discoveredRemoteSources: typeof batch = [];
+          for (const entry of loadedBatch) {
+            if (entry.status !== 'fulfilled' || !entry.value.catalog) {
+              failedCount += 1;
+              continue;
+            }
+            if (entry.value.catalog.searchUrlTemplate?.trim()) {
+              discoveredRemoteSources.push(entry.value.src);
+            } else {
+              localOnlyCount += 1;
+            }
+          }
+          if (discoveredRemoteSources.length > 0) {
+            const remoteFollowup = await Promise.allSettled(
+              discoveredRemoteSources.map(async (src) => {
+                const res = await searchBookSourceRemote(src.id, cleanQuery, {
+                  silent: true,
+                  signal,
+                });
+                return { sourceId: src.id, ok: res !== null, books: res?.books ?? [] };
+              })
+            );
+            if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
+            for (const item of remoteFollowup) {
+              if (item.status === 'fulfilled' && item.value.ok) {
+                remoteSearchedCount += 1;
+                if (item.value.books.length > 0) {
+                  nextMap[item.value.sourceId] = item.value.books;
+                }
+              } else {
+                failedCount += 1;
+              }
+            }
+          }
+          setCrossSourceRemoteMap({ ...nextMap });
+          setCrossSourceRemoteMeta({
+            channel: capturedChannel,
+            query: cleanQuery,
+            remoteSearchedCount,
+            localOnlyCount,
+            failedCount,
+          });
         }
-        if (seq !== remoteSearchSeqRef.current) return;
-        setCrossSourceRemoteMap(nextMap);
-        setCrossSourceRemoteTag(cleanQuery);
+
+        if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
+        setCrossSourceRemoteMap({ ...nextMap });
+        setCrossSourceRemoteMeta({
+          channel: capturedChannel,
+          query: cleanQuery,
+          remoteSearchedCount,
+          localOnlyCount,
+          failedCount,
+        });
       } finally {
         if (seq === remoteSearchSeqRef.current) {
           setRemoteSearching(false);
@@ -4377,16 +4694,46 @@ export default function BookstoreScreen(): React.JSX.Element {
       return;
     }
 
-    if (!activeSourceId || !hasRemoteSearchTemplate(activeSourceId)) {
+    if (!activeSourceId) {
+      return;
+    }
+    const targetSourceId = activeSourceId;
+    let canRemoteSearchCurrent = hasRemoteSearchTemplate(targetSourceId);
+    const needsInitialLoad = !bookSourceCatalogs[targetSourceId]?.catalog;
+    if (!canRemoteSearchCurrent && !needsInitialLoad) {
       return;
     }
     setRemoteSearching(true);
     try {
-      const res = await searchBookSourceRemote(activeSourceId, cleanQuery);
-      if (seq !== remoteSearchSeqRef.current) return;
+      if (!canRemoteSearchCurrent && needsInitialLoad) {
+        const loaded = await loadBookSourceCatalog(targetSourceId);
+        if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
+        canRemoteSearchCurrent = Boolean(loaded?.searchUrlTemplate?.trim());
+        if (!canRemoteSearchCurrent) {
+          return;
+        }
+      }
+      const res = await searchBookSourceRemote(targetSourceId, cleanQuery, {
+        silent: true,
+        signal,
+      });
+      if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
       if (res) {
         setRemoteSearchBooks(res.books);
-        setRemoteSearchQueryTag(cleanQuery);
+        setRemoteSearchMeta({
+          channel: capturedChannel,
+          sourceId: targetSourceId,
+          query: cleanQuery,
+          failed: false,
+        });
+      } else {
+        setRemoteSearchBooks([]);
+        setRemoteSearchMeta({
+          channel: capturedChannel,
+          sourceId: targetSourceId,
+          query: cleanQuery,
+          failed: true,
+        });
       }
     } finally {
       if (seq === remoteSearchSeqRef.current) {
@@ -4395,27 +4742,58 @@ export default function BookstoreScreen(): React.JSX.Element {
     }
   };
 
-  // 搜索框输入满 2 个字时自动防抖触发远程检索，无需每次手动点回车或按钮
+  // 全四频道（图书 / 漫画 / 影视 / 短剧）输入满 2 个字时自动防抖触发远程检索，切换范围或源时自动补搜
   useEffect(() => {
-    if (!searchOpen || isStreamVideoChannel) return;
+    if (!searchOpen) return;
     const cleanQuery = searchQuery.trim();
     if (cleanQuery.length < 2) return;
-    const canSearchRemote =
-      searchScope === 'all'
-        ? crossSourceRemoteCapableCount > 0 || (!isComicChannel && unloadedCrossSourceCount > 0)
-        : hasRemoteSearchTemplate(activeSourceId);
-    if (!canSearchRemote) return;
-    const alreadySearched =
-      searchScope === 'all'
-        ? crossSourceRemoteTag === cleanQuery
-        : remoteSearchQueryTag === cleanQuery;
+    if (!canRunRemoteSearchForCurrentScope) return;
+    const normalizedQuery = cleanQuery.toLowerCase();
+    const alreadySearched = isStreamVideoChannel
+      ? searchScope === 'all'
+        ? Boolean(
+            videoCrossRemoteMeta &&
+              videoCrossRemoteMeta.channel === activeChannel &&
+              videoCrossRemoteMeta.query.trim().toLowerCase() === normalizedQuery
+          )
+        : Boolean(
+            videoCurrentRemoteMeta &&
+              videoCurrentRemoteMeta.channel === activeChannel &&
+              videoCurrentRemoteMeta.sourceId === activeVideoSourceId &&
+              videoCurrentRemoteMeta.query.trim().toLowerCase() === normalizedQuery
+          )
+      : searchScope === 'all'
+        ? Boolean(
+            crossSourceRemoteMeta &&
+              crossSourceRemoteMeta.channel === activeChannel &&
+              crossSourceRemoteMeta.query.trim().toLowerCase() === normalizedQuery
+          )
+        : Boolean(
+            remoteSearchMeta &&
+              remoteSearchMeta.channel === activeChannel &&
+              remoteSearchMeta.sourceId === activeSourceId &&
+              remoteSearchMeta.query.trim().toLowerCase() === normalizedQuery
+          );
     if (alreadySearched) return;
     const timer = setTimeout(() => {
       void handleRemoteSearchSubmit();
-    }, 450);
+    }, 420);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchOpen, isStreamVideoChannel, searchQuery, searchScope, activeSourceId, activeChannelSources, crossSourceRemoteCapableCount, unloadedCrossSourceCount, activeCatalog?.searchUrlTemplate]);
+  }, [
+    searchOpen,
+    activeChannel,
+    isStreamVideoChannel,
+    searchQuery,
+    searchScope,
+    activeSourceId,
+    activeVideoSourceId,
+    canRunRemoteSearchForCurrentScope,
+    videoCrossRemoteMeta,
+    videoCurrentRemoteMeta,
+    crossSourceRemoteMeta,
+    remoteSearchMeta,
+  ]);
 
   const openBookDetail = (
     book: BookSourceBookItem,
@@ -6940,18 +7318,22 @@ export default function BookstoreScreen(): React.JSX.Element {
         subtitle={
           isStreamVideoChannel
             ? searchScope === 'all'
-              ? `跨 ${activeStreamChannelSources.length} 个已启用${sourceNoun}实时聚合检索`
+              ? `跨 ${activeStreamChannelSources.length} 个已启用${sourceNoun}实时全库检索`
               : videoBrowseMode === 'live'
-                ? '按名称搜索当前片源的直播频道'
+                ? `当前片源「${resolvedActiveVideoSource?.name ?? sourceNoun}」支持搜索全部直播频道`
                 : activeVideoData
-                  ? `当前${sourceNoun}已载入 ${activeVideoData.items.length} 部，支持在线全库搜索`
-                  : isDramaChannel ? '检索短剧列表' : '检索影视片单'
-            : isComicChannel
-              ? searchScope === 'all' ? '搜索已启用的漫源' : undefined
-              : searchScope === 'all'
-                ? `跨 ${activeChannelSources.length} 个已启用书源实时聚合检索`
-                : activeCatalog
-                  ? `当前源已载入 ${activeCatalog.books.length} 本书`
+                  ? `当前${sourceNoun}「${resolvedActiveVideoSource?.name ?? ''}」已载入 ${activeVideoData.items.length} 部，支持在线全库搜索`
+                  : isDramaChannel ? '支持在线检索当前短剧源全库' : '支持在线检索当前影视源全库'
+            : searchScope === 'all'
+              ? `跨 ${activeChannelSources.length} 个已启用${isComicChannel ? '漫源' : '书源'}实时聚合检索${crossSourceRemoteCapableCount > 0 ? `（${crossSourceRemoteCapableCount} 个支持在线全库）` : ''}`
+              : resolvedActiveSource
+                ? hasRemoteSearchTemplate(activeSourceId)
+                  ? `当前源「${resolvedActiveSource.name}」${currentSingleSourceCatalog ? `已载入 ${currentSingleSourceCatalog.books.length} ${isComicChannel ? '部' : '本'}，` : ''}支持在线全库搜索`
+                  : currentSingleSourceCatalog
+                    ? `当前源「${resolvedActiveSource.name}」已载入 ${currentSingleSourceCatalog.books.length} ${isComicChannel ? '部' : '本'}（仅支持搜已加载目录，可切全源聚合）`
+                    : `当前源「${resolvedActiveSource.name}」尚未加载目录`
+                : isComicChannel
+                  ? '检索漫画目录'
                   : '检索书城目录'
         }
       >
@@ -6959,7 +7341,12 @@ export default function BookstoreScreen(): React.JSX.Element {
           {/* 搜索范围切换：当前源 ｜ 全源聚合 */}
           <View style={styles.searchScopeTrack} accessibilityRole="tablist">
             <Pressable
-              onPress={() => setSearchScope('current')}
+              onPress={() => {
+                if (searchScope !== 'current') {
+                  cancelInFlightRemoteSearch();
+                  setSearchScope('current');
+                }
+              }}
               accessibilityRole="tab"
               accessibilityState={{ selected: searchScope === 'current' }}
               style={({ pressed }) => [
@@ -6981,7 +7368,12 @@ export default function BookstoreScreen(): React.JSX.Element {
               </Text>
             </Pressable>
             <Pressable
-              onPress={() => setSearchScope('all')}
+              onPress={() => {
+                if (searchScope !== 'all') {
+                  cancelInFlightRemoteSearch();
+                  setSearchScope('all');
+                }
+              }}
               accessibilityRole="tab"
               accessibilityState={{ selected: searchScope === 'all' }}
               style={({ pressed }) => [
@@ -7000,7 +7392,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                 ]}
               >
                 全源聚合
-                {!isComicChannel ? ` (${isStreamVideoChannel ? activeStreamChannelSources.length : activeChannelSources.length})` : ''}
+                {` (${isStreamVideoChannel ? activeStreamChannelSources.length : activeChannelSources.length})`}
               </Text>
             </Pressable>
           </View>
@@ -7012,22 +7404,11 @@ export default function BookstoreScreen(): React.JSX.Element {
               onChangeText={(text) => {
                 setSearchQuery(text);
                 if (!text.trim()) {
-                  setRemoteSearchBooks(null);
-                  setRemoteSearchQueryTag('');
-                  setCrossSourceRemoteMap({});
-                  setCrossSourceRemoteTag('');
-                  setVideoRemoteSearchMap({});
-                  setVideoRemoteSearchTag('');
+                  clearRemoteSearchResults();
                 }
               }}
               onSubmitEditing={() => {
-                if (
-                  isStreamVideoChannel
-                    ? activeStreamChannelSources.length > 0
-                    : searchScope === 'all'
-                      ? crossSourceRemoteCapableCount > 0 || (!isComicChannel && unloadedCrossSourceCount > 0)
-                      : hasRemoteSearchTemplate(activeSourceId)
-                ) {
+                if (canRunRemoteSearchForCurrentScope) {
                   void handleRemoteSearchSubmit();
                 }
               }}
@@ -7035,20 +7416,22 @@ export default function BookstoreScreen(): React.JSX.Element {
                 isDramaChannel
                   ? searchScope === 'all'
                     ? '搜短剧名 / 题材（全源并发搜索）…'
-                    : '搜短剧名 / 题材…'
+                    : '搜短剧名 / 题材（支持全库在线检索）…'
                   : isVideoChannel
                     ? searchScope === 'all'
                       ? '搜片名 / 演员 / 频道（全源并发搜片）…'
-                      : '搜片名 / 演员 / 频道…'
+                      : '搜片名 / 演员 / 频道（支持全库在线检索）…'
                     : isComicChannel
                       ? searchScope === 'all'
-                        ? '搜漫画名 / 作者（全源聚合检索）…'
-                        : '搜漫画名 / 作者…'
+                        ? '搜漫画名 / 作者（全源并发检索）…'
+                        : hasRemoteSearchTemplate(activeSourceId)
+                          ? '搜漫画名 / 作者（支持全库在线检索）…'
+                          : '搜已加载漫画名 / 作者…'
                       : searchScope === 'all'
                         ? '搜书名 / 作者（全源聚合检索）…'
                         : hasRemoteSearchTemplate(activeSourceId)
                           ? '搜书名 / 作者（支持全库在线检索）…'
-                          : '搜书名 / 作者 / 编号 / 场景…'
+                          : '搜已加载书名 / 作者 / 编号 / 场景…'
               }
               placeholderTextColor="#8A928E"
               autoFocus={Platform.OS === 'web'}
@@ -7059,12 +7442,7 @@ export default function BookstoreScreen(): React.JSX.Element {
               <Pressable
                 onPress={() => {
                   setSearchQuery('');
-                  setRemoteSearchBooks(null);
-                  setRemoteSearchQueryTag('');
-                  setCrossSourceRemoteMap({});
-                  setCrossSourceRemoteTag('');
-                  setVideoRemoteSearchMap({});
-                  setVideoRemoteSearchTag('');
+                  clearRemoteSearchResults();
                 }}
                 accessibilityRole="button"
                 accessibilityLabel="清空搜索词"
@@ -7075,12 +7453,7 @@ export default function BookstoreScreen(): React.JSX.Element {
             ) : null}
           </View>
 
-          {searchQuery.trim().length > 0 &&
-          (isStreamVideoChannel
-            ? activeStreamChannelSources.length > 0
-            : searchScope === 'all'
-              ? crossSourceRemoteCapableCount > 0 || (!isComicChannel && unloadedCrossSourceCount > 0)
-              : hasRemoteSearchTemplate(activeSourceId)) ? (
+          {searchQuery.trim().length > 0 && canRunRemoteSearchForCurrentScope ? (
             <Pressable
               onPress={() => void handleRemoteSearchSubmit()}
               disabled={remoteSearching}
@@ -7100,16 +7473,16 @@ export default function BookstoreScreen(): React.JSX.Element {
                 {remoteSearching
                   ? searchScope === 'all'
                     ? isStreamVideoChannel
-                      ? `正在搜索 ${activeStreamChannelSources.length} 个已添加${sourceNoun}…`
+                      ? `正在全库检索 ${activeStreamChannelSources.length} 个已启用${sourceNoun}…`
                       : isComicChannel
-                        ? '正在搜索漫源…'
-                        : `正在全站并发检索 ${activeChannelSources.length} 个书源…`
-                    : `正在向「${(isStreamVideoChannel ? resolvedActiveVideoSource?.name : resolvedActiveSource?.name) ?? '当前源'}」在线检索…`
+                        ? `正在全源检索 ${activeChannelSources.length} 个已启用漫源…`
+                        : `正在全站并发检索 ${activeChannelSources.length} 个已启用书源…`
+                    : `正在向「${(isStreamVideoChannel ? resolvedActiveVideoSource?.name : resolvedActiveSource?.name) ?? '当前源'}」在线检索全库…`
                   : searchScope === 'all'
                     ? isStreamVideoChannel
-                      ? `搜索全部${sourceNoun}：“${searchQuery.trim()}”`
+                      ? `重新检索全部 ${activeStreamChannelSources.length} 个${sourceNoun}：“${searchQuery.trim()}”`
                       : isComicChannel
-                        ? `在线搜索漫源：“${searchQuery.trim()}”`
+                        ? `全源在线检索 ${activeChannelSources.length} 个漫源：“${searchQuery.trim()}”`
                         : `全站检索 ${activeChannelSources.length} 个已启用书源：“${searchQuery.trim()}”`
                     : isStreamVideoChannel
                       ? `在线检索当前${sourceNoun}全库：“${searchQuery.trim()}”`
@@ -7129,7 +7502,12 @@ export default function BookstoreScreen(): React.JSX.Element {
             ).map((tag) => (
               <Pressable
                 key={tag}
-                onPress={() => setSearchQuery(tag)}
+                onPress={() => {
+                  setSearchQuery(tag);
+                  if (canRunRemoteSearchForCurrentScope) {
+                    void handleRemoteSearchSubmit(tag);
+                  }
+                }}
                 style={({ pressed }) => [
                   styles.quickTagChip,
                   pressed && styles.tactilePressed,
@@ -7145,21 +7523,35 @@ export default function BookstoreScreen(): React.JSX.Element {
               <>
                 {searchQuery.trim().length > 0 ? (
                   <Text style={styles.searchCountHint}>
-                    跨 {videoCrossSourceSearchGroups.length} 个{sourceNoun}共找到{' '}
-                    {videoCrossSourceTotalHits} 部{isDramaChannel ? '短剧' : '影片'}
+                    {remoteSearching
+                      ? videoCrossSourceTotalHits > 0
+                        ? `已找到 ${videoCrossSourceTotalHits} 部（正在继续在线检索其余${sourceNoun}…）`
+                        : `正在并发检索 ${activeStreamChannelSources.length} 个${sourceNoun}…`
+                      : `跨 ${videoCrossSourceSearchGroups.length} 个${sourceNoun}共找到 ${videoCrossSourceTotalHits} 部${isDramaChannel ? '短剧' : '影片'}${
+                          videoCrossRemoteMeta &&
+                          videoCrossRemoteMeta.channel === activeChannel &&
+                          videoCrossRemoteMeta.query.trim().toLowerCase() === searchQuery.trim().toLowerCase()
+                            ? `（已在线检索 ${videoCrossRemoteMeta.searchedCount} 个源${videoCrossRemoteMeta.failedCount > 0 ? `，${videoCrossRemoteMeta.failedCount} 个源未响应` : ''}）`
+                            : ''
+                        }`}
                   </Text>
                 ) : (
                   <Text style={styles.searchCountHint}>
-                    {isDramaChannel ? '输入短剧名称或题材查找内容。' : '输入片名、演员或频道名称查找内容。'}
+                    {isDramaChannel ? '输入短剧名称或题材，将自动在线检索全部短剧源。' : '输入片名、演员或频道名称，将自动在线检索全部影视源。'}
                   </Text>
                 )}
 
                 {videoCrossSourceSearchGroups.length === 0 ? (
                   <View style={styles.searchEmptyBox}>
+                    {remoteSearching ? (
+                      <ActivityIndicator size="small" color={INK_GREEN} style={{ marginBottom: 8 }} />
+                    ) : null}
                     <Text style={styles.searchEmptyText}>
-                      {searchQuery.trim().length > 0
-                        ? `当前目录找不到「${searchQuery.trim()}」，可在线搜索全部已添加${sourceNoun}。`
-                        : `暂未加载${sourceNoun}缓存，请先选择一个${sourceNoun}。`}
+                      {remoteSearching
+                        ? `正在在线检索全部 ${activeStreamChannelSources.length} 个${sourceNoun}中的「${searchQuery.trim()}」…`
+                        : searchQuery.trim().length > 0
+                          ? `全部已启用${sourceNoun}暂未找到「${searchQuery.trim()}」，可换个关键词或点击上方重新检索。`
+                          : `暂未加载${sourceNoun}缓存，可直接输入关键词在线全源检索。`}
                     </Text>
                   </View>
                 ) : (
@@ -7218,13 +7610,31 @@ export default function BookstoreScreen(): React.JSX.Element {
               <>
                 {searchQuery.trim().length > 0 ? (
                   <Text style={styles.searchCountHint}>
-                    找到 {videoCurrentSearchResults.length} 部匹配影片
+                    {remoteSearching
+                      ? videoCurrentSearchResults.length > 0
+                        ? `已先展示 ${videoCurrentSearchResults.length} 部缓存命中，正在在线补充检索全库…`
+                        : `正在向「${resolvedActiveVideoSource?.name ?? sourceNoun}」在线检索全库…`
+                      : `找到 ${videoCurrentSearchResults.length} 部匹配${isDramaChannel ? '短剧' : '影片'}${
+                          videoCurrentRemoteMeta &&
+                          videoCurrentRemoteMeta.channel === activeChannel &&
+                          videoCurrentRemoteMeta.sourceId === activeVideoSourceId &&
+                          videoCurrentRemoteMeta.query.trim().toLowerCase() === searchQuery.trim().toLowerCase()
+                            ? videoCurrentRemoteMeta.failed
+                              ? '（在线接口暂未响应，已展示已加载缓存）'
+                              : '（含在线全库结果）'
+                            : ''
+                        }`}
                   </Text>
                 ) : null}
                 {videoCurrentSearchResults.length === 0 ? (
                   <View style={styles.searchEmptyBox}>
+                    {remoteSearching ? (
+                      <ActivityIndicator size="small" color={INK_GREEN} style={{ marginBottom: 8 }} />
+                    ) : null}
                     <Text style={styles.searchEmptyText}>
-                      当前片单缓存未找到「{searchQuery.trim()}」，可点击上方在线检索全库或切换「全源聚合」。
+                      {remoteSearching
+                        ? `正在向「${resolvedActiveVideoSource?.name ?? sourceNoun}」在线检索「${searchQuery.trim()}」…`
+                        : `当前${sourceNoun}全库暂未找到「${searchQuery.trim()}」，可换关键词或切换「全源聚合」。`}
                     </Text>
                   </View>
                 ) : (
@@ -7247,23 +7657,45 @@ export default function BookstoreScreen(): React.JSX.Element {
             )
           ) : searchScope === 'all' ? (
             <>
-              {!isComicChannel && searchQuery.trim().length > 0 ? (
+              {searchQuery.trim().length > 0 ? (
                 <Text style={styles.searchCountHint}>
-                  跨 {crossSourceSearchGroups.length} 个源共找到{' '}
-                  {crossSourceTotalHits} 本匹配书目
+                  {remoteSearching
+                    ? crossSourceTotalHits > 0
+                      ? `已找到 ${crossSourceTotalHits} ${isComicChannel ? '部' : '本'}，正在继续在线检索其余${isComicChannel ? '漫源' : '书源'}…`
+                      : `正在全源检索 ${activeChannelSources.length} 个已启用${isComicChannel ? '漫源' : '书源'}…`
+                    : `跨 ${crossSourceSearchGroups.length} 个源共找到 ${crossSourceTotalHits} ${isComicChannel ? '部匹配漫画' : '本匹配书目'}${
+                        crossSourceRemoteMeta &&
+                        crossSourceRemoteMeta.channel === activeChannel &&
+                        crossSourceRemoteMeta.query.trim().toLowerCase() === searchQuery.trim().toLowerCase()
+                          ? `（在线全库 ${crossSourceRemoteMeta.remoteSearchedCount} 源${
+                              crossSourceRemoteMeta.localOnlyCount > 0
+                                ? ` · 目录匹配 ${crossSourceRemoteMeta.localOnlyCount} 源`
+                                : ''
+                            }${
+                              crossSourceRemoteMeta.failedCount > 0
+                                ? ` · 未响应 ${crossSourceRemoteMeta.failedCount} 源`
+                                : ''
+                            }）`
+                          : ''
+                      }`}
                 </Text>
-              ) : !searchQuery.trim() ? (
+              ) : (
                 <Text style={styles.searchCountHint}>
-                  已缓存目录快捷预览（输入关键词即时跨源检索）
+                  已缓存目录快捷预览（输入关键词将自动在线跨源检索）
                 </Text>
-              ) : null}
+              )}
 
               {crossSourceSearchGroups.length === 0 ? (
                 <View style={styles.searchEmptyBox}>
+                  {remoteSearching ? (
+                    <ActivityIndicator size="small" color={INK_GREEN} style={{ marginBottom: 8 }} />
+                  ) : null}
                   <Text style={styles.searchEmptyText}>
-                    {searchQuery.trim().length > 0
-                      ? `全源暂未找到与「${searchQuery.trim()}」相关的结果，可尝试点击上方并发在线检索。`
-                      : `当前频道暂未加载目录缓存，请先选择一个${isComicChannel ? '漫源' : '书源'}或点击「发现源」。`}
+                    {remoteSearching
+                      ? `正在向全部已启用${isComicChannel ? '漫源' : '书源'}在线检索「${searchQuery.trim()}」…`
+                      : searchQuery.trim().length > 0
+                        ? `全源暂未找到与「${searchQuery.trim()}」相关的${isComicChannel ? '漫画' : '书目'}，可尝试更换关键词或点击上方重新检索。`
+                        : `当前频道暂未加载目录缓存，直接输入关键词即可在线跨源检索。`}
                   </Text>
                 </View>
               ) : (
@@ -7296,9 +7728,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                               {group.sourceName}
                             </Text>
                           </View>
-                          {!isComicChannel ? (
-                            <Text style={styles.crossSourceGroupCount}>{group.items.length} 条</Text>
-                          ) : null}
+                          <Text style={styles.crossSourceGroupCount}>{group.items.length} 条</Text>
                         </View>
 
                         <View style={styles.searchResultList}>
@@ -7414,30 +7844,51 @@ export default function BookstoreScreen(): React.JSX.Element {
             </>
           ) : (
             <>
-              {!isComicChannel && searchQuery.trim().length > 0 ? (
+              {searchQuery.trim().length > 0 ? (
                 <Text style={styles.searchCountHint}>
-                  找到 {searchResults.length} 本匹配书目
+                  {remoteSearching
+                    ? searchResults.length > 0
+                      ? `已先展示 ${searchResults.length} ${isComicChannel ? '部' : '本'}缓存命中，正在在线补充检索…`
+                      : `正在向「${resolvedActiveSource?.name ?? '当前源'}」在线检索全库…`
+                    : `找到 ${searchResults.length} ${isComicChannel ? '部匹配漫画' : '本匹配书目'}${
+                        remoteSearchMeta &&
+                        remoteSearchMeta.channel === activeChannel &&
+                        remoteSearchMeta.sourceId === activeSourceId &&
+                        remoteSearchMeta.query.trim().toLowerCase() === searchQuery.trim().toLowerCase()
+                          ? remoteSearchMeta.failed
+                            ? '（在线搜索暂未响应，已展示已加载目录）'
+                            : '（含在线全库结果）'
+                          : !hasRemoteSearchTemplate(activeSourceId)
+                            ? '（当前源仅支持检索已加载目录）'
+                            : ''
+                      }`}
                 </Text>
               ) : null}
 
               {searchResults.length === 0 ? (
                 <View style={styles.searchEmptyBox}>
+                  {remoteSearching ? (
+                    <ActivityIndicator size="small" color={INK_GREEN} style={{ marginBottom: 8 }} />
+                  ) : null}
                   <Text style={styles.searchEmptyText}>
-                    没有找到与「{searchQuery.trim()}」相关的
-                    {isComicChannel ? '漫画' : '书'}，试试其他关键词或切换「全源聚合」。
+                    {remoteSearching
+                      ? `正在向「${resolvedActiveSource?.name ?? '当前源'}」在线检索「${searchQuery.trim()}」…`
+                      : hasRemoteSearchTemplate(activeSourceId)
+                        ? `当前源全库暂未找到与「${searchQuery.trim()}」相关的${isComicChannel ? '漫画' : '书'}，试试其他关键词或切换「全源聚合」。`
+                        : `当前源已加载目录中未找到「${searchQuery.trim()}」（该源暂未提供站内搜索接口），建议切换「全源聚合」搜其他在线源。`}
                   </Text>
                 </View>
               ) : (
                 <View style={styles.searchResultList}>
                   {searchResults.map((book) => {
-                    const coverUri = resolveCoverUri(book);
+                    const coverUri = resolveCoverUri(book, activeSourceId ?? undefined);
                     const coverColor = resolveDimensionCoverColor(
                       book.dimension,
                       book.coverColor
                     );
                     const coverAccent = resolveCoverAccentForColor(coverColor);
                     const catLabel =
-                      categoryLabelMap.get(book.categoryId) ??
+                      currentSingleSourceCategoryLabelMap.get(book.categoryId) ??
                       DIMENSION_META[book.dimension].label;
                     const importStatus = findBookImportStatusForCatalogBook(
                       book,
@@ -7449,7 +7900,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                     const itemIsComic =
                       isComicChannel || isComicBookFormat(book.format);
                     const comicMeta = itemIsComic
-                      ? toComicBadgeMetaLike(book, activeCatalog)
+                      ? toComicBadgeMetaLike(book, currentSingleSourceCatalog)
                       : null;
                     const topScenario = !itemIsComic
                       ? (primaryScenarioByBookId.get(book.id) ?? null)
@@ -7460,7 +7911,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                         key={book.id}
                         onPress={() => {
                           setSearchOpen(false);
-                          openBookDetail(book);
+                          openBookDetail(book, activeSourceId);
                         }}
                         accessibilityRole="button"
                         accessibilityLabel={`查看《${book.title}》`}
@@ -8432,7 +8883,9 @@ export default function BookstoreScreen(): React.JSX.Element {
               catalog={safeDiscoveryVideoItems}
               sourceName={modalSourceName}
               sourceId={activeModalSourceId ?? ''}
-              enforceHd={modalEnforceHd}
+              // 短剧 / AI 漫剧 / 18+ 短剧普遍存在 480p / 1080×608 / 720×394 等非标竖屏码率，
+              // 统一关闭 1280×720 强制拦截，避免精品 18+ / 豆资源 18+ / 黄果 / 量子等源误报不可播。
+              enforceHd={false}
               watchRecord={modalWatchRecord}
               onSelectDrama={(nextDrama) =>
                 openVideoDetail(nextDrama as MacCmsVideo, activeModalSourceId)
