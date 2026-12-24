@@ -1,0 +1,217 @@
+import { getNativePrefsStorage } from '../infrastructure/storage/nativePrefsStorage';
+
+export type StoreSourceChannel = 'book' | 'comic' | 'video' | 'drama';
+export type StoreVideoMode = 'vod' | 'live';
+
+export interface StoreSourceSelectionPrefs {
+  activeChannel: StoreSourceChannel;
+  hasSavedChannel: boolean;
+  sourceIdByChannel: Record<StoreSourceChannel, string | null>;
+  videoSourceIdByMode: Partial<Record<StoreVideoMode, string>>;
+  bookBrowseAllSources: boolean;
+}
+
+export interface StoreSourceSelectionPatch {
+  activeChannel?: StoreSourceChannel;
+  sourceIdByChannel?: Partial<Record<StoreSourceChannel, string | null>>;
+  videoSourceIdByMode?: Partial<Record<StoreVideoMode, string | null>>;
+  bookBrowseAllSources?: boolean;
+}
+
+const STORAGE_KEY = 'lumitalk.store.sourceSelection.v1';
+const VALID_CHANNELS = new Set<StoreSourceChannel>(['book', 'comic', 'video', 'drama']);
+
+let memoryFallback: string | null = null;
+
+function createDefaultPrefs(): StoreSourceSelectionPrefs {
+  return {
+    activeChannel: 'book',
+    hasSavedChannel: false,
+    sourceIdByChannel: {
+      book: null,
+      comic: null,
+      video: null,
+      drama: null,
+    },
+    videoSourceIdByMode: {},
+    bookBrowseAllSources: true,
+  };
+}
+
+function getPrefsStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
+  try {
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
+      const storage = globalThis.localStorage;
+      if (
+        storage &&
+        typeof storage.getItem === 'function' &&
+        typeof storage.setItem === 'function'
+      ) {
+        return storage;
+      }
+    }
+  } catch {
+    // 隐私模式或受限宿主下可能抛错，继续回退原生 SQLite 或内存
+  }
+  return getNativePrefsStorage();
+}
+
+function normalizeSourceId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function parsePrefs(raw: string | null): StoreSourceSelectionPrefs {
+  const defaults = createDefaultPrefs();
+  if (!raw) return defaults;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return defaults;
+    }
+    const obj = parsed as Record<string, unknown>;
+    const rawChannel =
+      typeof obj.activeChannel === 'string' ? obj.activeChannel.trim() : '';
+    const hasSavedChannel = VALID_CHANNELS.has(rawChannel as StoreSourceChannel);
+    const activeChannel: StoreSourceChannel = hasSavedChannel
+      ? (rawChannel as StoreSourceChannel)
+      : 'book';
+
+    const rawByChannel =
+      obj.sourceIdByChannel &&
+      typeof obj.sourceIdByChannel === 'object' &&
+      !Array.isArray(obj.sourceIdByChannel)
+        ? (obj.sourceIdByChannel as Record<string, unknown>)
+        : {};
+
+    const rawByMode =
+      obj.videoSourceIdByMode &&
+      typeof obj.videoSourceIdByMode === 'object' &&
+      !Array.isArray(obj.videoSourceIdByMode)
+        ? (obj.videoSourceIdByMode as Record<string, unknown>)
+        : {};
+    const videoSourceIdByMode: Partial<Record<StoreVideoMode, string>> = {};
+    const vodId = normalizeSourceId(rawByMode.vod);
+    const liveId = normalizeSourceId(rawByMode.live);
+    if (vodId) videoSourceIdByMode.vod = vodId;
+    if (liveId) videoSourceIdByMode.live = liveId;
+
+    return {
+      activeChannel,
+      hasSavedChannel,
+      sourceIdByChannel: {
+        book: normalizeSourceId(rawByChannel.book),
+        comic: normalizeSourceId(rawByChannel.comic),
+        video: normalizeSourceId(rawByChannel.video),
+        drama: normalizeSourceId(rawByChannel.drama),
+      },
+      videoSourceIdByMode,
+      bookBrowseAllSources:
+        typeof obj.bookBrowseAllSources === 'boolean'
+          ? obj.bookBrowseAllSources
+          : true,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+/** 同步读取发现页记忆的频道、各频道上次使用的源 ID 及图书全站聚合开关。 */
+export function loadStoreSourceSelectionPrefs(): StoreSourceSelectionPrefs {
+  const storage = getPrefsStorage();
+  if (storage) {
+    try {
+      return parsePrefs(storage.getItem(STORAGE_KEY));
+    } catch {
+      return createDefaultPrefs();
+    }
+  }
+  return parsePrefs(memoryFallback);
+}
+
+/** 增量保存发现页频道与源选择记忆，避免切换某一个频道时冲掉其他频道的记忆。 */
+export function saveStoreSourceSelectionPrefs(
+  patch: StoreSourceSelectionPatch
+): StoreSourceSelectionPrefs {
+  const current = loadStoreSourceSelectionPrefs();
+  const nextChannel =
+    patch.activeChannel && VALID_CHANNELS.has(patch.activeChannel)
+      ? patch.activeChannel
+      : current.activeChannel;
+  const hasSavedChannel =
+    current.hasSavedChannel ||
+    Boolean(patch.activeChannel && VALID_CHANNELS.has(patch.activeChannel));
+
+  const nextSourceIdByChannel: Record<StoreSourceChannel, string | null> = {
+    ...current.sourceIdByChannel,
+  };
+  if (patch.sourceIdByChannel) {
+    for (const ch of VALID_CHANNELS) {
+      if (ch in patch.sourceIdByChannel) {
+        nextSourceIdByChannel[ch] = normalizeSourceId(
+          patch.sourceIdByChannel[ch]
+        );
+      }
+    }
+  }
+
+  const nextVideoByMode: Partial<Record<StoreVideoMode, string>> = {
+    ...current.videoSourceIdByMode,
+  };
+  if (patch.videoSourceIdByMode) {
+    if ('vod' in patch.videoSourceIdByMode) {
+      const vod = normalizeSourceId(patch.videoSourceIdByMode.vod);
+      if (vod) nextVideoByMode.vod = vod;
+      else delete nextVideoByMode.vod;
+    }
+    if ('live' in patch.videoSourceIdByMode) {
+      const live = normalizeSourceId(patch.videoSourceIdByMode.live);
+      if (live) nextVideoByMode.live = live;
+      else delete nextVideoByMode.live;
+    }
+  }
+
+  const next: StoreSourceSelectionPrefs = {
+    activeChannel: nextChannel,
+    hasSavedChannel,
+    sourceIdByChannel: nextSourceIdByChannel,
+    videoSourceIdByMode: nextVideoByMode,
+    bookBrowseAllSources:
+      typeof patch.bookBrowseAllSources === 'boolean'
+        ? patch.bookBrowseAllSources
+        : current.bookBrowseAllSources,
+  };
+
+  const serialized = JSON.stringify({
+    activeChannel: next.hasSavedChannel ? next.activeChannel : undefined,
+    sourceIdByChannel: next.sourceIdByChannel,
+    videoSourceIdByMode: next.videoSourceIdByMode,
+    bookBrowseAllSources: next.bookBrowseAllSources,
+  });
+
+  const storage = getPrefsStorage();
+  if (storage) {
+    try {
+      storage.setItem(STORAGE_KEY, serialized);
+    } catch {
+      memoryFallback = serialized;
+    }
+  } else {
+    memoryFallback = serialized;
+  }
+  return next;
+}
+
+/** 清空发现页源选择记忆（供测试或重置使用）。 */
+export function clearStoreSourceSelectionPrefs(): void {
+  memoryFallback = null;
+  const storage = getPrefsStorage();
+  if (storage) {
+    try {
+      storage.removeItem(STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
+}

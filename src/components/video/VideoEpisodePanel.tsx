@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { CheckIcon, ChevronIcon, SearchIcon, SoundWaveIcon } from '../Icons';
+import { resolveTouchHitSlop } from '../../theme/tokens';
 import { VideoPosterCover, type VideoItemLike } from './VideoPosterCard';
 import {
   indexEpisodes,
@@ -640,6 +641,7 @@ function EpisodePanelBody({
           </Text>
           {onDismiss ? (
             <Pressable
+              hitSlop={resolveTouchHitSlop(36)}
               accessibilityRole="button"
               accessibilityLabel="关闭选集"
               onPress={onDismiss}
@@ -729,6 +731,7 @@ function EpisodePanelBody({
           />
           {query.length > 0 ? (
             <Pressable
+              hitSlop={resolveTouchHitSlop(28)}
               accessibilityRole="button"
               accessibilityLabel="清空搜索"
               onPress={() => setQuery('')}
@@ -740,6 +743,7 @@ function EpisodePanelBody({
         </View>
 
         <Pressable
+          hitSlop={resolveTouchHitSlop(36)}
           accessibilityRole="button"
           accessibilityLabel="定位当前集"
           onPress={locateCurrent}
@@ -757,6 +761,7 @@ function EpisodePanelBody({
         </Pressable>
 
         <Pressable
+          hitSlop={resolveTouchHitSlop(36)}
           accessibilityRole="button"
           accessibilityLabel={descending ? '切换正序' : '切换倒序'}
           onPress={toggleOrder}
@@ -1015,60 +1020,60 @@ const styles = StyleSheet.create({
   },
   compactTitle: { fontSize: 14, fontWeight: '700' },
   compactCloseBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: 'rgba(255,255,255,0.12)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  linesWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  linesWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   lineChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 9,
-    height: 28,
-    borderRadius: 10,
+    gap: 6,
+    paddingHorizontal: 12,
+    minHeight: 32,
+    borderRadius: 12,
     maxWidth: '100%',
   },
-  lineDot: { width: 5.5, height: 5.5, borderRadius: 3, flexShrink: 0 },
-  lineChipText: { fontSize: 11.5, fontWeight: '600', flexShrink: 1 },
-  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
+  lineDot: { width: 6, height: 6, borderRadius: 3, flexShrink: 0 },
+  lineChipText: { fontSize: 12, fontWeight: '600', flexShrink: 1 },
+  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 },
   searchBox: {
     flex: 1,
     minWidth: 0,
-    height: 32,
-    borderRadius: 10,
+    minHeight: 36,
+    borderRadius: 12,
     borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 9,
-    gap: 6,
+    paddingHorizontal: 10,
+    gap: 8,
   },
-  searchInput: { flex: 1, minWidth: 0, fontSize: 12, height: 32, paddingVertical: 0 },
-  clearSearchBtn: { width: 18, height: 18, alignItems: 'center', justifyContent: 'center' },
-  clearSearchText: { fontSize: 15, fontWeight: '700', lineHeight: 16 },
+  searchInput: { flex: 1, minWidth: 0, fontSize: 12.5, height: 36, paddingVertical: 0 },
+  clearSearchBtn: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
+  clearSearchText: { fontSize: 16, fontWeight: '700', lineHeight: 18 },
   toolPill: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
+    width: 36,
+    height: 36,
+    borderRadius: 12,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
   },
   orderPill: {
-    height: 32,
-    paddingHorizontal: 9,
-    borderRadius: 10,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    borderRadius: 12,
     borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
     flexShrink: 0,
   },
-  orderLabel: { fontSize: 11.5, fontWeight: '600' },
+  orderLabel: { fontSize: 12, fontWeight: '600' },
   rangeBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1077,19 +1082,19 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   rangeLeft: { flex: 1, minWidth: 0 },
-  rangeSummary: { fontSize: 11.5, fontWeight: '600' },
-  watchedCounter: { fontSize: 11.5, fontVariant: ['tabular-nums'], flexShrink: 0 },
+  rangeSummary: { fontSize: 12, fontWeight: '600' },
+  watchedCounter: { fontSize: 12, fontVariant: ['tabular-nums'], flexShrink: 0 },
   tabStrip: { flexGrow: 0 },
-  tabs: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  tabs: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   rangePill: {
-    paddingHorizontal: 10,
-    height: 26,
+    paddingHorizontal: 12,
+    minHeight: 32,
     borderRadius: 999,
     borderWidth: 1,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  rangePillText: { fontSize: 11.5, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  rangePillText: { fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] },
   rows: { gap: 6, minWidth: 0 },
   cells: { flexDirection: 'row', alignItems: 'center', minWidth: 0 },
   month: { fontSize: 11.5, fontWeight: '600', width: 32 },
@@ -1176,15 +1181,15 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   mobileAllText: { fontSize: 12, fontWeight: '700' },
-  mobileLineRow: { flexDirection: 'row', alignItems: 'center', gap: 6, zIndex: 1 },
+  mobileLineRow: { flexDirection: 'row', alignItems: 'center', gap: 8, zIndex: 1 },
   mobileLineChip: {
-    height: 27,
-    paddingHorizontal: 10,
-    borderRadius: 9,
+    minHeight: 32,
+    paddingHorizontal: 12,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  mobileLineText: { fontSize: 11.5, fontWeight: '600' },
+  mobileLineText: { fontSize: 12, fontWeight: '600' },
   mobileTileStrip: { flexDirection: 'row', alignItems: 'center', gap: 7, zIndex: 1 },
   mobileQuickTile: {
     position: 'relative',

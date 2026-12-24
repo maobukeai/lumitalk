@@ -487,8 +487,8 @@ async function handleDevOpdsProxy(req, res) {
     const upstreamHeaders = {
       // MangaDex 对浏览器 UA 会返回 bot-challenge HTML，需使用标准非浏览器客户端标识。
       'User-Agent': isMangaDexHost
-        ? 'LumiTalk/5.13.0'
-        : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.13.0',
+        ? 'LumiTalk/5.14.0'
+        : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.14.0',
       Referer: CDN_REFERER_OVERRIDES[targetHost] || `${parsedTarget.origin}/`,
     };
     const rawProxyReferer = typeof req.headers['x-proxy-referer'] === 'string' ? req.headers['x-proxy-referer'].trim() : '';

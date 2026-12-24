@@ -1,8 +1,8 @@
 import type HlsType from 'hls.js';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
-import { colors, radius, spacing, typography } from '../../theme/tokens';
-import { classifyVideoDimensions, HD_QUALITY_ERROR, selectHdHlsLevels } from '../../infrastructure/video/videoResolution';
+import { colors, radius, resolveTouchHitSlop, spacing, typography } from '../../theme/tokens';
+import { classifyVideoDimensions, HD_QUALITY_ERROR, selectBestHlsLevel, selectHdHlsLevels } from '../../infrastructure/video/videoResolution';
 import type { VideoFrameResolution, VideoPlayerProps } from './videoPlayerTypes';
 import {
   buildHlsTuningConfig,
@@ -676,6 +676,13 @@ function WebPlaybackSession({
               hls.currentLevel = hd.start;
               hls.loadLevel = hd.start;
             }
+          } else {
+            // 不硬拦截低清/非标比例片源，但多码率流仍默认从最高清档位起播并保留平滑降级空间。
+            const best = selectBestHlsLevel(hls.levels);
+            if (best !== null) {
+              hls.startLevel = best;
+              hls.loadLevel = best;
+            }
           }
         });
 
@@ -1040,6 +1047,7 @@ function WebPlaybackSession({
             </Text>
             <View style={styles.outroActions}>
               <Pressable
+                hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
                 accessibilityLabel="立即下一集"
                 onPress={triggerOutroAdvance}
@@ -1048,6 +1056,7 @@ function WebPlaybackSession({
                 <Text style={styles.outroPrimaryText}>立即下一集</Text>
               </Pressable>
               <Pressable
+                hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
                 accessibilityLabel="取消跳过片尾"
                 onPress={handleCancelOutro}
@@ -1237,12 +1246,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'flex-end',
-    gap: spacing.xs + 2,
+    gap: spacing.sm,
   },
   outroPrimaryBtn: {
     backgroundColor: colors.brand.primary,
     paddingHorizontal: spacing.md,
-    minHeight: 30,
+    minHeight: 36,
     justifyContent: 'center',
     alignItems: 'center',
     borderRadius: radius.pill,
@@ -1253,9 +1262,9 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   outroCancelBtn: {
-    backgroundColor: 'rgba(255, 255, 255, 0.12)',
-    paddingHorizontal: spacing.sm + 2,
-    minHeight: 30,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    paddingHorizontal: spacing.md,
+    minHeight: 36,
     justifyContent: 'center',
     alignItems: 'center',
     borderRadius: radius.pill,
@@ -1403,8 +1412,8 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 255, 255, 0.1)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.14)',
-    paddingHorizontal: spacing.sm + 2,
-    minHeight: 28,
+    paddingHorizontal: spacing.md,
+    minHeight: 36,
     justifyContent: 'center',
     alignItems: 'center',
     borderRadius: radius.pill,

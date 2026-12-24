@@ -41,7 +41,6 @@ import { ComicPosterCover, type ComicBadgeMetaLike } from './ComicPosterCard';
 const PAPER_SURFACE = '#FFFFFF';
 const INK_GREEN = '#195E47';
 const INK_GREEN_SOFT = '#E8F4EF';
-const WARM_ORANGE = '#EE7842';
 const WARM_ORANGE_SOFT = '#FFF2E6';
 const CARD_BORDER = 'rgba(25, 74, 59, 0.09)';
 const DAWN_INK = '#1B211E';
@@ -1058,6 +1057,7 @@ function StoreQuickLinksBarImpl({
   testID,
 }: StoreQuickLinksBarProps): React.JSX.Element | null {
   const { width } = useResponsiveLayout();
+  const { isDark, palette } = useAppTheme();
   if (items.length === 0) return null;
   const isComic = variant === 'comic';
   const useStackedRow = width > 0 && width < 580;
@@ -1074,21 +1074,27 @@ function StoreQuickLinksBarImpl({
       ]}
     >
       {items.map((item) => {
+        const isWarm = item.icon === 'ranking' || item.icon === 'flame';
         const iconColor =
           item.accentColor ??
-          (item.icon === 'ranking' || item.icon === 'flame'
-            ? '#C9632B'
+          (isWarm
+            ? isDark
+              ? palette.warm
+              : '#C9632B'
             : item.icon === 'source'
-            ? INK_GREEN
+            ? palette.pine
             : isComic
-            ? '#203136'
-            : INK_GREEN);
-        const iconBg =
-          item.icon === 'ranking' || item.icon === 'flame'
-            ? WARM_ORANGE_SOFT
-            : isComic
-            ? '#EDF2F3'
-            : INK_GREEN_SOFT;
+            ? isDark
+              ? '#9EC5FF'
+              : '#203136'
+            : palette.pine);
+        const iconBg = isWarm
+          ? palette.warmSoft
+          : isComic
+          ? isDark
+            ? 'rgba(130, 178, 255, 0.14)'
+            : '#EDF2F3'
+          : palette.pineSoft;
 
         return (
           <Pressable
@@ -1096,12 +1102,28 @@ function StoreQuickLinksBarImpl({
             onPress={item.onPress}
             accessibilityRole="button"
             accessibilityLabel={item.label}
+            {...(Platform.OS === 'web'
+              ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>)
+              : null)}
             style={({ pressed }) => [
               styles.quickPill,
               styles.quickPillFlex,
+              {
+                backgroundColor: palette.surfaceTranslucent,
+                borderColor: palette.hairline,
+              },
+              Platform.OS === 'web'
+                ? ({
+                    backdropFilter: 'blur(18px) saturate(170%)',
+                    WebkitBackdropFilter: 'blur(18px) saturate(170%)',
+                    boxShadow: isDark
+                      ? '0 8px 22px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.12)'
+                      : '0 4px 14px rgba(24, 36, 30, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.88)',
+                  } as unknown as ViewStyle)
+                : null,
               useStackedRow && styles.quickPillStacked,
               WEB_CONTAIN_LAYOUT_STYLE,
-              pressed && styles.quickPillPressed,
+              pressed && [styles.quickPillPressed, isDark && { backgroundColor: palette.surfaceSubtle }],
             ]}
           >
             <View
@@ -1115,14 +1137,22 @@ function StoreQuickLinksBarImpl({
             </View>
             <View style={useStackedRow ? styles.quickCopyStacked : styles.quickCopy}>
               <Text
-                style={[styles.quickLabel, useStackedRow && styles.quickLabelStacked]}
+                style={[
+                  styles.quickLabel,
+                  { color: palette.ink },
+                  useStackedRow && styles.quickLabelStacked,
+                ]}
                 numberOfLines={1}
               >
                 {item.label}
               </Text>
               {item.sublabel ? (
                 <Text
-                  style={[styles.quickSublabel, useStackedRow && styles.quickSublabelStacked]}
+                  style={[
+                    styles.quickSublabel,
+                    { color: palette.subtle },
+                    useStackedRow && styles.quickSublabelStacked,
+                  ]}
                   numberOfLines={1}
                 >
                   {item.sublabel}
@@ -1130,8 +1160,14 @@ function StoreQuickLinksBarImpl({
               ) : null}
             </View>
             {item.badge ? (
-              <View style={[styles.quickBadge, useStackedRow && styles.quickBadgeStacked]}>
-                <Text style={styles.quickBadgeText} numberOfLines={1}>
+              <View
+                style={[
+                  styles.quickBadge,
+                  { backgroundColor: palette.warmSoft },
+                  useStackedRow && styles.quickBadgeStacked,
+                ]}
+              >
+                <Text style={[styles.quickBadgeText, { color: isDark ? palette.warm : '#B95419' }]} numberOfLines={1}>
                   {item.badge}
                 </Text>
               </View>
@@ -1175,12 +1211,13 @@ function StoreHorizontalShelfImpl<T>({
   items,
   keyExtractor,
   renderItem,
-  itemGap = 14,
+  itemGap = 16,
   contentPaddingHorizontal = 0,
   emptyText,
   style,
   testID,
 }: StoreHorizontalShelfProps<T>): React.JSX.Element | null {
+  const { palette } = useAppTheme();
   if (items.length === 0 && !emptyText) return null;
 
   return (
@@ -1188,17 +1225,17 @@ function StoreHorizontalShelfImpl<T>({
       <View style={styles.sectionHeader}>
         <View style={styles.sectionHeaderCopy}>
           <View style={styles.sectionTitleRow}>
-            <Text style={styles.sectionTitle} accessibilityRole="header">
+            <Text style={[styles.sectionTitle, { color: palette.ink }]} accessibilityRole="header">
               {title}
             </Text>
             {badge ? (
-              <View style={styles.sectionBadge}>
-                <Text style={styles.sectionBadgeText}>{badge}</Text>
+              <View style={[styles.sectionBadge, { backgroundColor: palette.pineSoft }]}>
+                <Text style={[styles.sectionBadgeText, { color: palette.pine }]}>{badge}</Text>
               </View>
             ) : null}
           </View>
           {subtitle ? (
-            <Text style={styles.sectionSubtitle} numberOfLines={1}>
+            <Text style={[styles.sectionSubtitle, { color: palette.muted }]} numberOfLines={1}>
               {subtitle}
             </Text>
           ) : null}
@@ -1206,19 +1243,19 @@ function StoreHorizontalShelfImpl<T>({
         {onSeeAll ? (
           <Pressable
             onPress={onSeeAll}
-            hitSlop={6}
+            hitSlop={resolveTouchHitSlop(32)}
             accessibilityRole="button"
             accessibilityLabel={`${seeAllLabel}：${title}`}
             style={({ pressed }) => [styles.seeAllBtn, pressed && { opacity: 0.65 }]}
           >
-            <Text style={styles.seeAllText}>{seeAllLabel}</Text>
-            <ChevronIcon size={14} color={INK_GREEN} strokeWidth={2} />
+            <Text style={[styles.seeAllText, { color: palette.pine }]}>{seeAllLabel}</Text>
+            <ChevronIcon size={14} color={palette.pine} strokeWidth={2} />
           </Pressable>
         ) : null}
       </View>
 
       {items.length === 0 ? (
-        <Text style={styles.emptyShelfText}>{emptyText}</Text>
+        <Text style={[styles.emptyShelfText, { color: palette.subtle }]}>{emptyText}</Text>
       ) : (
         <ScrollView
           horizontal
@@ -1273,7 +1310,22 @@ export interface StoreRankingBoardProps {
   testID?: string;
 }
 
-function getRankTone(rank: number): { bg: string; text: string; border: string } {
+function getRankTone(
+  rank: number,
+  isDark = false,
+): { bg: string; text: string; border: string } {
+  if (isDark) {
+    if (rank === 1) {
+      return { bg: 'rgba(255, 198, 86, 0.18)', text: '#FFD479', border: 'rgba(255, 212, 121, 0.36)' };
+    }
+    if (rank === 2) {
+      return { bg: 'rgba(186, 206, 224, 0.16)', text: '#D4E1EE', border: 'rgba(212, 225, 238, 0.28)' };
+    }
+    if (rank === 3) {
+      return { bg: 'rgba(255, 148, 96, 0.18)', text: '#FFB48A', border: 'rgba(255, 180, 138, 0.34)' };
+    }
+    return { bg: 'rgba(255, 255, 255, 0.06)', text: '#94A1B2', border: 'transparent' };
+  }
   if (rank === 1) {
     return { bg: '#FDF3DC', text: '#A86E12', border: 'rgba(197, 139, 42, 0.30)' };
   }
@@ -1299,6 +1351,7 @@ function StoreRankingBoardImpl({
   testID,
 }: StoreRankingBoardProps): React.JSX.Element | null {
   const { width } = useResponsiveLayout();
+  const { isDark, palette } = useAppTheme();
   const isComic = variant === 'comic';
   const resolvedTitle = title ?? (isComic ? '追漫热榜 TOP 9' : '人气精读榜 TOP 9');
   const resolvedSubtitle =
@@ -1320,7 +1373,7 @@ function StoreRankingBoardImpl({
 
   const renderRankRow = (entry: StoreRankingEntry) => {
     const rankStr = String(entry.rank).padStart(2, '0');
-    const tone = getRankTone(entry.rank);
+    const tone = getRankTone(entry.rank, isDark);
     const metaText = entry.subtitle || entry.book.author || '佚名';
     return (
       <Pressable
@@ -1366,10 +1419,10 @@ function StoreRankingBoardImpl({
         </View>
 
         <View style={styles.rankCopy}>
-          <Text style={styles.rankTitle} numberOfLines={1}>
+          <Text style={[styles.rankTitle, { color: palette.ink }]} numberOfLines={1}>
             {entry.book.title}
           </Text>
-          <Text style={styles.rankAuthor} numberOfLines={1}>
+          <Text style={[styles.rankAuthor, { color: palette.muted }]} numberOfLines={1}>
             {metaText}
           </Text>
           {entry.badgeText ? (
@@ -1377,13 +1430,19 @@ function StoreRankingBoardImpl({
               <View
                 style={[
                   styles.rankMiniChip,
-                  isComic ? styles.rankMiniChipComic : styles.rankMiniChipBook,
+                  {
+                    backgroundColor: isComic
+                      ? isDark
+                        ? 'rgba(130, 178, 255, 0.14)'
+                        : '#EFF2F3'
+                      : palette.pineSoft,
+                  },
                 ]}
               >
                 <Text
                   style={[
                     styles.rankMiniChipText,
-                    isComic ? styles.rankMiniChipTextComic : styles.rankMiniChipTextBook,
+                    { color: isComic ? (isDark ? '#9EC5FF' : '#2B3A3F') : palette.pine },
                   ]}
                   numberOfLines={1}
                 >
@@ -1399,29 +1458,47 @@ function StoreRankingBoardImpl({
 
   return (
     <View style={[styles.sectionWrap, style]} testID={testID}>
-      <View style={[styles.rankCard, isComic && styles.rankCardComicAccent]}>
+      <View
+        style={[
+          styles.rankCard,
+          {
+            backgroundColor: palette.surfaceTranslucent,
+            borderColor: palette.hairline,
+          },
+          Platform.OS === 'web'
+            ? ({
+                backdropFilter: 'blur(20px) saturate(175%)',
+                WebkitBackdropFilter: 'blur(20px) saturate(175%)',
+                boxShadow: isDark
+                  ? '0 12px 32px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+                  : '0 6px 20px rgba(24, 36, 30, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.90)',
+              } as unknown as ViewStyle)
+            : null,
+          isComic && styles.rankCardComicAccent,
+        ]}
+      >
         <View style={styles.sectionHeader}>
           <View style={styles.sectionHeaderCopy}>
             <View style={styles.sectionTitleRow}>
-              <FlameIcon size={16} color={isComic ? WARM_ORANGE : '#C9632B'} strokeWidth={2} />
-              <Text style={styles.sectionTitle} accessibilityRole="header">
+              <FlameIcon size={16} color={palette.warm} strokeWidth={2} />
+              <Text style={[styles.sectionTitle, { color: palette.ink }]} accessibilityRole="header">
                 {resolvedTitle}
               </Text>
             </View>
-            <Text style={styles.sectionSubtitle} numberOfLines={1}>
+            <Text style={[styles.sectionSubtitle, { color: palette.muted }]} numberOfLines={1}>
               {resolvedSubtitle}
             </Text>
           </View>
           {onSeeAll ? (
             <Pressable
               onPress={onSeeAll}
-              hitSlop={6}
+              hitSlop={resolveTouchHitSlop(32)}
               accessibilityRole="button"
               accessibilityLabel={seeAllLabel}
               style={({ pressed }) => [styles.seeAllBtn, pressed && { opacity: 0.65 }]}
             >
-              <Text style={styles.seeAllText}>{seeAllLabel}</Text>
-              <ChevronIcon size={14} color={INK_GREEN} strokeWidth={2} />
+              <Text style={[styles.seeAllText, { color: palette.pine }]}>{seeAllLabel}</Text>
+              <ChevronIcon size={14} color={palette.pine} strokeWidth={2} />
             </Pressable>
           ) : null}
         </View>
@@ -1433,7 +1510,10 @@ function StoreRankingBoardImpl({
                 key={`rank-col-${colIdx}`}
                 style={[
                   styles.rankColumnWide,
-                  colIdx < columns.length - 1 && styles.rankColumnDivider,
+                  colIdx < columns.length - 1 && [
+                    styles.rankColumnDivider,
+                    { borderRightColor: palette.hairline },
+                  ],
                 ]}
               >
                 {col.map(renderRankRow)}
@@ -1452,7 +1532,14 @@ function StoreRankingBoardImpl({
             {columns.map((col, colIdx) => (
               <View
                 key={`rank-col-m-${colIdx}`}
-                style={[styles.rankColumnNarrow, { width: mobileColumnWidth }]}
+                style={[
+                  styles.rankColumnNarrow,
+                  {
+                    width: mobileColumnWidth,
+                    backgroundColor: palette.surfaceSubtle,
+                    borderColor: palette.hairline,
+                  },
+                ]}
               >
                 {col.map(renderRankRow)}
               </View>
@@ -1534,6 +1621,7 @@ function StoreFilterSortBarImpl({
   style,
   testID,
 }: StoreFilterSortBarProps): React.JSX.Element {
+  const { palette, isDark } = useAppTheme();
   const isComic = variant === 'comic';
   const [filtersExpanded, setFiltersExpanded] = useState(false);
   const formatsToShow: readonly BookSourceFormat[] =
@@ -1563,32 +1651,63 @@ function StoreFilterSortBarImpl({
         : `${filteredCount}`
       : null;
 
-  const accentColor = isComic ? COMIC_SLATE : INK_GREEN;
+  const accentColor = isComic ? (isDark ? palette.ink : COMIC_SLATE) : palette.pine;
+  const activeBg = isComic ? (isDark ? palette.pine : COMIC_SLATE_SOFT) : palette.pine;
+  const activeChipTextColor = isDark && (!isComic || activeBg === palette.pine) ? '#0B1311' : '#FFFFFF';
+  const neutralChipBg = isDark ? 'rgba(255, 255, 255, 0.06)' : '#F4F1EA';
+  const sortActiveBg = isDark ? 'rgba(62, 207, 158, 0.14)' : '#F1EFEA';
+  const toggleGroupBg = isDark ? 'rgba(255, 255, 255, 0.06)' : '#F3F0E9';
+  const toggleBtnActiveBg = isDark ? 'rgba(255, 255, 255, 0.14)' : '#FFFFFF';
+  const filterTriggerActive = filtersExpanded || activeFilterCount > 0;
+  const filterTriggerTextColor = activeFilterCount > 0 || filterTriggerActive ? activeChipTextColor : accentColor;
 
   return (
-    <View style={[styles.filterBarRoot, style]} testID={testID}>
+    <View
+      style={[
+        styles.filterBarRoot,
+        {
+          backgroundColor: palette.surfaceTranslucent,
+          borderColor: palette.specularRim,
+          ...(Platform.OS === 'web'
+            ? ({
+                backdropFilter: 'blur(18px) saturate(140%)',
+                WebkitBackdropFilter: 'blur(18px) saturate(140%)',
+                boxShadow: isDark
+                  ? '0 8px 22px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
+                  : '0 4px 16px rgba(25, 74, 59, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.85)',
+              } as object)
+            : {}),
+        },
+        style,
+      ]}
+      testID={testID}
+    >
       <View style={styles.sortAndViewRow}>
         <Pressable
           onPress={() => setFiltersExpanded((prev) => !prev)}
+          hitSlop={resolveTouchHitSlop(32)}
           accessibilityRole="button"
           accessibilityLabel={activeFilterCount > 0 ? `筛选，已启用 ${activeFilterCount} 项` : '展开筛选条件'}
           accessibilityState={{ expanded: filtersExpanded }}
           style={({ pressed }) => [
             styles.filterToggleTrigger,
-            (filtersExpanded || activeFilterCount > 0) &&
-              (isComic ? styles.filterToggleTriggerActiveComic : styles.filterToggleTriggerActiveBook),
+            { backgroundColor: neutralChipBg },
+            filterTriggerActive && {
+              backgroundColor: activeBg,
+              borderColor: activeBg,
+            },
             pressed && { opacity: 0.78 },
           ]}
         >
           <SettingsIcon
             size={13}
-            color={activeFilterCount > 0 ? '#FFFFFF' : accentColor}
+            color={filterTriggerTextColor}
             strokeWidth={1.9}
           />
           <Text
             style={[
               styles.filterToggleTriggerText,
-              { color: activeFilterCount > 0 ? '#FFFFFF' : accentColor },
+              { color: filterTriggerTextColor },
             ]}
           >
             {activeFilterCount > 0 ? `筛选 ${activeFilterCount}` : '筛选'}
@@ -1607,18 +1726,20 @@ function StoreFilterSortBarImpl({
               <Pressable
                 key={opt.key}
                 onPress={() => update({ sortBy: opt.key })}
+                hitSlop={resolveTouchHitSlop(32)}
                 accessibilityRole="button"
                 accessibilityState={{ selected: active }}
                 style={({ pressed }) => [
                   styles.sortChip,
-                  active && styles.sortChipActive,
+                  active && { backgroundColor: sortActiveBg },
                   pressed && { opacity: 0.7 },
                 ]}
               >
                 <Text
                   style={[
                     styles.sortChipText,
-                    active && (isComic ? styles.sortChipTextActiveComic : styles.sortChipTextActiveBook),
+                    { color: palette.subtle },
+                    active && { color: accentColor, fontWeight: '700' },
                   ]}
                 >
                   {opt.label}
@@ -1630,40 +1751,42 @@ function StoreFilterSortBarImpl({
 
         <View style={styles.viewRightGroup}>
           {countText ? (
-            <Text style={styles.countLabel} numberOfLines={1}>
+            <Text style={[styles.countLabel, { color: palette.subtle }]} numberOfLines={1}>
               {countText}{isComic ? '部' : '本'}
             </Text>
           ) : null}
 
-          <View style={styles.viewToggleGroup}>
+          <View style={[styles.viewToggleGroup, { backgroundColor: toggleGroupBg }]}>
             <Pressable
               onPress={() => onChangeViewMode('grid')}
+              hitSlop={resolveTouchHitSlop(28)}
               accessibilityRole="button"
               accessibilityLabel="网格视图"
               accessibilityState={{ selected: viewMode === 'grid' }}
               style={[
                 styles.viewToggleBtn,
-                viewMode === 'grid' && styles.viewToggleBtnActive,
+                viewMode === 'grid' && { backgroundColor: toggleBtnActiveBg },
               ]}
             >
               <GridViewIcon
                 size={13}
-                color={viewMode === 'grid' ? DAWN_INK : DAWN_SUBTLE}
+                color={viewMode === 'grid' ? palette.ink : palette.subtle}
               />
             </Pressable>
             <Pressable
               onPress={() => onChangeViewMode('list')}
+              hitSlop={resolveTouchHitSlop(28)}
               accessibilityRole="button"
               accessibilityLabel="列表视图"
               accessibilityState={{ selected: viewMode === 'list' }}
               style={[
                 styles.viewToggleBtn,
-                viewMode === 'list' && styles.viewToggleBtnActive,
+                viewMode === 'list' && { backgroundColor: toggleBtnActiveBg },
               ]}
             >
               <ListViewIcon
                 size={13}
-                color={viewMode === 'list' ? DAWN_INK : DAWN_SUBTLE}
+                color={viewMode === 'list' ? palette.ink : palette.subtle}
               />
             </Pressable>
           </View>
@@ -1671,7 +1794,7 @@ function StoreFilterSortBarImpl({
       </View>
 
       {filtersExpanded ? (
-        <View style={styles.filterDrawerWrap}>
+        <View style={[styles.filterDrawerWrap, { borderTopColor: palette.hairline }]}>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -1683,18 +1806,21 @@ function StoreFilterSortBarImpl({
                 <Pressable
                   key={chip.key}
                   onPress={() => update({ status: chip.key })}
+                  hitSlop={resolveTouchHitSlop(32)}
                   accessibilityRole="button"
                   accessibilityState={{ selected: active }}
                   style={({ pressed }) => [
                     styles.filterChip,
-                    active && (isComic ? styles.filterChipActiveComic : styles.filterChipActiveBook),
+                    { backgroundColor: neutralChipBg },
+                    active && { backgroundColor: activeBg, borderColor: activeBg },
                     pressed && { opacity: 0.78 },
                   ]}
                 >
                   <Text
                     style={[
                       styles.filterChipText,
-                      active && styles.filterChipTextActive,
+                      { color: palette.muted },
+                      active && { color: activeChipTextColor },
                     ]}
                   >
                     {chip.label}
@@ -1703,7 +1829,7 @@ function StoreFilterSortBarImpl({
               );
             })}
 
-            <View style={styles.filterDivider} />
+            <View style={[styles.filterDivider, { backgroundColor: palette.hairline }]} />
 
             {isComic
               ? hintsToShow.map((hint) => {
@@ -1714,18 +1840,21 @@ function StoreFilterSortBarImpl({
                       onPress={() =>
                         update({ comicHint: active ? 'all' : hint })
                       }
+                      hitSlop={resolveTouchHitSlop(32)}
                       accessibilityRole="button"
                       accessibilityState={{ selected: active }}
                       style={({ pressed }) => [
                         styles.filterChip,
-                        active && styles.filterChipActiveComic,
+                        { backgroundColor: neutralChipBg },
+                        active && { backgroundColor: activeBg, borderColor: activeBg },
                         pressed && { opacity: 0.78 },
                       ]}
                     >
                       <Text
                         style={[
                           styles.filterChipText,
-                          active && styles.filterChipTextActive,
+                          { color: palette.muted },
+                          active && { color: activeChipTextColor },
                         ]}
                       >
                         {COMIC_HINT_LABELS[hint]}
@@ -1739,18 +1868,21 @@ function StoreFilterSortBarImpl({
                     <Pressable
                       key={fmt}
                       onPress={() => update({ format: active ? 'all' : fmt })}
+                      hitSlop={resolveTouchHitSlop(32)}
                       accessibilityRole="button"
                       accessibilityState={{ selected: active }}
                       style={({ pressed }) => [
                         styles.filterChip,
-                        active && styles.filterChipActiveBook,
+                        { backgroundColor: neutralChipBg },
+                        active && { backgroundColor: activeBg, borderColor: activeBg },
                         pressed && { opacity: 0.78 },
                       ]}
                     >
                       <Text
                         style={[
                           styles.filterChipText,
-                          active && styles.filterChipTextActive,
+                          { color: palette.muted },
+                          active && { color: activeChipTextColor },
                         ]}
                       >
                         {FORMAT_LABELS[fmt]}
@@ -1759,27 +1891,29 @@ function StoreFilterSortBarImpl({
                   );
                 })}
 
-            <View style={styles.filterDivider} />
+            <View style={[styles.filterDivider, { backgroundColor: palette.hairline }]} />
 
             <Pressable
               onPress={() => update({ hasCoverOnly: !filter.hasCoverOnly })}
+              hitSlop={resolveTouchHitSlop(32)}
               accessibilityRole="button"
               accessibilityState={{ selected: filter.hasCoverOnly }}
               style={({ pressed }) => [
                 styles.filterChip,
                 styles.filterToggleChip,
-                filter.hasCoverOnly &&
-                  (isComic ? styles.filterChipActiveComic : styles.filterChipActiveBook),
+                { backgroundColor: neutralChipBg, borderColor: palette.hairline },
+                filter.hasCoverOnly && { backgroundColor: activeBg, borderColor: activeBg },
                 pressed && { opacity: 0.78 },
               ]}
             >
               {filter.hasCoverOnly ? (
-                <CheckIcon size={11} color="#FFFFFF" strokeWidth={2.5} />
+                <CheckIcon size={11} color={activeChipTextColor} strokeWidth={2.5} />
               ) : null}
               <Text
                 style={[
                   styles.filterChipText,
-                  filter.hasCoverOnly && styles.filterChipTextActive,
+                  { color: palette.muted },
+                  filter.hasCoverOnly && { color: activeChipTextColor },
                 ]}
               >
                 仅看有封面
@@ -1789,10 +1923,12 @@ function StoreFilterSortBarImpl({
             {activeFilterCount > 0 ? (
               <Pressable
                 onPress={() => update({ status: 'all', format: 'all', comicHint: 'all', hasCoverOnly: false })}
+                hitSlop={resolveTouchHitSlop(32)}
                 accessibilityRole="button"
                 accessibilityLabel="重置筛选"
                 style={({ pressed }) => [
                   styles.filterResetChip,
+                  { backgroundColor: palette.pineSoft },
                   pressed && { opacity: 0.75 },
                 ]}
               >
@@ -2356,11 +2492,11 @@ const styles = StyleSheet.create({
   // Ranking Board
   rankCard: {
     backgroundColor: PAPER_SURFACE,
-    borderRadius: 18,
+    borderRadius: 20,
     borderWidth: 1,
     borderColor: CARD_BORDER,
     padding: 16,
-    gap: 14,
+    gap: 16,
   },
   rankCardComicAccent: {
     borderTopWidth: 3,
@@ -2413,7 +2549,7 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   rankBadgeText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
   },
@@ -2432,7 +2568,7 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   rankAuthor: {
-    fontSize: 11.5,
+    fontSize: 12,
     color: DAWN_MUTED,
   },
   rankChipRow: {
@@ -2453,7 +2589,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#EFF2F3',
   },
   rankMiniChipText: {
-    fontSize: 10,
+    fontSize: 12,
     fontWeight: '600',
   },
   rankMiniChipTextBook: {
@@ -2467,19 +2603,19 @@ const styles = StyleSheet.create({
   filterBarRoot: {
     gap: 8,
     backgroundColor: PAPER_SURFACE,
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: CARD_BORDER,
-    paddingHorizontal: 9,
-    paddingVertical: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
   },
   filterToggleTrigger: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    minHeight: 30,
+    minHeight: 32,
     borderRadius: 999,
-    paddingHorizontal: 9,
+    paddingHorizontal: 10,
     backgroundColor: '#F4F1EA',
     borderWidth: 1,
     borderColor: 'transparent',
@@ -2604,7 +2740,7 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   countLabel: {
-    fontSize: 11,
+    fontSize: 12,
     color: DAWN_SUBTLE,
     fontVariant: ['tabular-nums'],
   },
@@ -2612,7 +2748,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#F3F0E9',
-    borderRadius: 8,
+    borderRadius: 10,
     padding: 2,
     gap: 2,
   },
@@ -2620,9 +2756,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    width: 26,
-    height: 24,
-    borderRadius: 6,
+    width: 28,
+    height: 28,
+    borderRadius: 8,
   },
   viewToggleBtnActive: {
     backgroundColor: '#FFFFFF',

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { ClockIcon } from '../Icons';
+import { resolveTouchHitSlop } from '../../theme/tokens';
 import { useVideoGlassTokens } from './videoFrostedTheme';
 
 type SleepTimer = 'off' | 'end_of_episode' | '30m' | '60m';
@@ -252,6 +253,7 @@ export function VideoPlaybackOptions({
                 {skipDisplay(skipIntroSec)}
               </Text>
               <Pressable
+                hitSlop={resolveTouchHitSlop(28)}
                 accessibilityRole="button"
                 accessibilityLabel="用当前时间设为片头"
                 onPress={() => handleUsePlayhead('intro')}
@@ -326,6 +328,7 @@ export function VideoPlaybackOptions({
                 {skipDisplay(skipOutroSec)}
               </Text>
               <Pressable
+                hitSlop={resolveTouchHitSlop(28)}
                 accessibilityRole="button"
                 accessibilityLabel="用剩余时间设为片尾"
                 onPress={() => handleUsePlayhead('outro')}
@@ -470,57 +473,57 @@ export function VideoPlaybackOptions({
 
 const styles = StyleSheet.create({
   scroll: { flexGrow: 0 },
-  content: { paddingHorizontal: 14, paddingTop: 10, paddingBottom: 16, gap: 10 },
-  contentPopover: { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 2, gap: 8 },
-  contentSheet: { paddingHorizontal: 0, paddingTop: 2, paddingBottom: 8, gap: 10 },
-  section: { gap: 6 },
-  sectionLabel: { fontSize: 11.5, fontWeight: '600' },
+  content: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16, gap: 12 },
+  contentPopover: { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 4, gap: 8 },
+  contentSheet: { paddingHorizontal: 0, paddingTop: 4, paddingBottom: 8, gap: 12 },
+  section: { gap: 8 },
+  sectionLabel: { fontSize: 12, fontWeight: '600' },
   aspectInlineTrack: {
     flexDirection: 'row',
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: 1,
     padding: 2,
     gap: 2,
   },
   aspectInlineBtn: {
-    paddingHorizontal: 11,
-    height: 26,
-    borderRadius: 7,
+    paddingHorizontal: 12,
+    minHeight: 32,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  segmentedText: { fontSize: 11.5, fontWeight: '600' },
+  segmentedText: { fontSize: 12, fontWeight: '600' },
   boldText: { fontWeight: '700' },
   cardRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
+    gap: 12,
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 12,
     borderRadius: 14,
     borderWidth: 1,
   },
   cardRowCompact: {
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     paddingVertical: 8,
-    borderRadius: 11,
+    borderRadius: 12,
   },
   cardCopy: { flex: 1, minWidth: 0, gap: 2 },
-  cardTitle: { fontSize: 12.5, fontWeight: '600' },
-  cardSub: { fontSize: 11 },
+  cardTitle: { fontSize: 13, fontWeight: '600' },
+  cardSub: { fontSize: 12 },
   cardBlock: {
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 12,
     borderRadius: 14,
     borderWidth: 1,
     gap: 8,
   },
   cardBlockCompact: {
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     paddingVertical: 8,
-    borderRadius: 11,
-    gap: 6,
+    borderRadius: 12,
+    gap: 8,
   },
   cardHeaderRow: {
     flexDirection: 'row',
@@ -532,13 +535,14 @@ const styles = StyleSheet.create({
   inlineClockBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
+    minHeight: 28,
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
   },
-  inlineClockText: { fontSize: 11, fontWeight: '600' },
-  valueBadge: { fontSize: 11.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  inlineClockText: { fontSize: 12, fontWeight: '600' },
+  valueBadge: { fontSize: 12, fontWeight: '700', fontVariant: ['tabular-nums'] },
   switchTrack: {
     width: 36,
     height: 20,
@@ -553,30 +557,30 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     backgroundColor: '#FFFFFF',
   },
-  chipRow: { flexDirection: 'row', gap: 5 },
+  chipRow: { flexDirection: 'row', gap: 6 },
   chip: {
     flex: 1,
     minWidth: 0,
-    height: 30,
-    borderRadius: 9,
+    minHeight: 36,
+    borderRadius: 10,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 4,
+    paddingHorizontal: 6,
   },
-  chipCompact: { height: 27, borderRadius: 8 },
-  chipText: { fontSize: 11.5, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  hintText: { fontSize: 11, lineHeight: 15, textAlign: 'center' },
-  timerRow: { flexDirection: 'row', gap: 5 },
+  chipCompact: { minHeight: 32, borderRadius: 8 },
+  chipText: { fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  hintText: { fontSize: 12, lineHeight: 16, textAlign: 'center' },
+  timerRow: { flexDirection: 'row', gap: 6 },
   timerBtn: {
     flex: 1,
     minWidth: 0,
-    height: 31,
-    borderRadius: 9,
+    minHeight: 36,
+    borderRadius: 10,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 4,
+    paddingHorizontal: 6,
   },
   pipLead: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 },
   pressed: { opacity: 0.72 },

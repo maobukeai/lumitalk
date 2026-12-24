@@ -1,6 +1,6 @@
 {
   "name": "lumitalk",
-  "version": "5.13.0",
+  "version": "5.14.0",
   "private": true,
   "main": "expo-router/entry",
   "scripts": {

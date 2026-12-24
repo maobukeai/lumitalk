@@ -3,9 +3,12 @@ import {
   cycleDramaPlaybackRate,
   formatDramaEpisodeBadge,
   isDramaFavorite,
+  isLandscapeVideoResolution,
   loadDramaFavoriteKeys,
   resetDramaFavoritesForTest,
+  resolveDramaAspectMode,
   resolveDramaInitialPlayback,
+  resolveDramaStageLayout,
   resolveDramaSwipeAction,
   toggleDramaFavorite,
 } from '../../src/components/video/shortDramaPlayerLogic';
@@ -188,5 +191,117 @@ describe('短剧沉浸式竖屏播放器逻辑（shortDramaPlayerLogic）', () =
     expect(formatDramaEpisodeBadge('第5集', 4, 72)).toBe('第 5 / 72 集');
     expect(formatDramaEpisodeBadge('合全集', 0, 1)).toBe('合全集');
     expect(formatDramaEpisodeBadge('超长的一段剧集标题文字超过十个字', 0, 1)).toBe('全集');
+  });
+
+  it('resolveDramaAspectMode 自动完整显示横屏漫剧/短剧，竖屏短剧自动沉浸铺满', () => {
+    // 16:9 与 4:3 横屏漫剧：绝不放大裁切成竖屏
+    expect(
+      resolveDramaAspectMode({
+        preference: 'auto',
+        resolution: { width: 1920, height: 1080 },
+        stageWidth: 390,
+        stageHeight: 844,
+      })
+    ).toBe('contain');
+    expect(
+      resolveDramaAspectMode({
+        preference: 'auto',
+        resolution: { width: 1440, height: 1080 },
+        stageWidth: 390,
+        stageHeight: 844,
+      })
+    ).toBe('contain');
+    // 1:1 方形画面也保持完整显示
+    expect(
+      resolveDramaAspectMode({
+        preference: 'auto',
+        resolution: { width: 1080, height: 1080 },
+        stageWidth: 390,
+        stageHeight: 844,
+      })
+    ).toBe('contain');
+    // 9:16 正常竖屏短剧在全面屏手机上自动铺满
+    expect(
+      resolveDramaAspectMode({
+        preference: 'auto',
+        resolution: { width: 1080, height: 1920 },
+        stageWidth: 390,
+        stageHeight: 844,
+      })
+    ).toBe('cover');
+    // 分辨率未就绪时先 contain，避免首帧闪一下放大裁切
+    expect(
+      resolveDramaAspectMode({
+        preference: 'auto',
+        resolution: null,
+        stageWidth: 390,
+        stageHeight: 844,
+      })
+    ).toBe('contain');
+    // 用户手动切换强制生效
+    expect(
+      resolveDramaAspectMode({
+        preference: 'cover',
+        resolution: { width: 1920, height: 1080 },
+        stageWidth: 390,
+        stageHeight: 844,
+      })
+    ).toBe('cover');
+    expect(
+      resolveDramaAspectMode({
+        preference: 'contain',
+        resolution: { width: 1080, height: 1920 },
+        stageWidth: 390,
+        stageHeight: 844,
+      })
+    ).toBe('contain');
+  });
+
+  it('isLandscapeVideoResolution 与 resolveDramaStageLayout 正确支持手机旋转横屏与宽屏展开', () => {
+    expect(isLandscapeVideoResolution({ width: 1920, height: 1080 })).toBe(true);
+    expect(isLandscapeVideoResolution({ width: 1440, height: 1080 })).toBe(true);
+    expect(isLandscapeVideoResolution({ width: 1080, height: 1080 })).toBe(false);
+    expect(isLandscapeVideoResolution({ width: 1080, height: 1920 })).toBe(false);
+    expect(isLandscapeVideoResolution(null)).toBe(false);
+
+    // 竖握手机进入横屏模式 -> 交换宽高并顺时针旋转 90°
+    expect(
+      resolveDramaStageLayout({ windowWidth: 390, windowHeight: 844, landscapeMode: true })
+    ).toEqual({
+      isDesktopFrame: false,
+      stageWidth: 844,
+      stageHeight: 390,
+      rotateCanvas: true,
+    });
+
+    // 宽屏电脑进入横屏模式 -> 释放 440px 竖框，全视口横屏展开不旋转
+    expect(
+      resolveDramaStageLayout({ windowWidth: 1280, windowHeight: 800, landscapeMode: true })
+    ).toEqual({
+      isDesktopFrame: false,
+      stageWidth: 1280,
+      stageHeight: 800,
+      rotateCanvas: false,
+    });
+
+    // 宽屏电脑默认竖屏模式 -> 居中 9:16 竖框
+    expect(
+      resolveDramaStageLayout({ windowWidth: 1280, windowHeight: 800, landscapeMode: false })
+    ).toEqual({
+      isDesktopFrame: true,
+      stageWidth: 440,
+      stageHeight: 800,
+      rotateCanvas: false,
+    });
+
+    // 大屏平板竖持（如 1024×1366 iPad）-> 适当放宽至 540px，不局促也不超出屏幕宽度
+    expect(
+      resolveDramaStageLayout({ windowWidth: 1024, windowHeight: 1366, landscapeMode: false })
+    ).toEqual({
+      isDesktopFrame: true,
+      stageWidth: 540,
+      stageHeight: 1366,
+      rotateCanvas: false,
+    });
   });
 });

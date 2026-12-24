@@ -1,5 +1,17 @@
 # 晴语版本记录
 
+## 5.14.0
+
+2026-12-24 发布。Android 包名为 `com.lumitalk.app`，版本码为 `51400`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。
+
+### 书城源记忆、视频最高清起播与双端横竖屏体验升级
+
+- **发现页频道与书源记忆**：新增 `storeSourcePrefs.ts`（附单测），跨会话记住上次使用的发现页频道、各频道上次选中的源 ID（含点播/直播分模式记忆）及图书全站聚合开关。
+- **视频最高清起播与短剧横竖屏自适应**：
+  - `videoResolution.ts` 新增 `selectBestHlsLevel`，在保留降级档位的前提下优先选取最高清 HLS 档位起播；同步更新桌面端 `proxy_protocol.rs` 与 `VideoPlayer` / `VideoPlayer.web` / `VideoPlaybackOptions` / `VideoEpisodePanel` / `VideoPlayerOverlay`。
+  - `shortDramaPlayerLogic.ts` 新增横屏画幅自动识别（`isLandscapeVideoResolution`）、旋转满屏舞台布局（`resolveDramaStageLayout`）与智能比例适配；`app.json` `orientation` 改为 `default` 支持自动横竖屏。
+- **主题与多页面打磨**：优化 `useAppTheme.ts` 及书城、对话、语音设置、书架、复习计划与个人总览页的排版与视觉细节。
+
 ## 5.13.0
 
 2026-12-24 发布。Android 包名为 `com.lumitalk.app`，版本码为 `51300`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。

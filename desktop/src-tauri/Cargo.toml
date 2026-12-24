@@ -1,6 +1,6 @@
 [package]
 name = "lumitalk-desktop"
-version = "5.13.0"
+version = "5.14.0"
 edition = "2021"
 publish = false
 description = "晴语 (LumiTalk) Tauri 2.0 Windows Desktop Shell with embedded fqapi_core"

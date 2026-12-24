@@ -13,6 +13,7 @@ import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { BackIcon, ExternalLinkIcon, SettingsIcon } from '../Icons';
 import { FrostedGlassBackdrop, useNativeGlassContainerBg } from '../FrostedGlassBackdrop';
 import { formatClockHHMM } from '../reader/frostedGlass';
+import { resolveTouchHitSlop } from '../../theme/tokens';
 import type { VideoPlayerDisplayControls } from './videoPlayerTypes';
 import { formatPlaybackRateLabel, getCinemaGlassStyle } from './videoFrostedTheme';
 import {
@@ -481,6 +482,7 @@ interface OverlayProps {
   activeLineLabel?: string | null;
   fullScreen: boolean;
   rotated?: boolean;
+  safeInsets?: { top: number; bottom: number; left: number; right: number };
   wideTheater?: boolean;
   onToggleWideTheater?: () => void;
   showBackButton?: boolean;
@@ -521,6 +523,7 @@ export function VideoPlayerOverlay({
   activeLineLabel,
   fullScreen,
   rotated = false,
+  safeInsets,
   wideTheater = false,
   onToggleWideTheater,
   showBackButton = true,
@@ -737,6 +740,15 @@ export function VideoPlayerOverlay({
     }
   };
 
+  const fsTopPad = fullScreen ? (safeInsets?.top ?? 0) : 0;
+  const fsBottomPad = fullScreen ? (safeInsets?.bottom ?? 0) : 0;
+  const fsSidePad = fullScreen ? Math.max(safeInsets?.left ?? 0, safeInsets?.right ?? 0) : 0;
+  const clampPopoverRight = (desiredRight: number, popWidth: number) => {
+    if (size.width <= 0) return desiredRight;
+    const maxRight = Math.max(12, size.width - popWidth - 12);
+    return Math.min(desiredRight, maxRight);
+  };
+
   return (
     <View
       pointerEvents="box-none"
@@ -826,7 +838,18 @@ export function VideoPlayerOverlay({
           importantForAccessibility={shouldShowHud ? 'auto' : 'no-hide-descendants'}
         >
           {/* Floating Rounded Frosted Top Capsules (4.0 Liquid Glass) */}
-          <View pointerEvents="box-none" style={[styles.topBar, !small && styles.topBarWide]}>
+          <View
+            pointerEvents="box-none"
+            style={[
+              styles.topBar,
+              !small && styles.topBarWide,
+              fullScreen && {
+                top: (small ? 8 : 14) + fsTopPad,
+                left: (small ? 8 : 14) + fsSidePad,
+                right: (small ? 8 : 14) + fsSidePad,
+              },
+            ]}
+          >
             <View
               {...webGrainProps}
               testID="video-hud-top-capsule"
@@ -836,6 +859,7 @@ export function VideoPlayerOverlay({
               {showBackButton || fullScreen || small ? (
                 <Pressable
                   {...webCtrlProps}
+                  hitSlop={resolveTouchHitSlop(32)}
                   accessibilityRole="button"
                   accessibilityLabel={fullScreen ? '退出全屏' : '返回影视'}
                   onPress={onBack}
@@ -870,12 +894,13 @@ export function VideoPlayerOverlay({
               {onExternal ? (
                 <Pressable
                   {...webCtrlProps}
+                  hitSlop={resolveTouchHitSlop(32)}
                   accessibilityRole="button"
                   accessibilityLabel="独立页打开"
                   onPress={onExternal}
                   style={({ pressed }) => [styles.topCircleCapsule, cinemaPillStyle, pressed && styles.pressed]}
                 >
-                  <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={15} webStyleHandled />
+                  <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={16} webStyleHandled />
                   <View style={styles.zAbove}>
                     <ExternalLinkIcon size={15} color="#FFFFFF" />
                   </View>
@@ -884,12 +909,13 @@ export function VideoPlayerOverlay({
               {small ? (
                 <Pressable
                   {...webCtrlProps}
+                  hitSlop={resolveTouchHitSlop(32)}
                   accessibilityRole="button"
                   accessibilityLabel="播放设置"
                   onPress={() => togglePane('settings')}
                   style={({ pressed }) => [styles.topCircleCapsule, cinemaPillStyle, pressed && styles.pressed]}
                 >
-                  <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={15} webStyleHandled />
+                  <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={16} webStyleHandled />
                   <View style={styles.zAbove}>
                     <MoreDotsIcon size={16} />
                   </View>
@@ -926,6 +952,11 @@ export function VideoPlayerOverlay({
               style={[
                 styles.bottomDock,
                 !small && styles.bottomDockWide,
+                fullScreen && {
+                  bottom: (small ? 8 : 14) + fsBottomPad,
+                  left: (small ? 8 : 14) + fsSidePad,
+                  right: (small ? 8 : 14) + fsSidePad,
+                },
                 cinemaDockStyle,
               ]}
             >
@@ -962,6 +993,7 @@ export function VideoPlayerOverlay({
                   <View pointerEvents="box-none" style={styles.barLeft}>
                     <Pressable
                       {...webCtrlProps}
+                      hitSlop={resolveTouchHitSlop(36)}
                       accessibilityRole="button"
                       accessibilityLabel={playing ? '暂停' : '播放'}
                       onPress={() => {
@@ -976,6 +1008,7 @@ export function VideoPlayerOverlay({
                     {hasEpisodes ? (
                       <Pressable
                         {...webCtrlProps}
+                        hitSlop={resolveTouchHitSlop(36)}
                         accessibilityRole="button"
                         accessibilityLabel="下一集"
                         disabled={!onNext}
@@ -1014,6 +1047,7 @@ export function VideoPlayerOverlay({
                     {showEpisodesInBar ? (
                       <Pressable
                         {...webCtrlProps}
+                        hitSlop={resolveTouchHitSlop(36)}
                         accessibilityRole="button"
                         accessibilityLabel="选集"
                         onPress={() => {
@@ -1031,6 +1065,7 @@ export function VideoPlayerOverlay({
                     {hasLines || quality ? (
                       <Pressable
                         {...webCtrlProps}
+                        hitSlop={resolveTouchHitSlop(36)}
                         accessibilityRole="button"
                         accessibilityLabel="清晰度与播放线路"
                         onPress={() => togglePane('lines')}
@@ -1052,6 +1087,7 @@ export function VideoPlayerOverlay({
                     {!isLive ? (
                       <Pressable
                         {...webCtrlProps}
+                        hitSlop={resolveTouchHitSlop(36)}
                         accessibilityRole="button"
                         accessibilityLabel="播放倍速"
                         testID="video-bar-speed-btn"
@@ -1073,6 +1109,7 @@ export function VideoPlayerOverlay({
                     {!small ? (
                       <Pressable
                         {...webCtrlProps}
+                        hitSlop={resolveTouchHitSlop(36)}
                         accessibilityRole="button"
                         accessibilityLabel="调节音量"
                         testID="video-bar-volume-btn"
@@ -1090,6 +1127,7 @@ export function VideoPlayerOverlay({
                     {!small ? (
                       <Pressable
                         {...webCtrlProps}
+                        hitSlop={resolveTouchHitSlop(36)}
                         accessibilityRole="button"
                         accessibilityLabel="播放设置"
                         testID="video-bar-settings-btn"
@@ -1108,6 +1146,7 @@ export function VideoPlayerOverlay({
                     {!small && onPip ? (
                       <Pressable
                         {...webCtrlProps}
+                        hitSlop={resolveTouchHitSlop(36)}
                         accessibilityRole="button"
                         accessibilityLabel={controls.pictureInPictureActive ? '退出画中画' : '画中画'}
                         onPress={() => {
@@ -1127,6 +1166,7 @@ export function VideoPlayerOverlay({
                     {!small && !fullScreen && onToggleWideTheater ? (
                       <Pressable
                         {...webCtrlProps}
+                        hitSlop={resolveTouchHitSlop(36)}
                         accessibilityRole="button"
                         accessibilityLabel={wideTheater ? '展开右侧选集栏' : '切换宽屏剧场'}
                         testID="video-bar-wide-btn"
@@ -1142,6 +1182,7 @@ export function VideoPlayerOverlay({
 
                     <Pressable
                       {...webCtrlProps}
+                      hitSlop={resolveTouchHitSlop(36)}
                       accessibilityRole="button"
                       accessibilityLabel={fullScreen ? '退出全屏' : '全屏'}
                       onPress={() => {
@@ -1189,7 +1230,15 @@ export function VideoPlayerOverlay({
           ) : pane === 'speed' ? (
             <View
               testID="video-popover-speed"
-              style={[styles.floatingPopover, styles.speedPopover, cinemaPopoverStyle]}
+              style={[
+                styles.floatingPopover,
+                styles.speedPopover,
+                {
+                  right: clampPopoverRight(small ? 48 : 132, 108) + fsSidePad,
+                  bottom: 84 + fsBottomPad,
+                },
+                cinemaPopoverStyle,
+              ]}
             >
               <FrostedGlassBackdrop variant="cinema" kind="popover" borderRadius={18} webStyleHandled />
               <View style={styles.popoverBodyGap2}>
@@ -1221,7 +1270,15 @@ export function VideoPlayerOverlay({
           ) : pane === 'volume' && controls ? (
             <View
               testID="video-popover-volume"
-              style={[styles.floatingPopover, styles.volumePopover, cinemaPopoverStyle]}
+              style={[
+                styles.floatingPopover,
+                styles.volumePopover,
+                {
+                  right: clampPopoverRight(112, 52) + fsSidePad,
+                  bottom: 84 + fsBottomPad,
+                },
+                cinemaPopoverStyle,
+              ]}
             >
               <FrostedGlassBackdrop variant="cinema" kind="popover" borderRadius={18} webStyleHandled />
               <View style={styles.zAbove}>
@@ -1236,7 +1293,16 @@ export function VideoPlayerOverlay({
           ) : pane === 'lines' ? (
             <View
               testID="video-popover-lines"
-              style={[styles.floatingPopover, styles.linesPopover, cinemaPopoverStyle]}
+              style={[
+                styles.floatingPopover,
+                styles.linesPopover,
+                {
+                  right: clampPopoverRight(small ? 16 : 172, 192) + fsSidePad,
+                  bottom: 84 + fsBottomPad,
+                  maxWidth: Math.max(168, size.width - 24),
+                },
+                cinemaPopoverStyle,
+              ]}
             >
               <FrostedGlassBackdrop variant="cinema" kind="popover" borderRadius={18} webStyleHandled />
               <View style={styles.popoverBodyGap3}>
@@ -1251,7 +1317,12 @@ export function VideoPlayerOverlay({
                 styles.floatingPopover,
                 styles.settingsPopover,
                 cinemaPopoverStyle,
-                { maxHeight: Math.max(210, size.height - 86) },
+                {
+                  right: 16 + fsSidePad,
+                  bottom: 84 + fsBottomPad,
+                  maxWidth: Math.max(220, size.width - 24),
+                  maxHeight: Math.max(210, size.height - 96 - fsBottomPad),
+                },
               ]}
             >
               <FrostedGlassBackdrop variant="cinema" kind="popover" borderRadius={20} webStyleHandled />
@@ -1297,8 +1368,8 @@ const styles = StyleSheet.create({
     position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    height: 32,
+    gap: 6,
+    minHeight: 36,
     paddingLeft: 8,
     paddingRight: 12,
     borderRadius: 999,
@@ -1306,24 +1377,24 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   topTitleCapsuleWide: {
-    height: 36,
+    minHeight: 40,
     paddingLeft: 10,
-    paddingRight: 14,
+    paddingRight: 16,
   },
   topCapsuleBackBtn: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
-    marginLeft: -2,
+    marginLeft: -4,
     zIndex: 1,
   },
-  topRight: { flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 0 },
+  topRight: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 },
   topQualityCapsule: {
     position: 'relative',
-    height: 30,
-    paddingHorizontal: 11,
+    minHeight: 32,
+    paddingHorizontal: 12,
     borderRadius: 999,
     flexDirection: 'row',
     alignItems: 'center',
@@ -1332,16 +1403,16 @@ const styles = StyleSheet.create({
   },
   topQualityDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#3EE09F' },
   topQualityText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
     color: MINT_TEXT,
     fontVariant: ['tabular-nums'],
   },
   topCircleCapsule: {
     position: 'relative',
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
@@ -1493,15 +1564,15 @@ const styles = StyleSheet.create({
   barRight: { flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 },
   borderlessIconBtn: {
     position: 'relative',
-    width: 30,
-    height: 30,
+    width: 36,
+    height: 36,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
   },
   txTextBtn: {
-    height: 30,
-    paddingHorizontal: 8,
+    minHeight: 36,
+    paddingHorizontal: 10,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1512,7 +1583,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
-  txTextSmall: { fontSize: 11.5 },
+  txTextSmall: { fontSize: 12 },
   txTextActive: { color: MINT_TEXT, fontWeight: '700' },
   settingsDot: {
     position: 'absolute',
@@ -1525,7 +1596,7 @@ const styles = StyleSheet.create({
   },
   timeText: {
     color: 'rgba(255, 255, 255, 0.94)',
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
     marginLeft: 4,
@@ -1587,18 +1658,18 @@ const styles = StyleSheet.create({
     gap: 9,
   },
   popHeaderLabel: {
-    fontSize: 10.5,
+    fontSize: 12,
     fontWeight: '600',
-    color: 'rgba(255, 255, 255, 0.56)',
+    color: 'rgba(255, 255, 255, 0.62)',
     paddingHorizontal: 8,
-    paddingVertical: 3,
+    paddingVertical: 4,
   },
   popItem: {
-    height: 32,
-    borderRadius: 11,
+    minHeight: 36,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 8,
+    paddingHorizontal: 10,
   },
   popItemActive: { backgroundColor: 'rgba(53, 211, 148, 0.24)' },
   popItemText: {

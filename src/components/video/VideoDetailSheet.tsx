@@ -20,6 +20,7 @@ import {
 } from '../FrostedGlassBackdrop';
 import { useAppStore } from '../../state/useAppStore';
 import { useResponsiveLayout } from '../ScreenShell';
+import { useAppTheme } from '../useAppTheme';
 import { resolveTouchHitSlop } from '../../theme/tokens';
 import { VideoPlayer, type VideoPlayerDisplayControls } from './VideoPlayer';
 import {
@@ -182,8 +183,18 @@ function ViewingSession({
   const isFramed = width < windowWidth;
   const { isDesktopWide, isPhoneLandscape } = resolveVideoLayoutMode(width, height);
   const isWide = isDesktopWide;
+  const { theme: globalUiTheme, setTheme: setGlobalUiTheme } = useAppTheme();
 
-  const [glassTheme, setGlassTheme] = useState<VideoGlassThemeKey>(() => loadSavedVideoGlassTheme());
+  const [glassTheme, setGlassTheme] = useState<VideoGlassThemeKey>(() =>
+    globalUiTheme === 'obsidian' ? 'dark' : loadSavedVideoGlassTheme()
+  );
+
+  // 跟随全站「朝霞宣纸 ↔ 暗夜琉璃」主题同步，避免全局暗夜下打开视频页闪白
+  useEffect(() => {
+    const mapped: VideoGlassThemeKey = globalUiTheme === 'obsidian' ? 'dark' : 'paper';
+    setGlassTheme(mapped);
+  }, [globalUiTheme]);
+
   const glass = useMemo(() => resolveVideoGlassTokens(glassTheme), [glassTheme]);
 
   useEffect(() => {
@@ -194,9 +205,10 @@ function ViewingSession({
     setGlassTheme((prev) => {
       const next: VideoGlassThemeKey = prev === 'paper' ? 'dark' : 'paper';
       persistVideoGlassTheme(next);
+      void setGlobalUiTheme(next === 'dark' ? 'obsidian' : 'dawn');
       return next;
     });
-  }, []);
+  }, [setGlobalUiTheme]);
 
   const [initial] = useState(() => initialEpisode(video, watchRecord));
   const [selectedLineId, setSelectedLineId] = useState(initial.lineId);
@@ -1201,6 +1213,7 @@ function ViewingSession({
                                 activeLineLabel={activeLine.label}
                                 fullScreen={effectiveFullScreen}
                                 rotated={rotateCanvas}
+                                safeInsets={insets ?? undefined}
                                 wideTheater={wideTheater}
                                 onToggleWideTheater={
                                   isWide && !effectiveFullScreen
@@ -1338,6 +1351,7 @@ function ViewingSession({
                               accessibilityRole="button"
                               accessibilityLabel="查看影片完整简介与演职员"
                               onPress={() => setPane('detail')}
+                              hitSlop={resolveTouchHitSlop(36)}
                               style={({ pressed }) => [
                                 styles.heroDetailPill,
                                 { backgroundColor: glass.cardBg, borderColor: glass.border },
@@ -1507,7 +1521,10 @@ function ViewingSession({
                       styles.bottomSheet,
                       getVideoFrostedCardStyle(glass, 'drawer'),
                       Platform.OS !== 'web' && { backgroundColor: 'transparent' },
-                      { borderTopColor: glass.border },
+                      {
+                        borderTopColor: glass.border,
+                        paddingBottom: Math.max(16, (insets?.bottom ?? 0) + 12),
+                      },
                     ]}
                   >
                     <FrostedGlassBackdrop
@@ -1583,10 +1600,10 @@ const styles = StyleSheet.create({
     maxWidth: 1360,
     alignSelf: 'center',
     padding: 16,
-    gap: 14,
+    gap: 16,
   },
   primaryColFullscreen: { flex: 1, width: '100%', height: '100%' },
-  primaryColDesktop: { flex: 1, minWidth: 0, minHeight: 0, gap: 10 },
+  primaryColDesktop: { flex: 1, minWidth: 0, minHeight: 0, gap: 12 },
   primaryColMobile: { flex: 1, minHeight: 0, width: '100%' },
   stageShellFullscreen: { flex: 1, width: '100%', height: '100%' },
   desktopStageShell: {
@@ -1607,10 +1624,10 @@ const styles = StyleSheet.create({
   },
   desktopFooterCard: {
     position: 'relative',
-    borderRadius: 18,
+    borderRadius: 20,
     borderWidth: 1,
     paddingHorizontal: 16,
-    paddingVertical: 11,
+    paddingVertical: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -1835,11 +1852,11 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 26,
     borderTopWidth: 1,
     paddingHorizontal: 16,
-    paddingTop: 10,
-    paddingBottom: 18,
+    paddingTop: 12,
+    paddingBottom: 20,
     maxHeight: '88%',
     overflow: 'hidden',
-    gap: 11,
+    gap: 12,
   },
   sheetHandle: {
     width: 36,

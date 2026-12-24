@@ -36,3 +36,21 @@ export function selectHdHlsLevels(levels: readonly { width: number; height: numb
   });
   return start < 0 ? null : { remove: remove.reverse(), start };
 }
+
+/**
+ * 在不剔除降级档位的前提下，挑选多码率 HLS 清单中面积最大的最高清档位作为起播画质。
+ * 若清单未声明任何有效分辨率（例如单码率或 0×0），返回 null 由播放器按默认逻辑起播。
+ */
+export function selectBestHlsLevel(levels: readonly { width: number; height: number }[]): number | null {
+  let bestIndex = -1;
+  let largestArea = 0;
+  levels.forEach(({ width, height }, index) => {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+    const area = width * height;
+    if (area > largestArea) {
+      largestArea = area;
+      bestIndex = index;
+    }
+  });
+  return bestIndex >= 0 ? bestIndex : null;
+}

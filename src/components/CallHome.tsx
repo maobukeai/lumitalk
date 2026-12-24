@@ -16,6 +16,8 @@ import Svg, { Path } from 'react-native-svg';
 import { BookIcon, KeyboardIcon, LockIcon, PhoneOffIcon, ShuffleIcon, SparkIcon } from './Icons';
 import { VoiceOrb } from './VoiceOrb';
 import { useReduceMotion, useResponsiveLayout } from './ScreenShell';
+import { useAppTheme } from './useAppTheme';
+import { resolveTouchHitSlop } from '../theme/tokens';
 
 export const VOICE_SCOPE_SEGMENTS: readonly {
   readonly scope: VoiceBookScope;
@@ -56,6 +58,7 @@ export function ScopeSegmentedBar({
   disabled = false,
   showDescription = false,
 }: ScopeSegmentedBarProps): React.JSX.Element {
+  const { palette, isDark } = useAppTheme();
   const reduceMotion = useReduceMotion();
   const [trackWidth, setTrackWidth] = React.useState(0);
   const activeIndex = Math.max(
@@ -98,7 +101,20 @@ export function ScopeSegmentedBar({
   return (
     <View style={s.scopeWrap}>
       <View
-        style={[s.scopeTrack, disabled && s.scopeTrackDisabled]}
+        style={[
+          s.scopeTrack,
+          {
+            backgroundColor: palette.surfaceSubtle,
+            borderColor: palette.hairline,
+            ...(Platform.OS === 'web'
+              ? ({
+                  backdropFilter: 'blur(14px) saturate(140%)',
+                  WebkitBackdropFilter: 'blur(14px) saturate(140%)',
+                } as object)
+              : {}),
+          },
+          disabled && s.scopeTrackDisabled,
+        ]}
         accessibilityRole="radiogroup"
         accessibilityLabel="依据范围"
       >
@@ -110,6 +126,9 @@ export function ScopeSegmentedBar({
                 s.scopeThumb,
                 {
                   width: slotWidth,
+                  backgroundColor: isDark ? 'rgba(62, 207, 158, 0.16)' : '#FFFFFF',
+                  borderWidth: 1,
+                  borderColor: isDark ? 'rgba(62, 207, 158, 0.28)' : palette.specularRim,
                   transform: [{ translateX: thumbX }],
                 },
               ]}
@@ -122,18 +141,26 @@ export function ScopeSegmentedBar({
                 key={item.scope}
                 disabled={disabled}
                 onPress={() => onChange(item.scope)}
+                hitSlop={resolveTouchHitSlop(34)}
                 accessibilityRole="radio"
                 accessibilityState={{ selected, checked: selected, disabled }}
                 accessibilityLabel={item.fullLabel}
                 style={({ pressed }) => [
                   s.scopeBtn,
-                  selected && slotWidth <= 0 && s.scopeBtnSelectedFallback,
+                  selected &&
+                    slotWidth <= 0 && {
+                      backgroundColor: isDark ? 'rgba(62, 207, 158, 0.16)' : '#FFFFFF',
+                    },
                   pressed && !disabled && { opacity: 0.76 },
                 ]}
               >
                 <Text
                   numberOfLines={1}
-                  style={[s.scopeBtnText, selected && s.scopeBtnTextActive]}
+                  style={[
+                    s.scopeBtnText,
+                    { color: palette.muted },
+                    selected && { color: palette.pine, fontWeight: '700' },
+                  ]}
                 >
                   {item.label}
                 </Text>
@@ -143,7 +170,7 @@ export function ScopeSegmentedBar({
         </View>
       </View>
       {showDescription ? (
-        <Text style={s.scopeDescText}>{activeMeta.desc}</Text>
+        <Text style={[s.scopeDescText, { color: palette.muted }]}>{activeMeta.desc}</Text>
       ) : null}
     </View>
   );
@@ -211,6 +238,7 @@ export type DockProps = Pick<Props, 'busy' | 'privateSection' | 'connected' | 'r
   'onBookScope' | 'scope' | 'bookScope' | 'onSelectScope' | 'onKeyboard' | 'onDial' | 'onCancel'>;
 
 export function CallDock(p: DockProps) {
+  const { palette, isDark } = useAppTheme();
   const { width, height } = useResponsiveLayout();
   const label = p.busy ? '取消呼叫' : p.privateSection ? '设置本节权限' :
     !p.connected ? '连接语音 AI' : p.retry ? '重新拨打' : '开始语音对话';
@@ -218,33 +246,88 @@ export function CallDock(p: DockProps) {
     p.privateSection ? '本节仅限本机，尚未授权在线使用' :
     p.retry ? '准备好后，点下方重新拨打' :
     p.connected ? '直接开口就好，想插话时随时说' : '首次连接需要配置语音 AI（支持 Google / OpenAI）';
+  const dialBg = p.busy ? (isDark ? '#D65244' : '#BD4233') : palette.pine;
+  const dialFg = p.busy ? '#FFFFFF' : isDark ? '#0B1311' : '#FFFFFF';
+  const toolGlassStyle: object = {
+    backgroundColor: palette.surfaceTranslucent,
+    borderColor: palette.specularRim,
+    ...(Platform.OS === 'web'
+      ? {
+          backdropFilter: 'blur(18px) saturate(145%)',
+          WebkitBackdropFilter: 'blur(18px) saturate(145%)',
+          boxShadow: isDark
+            ? '0 8px 22px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.12)'
+            : '0 4px 16px rgba(25, 74, 59, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9)',
+        }
+      : {}),
+  };
+  const dialGlassStyle: object = {
+    backgroundColor: dialBg,
+    borderWidth: 1,
+    borderColor: p.busy
+      ? 'rgba(255, 255, 255, 0.22)'
+      : isDark
+        ? 'rgba(255, 255, 255, 0.28)'
+        : 'rgba(255, 255, 255, 0.2)',
+    ...(Platform.OS === 'web'
+      ? {
+          boxShadow: p.busy
+            ? '0 10px 24px rgba(189, 66, 51, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.24)'
+            : isDark
+              ? '0 12px 30px rgba(62, 207, 158, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.36)'
+              : '0 10px 24px rgba(18, 99, 79, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
+        }
+      : {}),
+  };
+  const webCardLiftProps = Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as object) : {};
+
   return (
     <View style={s.dock}>
-      {height >= 690 && <Text style={s.guide} numberOfLines={2}>{hint}</Text>}
+      {height >= 690 && <Text style={[s.guide, { color: palette.muted }]} numberOfLines={2}>{hint}</Text>}
       <ScopeSegmentedBar
         value={p.bookScope}
         onChange={p.onSelectScope}
         disabled={p.busy}
       />
       <View style={s.controls}>
-        <Pressable onPress={p.onBookScope} disabled={p.busy} accessibilityRole="button"
+        <Pressable
+          {...webCardLiftProps}
+          onPress={p.onBookScope}
+          disabled={p.busy}
+          accessibilityRole="button"
           accessibilityLabel={`查看原文与依据，当前范围：${p.scope}`}
-          style={({pressed}) => [s.tool, pressed && s.pressed]}>
-          <BookIcon size={19} color="#185647" strokeWidth={1.95} />
-          <Text style={s.toolText} numberOfLines={1}>原文</Text>
+          style={({ pressed }) => [s.tool, toolGlassStyle, pressed && s.pressed]}
+        >
+          <BookIcon size={19} color={palette.pine} strokeWidth={1.95} />
+          <Text style={[s.toolText, { color: palette.pine }]} numberOfLines={1}>原文</Text>
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={label}
+        <Pressable
+          {...webCardLiftProps}
+          accessibilityRole="button"
+          accessibilityLabel={label}
           accessibilityHint={p.connected ? '通话接通后直接说话，可以随时打断或静音' : undefined}
           onPress={p.busy ? p.onCancel : p.onDial}
-          style={({pressed}) => [s.dial, p.busy && s.hangup, pressed && s.pressed]}>
-          {p.busy ? <PhoneOffIcon size={19} color="white" /> : p.privateSection ?
-            <LockIcon size={18} color="white" /> : <PhoneGlyph size={21} />}
-          <Text style={[s.dialText, width < 350 && {fontSize: 15}]}>{label}</Text>
+          style={({ pressed }) => [s.dial, dialGlassStyle, pressed && s.pressed]}
+        >
+          {p.busy ? (
+            <PhoneOffIcon size={19} color={dialFg} />
+          ) : p.privateSection ? (
+            <LockIcon size={18} color={dialFg} />
+          ) : (
+            <PhoneGlyph size={21} color={dialFg} />
+          )}
+          <Text style={[s.dialText, { color: dialFg }, width < 350 && { fontSize: 15 }]}>{label}</Text>
         </Pressable>
-        <Pressable disabled={p.busy} onPress={p.onKeyboard} accessibilityLabel="切换到打字练习" accessibilityRole="button"
-          style={({pressed}) => [s.tool, pressed && s.pressed]}>
-          <KeyboardIcon size={20} color="#185647" />
-          <Text style={s.toolText}>打字</Text>
+        <Pressable
+          {...webCardLiftProps}
+          disabled={p.busy}
+          onPress={p.onKeyboard}
+          accessibilityLabel="切换到打字练习"
+          accessibilityRole="button"
+          style={({ pressed }) => [s.tool, toolGlassStyle, pressed && s.pressed]}
+        >
+          <KeyboardIcon size={20} color={palette.pine} />
+          <Text style={[s.toolText, { color: palette.pine }]}>打字</Text>
         </Pressable>
       </View>
     </View>
@@ -252,6 +335,7 @@ export function CallDock(p: DockProps) {
 }
 
 export function CallHome(p: Props) {
+  const { palette, isDark } = useAppTheme();
   const { width, height, isWide } = useResponsiveLayout();
   const tiny = height < 715 || width < 350;
   const condensed = height < 790 || p.compact;
@@ -263,7 +347,7 @@ export function CallHome(p: Props) {
   const state = p.busy ? 'connecting' : 'idle';
   const controls = <CallDock {...p} />;
   const practice = (
-    <View accessibilityRole="tablist" style={[s.practice, isWide && {alignSelf: 'flex-start'}]}>
+    <View accessibilityRole="tablist" style={[s.practice, isWide && { alignSelf: 'flex-start' }]}>
       {spokenExercises.map(item => {
         const selected = item.id === p.exercise;
         return (
@@ -271,67 +355,107 @@ export function CallHome(p: Props) {
             disabled={p.busy}
             accessibilityRole="tab" accessibilityState={{ selected, disabled: p.busy }}
             accessibilityLabel={item.label}
-            style={({pressed}) => [s.tab, pressed && s.pressed]}>
-            <Text numberOfLines={1} adjustsFontSizeToFit style={[s.tabLabel, tiny && {fontSize: 13}, selected && s.current]}>{item.label}</Text>
-            <View style={[s.marker, selected && s.selected]} />
+            style={({ pressed }) => [s.tab, pressed && s.pressed]}>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              style={[
+                s.tabLabel,
+                { color: palette.muted },
+                tiny && { fontSize: 13 },
+                selected && { fontWeight: '700', color: palette.ink },
+              ]}
+            >
+              {item.label}
+            </Text>
+            <View style={[s.marker, selected && { backgroundColor: palette.warm }]} />
           </Pressable>
         );
       })}
     </View>
   );
   const prompt = (
-    <Animated.View style={[s.prompt, tiny && { paddingTop: 0, gap: 2 }, isWide && s.widePrompt,
+    <Animated.View style={[s.prompt, tiny && { paddingTop: 0, gap: 4 }, isWide && s.widePrompt,
       { opacity: p.fade, transform: [{ translateY: p.offset }, { scale: p.sceneScale }] }]}>
-      <View style={[s.roleRow, isWide && {justifyContent: 'flex-start'}]}>
-        <Text style={s.role} numberOfLines={1}>{p.scenarioRole || '今日话题'}</Text>
+      <View style={[s.roleRow, isWide && { justifyContent: 'flex-start' }]}>
+        <Text style={[s.role, { color: palette.pine }]} numberOfLines={1}>{p.scenarioRole || '今日话题'}</Text>
         {p.exercise === 'scene' && p.isCustomScenario ? (
-          <View style={s.customTag}>
-            <Text style={s.customTagText}>本章定制</Text>
+          <View
+            style={[
+              s.customTag,
+              {
+                backgroundColor: palette.pineSoft,
+                borderColor: isDark ? 'rgba(62, 207, 158, 0.26)' : 'rgba(17, 105, 84, 0.18)',
+              },
+            ]}
+          >
+            <Text style={[s.customTagText, { color: palette.pine }]}>本章定制</Text>
           </View>
         ) : null}
-        <View style={s.separator} />
-        <Pressable disabled={p.busy || p.generatingScenarios} onPress={p.onShuffle} accessibilityRole="button" hitSlop={6}
+        <View style={[s.separator, { backgroundColor: palette.hairline }]} />
+        <Pressable
+          disabled={p.busy || p.generatingScenarios}
+          onPress={p.onShuffle}
+          accessibilityRole="button"
+          hitSlop={resolveTouchHitSlop(36)}
           accessibilityLabel={p.exercise === 'scene' ? '换个场景，保持当前书籍不变' : '换个练习角度，保持当前书籍不变'}
-          style={({pressed}) => [s.change, pressed && s.pressed]}>
-          <ShuffleIcon size={14} color="#4A675F" strokeWidth={2}/>
-          <Text style={s.changeLabel}>{p.exercise === 'scene' ? '换场景' : p.exercise === 'recite' ? '换重点' : '换角度'}</Text>
+          style={({ pressed }) => [s.change, pressed && s.pressed]}
+        >
+          <ShuffleIcon size={14} color={palette.muted} strokeWidth={2} />
+          <Text style={[s.changeLabel, { color: palette.muted }]}>
+            {p.exercise === 'scene' ? '换场景' : p.exercise === 'recite' ? '换重点' : '换角度'}
+          </Text>
         </Pressable>
         {p.exercise === 'scene' && p.onGenerateScenarios ? (
           <>
-            <View style={s.separator} />
+            <View style={[s.separator, { backgroundColor: palette.hairline }]} />
             <Pressable
               disabled={p.busy || p.generatingScenarios}
               onPress={p.onGenerateScenarios}
               accessibilityRole="button"
-              hitSlop={6}
+              hitSlop={resolveTouchHitSlop(36)}
               accessibilityLabel={p.isCustomScenario ? '按本章正文重新生成场景' : '按当前章节正文用 AI 编场景'}
-              style={({pressed}) => [
+              style={({ pressed }) => [
                 s.change,
                 s.aiSceneBtn,
+                {
+                  backgroundColor: palette.pineSoft,
+                  borderColor: isDark ? 'rgba(62, 207, 158, 0.24)' : 'rgba(17, 105, 84, 0.14)',
+                },
                 (p.busy || p.generatingScenarios) && { opacity: 0.55 },
                 pressed && s.pressed,
               ]}
             >
-              <SparkIcon size={13} color="#116954" strokeWidth={2} />
-              <Text style={s.aiSceneLabel}>
+              <SparkIcon size={13} color={palette.pine} strokeWidth={2} />
+              <Text style={[s.aiSceneLabel, { color: palette.pine }]}>
                 {p.generatingScenarios ? '生成中…' : p.isCustomScenario ? '重编场景' : 'AI 编场景'}
               </Text>
             </Pressable>
           </>
         ) : null}
       </View>
-      <Text textBreakStrategy="balanced" style={[s.quote, condensed && {fontSize: 19, lineHeight: 28}, tiny && {fontSize: 17, lineHeight: 23}, isWide && s.wideQuote]} numberOfLines={isWide ? 5 : 4}>
+      <Text
+        textBreakStrategy="balanced"
+        style={[
+          s.quote,
+          { color: palette.ink },
+          condensed && { fontSize: 19, lineHeight: 28 },
+          tiny && { fontSize: 17, lineHeight: 24 },
+          isWide && s.wideQuote,
+        ]}
+        numberOfLines={isWide ? 5 : 4}
+      >
         {p.exercise === 'scene' ? `“${p.quote}”` : p.quote}
       </Text>
     </Animated.View>
   );
   const sphere = (
-    <View style={[s.center, {minHeight: isWide ? 350 : tiny ? 82 : 111}]}
+    <View style={[s.center, { minHeight: isWide ? 350 : tiny ? 82 : 111 }]}
       onLayout={isWide ? undefined : e => setSpace(Math.floor(e.nativeEvent.layout.height))}>
       <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, s.orb]}>
         <Pressable onPress={p.onDial} disabled={p.busy} onPressIn={p.onPressIn} onPressOut={p.onPressOut}
           accessibilityRole="button" accessibilityLabel={p.busy ? '正在连接语音服务' : '开始对话'}
-          accessibilityHint={p.privateSection ? '设置本节权限' : p.connected ? '开始语音对话' : '连接语音 AI'} style={[s.orb, {height: size * 1.54, width: size * 1.9, overflow: 'visible'}]}>
+          accessibilityHint={p.privateSection ? '设置本节权限' : p.connected ? '开始语音对话' : '连接语音 AI'} style={[s.orb, { height: size * 1.54, width: size * 1.9, overflow: 'visible' }]}>
           <Animated.View pointerEvents="none" style={{ transform: [{ scale: p.scale }], overflow: 'visible' }}>
             <VoiceOrb orbStyle={p.orbStyle} state={state} diameter={size} reduceMotion={p.reduceMotion} />
           </Animated.View>
@@ -340,8 +464,19 @@ export function CallHome(p: Props) {
     </View>
   );
   const caption = p.caption && !p.busy ? (
-    <View style={[s.goal, isWide && {alignSelf:'flex-start'}]}>
-      <Text textBreakStrategy="balanced" style={[s.caption, tiny && {fontSize: 13, lineHeight: 19}, isWide && {textAlign:'left'}]} numberOfLines={3}>{p.caption}</Text>
+    <View style={[s.goal, isWide && { alignSelf: 'flex-start' }]}>
+      <Text
+        textBreakStrategy="balanced"
+        style={[
+          s.caption,
+          { color: palette.muted },
+          tiny && { fontSize: 13, lineHeight: 19 },
+          isWide && { textAlign: 'left' },
+        ]}
+        numberOfLines={3}
+      >
+        {p.caption}
+      </Text>
     </View>
   ) : null;
   if (isWide) return (
@@ -351,7 +486,7 @@ export function CallHome(p: Props) {
     </View>
   );
   return (
-    <View style={[s.wrap, tiny && {gap: 4}]}>
+    <View style={[s.wrap, tiny && { gap: 4 }]}>
       {p.book}
       {practice}
       {p.notices}
@@ -364,47 +499,44 @@ export function CallHome(p: Props) {
 
 const s = StyleSheet.create({
   wrap: { flexGrow: 1, alignItems: 'stretch', gap: 8, paddingBottom: 0 },
-  desktop: { flexGrow: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', gap: 46, paddingBottom: 60 },
-  left: { flex: 1, maxWidth: 510, gap: 18 },
-  right: { flex: 1, maxWidth: 455, gap: 34 },
-  practice: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', width: '100%', maxWidth: 364 },
-  tab: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', gap: 5, paddingTop: 6 },
+  desktop: { flexGrow: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', gap: 48, paddingBottom: 64 },
+  left: { flex: 1, maxWidth: 512, gap: 20 },
+  right: { flex: 1, maxWidth: 456, gap: 32 },
+  practice: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', width: '100%', maxWidth: 368 },
+  tab: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', gap: 6, paddingTop: 6 },
   tabLabel: { color: '#60726A', fontSize: 14, fontWeight: '500' },
-  current: { fontWeight: '700', color: '#153B30' },
   marker: { height: 3, width: 24, borderRadius: 2, backgroundColor: 'transparent' },
-  selected: { backgroundColor: '#DF7036' },
-  prompt: { paddingTop: 3, paddingHorizontal: 5, alignItems: 'center', gap: 5 },
-  widePrompt: { paddingTop: 10, alignItems: 'flex-start', paddingHorizontal: 0, gap: 11 },
+  prompt: { paddingTop: 4, paddingHorizontal: 4, alignItems: 'center', gap: 6 },
+  widePrompt: { paddingTop: 12, alignItems: 'flex-start', paddingHorizontal: 0, gap: 12 },
   roleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', columnGap: 10, rowGap: 4, width: '100%' },
-  role: { color: '#116954', fontSize: 14, fontWeight: '700', flexShrink: 1, lineHeight: 21 },
-  customTag: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: '#E5F3EC', borderWidth: 0.75, borderColor: 'rgba(17,105,84,0.18)' },
-  customTagText: { color: '#116954', fontSize: 11, fontWeight: '700', lineHeight: 15 },
-  separator: { height: 13, width: 1, backgroundColor: '#BACCC1' },
-  change: { flexDirection: 'row', gap: 4, alignItems: 'center', minHeight: 32 },
+  role: { color: '#116954', fontSize: 14, fontWeight: '700', flexShrink: 1, lineHeight: 20 },
+  customTag: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: '#E5F3EC', borderWidth: 1, borderColor: 'rgba(17,105,84,0.18)' },
+  customTagText: { color: '#116954', fontSize: 12, fontWeight: '700', lineHeight: 16 },
+  separator: { height: 14, width: 1, backgroundColor: '#BACCC1' },
+  change: { flexDirection: 'row', gap: 4, alignItems: 'center', minHeight: 36 },
   changeLabel: { color: '#4A675F', fontWeight: '500', fontSize: 13 },
-  aiSceneBtn: { paddingHorizontal: 8, borderRadius: 999, backgroundColor: 'rgba(17,105,84,0.08)' },
+  aiSceneBtn: { paddingHorizontal: 10, borderRadius: 999, borderWidth: 1, backgroundColor: 'rgba(17,105,84,0.08)' },
   aiSceneLabel: { color: '#116954', fontWeight: '600', fontSize: 12.5 },
-  quote: { color: '#202F29', textAlign: 'center', fontSize: 21, fontWeight: '700', lineHeight: 32, letterSpacing: .3, maxWidth: 460, ...({textWrap: 'balance'} as object) },
+  quote: { color: '#202F29', textAlign: 'center', fontSize: 21, fontWeight: '700', lineHeight: 32, letterSpacing: 0.3, maxWidth: 460, ...({ textWrap: 'balance' } as object) },
   wideQuote: { fontSize: 32, lineHeight: 48, textAlign: 'left' },
   goal: { alignSelf: 'center', maxWidth: '96%', paddingHorizontal: 4 },
-  caption: { color: '#586963', ...({textWrap: 'balance'} as object), fontSize: 14, lineHeight: 22, textAlign: 'center' },
+  caption: { color: '#586963', ...({ textWrap: 'balance' } as object), fontSize: 14, lineHeight: 22, textAlign: 'center' },
   center: { flexGrow: 1, width: '100%' },
-  dock: { width: '100%', gap: 3 },
+  dock: { width: '100%', gap: 6 },
   orb: { alignItems: 'center', justifyContent: 'center' },
   orbit: { position: 'absolute', alignItems: 'center', justifyContent: 'center' },
-  guide: { paddingTop: 3, fontSize: 13, lineHeight: 21, color: '#586963', textAlign: 'center' },
-  controls: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, width: '100%', maxWidth: 444, paddingHorizontal: 2, paddingVertical: 5 },
-  dial: { borderRadius: 32, backgroundColor: '#12634F', minHeight: 58, paddingHorizontal: 10, flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9, boxShadow: '0 6px 17px rgba(18,99,79,.2)' },
-  dialText: { color: 'white', fontSize: 17, lineHeight: 24, fontWeight: '700', letterSpacing: .4, textAlign: 'center' },
-  tool: { width: 58, minHeight: 58, borderRadius: 22, gap: 2, paddingVertical: 5, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFFD9', borderWidth: 1, borderColor: '#E1E9E2' },
-  toolText: { color: '#315D51', fontSize: 11.5, lineHeight: 16, fontWeight: '600' },
-  hangup: { backgroundColor: '#BD4233' },
-  pressed: { opacity: .76, transform: [{ scale: .96 }] },
+  guide: { paddingTop: 4, fontSize: 13, lineHeight: 20, color: '#586963', textAlign: 'center' },
+  controls: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, width: '100%', maxWidth: 444, paddingHorizontal: 2, paddingVertical: 4 },
+  dial: { borderRadius: 32, backgroundColor: '#12634F', minHeight: 60, paddingHorizontal: 12, flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  dialText: { color: 'white', fontSize: 17, lineHeight: 24, fontWeight: '700', letterSpacing: 0.4, textAlign: 'center' },
+  tool: { width: 60, minHeight: 60, borderRadius: 22, gap: 3, paddingVertical: 6, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFFD9', borderWidth: 1, borderColor: '#E1E9E2' },
+  toolText: { color: '#315D51', fontSize: 12, lineHeight: 16, fontWeight: '600' },
+  pressed: { opacity: 0.76, transform: [{ scale: 0.96 }] },
   scopeWrap: {
     width: '100%',
-    maxWidth: 340,
+    maxWidth: 344,
     alignSelf: 'center',
-    gap: 7,
+    gap: 8,
     paddingTop: 2,
     paddingBottom: 2,
   },
@@ -412,7 +544,7 @@ const s = StyleSheet.create({
     width: '100%',
     borderRadius: 999,
     backgroundColor: '#EDEAE2',
-    borderWidth: 0.75,
+    borderWidth: 1,
     borderColor: 'rgba(25,74,59,0.09)',
     padding: 3,
   },
@@ -443,30 +575,23 @@ const s = StyleSheet.create({
   },
   scopeBtn: {
     flex: 1,
-    minHeight: 30,
+    minHeight: 34,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 6,
     zIndex: 1,
   },
-  scopeBtnSelectedFallback: {
-    backgroundColor: '#FFFFFF',
-  },
   scopeBtnText: {
     fontSize: 12.5,
     fontWeight: '600',
     color: '#5A6B64',
-  },
-  scopeBtnTextActive: {
-    color: '#155E4D',
-    fontWeight: '700',
   },
   scopeDescText: {
     fontSize: 12.5,
     lineHeight: 18,
     color: '#5B6D65',
     textAlign: 'center',
-    paddingHorizontal: 6,
+    paddingHorizontal: 8,
   },
 });

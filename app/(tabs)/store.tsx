@@ -113,6 +113,10 @@ import {
   type CuratedSourcePreset,
 } from '../../src/content/curatedBookSources';
 import { isMainlandComicProtocol } from '../../src/domain/comicSourceMetadata';
+import {
+  loadStoreSourceSelectionPrefs,
+  saveStoreSourceSelectionPrefs,
+} from '../../src/application/storeSourcePrefs';
 import { resolveEffectiveSearchUrlTemplate } from '../../src/infrastructure/bookSource/builtinSearchTemplates';
 import {
   DEFAULT_STORE_FILTER_STATE,
@@ -891,14 +895,28 @@ export default function BookstoreScreen(): React.JSX.Element {
     ? routeParams.sourceId[0]
     : routeParams.sourceId;
   const reduceMotion = useReduceMotion();
-  const { isWide, isCompact, width } = useResponsiveLayout();
+  const { isWide, isMedium, isCompact, width, horizontalPadding } = useResponsiveLayout();
   const { isDark: isObsidianTheme, palette: activePalette } = useAppTheme();
   const gridColumns =
     width >= 1240 ? 6 : width >= 1020 ? 5 : width >= 630 ? 4 : width < 349 ? 2 : 3;
-  const coverWidth = Math.min(isWide ? 132 : 115, Math.max(74,
-    Math.floor((width - (isWide ? 220 : 40)) / gridColumns * 0.79)));
-  const comicGridWidth = Math.min(isWide ? 148 : 128, Math.max(84,
-    Math.floor((width - (isWide ? 220 : 44)) / gridColumns * 0.88)));
+  const gridContentWidth = Math.max(
+    260,
+    Math.min(width, 1200) - horizontalPadding * 2
+  );
+  const coverWidth = Math.min(
+    isWide ? 148 : isMedium ? 132 : 115,
+    Math.max(
+      74,
+      Math.floor(((gridContentWidth - (gridColumns - 1) * 14) / gridColumns) * 0.86)
+    )
+  );
+  const comicGridWidth = Math.min(
+    isWide ? 168 : isMedium ? 148 : 128,
+    Math.max(
+      84,
+      Math.floor(((gridContentWidth - (gridColumns - 1) * 14) / gridColumns) * 0.94)
+    )
+  );
   const mainScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const shelvesYRef = useRef<number>(0);
   const rankingsYRef = useRef<number>(0);
@@ -975,24 +993,53 @@ export default function BookstoreScreen(): React.JSX.Element {
   );
   const showToast = useAppStore((s) => s.showToast);
 
-  // Store 2.0 四频道（图书｜漫画｜影视｜短剧）& 筛选 & 视图态
+  // Store 2.0 四频道（图书｜漫画｜影视｜短剧）& 筛选 & 视图态（同步恢复上次选择的频道与各频道源记忆）
+  const initialSourcePrefsRef = useRef(loadStoreSourceSelectionPrefs());
+  const routeChannelValid =
+    rawRouteChannel === 'book' ||
+    rawRouteChannel === 'comic' ||
+    rawRouteChannel === 'video' ||
+    rawRouteChannel === 'drama';
   const [activeChannel, setActiveChannel] = useState<StoreTabChannel>(() =>
-    rawRouteChannel === 'comic' || rawRouteChannel === 'video' || rawRouteChannel === 'drama'
-      ? rawRouteChannel
-      : 'book'
+    routeChannelValid
+      ? (rawRouteChannel as StoreTabChannel)
+      : initialSourcePrefsRef.current.activeChannel
   );
   const manualChannelPickedRef = useRef<boolean>(
-    rawRouteChannel === 'book' ||
-      rawRouteChannel === 'comic' ||
-      rawRouteChannel === 'video' ||
-      rawRouteChannel === 'drama'
+    routeChannelValid || initialSourcePrefsRef.current.hasSavedChannel
   );
   const lastSourceIdByChannelRef = useRef<Record<StoreTabChannel, string | null>>({
-    book: null,
-    comic: null,
-    video: rawRouteChannel === 'video' && rawRouteSourceId ? rawRouteSourceId : null,
-    drama: rawRouteChannel === 'drama' && rawRouteSourceId ? rawRouteSourceId : null,
+    book:
+      rawRouteChannel === 'book' && rawRouteSourceId?.trim()
+        ? rawRouteSourceId.trim()
+        : initialSourcePrefsRef.current.sourceIdByChannel.book,
+    comic:
+      rawRouteChannel === 'comic' && rawRouteSourceId?.trim()
+        ? rawRouteSourceId.trim()
+        : initialSourcePrefsRef.current.sourceIdByChannel.comic,
+    video:
+      rawRouteChannel === 'video' && rawRouteSourceId?.trim()
+        ? rawRouteSourceId.trim()
+        : initialSourcePrefsRef.current.sourceIdByChannel.video,
+    drama:
+      rawRouteChannel === 'drama' && rawRouteSourceId?.trim()
+        ? rawRouteSourceId.trim()
+        : initialSourcePrefsRef.current.sourceIdByChannel.drama,
   });
+  const [selectedBookChannelSourceId, setSelectedBookChannelSourceId] = useState<
+    string | null
+  >(() =>
+    rawRouteChannel === 'book' && rawRouteSourceId?.trim()
+      ? rawRouteSourceId.trim()
+      : initialSourcePrefsRef.current.sourceIdByChannel.book
+  );
+  const [selectedComicChannelSourceId, setSelectedComicChannelSourceId] = useState<
+    string | null
+  >(() =>
+    rawRouteChannel === 'comic' && rawRouteSourceId?.trim()
+      ? rawRouteSourceId.trim()
+      : initialSourcePrefsRef.current.sourceIdByChannel.comic
+  );
   const [sourceMarketMode, setSourceMarketMode] = useState<'discover' | 'switch' | null>(null);
   const [sourceMarketVideoFilter, setSourceMarketVideoFilter] = useState<'video_cn_vod' | 'video_live_tv'>();
   const [addingPresetId, setAddingPresetId] = useState<string | null>(null);
@@ -1003,10 +1050,14 @@ export default function BookstoreScreen(): React.JSX.Element {
 
   // 影视与短剧频道状态（共享 MacCMS 流媒体引擎，来源与记住的选中项各自独立）
   const [selectedVideoSourceId, setSelectedVideoSourceId] = useState<string | null>(
-    rawRouteChannel === 'video' || !rawRouteChannel ? rawRouteSourceId?.trim() || null : null
+    rawRouteChannel === 'video' && rawRouteSourceId?.trim()
+      ? rawRouteSourceId.trim()
+      : initialSourcePrefsRef.current.sourceIdByChannel.video
   );
   const [selectedDramaSourceId, setSelectedDramaSourceId] = useState<string | null>(
-    rawRouteChannel === 'drama' ? rawRouteSourceId?.trim() || null : null
+    rawRouteChannel === 'drama' && rawRouteSourceId?.trim()
+      ? rawRouteSourceId.trim()
+      : initialSourcePrefsRef.current.sourceIdByChannel.drama
   );
   const [videoCategory, setVideoCategory] = useState<{ sourceId: string; id: string } | null>(null);
   const [videoCatalogCache, setVideoCatalogCache] = useState<
@@ -1150,7 +1201,9 @@ export default function BookstoreScreen(): React.JSX.Element {
   const [resumingLastChat, setResumingLastChat] = useState<boolean>(false);
 
   // 搜索 Sheet（支持当前源 / 全源聚合）
-  const [bookBrowseAllSources, setBookBrowseAllSources] = useState<boolean>(true);
+  const [bookBrowseAllSources, setBookBrowseAllSources] = useState<boolean>(
+    () => initialSourcePrefsRef.current.bookBrowseAllSources
+  );
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchScope, setSearchScope] = useState<'current' | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -1532,9 +1585,21 @@ export default function BookstoreScreen(): React.JSX.Element {
         } else if (ch === 'drama') {
           setVideoCategory(null);
           setSelectedDramaSourceId(sid);
+        } else if (ch === 'comic') {
+          setSelectedComicChannelSourceId(sid);
+          selectBookSource(sid);
         } else {
+          setSelectedBookChannelSourceId(sid);
+          setBookBrowseAllSources(false);
           selectBookSource(sid);
         }
+        saveStoreSourceSelectionPrefs({
+          activeChannel: ch,
+          sourceIdByChannel: { [ch]: sid },
+          ...(ch === 'book' ? { bookBrowseAllSources: false } : {}),
+        });
+      } else {
+        saveStoreSourceSelectionPrefs({ activeChannel: ch });
       }
     } else if (sid) {
       const matchedDrama = dramaChannelSources.find((v) => v.id === sid);
@@ -1545,12 +1610,23 @@ export default function BookstoreScreen(): React.JSX.Element {
         setVideoCategory(null);
         setSelectedDramaSourceId(sid);
         lastSourceIdByChannelRef.current.drama = sid;
+        saveStoreSourceSelectionPrefs({
+          activeChannel: 'drama',
+          sourceIdByChannel: { drama: sid },
+        });
       } else if (matchedVideo) {
         manualChannelPickedRef.current = true;
         setActiveChannel('video');
         setVideoCategory(null);
         setSelectedVideoSourceId(sid);
         lastSourceIdByChannelRef.current.video = sid;
+        const mode: VideoBrowseMode =
+          matchedVideo.videoProtocol === 'm3u_iptv' ? 'live' : 'vod';
+        saveStoreSourceSelectionPrefs({
+          activeChannel: 'video',
+          sourceIdByChannel: { video: sid },
+          videoSourceIdByMode: { [mode]: sid },
+        });
       } else {
         const matchedBook = enabledBookSources.find((b) => b.id === sid);
         if (matchedBook) {
@@ -1561,7 +1637,18 @@ export default function BookstoreScreen(): React.JSX.Element {
           manualChannelPickedRef.current = true;
           setActiveChannel(targetCh);
           lastSourceIdByChannelRef.current[targetCh] = sid;
+          if (targetCh === 'comic') {
+            setSelectedComicChannelSourceId(sid);
+          } else if (targetCh === 'book') {
+            setSelectedBookChannelSourceId(sid);
+            setBookBrowseAllSources(false);
+          }
           selectBookSource(sid);
+          saveStoreSourceSelectionPrefs({
+            activeChannel: targetCh,
+            sourceIdByChannel: { [targetCh]: sid },
+            ...(targetCh === 'book' ? { bookBrowseAllSources: false } : {}),
+          });
         }
       }
     }
@@ -1616,7 +1703,9 @@ export default function BookstoreScreen(): React.JSX.Element {
 
   const videoBrowseMode: VideoBrowseMode =
     !isDramaChannel && resolvedActiveVideoSource?.videoProtocol === 'm3u_iptv' ? 'live' : 'vod';
-  const lastVideoSourceIdByMode = useRef<Partial<Record<VideoBrowseMode, string>>>({});
+  const lastVideoSourceIdByMode = useRef<Partial<Record<VideoBrowseMode, string>>>({
+    ...initialSourcePrefsRef.current.videoSourceIdByMode,
+  });
 
   useEffect(() => {
     if (resolvedActiveVideoSource) {
@@ -1763,11 +1852,14 @@ export default function BookstoreScreen(): React.JSX.Element {
   ]);
 
   const resolvedActiveSource = useMemo(() => {
-    if (activeBookSourceId) {
-      const matched = activeChannelSources.find(
-        (src) => src.id === activeBookSourceId
+    const channelSelectedId = isComicChannel
+      ? selectedComicChannelSourceId
+      : selectedBookChannelSourceId;
+    if (channelSelectedId) {
+      const selected = activeChannelSources.find(
+        (src) => src.id === channelSelectedId
       );
-      if (matched) return matched;
+      if (selected) return selected;
     }
     const rememberedId = lastSourceIdByChannelRef.current[activeChannel];
     if (rememberedId) {
@@ -1776,8 +1868,21 @@ export default function BookstoreScreen(): React.JSX.Element {
       );
       if (remembered) return remembered;
     }
+    if (activeBookSourceId) {
+      const matched = activeChannelSources.find(
+        (src) => src.id === activeBookSourceId
+      );
+      if (matched) return matched;
+    }
     return activeChannelSources[0] ?? null;
-  }, [activeChannelSources, activeBookSourceId, activeChannel]);
+  }, [
+    activeChannelSources,
+    activeBookSourceId,
+    activeChannel,
+    isComicChannel,
+    selectedBookChannelSourceId,
+    selectedComicChannelSourceId,
+  ]);
 
   useEffect(() => {
     if (resolvedActiveSource) {
@@ -3555,6 +3660,7 @@ export default function BookstoreScreen(): React.JSX.Element {
     if (nextChannel === activeChannel) return;
     manualChannelPickedRef.current = true;
     setActiveChannel(nextChannel);
+    saveStoreSourceSelectionPrefs({ activeChannel: nextChannel });
     setActiveTabId(FEATURED_TAB_ID);
     setFilterState(DEFAULT_STORE_FILTER_STATE);
     setVideoFilterState(DEFAULT_VIDEO_FILTER_STATE);
@@ -3577,7 +3683,11 @@ export default function BookstoreScreen(): React.JSX.Element {
     }
     const candidates =
       nextChannel === 'comic' ? comicChannelSources : bookChannelSources;
-    const rememberedId = lastSourceIdByChannelRef.current[nextChannel];
+    const rememberedId =
+      (nextChannel === 'comic'
+        ? selectedComicChannelSourceId
+        : selectedBookChannelSourceId) ??
+      lastSourceIdByChannelRef.current[nextChannel];
     const target =
       (rememberedId
         ? candidates.find((s) => s.id === rememberedId)
@@ -3603,6 +3713,10 @@ export default function BookstoreScreen(): React.JSX.Element {
         setVideoCategory(categoryId ? { sourceId: matchedDrama.id, id: categoryId } : null);
       }
       setSelectedDramaSourceId(matchedDrama.id);
+      saveStoreSourceSelectionPrefs({
+        activeChannel: 'drama',
+        sourceIdByChannel: { drama: matchedDrama.id },
+      });
       mainScrollRef.current?.scrollTo({ y: 0, animated: false });
       showToast(`已切换剧源：${matchedDrama.name}`, 'info');
       return;
@@ -3611,11 +3725,19 @@ export default function BookstoreScreen(): React.JSX.Element {
     if (matchedVideo) {
       manualChannelPickedRef.current = true;
       lastSourceIdByChannelRef.current.video = matchedVideo.id;
+      const mode: VideoBrowseMode =
+        matchedVideo.videoProtocol === 'm3u_iptv' ? 'live' : 'vod';
+      lastVideoSourceIdByMode.current[mode] = matchedVideo.id;
       setActiveChannel('video');
       if (categoryId !== undefined || matchedVideo.id !== activeVideoSourceId) {
         setVideoCategory(categoryId ? { sourceId: matchedVideo.id, id: categoryId } : null);
       }
       setSelectedVideoSourceId(matchedVideo.id);
+      saveStoreSourceSelectionPrefs({
+        activeChannel: 'video',
+        sourceIdByChannel: { video: matchedVideo.id },
+        videoSourceIdByMode: { [mode]: matchedVideo.id },
+      });
       mainScrollRef.current?.scrollTo({ y: 0, animated: false });
       showToast(`已切换片源：${matchedVideo.name}`, 'info');
       return;
@@ -3628,9 +3750,17 @@ export default function BookstoreScreen(): React.JSX.Element {
     );
     manualChannelPickedRef.current = true;
     lastSourceIdByChannelRef.current[targetChannel] = target.id;
-    if (targetChannel === 'book') {
+    if (targetChannel === 'comic') {
+      setSelectedComicChannelSourceId(target.id);
+    } else if (targetChannel === 'book') {
+      setSelectedBookChannelSourceId(target.id);
       setBookBrowseAllSources(false);
     }
+    saveStoreSourceSelectionPrefs({
+      activeChannel: targetChannel,
+      sourceIdByChannel: { [targetChannel]: target.id },
+      ...(targetChannel === 'book' ? { bookBrowseAllSources: false } : {}),
+    });
     setActiveChannel(targetChannel);
     selectBookSource(target.id);
     if (!bookSourceCatalogs[target.id]) {
@@ -3735,10 +3865,36 @@ export default function BookstoreScreen(): React.JSX.Element {
       setSourceMarketVideoFilter(undefined);
       if (targetChannel === 'video' || targetChannel === 'drama') {
         setVideoCategory(videoTargetCategory ? { sourceId: targetSourceId, id: videoTargetCategory } : null);
-        if (targetChannel === 'drama') setSelectedDramaSourceId(targetSourceId);
-        else setSelectedVideoSourceId(targetSourceId);
+        if (targetChannel === 'drama') {
+          setSelectedDramaSourceId(targetSourceId);
+          saveStoreSourceSelectionPrefs({
+            activeChannel: 'drama',
+            sourceIdByChannel: { drama: targetSourceId },
+          });
+        } else {
+          setSelectedVideoSourceId(targetSourceId);
+          const mode: VideoBrowseMode =
+            preset.videoProtocol === 'm3u_iptv' ? 'live' : 'vod';
+          lastVideoSourceIdByMode.current[mode] = targetSourceId;
+          saveStoreSourceSelectionPrefs({
+            activeChannel: 'video',
+            sourceIdByChannel: { video: targetSourceId },
+            videoSourceIdByMode: { [mode]: targetSourceId },
+          });
+        }
         if (videoTargetCategory) mainScrollRef.current?.scrollTo({ y: 0, animated: false });
       } else {
+        if (targetChannel === 'comic') {
+          setSelectedComicChannelSourceId(targetSourceId);
+        } else {
+          setSelectedBookChannelSourceId(targetSourceId);
+          setBookBrowseAllSources(false);
+        }
+        saveStoreSourceSelectionPrefs({
+          activeChannel: targetChannel,
+          sourceIdByChannel: { [targetChannel]: targetSourceId },
+          ...(targetChannel === 'book' ? { bookBrowseAllSources: false } : {}),
+        });
         selectBookSource(targetSourceId);
       }
     } finally {
@@ -3807,10 +3963,24 @@ export default function BookstoreScreen(): React.JSX.Element {
 
     if (firstAddedId && firstAddedChannel) {
       if (firstAddedChannel === 'video') {
-        if (!selectedVideoSourceId) setSelectedVideoSourceId(firstAddedId);
+        if (!selectedVideoSourceId) {
+          setSelectedVideoSourceId(firstAddedId);
+          saveStoreSourceSelectionPrefs({ sourceIdByChannel: { video: firstAddedId } });
+        }
       } else if (firstAddedChannel === 'drama') {
-        if (!selectedDramaSourceId) setSelectedDramaSourceId(firstAddedId);
-      } else if (!activeSourceId) {
+        if (!selectedDramaSourceId) {
+          setSelectedDramaSourceId(firstAddedId);
+          saveStoreSourceSelectionPrefs({ sourceIdByChannel: { drama: firstAddedId } });
+        }
+      } else if (firstAddedChannel === 'comic') {
+        if (!selectedComicChannelSourceId) {
+          setSelectedComicChannelSourceId(firstAddedId);
+          saveStoreSourceSelectionPrefs({ sourceIdByChannel: { comic: firstAddedId } });
+          selectBookSource(firstAddedId);
+        }
+      } else if (!selectedBookChannelSourceId && !activeSourceId) {
+        setSelectedBookChannelSourceId(firstAddedId);
+        saveStoreSourceSelectionPrefs({ sourceIdByChannel: { book: firstAddedId } });
         selectBookSource(firstAddedId);
       }
     }
@@ -6041,7 +6211,9 @@ export default function BookstoreScreen(): React.JSX.Element {
             {!isComicChannel && !isStreamVideoChannel && activeChannelSources.length > 1 ? (
               <Pressable
                 onPress={() => {
-                  setBookBrowseAllSources((prev) => !prev);
+                  const next = !bookBrowseAllSources;
+                  setBookBrowseAllSources(next);
+                  saveStoreSourceSelectionPrefs({ bookBrowseAllSources: next });
                   setActiveTabId(FEATURED_TAB_ID);
                   setRenderedLibraryCount(STORE_RENDER_BATCH_SIZE);
                 }}
@@ -8884,9 +9056,6 @@ export default function BookstoreScreen(): React.JSX.Element {
         const modalSourceName =
           allStreamChannelSources.find((s) => s.id === activeModalSourceId)?.name ??
           resolvedActiveVideoSource?.name;
-        const modalEnforceHd = allStreamChannelSources.some(
-          (source) => source.id === activeModalSourceId && Boolean(source.videoQuality)
-        );
         const modalWatchRecord =
           selectedVideo && activeModalSourceId
             ? (videoWatchByCompositeKey.get(`${activeModalSourceId}::${selectedVideo.id}`) ?? null)
@@ -8929,7 +9098,10 @@ export default function BookstoreScreen(): React.JSX.Element {
             }
             sourceName={modalSourceName}
             sourceId={activeModalSourceId ?? ''}
-            enforceHd={modalEnforceHd}
+            // videoQuality 仅作为书城画质分层角标；实际影视/国漫/日漫/直播/18+ 片库普遍包含
+            // 960×720（4:3 动漫）、1280×544（宽银幕裁边）、480p/540p 及未声明分辨率的 m3u8，
+            // 统一关闭 1280×720 硬拦截，改由播放器在多码率流中自动优先选择最高清档位。
+            enforceHd={false}
             watchRecord={modalWatchRecord}
             onClose={handleCloseModal}
             onSaveWatchProgress={handleSaveVideoWatchProgress}

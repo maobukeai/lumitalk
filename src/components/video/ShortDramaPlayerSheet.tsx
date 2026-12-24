@@ -28,6 +28,7 @@ import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { BackIcon, CheckIcon, ChevronIcon } from '../Icons';
 import { resolveTouchHitSlop } from '../../theme/tokens';
+import { getCinemaGlassStyle } from './videoFrostedTheme';
 import { VideoPlayer, type VideoPlayerDisplayControls } from './VideoPlayer';
 import {
   isHuangguoPlaybackPlaceholder,
@@ -40,7 +41,11 @@ import {
   peekResolvedFanqiePlaybackUrl,
   resolveFanqiePlaybackUrl,
 } from '../../infrastructure/video/fanqieDramaSource';
-import { prefetchNextEpisodeManifest, resolveWebPrefetchUrl } from './videoPlaybackTuning';
+import {
+  computeScrubSecondsFromDelta,
+  prefetchNextEpisodeManifest,
+  resolveWebPrefetchUrl,
+} from './videoPlaybackTuning';
 import { warmNextDramaCandidate } from './videoPlaybackWarmup';
 import { formatVideoTime } from './VideoPlayerOverlay';
 import { VideoPosterCover, type VideoItemLike } from './VideoPosterCard';
@@ -55,9 +60,13 @@ import {
   formatDramaEpisodeBadge,
   formatDramaRateLabel,
   isDramaFavorite,
+  isLandscapeVideoResolution,
+  resolveDramaAspectMode,
   resolveDramaInitialPlayback,
+  resolveDramaStageLayout,
   resolveDramaSwipeAction,
   toggleDramaFavorite,
+  type DramaAspectPreference,
   type DramaWatchRecordLike,
 } from './shortDramaPlayerLogic';
 
@@ -245,6 +254,47 @@ function SwapOrderGlyph({ size = 13, color = '#FFFFFF' }: { size?: number; color
   );
 }
 
+function LandscapeToggleGlyph({
+  active = false,
+  size = 17,
+  color = '#FFFFFF',
+}: {
+  active?: boolean;
+  size?: number;
+  color?: string;
+}) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      {active ? (
+        <>
+          <Rect x={7} y={3} width={10} height={18} rx={2} stroke={color} strokeWidth={1.9} />
+          <Path d="M10.5 18h3" stroke={color} strokeWidth={1.9} strokeLinecap="round" />
+        </>
+      ) : (
+        <>
+          <Rect x={3} y={6} width={18} height={12} rx={2} stroke={color} strokeWidth={1.9} />
+          <Path
+            d="M8.5 9.5H6.5v2M15.5 14.5h2v-2"
+            stroke={color}
+            strokeWidth={1.8}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </>
+      )}
+    </Svg>
+  );
+}
+
+function MiniPauseGlyph({ size = 14, color = '#FFFFFF' }: { size?: number; color?: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Rect x={6} y={5} width={4} height={14} rx={1.2} fill={color} />
+      <Rect x={14} y={5} width={4} height={14} rx={1.2} fill={color} />
+    </Svg>
+  );
+}
+
 /**
  * 隔离更新的超细互动进度条（仿抖音/红果短剧：平时极细不挡画面，按下拖动时加粗并浮现时间气泡）
  */
@@ -253,14 +303,18 @@ const DramaScrubberBar = forwardRef<
   {
     onSeek: (sec: number) => void;
     hidden?: boolean;
+    rotated?: boolean;
   }
->(function DramaScrubberBar({ onSeek, hidden }, ref) {
+>(function DramaScrubberBar({ onSeek, hidden, rotated = false }, ref) {
   const [timeState, setTimeState] = useState({ currentSec: 0, durationSec: 0 });
   const [dragging, setDragging] = useState(false);
   const [dragRatio, setDragRatio] = useState(0);
   const trackWidthRef = useRef(1);
   const durationRef = useRef(0);
   const dragRatioRef = useRef(0);
+  const grantLocationXRef = useRef(0);
+  const rotatedRef = useRef(rotated);
+  rotatedRef.current = rotated;
   const onSeekRef = useRef(onSeek);
   onSeekRef.current = onSeek;
 
@@ -294,18 +348,33 @@ const DramaScrubberBar = forwardRef<
         onMoveShouldSetPanResponder: () => durationRef.current > 0,
         onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: (ev) => {
+          grantLocationXRef.current = ev.nativeEvent.locationX;
           const next = ratioFromLocation(ev.nativeEvent.locationX);
           dragRatioRef.current = next;
           setDragging(true);
           setDragRatio(next);
         },
-        onPanResponderMove: (ev) => {
-          const next = ratioFromLocation(ev.nativeEvent.locationX);
+        onPanResponderMove: (_ev, gestureState) => {
+          const next = computeScrubSecondsFromDelta({
+            grantLocationX: grantLocationXRef.current,
+            deltaX: gestureState.dx,
+            deltaY: gestureState.dy,
+            trackWidth: trackWidthRef.current,
+            maximum: 1,
+            rotated: rotatedRef.current,
+          });
           dragRatioRef.current = next;
           setDragRatio(next);
         },
-        onPanResponderRelease: (ev) => {
-          const next = ratioFromLocation(ev.nativeEvent.locationX);
+        onPanResponderRelease: (_ev, gestureState) => {
+          const next = computeScrubSecondsFromDelta({
+            grantLocationX: grantLocationXRef.current,
+            deltaX: gestureState.dx,
+            deltaY: gestureState.dy,
+            trackWidth: trackWidthRef.current,
+            maximum: 1,
+            rotated: rotatedRef.current,
+          });
           dragRatioRef.current = next;
           setDragging(false);
           if (durationRef.current > 0) {
@@ -396,11 +465,12 @@ function ShortDramaSession({
 }: ShortDramaPlayerSheetProps & { video: VideoItemLike }): React.JSX.Element {
   const insets = useContext(SafeAreaInsetsContext);
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
-  const isDesktopFrame = windowWidth >= 600;
-  const stageWidth = isDesktopFrame
-    ? Math.min(440, Math.max(340, Math.floor((windowHeight * 9) / 16)))
-    : windowWidth;
-  const stageHeight = windowHeight;
+  const [landscapeMode, setLandscapeMode] = useState(false);
+  const { isDesktopFrame, stageWidth, stageHeight, rotateCanvas } = resolveDramaStageLayout({
+    windowWidth,
+    windowHeight,
+    landscapeMode,
+  });
 
   const [initial] = useState(() => resolveDramaInitialPlayback(video, watchRecord));
   const [selectedLineId, setSelectedLineId] = useState(initial.lineId);
@@ -411,7 +481,7 @@ function ShortDramaSession({
     return saved >= 0.5 && saved <= 2 ? saved : 1;
   });
   const [boostRate, setBoostRate] = useState<number | null>(null);
-  const [aspectMode, setAspectMode] = useState<'cover' | 'contain'>('cover');
+  const [aspectPreference, setAspectPreference] = useState<DramaAspectPreference>('auto');
   const [autoNext, setAutoNext] = useState(true);
   const [cleanMode, setCleanMode] = useState(false);
   const [drawer, setDrawer] = useState<DramaDrawerMode>(null);
@@ -755,6 +825,14 @@ function ShortDramaSession({
   currentDramaIndexRef.current = currentDramaIndex;
   const catalogLengthRef = useRef(catalog.length);
   catalogLengthRef.current = catalog.length;
+  const landscapeModeRef = useRef(landscapeMode);
+  landscapeModeRef.current = landscapeMode;
+
+  const toggleLandscapeMode = useCallback(() => {
+    setDrawer(null);
+    setCleanMode(false);
+    setLandscapeMode((prev) => !prev);
+  }, []);
 
   const describeSwipeHint = useCallback((direction: 'next' | 'prev'): string => {
     const action = resolveDramaSwipeAction({
@@ -781,6 +859,7 @@ function ShortDramaSession({
         onStartShouldSetPanResponder: () => drawerRef.current === null,
         onMoveShouldSetPanResponder: (_ev, gestureState) =>
           drawerRef.current === null &&
+          !landscapeModeRef.current &&
           Math.abs(gestureState.dy) > 12 &&
           Math.abs(gestureState.dy) > Math.abs(gestureState.dx) * 1.2,
         onPanResponderTerminationRequest: () => false,
@@ -802,7 +881,7 @@ function ShortDramaSession({
               longPressTimerRef.current = null;
             }
           }
-          if (longPressActiveRef.current) return;
+          if (longPressActiveRef.current || landscapeModeRef.current) return;
           if (Math.abs(gestureState.dy) > 10) {
             const clamped = Math.max(-140, Math.min(140, gestureState.dy * 0.42));
             dragY.setValue(clamped);
@@ -838,6 +917,8 @@ function ShortDramaSession({
             return;
           }
 
+          if (landscapeModeRef.current) return;
+
           const threshold = Math.min(72, stageHeight * 0.11);
           if (dy < -threshold || vy < -0.55) {
             performSwipeRef.current('next');
@@ -871,10 +952,19 @@ function ShortDramaSession({
       if (ev.key === 'Escape') {
         if (drawerRef.current) setDrawer(null);
         else if (cleanModeRef.current) setCleanMode(false);
+        else if (landscapeModeRef.current) setLandscapeMode(false);
         else onClose();
         return;
       }
       if (drawerRef.current) return;
+      if (ev.key === 'f' || ev.key === 'F') {
+        const tag = (ev.target as HTMLElement | null)?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+          ev.preventDefault();
+          setLandscapeMode((prev) => !prev);
+        }
+        return;
+      }
       if (ev.key === 'ArrowDown' || ev.key === 'PageDown') {
         ev.preventDefault();
         performSwipeRef.current('next');
@@ -972,9 +1062,13 @@ function ShortDramaSession({
   const remarks = formatVideoRemarks(video.remarks);
   const metaTags = [video.category, remarks, sourceName].filter(hasMeaningfulVideoText);
   const isPaused = Boolean(displayControls?.ready && !displayControls.playing);
+  const isLandscapeVideo = isLandscapeVideoResolution(displayControls?.resolution);
   const effectiveRate = boostRate ?? playbackRate;
-  const topInset = Math.max(insets?.top ?? 0, Platform.OS === 'ios' ? 44 : 10);
-  const bottomInset = Math.max(insets?.bottom ?? 0, Platform.OS === 'ios' ? 20 : 8);
+  const rawTopInset = Math.max(insets?.top ?? 0, Platform.OS === 'ios' ? 44 : 10);
+  const rawBottomInset = Math.max(insets?.bottom ?? 0, Platform.OS === 'ios' ? 20 : 8);
+  const topInset = landscapeMode ? 10 : rawTopInset;
+  const bottomInset = landscapeMode ? 10 : rawBottomInset;
+  const sideInset = rotateCanvas ? Math.max(rawTopInset, rawBottomInset, 16) : landscapeMode ? 18 : 0;
 
   const nextAction = resolveDramaSwipeAction({
     direction: 'next',
@@ -995,6 +1089,16 @@ function ShortDramaSession({
   const canSwitchPrev = prevAction.type !== 'none';
   const nextLabel = nextAction.type === 'drama' ? '下一部' : '下一集';
   const prevLabel = prevAction.type === 'drama' ? '上一部' : '上一集';
+  const effectiveAspectMode = useMemo(
+    () =>
+      resolveDramaAspectMode({
+        preference: aspectPreference,
+        resolution: displayControls?.resolution,
+        stageWidth,
+        stageHeight,
+      }),
+    [aspectPreference, displayControls?.resolution, stageWidth, stageHeight]
+  );
 
   return (
     <Modal
@@ -1004,16 +1108,18 @@ function ShortDramaSession({
       onRequestClose={() => {
         if (drawer) setDrawer(null);
         else if (cleanMode) setCleanMode(false);
+        else if (landscapeMode) setLandscapeMode(false);
         else onClose();
       }}
     >
       <View style={styles.backdrop} testID={testID ?? 'short-drama-player'}>
-        <StatusBar barStyle="light-content" />
+        <StatusBar barStyle="light-content" hidden={landscapeMode} />
 
         <View
           style={[
             styles.stage,
             { width: stageWidth, height: stageHeight },
+            rotateCanvas && { transform: [{ rotate: '90deg' }] },
             isDesktopFrame && styles.stageDesktopFrame,
           ]}
         >
@@ -1038,7 +1144,7 @@ function ShortDramaSession({
                   initialMuted={audioRef.current.muted}
                   initialVolume={audioRef.current.volume}
                   playbackRate={effectiveRate}
-                  aspectMode={aspectMode}
+                  aspectMode={effectiveAspectMode}
                   integratedControls
                   showToolbar={false}
                   hasPrevEpisode={hasPrevEpisode}
@@ -1124,24 +1230,32 @@ function ShortDramaSession({
               <LinearGradient
                 pointerEvents="none"
                 colors={['rgba(0,0,0,0.62)', 'rgba(0,0,0,0.18)', 'rgba(0,0,0,0)']}
-                style={[styles.topGradient, { height: topInset + 72 }]}
+                style={[styles.topGradient, { height: topInset + (landscapeMode ? 64 : 72) }]}
               />
               <LinearGradient
                 pointerEvents="none"
                 colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.34)', 'rgba(0,0,0,0.86)']}
-                style={[styles.bottomGradient, { height: bottomInset + 228 }]}
+                style={[styles.bottomGradient, { height: bottomInset + (landscapeMode ? 116 : 228) }]}
               />
             </>
           ) : null}
 
           {/* 4. 顶部悬浮导航栏 */}
           {!cleanMode ? (
-            <View style={[styles.topBar, { paddingTop: topInset + 4 }]}>
+            <View
+              style={[
+                styles.topBar,
+                {
+                  paddingTop: topInset + 4,
+                  paddingHorizontal: Math.max(12, sideInset),
+                },
+              ]}
+            >
               <Pressable
-                onPress={onClose}
+                onPress={landscapeMode ? () => setLandscapeMode(false) : onClose}
                 hitSlop={10}
                 accessibilityRole="button"
-                accessibilityLabel="返回短剧列表"
+                accessibilityLabel={landscapeMode ? '退出横屏观看' : '返回短剧列表'}
                 style={({ pressed }) => [styles.topCircleBtn, pressed && styles.pressed]}
               >
                 <BackIcon size={20} color="#FFFFFF" />
@@ -1165,6 +1279,17 @@ function ShortDramaSession({
               </Pressable>
 
               <View style={styles.topRightActions}>
+                {landscapeMode ? (
+                  <Pressable
+                    onPress={handleCycleRate}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={`切换倍速，当前 ${formatDramaRateLabel(playbackRate)}`}
+                    style={({ pressed }) => [styles.topLinePill, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.topLineText}>{formatDramaRateLabel(playbackRate)}</Text>
+                  </Pressable>
+                ) : null}
                 {availableLines.length > 1 ? (
                   <Pressable
                     onPress={handleCycleLine}
@@ -1176,6 +1301,20 @@ function ShortDramaSession({
                     <Text style={styles.topLineText}>换线</Text>
                   </Pressable>
                 ) : null}
+                <Pressable
+                  testID="drama-action-landscape"
+                  onPress={toggleLandscapeMode}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={landscapeMode ? '退出横屏模式' : '切换横屏观看'}
+                  style={({ pressed }) => [
+                    styles.topCircleBtn,
+                    landscapeMode && styles.topCircleBtnActive,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <LandscapeToggleGlyph active={landscapeMode} size={17} color="#FFFFFF" />
+                </Pressable>
                 <Pressable
                   onPress={() => displayControls?.toggleMute()}
                   hitSlop={8}
@@ -1189,8 +1328,9 @@ function ShortDramaSession({
             </View>
           ) : null}
 
-          {/* 5. 右侧抖音/红果风格竖向操作栏 */}
+          {/* 5. 右侧抖音/红果风格竖向操作栏（横屏态隐藏，避免遮挡画面） */}
           {!cleanMode ? (
+            !landscapeMode ? (
             <View style={[styles.rightRail, { bottom: bottomInset + 96 }]}>
               <Pressable
                 testID="drama-action-favorite"
@@ -1265,6 +1405,7 @@ function ShortDramaSession({
                 <Text style={styles.railLabel}>清屏</Text>
               </Pressable>
             </View>
+            ) : null
           ) : (
             <Pressable
               testID="drama-exit-clean-btn"
@@ -1283,33 +1424,73 @@ function ShortDramaSession({
 
           {/* 6. 左下角剧名/集数/简介预览 + 超细进度条 + 底部快捷选集条 */}
           {!cleanMode ? (
-            <View style={[styles.bottomOverlay, { paddingBottom: bottomInset + 6 }]}>
-              <Pressable
-                onPress={() => setDrawer('info')}
-                accessibilityRole="button"
-                accessibilityLabel="展开剧情简介"
-                style={styles.bottomInfoBox}
-              >
-                {metaTags.length > 0 ? (
-                  <View style={styles.metaRow}>
-                    <Text numberOfLines={1} style={styles.metaTagText}>
-                      {metaTags.slice(0, 3).join(' · ')}
-                    </Text>
-                  </View>
-                ) : null}
-                <Text numberOfLines={1} style={styles.dramaTitle}>
-                  {video.title}
-                </Text>
-                <Text numberOfLines={2} style={styles.dramaSynopsis}>
-                  {hasMeaningfulVideoText(video.description)
-                    ? video.description.trim()
-                    : `${episodeBadge} · 上下滑动无缝切集，长按画面 2.0x 倍速`}
-                </Text>
-              </Pressable>
+            <View
+              style={[
+                styles.bottomOverlay,
+                {
+                  paddingBottom: bottomInset + 6,
+                  paddingHorizontal: Math.max(12, sideInset),
+                },
+              ]}
+            >
+              {!landscapeMode && isLandscapeVideo ? (
+                <View style={styles.landscapePromptRow}>
+                  <Pressable
+                    testID="drama-landscape-watch-pill"
+                    onPress={toggleLandscapeMode}
+                    accessibilityRole="button"
+                    accessibilityLabel="全屏横屏观看"
+                    style={({ pressed }) => [styles.landscapeWatchPill, pressed && styles.pressed]}
+                  >
+                    <LandscapeToggleGlyph size={14} color="#FFFFFF" />
+                    <Text style={styles.landscapeWatchText}>全屏横屏观看</Text>
+                  </Pressable>
+                </View>
+              ) : null}
 
-              <DramaScrubberBar ref={scrubberRef} onSeek={handleSeek} />
+              {!landscapeMode ? (
+                <Pressable
+                  onPress={() => setDrawer('info')}
+                  accessibilityRole="button"
+                  accessibilityLabel="展开剧情简介"
+                  style={styles.bottomInfoBox}
+                >
+                  {metaTags.length > 0 ? (
+                    <View style={styles.metaRow}>
+                      <Text numberOfLines={1} style={styles.metaTagText}>
+                        {metaTags.slice(0, 3).join(' · ')}
+                      </Text>
+                    </View>
+                  ) : null}
+                  <Text numberOfLines={1} style={styles.dramaTitle}>
+                    {video.title}
+                  </Text>
+                  <Text numberOfLines={2} style={styles.dramaSynopsis}>
+                    {hasMeaningfulVideoText(video.description)
+                      ? video.description.trim()
+                      : `${episodeBadge} · 上下滑动无缝切集，长按画面 2.0x 倍速`}
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              <DramaScrubberBar ref={scrubberRef} onSeek={handleSeek} rotated={rotateCanvas} />
 
               <View style={styles.quickStrip}>
+                {landscapeMode ? (
+                  <Pressable
+                    onPress={() => displayControls?.togglePlayback()}
+                    accessibilityRole="button"
+                    accessibilityLabel={isPaused ? '继续播放' : '暂停播放'}
+                    style={({ pressed }) => [styles.landscapePlayBtn, pressed && styles.pressed]}
+                  >
+                    {isPaused ? (
+                      <PlayGlyph size={14} color="#FFFFFF" />
+                    ) : (
+                      <MiniPauseGlyph size={14} color="#FFFFFF" />
+                    )}
+                  </Pressable>
+                ) : null}
+
                 <Pressable
                   testID="drama-bottom-episodes-btn"
                   onPress={() => setDrawer('episodes')}
@@ -1325,6 +1506,16 @@ function ShortDramaSession({
                 </Pressable>
 
                 <View style={styles.quickNavRow}>
+                  {landscapeMode ? (
+                    <Pressable
+                      onPress={() => setCleanMode(true)}
+                      accessibilityRole="button"
+                      accessibilityLabel="清屏沉浸观看"
+                      style={({ pressed }) => [styles.quickNavPill, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.quickNavText}>清屏</Text>
+                    </Pressable>
+                  ) : null}
                   <Pressable
                     onPress={() => performSwipe('prev')}
                     disabled={!canSwitchPrev}
@@ -1371,7 +1562,11 @@ function ShortDramaSession({
                 testID="drama-episode-drawer"
                 style={[
                   styles.drawerSheet,
-                  { maxHeight: Math.round(stageHeight * 0.66), paddingBottom: bottomInset + 14 },
+                  {
+                    maxHeight: Math.round(stageHeight * (landscapeMode ? 0.84 : 0.66)),
+                    paddingBottom: bottomInset + 14,
+                  },
+                  landscapeMode && styles.drawerSheetLandscape,
                 ]}
               >
                 <View style={styles.drawerHandle} />
@@ -1396,6 +1591,7 @@ function ShortDramaSession({
                   </View>
                   <Pressable
                     onPress={() => setReverseOrder((prev) => !prev)}
+                    hitSlop={resolveTouchHitSlop(36)}
                     accessibilityRole="button"
                     accessibilityLabel={reverseOrder ? '切换为正序' : '切换为倒序'}
                     style={({ pressed }) => [styles.orderBtn, pressed && styles.pressed]}
@@ -1405,7 +1601,7 @@ function ShortDramaSession({
                   </Pressable>
                   <Pressable
                     onPress={() => setDrawer(null)}
-                    hitSlop={8}
+                    hitSlop={resolveTouchHitSlop(36)}
                     accessibilityRole="button"
                     accessibilityLabel="关闭"
                     style={({ pressed }) => [styles.drawerCloseBtn, pressed && styles.pressed]}
@@ -1551,7 +1747,7 @@ function ShortDramaSession({
                   </View>
                   <Pressable
                     onPress={() => setDrawer(null)}
-                    hitSlop={8}
+                    hitSlop={resolveTouchHitSlop(36)}
                     accessibilityRole="button"
                     accessibilityLabel="关闭"
                     style={({ pressed }) => [styles.drawerCloseBtn, pressed && styles.pressed]}
@@ -1571,18 +1767,26 @@ function ShortDramaSession({
                     <Text style={styles.infoSettingLabel}>画面比例</Text>
                     <View style={styles.infoToggleGroup}>
                       <Pressable
-                        onPress={() => setAspectMode('cover')}
-                        style={[styles.infoOptionBtn, aspectMode === 'cover' && styles.infoOptionBtnActive]}
+                        onPress={() => setAspectPreference('auto')}
+                        style={[styles.infoOptionBtn, aspectPreference === 'auto' && styles.infoOptionBtnActive]}
                       >
-                        <Text style={[styles.infoOptionText, aspectMode === 'cover' && styles.infoOptionTextActive]}>
+                        <Text style={[styles.infoOptionText, aspectPreference === 'auto' && styles.infoOptionTextActive]}>
+                          智能适配
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => setAspectPreference('cover')}
+                        style={[styles.infoOptionBtn, aspectPreference === 'cover' && styles.infoOptionBtnActive]}
+                      >
+                        <Text style={[styles.infoOptionText, aspectPreference === 'cover' && styles.infoOptionTextActive]}>
                           全屏铺满
                         </Text>
                       </Pressable>
                       <Pressable
-                        onPress={() => setAspectMode('contain')}
-                        style={[styles.infoOptionBtn, aspectMode === 'contain' && styles.infoOptionBtnActive]}
+                        onPress={() => setAspectPreference('contain')}
+                        style={[styles.infoOptionBtn, aspectPreference === 'contain' && styles.infoOptionBtnActive]}
                       >
-                        <Text style={[styles.infoOptionText, aspectMode === 'contain' && styles.infoOptionTextActive]}>
+                        <Text style={[styles.infoOptionText, aspectPreference === 'contain' && styles.infoOptionTextActive]}>
                           完整适应
                         </Text>
                       </Pressable>
@@ -1660,9 +1864,7 @@ const styles = StyleSheet.create({
     width: 72,
     height: 72,
     borderRadius: 36,
-    backgroundColor: 'rgba(0,0,0,0.42)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.2)',
+    ...getCinemaGlassStyle('orb'),
     alignItems: 'center',
     justifyContent: 'center',
     paddingLeft: 4,
@@ -1736,12 +1938,45 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: 'rgba(0,0,0,0.34)',
-    borderWidth: 0.75,
-    borderColor: 'rgba(255,255,255,0.14)',
+    ...getCinemaGlassStyle('pill'),
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
+  },
+  topCircleBtnActive: {
+    backgroundColor: ACCENT_SOFT,
+    borderColor: ACCENT_BORDER,
+  },
+  landscapePromptRow: {
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  landscapeWatchPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+    ...getCinemaGlassStyle('pill'),
+  },
+  landscapeWatchText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  landscapePlayBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    ...getCinemaGlassStyle('pill'),
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  drawerSheetLandscape: {
+    width: '100%',
+    maxWidth: 560,
+    alignSelf: 'center',
   },
   topTitlePill: {
     flex: 1,
@@ -1753,9 +1988,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 18,
-    backgroundColor: 'rgba(0,0,0,0.3)',
-    borderWidth: 0.75,
-    borderColor: 'rgba(255,255,255,0.12)',
+    ...getCinemaGlassStyle('pill'),
   },
   topTitleText: {
     flexShrink: 1,
@@ -1785,9 +2018,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 18,
-    backgroundColor: 'rgba(0,0,0,0.34)',
-    borderWidth: 0.75,
-    borderColor: 'rgba(255,255,255,0.16)',
+    ...getCinemaGlassStyle('pill'),
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1798,22 +2029,20 @@ const styles = StyleSheet.create({
   },
   rightRail: {
     position: 'absolute',
-    right: 10,
+    right: 12,
     alignItems: 'center',
-    gap: 15,
+    gap: 16,
   },
   railItem: {
     alignItems: 'center',
-    gap: 3,
-    minWidth: 46,
+    gap: 4,
+    minWidth: 48,
   },
   railIconBox: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: 'rgba(0,0,0,0.32)',
-    borderWidth: 0.75,
-    borderColor: 'rgba(255,255,255,0.12)',
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    ...getCinemaGlassStyle('orb'),
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1823,7 +2052,7 @@ const styles = StyleSheet.create({
   },
   railLabel: {
     color: '#FFFFFF',
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
     textShadowColor: 'rgba(0,0,0,0.75)',
     textShadowOffset: { width: 0, height: 1 },
@@ -1917,7 +2146,7 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   scrubberHitArea: {
-    height: 22,
+    height: 32,
     justifyContent: 'center',
   },
   scrubberTrack: {
@@ -1963,16 +2192,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    backgroundColor: 'rgba(14, 18, 20, 0.56)',
-    borderWidth: 0.75,
-    borderColor: 'rgba(255,255,255,0.12)',
-    borderRadius: 12,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
+    ...getCinemaGlassStyle('dock'),
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
   },
   quickEpisodesBtn: {
     flex: 1,
     minWidth: 0,
+    minHeight: 36,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -1986,13 +2214,16 @@ const styles = StyleSheet.create({
   quickNavRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
     flexShrink: 0,
   },
   quickNavPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    minHeight: 34,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: 999,
+    justifyContent: 'center',
+    alignItems: 'center',
     backgroundColor: 'rgba(255,255,255,0.12)',
   },
   quickNavPillPrimary: {
@@ -2003,27 +2234,34 @@ const styles = StyleSheet.create({
   },
   quickNavText: {
     color: '#F2F5F4',
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '600',
   },
   quickNavPrimaryText: {
     color: '#FFFFFF',
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '700',
   },
   drawerOverlay: {
     ...StyleSheet.absoluteFill,
     justifyContent: 'flex-end',
-    backgroundColor: 'rgba(0,0,0,0.42)',
+    backgroundColor: 'rgba(0,0,0,0.48)',
   },
   drawerSheet: {
-    backgroundColor: 'rgba(18, 22, 24, 0.96)',
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
+    backgroundColor: 'rgba(14, 17, 23, 0.94)',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
     borderTopWidth: 1,
-    borderColor: 'rgba(255,255,255,0.14)',
-    paddingTop: 8,
-    paddingHorizontal: 14,
+    borderColor: 'rgba(255,255,255,0.16)',
+    paddingTop: 12,
+    paddingHorizontal: 16,
+    ...(Platform.OS === 'web'
+      ? ({
+          backdropFilter: 'blur(32px) saturate(200%)',
+          WebkitBackdropFilter: 'blur(32px) saturate(200%)',
+          boxShadow: '0 -16px 42px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.20)',
+        } as unknown as Record<string, unknown>)
+      : null),
   },
   drawerHandle: {
     alignSelf: 'center',
@@ -2036,13 +2274,13 @@ const styles = StyleSheet.create({
   drawerHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 12,
     marginBottom: 12,
   },
   drawerTitleCopy: {
     flex: 1,
     minWidth: 0,
-    gap: 3,
+    gap: 4,
   },
   drawerTitle: {
     color: '#FFFFFF',
@@ -2050,28 +2288,29 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   drawerSub: {
-    color: 'rgba(255,255,255,0.64)',
+    color: 'rgba(255,255,255,0.68)',
     fontSize: 12,
   },
   orderBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 36,
     gap: 4,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: 999,
-    backgroundColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: 'rgba(255,255,255,0.10)',
   },
   orderBtnText: {
     color: '#E6EEEA',
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '600',
   },
   drawerCloseBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: 'rgba(255,255,255,0.09)',
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255,255,255,0.10)',
     alignItems: 'center',
     justifyContent: 'center',
   },

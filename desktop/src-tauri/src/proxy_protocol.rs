@@ -433,9 +433,9 @@ async fn handle_proxy_async(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
     upstream_headers.insert(
         "user-agent".to_string(),
         if is_mangadex {
-            "LumiTalk/5.13.0".to_string()
+            "LumiTalk/5.14.0".to_string()
         } else {
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.13.0".to_string()
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.14.0".to_string()
         },
     );
     let default_referer = cdn_referer_override(&target_host)
@@ -521,15 +521,34 @@ async fn handle_proxy_async(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
         None
     };
 
-    let mut result = fetch_with_safe_redirects(
-        primary_client,
-        &method,
-        &parsed_target,
-        &upstream_headers,
-        post_body,
-        reject_redirects,
-    )
-    .await;
+    let mut result = if env_proxy {
+        match tokio::time::timeout(
+            Duration::from_secs(6),
+            fetch_with_safe_redirects(
+                primary_client,
+                &method,
+                &parsed_target,
+                &upstream_headers,
+                post_body,
+                reject_redirects,
+            ),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(_) => Err((504, "Primary route timed out".to_string(), false)),
+        }
+    } else {
+        fetch_with_safe_redirects(
+            primary_client,
+            &method,
+            &parsed_target,
+            &upstream_headers,
+            post_body,
+            reject_redirects,
+        )
+        .await
+    };
 
     let should_fallback = env_proxy
         && match &result {

@@ -3,7 +3,7 @@ import { isPictureInPictureSupported, useVideoPlayer, VideoView, type VideoTrack
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { classifyVideoDimensions, HD_QUALITY_ERROR } from '../../infrastructure/video/videoResolution';
-import { colors, radius, spacing, typography } from '../../theme/tokens';
+import { colors, radius, resolveTouchHitSlop, spacing, typography } from '../../theme/tokens';
 import type { VideoFrameResolution, VideoPlayerProps } from './videoPlayerTypes';
 import {
   buildNativeBufferOptions,
@@ -309,8 +309,9 @@ function PlaybackAttempt({
       supportedTracks.length === 1 && !supportedTracks[0]?.url ? supportedTracks[0] : null
     );
     const quality = classifyTrack(measuredTrack);
-    if (quality !== 'unknown' && measuredTrack) {
-      const { width, height } = measuredTrack.size;
+    const displayTrack = measuredTrack ?? (supportedTracks.length === 1 ? supportedTracks[0] : null);
+    if (displayTrack && displayTrack.size.width > 0 && displayTrack.size.height > 0) {
+      const { width, height } = displayTrack.size;
       setResolution((current) => current?.width === width && current.height === height ? current : { width, height });
     }
     if (!enforceHd || hdGateRef.current === 'belowHd' || hdGateRef.current === 'unknown') return;
@@ -630,6 +631,7 @@ function PlaybackAttempt({
           </Text>
           <View style={styles.outroActions}>
             <Pressable
+              hitSlop={resolveTouchHitSlop(36)}
               accessibilityRole="button"
               accessibilityLabel="立即下一集"
               onPress={triggerOutroAdvance}
@@ -638,6 +640,7 @@ function PlaybackAttempt({
               <Text style={styles.outroPrimaryText}>立即下一集</Text>
             </Pressable>
             <Pressable
+              hitSlop={resolveTouchHitSlop(36)}
               accessibilityRole="button"
               accessibilityLabel="取消跳过片尾"
               onPress={handleCancelOutro}
@@ -800,12 +803,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'flex-end',
-    gap: spacing.xs + 2,
+    gap: spacing.sm,
   },
   outroPrimaryBtn: {
     backgroundColor: colors.brand.primary,
     paddingHorizontal: spacing.md,
-    minHeight: 32,
+    minHeight: 36,
     justifyContent: 'center',
     alignItems: 'center',
     borderRadius: radius.pill,
@@ -816,9 +819,9 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   outroCancelBtn: {
-    backgroundColor: 'rgba(255, 255, 255, 0.12)',
-    paddingHorizontal: spacing.sm + 2,
-    minHeight: 32,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    paddingHorizontal: spacing.md,
+    minHeight: 36,
     justifyContent: 'center',
     alignItems: 'center',
     borderRadius: radius.pill,

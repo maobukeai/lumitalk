@@ -22,7 +22,7 @@ import {
   saveVideoWatchRecord,
   updateVideoSeriesPrefs,
 } from '../../src/infrastructure/video/videoWatchHistory';
-import { classifyVideoDimensions, selectHdHlsLevels } from '../../src/infrastructure/video/videoResolution';
+import { classifyVideoDimensions, selectBestHlsLevel, selectHdHlsLevels } from '../../src/infrastructure/video/videoResolution';
 
 const catalogUrl = 'https://catalog.example/api.php/provide/vod/?ac=list&t=7';
 const m3uCatalogUrl = 'https://iptv-org.github.io/iptv/countries/cn.m3u';
@@ -133,6 +133,21 @@ describe('MacCMS video catalogs', () => {
     expect(retained).toEqual([levels[1], levels[3], levels[4]]);
     // A media playlist may not advertise its resolution. Verify its decoded size instead.
     expect(selectHdHlsLevels([{ width: 0, height: 0 }])).toBeNull();
+  });
+
+  it('picks the sharpest available HLS variant without discarding fallback levels', () => {
+    expect(selectBestHlsLevel([
+      { width: 640, height: 360 },
+      { width: 960, height: 720 },
+      { width: 854, height: 480 },
+    ])).toBe(1);
+    expect(selectBestHlsLevel([
+      { width: 1280, height: 544 },
+      { width: 1920, height: 816 },
+      { width: 0, height: 0 },
+    ])).toBe(1);
+    expect(selectBestHlsLevel([{ width: 0, height: 0 }])).toBeNull();
+    expect(selectBestHlsLevel([])).toBeNull();
   });
 
   it('grants access to verified IPTV M3U presets and custom HTTPS M3U playlists', () => {
