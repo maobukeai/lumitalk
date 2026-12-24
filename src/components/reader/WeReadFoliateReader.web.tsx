@@ -63,8 +63,10 @@ import {
 import {
   buildTintedFrostedTokens,
   FROSTED_GLASS_SHARED_CSS,
+  FROSTED_GLASS_THEMES,
   getWebFrostedSurfaceCss,
 } from './frostedGlass';
+import { useAppTheme } from '../useAppTheme';
 
 interface FoliateOverlayerStatic {
   squiggly: (rects: DOMRectList | DOMRect[], opts?: Record<string, unknown>) => SVGElement;
@@ -359,7 +361,7 @@ function ensureReaderStyleTag(): void {
   transform: translateY(-50%) translateX(4px);
   background: #1F2422;
   color: #F6F3EC;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   padding: 5px 10px;
   border-radius: 8px;
@@ -596,6 +598,7 @@ export function WeReadFoliateReader(
     []
   );
 
+  const { isDark: appIsDark, palette: appPalette } = useAppTheme();
   const activeThemeKey: WeReadPaperTheme = readerNightMode
     ? visualPrefs.nightPaperTheme
     : visualPrefs.dayPaperTheme;
@@ -603,18 +606,33 @@ export function WeReadFoliateReader(
     () => resolveWeReadTheme(activeThemeKey, visualPrefs.customColors),
     [activeThemeKey, visualPrefs.customColors]
   );
-  const glass = useMemo(
-    () =>
-      buildTintedFrostedTokens({
-        paperBg: theme.paperBg,
-        isDark: theme.isDark,
-        accent: theme.accent,
-        warm: theme.warm,
-        ink: theme.ink,
-        inkMuted: theme.inkMuted,
-      }),
-    [theme.paperBg, theme.isDark, theme.accent, theme.warm, theme.ink, theme.inkMuted]
-  );
+  const chromeDark = appIsDark || theme.isDark;
+  const chromeRim = chromeDark ? appPalette.specularRim : appPalette.hairlineStrong;
+  const webGlassBlur: React.CSSProperties = {
+    backdropFilter: 'blur(20px) saturate(160%)',
+    WebkitBackdropFilter: 'blur(20px) saturate(160%)',
+  };
+  const glass = useMemo(() => {
+    if (chromeDark && !theme.isDark) {
+      return FROSTED_GLASS_THEMES.dark;
+    }
+    return buildTintedFrostedTokens({
+      paperBg: theme.paperBg,
+      isDark: theme.isDark,
+      accent: theme.accent,
+      warm: theme.warm,
+      ink: theme.ink,
+      inkMuted: theme.inkMuted,
+    });
+  }, [
+    chromeDark,
+    theme.paperBg,
+    theme.isDark,
+    theme.accent,
+    theme.warm,
+    theme.ink,
+    theme.inkMuted,
+  ]);
   const extendedFont: ReaderExtendedFontFamily = visualPrefs.useKaiFont
     ? 'kai'
     : readerFontFamily === 'serif'
@@ -1911,7 +1929,7 @@ export function WeReadFoliateReader(
           <div style={{ fontSize: 14.5, fontWeight: 700, color: glass.ink }}>
             排版与磨砂护眼纸张
           </div>
-          <div style={{ fontSize: 11.5, color: glass.muted, marginTop: 1 }}>
+          <div style={{ fontSize: 12, lineHeight: 1.4, color: glass.muted, marginTop: 2 }}>
             实时调节亮度、暖光色温、排版与纸张质感
           </div>
         </div>
@@ -1920,10 +1938,10 @@ export function WeReadFoliateReader(
           onClick={onClose}
           aria-label="关闭排版面板"
           style={{
-            width: 32,
-            height: 32,
+            width: 44,
+            height: 44,
             borderRadius: 999,
-            border: `1px solid ${glass.border}`,
+            border: `1px solid ${appPalette.hairline}`,
             background: glass.cardBg,
             color: glass.ink,
             cursor: 'pointer',
@@ -1933,7 +1951,7 @@ export function WeReadFoliateReader(
             flexShrink: 0,
           }}
         >
-          <IconClose size={15} />
+          <IconClose size={16} />
         </button>
       </div>
 
@@ -1975,8 +1993,8 @@ export function WeReadFoliateReader(
           />
           <span
             style={{
-              width: 36,
-              fontSize: 11.5,
+              width: 40,
+              fontSize: 12,
               fontWeight: 700,
               fontVariantNumeric: 'tabular-nums',
               color: glass.ink,
@@ -2022,8 +2040,8 @@ export function WeReadFoliateReader(
           />
           <span
             style={{
-              width: 36,
-              fontSize: 11.5,
+              width: 40,
+              fontSize: 12,
               fontWeight: 700,
               fontVariantNumeric: 'tabular-nums',
               color: visualPrefs.warmth > 0 ? glass.amber : glass.muted,
@@ -2044,10 +2062,10 @@ export function WeReadFoliateReader(
           type="button"
           onClick={() => onSetFontSize(Math.max(16, readerFontSize - 1))}
           style={{
-            width: 38,
-            height: 32,
+            minWidth: 44,
+            minHeight: 44,
             borderRadius: 10,
-            border: `1px solid ${glass.border}`,
+            border: `1px solid ${appPalette.hairline}`,
             background: glass.cardBg,
             color: glass.ink,
             fontSize: 12,
@@ -2077,10 +2095,10 @@ export function WeReadFoliateReader(
           type="button"
           onClick={() => onSetFontSize(Math.min(28, readerFontSize + 1))}
           style={{
-            width: 38,
-            height: 32,
+            minWidth: 44,
+            minHeight: 44,
             borderRadius: 10,
-            border: `1px solid ${glass.border}`,
+            border: `1px solid ${appPalette.hairline}`,
             background: glass.cardBg,
             color: glass.ink,
             fontSize: 12,
@@ -2092,8 +2110,8 @@ export function WeReadFoliateReader(
         </button>
         <span
           style={{
-            width: 26,
-            fontSize: 11.5,
+            width: 28,
+            fontSize: 12,
             fontWeight: 700,
             fontVariantNumeric: 'tabular-nums',
             color: glass.ink,
@@ -2380,8 +2398,8 @@ export function WeReadFoliateReader(
                         zIndex: 1,
                         border: 'none',
                         borderRadius: 999,
-                        padding: '4px 0',
-                        fontSize: 11,
+                        padding: '5px 4px',
+                        fontSize: 12,
                         fontWeight: active ? 700 : 500,
                         background: 'transparent',
                         color: active ? glass.segActiveInk : glass.muted,
@@ -2491,7 +2509,7 @@ export function WeReadFoliateReader(
                 </div>
                 <span
                   style={{
-                    fontSize: 11,
+                    fontSize: 12,
                     fontWeight: active ? 700 : 500,
                     color: t.swatchFg,
                     opacity: active ? 1 : 0.85,
@@ -2579,7 +2597,7 @@ export function WeReadFoliateReader(
                 </div>
                 <span
                   style={{
-                    fontSize: 11,
+                    fontSize: 12,
                     fontWeight: customActive ? 700 : 500,
                     color: cInk,
                     whiteSpace: 'nowrap',
@@ -2604,8 +2622,8 @@ export function WeReadFoliateReader(
               style={{
                 padding: '9px 11px',
                 borderRadius: 11,
-                background: theme.surface2,
-                border: `1px solid ${theme.divider}`,
+                background: glass.cardBg,
+                border: `1px solid ${appPalette.hairline}`,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
@@ -2619,7 +2637,7 @@ export function WeReadFoliateReader(
                   alignItems: 'center',
                   gap: 6,
                   fontSize: 12,
-                  color: theme.ink,
+                  color: glass.ink,
                   cursor: 'pointer',
                 }}
               >
@@ -2652,7 +2670,7 @@ export function WeReadFoliateReader(
                   alignItems: 'center',
                   gap: 6,
                   fontSize: 12,
-                  color: theme.ink,
+                  color: glass.ink,
                   cursor: 'pointer',
                 }}
               >
@@ -2681,12 +2699,12 @@ export function WeReadFoliateReader(
 
               <span
                 style={{
-                  fontSize: 11,
+                  fontSize: 12,
                   fontWeight: 600,
-                  padding: '2px 8px',
+                  padding: '3px 9px',
                   borderRadius: 999,
-                  background: ratio >= 4.5 ? theme.accentSoft : 'rgba(209,75,63,0.14)',
-                  color: ratio >= 4.5 ? theme.accent : theme.danger,
+                  background: ratio >= 4.5 ? glass.accentSoft : 'rgba(209,75,63,0.14)',
+                  color: ratio >= 4.5 ? glass.accentBright : theme.danger,
                 }}
               >
                 对比度 {ratio.toFixed(1)} · {ratioLabel}
@@ -2713,8 +2731,8 @@ export function WeReadFoliateReader(
           {webnovelDirectory ? (
             <div
               style={{
-                fontSize: 11.5,
-                color: theme.inkMuted,
+                fontSize: 12,
+                color: glass.muted,
                 padding: '2px 8px 8px',
                 display: 'flex',
                 justifyContent: 'space-between',
@@ -2742,12 +2760,13 @@ export function WeReadFoliateReader(
                   title="点击实时加载这一章"
                   style={{
                     width: '100%',
+                    minHeight: 44,
                     border: 'none',
                     textAlign: 'left',
                     padding: '9px 10px',
                     borderRadius: 9,
                     background: 'transparent',
-                    color: theme.inkMuted,
+                    color: glass.muted,
                     fontWeight: 500,
                     fontSize: 13,
                     display: 'flex',
@@ -2761,7 +2780,7 @@ export function WeReadFoliateReader(
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {entry.title}
                   </span>
-                  <span style={{ flexShrink: 0, fontSize: 11, whiteSpace: 'nowrap' }}>
+                  <span style={{ flexShrink: 0, fontSize: 12, whiteSpace: 'nowrap' }}>
                     {isOpening ? '加载中…' : '在线'}
                   </span>
                 </button>
@@ -2772,9 +2791,9 @@ export function WeReadFoliateReader(
               <div key={chapter.chapterId} style={{ marginBottom: 6 }}>
                 <div
                   style={{
-                    fontSize: 11.5,
+                    fontSize: 12,
                     fontWeight: 700,
-                    color: theme.inkMuted,
+                    color: glass.muted,
                     padding: '6px 8px 4px',
                     display: 'flex',
                     justifyContent: 'space-between',
@@ -2812,13 +2831,14 @@ export function WeReadFoliateReader(
                       }}
                       style={{
                         width: '100%',
+                        minHeight: 44,
                         border: 'none',
                         textAlign: 'left',
                         padding: '10px 10px',
                         borderRadius: 9,
                         cursor: 'pointer',
-                        background: isCur ? theme.accentSoft : 'transparent',
-                        color: isCur ? theme.accent : theme.ink,
+                        background: isCur ? glass.accentSoft : 'transparent',
+                        color: isCur ? glass.accentBright : glass.ink,
                         fontWeight: isCur ? 700 : 500,
                         fontSize: 13.2,
                         display: 'flex',
@@ -2839,10 +2859,10 @@ export function WeReadFoliateReader(
                         }}
                       >
                         {isBm ? (
-                          <IconBookmark size={13} filled style={{ color: theme.warm }} />
+                          <IconBookmark size={13} filled style={{ color: glass.amber }} />
                         ) : null}
                         {isDone ? (
-                          <IconCheck size={13} style={{ color: theme.accent, opacity: 0.8 }} />
+                          <IconCheck size={13} style={{ color: glass.accentBright, opacity: 0.85 }} />
                         ) : null}
                       </span>
                     </button>
@@ -2859,9 +2879,10 @@ export function WeReadFoliateReader(
                 onClick={webnovelContinuation.onLoadMore}
                 style={{
                   width: '100%',
-                  border: `1px solid ${theme.accent}`,
-                  background: theme.accentSoft,
-                  color: theme.accent,
+                  minHeight: 44,
+                  border: `1px solid ${glass.accentBorder}`,
+                  background: glass.accentSoft,
+                  color: glass.accentBright,
                   borderRadius: 10,
                   padding: '10px 12px',
                   fontSize: 13,
@@ -2873,7 +2894,7 @@ export function WeReadFoliateReader(
                 {webnovelContinuation.loading ? '正在加载下一章…' : '加载下一章'}
               </button>
               {webnovelContinuation.error ? (
-                <div style={{ marginTop: 6, fontSize: 11.5, color: '#C64B38', padding: '0 4px' }}>
+                <div style={{ marginTop: 6, fontSize: 12, color: '#C64B38', padding: '0 4px' }}>
                   {webnovelContinuation.error}
                 </div>
               ) : null}
@@ -2886,7 +2907,7 @@ export function WeReadFoliateReader(
     if (panelTab === 'notes') {
       if (bookReadingNotes.length === 0) {
         return (
-          <div style={{ textAlign: 'center', padding: '36px 14px', fontSize: 13, color: theme.inkMuted }}>
+          <div style={{ textAlign: 'center', padding: '36px 14px', fontSize: 13, color: glass.muted }}>
             还没有划线或想法，拖动选中正文任意一句话即可划线或记录想法。
           </div>
         );
@@ -2896,7 +2917,7 @@ export function WeReadFoliateReader(
           {bookReadingNotes.map((item) => {
             const app = noteStyles[item.id];
             const barColor =
-              HIGHLIGHT_COLORS[app?.color ?? 'amber']?.hex ?? theme.warm;
+              HIGHLIGHT_COLORS[app?.color ?? 'amber']?.hex ?? glass.amber;
             const sec = flatSections.find((s) => s.card.id === item.cardId);
             return (
               <div
@@ -2909,7 +2930,7 @@ export function WeReadFoliateReader(
                   padding: '11px 12px',
                   borderRadius: 12,
                   background: glass.cardBg,
-                  border: `1px solid ${glass.border}`,
+                  border: `1px solid ${appPalette.hairline}`,
                   cursor: 'pointer',
                 }}
               >
@@ -2918,7 +2939,7 @@ export function WeReadFoliateReader(
                     style={{
                       fontSize: 12.5,
                       lineHeight: 1.58,
-                      color: theme.inkMuted,
+                      color: glass.muted,
                       borderLeft: `2.5px solid ${barColor}`,
                       paddingLeft: 8,
                       marginBottom: 6,
@@ -2927,7 +2948,7 @@ export function WeReadFoliateReader(
                     {item.passage}
                   </div>
                 ) : null}
-                <div style={{ fontSize: 13, color: theme.ink, lineHeight: 1.55 }}>
+                <div style={{ fontSize: 13, color: glass.ink, lineHeight: 1.55 }}>
                   {item.note}
                 </div>
                 <div
@@ -2936,8 +2957,8 @@ export function WeReadFoliateReader(
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
-                    fontSize: 11.5,
-                    color: theme.inkMuted,
+                    fontSize: 12,
+                    color: glass.muted,
                   }}
                 >
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -2952,9 +2973,11 @@ export function WeReadFoliateReader(
                     style={{
                       border: 'none',
                       background: 'transparent',
-                      color: theme.accent,
+                      color: glass.accentBright,
                       fontWeight: 600,
-                      fontSize: 11.5,
+                      fontSize: 12,
+                      minHeight: 36,
+                      padding: '4px 8px',
                       cursor: 'pointer',
                       flexShrink: 0,
                     }}
@@ -2972,7 +2995,7 @@ export function WeReadFoliateReader(
     if (panelTab === 'bookmarks') {
       if (bookmarkedSections.length === 0) {
         return (
-          <div style={{ textAlign: 'center', padding: '36px 14px', fontSize: 13, color: theme.inkMuted }}>
+          <div style={{ textAlign: 'center', padding: '36px 14px', fontSize: 13, color: glass.muted }}>
             还没有书签，点击书签图标即可标记当前章节。
           </div>
         );
@@ -2989,18 +3012,19 @@ export function WeReadFoliateReader(
               }}
               style={{
                 width: '100%',
+                minHeight: 44,
                 textAlign: 'left',
                 padding: '11px 12px',
                 borderRadius: 12,
                 background: glass.cardBg,
-                border: `1px solid ${glass.border}`,
+                border: `1px solid ${appPalette.hairline}`,
                 cursor: 'pointer',
               }}
             >
-              <div style={{ fontSize: 12, fontWeight: 700, color: theme.accent, marginBottom: 3 }}>
+              <div style={{ fontSize: 12, fontWeight: 700, color: glass.accentBright, marginBottom: 3 }}>
                 {sec.chapter.chapterTitle}
               </div>
-              <div style={{ fontSize: 13, color: theme.ink }}>{sec.card.title}</div>
+              <div style={{ fontSize: 13, color: glass.ink }}>{sec.card.title}</div>
             </button>
           ))}
         </div>
@@ -3015,13 +3039,13 @@ export function WeReadFoliateReader(
             padding: 12,
             borderRadius: 14,
             background: glass.cardBg,
-            border: `1px solid ${glass.border}`,
+            border: `1px solid ${appPalette.hairline}`,
           }}
         >
-          <div style={{ fontSize: 13, fontWeight: 700, color: theme.ink, marginBottom: 4 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: glass.ink, marginBottom: 4 }}>
             本节权限与隐私
           </div>
-          <div style={{ fontSize: 12, color: theme.inkMuted, lineHeight: 1.55, marginBottom: 10 }}>
+          <div style={{ fontSize: 12, color: glass.muted, lineHeight: 1.55, marginBottom: 10 }}>
             {activeCard.localOnly
               ? '当前为「仅本机」模式，正文不会发送到在线 AI 服务。'
               : '当前允许在你主动提问、朗读或精炼时使用在线 AI。'}
@@ -3031,11 +3055,11 @@ export function WeReadFoliateReader(
             onClick={onToggleLocalOnly}
             style={{
               width: '100%',
-              height: 36,
-              borderRadius: 9,
-              border: `1px solid ${theme.accent}`,
-              background: theme.accentSoft,
-              color: theme.accent,
+              minHeight: 44,
+              borderRadius: 10,
+              border: `1px solid ${glass.accentBorder}`,
+              background: glass.accentSoft,
+              color: glass.accentBright,
               fontSize: 12.5,
               fontWeight: 600,
               cursor: 'pointer',
@@ -3059,13 +3083,13 @@ export function WeReadFoliateReader(
             padding: 12,
             borderRadius: 14,
             background: glass.cardBg,
-            border: `1px solid ${glass.border}`,
+            border: `1px solid ${appPalette.hairline}`,
             display: 'flex',
             flexDirection: 'column',
             gap: 8,
           }}
         >
-          <div style={{ fontSize: 13, fontWeight: 700, color: theme.ink }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: glass.ink }}>
             晴语伴读闭环
           </div>
           <button
@@ -3075,11 +3099,11 @@ export function WeReadFoliateReader(
               onMarkSectionRead();
             }}
             style={{
-              height: 36,
-              borderRadius: 9,
-              border: `1px solid ${theme.divider}`,
-              background: theme.surface,
-              color: isCompleted ? theme.accent : theme.ink,
+              minHeight: 44,
+              borderRadius: 10,
+              border: `1px solid ${appPalette.hairline}`,
+              background: glass.recessedBg,
+              color: isCompleted ? glass.accentBright : glass.ink,
               fontSize: 12.5,
               fontWeight: 600,
               cursor: 'pointer',
@@ -3100,11 +3124,11 @@ export function WeReadFoliateReader(
               onRequestDistillChapter();
             }}
             style={{
-              height: 36,
-              borderRadius: 9,
-              border: `1px solid ${theme.divider}`,
-              background: theme.surface,
-              color: theme.ink,
+              minHeight: 44,
+              borderRadius: 10,
+              border: `1px solid ${appPalette.hairline}`,
+              background: glass.recessedBg,
+              color: glass.ink,
               fontSize: 12.5,
               fontWeight: 600,
               cursor: 'pointer',
@@ -3115,7 +3139,7 @@ export function WeReadFoliateReader(
               gap: 6,
             }}
           >
-            <IconSpark size={14} style={{ color: theme.accent }} />
+            <IconSpark size={14} style={{ color: glass.accentBright }} />
             <span>
               {distillingChapter
                 ? '正在精炼本章…'
@@ -3131,11 +3155,11 @@ export function WeReadFoliateReader(
               onOpenQuiz();
             }}
             style={{
-              height: 36,
-              borderRadius: 9,
-              border: `1px solid ${theme.divider}`,
-              background: theme.surface,
-              color: theme.ink,
+              minHeight: 44,
+              borderRadius: 10,
+              border: `1px solid ${appPalette.hairline}`,
+              background: glass.recessedBg,
+              color: glass.ink,
               fontSize: 12.5,
               fontWeight: 600,
               cursor: 'pointer',
@@ -3145,7 +3169,7 @@ export function WeReadFoliateReader(
               gap: 6,
             }}
           >
-            <IconQuiz size={14} style={{ color: theme.inkMuted }} />
+            <IconQuiz size={14} style={{ color: glass.muted }} />
             <span>针对本节抽一题测验</span>
           </button>
           <button
@@ -3155,10 +3179,10 @@ export function WeReadFoliateReader(
               onPractice();
             }}
             style={{
-              height: 38,
+              minHeight: 44,
               borderRadius: 999,
               border: 'none',
-              background: theme.warm,
+              background: appPalette.warm,
               color: '#FFFFFF',
               fontSize: 13,
               fontWeight: 700,
@@ -3239,13 +3263,15 @@ export function WeReadFoliateReader(
           className={`lt-wr-sidebar lt-frosted-grain${desktopSidebarOpen ? '' : ' collapsed'}`}
           style={{
             ...getWebFrostedSurfaceCss(glass, 'sideDrawer'),
-            borderRight: `1px solid ${glass.border}`,
+            ...webGlassBlur,
+            color: glass.ink,
+            borderRight: `1px solid ${chromeRim}`,
           }}
         >
           <div
             style={{
               padding: '16px 14px 12px',
-              borderBottom: `1px solid ${theme.divider}`,
+              borderBottom: `1px solid ${appPalette.hairline}`,
               display: 'flex',
               alignItems: 'center',
               gap: 11,
@@ -3270,12 +3296,12 @@ export function WeReadFoliateReader(
                   width: 42,
                   height: 58,
                   borderRadius: 6,
-                  background: book.coverColor || theme.accent,
+                  background: book.coverColor || glass.accent,
                   color: '#FFF',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  fontSize: 11,
+                  fontSize: 12,
                   fontWeight: 700,
                   padding: 4,
                   textAlign: 'center',
@@ -3290,7 +3316,7 @@ export function WeReadFoliateReader(
                 style={{
                   fontSize: 13.5,
                   fontWeight: 700,
-                  color: theme.ink,
+                  color: glass.ink,
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
@@ -3300,8 +3326,8 @@ export function WeReadFoliateReader(
               </div>
               <div
                 style={{
-                  fontSize: 11.5,
-                  color: theme.inkMuted,
+                  fontSize: 12,
+                  color: glass.muted,
                   marginTop: 3,
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
@@ -3316,16 +3342,17 @@ export function WeReadFoliateReader(
               onClick={() => setDesktopSidebarOpen(false)}
               aria-label="收起侧边栏"
               style={{
-                width: 30,
-                height: 30,
-                borderRadius: 15,
+                width: 44,
+                height: 44,
+                borderRadius: 22,
                 border: 'none',
                 background: 'transparent',
-                color: theme.inkMuted,
+                color: glass.muted,
                 cursor: 'pointer',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
+                flexShrink: 0,
               }}
             >
               <IconClose size={16} />
@@ -3337,7 +3364,7 @@ export function WeReadFoliateReader(
               display: 'grid',
               gridTemplateColumns: 'repeat(4, 1fr)',
               padding: '4px 10px 0',
-              borderBottom: `1px solid ${theme.divider}`,
+              borderBottom: `1px solid ${appPalette.hairline}`,
             }}
           >
             {(
@@ -3355,10 +3382,11 @@ export function WeReadFoliateReader(
                   type="button"
                   onClick={() => setPanelTab(t.key)}
                   style={{
+                    minHeight: 44,
                     border: 'none',
                     background: 'transparent',
-                    color: active ? theme.accent : theme.inkMuted,
-                    borderBottom: active ? `2px solid ${theme.accent}` : '2px solid transparent',
+                    color: active ? glass.accentBright : glass.muted,
+                    borderBottom: active ? `2px solid ${glass.accentBright}` : '2px solid transparent',
                     fontSize: 12,
                     fontWeight: 700,
                     padding: '9px 2px',
@@ -3389,7 +3417,7 @@ export function WeReadFoliateReader(
             style={{
               width: '100%',
               maxWidth: 1120,
-              height: 50,
+              minHeight: 54,
               flexShrink: 0,
               display: 'flex',
               alignItems: 'center',
@@ -3405,10 +3433,13 @@ export function WeReadFoliateReader(
                 aria-label="返回书架"
                 style={{
                   ...getWebFrostedSurfaceCss(glass, 'pill'),
-                  border: `1px solid ${glass.border}`,
+                  ...webGlassBlur,
+                  border: `1px solid ${chromeRim}`,
                   color: glass.ink,
                   borderRadius: 999,
-                  padding: '5px 12px 5px 8px',
+                  minHeight: 44,
+                  minWidth: 44,
+                  padding: '6px 14px 6px 10px',
                   fontSize: 12,
                   fontWeight: 600,
                   cursor: 'pointer',
@@ -3429,10 +3460,13 @@ export function WeReadFoliateReader(
                   ...(desktopSidebarOpen
                     ? { background: glass.accentSoft }
                     : getWebFrostedSurfaceCss(glass, 'pill')),
-                  border: `1px solid ${desktopSidebarOpen ? glass.accentBorder : glass.border}`,
+                  ...webGlassBlur,
+                  border: `1px solid ${desktopSidebarOpen ? glass.accentBorder : chromeRim}`,
                   color: desktopSidebarOpen ? glass.accentBright : glass.ink2,
                   borderRadius: 999,
-                  padding: '5px 12px',
+                  minHeight: 44,
+                  minWidth: 44,
+                  padding: '6px 14px',
                   fontSize: 12,
                   fontWeight: 600,
                   cursor: 'pointer',
@@ -3471,11 +3505,16 @@ export function WeReadFoliateReader(
                 type="button"
                 onClick={cycleDesktopLayout}
                 style={{
-                  border: `1px solid ${theme.accent}`,
-                  background: theme.accentSoft,
-                  color: theme.accent,
+                  ...getWebFrostedSurfaceCss(glass, 'pill'),
+                  ...webGlassBlur,
+                  border: `1px solid ${glass.accentBorder}`,
+                  backgroundImage: 'none',
+                  backgroundColor: glass.accentSoft,
+                  color: glass.accentBright,
                   borderRadius: 999,
-                  padding: '4px 11px',
+                  minHeight: 44,
+                  minWidth: 44,
+                  padding: '6px 14px',
                   fontSize: 12,
                   fontWeight: 600,
                   cursor: 'pointer',
@@ -3554,13 +3593,13 @@ export function WeReadFoliateReader(
             {!isDesktop ? (
               <div
                 style={{
-                  height: 30,
+                  height: 32,
                   flexShrink: 0,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   padding: '6px 20px 0',
-                  fontSize: 11,
+                  fontSize: 12,
                   color: theme.inkSubtle,
                   userSelect: 'none',
                 }}
@@ -3682,28 +3721,47 @@ export function WeReadFoliateReader(
                   flexDirection: 'column',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: 10,
-                  color: theme.inkMuted,
-                  fontSize: 13.5,
+                  padding: 24,
                   backgroundColor: theme.paperBg,
                 }}
               >
-                <span>阅读引擎加载异常：{engineError}</span>
-                <button
-                  type="button"
-                  onClick={onBack}
+                <div
+                  className="lt-frosted-grain"
                   style={{
-                    border: 'none',
-                    borderRadius: 999,
-                    background: theme.accent,
-                    color: '#FFF',
-                    padding: '8px 18px',
-                    cursor: 'pointer',
-                    fontWeight: 700,
+                    ...getWebFrostedSurfaceCss(glass, 'pill'),
+                    ...webGlassBlur,
+                    border: `1px solid ${chromeRim}`,
+                    borderRadius: 20,
+                    padding: '20px 24px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: 12,
+                    color: glass.muted,
+                    fontSize: 13.5,
+                    maxWidth: 420,
                   }}
                 >
-                  返回书架
-                </button>
+                  <span style={{ color: glass.ink, fontWeight: 600 }}>阅读引擎加载异常：{engineError}</span>
+                  <button
+                    type="button"
+                    onClick={onBack}
+                    style={{
+                      border: 'none',
+                      borderRadius: 999,
+                      background: glass.accent,
+                      color: '#FFF',
+                      minHeight: 44,
+                      minWidth: 44,
+                      padding: '10px 22px',
+                      cursor: 'pointer',
+                      fontWeight: 700,
+                      fontSize: 13,
+                    }}
+                  >
+                    返回书架
+                  </button>
+                </div>
               </div>
             ) : null}
 
@@ -3711,13 +3769,13 @@ export function WeReadFoliateReader(
             {!isDesktop ? (
               <div
                 style={{
-                  height: 30,
+                  height: 32,
                   flexShrink: 0,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   padding: '2px 20px 8px',
-                  fontSize: 11,
+                  fontSize: 12,
                   color: theme.inkSubtle,
                   userSelect: 'none',
                 }}
@@ -3734,11 +3792,12 @@ export function WeReadFoliateReader(
               <footer
                 className="lt-frosted-grain"
                 style={{
-                  height: 46,
+                  minHeight: 54,
                   flexShrink: 0,
-                  padding: '0 22px',
+                  padding: '5px 22px',
                   ...getWebFrostedSurfaceCss(glass, 'bottom'),
-                  borderTop: `1px solid ${glass.border}`,
+                  ...webGlassBlur,
+                  borderTop: `1px solid ${chromeRim}`,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
@@ -3755,11 +3814,13 @@ export function WeReadFoliateReader(
                     handleDirectionalTurn(-1);
                   }}
                   style={{
-                    border: `1px solid ${glass.border}`,
+                    border: `1px solid ${appPalette.hairline}`,
                     background: glass.cardBg,
                     color: glass.ink2,
                     borderRadius: 999,
-                    padding: '4px 12px 4px 9px',
+                    minHeight: 44,
+                    minWidth: 44,
+                    padding: '6px 14px 6px 10px',
                     fontSize: 12,
                     fontWeight: 600,
                     cursor: 'pointer',
@@ -3811,14 +3872,14 @@ export function WeReadFoliateReader(
                   />
                   <span
                     style={{
-                      minWidth: 38,
+                      minWidth: 42,
                       textAlign: 'center',
-                      padding: '2px 7px',
+                      padding: '3px 8px',
                       borderRadius: 999,
                       background: glass.cardBg,
-                      border: `1px solid ${glass.border}`,
+                      border: `1px solid ${appPalette.hairline}`,
                       color: glass.ink,
-                      fontSize: 11.5,
+                      fontSize: 12,
                       fontWeight: 700,
                       fontVariantNumeric: 'tabular-nums',
                     }}
@@ -3834,11 +3895,13 @@ export function WeReadFoliateReader(
                     handleDirectionalTurn(1);
                   }}
                   style={{
-                    border: `1px solid ${glass.border}`,
+                    border: `1px solid ${appPalette.hairline}`,
                     background: glass.cardBg,
                     color: glass.ink2,
                     borderRadius: 999,
-                    padding: '4px 9px 4px 12px',
+                    minHeight: 44,
+                    minWidth: 44,
+                    padding: '6px 10px 6px 14px',
                     fontSize: 12,
                     fontWeight: 600,
                     cursor: 'pointer',
@@ -3864,13 +3927,14 @@ export function WeReadFoliateReader(
                     top: 0,
                     left: 0,
                     right: 0,
-                    padding: '10px 12px',
+                    padding: '8px 10px',
                     ...getWebFrostedSurfaceCss(glass, 'bar'),
-                    borderBottom: `1px solid ${glass.border}`,
+                    ...webGlassBlur,
+                    borderBottom: `1px solid ${chromeRim}`,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    gap: 6,
+                    gap: 4,
                     zIndex: 30,
                     transform: mobileChromeOpen ? 'translateY(0)' : 'translateY(-108%)',
                     visibility: mobileChromeOpen ? 'visible' : 'hidden',
@@ -3884,16 +3948,17 @@ export function WeReadFoliateReader(
                     onClick={onBack}
                     aria-label="返回书架"
                     style={{
-                      width: 36,
-                      height: 36,
-                      borderRadius: 18,
+                      width: 44,
+                      height: 44,
+                      borderRadius: 22,
                       border: 'none',
                       background: 'transparent',
-                      color: theme.ink,
+                      color: glass.ink,
                       cursor: 'pointer',
                       display: 'inline-flex',
                       alignItems: 'center',
                       justifyContent: 'center',
+                      flexShrink: 0,
                     }}
                   >
                     <IconBack size={20} />
@@ -3903,7 +3968,7 @@ export function WeReadFoliateReader(
                       flex: 1,
                       fontSize: 14.5,
                       fontWeight: 600,
-                      color: theme.ink,
+                      color: glass.ink,
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
@@ -3919,16 +3984,17 @@ export function WeReadFoliateReader(
                     }}
                     aria-label="搜索本书"
                     style={{
-                      width: 36,
-                      height: 36,
-                      borderRadius: 18,
+                      width: 44,
+                      height: 44,
+                      borderRadius: 22,
                       border: 'none',
                       background: 'transparent',
-                      color: theme.ink,
+                      color: glass.ink,
                       cursor: 'pointer',
                       display: 'inline-flex',
                       alignItems: 'center',
                       justifyContent: 'center',
+                      flexShrink: 0,
                     }}
                   >
                     <IconSearch size={18} />
@@ -3938,16 +4004,17 @@ export function WeReadFoliateReader(
                     onClick={onToggleBookmark}
                     aria-label={isBookmarked ? '取消书签' : '添加书签'}
                     style={{
-                      width: 36,
-                      height: 36,
-                      borderRadius: 18,
+                      width: 44,
+                      height: 44,
+                      borderRadius: 22,
                       border: 'none',
-                      background: isBookmarked ? 'rgba(227,120,58,0.12)' : 'transparent',
-                      color: isBookmarked ? theme.warm : theme.ink,
+                      background: isBookmarked ? appPalette.warmSoft : 'transparent',
+                      color: isBookmarked ? appPalette.warm : glass.ink,
                       cursor: 'pointer',
                       display: 'inline-flex',
                       alignItems: 'center',
                       justifyContent: 'center',
+                      flexShrink: 0,
                     }}
                   >
                     <IconBookmark size={18} filled={isBookmarked} />
@@ -3961,16 +4028,17 @@ export function WeReadFoliateReader(
                     }}
                     aria-label="更多选项"
                     style={{
-                      width: 36,
-                      height: 36,
-                      borderRadius: 18,
+                      width: 44,
+                      height: 44,
+                      borderRadius: 22,
                       border: 'none',
                       background: 'transparent',
-                      color: theme.ink,
+                      color: glass.ink,
                       cursor: 'pointer',
                       display: 'inline-flex',
                       alignItems: 'center',
                       justifyContent: 'center',
+                      flexShrink: 0,
                     }}
                   >
                     <IconMore size={18} />
@@ -3985,11 +4053,12 @@ export function WeReadFoliateReader(
                     left: 0,
                     right: 0,
                     ...getWebFrostedSurfaceCss(glass, 'bottom'),
-                    borderTop: `1px solid ${glass.border}`,
-                    padding: '12px 14px 18px',
+                    ...webGlassBlur,
+                    borderTop: `1px solid ${chromeRim}`,
+                    padding: '10px 14px 16px',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 10,
+                    gap: 8,
                     zIndex: 30,
                     transform: mobileChromeOpen ? 'translateY(0)' : 'translateY(108%)',
                     visibility: mobileChromeOpen ? 'visible' : 'hidden',
@@ -4018,6 +4087,9 @@ export function WeReadFoliateReader(
                             border: 'none',
                             background: 'transparent',
                             color: glass.ink2,
+                            minHeight: 44,
+                            minWidth: 44,
+                            padding: '0 6px',
                             fontSize: 12,
                             fontWeight: 600,
                             cursor: prevDisabled ? 'default' : 'pointer',
@@ -4071,6 +4143,9 @@ export function WeReadFoliateReader(
                             border: 'none',
                             background: 'transparent',
                             color: glass.ink2,
+                            minHeight: 44,
+                            minWidth: 44,
+                            padding: '0 6px',
                             fontSize: 12,
                             fontWeight: 600,
                             cursor: nextDisabled ? 'default' : 'pointer',
@@ -4095,13 +4170,15 @@ export function WeReadFoliateReader(
                       style={{
                         border: 'none',
                         background: 'transparent',
-                        color: theme.ink,
+                        color: glass.ink,
+                        minHeight: 48,
                         display: 'flex',
                         flexDirection: 'column',
                         alignItems: 'center',
-                        gap: 5,
+                        justifyContent: 'center',
+                        gap: 4,
                         padding: '4px 0',
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: 500,
                         cursor: 'pointer',
                       }}
@@ -4120,13 +4197,15 @@ export function WeReadFoliateReader(
                       style={{
                         border: 'none',
                         background: 'transparent',
-                        color: audiobookOpen ? theme.accent : theme.ink,
+                        color: audiobookOpen ? glass.accentBright : glass.ink,
+                        minHeight: 48,
                         display: 'flex',
                         flexDirection: 'column',
                         alignItems: 'center',
-                        gap: 5,
+                        justifyContent: 'center',
+                        gap: 4,
                         padding: '4px 0',
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: 500,
                         cursor: 'pointer',
                       }}
@@ -4142,13 +4221,15 @@ export function WeReadFoliateReader(
                       style={{
                         border: 'none',
                         background: 'transparent',
-                        color: readerNightMode ? theme.accent : theme.ink,
+                        color: readerNightMode ? glass.accentBright : glass.ink,
+                        minHeight: 48,
                         display: 'flex',
                         flexDirection: 'column',
                         alignItems: 'center',
-                        gap: 5,
+                        justifyContent: 'center',
+                        gap: 4,
                         padding: '4px 0',
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: 500,
                         cursor: 'pointer',
                       }}
@@ -4167,13 +4248,15 @@ export function WeReadFoliateReader(
                       style={{
                         border: 'none',
                         background: 'transparent',
-                        color: theme.ink,
+                        color: glass.ink,
+                        minHeight: 48,
                         display: 'flex',
                         flexDirection: 'column',
                         alignItems: 'center',
-                        gap: 5,
+                        justifyContent: 'center',
+                        gap: 4,
                         padding: '4px 0',
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: 500,
                         cursor: 'pointer',
                       }}
@@ -4202,13 +4285,15 @@ export function WeReadFoliateReader(
                       style={{
                         border: 'none',
                         background: 'transparent',
-                        color: theme.warm,
+                        color: appPalette.warm,
+                        minHeight: 48,
                         display: 'flex',
                         flexDirection: 'column',
                         alignItems: 'center',
-                        gap: 5,
+                        justifyContent: 'center',
+                        gap: 4,
                         padding: '4px 0',
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: 600,
                         cursor: 'pointer',
                       }}
@@ -4243,7 +4328,9 @@ export function WeReadFoliateReader(
                     maxHeight: 'calc(100% - 64px)',
                     overflowY: 'auto',
                     ...getWebFrostedSurfaceCss(glass, 'drawer'),
-                    borderTop: `1px solid ${glass.border}`,
+                    ...webGlassBlur,
+                    color: glass.ink,
+                    borderTop: `1px solid ${chromeRim}`,
                     borderRadius: '28px 28px 0 0',
                     padding: '14px 18px 22px',
                     zIndex: 36,
@@ -4278,7 +4365,9 @@ export function WeReadFoliateReader(
                     width: '86%',
                     maxWidth: 344,
                     ...getWebFrostedSurfaceCss(glass, 'sideDrawer'),
-                    borderRight: `1px solid ${glass.border}`,
+                    ...webGlassBlur,
+                    color: glass.ink,
+                    borderRight: `1px solid ${chromeRim}`,
                     zIndex: 45,
                     display: 'flex',
                     flexDirection: 'column',
@@ -4288,11 +4377,11 @@ export function WeReadFoliateReader(
                     transition: 'transform 0.25s cubic-bezier(0.22, 1, 0.36, 1)',
                   }}
                 >
-                  <div style={{ padding: '18px 16px 10px', borderBottom: `1px solid ${theme.divider}` }}>
-                    <div style={{ fontSize: 15, fontWeight: 700, color: theme.ink }}>
+                  <div style={{ padding: '18px 16px 10px', borderBottom: `1px solid ${appPalette.hairline}` }}>
+                    <div style={{ fontSize: 15, fontWeight: 700, color: glass.ink }}>
                       {book.title}
                     </div>
-                    <div style={{ fontSize: 12, color: theme.inkMuted, marginTop: 3 }}>
+                    <div style={{ fontSize: 12, color: glass.muted, marginTop: 3 }}>
                       {book.author || '本地书籍'} · 已读 {book.readProgressPercent}%
                     </div>
                   </div>
@@ -4301,7 +4390,7 @@ export function WeReadFoliateReader(
                       display: 'grid',
                       gridTemplateColumns: 'repeat(4, 1fr)',
                       padding: '4px 10px 0',
-                      borderBottom: `1px solid ${theme.divider}`,
+                      borderBottom: `1px solid ${appPalette.hairline}`,
                     }}
                   >
                     {(
@@ -4319,10 +4408,11 @@ export function WeReadFoliateReader(
                           type="button"
                           onClick={() => setPanelTab(t.key)}
                           style={{
+                            minHeight: 44,
                             border: 'none',
                             background: 'transparent',
-                            color: active ? theme.accent : theme.inkMuted,
-                            borderBottom: active ? `2px solid ${theme.accent}` : '2px solid transparent',
+                            color: active ? glass.accentBright : glass.muted,
+                            borderBottom: active ? `2px solid ${glass.accentBright}` : '2px solid transparent',
                             fontSize: 12,
                             fontWeight: 700,
                             padding: '9px 2px',
@@ -4347,17 +4437,18 @@ export function WeReadFoliateReader(
                 className="lt-frosted-grain"
                 style={{
                   position: 'absolute',
-                  bottom: isDesktop ? 56 : 42,
+                  bottom: isDesktop ? 62 : 46,
                   left: '50%',
                   transform: 'translateX(-50%)',
                   zIndex: 28,
                   ...getWebFrostedSurfaceCss(glass, 'pill'),
-                  border: `1px solid ${glass.border}`,
+                  ...webGlassBlur,
+                  border: `1px solid ${chromeRim}`,
                   borderRadius: 999,
-                  padding: '5px 8px 5px 14px',
+                  padding: '2px 6px 2px 16px',
                   display: 'flex',
                   alignItems: 'center',
-                  gap: 6,
+                  gap: 2,
                   fontSize: 12,
                   color: glass.ink,
                   whiteSpace: 'nowrap',
@@ -4375,12 +4466,12 @@ export function WeReadFoliateReader(
                   disabled={searchLocate.totalHits <= 1}
                   aria-label="上一处搜索结果"
                   style={{
-                    width: 26,
-                    height: 26,
-                    borderRadius: 13,
+                    width: 44,
+                    height: 44,
+                    borderRadius: 22,
                     border: 'none',
                     background: 'transparent',
-                    color: theme.ink,
+                    color: glass.ink,
                     cursor: 'pointer',
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -4388,7 +4479,7 @@ export function WeReadFoliateReader(
                     opacity: searchLocate.totalHits <= 1 ? 0.35 : 1,
                   }}
                 >
-                  <IconChevronUp size={15} />
+                  <IconChevronUp size={16} />
                 </button>
                 <button
                   type="button"
@@ -4396,12 +4487,12 @@ export function WeReadFoliateReader(
                   disabled={searchLocate.totalHits <= 1}
                   aria-label="下一处搜索结果"
                   style={{
-                    width: 26,
-                    height: 26,
-                    borderRadius: 13,
+                    width: 44,
+                    height: 44,
+                    borderRadius: 22,
                     border: 'none',
                     background: 'transparent',
-                    color: theme.ink,
+                    color: glass.ink,
                     cursor: 'pointer',
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -4409,26 +4500,26 @@ export function WeReadFoliateReader(
                     opacity: searchLocate.totalHits <= 1 ? 0.35 : 1,
                   }}
                 >
-                  <IconChevronDown size={15} />
+                  <IconChevronDown size={16} />
                 </button>
                 <button
                   type="button"
                   onClick={onClearSearchLocate}
                   aria-label="关闭查找条"
                   style={{
-                    width: 26,
-                    height: 26,
-                    borderRadius: 13,
+                    width: 44,
+                    height: 44,
+                    borderRadius: 22,
                     border: 'none',
                     background: 'transparent',
-                    color: theme.inkMuted,
+                    color: glass.muted,
                     cursor: 'pointer',
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                   }}
                 >
-                  <IconClose size={14} />
+                  <IconClose size={15} />
                 </button>
               </div>
             ) : null}
@@ -4444,7 +4535,9 @@ export function WeReadFoliateReader(
                   bottom: 0,
                   zIndex: 48,
                   ...getWebFrostedSurfaceCss(glass, 'drawer'),
-                  borderTop: `1px solid ${glass.border}`,
+                  ...webGlassBlur,
+                  color: glass.ink,
+                  borderTop: `1px solid ${chromeRim}`,
                   borderRadius: '26px 26px 0 0',
                   padding: '16px 20px 22px',
                   display: 'flex',
@@ -4453,7 +4546,7 @@ export function WeReadFoliateReader(
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: 14.5, fontWeight: 700, color: theme.ink }}>
+                  <span style={{ fontSize: 14.5, fontWeight: 700, color: glass.ink }}>
                     写下你的想法
                   </span>
                   <button
@@ -4461,12 +4554,12 @@ export function WeReadFoliateReader(
                     onClick={() => setThoughtOpen(false)}
                     aria-label="关闭写想法"
                     style={{
-                      width: 30,
-                      height: 30,
-                      borderRadius: 15,
+                      width: 44,
+                      height: 44,
+                      borderRadius: 22,
                       border: 'none',
                       background: 'transparent',
-                      color: theme.inkMuted,
+                      color: glass.muted,
                       cursor: 'pointer',
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -4480,7 +4573,7 @@ export function WeReadFoliateReader(
                   style={{
                     fontSize: 12.5,
                     lineHeight: 1.6,
-                    color: theme.inkMuted,
+                    color: glass.muted,
                     borderLeft: `2.5px solid ${HIGHLIGHT_COLORS[hlColor].hex}`,
                     paddingLeft: 9,
                     maxHeight: 62,
@@ -4498,9 +4591,9 @@ export function WeReadFoliateReader(
                     width: '100%',
                     minHeight: 84,
                     borderRadius: 11,
-                    border: `1px solid ${theme.divider}`,
-                    background: theme.surface,
-                    color: theme.ink,
+                    border: `1px solid ${appPalette.hairline}`,
+                    background: glass.recessedBg,
+                    color: glass.ink,
                     padding: '10px 12px',
                     fontFamily: 'inherit',
                     fontSize: 13.5,
@@ -4514,11 +4607,13 @@ export function WeReadFoliateReader(
                     type="button"
                     onClick={() => setThoughtOpen(false)}
                     style={{
-                      border: `1px solid ${theme.divider}`,
-                      background: theme.surface2,
-                      color: theme.ink,
+                      border: `1px solid ${appPalette.hairline}`,
+                      background: glass.cardBg,
+                      color: glass.ink,
                       borderRadius: 999,
-                      padding: '7px 14px',
+                      minHeight: 44,
+                      minWidth: 44,
+                      padding: '8px 16px',
                       fontSize: 12.5,
                       fontWeight: 600,
                       cursor: 'pointer',
@@ -4532,10 +4627,12 @@ export function WeReadFoliateReader(
                     onClick={() => void handleSaveThought()}
                     style={{
                       border: 'none',
-                      background: theme.accent,
+                      background: glass.accent,
                       color: '#FFF',
                       borderRadius: 999,
-                      padding: '8px 18px',
+                      minHeight: 44,
+                      minWidth: 44,
+                      padding: '8px 20px',
                       fontSize: 13,
                       fontWeight: 700,
                       cursor: 'pointer',
@@ -4565,9 +4662,10 @@ export function WeReadFoliateReader(
                 }}
                 style={{
                   ...getWebFrostedSurfaceCss(glass, 'pill'),
+                  ...webGlassBlur,
                   ...(desktopSidebarOpen ? { backgroundImage: 'none', backgroundColor: glass.accentSoft } : {}),
                   color: desktopSidebarOpen ? glass.accentBright : glass.ink,
-                  border: `1px solid ${desktopSidebarOpen ? glass.accentBorder : glass.border}`,
+                  border: `1px solid ${desktopSidebarOpen ? glass.accentBorder : chromeRim}`,
                 }}
               >
                 <IconToc size={19} />
@@ -4584,9 +4682,10 @@ export function WeReadFoliateReader(
                 }}
                 style={{
                   ...getWebFrostedSurfaceCss(glass, 'pill'),
+                  ...webGlassBlur,
                   ...(searchLocate ? { backgroundImage: 'none', backgroundColor: glass.accentSoft } : {}),
                   color: searchLocate ? glass.accentBright : glass.ink,
-                  border: `1px solid ${searchLocate ? glass.accentBorder : glass.border}`,
+                  border: `1px solid ${searchLocate ? glass.accentBorder : chromeRim}`,
                 }}
               >
                 <IconSearch size={18} />
@@ -4600,9 +4699,10 @@ export function WeReadFoliateReader(
                 onClick={() => setDesktopAaOpen((prev) => !prev)}
                 style={{
                   ...getWebFrostedSurfaceCss(glass, 'pill'),
+                  ...webGlassBlur,
                   ...(desktopAaOpen ? { backgroundImage: 'none', backgroundColor: glass.accentSoft } : {}),
                   color: desktopAaOpen ? glass.accentBright : glass.ink,
-                  border: `1px solid ${desktopAaOpen ? glass.accentBorder : glass.border}`,
+                  border: `1px solid ${desktopAaOpen ? glass.accentBorder : chromeRim}`,
                   fontSize: 14.5,
                   fontWeight: 600,
                 }}
@@ -4618,8 +4718,9 @@ export function WeReadFoliateReader(
                 onClick={cycleDesktopLayout}
                 style={{
                   ...getWebFrostedSurfaceCss(glass, 'pill'),
+                  ...webGlassBlur,
                   color: glass.ink,
-                  border: `1px solid ${glass.border}`,
+                  border: `1px solid ${chromeRim}`,
                 }}
               >
                 <IconColumns size={18} />
@@ -4633,11 +4734,12 @@ export function WeReadFoliateReader(
                 onClick={onToggleBookmark}
                 style={{
                   ...getWebFrostedSurfaceCss(glass, 'pill'),
+                  ...webGlassBlur,
                   ...(isBookmarked
-                    ? { backgroundImage: 'none', backgroundColor: 'rgba(227,120,58,0.16)' }
+                    ? { backgroundImage: 'none', backgroundColor: appPalette.warmSoft }
                     : {}),
-                  color: isBookmarked ? theme.warm : glass.ink,
-                  border: `1px solid ${isBookmarked ? theme.warm : glass.border}`,
+                  color: isBookmarked ? appPalette.warm : glass.ink,
+                  border: `1px solid ${isBookmarked ? appPalette.warmBorder : chromeRim}`,
                 }}
               >
                 <IconBookmark size={17} filled={isBookmarked} />
@@ -4651,9 +4753,10 @@ export function WeReadFoliateReader(
                 onClick={onToggleAudiobook}
                 style={{
                   ...getWebFrostedSurfaceCss(glass, 'pill'),
+                  ...webGlassBlur,
                   ...(audiobookOpen ? { backgroundImage: 'none', backgroundColor: glass.accentSoft } : {}),
                   color: audiobookOpen ? glass.accentBright : glass.ink,
-                  border: `1px solid ${audiobookOpen ? glass.accentBorder : glass.border}`,
+                  border: `1px solid ${audiobookOpen ? glass.accentBorder : chromeRim}`,
                 }}
               >
                 <IconHeadphones size={18} />
@@ -4667,9 +4770,10 @@ export function WeReadFoliateReader(
                 onClick={onToggleNightMode}
                 style={{
                   ...getWebFrostedSurfaceCss(glass, 'pill'),
+                  ...webGlassBlur,
                   ...(readerNightMode ? { backgroundImage: 'none', backgroundColor: glass.accentSoft } : {}),
                   color: readerNightMode ? glass.accentBright : glass.ink,
-                  border: `1px solid ${readerNightMode ? glass.accentBorder : glass.border}`,
+                  border: `1px solid ${readerNightMode ? glass.accentBorder : chromeRim}`,
                 }}
               >
                 {readerNightMode ? <IconSun size={18} /> : <IconMoon size={18} />}
@@ -4705,7 +4809,9 @@ export function WeReadFoliateReader(
                   maxHeight: 'calc(100vh - 76px)',
                   overflowY: 'auto',
                   ...getWebFrostedSurfaceCss(glass, 'popover'),
-                  border: `1px solid ${glass.border}`,
+                  ...webGlassBlur,
+                  color: glass.ink,
+                  border: `1px solid ${chromeRim}`,
                   borderRadius: 24,
                   padding: '16px 18px 18px',
                   zIndex: 42,
@@ -4877,8 +4983,8 @@ export function WeReadFoliateReader(
                     style={{
                       border: 'none',
                       borderRadius: 999,
-                      padding: '3px 8px',
-                      fontSize: 11,
+                      padding: '4px 9px',
+                      fontSize: 12,
                       fontWeight: active ? 700 : 500,
                       background: active ? '#FFF' : 'rgba(255,255,255,0.1)',
                       color: active ? '#1A221E' : '#DCE2DF',

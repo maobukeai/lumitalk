@@ -182,3 +182,9 @@ export {
 } from './AudiobookBar';
 
 export { AppUpdateModal } from './AppUpdateModal';
+
+export {
+  syncWebUiThemeDocument,
+  useAppTheme,
+  type AppThemeContextValue,
+} from './useAppTheme';

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Animated, Platform, StyleSheet, Text } from 'react-native';
 import { SparkIcon } from '../Icons';
+import { useAppTheme } from '../useAppTheme';
 
 export function PremiumSourceBadge({
   sparkle,
@@ -11,6 +12,7 @@ export function PremiumSourceBadge({
   label?: string;
   variant?: 'premium' | 'official';
 }) {
+  const { isDark } = useAppTheme();
   const isOfficial = variant === 'official';
   const [pulse] = useState(() => new Animated.Value(0));
 
@@ -33,16 +35,50 @@ export function PremiumSourceBadge({
   const iconScale = sparkle ?? (isOfficial ? pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.24] }) : undefined);
   const badgeOpacity = isOfficial ? pulse.interpolate({ inputRange: [0, 1], outputRange: [0.88, 1] }) : 1;
 
+  const badgeToneStyle = isDark
+    ? isOfficial
+      ? {
+          backgroundColor: 'rgba(255, 196, 92, 0.18)',
+          borderColor: 'rgba(255, 206, 118, 0.42)',
+        }
+      : {
+          backgroundColor: 'rgba(255, 196, 92, 0.14)',
+          borderColor: 'rgba(255, 196, 92, 0.28)',
+        }
+    : isOfficial
+      ? styles.officialBadge
+      : undefined;
+
+  const iconColor = isDark
+    ? isOfficial
+      ? '#FFD98E'
+      : '#F5C46B'
+    : isOfficial
+      ? '#B45309'
+      : '#916018';
+
+  const labelToneStyle = isDark
+    ? { color: isOfficial ? '#FFE2A6' : '#F6CA78' }
+    : isOfficial
+      ? styles.officialLabel
+      : undefined;
+
   return (
-    <Animated.View style={[styles.badge, isOfficial && styles.officialBadge, isOfficial ? { opacity: badgeOpacity } : undefined]}>
+    <Animated.View
+      style={[
+        styles.badge,
+        badgeToneStyle,
+        isOfficial ? { opacity: badgeOpacity } : undefined,
+      ]}
+    >
       <Animated.View
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
         style={iconScale ? { transform: [{ scale: iconScale }] } : undefined}
       >
-        <SparkIcon size={13} color={isOfficial ? '#B45309' : '#916018'} strokeWidth={isOfficial ? 2.2 : 1.9} />
+        <SparkIcon size={13} color={iconColor} strokeWidth={isOfficial ? 2.2 : 1.9} />
       </Animated.View>
-      <Text style={[styles.label, isOfficial && styles.officialLabel]}>{label}</Text>
+      <Text style={[styles.label, labelToneStyle]}>{label}</Text>
     </Animated.View>
   );
 }
@@ -86,19 +122,21 @@ const styles = StyleSheet.create({
   badge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 2,
+    gap: 4,
     flexShrink: 0,
     backgroundColor: '#FFF2D7',
-    borderRadius: 6,
-    paddingHorizontal: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(180, 118, 28, 0.24)',
+    borderRadius: 8,
+    paddingHorizontal: 8,
     paddingVertical: 2,
   },
-  label: { fontSize: 10, fontWeight: '800', color: '#79501B' },
+  label: { fontSize: 12, lineHeight: 16, fontWeight: '700', color: '#79501B' },
   officialBadge: {
     backgroundColor: '#FEF3C7',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: '#D97706',
-    paddingHorizontal: 6,
+    paddingHorizontal: 8,
   },
   officialLabel: { color: '#92400E', letterSpacing: 0.2 },
 });

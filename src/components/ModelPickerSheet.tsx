@@ -13,15 +13,11 @@ import type {
   FetchAvailableModelsResult,
   ModelCatalogChannel,
 } from '../infrastructure/ai/modelCatalog';
+import { resolveTouchHitSlop } from '../theme/tokens';
 import { CheckIcon, RefreshIcon, SearchIcon } from './Icons';
 import { SheetModal } from './ScreenShell';
+import { useAppTheme } from './useAppTheme';
 
-const PINE_GREEN = '#1E5A43';
-const PINE_SOFT = '#E8F2ED';
-const DAWN_ORANGE = '#C9602E';
-const DAWN_SOFT = '#FBF0E8';
-const INK = '#1F2622';
-const MUTED = '#6E7872';
 const MONO_FONT =
   Platform.OS === 'web'
     ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
@@ -49,6 +45,17 @@ export function ModelPickerSheet({
   onLoadModels,
   onApplyModel,
 }: ModelPickerSheetProps): React.JSX.Element | null {
+  const { palette, isDark } = useAppTheme();
+  const primaryBg = isDark ? '#18755A' : palette.pine;
+  const errorColor = isDark ? '#FF9A85' : '#9F2F1F';
+  const cardLiftProps = Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as object) : null;
+  const glassShadow = Platform.OS === 'web'
+    ? ({
+        boxShadow: isDark
+          ? '0 10px 26px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+          : '0 4px 16px rgba(25, 74, 59, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.86)',
+      } as object)
+    : null;
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
   const [models, setModels] = useState<AvailableModelItem[]>([]);
@@ -195,11 +202,11 @@ export function ModelPickerSheet({
   const footer = (
     <View style={styles.footerWrap}>
       {applyError ? (
-        <Text style={styles.applyErrorText}>{applyError}</Text>
+        <Text style={[styles.applyErrorText, { color: errorColor }]}>{applyError}</Text>
       ) : null}
       <View style={styles.footerMetaRow}>
-        <Text style={styles.footerMetaLabel}>已选模型</Text>
-        <Text style={styles.footerMetaValue} numberOfLines={1} ellipsizeMode="middle">
+        <Text style={[styles.footerMetaLabel, { color: palette.muted }]}>已选模型</Text>
+        <Text style={[styles.footerMetaValue, { color: palette.ink }]} numberOfLines={1} ellipsizeMode="middle">
           {selectedId.trim() || '请选择上方列表中的模型'}
         </Text>
       </View>
@@ -209,6 +216,11 @@ export function ModelPickerSheet({
         onPress={() => void handleConfirm()}
         style={({ pressed }) => [
           styles.primaryBtn,
+          {
+            backgroundColor: primaryBg,
+            borderColor: isDark ? palette.pineBorder : 'transparent',
+            borderWidth: isDark ? 1 : 0,
+          },
           !canConfirm && styles.btnDisabled,
           pressed && canConfirm && { opacity: 0.88 },
         ]}
@@ -239,26 +251,32 @@ export function ModelPickerSheet({
       <View style={styles.body}>
         {/* 搜索栏 + 重新获取 */}
         <View style={styles.toolbarRow}>
-          <View style={styles.searchBox}>
-            <SearchIcon size={14} color="#7D8781" />
+          <View style={[
+            styles.searchBox,
+            {
+              backgroundColor: isDark ? 'rgba(14, 18, 26, 0.86)' : palette.surfaceSubtle,
+              borderColor: palette.hairlineStrong,
+            },
+          ]}>
+            <SearchIcon size={15} color={palette.muted} />
             <TextInput
               value={searchQuery}
               onChangeText={setSearchQuery}
               placeholder="搜索模型 ID 或名称…"
-              placeholderTextColor="#9AA29C"
+              placeholderTextColor={palette.subtle}
               autoCapitalize="none"
               autoCorrect={false}
               accessibilityLabel="搜索可用模型"
-              style={styles.searchInput}
+              style={[styles.searchInput, { color: palette.ink }]}
             />
             {searchQuery.length > 0 ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="清空搜索"
                 onPress={() => setSearchQuery('')}
-                hitSlop={6}
+                hitSlop={resolveTouchHitSlop(24)}
               >
-                <Text style={styles.clearSearchText}>✕</Text>
+                <Text style={[styles.clearSearchText, { color: palette.muted }]}>✕</Text>
               </Pressable>
             ) : null}
           </View>
@@ -269,12 +287,16 @@ export function ModelPickerSheet({
             onPress={() => void fetchList()}
             style={({ pressed }) => [
               styles.refreshBtn,
+              {
+                backgroundColor: palette.pineSoft,
+                borderColor: palette.pineBorder,
+              },
               (loading || applying) && styles.btnDisabled,
               pressed && { opacity: 0.78 },
             ]}
           >
-            <RefreshIcon size={13} color={PINE_GREEN} />
-            <Text style={styles.refreshBtnText}>
+            <RefreshIcon size={14} color={palette.pine} />
+            <Text style={[styles.refreshBtnText, { color: palette.pine }]}>
               {loading ? '获取中' : '刷新'}
             </Text>
           </Pressable>
@@ -289,13 +311,18 @@ export function ModelPickerSheet({
               onPress={() => setFilterMode('recommended')}
               style={[
                 styles.filterChip,
-                filterMode === 'recommended' && styles.filterChipActive,
+                {
+                  backgroundColor: filterMode === 'recommended' ? primaryBg : palette.surfaceSubtle,
+                  borderColor: filterMode === 'recommended'
+                    ? (isDark ? palette.pineBorder : primaryBg)
+                    : palette.hairline,
+                },
               ]}
             >
               <Text
                 style={[
                   styles.filterChipText,
-                  filterMode === 'recommended' && styles.filterChipTextActive,
+                  { color: filterMode === 'recommended' ? '#FFFFFF' : palette.muted },
                 ]}
               >
                 {channel === 'voice' ? '推荐实时语音' : '推荐文字对话'} ({recommendedCount})
@@ -307,13 +334,18 @@ export function ModelPickerSheet({
               onPress={() => setFilterMode('all')}
               style={[
                 styles.filterChip,
-                filterMode === 'all' && styles.filterChipActive,
+                {
+                  backgroundColor: filterMode === 'all' ? primaryBg : palette.surfaceSubtle,
+                  borderColor: filterMode === 'all'
+                    ? (isDark ? palette.pineBorder : primaryBg)
+                    : palette.hairline,
+                },
               ]}
             >
               <Text
                 style={[
                   styles.filterChipText,
-                  filterMode === 'all' && styles.filterChipTextActive,
+                  { color: filterMode === 'all' ? '#FFFFFF' : palette.muted },
                 ]}
               >
                 全部模型 ({models.length})
@@ -324,32 +356,40 @@ export function ModelPickerSheet({
 
         {/* 加载 / 错误 / 列表 */}
         {loading ? (
-          <View style={styles.stateBox}>
-            <ActivityIndicator size="small" color={PINE_GREEN} />
-            <Text style={styles.stateTitle}>正在拉取当前密钥可用的模型…</Text>
-            <Text style={styles.stateSub}>仅查询模型清单，不会发送对话或隐私数据。</Text>
+          <View style={[styles.stateBox, { backgroundColor: palette.surfaceSubtle, borderColor: palette.hairline }]}>
+            <ActivityIndicator size="small" color={palette.pine} />
+            <Text style={[styles.stateTitle, { color: palette.ink }]}>正在拉取当前密钥可用的模型…</Text>
+            <Text style={[styles.stateSub, { color: palette.muted }]}>仅查询模型清单，不会发送对话或隐私数据。</Text>
           </View>
         ) : errorMessage ? (
-          <View style={styles.errorBox}>
-            <Text style={styles.errorTitle}>无法获取模型列表</Text>
-            <Text style={styles.errorText}>{errorMessage}</Text>
+          <View style={[
+            styles.errorBox,
+            {
+              backgroundColor: isDark ? 'rgba(255, 118, 92, 0.14)' : '#FFF5F2',
+              borderColor: isDark ? 'rgba(255, 138, 112, 0.34)' : 'rgba(171, 56, 39, 0.22)',
+            },
+          ]}>
+            <Text style={[styles.errorTitle, { color: errorColor }]}>无法获取模型列表</Text>
+            <Text style={[styles.errorText, { color: isDark ? palette.ink : '#7E2E22' }]}>{errorMessage}</Text>
             <Pressable
               accessibilityRole="button"
+              hitSlop={resolveTouchHitSlop(36)}
               onPress={() => void fetchList()}
               style={({ pressed }) => [
                 styles.retryBtn,
+                { backgroundColor: palette.surfaceTranslucent, borderColor: palette.pineBorder },
                 pressed && { opacity: 0.8 },
               ]}
             >
-              <Text style={styles.retryBtnText}>重新尝试</Text>
+              <Text style={[styles.retryBtnText, { color: palette.pine }]}>重新尝试</Text>
             </Pressable>
           </View>
         ) : filteredModels.length === 0 ? (
-          <View style={styles.stateBox}>
-            <Text style={styles.stateTitle}>
+          <View style={[styles.stateBox, { backgroundColor: palette.surfaceSubtle, borderColor: palette.hairline }]}>
+            <Text style={[styles.stateTitle, { color: palette.ink }]}>
               {models.length === 0 ? '未返回可用模型' : '没有匹配的模型'}
             </Text>
-            <Text style={styles.stateSub}>
+            <Text style={[styles.stateSub, { color: palette.muted }]}>
               {models.length === 0
                 ? '该服务可能不支持列出模型，你仍可在输入框中手动填写。'
                 : '试试清空关键词，或切换到「全部模型」查看。'}
@@ -357,10 +397,11 @@ export function ModelPickerSheet({
             {showFilterTabs && filterMode === 'recommended' ? (
               <Pressable
                 accessibilityRole="button"
+                hitSlop={resolveTouchHitSlop(36)}
                 onPress={() => setFilterMode('all')}
-                style={styles.retryBtn}
+                style={[styles.retryBtn, { backgroundColor: palette.surfaceTranslucent, borderColor: palette.pineBorder }]}
               >
-                <Text style={styles.retryBtnText}>查看全部 {models.length} 个模型</Text>
+                <Text style={[styles.retryBtnText, { color: palette.pine }]}>查看全部 {models.length} 个模型</Text>
               </Pressable>
             ) : null}
           </View>
@@ -380,6 +421,7 @@ export function ModelPickerSheet({
               return (
                 <Pressable
                   key={item.id}
+                  {...cardLiftProps}
                   accessibilityRole="button"
                   accessibilityState={{ selected: isSelected }}
                   onPress={() => {
@@ -388,17 +430,22 @@ export function ModelPickerSheet({
                   }}
                   style={({ pressed }) => [
                     styles.modelCard,
-                    isSelected && styles.modelCardSelected,
+                    {
+                      backgroundColor: isSelected ? palette.pineSoft : palette.surfaceTranslucent,
+                      borderColor: isSelected ? palette.pine : palette.hairline,
+                      borderWidth: isSelected ? 1.5 : 1,
+                    },
+                    glassShadow,
                     pressed && { opacity: 0.86 },
                   ]}
                 >
                   <View style={styles.modelTopRow}>
                     <View style={styles.modelIdWrap}>
-                      <Text style={styles.modelIdText} numberOfLines={2}>
+                      <Text style={[styles.modelIdText, { color: palette.ink }]} numberOfLines={2}>
                         {item.id}
                       </Text>
                       {showDisplayName ? (
-                        <Text style={styles.modelDisplayName} numberOfLines={1}>
+                        <Text style={[styles.modelDisplayName, { color: palette.muted }]} numberOfLines={1}>
                           {item.displayName}
                         </Text>
                       ) : null}
@@ -406,7 +453,8 @@ export function ModelPickerSheet({
                     <View
                       style={[
                         styles.radioCircle,
-                        isSelected && styles.radioCircleSelected,
+                        { borderColor: isSelected ? primaryBg : palette.hairlineStrong },
+                        isSelected && { backgroundColor: primaryBg },
                       ]}
                     >
                       {isSelected ? <CheckIcon size={12} color="#FFFFFF" /> : null}
@@ -414,43 +462,43 @@ export function ModelPickerSheet({
                   </View>
 
                   {showDescription ? (
-                    <Text style={styles.modelDesc} numberOfLines={2}>
+                    <Text style={[styles.modelDesc, { color: palette.muted }]} numberOfLines={2}>
                       {item.description}
                     </Text>
                   ) : null}
 
                   <View style={styles.tagRow}>
                     {isCurrent ? (
-                      <View style={[styles.tagPill, styles.tagCurrent]}>
-                        <Text style={[styles.tagText, styles.tagCurrentText]}>
+                      <View style={[styles.tagPill, { backgroundColor: primaryBg }]}>
+                        <Text style={[styles.tagText, { color: '#FFFFFF' }]}>
                           当前使用
                         </Text>
                       </View>
                     ) : null}
                     {item.supportsLive ? (
-                      <View style={[styles.tagPill, styles.tagLive]}>
-                        <Text style={[styles.tagText, styles.tagLiveText]}>
+                      <View style={[styles.tagPill, { backgroundColor: palette.pineSoft }]}>
+                        <Text style={[styles.tagText, { color: palette.pine }]}>
                           实时语音
                         </Text>
                       </View>
                     ) : null}
                     {item.supportsChat ? (
-                      <View style={[styles.tagPill, styles.tagChat]}>
-                        <Text style={[styles.tagText, styles.tagChatText]}>
+                      <View style={[styles.tagPill, { backgroundColor: palette.surfaceSubtle }]}>
+                        <Text style={[styles.tagText, { color: palette.muted }]}>
                           文字对话
                         </Text>
                       </View>
                     ) : null}
                     {item.supportsTts ? (
-                      <View style={[styles.tagPill, styles.tagTts]}>
-                        <Text style={[styles.tagText, styles.tagTtsText]}>
+                      <View style={[styles.tagPill, { backgroundColor: palette.warmSoft }]}>
+                        <Text style={[styles.tagText, { color: palette.warm }]}>
                           语音朗读
                         </Text>
                       </View>
                     ) : null}
                     {item.ownedBy && item.ownedBy !== 'Google' ? (
-                      <View style={[styles.tagPill, styles.tagChat]}>
-                        <Text style={[styles.tagText, styles.tagChatText]}>
+                      <View style={[styles.tagPill, { backgroundColor: palette.surfaceSubtle }]}>
+                        <Text style={[styles.tagText, { color: palette.muted }]}>
                           {item.ownedBy}
                         </Text>
                       </View>
@@ -469,7 +517,7 @@ export function ModelPickerSheet({
 const styles = StyleSheet.create({
   body: {
     gap: 12,
-    paddingBottom: 6,
+    paddingBottom: 8,
   },
   toolbarRow: {
     flexDirection: 'row',
@@ -480,40 +528,35 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
-    backgroundColor: '#FAF8F4',
+    gap: 8,
     borderWidth: 1,
-    borderColor: 'rgba(31, 38, 34, 0.11)',
-    borderRadius: 12,
-    paddingHorizontal: 10,
-    minHeight: 38,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    minHeight: 44,
   },
   searchInput: {
     flex: 1,
-    fontSize: 13,
-    color: INK,
-    paddingVertical: 7,
+    fontSize: 14,
+    paddingVertical: 8,
     ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null),
   },
   clearSearchText: {
-    fontSize: 12,
-    color: MUTED,
+    fontSize: 13,
     paddingHorizontal: 4,
   },
   refreshBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    backgroundColor: PINE_SOFT,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    minHeight: 38,
+    gap: 6,
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    minHeight: 44,
     justifyContent: 'center',
   },
   refreshBtnText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '700',
-    color: PINE_GREEN,
   },
   filterRow: {
     flexDirection: 'row',
@@ -521,96 +564,71 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   filterChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    minHeight: 40,
+    justifyContent: 'center',
     borderRadius: 999,
-    backgroundColor: '#F3EFE8',
     borderWidth: 1,
-    borderColor: 'rgba(31, 38, 34, 0.08)',
-  },
-  filterChipActive: {
-    backgroundColor: PINE_GREEN,
-    borderColor: PINE_GREEN,
   },
   filterChipText: {
     fontSize: 12,
     fontWeight: '600',
-    color: '#4F5A54',
-  },
-  filterChipTextActive: {
-    color: '#FFFFFF',
   },
   stateBox: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 30,
+    paddingVertical: 32,
     paddingHorizontal: 16,
     gap: 8,
-    backgroundColor: '#FAF8F4',
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: 'rgba(31, 38, 34, 0.06)',
   },
   stateTitle: {
     fontSize: 14,
     fontWeight: '700',
-    color: INK,
   },
   stateSub: {
-    fontSize: 12.5,
-    color: MUTED,
+    fontSize: 13,
     textAlign: 'center',
-    lineHeight: 18,
+    lineHeight: 19,
   },
   errorBox: {
-    padding: 14,
-    borderRadius: 14,
-    backgroundColor: '#FFF5F2',
+    padding: 16,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: 'rgba(171, 56, 39, 0.2)',
     gap: 8,
   },
   errorTitle: {
-    fontSize: 13.5,
+    fontSize: 14,
     fontWeight: '700',
-    color: '#9F2F1F',
   },
   errorText: {
-    fontSize: 12.5,
-    color: '#7E2E22',
-    lineHeight: 18,
+    fontSize: 13,
+    lineHeight: 19,
   },
   retryBtn: {
     alignSelf: 'flex-start',
-    backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: 'rgba(30, 90, 67, 0.22)',
     borderRadius: 999,
-    paddingHorizontal: 13,
-    paddingVertical: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    minHeight: 38,
+    justifyContent: 'center',
     marginTop: 2,
   },
   retryBtnText: {
     fontSize: 12,
     fontWeight: '700',
-    color: PINE_GREEN,
   },
   list: {
-    gap: 8,
+    gap: 10,
   },
   modelCard: {
-    backgroundColor: '#FFFEFC',
-    borderWidth: 1,
-    borderColor: 'rgba(31, 38, 34, 0.1)',
-    borderRadius: 14,
-    paddingHorizontal: 13,
-    paddingVertical: 11,
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
     gap: 6,
-  },
-  modelCardSelected: {
-    borderColor: PINE_GREEN,
-    borderWidth: 1.5,
-    backgroundColor: '#F4FAF7',
   },
   modelTopRow: {
     flexDirection: 'row',
@@ -626,30 +644,22 @@ const styles = StyleSheet.create({
     fontFamily: MONO_FONT,
     fontSize: 13,
     fontWeight: '700',
-    color: INK,
   },
   modelDisplayName: {
     fontSize: 12,
-    color: MUTED,
   },
   modelDesc: {
-    fontSize: 11.5,
-    color: '#7A837E',
-    lineHeight: 16,
+    fontSize: 12,
+    lineHeight: 18,
   },
   radioCircle: {
     width: 22,
     height: 22,
     borderRadius: 11,
     borderWidth: 1.5,
-    borderColor: 'rgba(31, 38, 34, 0.2)',
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 1,
-  },
-  radioCircleSelected: {
-    backgroundColor: PINE_GREEN,
-    borderColor: PINE_GREEN,
   },
   tagRow: {
     flexDirection: 'row',
@@ -658,44 +668,20 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   tagPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 2.5,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
     borderRadius: 999,
   },
   tagText: {
-    fontSize: 10.5,
+    fontSize: 12,
     fontWeight: '700',
-  },
-  tagCurrent: {
-    backgroundColor: '#1E5A43',
-  },
-  tagCurrentText: {
-    color: '#FFFFFF',
-  },
-  tagLive: {
-    backgroundColor: PINE_SOFT,
-  },
-  tagLiveText: {
-    color: PINE_GREEN,
-  },
-  tagChat: {
-    backgroundColor: '#F0EDE7',
-  },
-  tagChatText: {
-    color: '#5A645E',
-  },
-  tagTts: {
-    backgroundColor: DAWN_SOFT,
-  },
-  tagTtsText: {
-    color: DAWN_ORANGE,
   },
   footerWrap: {
     gap: 8,
   },
   applyErrorText: {
     fontSize: 12,
-    color: '#A73A25',
+    fontWeight: '600',
   },
   footerMetaRow: {
     flexDirection: 'row',
@@ -705,7 +691,6 @@ const styles = StyleSheet.create({
   },
   footerMetaLabel: {
     fontSize: 12,
-    color: MUTED,
     fontWeight: '600',
   },
   footerMetaValue: {
@@ -714,18 +699,16 @@ const styles = StyleSheet.create({
     fontFamily: MONO_FONT,
     fontSize: 12,
     fontWeight: '700',
-    color: INK,
   },
   primaryBtn: {
-    minHeight: 44,
-    borderRadius: 14,
-    backgroundColor: PINE_GREEN,
+    minHeight: 48,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 16,
   },
   primaryBtnText: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '700',
     color: '#FFFFFF',
   },

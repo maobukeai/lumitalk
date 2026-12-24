@@ -18,6 +18,8 @@ interface DesktopProgressEvent {
   totalBytes?: number;
   percent?: number | null;
   fileName?: string;
+  speedBps?: number | null;
+  sourceLabel?: string | null;
 }
 
 const PROGRESS_EVENT_NAME = 'updater://progress';
@@ -74,6 +76,8 @@ export async function downloadDesktopWindowsInstaller(params: {
         bytesWritten: evt.bytesWritten,
         totalBytes,
         percent,
+        speedBps: typeof evt.speedBps === 'number' ? evt.speedBps : null,
+        sourceLabel: typeof evt.sourceLabel === 'string' ? evt.sourceLabel : null,
       });
     }
   );
@@ -86,6 +90,7 @@ export async function downloadDesktopWindowsInstaller(params: {
         checksumUrl: params.checksumAsset?.downloadUrl ?? null,
         expectedSize:
           params.asset.sizeBytes > 0 ? Math.round(params.asset.sizeBytes) : null,
+        expectedSha256: params.asset.sha256 ?? null,
       }
     );
     return { status: 'downloaded', installer };

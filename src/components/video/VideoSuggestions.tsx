@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
+import { resolveTouchHitSlop } from '../../theme/tokens';
 import { RefreshIcon } from '../Icons';
 import { VideoPosterCover, type VideoItemLike } from './VideoPosterCard';
 import { getVideoFrostedCardStyle, useVideoGlassTokens } from './videoFrostedTheme';
@@ -60,6 +61,7 @@ export function VideoSuggestions<T extends VideoItemLike>({
   }
 
   const webGrainProps = Platform.OS === 'web' ? ({ dataSet: { videoFrostedGrain: '1' } } as object) : {};
+  const webCardLiftProps = Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>) : {};
 
   return (
     <View
@@ -82,6 +84,7 @@ export function VideoSuggestions<T extends VideoItemLike>({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="换一批推荐"
+            hitSlop={resolveTouchHitSlop(36)}
             style={({ pressed }) => [styles.refresh, pressed && styles.pressed]}
             onPress={() => setPage((previous) => previous + 1)}
           >
@@ -111,12 +114,20 @@ export function VideoSuggestions<T extends VideoItemLike>({
                   accessibilityLabel={
                     '播放推荐影片 ' + item.title + (item.rating === 'adult' ? '，18+' : '')
                   }
+                  {...webCardLiftProps}
                   style={({ pressed }) => [
                     styles.itemCard,
                     {
                       backgroundColor: glass.cardBg,
                       borderColor: glass.border,
                     },
+                    Platform.OS === 'web'
+                      ? ({
+                          boxShadow: glass.isDark
+                            ? `0 8px 20px rgba(0, 0, 0, 0.30), inset 0 1px 0 ${glass.specular}`
+                            : `0 4px 14px rgba(18, 34, 27, 0.05), inset 0 1px 0 ${glass.specular}`,
+                        } as unknown as ViewStyle)
+                      : null,
                     pressed && styles.pressed,
                   ]}
                 >
@@ -128,7 +139,7 @@ export function VideoSuggestions<T extends VideoItemLike>({
                       remarks={item.remarks}
                       width={posterWidth}
                       height={posterHeight}
-                      borderRadius={11}
+                      borderRadius={12}
                       compact
                     />
                   </View>
@@ -155,7 +166,7 @@ const styles = StyleSheet.create({
     position: 'relative',
     borderRadius: 20,
     borderWidth: 1,
-    padding: 14,
+    padding: 16,
     gap: 12,
     overflow: 'hidden',
     width: '100%',
@@ -175,14 +186,15 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
-  title: { fontSize: 14.5, fontWeight: '800', flexShrink: 0 },
+  title: { fontSize: 15, fontWeight: '800', flexShrink: 0 },
   subtitle: { fontSize: 12, flexShrink: 1 },
   refresh: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    minHeight: 30,
-    paddingHorizontal: 6,
+    minHeight: 36,
+    paddingHorizontal: 8,
+    borderRadius: 999,
     flexShrink: 0,
   },
   action: { fontSize: 12, fontWeight: '700' },
@@ -200,9 +212,9 @@ const styles = StyleSheet.create({
   itemCard: {
     flex: 1,
     minWidth: 0,
-    borderRadius: 15,
+    borderRadius: 16,
     borderWidth: 1,
-    padding: 6,
+    padding: 8,
     overflow: 'hidden',
   },
   itemSpacer: {
@@ -213,9 +225,9 @@ const styles = StyleSheet.create({
     width: '100%',
     alignItems: 'center',
     overflow: 'hidden',
-    borderRadius: 11,
+    borderRadius: 12,
   },
-  name: { marginTop: 7, paddingHorizontal: 2, fontSize: 12.5, fontWeight: '700' },
-  meta: { marginTop: 2, paddingHorizontal: 2, paddingBottom: 2, fontSize: 11 },
+  name: { marginTop: 8, paddingHorizontal: 2, fontSize: 13, lineHeight: 18, fontWeight: '700' },
+  meta: { marginTop: 2, paddingHorizontal: 2, paddingBottom: 2, fontSize: 12, lineHeight: 16 },
   pressed: { opacity: 0.72 },
 });

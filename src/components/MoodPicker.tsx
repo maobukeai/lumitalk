@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -8,7 +9,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import type { MoodScore } from '../domain/types';
-import { colors } from '../theme/tokens';
+import { resolveTouchHitSlop } from '../theme/tokens';
 import {
   CheckIcon,
   ChevronIcon,
@@ -16,6 +17,7 @@ import {
   WarmFlameIcon,
 } from './Icons';
 import { PaperCard, useResponsiveLayout } from './ScreenShell';
+import { useAppTheme } from './useAppTheme';
 
 export interface MoodPickerDay {
   /** 如 '周一' 或 '今天' */
@@ -92,143 +94,167 @@ export function MoodPicker({
   style,
 }: MoodPickerProps): React.JSX.Element {
   const { isWide } = useResponsiveLayout();
+  const { palette, isDark } = useAppTheme();
+  const webCardLiftAttr =
+    Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>) : {};
   const resolvedDays =
     weekDays && weekDays.length > 0
       ? weekDays
       : buildDefaultWeekDays(streak, referenceDate ?? new Date());
 
   return (
-    <PaperCard style={[styles.panel, style]}>
-      {/* 顶部连胜标题与成长记录入口 */}
-      <View style={styles.streakHeader}>
-        <View style={styles.streakTitleRow}>
-          <WarmFlameIcon size={isWide ? 24 : 21} />
-          <Text style={[styles.streakLabel, isWide && styles.streakLabelWide]}>
-            连续打卡
-          </Text>
-          <Text style={[styles.streakNumber, isWide && styles.streakNumberWide]}>
-            {Math.max(0, Math.floor(streak))}
-          </Text>
-          <Text style={[styles.streakLabel, isWide && styles.streakLabelWide]}>
-            天
-          </Text>
+    <View {...webCardLiftAttr}>
+      <PaperCard
+        style={[
+          styles.panel,
+          { borderColor: isDark ? palette.hairlineStrong : '#EDE8DF' },
+          style,
+        ]}
+      >
+        {/* 顶部连胜标题与成长记录入口 */}
+        <View style={styles.streakHeader}>
+          <View style={styles.streakTitleRow}>
+            <WarmFlameIcon size={isWide ? 24 : 21} />
+            <Text style={[styles.streakLabel, isWide && styles.streakLabelWide, { color: palette.ink }]}>
+              连续打卡
+            </Text>
+            <Text style={[styles.streakNumber, isWide && styles.streakNumberWide, { color: isDark ? palette.warm : '#CC5E1A' }]}>
+              {Math.max(0, Math.floor(streak))}
+            </Text>
+            <Text style={[styles.streakLabel, isWide && styles.streakLabelWide, { color: palette.ink }]}>
+              天
+            </Text>
+          </View>
+
+          {onHistoryPress ? (
+            <Pressable
+              onPress={onHistoryPress}
+              hitSlop={resolveTouchHitSlop(32)}
+              accessibilityRole="button"
+              accessibilityLabel={historyLabel}
+              style={({ pressed }) => [
+                styles.historyLink,
+                pressed && styles.historyLinkPressed,
+              ]}
+            >
+              <Text style={[styles.historyText, { color: palette.muted }]}>{historyLabel}</Text>
+              <ChevronIcon size={15} color={palette.muted} />
+            </Pressable>
+          ) : null}
         </View>
 
-        {onHistoryPress ? (
-          <Pressable
-            onPress={onHistoryPress}
-            accessibilityRole="button"
-            accessibilityLabel={historyLabel}
-            style={({ pressed }) => [
-              styles.historyLink,
-              pressed && styles.historyLinkPressed,
-            ]}
-          >
-            <Text style={styles.historyText}>{historyLabel}</Text>
-            <ChevronIcon size={15} color="#766E65" />
-          </Pressable>
-        ) : null}
-      </View>
-
-      {/* 7 天打卡节奏条 */}
-      <View style={styles.weekGrid} accessibilityLabel="最近七天打卡">
-        {resolvedDays.map((day, idx) => {
-          const isToday = Boolean(day.isToday);
-          return (
-            <View key={`${day.label}-${idx}`} style={styles.dayCell}>
-              <Text
-                style={[styles.dayLabel, isToday && styles.dayLabelToday]}
-                numberOfLines={1}
-              >
-                {day.label}
-              </Text>
-              <View
-                style={[
-                  styles.dayBadgeOuter,
-                  isToday && styles.dayBadgeTodayRing,
-                ]}
-              >
-                <View
-                  style={[
-                    styles.dayBadge,
-                    day.checked ? styles.dayBadgeChecked : styles.dayBadgeIdle,
-                    isToday && styles.dayBadgeToday,
-                  ]}
-                >
-                  {day.checked ? (
-                    <CheckIcon
-                      size={13}
-                      color={isToday ? '#FFFFFF' : '#D9752E'}
-                      strokeWidth={2.5}
-                    />
-                  ) : (
-                    <Text
-                      style={[
-                        styles.dayNumberText,
-                        isToday && styles.dayNumberToday,
-                      ]}
-                    >
-                      {day.dayNumber}
-                    </Text>
-                  )}
-                </View>
-              </View>
-            </View>
-          );
-        })}
-      </View>
-
-      {/* 5 档柔彩手绘情绪选择器 */}
-      <View style={styles.feelingSection}>
-        <Text style={[styles.feelingTitle, isWide && styles.feelingTitleWide]}>
-          {promptTitle}
-        </Text>
-        <View style={styles.moodsRow} accessibilityLabel="记录心情">
-          {MOOD_OPTIONS.map((item) => {
-            const isSelected = selectedMood === item.value;
+        {/* 7 天打卡节奏条 */}
+        <View style={styles.weekGrid} accessibilityLabel="最近七天打卡">
+          {resolvedDays.map((day, idx) => {
+            const isToday = Boolean(day.isToday);
             return (
-              <Pressable
-                key={item.value}
-                onPress={() => onSelectMood(item.value)}
-                accessibilityRole="button"
-                accessibilityLabel={`心情：${item.label}`}
-                accessibilityState={{ selected: isSelected }}
-                style={({ pressed }) => [
-                  styles.moodItem,
-                  pressed && styles.moodItemPressed,
-                ]}
-              >
-                <View
-                  style={[
-                    styles.moodRing,
-                    isWide && styles.moodRingWide,
-                    isSelected && styles.moodRingSelected,
-                  ]}
-                >
-                  <MoodFaceIcon level={item.value} size={isWide ? 40 : 36} />
-                </View>
+              <View key={`${day.label}-${idx}`} style={styles.dayCell}>
                 <Text
                   style={[
-                    styles.moodLabel,
-                    isWide && styles.moodLabelWide,
-                    isSelected && styles.moodLabelSelected,
+                    styles.dayLabel,
+                    { color: palette.muted },
+                    isToday && { color: isDark ? palette.warm : '#B95518', fontWeight: '600' },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {day.label}
+                </Text>
+                <View
+                  style={[
+                    styles.dayBadgeOuter,
+                    isToday && { backgroundColor: isDark ? palette.warmSoft : '#FFF1DF' },
                   ]}
                 >
-                  {item.label}
-                </Text>
-              </Pressable>
+                  <View
+                    style={[
+                      styles.dayBadge,
+                      day.checked
+                        ? { backgroundColor: isDark ? palette.warmSoft : '#FFF1DF' }
+                        : { backgroundColor: palette.surfaceSubtle },
+                      isToday && { backgroundColor: isDark ? palette.warm : '#ED843C' },
+                    ]}
+                  >
+                    {day.checked ? (
+                      <CheckIcon
+                        size={13}
+                        color={isToday ? '#FFFFFF' : isDark ? palette.warm : '#D9752E'}
+                        strokeWidth={2.5}
+                      />
+                    ) : (
+                      <Text
+                        style={[
+                          styles.dayNumberText,
+                          { color: palette.muted },
+                          isToday && styles.dayNumberToday,
+                        ]}
+                      >
+                        {day.dayNumber}
+                      </Text>
+                    )}
+                  </View>
+                </View>
+              </View>
             );
           })}
         </View>
-      </View>
-    </PaperCard>
+
+        {/* 5 档柔彩手绘情绪选择器 */}
+        <View style={[styles.feelingSection, { borderTopColor: isDark ? palette.hairline : '#EFECE4' }]}>
+          <Text style={[styles.feelingTitle, isWide && styles.feelingTitleWide, { color: palette.ink }]}>
+            {promptTitle}
+          </Text>
+          <View style={styles.moodsRow} accessibilityLabel="记录心情">
+            {MOOD_OPTIONS.map((item) => {
+              const isSelected = selectedMood === item.value;
+              return (
+                <Pressable
+                  key={item.value}
+                  onPress={() => onSelectMood(item.value)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`心情：${item.label}`}
+                  accessibilityState={{ selected: isSelected }}
+                  style={({ pressed }) => [
+                    styles.moodItem,
+                    pressed && styles.moodItemPressed,
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.moodRing,
+                      isWide && styles.moodRingWide,
+                      isSelected && {
+                        borderColor: isDark ? palette.warm : '#F59643',
+                        backgroundColor: isDark ? palette.warmSoft : '#FFF8EF',
+                      },
+                    ]}
+                  >
+                    <MoodFaceIcon level={item.value} size={isWide ? 40 : 36} />
+                  </View>
+                  <Text
+                    style={[
+                      styles.moodLabel,
+                      isWide && styles.moodLabelWide,
+                      { color: palette.muted },
+                      isSelected && {
+                        color: isDark ? palette.warm : '#B55315',
+                        fontWeight: '600',
+                      },
+                    ]}
+                  >
+                    {item.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      </PaperCard>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  panel: {
-    borderColor: '#EDE8DF',
-  },
+  panel: {},
   streakHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -238,12 +264,11 @@ const styles = StyleSheet.create({
   streakTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 6,
   },
   streakLabel: {
     fontSize: 16,
     fontWeight: '600',
-    color: colors.text.primary,
   },
   streakLabelWide: {
     fontSize: 18,
@@ -251,7 +276,6 @@ const styles = StyleSheet.create({
   streakNumber: {
     fontSize: 21,
     fontWeight: '700',
-    color: '#CC5E1A',
     fontVariant: ['tabular-nums'],
     marginHorizontal: 1,
   },
@@ -270,13 +294,12 @@ const styles = StyleSheet.create({
   },
   historyText: {
     fontSize: 12.5,
-    color: '#766E65',
     fontWeight: '500',
   },
   weekGrid: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    marginTop: 14,
+    marginTop: 16,
     marginBottom: 16,
   },
   dayCell: {
@@ -285,40 +308,22 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   dayLabel: {
-    fontSize: 11,
-    color: '#796F65',
-  },
-  dayLabelToday: {
-    color: '#B95518',
-    fontWeight: '600',
+    fontSize: 12,
   },
   dayBadgeOuter: {
     padding: 3,
     borderRadius: 999,
   },
-  dayBadgeTodayRing: {
-    backgroundColor: '#FFF1DF',
-  },
   dayBadge: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  dayBadgeChecked: {
-    backgroundColor: '#FFF1DF',
-  },
-  dayBadgeIdle: {
-    backgroundColor: colors.bg.subtle,
-  },
-  dayBadgeToday: {
-    backgroundColor: '#ED843C',
-  },
   dayNumberText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '500',
-    color: colors.text.secondary,
     fontVariant: ['tabular-nums'],
   },
   dayNumberToday: {
@@ -326,14 +331,12 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   feelingSection: {
-    paddingTop: 15,
+    paddingTop: 16,
     borderTopWidth: 1,
-    borderTopColor: '#EFECE4',
   },
   feelingTitle: {
     fontSize: 14,
     fontWeight: '600',
-    color: colors.text.primary,
   },
   feelingTitleWide: {
     fontSize: 15.5,
@@ -346,8 +349,9 @@ const styles = StyleSheet.create({
   },
   moodItem: {
     flex: 1,
+    minHeight: 44,
     alignItems: 'center',
-    gap: 5,
+    gap: 6,
   },
   moodItemPressed: {
     transform: [{ scale: 0.94 }],
@@ -366,19 +370,10 @@ const styles = StyleSheet.create({
     height: 48,
     borderRadius: 24,
   },
-  moodRingSelected: {
-    borderColor: '#F59643',
-    backgroundColor: '#FFF8EF',
-  },
   moodLabel: {
     fontSize: 12,
-    color: '#796F65',
   },
   moodLabelWide: {
     fontSize: 13,
-  },
-  moodLabelSelected: {
-    color: '#B55315',
-    fontWeight: '600',
   },
 });

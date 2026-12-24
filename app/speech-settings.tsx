@@ -107,7 +107,7 @@ function VoiceMark({ voice, active = false }: { voice: string; active?: boolean 
             width: 2.5,
             backgroundColor: active
               ? isDark
-                ? '#0B1311'
+                ? '#081611'
                 : '#FFFFFF'
               : isDark
                 ? palette.pine
@@ -486,8 +486,9 @@ export default function SpeechSettingsScreen() {
         }
       : {}),
   };
-  const onPineInk = isDark ? '#0B1311' : '#FFFFFF';
-  const rowSelectedBg = isDark ? 'rgba(62, 207, 158, 0.12)' : '#F3FAF6';
+  const onPineInk = isDark ? '#081611' : '#FFFFFF';
+  const warmAccentInk = isDark ? palette.warm : '#B54A18';
+  const rowSelectedBg = isDark ? 'rgba(76, 224, 168, 0.12)' : '#F3FAF6';
 
   return (
     <ScreenShell maxWidthVariant="reading" style={{ backgroundColor: palette.canvas }}>
@@ -520,24 +521,24 @@ export default function SpeechSettingsScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={ready ? '查看语音模型设置' : '连接实时语音'}
-            hitSlop={resolveTouchHitSlop(34)}
+            hitSlop={resolveTouchHitSlop(36)}
             onPress={openVoiceSetup}
             style={({ pressed }) => [
               s.statusPill,
               ready
                 ? {
                     backgroundColor: palette.pineSoft,
-                    borderColor: isDark ? 'rgba(62, 207, 158, 0.28)' : 'rgba(16, 97, 76, 0.16)',
+                    borderColor: isDark ? palette.pineBorder : 'rgba(16, 97, 76, 0.16)',
                   }
                 : {
-                    backgroundColor: isDark ? 'rgba(244, 166, 102, 0.14)' : '#FDF5E7',
-                    borderColor: isDark ? 'rgba(244, 166, 102, 0.3)' : 'rgba(181, 131, 58, 0.22)',
+                    backgroundColor: isDark ? 'rgba(255, 138, 76, 0.15)' : '#FDF5E7',
+                    borderColor: isDark ? palette.warmBorder : 'rgba(181, 131, 58, 0.24)',
                   },
               pressed && s.pressed,
             ]}
           >
-            <View style={[s.statusDot, { backgroundColor: ready ? palette.pine : '#D49A48' }]} />
-            <Text style={[s.statusText, { color: ready ? palette.pine : isDark ? '#F6B97A' : '#8A5B1A' }]}>
+            <View style={[s.statusDot, { backgroundColor: ready ? palette.pine : isDark ? palette.warm : '#C27D22' }]} />
+            <Text style={[s.statusText, { color: ready ? palette.pine : isDark ? '#FFB878' : '#7C4B0C' }]}>
               {ready ? '已就绪' : '待连接'}
             </Text>
           </Pressable>
@@ -569,8 +570,16 @@ export default function SpeechSettingsScreen() {
                   当前音色 · {selectedKind}
                 </Text>
                 {!usesOpenAI && !isFeaturedVoice ? (
-                  <View style={[s.sourceChip, { backgroundColor: palette.warmSoft }]}>
-                    <Text style={[s.sourceChipText, { color: palette.warm }]}>
+                  <View
+                    style={[
+                      s.sourceChip,
+                      {
+                        backgroundColor: palette.warmSoft,
+                        borderColor: isDark ? palette.warmBorder : 'rgba(181, 74, 24, 0.18)',
+                      },
+                    ]}
+                  >
+                    <Text style={[s.sourceChipText, { color: warmAccentInk }]}>
                       {isClassicVoice ? '经典音色' : '在线库'}
                     </Text>
                   </View>
@@ -699,13 +708,13 @@ export default function SpeechSettingsScreen() {
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={previewing ? `停止试听 ${label}` : `试听 ${label}`}
-                    hitSlop={resolveTouchHitSlop(34)}
+                    hitSlop={resolveTouchHitSlop(36)}
                     onPress={() => previewOnlineVoice(id)}
                     style={({ pressed }) => [
                       s.inlinePlayBtn,
                       {
                         backgroundColor: palette.pineSoft,
-                        borderColor: isDark ? 'rgba(62, 207, 158, 0.25)' : 'rgba(16, 97, 76, 0.14)',
+                        borderColor: isDark ? palette.pineBorder : 'rgba(16, 97, 76, 0.16)',
                       },
                       previewing && { backgroundColor: palette.pine, borderColor: palette.pine },
                       pressed && s.pressed,
@@ -738,7 +747,7 @@ export default function SpeechSettingsScreen() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="打开官方在线音色库"
-              hitSlop={resolveTouchHitSlop(34)}
+              hitSlop={resolveTouchHitSlop(36)}
               onPress={() => {
                 stopPreview();
                 if (!ready) {
@@ -749,13 +758,16 @@ export default function SpeechSettingsScreen() {
               }}
               style={({ pressed }) => [
                 s.catalogChip,
-                { backgroundColor: palette.warmSoft },
+                {
+                  backgroundColor: palette.warmSoft,
+                  borderColor: isDark ? palette.warmBorder : 'rgba(181, 74, 24, 0.20)',
+                },
                 pressed && s.pressed,
               ]}
             >
-              <SparkIcon size={12} color={palette.warm} />
-              <Text style={[s.catalogChipText, { color: palette.warm }]}>在线音色库</Text>
-              <ChevronIcon size={12} color={palette.warm} />
+              <SparkIcon size={12} color={warmAccentInk} />
+              <Text style={[s.catalogChipText, { color: warmAccentInk }]}>在线音色库</Text>
+              <ChevronIcon size={12} color={warmAccentInk} />
             </Pressable>
           </View>
 
@@ -832,13 +844,13 @@ export default function SpeechSettingsScreen() {
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={`试听 ${id}`}
-                    hitSlop={resolveTouchHitSlop(34)}
+                    hitSlop={resolveTouchHitSlop(36)}
                     onPress={() => previewOnlineVoice(id)}
                     style={({ pressed }) => [
                       s.inlinePlayBtn,
                       {
                         backgroundColor: palette.pineSoft,
-                        borderColor: isDark ? 'rgba(62, 207, 158, 0.25)' : 'rgba(16, 97, 76, 0.14)',
+                        borderColor: isDark ? palette.pineBorder : 'rgba(16, 97, 76, 0.16)',
                       },
                       isRowPreviewActive && { backgroundColor: palette.pine, borderColor: palette.pine },
                       pressed && s.pressed,
@@ -880,7 +892,7 @@ export default function SpeechSettingsScreen() {
                     accessibilityRole="radio"
                     accessibilityLabel={`选择 ${id}`}
                     accessibilityState={{ checked: selected }}
-                    hitSlop={resolveTouchHitSlop(22)}
+                    hitSlop={resolveTouchHitSlop(20)}
                     onPress={() =>
                       update({
                         geminiLiveVoiceId: id,
@@ -891,7 +903,7 @@ export default function SpeechSettingsScreen() {
                       s.check,
                       {
                         backgroundColor: isDark ? 'transparent' : '#FFFFFF',
-                        borderColor: palette.hairline,
+                        borderColor: palette.hairlineStrong,
                       },
                       selected && {
                         backgroundColor: palette.pine,
@@ -928,7 +940,7 @@ export default function SpeechSettingsScreen() {
             ]}
           >
             <View style={s.catalogFooterLeft}>
-              <SparkIcon size={14} color={palette.warm} />
+              <SparkIcon size={14} color={warmAccentInk} />
               <Text style={[s.catalogFooterText, { color: palette.pine }]} numberOfLines={1}>
                 {customVoiceId && !isFeaturedVoice
                   ? `已选用在线库：${customVoiceId} · 点此继续挑选`
@@ -1000,7 +1012,7 @@ export default function SpeechSettingsScreen() {
                       style={[
                         s.rateSub,
                         { color: palette.muted },
-                        chosen && { color: isDark ? 'rgba(11, 19, 17, 0.84)' : 'rgba(255, 255, 255, 0.85)' },
+                        chosen && { color: isDark ? '#081611' : 'rgba(255, 255, 255, 0.90)' },
                       ]}
                     >
                       {opt.shortLabel}
@@ -1151,7 +1163,7 @@ const s = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    minHeight: 34,
+    minHeight: 36,
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
@@ -1199,6 +1211,8 @@ const s = StyleSheet.create({
   },
   sourceChip: {
     backgroundColor: 'rgba(194, 86, 36, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(181, 74, 24, 0.18)',
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 999,
@@ -1301,8 +1315,10 @@ const s = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    minHeight: 34,
+    minHeight: 36,
     backgroundColor: DAWN_SOFT,
+    borderWidth: 1,
+    borderColor: 'rgba(181, 74, 24, 0.20)',
     borderRadius: 999,
     paddingHorizontal: 12,
     paddingVertical: 6,
@@ -1354,8 +1370,8 @@ const s = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    minHeight: 34,
-    paddingHorizontal: 10,
+    minHeight: 36,
+    paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
     backgroundColor: GREEN_SOFT,
@@ -1372,6 +1388,7 @@ const s = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
+    minHeight: 44,
     paddingVertical: 11,
   },
   catalogFooterLeft: {
@@ -1425,6 +1442,7 @@ const s = StyleSheet.create({
     backgroundColor: '#FFFFFF',
   },
   settingRow: {
+    minHeight: 48,
     paddingVertical: 11,
   },
   divider: {
@@ -1453,7 +1471,7 @@ const s = StyleSheet.create({
   },
   ratePill: {
     flex: 1,
-    minHeight: 42,
+    minHeight: 44,
     borderRadius: 12,
     backgroundColor: '#F3F5F0',
     alignItems: 'center',
@@ -1472,6 +1490,7 @@ const s = StyleSheet.create({
     fontWeight: '600',
   },
   offlineToggle: {
+    minHeight: 48,
     paddingVertical: 12,
   },
   devices: {
@@ -1480,7 +1499,7 @@ const s = StyleSheet.create({
   },
   localRow: {
     paddingHorizontal: 12,
-    minHeight: 40,
+    minHeight: 44,
     borderRadius: 12,
   },
   localText: {
@@ -1489,7 +1508,7 @@ const s = StyleSheet.create({
     color: GREEN,
   },
   offlinePreviewBtn: {
-    minHeight: 40,
+    minHeight: 44,
     flexDirection: 'row',
     gap: 6,
     justifyContent: 'center',

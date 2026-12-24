@@ -28,7 +28,8 @@ import type {
   ImportantDateKind,
 } from '../../src/domain/types';
 import { useAppStore } from '../../src/state/useAppStore';
-import { colors, radius, typography } from '../../src/theme/tokens';
+import { useAppTheme } from '../../src/components/useAppTheme';
+import { colors, radius, typography, type AppSurfacePalette } from '../../src/theme/tokens';
 
 const NOTE_TYPE_META: Record<
   CareNoteType,
@@ -48,6 +49,8 @@ function formatDateBadge(item: ImportantDate): string {
 
 export default function CareDetailScreen(): React.JSX.Element {
   const router = useRouter();
+  const { palette, isDark } = useAppTheme();
+  const styles = useMemo(() => createStyles(palette, isDark), [palette, isDark]);
   const params = useLocalSearchParams<{ id?: string | string[] }>();
   const rawId = Array.isArray(params.id) ? params.id[0] : params.id;
 
@@ -521,7 +524,7 @@ export default function CareDetailScreen(): React.JSX.Element {
                 accessibilityLabel="日期名称" maxLength={100} value={newDateLabel}
                 onChangeText={setNewDateLabel}
                 placeholder="名称（如 生日）"
-                placeholderTextColor={colors.text.muted}
+                placeholderTextColor={palette.subtle}
                 style={[styles.textInput, styles.flex1]}
               />
               <TextInput
@@ -530,14 +533,14 @@ export default function CareDetailScreen(): React.JSX.Element {
                 placeholder={
                   newDateKind === 'annual' ? '12-18' : '2026-12-25'
                 }
-                placeholderTextColor={colors.text.muted}
+                placeholderTextColor={palette.subtle}
                 style={[styles.textInput, styles.flex1]}
               />
             </View>
 
             <GhostButton
               label="添加到列表"
-              icon={<PlusIcon size={14} color={colors.brand.primaryDeep} />}
+              icon={<PlusIcon size={14} color={isDark ? palette.warm : palette.warmDeep} />}
               onPress={handleAddImportantDate}
             />
           </View>
@@ -548,226 +551,233 @@ export default function CareDetailScreen(): React.JSX.Element {
   );
 }
 
-const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: colors.bg.canvas,
-  },
-  emptyCard: {
-    alignItems: 'center',
-    paddingVertical: 32,
-  },
-  emptyText: {
-    fontSize: 14,
-    color: colors.text.secondary,
-  },
-  profileCard: {
-    gap: 14,
-  },
-  detailGrid: {
-    gap: 10,
-  },
-  detailField: {
-    backgroundColor: colors.bg.canvas,
-    borderWidth: 1,
-    borderColor: colors.border.subtle,
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  detailFieldLabel: {
-    fontSize: 12,
-    color: colors.text.secondary,
-    marginBottom: 4,
-    fontWeight: '500',
-  },
-  detailFieldVal: {
-    fontSize: 14,
-    color: colors.text.primary,
-    lineHeight: 22,
-  },
-  datesHeadRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 6,
-  },
-  editInlineLink: {
-    fontSize: 12,
-    color: colors.brand.primaryDeep,
-    fontWeight: '600',
-  },
-  dateList: {
-    gap: 8,
-  },
-  dateRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  dateLabel: {
-    flex: 1,
-    fontSize: 13.5,
-    color: colors.text.primary,
-    fontWeight: '500',
-  },
-  advisorBtn: {
-    marginTop: 2,
-  },
-  rightStack: {
-    gap: 14,
-  },
-  noteComposerCard: {
-    gap: 10,
-  },
-  composerTitle: {
-    fontFamily: typography.fontFamily.serif,
-    fontSize: 16,
-    fontWeight: '600',
-    color: colors.text.primary,
-  },
-  chipWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
-    backgroundColor: colors.bg.surface,
-    borderWidth: 1,
-    borderColor: colors.border.subtle,
-  },
-  chipActive: {
-    backgroundColor: colors.text.primary,
-    borderColor: colors.text.primary,
-  },
-  chipText: {
-    fontSize: 12.5,
-    color: colors.text.secondary,
-    fontWeight: '500',
-  },
-  chipTextActive: {
-    color: colors.bg.canvas,
-  },
-  noteInput: {
-    minHeight: 88,
-    borderWidth: 1,
-    borderColor: colors.border.subtle,
-    backgroundColor: colors.bg.canvas,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 14,
-    lineHeight: 22,
-    color: colors.text.primary,
-  },
-  timelineHead: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
-    paddingHorizontal: 2,
-    marginTop: 4,
-  },
-  timelineTitle: {
-    fontFamily: typography.fontFamily.serif,
-    fontSize: 16,
-    fontWeight: '600',
-    color: colors.text.primary,
-  },
-  timelineCount: {
-    fontSize: 12.5,
-    color: colors.text.secondary,
-  },
-  timelineList: {
-    gap: 10,
-  },
-  timelineItem: {
-    gap: 6,
-  },
-  timelineMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  timelineDate: {
-    fontSize: 12,
-    color: colors.text.secondary,
-  },
-  timelineContent: {
-    fontSize: 14,
-    color: colors.text.primary,
-    lineHeight: 22,
-  },
-  emptyTimeline: {
-    alignItems: 'center',
-    paddingVertical: 22,
-  },
-  emptyTimelineText: {
-    fontSize: 13,
-    color: colors.text.secondary,
-  },
-  editError: { fontSize: 14, color:'#A93420', lineHeight:20, marginBottom:10 },
-  formField: {
-    marginBottom: 14,
-  },
-  formLabel: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: colors.text.secondary,
-    marginBottom: 6,
-  },
-  textInput: {
-    borderWidth: 1,
-    borderColor: colors.border.subtle,
-    backgroundColor: colors.bg.canvas,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 14,
-    color: colors.text.primary,
-  },
-  editDateRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border.subtle,
-  },
-  editDateText: {
-    fontSize: 13.5,
-    color: colors.text.primary,
-  },
-  removeDateLink: {
-    fontSize: 12.5,
-    color: colors.status.danger,
-    fontWeight: '500',
-  },
-  addDateBox: {
-    marginTop: 10,
-    gap: 8,
-    backgroundColor: colors.bg.subtle,
-    padding: 12,
-    borderRadius: 12,
-  },
-  addDateInputsRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  flex1: {
-    flex: 1,
-  },
-  modalFooterRow: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  modalCancelBtn: {
-    flex: 1,
-  },
-  modalConfirmBtn: {
-    flex: 1.4,
-  },
-});
+function createStyles(palette: AppSurfacePalette, isDark: boolean) {
+  const warmAccent = isDark ? palette.warm : palette.warmDeep;
+  const dangerColor = isDark ? '#FF7B66' : colors.status.danger;
+  return StyleSheet.create({
+    root: {
+      flex: 1,
+      backgroundColor: palette.canvas,
+    },
+    emptyCard: {
+      alignItems: 'center',
+      paddingVertical: 32,
+    },
+    emptyText: {
+      fontSize: 14,
+      color: palette.muted,
+    },
+    profileCard: {
+      gap: 14,
+    },
+    detailGrid: {
+      gap: 10,
+    },
+    detailField: {
+      backgroundColor: isDark ? palette.surfaceSubtle : palette.canvas,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 14,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+    },
+    detailFieldLabel: {
+      fontSize: 12,
+      color: palette.muted,
+      marginBottom: 4,
+      fontWeight: '500',
+    },
+    detailFieldVal: {
+      fontSize: 14,
+      color: palette.ink,
+      lineHeight: 22,
+    },
+    datesHeadRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginBottom: 6,
+    },
+    editInlineLink: {
+      fontSize: 12,
+      color: warmAccent,
+      fontWeight: '600',
+    },
+    dateList: {
+      gap: 8,
+    },
+    dateRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    dateLabel: {
+      flex: 1,
+      fontSize: 13.5,
+      color: palette.ink,
+      fontWeight: '500',
+    },
+    advisorBtn: {
+      marginTop: 4,
+    },
+    rightStack: {
+      gap: 14,
+    },
+    noteComposerCard: {
+      gap: 12,
+    },
+    composerTitle: {
+      fontFamily: typography.fontFamily.serif,
+      fontSize: 16,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    chipWrap: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    chip: {
+      minHeight: 40,
+      justifyContent: 'center',
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: radius.pill,
+      backgroundColor: isDark ? palette.surfaceSubtle : palette.surface,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+    },
+    chipActive: {
+      backgroundColor: isDark ? '#18755A' : palette.ink,
+      borderColor: isDark ? palette.pineBorder : palette.ink,
+    },
+    chipText: {
+      fontSize: 12.5,
+      color: palette.muted,
+      fontWeight: '500',
+    },
+    chipTextActive: {
+      color: '#FFFFFF',
+      fontWeight: '600',
+    },
+    noteInput: {
+      minHeight: 88,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+      backgroundColor: isDark ? palette.surfaceSubtle : palette.canvas,
+      borderRadius: 12,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      fontSize: 14,
+      lineHeight: 22,
+      color: palette.ink,
+    },
+    timelineHead: {
+      flexDirection: 'row',
+      alignItems: 'baseline',
+      justifyContent: 'space-between',
+      paddingHorizontal: 2,
+      marginTop: 4,
+    },
+    timelineTitle: {
+      fontFamily: typography.fontFamily.serif,
+      fontSize: 16,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    timelineCount: {
+      fontSize: 12.5,
+      color: palette.muted,
+    },
+    timelineList: {
+      gap: 12,
+    },
+    timelineItem: {
+      gap: 6,
+    },
+    timelineMetaRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    timelineDate: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    timelineContent: {
+      fontSize: 14,
+      color: palette.ink,
+      lineHeight: 22,
+    },
+    emptyTimeline: {
+      alignItems: 'center',
+      paddingVertical: 24,
+    },
+    emptyTimelineText: {
+      fontSize: 13,
+      color: palette.muted,
+    },
+    editError: { fontSize: 14, color: dangerColor, lineHeight: 20, marginBottom: 10 },
+    formField: {
+      marginBottom: 14,
+    },
+    formLabel: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: palette.muted,
+      marginBottom: 6,
+    },
+    textInput: {
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+      backgroundColor: isDark ? palette.surfaceSubtle : palette.canvas,
+      borderRadius: 12,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      fontSize: 14,
+      color: palette.ink,
+    },
+    editDateRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingVertical: 8,
+      borderBottomWidth: 1,
+      borderBottomColor: palette.hairline,
+    },
+    editDateText: {
+      fontSize: 13.5,
+      color: palette.ink,
+    },
+    removeDateLink: {
+      fontSize: 12.5,
+      color: dangerColor,
+      fontWeight: '500',
+    },
+    addDateBox: {
+      marginTop: 10,
+      gap: 8,
+      backgroundColor: palette.surfaceSubtle,
+      padding: 12,
+      borderRadius: 12,
+    },
+    addDateInputsRow: {
+      flexDirection: 'row',
+      gap: 8,
+    },
+    flex1: {
+      flex: 1,
+    },
+    modalFooterRow: {
+      flexDirection: 'row',
+      gap: 10,
+    },
+    modalCancelBtn: {
+      flex: 1,
+    },
+    modalConfirmBtn: {
+      flex: 1.4,
+    },
+  });
+}

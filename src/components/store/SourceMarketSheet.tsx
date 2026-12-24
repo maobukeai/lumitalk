@@ -36,6 +36,9 @@ import type { MacCmsCategory } from '../../infrastructure/video/macCmsClient';
 import type { BookSourceConfig } from '../../domain/types';
 import { CheckIcon, ChevronIcon, PlusIcon, SettingsIcon } from '../Icons';
 import { SheetModal, useReduceMotion } from '../ScreenShell';
+import { useAppTheme } from '../useAppTheme';
+import { resolveTouchHitSlop } from '../../theme/tokens';
+import type { ViewStyle } from 'react-native';
 import { PremiumSourceBadge, usePremiumSourcePulse } from './PremiumSourceBadge';
 import { SourceMarketFilters, type SourceMarketFilter, type SourceMarketResolution } from './SourceMarketFilters';
 import { useVideoSourceSections } from './useVideoSourceSections';
@@ -58,10 +61,11 @@ const curatedVideoSourceKeys = new Set(
 );
 
 function ResolutionBadge({ resolutions }: { resolutions: readonly VideoSourceResolution[] }) {
+  const { palette } = useAppTheme();
   const value = RESOLUTIONS.filter((resolution) => resolutions.includes(resolution)).join(' / ');
   return (
-    <View style={styles.resolutionBadge}>
-      <Text style={styles.resolutionText} numberOfLines={1}>{value}</Text>
+    <View style={[styles.resolutionBadge, { backgroundColor: palette.pineSoft }]}>
+      <Text style={[styles.resolutionText, { color: palette.pine }]} numberOfLines={1}>{value}</Text>
     </View>
   );
 }
@@ -129,6 +133,7 @@ function SourceMarketSheetContent({
   addingPresetId,
   testID,
 }: SourceMarketSheetProps): React.JSX.Element {
+  const { isDark, palette } = useAppTheme();
   const activeChannel: StoreMarketChannel = channel ?? mediaKind ?? 'book';
   const isComic = activeChannel === 'comic';
   const isVideo = activeChannel === 'video';
@@ -415,14 +420,35 @@ function SourceMarketSheetContent({
   const sourceNoun = isDrama ? '剧源' : isVideo ? '片源' : isComic ? '漫源' : '书源';
   const countUnit = isDrama ? '部短剧' : isVideo ? '条影片' : '本书';
 
+  const solidTextColor = isDark ? '#081611' : '#FFFFFF';
+  const webLiftAttr = Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>) : {};
+  const glassCardShadow =
+    Platform.OS === 'web'
+      ? ({
+          boxShadow: isDark
+            ? `0 10px 24px rgba(0, 0, 0, 0.34), inset 0 1px 0 ${palette.specularRim}`
+            : `0 4px 14px rgba(24, 38, 32, 0.045), inset 0 1px 0 ${palette.specularRim}`,
+        } as unknown as ViewStyle)
+      : null;
+  const errorBg = isDark ? 'rgba(220, 76, 62, 0.16)' : '#FCECE8';
+  const errorBorder = isDark ? 'rgba(255, 118, 102, 0.32)' : 'rgba(200, 75, 49, 0.22)';
+  const errorTextColor = isDark ? '#FF9A8B' : '#9F3721';
+
   const discoverFooter = onDiscover ? (
     <Pressable
       onPress={onDiscover}
       accessibilityRole="button"
-      style={({ pressed }) => [styles.footerBtn, pressed && { opacity: 0.78 }]}
+      style={({ pressed }) => [
+        styles.footerBtn,
+        {
+          backgroundColor: palette.pineSoft,
+          borderColor: palette.pineBorder,
+        },
+        pressed && { opacity: 0.78 },
+      ]}
     >
-      <PlusIcon size={15} color={INK_GREEN} strokeWidth={1.9} />
-      <Text style={styles.footerBtnText}>{`发现新${sourceNoun}`}</Text>
+      <PlusIcon size={15} color={palette.pine} strokeWidth={1.9} />
+      <Text style={[styles.footerBtnText, { color: palette.pine }]}>{`发现新${sourceNoun}`}</Text>
     </Pressable>
   ) : undefined;
   const managementFooter = onOpenSourceManager ? (
@@ -433,10 +459,17 @@ function SourceMarketSheetContent({
       }}
       accessibilityRole="button"
       accessibilityLabel={`前往管理全部${sourceNoun}`}
-      style={({ pressed }) => [styles.footerBtn, pressed && { opacity: 0.78 }]}
+      style={({ pressed }) => [
+        styles.footerBtn,
+        {
+          backgroundColor: palette.pineSoft,
+          borderColor: palette.pineBorder,
+        },
+        pressed && { opacity: 0.78 },
+      ]}
     >
-      <SettingsIcon size={15} color={INK_GREEN} strokeWidth={1.9} />
-      <Text style={styles.footerBtnText}>
+      <SettingsIcon size={15} color={palette.pine} strokeWidth={1.9} />
+      <Text style={[styles.footerBtnText, { color: palette.pine }]}>
         {`管理全部${sourceNoun} / 添加自定义源`}
       </Text>
     </Pressable>
@@ -479,20 +512,25 @@ function SourceMarketSheetContent({
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`一键加入${selectedCategoryLabel}的 ${pendingCategoryPresets.length} 个${sourceNoun}`}
+                  hitSlop={resolveTouchHitSlop(36)}
                   disabled={isBusyAny}
                   onPress={() => void handleBatchAddCategory()}
                   style={({ pressed }) => [
                     styles.batchPillBtn,
+                    {
+                      backgroundColor: palette.pineSoft,
+                      borderColor: palette.pineBorder,
+                    },
                     isBusyAny && !batchProgress && { opacity: 0.5 },
                     pressed && !isBusyAny && { opacity: 0.78 },
                   ]}
                 >
                   {batchProgress ? (
-                    <ActivityIndicator size="small" color={INK_GREEN} />
+                    <ActivityIndicator size="small" color={palette.pine} />
                   ) : (
-                    <PlusIcon size={11} color={INK_GREEN} strokeWidth={2.4} />
+                    <PlusIcon size={12} color={palette.pine} strokeWidth={2.4} />
                   )}
-                  <Text style={styles.batchPillBtnText}>
+                  <Text style={[styles.batchPillBtnText, { color: palette.pine }]}>
                     {batchProgress
                       ? `${batchProgress.done}/${batchProgress.total}`
                       : `一键加入 (${pendingCategoryPresets.length})`}
@@ -513,35 +551,75 @@ function SourceMarketSheetContent({
                 const selected = section === key;
                 const label = key === 'all' ? '全部' : VIDEO_SECTION_LABELS[key];
                 return (
-                  <Pressable key={key} accessibilityRole="tab" accessibilityLabel={label}
-                    accessibilityState={{ selected }} onPress={() => setSection(key)}
-                    style={({ pressed }) => [styles.videoTab, selected && styles.videoTabSelected, pressed && { opacity: 0.75 }]}>
-                    <Text numberOfLines={1} style={[styles.videoTabText, selected && styles.videoTabTextSelected]}>{label}</Text>
+                  <Pressable
+                    key={key}
+                    accessibilityRole="tab"
+                    accessibilityLabel={label}
+                    accessibilityState={{ selected }}
+                    hitSlop={resolveTouchHitSlop(38)}
+                    onPress={() => setSection(key)}
+                    style={({ pressed }) => [
+                      styles.videoTab,
+                      {
+                        backgroundColor: selected
+                          ? palette.pine
+                          : isDark
+                            ? 'rgba(255, 255, 255, 0.06)'
+                            : palette.surfaceSubtle,
+                        borderColor: selected ? palette.pine : palette.hairline,
+                      },
+                      pressed && { opacity: 0.75 },
+                    ]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.videoTabText,
+                        { color: selected ? solidTextColor : palette.muted },
+                        selected && { fontWeight: '700' },
+                      ]}
+                    >
+                      {label}
+                    </Text>
                   </Pressable>
                 );
               })}
             </View>
           )}
           {!isSwitchMode && batchNotice ? (
-            <View style={styles.batchNoticeBanner}>
-              <CheckIcon size={13} color={INK_GREEN} strokeWidth={2.4} />
-              <Text accessibilityLiveRegion="polite" style={styles.batchNoticeText} numberOfLines={2}>
+            <View
+              style={[
+                styles.batchNoticeBanner,
+                {
+                  backgroundColor: palette.pineSoft,
+                  borderColor: palette.pineBorder,
+                },
+              ]}
+            >
+              <CheckIcon size={13} color={palette.pine} strokeWidth={2.4} />
+              <Text accessibilityLiveRegion="polite" style={[styles.batchNoticeText, { color: palette.pine }]} numberOfLines={2}>
                 {batchNotice}
               </Text>
             </View>
           ) : null}
           {!isSwitchMode && actionError && failedPreset ? (
-            <View style={styles.errorBanner}>
-              <Text accessibilityRole="alert" style={styles.errorBannerText} numberOfLines={3}>
+            <View style={[styles.errorBanner, { backgroundColor: errorBg, borderColor: errorBorder }]}>
+              <Text accessibilityRole="alert" style={[styles.errorBannerText, { color: errorTextColor }]} numberOfLines={3}>
                 {failedPreset.name} · {actionError.message}
               </Text>
               <View style={styles.errorActions}>
-                <Pressable accessibilityRole="button" disabled={Boolean(effectiveAddingId)} onPress={() => void handleAddPreset(failedPreset)}>
-                  <Text style={styles.alternativeLink}>重试连接</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  hitSlop={resolveTouchHitSlop(32)}
+                  disabled={Boolean(effectiveAddingId)}
+                  onPress={() => void handleAddPreset(failedPreset)}
+                >
+                  <Text style={[styles.alternativeLink, { color: palette.pine }]}>重试连接</Text>
                 </Pressable>
                 {alternative ? (
                   <Pressable
                     accessibilityRole="button"
+                    hitSlop={resolveTouchHitSlop(32)}
                     disabled={Boolean(effectiveAddingId)}
                     onPress={() => {
                       const existing = existingByUrl.get(getSourceCatalogKey(alternative));
@@ -551,7 +629,7 @@ function SourceMarketSheetContent({
                       } else void handleAddPreset(alternative);
                     }}
                   >
-                    <Text style={styles.alternativeLink}>改用{alternative.name}</Text>
+                    <Text style={[styles.alternativeLink, { color: palette.pine }]}>改用{alternative.name}</Text>
                   </Pressable>
                 ) : null}
               </View>
@@ -565,7 +643,7 @@ function SourceMarketSheetContent({
         {shownExistingSources.length > 0 ? (
           <View style={styles.sectionBlock}>
             {!isSwitchMode ? (
-              <Text style={styles.groupHeading}>{filterTab === 'added' ? `已添加的${sourceNoun}` : `当前${sourceNoun}`}</Text>
+              <Text style={[styles.groupHeading, { color: palette.muted }]}>{filterTab === 'added' ? `已添加的${sourceNoun}` : `当前${sourceNoun}`}</Text>
             ) : null}
             <View style={styles.existingList}>
               {shownExistingSources.map((src) => {
@@ -593,7 +671,7 @@ function SourceMarketSheetContent({
                 };
                 const titleRow = (
                   <View style={styles.existingTitleRow}>
-                    <Text style={styles.existingName} numberOfLines={isSwitchMode ? 2 : 1}>
+                    <Text style={[styles.existingName, { color: palette.ink }]} numberOfLines={isSwitchMode ? 2 : 1}>
                       {sourceName}
                     </Text>
                     {isAdult ? (
@@ -604,8 +682,8 @@ function SourceMarketSheetContent({
                     {isPremium ? (
                       <PremiumSourceBadge />
                     ) : quality && !resolutions?.length ? (
-                      <View style={styles.tagPill}>
-                        <Text style={styles.tagPillText}>高清</Text>
+                      <View style={[styles.tagPill, { backgroundColor: palette.surfaceSubtle }]}>
+                        <Text style={[styles.tagPillText, { color: palette.muted }]}>高清</Text>
                       </View>
                     ) : null}
                     {resolutions?.length ? <ResolutionBadge resolutions={resolutions} /> : null}
@@ -621,39 +699,49 @@ function SourceMarketSheetContent({
                       accessibilityState={{ disabled: current, selected: current }}
                       accessibilityLabel={`${current ? '当前使用' : '切换到'} ${sourceName}${isAdult ? '，18+' : ''}${target && !isAdult ? '，' + VIDEO_SECTION_LABELS[target.section] : ''}`}
                       accessibilityHint={sourceHint}
+                      {...webLiftAttr}
                       style={({ pressed }) => [
                         styles.existingCard,
                         styles.switchOptionCard,
-                        current && styles.existingCardActive,
+                        {
+                          backgroundColor: current ? palette.pineSoft : palette.surfaceTranslucent,
+                          borderColor: current ? palette.pineBorder : palette.hairline,
+                        },
+                        glassCardShadow,
                         pressed && !current && { opacity: 0.78 },
                       ]}
                     >
                       <View style={styles.existingInfo}>
                         {titleRow}
                         {labels && !isAdult && (
-                          <Text numberOfLines={1} style={styles.sectionLabels}>{target?.label ?? labels}</Text>
+                          <Text numberOfLines={1} style={[styles.sectionLabels, { color: palette.muted }]}>{target?.label ?? labels}</Text>
                         )}
                       </View>
                       {current ? (
                         <View style={styles.switchStatus}>
-                          <CheckIcon size={13} color={INK_GREEN} strokeWidth={2.5} />
-                          <Text style={[styles.switchBtnText, styles.switchBtnTextCurrent]}>当前使用</Text>
+                          <CheckIcon size={13} color={palette.pine} strokeWidth={2.5} />
+                          <Text style={[styles.switchBtnText, { color: palette.pine }]}>当前使用</Text>
                         </View>
-                      ) : <ChevronIcon size={13} color={DAWN_SUBTLE} />}
+                      ) : <ChevronIcon size={14} color={palette.subtle} />}
                     </Pressable>
                   );
                 }
                 return (
                   <View
                     key={src.id}
+                    {...webLiftAttr}
                     style={[
                       styles.existingCard,
-                      isActive && styles.existingCardActive,
+                      {
+                        backgroundColor: isActive ? palette.pineSoft : palette.surfaceTranslucent,
+                        borderColor: isActive ? palette.pineBorder : palette.hairline,
+                      },
+                      glassCardShadow,
                     ]}
                   >
                     <View style={styles.existingInfo}>
                       {titleRow}
-                      <Text style={styles.existingMeta} numberOfLines={1}>
+                      <Text style={[styles.existingMeta, { color: palette.subtle }]} numberOfLines={1}>
                         {!isComic && typeof src.lastBookCount === 'number'
                           ? `${src.lastBookCount} ${countUnit} · `
                           : ''}
@@ -663,23 +751,24 @@ function SourceMarketSheetContent({
                     <Pressable
                       onPress={selectSource}
                       disabled={isActive}
+                      hitSlop={resolveTouchHitSlop(34)}
                       accessibilityRole="button"
                       accessibilityLabel={isActive ? `${sourceName} 当前使用中` : `切换到 ${sourceName}`}
                       style={({ pressed }) => [
                         styles.switchBtn,
-                        isActive ? styles.switchBtnCurrent : styles.switchBtnIdle,
+                        isActive
+                          ? { backgroundColor: isDark ? 'rgba(76, 224, 168, 0.22)' : 'rgba(255, 255, 255, 0.85)' }
+                          : { backgroundColor: palette.surfaceElevated, borderWidth: 1, borderColor: palette.pineBorder },
                         pressed && !isActive && { opacity: 0.78 },
                       ]}
                     >
                       {isActive ? (
-                        <CheckIcon size={12} color={INK_GREEN} strokeWidth={2.5} />
+                        <CheckIcon size={12} color={palette.pine} strokeWidth={2.5} />
                       ) : null}
                       <Text
                         style={[
                           styles.switchBtnText,
-                          isActive
-                            ? styles.switchBtnTextCurrent
-                            : styles.switchBtnTextIdle,
+                          { color: palette.pine },
                         ]}
                       >
                         {isActive ? '当前' : '切换'}
@@ -694,16 +783,16 @@ function SourceMarketSheetContent({
 
         {checkingGenre && loading ? (
           <View style={styles.sectionCheck}>
-            <ActivityIndicator size="small" color={INK_GREEN} />
-            <Text style={styles.emptyText}>正在读取片源分类…</Text>
+            <ActivityIndicator size="small" color={palette.pine} />
+            <Text style={[styles.emptyText, { color: palette.subtle }]}>正在读取片源分类…</Text>
           </View>
         ) : checkingGenre && partial && shownExistingSources.length > 0 ? (
-          <Text style={styles.emptyText}>部分片源暂未返回分类，可在“全部”中查看</Text>
+          <Text style={[styles.emptyText, { color: palette.subtle }]}>部分片源暂未返回分类，可在“全部”中查看</Text>
         ) : null}
         {/* Curated Preset Groups */}
         {filteredGroups.length === 0 && shownExistingSources.length === 0 && !(checkingGenre && loading) ? (
           <View style={styles.emptyBox}>
-            <Text style={styles.emptyText}>{
+            <Text style={[styles.emptyText, { color: palette.subtle }]}>{
               isSwitchMode && candidateSources.length === 0 ? `还没有可切换的${sourceNoun}`
                 : checkingGenre && partial && !query ? '部分片源暂未返回分类，可在“全部”中查看'
                 : videoSwitch && section !== 'all' && !query ? `已添加的片源里还没有${VIDEO_SECTION_LABELS[section]}分类`
@@ -714,16 +803,17 @@ function SourceMarketSheetContent({
             {query || filterTab !== 'all' || section !== 'all' || resolution !== 'all' ? (
               <Pressable
                 accessibilityRole="button"
+                hitSlop={resolveTouchHitSlop(32)}
                 onPress={() => { setQuery(''); setFilterTab('all'); setSection('all'); setResolution('all'); }}
               >
-                <Text style={styles.alternativeLink}>查看全部</Text>
+                <Text style={[styles.alternativeLink, { color: palette.pine }]}>查看全部</Text>
               </Pressable>
             ) : null}
           </View>
         ) : null}
         {filteredGroups.map((group) => (
             <View key={group.categoryId} style={styles.sectionBlock}>
-              <Text style={styles.groupHeading}>{group.categoryLabel}</Text>
+              <Text style={[styles.groupHeading, { color: palette.muted }]}>{group.categoryLabel}</Text>
               <View style={styles.presetList}>
                 {group.items.map((preset) => {
                   const shortcut = shortcutsById.get(preset.id);
@@ -735,17 +825,30 @@ function SourceMarketSheetContent({
                     (!destination || destination.categoryId === activeVideoCategoryId));
                   const isBusy = effectiveAddingId === preset.id || effectiveAddingId === shortcut?.sourcePreset.id;
                   const isAdult = preset.adult === true;
+                  const addBtnBg = isDark ? palette.pine : isDarkAccent ? COMIC_SLATE : palette.pine;
+                  const addBtnTextColor = isDark ? '#081611' : '#FFFFFF';
 
                   return (
-                    <View key={preset.id} style={styles.presetCard}>
+                    <View
+                      key={preset.id}
+                      {...webLiftAttr}
+                      style={[
+                        styles.presetCard,
+                        {
+                          backgroundColor: palette.surfaceTranslucent,
+                          borderColor: palette.hairline,
+                        },
+                        glassCardShadow,
+                      ]}
+                    >
                       <View style={styles.presetTopRow}>
                         <View style={styles.presetCopy}>
                           <View style={styles.presetTitleLine}>
-                            <Text style={styles.presetName} numberOfLines={1}>
+                            <Text style={[styles.presetName, { color: palette.ink }]} numberOfLines={1}>
                               {preset.name}
                             </Text>
                             {(preset.scaleLabel || preset.dailyUpdateLabel) ? (
-                              <Text style={styles.presetScaleText} numberOfLines={1}>
+                              <Text style={[styles.presetScaleText, { color: palette.pine }]} numberOfLines={1}>
                                 {[preset.scaleLabel, preset.dailyUpdateLabel].filter(Boolean).join(' · ')}
                               </Text>
                             ) : null}
@@ -757,8 +860,8 @@ function SourceMarketSheetContent({
                               <PremiumSourceBadge sparkle={sparkleId &&
                                 (preset.id === sparkleId || filterTab === 'book_adult' || filterTab === 'zh_book_sources') ? sparkle : undefined} />
                             ) : preset.videoQuality && !preset.videoResolutions?.length ? (
-                              <View style={styles.tagPill}>
-                                <Text style={styles.tagPillText}>高清</Text>
+                              <View style={[styles.tagPill, { backgroundColor: palette.surfaceSubtle }]}>
+                                <Text style={[styles.tagPillText, { color: palette.muted }]}>高清</Text>
                               </View>
                             ) : null}
                             {preset.videoResolutions?.length ? (
@@ -769,8 +872,8 @@ function SourceMarketSheetContent({
                                 <Text style={styles.adultPillText}>18+</Text>
                               </View>
                             ) : null}
-                            <View style={styles.protocolPill}>
-                              <Text style={styles.protocolPillText} numberOfLines={1}>
+                            <View style={[styles.protocolPill, { backgroundColor: palette.pineSoft }]}>
+                              <Text style={[styles.protocolPillText, { color: palette.pine }]} numberOfLines={1}>
                                 {preset.protocolLabel}
                               </Text>
                             </View>
@@ -778,8 +881,8 @@ function SourceMarketSheetContent({
                               .filter((tag) => !(preset.officialBadge && tag === '优质官方'))
                               .slice(0, 2)
                               .map((tag) => (
-                              <View key={tag} style={styles.tagPill}>
-                                <Text style={styles.tagPillText} numberOfLines={1}>
+                              <View key={tag} style={[styles.tagPill, { backgroundColor: palette.surfaceSubtle }]}>
+                                <Text style={[styles.tagPillText, { color: palette.muted }]} numberOfLines={1}>
                                   {tag}
                                 </Text>
                               </View>
@@ -794,6 +897,7 @@ function SourceMarketSheetContent({
                               onClose();
                             }}
                             disabled={isActive}
+                            hitSlop={resolveTouchHitSlop(36)}
                             accessibilityRole="button"
                             accessibilityLabel={
                               isActive
@@ -802,19 +906,19 @@ function SourceMarketSheetContent({
                             }
                             style={({ pressed }) => [
                               styles.actionBtn,
-                              isActive ? styles.actionBtnCurrent : styles.actionBtnSwitch,
+                              isActive
+                                ? { backgroundColor: palette.pineSoft }
+                                : { backgroundColor: palette.surfaceElevated, borderWidth: 1, borderColor: palette.pineBorder },
                               pressed && !isActive && { opacity: 0.78 },
                             ]}
                           >
                             {isActive ? (
-                              <CheckIcon size={12} color={INK_GREEN} strokeWidth={2.6} />
+                              <CheckIcon size={12} color={palette.pine} strokeWidth={2.6} />
                             ) : null}
                             <Text
                               style={[
                                 styles.actionBtnText,
-                                isActive
-                                  ? styles.actionBtnTextCurrent
-                                  : styles.actionBtnTextSwitch,
+                                { color: palette.pine },
                               ]}
                             >
                               {isActive
@@ -831,23 +935,24 @@ function SourceMarketSheetContent({
                               else void handleAddPreset(preset);
                             }}
                             disabled={isBusyAny}
+                            hitSlop={resolveTouchHitSlop(36)}
                             accessibilityRole="button"
                             accessibilityLabel={`${preset.externalReaderUrl ? '我已满 18 岁，打开官方站'
                               : preset.requireAgeConfirmation ? '我已满 18 岁，添加并启用'
                               : shortcut ? '添加并进入' : '添加并启用'} ${preset.name}`}
                             style={({ pressed }) => [
                               styles.actionBtn,
-                              isDarkAccent ? styles.actionBtnAddComic : styles.actionBtnAddBook,
+                              { backgroundColor: addBtnBg },
                               isBusyAny && !isBusy && { opacity: 0.5 },
                               pressed && { opacity: 0.82 },
                             ]}
                           >
                             {isBusy ? (
-                              <ActivityIndicator size="small" color="#FFFFFF" />
+                              <ActivityIndicator size="small" color={addBtnTextColor} />
                             ) : (
                               <>
-                                <PlusIcon size={12} color="#FFFFFF" strokeWidth={2.5} />
-                                <Text style={styles.actionBtnTextAdd}>{preset.externalReaderUrl ? '已满 18 岁，打开官网'
+                                <PlusIcon size={12} color={addBtnTextColor} strokeWidth={2.5} />
+                                <Text style={[styles.actionBtnTextAdd, { color: addBtnTextColor }]}>{preset.externalReaderUrl ? '已满 18 岁，打开官网'
                                   : preset.requireAgeConfirmation ? '已满 18 岁，启用'
                                   : shortcut ? '添加并进入' : '添加并启用'}</Text>
                               </>
@@ -855,11 +960,11 @@ function SourceMarketSheetContent({
                           </Pressable>
                         )}
                       </View>
-                      <Text style={styles.presetDesc} numberOfLines={2}>
+                      <Text style={[styles.presetDesc, { color: palette.muted }]} numberOfLines={2}>
                         {preset.description}
                       </Text>
                       {!isSwitchMode && actionError?.presetId === preset.id ? (
-                        <Text accessibilityRole="alert" style={[styles.errorBannerText, { marginTop: 6 }]} numberOfLines={3}>
+                        <Text accessibilityRole="alert" style={[styles.errorBannerText, { color: errorTextColor, marginTop: 6 }]} numberOfLines={3}>
                           添加失败：{actionError.message}
                         </Text>
                       ) : null}
@@ -876,8 +981,8 @@ function SourceMarketSheetContent({
 
 const styles = StyleSheet.create({
   body: {
-    gap: 14,
-    paddingBottom: 10,
+    gap: 16,
+    paddingBottom: 12,
   },
   marketToolbar: {
     gap: 8,
@@ -888,8 +993,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 4,
     borderRadius: 999,
-    minHeight: 32,
-    paddingHorizontal: 11,
+    minHeight: 36,
+    paddingHorizontal: 12,
     backgroundColor: INK_GREEN_SOFT,
     borderWidth: 1,
     borderColor: 'rgba(25, 94, 71, 0.28)',
@@ -902,11 +1007,11 @@ const styles = StyleSheet.create({
   batchNoticeBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
     backgroundColor: INK_GREEN_SOFT,
-    borderRadius: 10,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderWidth: 1,
     borderColor: 'rgba(25, 94, 71, 0.18)',
   },
@@ -917,18 +1022,24 @@ const styles = StyleSheet.create({
     color: INK_GREEN,
     lineHeight: 18,
   },
-  videoTabs: { flexDirection: 'row', gap: 4 },
-  videoTab: { flex: 1, minHeight: 35, borderRadius: 11, justifyContent: 'center', alignItems: 'center', backgroundColor: '#F3F0E9' },
-  videoTabSelected: { backgroundColor: INK_GREEN },
+  videoTabs: { flexDirection: 'row', gap: 6 },
+  videoTab: {
+    flex: 1,
+    minHeight: 38,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#F3F0E9',
+  },
   videoTabText: { fontSize: 13, fontWeight: '600', color: DAWN_MUTED },
-  videoTabTextSelected: { color: '#FFFFFF', fontWeight: '700' },
-  sectionLabels: { color: DAWN_MUTED, marginTop: 2, fontSize: 11.5, lineHeight: 16 },
-  sectionCheck: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingVertical: 10 },
+  sectionLabels: { color: DAWN_MUTED, marginTop: 2, fontSize: 12, lineHeight: 17 },
+  sectionCheck: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 12 },
   errorBanner: {
     backgroundColor: '#FCECE8',
-    borderRadius: 10,
+    borderRadius: 12,
     paddingHorizontal: 12,
-    paddingVertical: 9,
+    paddingVertical: 10,
     borderWidth: 1,
     borderColor: 'rgba(200, 75, 49, 0.22)',
   },
@@ -940,7 +1051,7 @@ const styles = StyleSheet.create({
   errorActions: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 10,
+    gap: 12,
   },
   alternativeLink: {
     color: INK_GREEN,
@@ -952,7 +1063,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   groupHeading: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '700',
     color: DAWN_MUTED,
     letterSpacing: 0.3,
@@ -964,20 +1075,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
+    gap: 12,
     backgroundColor: '#FAF8F4',
-    borderRadius: 13,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: CARD_BORDER,
     paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  existingCardActive: {
-    backgroundColor: INK_GREEN_SOFT,
-    borderColor: 'rgba(25, 94, 71, 0.28)',
+    paddingVertical: 12,
   },
   switchOptionCard: {
-    minHeight: 48,
+    minHeight: 52,
   },
   switchStatus: {
     flexDirection: 'row',
@@ -988,21 +1095,23 @@ const styles = StyleSheet.create({
   existingInfo: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    gap: 4,
   },
   existingTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 6,
   },
   existingName: {
-    fontSize: 13.5,
+    fontSize: 14,
     fontWeight: '700',
     color: DAWN_INK,
     flexShrink: 1,
   },
   existingMeta: {
-    fontSize: 11,
+    fontSize: 12,
+    lineHeight: 16,
     color: DAWN_SUBTLE,
   },
   switchBtn: {
@@ -1010,65 +1119,51 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     borderRadius: 999,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
+    minHeight: 34,
+    paddingHorizontal: 12,
     flexShrink: 0,
   },
-  switchBtnCurrent: {
-    backgroundColor: 'rgba(255, 255, 255, 0.85)',
-  },
-  switchBtnIdle: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: 'rgba(25, 94, 71, 0.22)',
-  },
   switchBtnText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '700',
   },
-  switchBtnTextCurrent: {
-    color: INK_GREEN,
-  },
-  switchBtnTextIdle: {
-    color: INK_GREEN,
-  },
   presetList: {
-    gap: 9,
+    gap: 10,
   },
   presetCard: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: CARD_BORDER,
-    padding: 12,
-    gap: 6,
+    padding: 14,
+    gap: 8,
   },
   presetTopRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     justifyContent: 'space-between',
-    gap: 10,
+    gap: 12,
   },
   presetCopy: {
     flex: 1,
     minWidth: 0,
-    gap: 5,
+    gap: 6,
   },
   presetTitleLine: {
     flexDirection: 'row',
     alignItems: 'baseline',
-    flexWrap: 'nowrap',
+    flexWrap: 'wrap',
     gap: 6,
     minWidth: 0,
   },
   presetName: {
-    fontSize: 14,
+    fontSize: 14.5,
     fontWeight: '700',
     color: DAWN_INK,
     flexShrink: 1,
   },
   presetScaleText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
     color: '#2F6F58',
     flexShrink: 0,
@@ -1077,7 +1172,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
-    gap: 5,
+    gap: 6,
   },
   adultPill: {
     backgroundColor: ADULT_RED,
@@ -1086,18 +1181,20 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   adultPillText: {
-    fontSize: 10,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '800',
     color: '#FFFFFF',
   },
   protocolPill: {
     borderRadius: 6,
-    paddingHorizontal: 6,
+    paddingHorizontal: 8,
     paddingVertical: 2,
     backgroundColor: INK_GREEN_SOFT,
   },
   protocolPillText: {
-    fontSize: 10,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
     color: INK_GREEN,
   },
@@ -1105,25 +1202,26 @@ const styles = StyleSheet.create({
     flexShrink: 0,
     borderRadius: 6,
     backgroundColor: '#E8F3ED',
-    paddingHorizontal: 6,
+    paddingHorizontal: 8,
     paddingVertical: 2,
   },
-  resolutionText: { fontSize: 10, fontWeight: '700', color: INK_GREEN },
+  resolutionText: { fontSize: 12, lineHeight: 16, fontWeight: '700', color: INK_GREEN },
   tagPill: {
     backgroundColor: '#F5F3EE',
     borderRadius: 6,
-    paddingHorizontal: 5.5,
+    paddingHorizontal: 8,
     paddingVertical: 2,
   },
   tagPillText: {
-    fontSize: 10,
+    fontSize: 12,
+    lineHeight: 16,
     color: DAWN_MUTED,
     fontWeight: '500',
   },
   presetDesc: {
-    fontSize: 12,
+    fontSize: 12.5,
     color: DAWN_MUTED,
-    lineHeight: 17,
+    lineHeight: 18,
   },
   actionBtn: {
     flexDirection: 'row',
@@ -1131,43 +1229,24 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 4,
     borderRadius: 999,
-    paddingHorizontal: 11,
-    paddingVertical: 6.5,
-    minWidth: 74,
+    paddingHorizontal: 12,
+    minHeight: 36,
+    minWidth: 76,
     flexShrink: 0,
   },
-  actionBtnAddBook: {
-    backgroundColor: INK_GREEN,
-  },
-  actionBtnAddComic: {
-    backgroundColor: COMIC_SLATE,
-  },
   actionBtnTextAdd: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '700',
     color: '#FFFFFF',
   },
-  actionBtnCurrent: {
-    backgroundColor: INK_GREEN_SOFT,
-  },
-  actionBtnSwitch: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: 'rgba(25, 94, 71, 0.24)',
-  },
   actionBtnText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '700',
-  },
-  actionBtnTextCurrent: {
-    color: INK_GREEN,
-  },
-  actionBtnTextSwitch: {
-    color: INK_GREEN,
   },
   emptyBox: {
     paddingVertical: 28,
     alignItems: 'center',
+    gap: 8,
   },
   emptyText: {
     fontSize: 13,
@@ -1177,13 +1256,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
+    gap: 8,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: 'rgba(25, 94, 71, 0.20)',
     backgroundColor: '#F6FAF8',
-    paddingVertical: 11,
-    paddingHorizontal: 14,
+    minHeight: 44,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
   },
   footerBtnText: {
     fontSize: 13,

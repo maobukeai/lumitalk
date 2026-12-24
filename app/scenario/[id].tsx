@@ -1,6 +1,6 @@
 import { prepareSpokenReading } from '../../src/state/prepareSpokenReading';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import type { GenerateDynamicScenarioTurnResult } from '../../src/application';
 import {
@@ -16,6 +16,7 @@ import {
   SecondaryButton,
   SparkIcon,
   SubpageBar,
+  useAppTheme,
 } from '../../src/components';
 import {
   SCENARIOS,
@@ -35,7 +36,12 @@ import {
 } from '../../src/domain/types';
 import type { DialogueTurn } from '../../src/ports/coach';
 import { useAppStore } from '../../src/state/useAppStore';
-import { colors, radius, typography } from '../../src/theme/tokens';
+import {
+  radius,
+  resolveTouchHitSlop,
+  typography,
+  type AppSurfacePalette,
+} from '../../src/theme/tokens';
 
 interface DynamicTurnEntry {
   id: string;
@@ -102,6 +108,12 @@ function buildScenarioHistoryTurns(
 
 export default function ScenarioScreen(): React.JSX.Element {
   const router = useRouter();
+  const { palette, isDark } = useAppTheme();
+  const styles = useMemo(() => createStyles(palette, isDark), [palette, isDark]);
+  const accentWarmColor = isDark ? palette.warm : palette.warmDeep;
+  const primarySolidBg = isDark ? '#18755A' : palette.pine;
+  const cardLiftProps =
+    Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as object) : null;
   const params = useLocalSearchParams<{ id?: string | string[] }>();
   const rawId = Array.isArray(params.id) ? params.id[0] : params.id;
 
@@ -409,17 +421,21 @@ export default function ScenarioScreen(): React.JSX.Element {
             <Pressable disabled={!!boundId || generatingDynamic || voiceBusy} accessibilityRole="button"
               accessibilityLabel={boundId ? '本轮参考小节' : '选择参考小节'} onPress={() => setSheet('source')}
               style={({ pressed }) => [styles.reference, pressed && styles.pressed]}>
-              <LinkBookIcon size={16} color="#16684F" />
-              <Text numberOfLines={2} style={[styles.refLabel, {flex:1}]}>
+              <LinkBookIcon size={16} color={palette.pine} />
+              <Text numberOfLines={2} style={[styles.refLabel, { flex: 1 }]}>
                 {reference.bookTitle || '我的笔记'} · {reference.title}
               </Text>
-              {!boundId && <ChevronIcon size={15} color="#16684F"/>}
+              {!boundId && <ChevronIcon size={15} color={palette.pine} />}
             </Pressable>
           )}
           <PrimaryButton label="用语音练这一轮"
-            onPress={() => void openVoiceScene()} icon={<MicIcon size={18} color="white"/>}
+            onPress={() => void openVoiceScene()} icon={<MicIcon size={18} color="#FFFFFF" />}
             loading={voiceBusy} disabled={!reference || generatingDynamic || settling}
-            style={{backgroundColor:'#10634E'}} />
+            style={{
+              backgroundColor: primarySolidBg,
+              borderWidth: isDark ? 1 : 0,
+              borderColor: palette.pineBorder,
+            }} />
           {generatingDynamic && <SecondaryButton label="停止生成" onPress={() => job.current?.abort()}/>}
         </View>
 
@@ -431,12 +447,13 @@ export default function ScenarioScreen(): React.JSX.Element {
                 <Badge
                   label="AI 进阶练习"
                   tone="sage"
-                  icon={<SparkIcon size={12} color="#2D7050" />}
+                  icon={<SparkIcon size={12} color={palette.pine} />}
                 />
                 <Pressable
                   onPress={() => setDynamicTurns([])}
+                  hitSlop={resolveTouchHitSlop(32)}
                   accessibilityRole="button"
-                  style={({ pressed }) => [pressed && styles.pressed]}
+                  style={({ pressed }) => [styles.inlineLinkBtn, pressed && styles.pressed]}
                 >
                   <Text style={styles.backToBuiltinLink}>回到原练习</Text>
                 </Pressable>
@@ -456,6 +473,7 @@ export default function ScenarioScreen(): React.JSX.Element {
                       <Pressable
                         key={kb.id}
                         onPress={() => router.push(`/knowledge/${kb.id}`)}
+                        hitSlop={resolveTouchHitSlop(36)}
                         accessibilityRole="button"
                         accessibilityLabel={`查看引用知识卡：${kb.title}`}
                         style={({ pressed }) => [
@@ -465,7 +483,7 @@ export default function ScenarioScreen(): React.JSX.Element {
                       >
                         <LinkBookIcon
                           size={13}
-                          color={colors.brand.primaryDeep}
+                          color={accentWarmColor}
                         />
                         <Text style={styles.recPillText}>《{kb.title}》</Text>
                       </Pressable>
@@ -494,6 +512,7 @@ export default function ScenarioScreen(): React.JSX.Element {
                 return (
                   <Pressable
                     key={opt.id}
+                    {...cardLiftProps}
                     disabled={generatingDynamic}
                     onPress={() =>
                       handleSelectDynamicOption(activeDynamicTurn.id, opt.id)
@@ -580,6 +599,7 @@ export default function ScenarioScreen(): React.JSX.Element {
                 return (
                   <Pressable
                     key={opt.id}
+                    {...cardLiftProps}
                     disabled={finished || settling}
                     onPress={() => setSelectedOptionId(opt.id)}
                     accessibilityRole="button"
@@ -606,7 +626,7 @@ export default function ScenarioScreen(): React.JSX.Element {
               <View style={styles.roundDynamicCta}>
                 <SecondaryButton
                   label={ready ? '让 AI 接着出题' : '连接 AI 继续练习'}
-                  icon={<SparkIcon size={15} color={colors.brand.primaryDeep} />}
+                  icon={<SparkIcon size={15} color={accentWarmColor} />}
                   loading={generatingDynamic}
                   onPress={() => setSheet('send')}
                 />
@@ -669,6 +689,7 @@ export default function ScenarioScreen(): React.JSX.Element {
                           {recommendedKnowledge.map((kb) => (
                             <Pressable
                               key={kb.id}
+                              hitSlop={resolveTouchHitSlop(36)}
                               onPress={() => router.push(`/knowledge/${kb.id}`)}
                               style={({ pressed }) => [
                                 styles.recPill,
@@ -677,7 +698,7 @@ export default function ScenarioScreen(): React.JSX.Element {
                             >
                               <LinkBookIcon
                                 size={13}
-                                color={colors.brand.primaryDeep}
+                                color={accentWarmColor}
                               />
                               <Text style={styles.recPillText}>
                                 《{kb.title}》
@@ -722,7 +743,7 @@ export default function ScenarioScreen(): React.JSX.Element {
                     <SecondaryButton
                       label={ready ? '让 AI 接着出题' : '连接 AI 继续练习'}
                       icon={
-                        <SparkIcon size={15} color={colors.brand.primaryDeep} />
+                        <SparkIcon size={15} color={accentWarmColor} />
                       }
                       loading={generatingDynamic}
                       disabled={settling}
@@ -738,17 +759,17 @@ export default function ScenarioScreen(): React.JSX.Element {
       <SheetModal visible={sheet === 'source'} title="选择参考小节"
         subtitle="语音对话和 AI 续题会参考同一节。可在对话首页选择其他图书。"
         onClose={() => setSheet(null)}>
-        <View style={{gap:8,paddingBottom:12}}>
+        <View style={{ gap: 8, paddingBottom: 12 }}>
           {sources.map(card => (
-            <Pressable key={card.id} accessibilityRole="radio"
-              accessibilityLabel={`参考${card.title}`} accessibilityState={{checked:card.id === reference?.id}}
+            <Pressable key={card.id} {...cardLiftProps} accessibilityRole="radio"
+              accessibilityLabel={`参考${card.title}`} accessibilityState={{ checked: card.id === reference?.id }}
               style={[styles.refOption, card.id === reference?.id && styles.refActive]}
-              onPress={() => {setSourceId(card.id);setSheet(null);}}>
-              <View style={{flex:1,gap:3}}>
+              onPress={() => { setSourceId(card.id); setSheet(null); }}>
+              <View style={{ flex: 1, gap: 4 }}>
                 <Text style={styles.contextText}>{card.bookTitle || '我的笔记'}{card.localOnly ? ' · 仅本机' : ''}</Text>
                 <Text style={styles.refLabel}>{card.title}</Text>
               </View>
-              {card.id === reference?.id && <CheckIcon size={16} color="#12634F"/>}
+              {card.id === reference?.id && <CheckIcon size={16} color={palette.pine} />}
             </Pressable>
           ))}
         </View>
@@ -798,230 +819,288 @@ export default function ScenarioScreen(): React.JSX.Element {
   );
 }
 
-const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: colors.bg.canvas,
-  },
-  sceneTitle: { fontSize:20, fontWeight:'700', color:'#17382D', lineHeight:29 },
-  reference: {flexDirection:'row',alignItems:'center',gap:8,minHeight:42},
-  refLabel: {fontSize:14, lineHeight:21, fontWeight:'600',color:'#19624E'},
-  refOption: {borderRadius:16,borderColor:'#DFE9E4',borderWidth:1,flexDirection:'row',gap:10,alignItems:'center',padding:14},
-  refActive: {backgroundColor:'#EBF6EE',borderColor:'#317559'},
-  contextPaper: {
-    gap:10,
-    backgroundColor:'#F4F7F0',
-    borderWidth: 1,
-    borderColor: colors.border.subtle,
-    borderRadius: 16,
-    paddingHorizontal: 15,
-    paddingVertical: 13,
-    marginBottom: 16,
-  },
-  contextText: {
-    fontSize: 13.5,
-    color: colors.text.secondary,
-    lineHeight: 22,
-  },
-  dynamicStack: {
-    gap: 12,
-  },
-  dynamicMetaCard: {
-    gap: 10,
-  },
-  dynamicMetaHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  backToBuiltinLink: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: colors.brand.primaryDeep,
-  },
-  fallbackHint: {
-    fontSize: 12,
-    color: colors.text.secondary,
-    lineHeight: 18,
-  },
-  citedBlock: {
-    gap: 6,
-    paddingTop: 6,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(232, 131, 58, 0.16)',
-  },
-  citedLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.text.secondary,
-  },
-  dialogueBubble: {
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    borderBottomRightRadius: 20,
-    borderBottomLeftRadius: 6,
-    marginBottom: 14,
-  },
-  speakerText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.brand.primaryDeep,
-    marginBottom: 6,
-  },
-  promptText: {
-    fontSize: 15.5,
-    color: colors.text.primary,
-    lineHeight: 25,
-  },
-  eyebrow: {
-    fontSize: 12,
-    fontWeight: '600',
-    letterSpacing: 0.6,
-    color: colors.text.secondary,
-    marginTop: 4,
-    marginBottom: 10,
-    paddingHorizontal: 2,
-  },
-  optionsList: {
-    gap: 10,
-  },
-  optionBtn: {
-    width: '100%',
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    borderRadius: radius.control,
-    backgroundColor: colors.bg.surface,
-    borderWidth: 1,
-    borderColor: colors.border.subtle,
-  },
-  optionOptimal: {
-    borderColor: colors.brand.accent,
-    backgroundColor: colors.brand.accentSoft,
-  },
-  optionGood: {
-    borderColor: colors.brand.primary,
-    backgroundColor: colors.brand.primarySoft,
-  },
-  optionRisky: {
-    borderColor: colors.status.warning,
-    backgroundColor: colors.status.warningSoft,
-  },
-  optionText: {
-    fontSize: 14.5,
-    color: colors.text.primary,
-    lineHeight: 23,
-  },
-  pressed: {
-    opacity: 0.8,
-  },
-  roundDynamicCta: {
-    marginTop: 14,
-  },
-  feedbackStack: {
-    marginTop: 14,
-    gap: 14,
-  },
-  stepActions: {
-    gap: 10,
-  },
-  dynamicActions: {
-    gap: 10,
-    marginTop: 4,
-  },
-  annotationCard: {
-    borderLeftWidth: 3.5,
-    borderLeftColor: colors.brand.accent,
-    gap: 12,
-  },
-  annotationHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  roundXp: {
-    fontSize: 12.5,
-    color: colors.text.secondary,
-    fontWeight: '500',
-  },
-  annotationBlock: {
-    gap: 3,
-  },
-  annotationLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.text.secondary,
-    letterSpacing: 0.3,
-  },
-  annotationValue: {
-    fontSize: 14,
-    color: colors.text.primary,
-    lineHeight: 22,
-  },
-  betterValue: {
-    fontSize: 14,
-    color: '#2D7050',
-    lineHeight: 22,
-  },
-  completeCard: {
-    alignItems: 'center',
-    borderColor: 'rgba(78, 159, 120, 0.35)',
-    gap: 8,
-  },
-  completeTitle: {
-    fontFamily: typography.fontFamily.serif,
-    fontSize: 18,
-    fontWeight: '600',
-    color: colors.text.primary,
-    textAlign: 'center',
-    marginTop: 4,
-  },
-  completeSub: {
-    fontSize: 13,
-    color: colors.text.secondary,
-    textAlign: 'center',
-    lineHeight: 20,
-  },
-  recBox: {
-    width: '100%',
-    marginTop: 8,
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(78, 159, 120, 0.2)',
-    gap: 8,
-  },
-  recLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.text.secondary,
-    textAlign: 'center',
-  },
-  recPills: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  recPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
-    backgroundColor: colors.bg.surface,
-    borderWidth: 1,
-    borderColor: 'rgba(232, 131, 58, 0.32)',
-  },
-  recPillText: {
-    fontSize: 12.5,
-    color: colors.brand.primaryDeep,
-    fontWeight: '500',
-  },
-  completeActions: {
-    width: '100%',
-    gap: 10,
-    marginTop: 10,
-  },
-});
+function createStyles(palette: AppSurfacePalette, isDark: boolean) {
+  const warmAccentText = isDark ? palette.warm : palette.warmDeep;
+  const glassShadow =
+    Platform.OS === 'web'
+      ? ({
+          boxShadow: isDark
+            ? '0 10px 26px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+            : '0 4px 16px rgba(25, 74, 59, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.86)',
+        } as object)
+      : null;
+
+  return StyleSheet.create({
+    root: {
+      flex: 1,
+      backgroundColor: palette.canvas,
+    },
+    sceneTitle: {
+      fontSize: 20,
+      fontWeight: '700',
+      color: palette.ink,
+      lineHeight: 28,
+    },
+    reference: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      minHeight: 44,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: 14,
+      backgroundColor: palette.pineSoft,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+    },
+    refLabel: {
+      fontSize: 14,
+      lineHeight: 20,
+      fontWeight: '600',
+      color: palette.pine,
+    },
+    refOption: {
+      borderRadius: 16,
+      borderColor: palette.hairline,
+      borderWidth: 1,
+      backgroundColor: palette.surfaceTranslucent,
+      flexDirection: 'row',
+      gap: 12,
+      alignItems: 'center',
+      minHeight: 56,
+      padding: 14,
+      ...glassShadow,
+    },
+    refActive: {
+      backgroundColor: palette.pineSoft,
+      borderColor: palette.pineBorder,
+    },
+    contextPaper: {
+      gap: 12,
+      backgroundColor: palette.surfaceTranslucent,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 20,
+      paddingHorizontal: 16,
+      paddingVertical: 16,
+      marginBottom: 16,
+      ...glassShadow,
+    },
+    contextText: {
+      fontSize: 14,
+      color: palette.muted,
+      lineHeight: 22,
+    },
+    dynamicStack: {
+      gap: 12,
+    },
+    dynamicMetaCard: {
+      gap: 10,
+    },
+    dynamicMetaHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    inlineLinkBtn: {
+      minHeight: 32,
+      justifyContent: 'center',
+      paddingHorizontal: 4,
+    },
+    backToBuiltinLink: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: warmAccentText,
+    },
+    fallbackHint: {
+      fontSize: 12,
+      color: palette.muted,
+      lineHeight: 18,
+    },
+    citedBlock: {
+      gap: 8,
+      paddingTop: 8,
+      borderTopWidth: 1,
+      borderTopColor: palette.warmBorder,
+    },
+    citedLabel: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    dialogueBubble: {
+      borderTopLeftRadius: 20,
+      borderTopRightRadius: 20,
+      borderBottomRightRadius: 20,
+      borderBottomLeftRadius: 6,
+      marginBottom: 16,
+    },
+    speakerText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: warmAccentText,
+      marginBottom: 6,
+    },
+    promptText: {
+      fontSize: 16,
+      color: palette.ink,
+      lineHeight: 26,
+    },
+    eyebrow: {
+      fontSize: 12,
+      fontWeight: '600',
+      letterSpacing: 0.6,
+      color: palette.muted,
+      marginTop: 4,
+      marginBottom: 10,
+      paddingHorizontal: 2,
+    },
+    optionsList: {
+      gap: 12,
+    },
+    optionBtn: {
+      width: '100%',
+      minHeight: 52,
+      justifyContent: 'center',
+      paddingHorizontal: 16,
+      paddingVertical: 14,
+      borderRadius: radius.control,
+      backgroundColor: palette.surfaceTranslucent,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      ...glassShadow,
+    },
+    optionOptimal: {
+      borderColor: palette.pine,
+      backgroundColor: palette.pineSoft,
+    },
+    optionGood: {
+      borderColor: palette.warm,
+      backgroundColor: palette.warmSoft,
+    },
+    optionRisky: {
+      borderColor: isDark ? 'rgba(255, 168, 76, 0.52)' : '#D9822B',
+      backgroundColor: isDark ? 'rgba(255, 168, 76, 0.16)' : '#FDF3E6',
+    },
+    optionText: {
+      fontSize: 15,
+      color: palette.ink,
+      lineHeight: 24,
+    },
+    pressed: {
+      opacity: 0.8,
+    },
+    roundDynamicCta: {
+      marginTop: 16,
+    },
+    feedbackStack: {
+      marginTop: 16,
+      gap: 16,
+    },
+    stepActions: {
+      gap: 12,
+    },
+    dynamicActions: {
+      gap: 12,
+      marginTop: 4,
+    },
+    annotationCard: {
+      borderLeftWidth: 3.5,
+      borderLeftColor: palette.pine,
+      gap: 12,
+    },
+    annotationHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    roundXp: {
+      fontSize: 13,
+      color: palette.muted,
+      fontWeight: '600',
+    },
+    annotationBlock: {
+      gap: 4,
+    },
+    annotationLabel: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.muted,
+      letterSpacing: 0.3,
+    },
+    annotationValue: {
+      fontSize: 14,
+      color: palette.ink,
+      lineHeight: 22,
+    },
+    betterValue: {
+      fontSize: 14,
+      fontWeight: '600',
+      color: palette.pine,
+      lineHeight: 22,
+    },
+    completeCard: {
+      alignItems: 'center',
+      borderColor: palette.pineBorder,
+      gap: 8,
+    },
+    completeTitle: {
+      fontFamily: typography.fontFamily.serif,
+      fontSize: 18,
+      fontWeight: '700',
+      color: palette.ink,
+      textAlign: 'center',
+      marginTop: 4,
+    },
+    completeSub: {
+      fontSize: 13,
+      color: palette.muted,
+      textAlign: 'center',
+      lineHeight: 20,
+    },
+    recBox: {
+      width: '100%',
+      marginTop: 8,
+      paddingTop: 12,
+      borderTopWidth: 1,
+      borderTopColor: palette.pineBorder,
+      gap: 8,
+    },
+    recLabel: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.muted,
+      textAlign: 'center',
+    },
+    recPills: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    recPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      minHeight: 36,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      backgroundColor: palette.warmSoft,
+      borderWidth: 1,
+      borderColor: palette.warmBorder,
+    },
+    recPillText: {
+      fontSize: 13,
+      color: warmAccentText,
+      fontWeight: '600',
+    },
+    completeActions: {
+      width: '100%',
+      gap: 12,
+      marginTop: 12,
+    },
+  });
+}

@@ -8,7 +8,12 @@ export const GITHUB_REPO = 'lumitalk';
 export const GITHUB_REPO_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}`;
 export const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
 export const GITHUB_LATEST_RELEASE_URL = `${GITHUB_REPO_URL}/releases/latest`;
+export const GITHUB_LATEST_MANIFEST_URL = `${GITHUB_REPO_URL}/releases/latest/download/latest.json`;
 export const GITHUB_LATEST_RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
+export const GITHUB_DOWNLOAD_MIRROR_PREFIXES: readonly string[] = [
+  'https://gh-proxy.com/',
+  'https://ghfast.top/',
+];
 
 const DEFAULT_UPDATE_TIMEOUT_MS = 12_000;
 
@@ -24,6 +29,7 @@ export interface ReleaseAssetInfo {
   downloadUrl: string;
   sizeBytes: number;
   contentType: string;
+  sha256?: string | null;
 }
 
 export interface GitHubReleaseInfo {
@@ -75,12 +81,15 @@ export interface CheckForUpdateOptions {
   now?: () => Date;
   supportedAbis?: readonly string[] | null;
   desktopFallback?: () => Promise<unknown>;
+  manifestUrl?: string;
 }
 
 export interface ApkDownloadProgress {
   bytesWritten: number;
   totalBytes: number;
   percent: number | null;
+  speedBps?: number | null;
+  sourceLabel?: string | null;
 }
 
 export interface DownloadableFileLike {
@@ -106,6 +115,7 @@ export interface DownloadApkOptions {
   onProgress?: (progress: ApkDownloadProgress) => void;
   signal?: AbortSignal;
   fileSystemAdapter?: FileSystemDownloadAdapter;
+  disableMirrors?: boolean;
 }
 
 export type DownloadApkResult =
@@ -235,6 +245,74 @@ export function isTrustedGitHubUrl(rawUrl: string): boolean {
   return host.endsWith('.githubusercontent.com');
 }
 
+export interface DownloadCandidate {
+  url: string;
+  label: string;
+  isMirror: boolean;
+}
+
+/**
+ * 为已通过安全校验的 GitHub 官方安装包地址生成下载候选线路。
+ * 仅在已取得权威 SHA-256 摘要（`allowMirrors = true`）时才启用 HTTPS 加速镜像，
+ * 确保第三方节点无法篡改安装包；镜像异常或校验失败时会立即回退至 GitHub 官方直连。
+ */
+export function buildAcceleratedDownloadCandidates(
+  githubUrl: string,
+  allowMirrors: boolean
+): DownloadCandidate[] {
+  if (!isTrustedGitHubUrl(githubUrl)) return [];
+  const trimmed = githubUrl.trim();
+  const isOfficialReleaseAsset = new RegExp(
+    `^https://github\\.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/`,
+    'i'
+  ).test(trimmed);
+  const direct: DownloadCandidate = {
+    url: trimmed,
+    label: 'GitHub 直连',
+    isMirror: false,
+  };
+  if (!allowMirrors || !isOfficialReleaseAsset) {
+    return [direct];
+  }
+  const mirrors: DownloadCandidate[] = GITHUB_DOWNLOAD_MIRROR_PREFIXES.map(
+    (prefix, idx) => ({
+      url: `${prefix}${trimmed}`,
+      label: `加速线路 ${idx + 1}`,
+      isMirror: true,
+    })
+  );
+  return [...mirrors, direct];
+}
+
+/** 从 GitHub release tag HTML 中温和提取更新说明纯文本（仅作为无 API / 无 latest.json 时的兜底） */
+export function extractReleaseNotesFromHtml(html: string): string {
+  if (typeof html !== 'string' || !html) return '';
+  const match =
+    /<div[^>]*class="[^"]*\bmarkdown-body\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(
+      html
+    );
+  const rawFragment = match?.[1] ?? '';
+  if (!rawFragment) return '';
+  const text = rawFragment
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '• ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return text.slice(0, 4000);
+}
+
 export function formatByteSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${Math.round(bytes)} B`;
@@ -283,7 +361,10 @@ function parseAssetRecord(item: unknown): ReleaseAssetInfo | null {
       : 0;
   const contentType =
     typeof obj.content_type === 'string' ? obj.content_type.trim() : '';
-  return { name, downloadUrl, sizeBytes, contentType };
+  const rawDigest = typeof obj.digest === 'string' ? obj.digest.trim() : '';
+  const digestMatch = /^(?:sha256:)?([0-9a-fA-F]{64})$/.exec(rawDigest);
+  const sha256 = digestMatch?.[1] ? digestMatch[1].toLowerCase() : null;
+  return { name, downloadUrl, sizeBytes, contentType, ...(sha256 ? { sha256 } : {}) };
 }
 
 const ABI_SPECIFIC_APK = /(?:^|[._ -])(?:arm64|armeabi|armv7a?|aarch64|x86|x64|amd64|riscv64|mips(?:64)?)[._ -]/i;
@@ -726,6 +807,57 @@ export async function checkForGitHubUpdate(
   }, Math.max(1000, timeoutMs));
 
   try {
+    const resolvedAbis =
+      options.supportedAbis !== undefined
+        ? options.supportedAbis
+        : getAndroidSupportedAbis();
+
+    // 1. 优先读取随 Release 发布的静态 latest.json（无 GitHub API 60 次/小时匿名限流，且自带完整更新日志与 SHA-256 摘要）
+    const manifestUrl =
+      options.manifestUrl ??
+      (apiUrl === GITHUB_LATEST_RELEASE_API_URL
+        ? GITHUB_LATEST_MANIFEST_URL
+        : null);
+    if (manifestUrl && isTrustedGitHubUrl(manifestUrl)) {
+      const isBrowserDom =
+        typeof window !== 'undefined' && typeof document !== 'undefined';
+      // 浏览器 DOM 环境下 github.com 静态文件可能无 CORS 头；桌面端/Android/Node 环境下直连零限流
+      if (!isBrowserDom || options.manifestUrl) {
+        try {
+          const manifestRes = await fetchFn(manifestUrl, {
+            method: 'GET',
+            headers: {
+              Accept: 'application/json',
+            },
+            signal: controller.signal,
+          });
+          if (manifestRes.ok && typeof manifestRes.json === 'function') {
+            const manifestPayload: unknown = await manifestRes.json();
+            const manifestRelease = parseGitHubRelease(manifestPayload, {
+              supportedAbis: resolvedAbis,
+            });
+            if (manifestRelease) {
+              return isNewerVersion(manifestRelease.version, currentVersion)
+                ? {
+                    status: 'available',
+                    currentVersion,
+                    release: manifestRelease,
+                    checkedAt,
+                  }
+                : {
+                    status: 'up_to_date',
+                    currentVersion,
+                    release: manifestRelease,
+                    checkedAt,
+                  };
+            }
+          }
+        } catch {
+          // latest.json 暂不可用（如旧版本未附带或网络抖动），自动回退到 GitHub API
+        }
+      }
+    }
+
     const response = await fetchFn(apiUrl, {
       method: 'GET',
       headers: {
@@ -744,14 +876,10 @@ export async function checkForGitHubUpdate(
     }
 
     if (response.status === 403 || response.status === 429) {
-      // GitHub API 匿名限流时：桌面端优先走 Rust 发布页/expanded_assets 抓取（无 CORS 限制且能拿到 .exe / .apk / SHA256SUMS.txt）
+      // GitHub API 匿名限流时：桌面端优先走 Rust 静态 manifest / 发布页抓取（无 CORS 限制）
       if (typeof options.desktopFallback === 'function') {
         try {
           const fallbackPayload = await options.desktopFallback();
-          const resolvedAbis =
-            options.supportedAbis !== undefined
-              ? options.supportedAbis
-              : getAndroidSupportedAbis();
           const release = parseGitHubRelease(fallbackPayload, {
             supportedAbis: resolvedAbis,
           });
@@ -783,10 +911,15 @@ export async function checkForGitHubUpdate(
             const rawTag = decodeURIComponent(tagMatch[1]);
             const version = normalizeVersionText(rawTag);
             if (version) {
-              const resolvedAbis =
-                options.supportedAbis !== undefined
-                  ? options.supportedAbis
-                  : getAndroidSupportedAbis();
+              let fallbackNotes = '';
+              if (typeof webRes.text === 'function') {
+                try {
+                  const tagHtml = await webRes.text();
+                  fallbackNotes = extractReleaseNotesFromHtml(tagHtml);
+                } catch {
+                  // ignore html notes parse error
+                }
+              }
               let fallbackAssets: unknown[] = [];
               try {
                 const expandedUrl = `${GITHUB_RELEASES_URL}/expanded_assets/${encodeURIComponent(rawTag)}`;
@@ -807,9 +940,10 @@ export async function checkForGitHubUpdate(
                 version,
                 name: `晴语 v${version}`,
                 body:
-                  fallbackAssets.length > 0
-                    ? '当前 GitHub API 限流，已通过发布页直连获取最新版本与安装包链接，可直接下载或前往发布页查看完整更新说明。'
-                    : '当前 GitHub API 限流，已通过发布页检测到最新版本，请点击前往发布页查看更新日志与下载安装包。',
+                  fallbackNotes ||
+                  (fallbackAssets.length > 0
+                    ? '已获取最新版本与安装包链接，点击即可下载升级；完整更新说明可前往 GitHub 发布页查看。'
+                    : '已检测到最新版本，请前往 GitHub 发布页查看更新说明与下载安装包。'),
                 publishedAt: null,
                 htmlUrl: isTrustedGitHubUrl(redirectedUrl)
                   ? redirectedUrl
@@ -847,10 +981,6 @@ export async function checkForGitHubUpdate(
     }
 
     const payload: unknown = await response.json();
-    const resolvedAbis =
-      options.supportedAbis !== undefined
-        ? options.supportedAbis
-        : getAndroidSupportedAbis();
     const release = parseGitHubRelease(payload, { supportedAbis: resolvedAbis });
     if (!release) {
       return {
@@ -1127,7 +1257,7 @@ export async function reopenCachedAndroidApk(
   };
 }
 
-/** Android 端下载 APK 到缓存目录并通过系统安装器打开 */
+/** Android 端下载 APK 到缓存目录并通过系统安装器打开（有 SHA-256 摘要时自动启用加速镜像并在校验失败时回退官方直连） */
 export async function downloadAndInstallAndroidApk(
   options: DownloadApkOptions
 ): Promise<DownloadApkResult> {
@@ -1142,89 +1272,142 @@ export async function downloadAndInstallAndroidApk(
   const fileName = sanitizeApkFileName(asset.name);
   const adapter =
     options.fileSystemAdapter ?? createDefaultExpoFileSystemAdapter();
+  const fetchFn = options.fetchImpl ?? globalThis.fetch;
 
-  let downloaded: DownloadableFileLike;
-  try {
-    downloaded = await adapter.downloadToCache({
-      url: asset.downloadUrl,
-      fileName,
-      onProgress: ({ bytesWritten, totalBytes }) => {
-        const effectiveTotal =
-          totalBytes > 0 ? totalBytes : asset.sizeBytes > 0 ? asset.sizeBytes : -1;
-        const percent =
-          effectiveTotal > 0
-            ? Math.min(100, Math.max(0, Math.round((bytesWritten / effectiveTotal) * 100)))
-            : null;
-        onProgress?.({
-          bytesWritten,
-          totalBytes: effectiveTotal,
-          percent,
-        });
-      },
-      signal,
-    });
-  } catch (error) {
-    if (signal?.aborted || isAbortLikeError(error)) {
+  // 1. 优先确认权威 SHA-256 摘要（来自 latest.json digest，或从官方 GitHub 拉取仅 ~382B 的 SHA256SUMS.txt）
+  let expectedHash =
+    typeof asset.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(asset.sha256.trim())
+      ? asset.sha256.trim().toLowerCase()
+      : null;
+  if (
+    !expectedHash &&
+    options.checksumAsset &&
+    isTrustedGitHubUrl(options.checksumAsset.downloadUrl) &&
+    typeof fetchFn === 'function'
+  ) {
+    const checksumController = new AbortController();
+    const onAbortChecksum = () => checksumController.abort();
+    if (signal?.aborted) {
       return { status: 'cancelled' };
     }
-    return {
-      status: 'error',
-      message: '下载安装包失败，请检查网络或改用浏览器下载。',
-    };
+    signal?.addEventListener('abort', onAbortChecksum, { once: true });
+    const checksumTimer = setTimeout(() => checksumController.abort(), 4000);
+    try {
+      const res = await fetchFn(options.checksumAsset.downloadUrl, {
+        method: 'GET',
+        signal: checksumController.signal,
+      });
+      if (res.ok) {
+        const sumsText = await res.text();
+        expectedHash = parseSha256SumsForAsset(sumsText, asset.name);
+      }
+    } catch {
+      // 无法在 4s 内预取摘要时，绝不启用第三方加速镜像，仅使用官方 GitHub 直连
+    } finally {
+      clearTimeout(checksumTimer);
+      signal?.removeEventListener('abort', onAbortChecksum);
+    }
   }
 
+  const allowMirrors = Boolean(expectedHash && !options.disableMirrors);
+  const candidates = buildAcceleratedDownloadCandidates(
+    asset.downloadUrl,
+    allowMirrors
+  );
+
+  let downloaded: DownloadableFileLike | null = null;
   let checksumVerified = false;
-  if (
-    options.checksumAsset &&
-    isTrustedGitHubUrl(options.checksumAsset.downloadUrl)
-  ) {
+  let hashMismatchDetected = false;
+
+  for (const candidate of candidates) {
+    if (signal?.aborted) {
+      return { status: 'cancelled' };
+    }
+    const startedAt = Date.now();
+    let candidateFile: DownloadableFileLike;
     try {
-      let actualHash = '';
-      const nativeMod = loadLivePcm();
-      if (typeof nativeMod?.sha256File === 'function') {
-        const nativeHash = await nativeMod.sha256File(downloaded.uri);
-        if (typeof nativeHash === 'string') {
-          actualHash = nativeHash.trim().toLowerCase();
+      candidateFile = await adapter.downloadToCache({
+        url: candidate.url,
+        fileName,
+        onProgress: ({ bytesWritten, totalBytes }) => {
+          const effectiveTotal =
+            totalBytes > 0 ? totalBytes : asset.sizeBytes > 0 ? asset.sizeBytes : -1;
+          const percent =
+            effectiveTotal > 0
+              ? Math.min(100, Math.max(0, Math.round((bytesWritten / effectiveTotal) * 100)))
+              : null;
+          const elapsedSec = (Date.now() - startedAt) / 1000;
+          const speedBps =
+            elapsedSec >= 0.25 && bytesWritten > 0
+              ? Math.round(bytesWritten / elapsedSec)
+              : null;
+          onProgress?.({
+            bytesWritten,
+            totalBytes: effectiveTotal,
+            percent,
+            speedBps,
+            sourceLabel: candidate.label,
+          });
+        },
+        signal,
+      });
+    } catch (error) {
+      if (signal?.aborted || isAbortLikeError(error)) {
+        return { status: 'cancelled' };
+      }
+      // 当前线路失败，自动切换下一条候选线路（镜像 -> 官方直连）
+      continue;
+    }
+
+    if (expectedHash) {
+      try {
+        let actualHash = '';
+        const nativeMod = loadLivePcm();
+        if (typeof nativeMod?.sha256File === 'function') {
+          const nativeHash = await nativeMod.sha256File(candidateFile.uri);
+          if (typeof nativeHash === 'string') {
+            actualHash = nativeHash.trim().toLowerCase();
+          }
         }
-      }
-      if (!actualHash && downloaded.sha256 !== undefined) {
-        const actualHashRaw =
-          typeof downloaded.sha256 === 'function'
-            ? await downloaded.sha256()
-            : downloaded.sha256;
-        actualHash =
-          typeof actualHashRaw === 'string'
-            ? actualHashRaw.trim().toLowerCase()
-            : '';
-      }
-      const fetchFn = options.fetchImpl ?? globalThis.fetch;
-      if (actualHash && /^[0-9a-f]{64}$/.test(actualHash) && typeof fetchFn === 'function') {
-        const res = await fetchFn(options.checksumAsset.downloadUrl, {
-          method: 'GET',
-          signal,
-        });
-        if (res.ok) {
-          const sumsText = await res.text();
-          const expectedHash = parseSha256SumsForAsset(sumsText, asset.name);
-          if (expectedHash && expectedHash !== actualHash) {
+        if (!actualHash && candidateFile.sha256 !== undefined) {
+          const actualHashRaw =
+            typeof candidateFile.sha256 === 'function'
+              ? await candidateFile.sha256()
+              : candidateFile.sha256;
+          actualHash =
+            typeof actualHashRaw === 'string'
+              ? actualHashRaw.trim().toLowerCase()
+              : '';
+        }
+        if (actualHash && /^[0-9a-f]{64}$/.test(actualHash)) {
+          if (actualHash !== expectedHash) {
+            hashMismatchDetected = true;
             try {
-              await downloaded.delete?.();
+              await candidateFile.delete?.();
             } catch {
               // ignore cleanup failure
             }
-            return {
-              status: 'error',
-              message: '安装包完整性校验失败（SHA-256 不匹配），已取消安装，请前往 GitHub 页面重新下载。',
-            };
+            // 若加速镜像文件摘要不符，丢弃并自动回退至下一条线路（最终兜底官方直连）
+            continue;
           }
-          if (expectedHash && expectedHash === actualHash) {
-            checksumVerified = true;
-          }
+          checksumVerified = true;
         }
+      } catch {
+        // 若本地哈希计算不可用，继续交给 Android 系统签名完整性校验
       }
-    } catch {
-      // 若校验文件拉取超时或网络抖动，继续交给 Android 系统签名完整性校验
     }
+
+    downloaded = candidateFile;
+    break;
+  }
+
+  if (!downloaded) {
+    return {
+      status: 'error',
+      message: hashMismatchDetected
+        ? '安装包完整性校验失败（SHA-256 不匹配），已取消安装，请前往 GitHub 页面重新下载。'
+        : '下载安装包失败，请检查网络或改用浏览器下载。',
+    };
   }
 
   // 优先走原生安装桥：提前检查 Android 8.0+ 安装未知应用权限，并通过 FileProvider 精准拉起系统安装器

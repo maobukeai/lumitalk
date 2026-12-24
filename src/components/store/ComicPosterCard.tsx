@@ -14,6 +14,7 @@ import Svg, { Line, Path, Rect } from 'react-native-svg';
 import type { BookSourceBookItem, ComicReadingHint } from '../../domain/types';
 import { CheckIcon } from '../Icons';
 import { getComicImageHeaders, resolveComicImageUrlForWeb } from '../reader/comicManifest';
+import { useAppTheme } from '../useAppTheme';
 import { useCoverTransition } from '../useCoverTransition';
 
 const INK_GREEN = '#195E47';
@@ -40,11 +41,15 @@ function ensureComicPosterWebCss(): void {
   styleEl.id = COMIC_POSTER_CSS_ID;
   styleEl.textContent = `
 [data-comic-poster-card="1"] [data-comic-poster-frame="1"] {
-  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.24s ease, border-color 0.22s ease;
 }
 [data-comic-poster-card="1"]:hover [data-comic-poster-frame="1"] {
   transform: translateY(-3px) scale(1.015);
-  box-shadow: 0 8px 18px rgba(16, 24, 26, 0.16);
+  box-shadow: 0 12px 24px rgba(16, 24, 26, 0.18);
+}
+html[data-ui-theme="obsidian"] [data-comic-poster-card="1"]:hover [data-comic-poster-frame="1"] {
+  border-color: rgba(255, 255, 255, 0.28) !important;
+  box-shadow: 0 16px 32px rgba(0, 0, 0, 0.50), inset 0 1px 0 rgba(255, 255, 255, 0.24) !important;
 }
 @media (prefers-reduced-motion: reduce) {
   [data-comic-poster-card="1"] [data-comic-poster-frame="1"] {
@@ -252,6 +257,7 @@ function ComicPosterCoverImpl({
   style,
   testID,
 }: ComicPosterCoverProps): React.JSX.Element {
+  const { isDark, palette } = useAppTheme();
   const resolvedHeight = height ?? Math.round(width * 1.5);
   const rawCoverUri = coverUri?.trim() ?? '';
   const [proxyFallback, setProxyFallback] = useState(false);
@@ -312,10 +318,13 @@ function ComicPosterCoverImpl({
           width,
           height: resolvedHeight,
           borderRadius,
+          borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : COMIC_BORDER,
         },
         Platform.OS === 'web'
           ? ({
-              boxShadow: '0 4px 12px rgba(16, 24, 26, 0.11)',
+              boxShadow: isDark
+                ? '0 10px 24px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.18)'
+                : '0 6px 16px rgba(16, 24, 26, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.35)',
               contain: 'layout style',
             } as unknown as ViewStyle)
           : styles.posterNativeShadow,
@@ -391,12 +400,28 @@ function ComicPosterCoverImpl({
             )}
 
             {shelved ? (
-              <View style={[styles.shelvedDot, compact && styles.shelvedDotCompact]} accessibilityLabel="已追更">
-                <CheckIcon size={compact ? 8 : 10} color="#FFFFFF" strokeWidth={2.8} />
+              <View
+                style={[
+                  styles.shelvedDot,
+                  { backgroundColor: palette.pine },
+                  compact && styles.shelvedDotCompact,
+                ]}
+                accessibilityLabel="已追更"
+              >
+                <CheckIcon size={compact ? 8 : 10} color={isDark ? '#081611' : '#FFFFFF'} strokeWidth={2.8} />
               </View>
             ) : shouldShowLang ? (
-              <View style={[styles.langPill, isNarrowCover && styles.langPillNarrow]}>
-                <Text style={styles.langPillText} numberOfLines={1}>
+              <View
+                style={[
+                  styles.langPill,
+                  isDark && {
+                    backgroundColor: 'rgba(15, 20, 26, 0.84)',
+                    borderColor: 'rgba(255, 255, 255, 0.22)',
+                  },
+                  isNarrowCover && styles.langPillNarrow,
+                ]}
+              >
+                <Text style={[styles.langPillText, isDark && { color: '#F3F6FA' }]} numberOfLines={1}>
                   {languageLabel}
                 </Text>
               </View>
@@ -463,6 +488,7 @@ function ComicPosterCardImpl({
   style,
   testID,
 }: ComicPosterCardProps): React.JSX.Element {
+  const { palette } = useAppTheme();
   useEffect(() => {
     ensureComicPosterWebCss();
   }, []);
@@ -474,8 +500,17 @@ function ComicPosterCardImpl({
 
   const webCardAttr =
     Platform.OS === 'web'
-      ? ({ dataSet: { comicPosterCard: '1' } } as Record<string, unknown>)
+      ? ({ dataSet: { comicPosterCard: '1', cardLift: '1' } } as Record<string, unknown>)
       : {};
+
+  const highlightStyle = useMemo<TextStyle>(
+    () => ({
+      color: palette.pine,
+      fontWeight: '700',
+      backgroundColor: palette.pineSoft,
+    }),
+    [palette.pine, palette.pineSoft]
+  );
 
   const a11yLabel =
     accessibilityLabel ??
@@ -510,11 +545,11 @@ function ComicPosterCardImpl({
         compact={compact}
       />
       <View style={styles.cardMeta}>
-        <Text style={styles.cardTitle} numberOfLines={2}>
-          {renderHighlightedTitle(book.title, highlightQuery, styles.highlightText)}
+        <Text style={[styles.cardTitle, { color: palette.ink }]} numberOfLines={2}>
+          {renderHighlightedTitle(book.title, highlightQuery, highlightStyle)}
         </Text>
-        <Text style={styles.cardAuthor} numberOfLines={1}>
-          {renderHighlightedTitle(book.author || '佚名', highlightQuery, styles.highlightText)}
+        <Text style={[styles.cardAuthor, { color: palette.muted }]} numberOfLines={1}>
+          {renderHighlightedTitle(book.author || '佚名', highlightQuery, highlightStyle)}
         </Text>
       </View>
     </Pressable>
@@ -554,7 +589,7 @@ const styles = StyleSheet.create({
   fallbackContentCompact: {
     paddingHorizontal: 6,
     paddingBottom: 6,
-    gap: 3,
+    gap: 4,
   },
   fallbackKicker: {
     alignSelf: 'flex-start',
@@ -565,9 +600,10 @@ const styles = StyleSheet.create({
   },
   fallbackKickerText: {
     color: '#F4F7F5',
-    fontSize: 9.5,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
-    letterSpacing: 0.3,
+    letterSpacing: 0.2,
   },
   fallbackTitle: {
     color: '#FFFFFF',
@@ -575,14 +611,14 @@ const styles = StyleSheet.create({
     letterSpacing: 0.2,
   },
   fallbackTitleCompact: {
-    fontSize: 10,
-    lineHeight: 13,
+    fontSize: 12,
+    lineHeight: 15,
   },
   topCornerRow: {
     position: 'absolute',
-    top: 7,
-    left: 7,
-    right: 7,
+    top: 8,
+    left: 8,
+    right: 8,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -597,54 +633,56 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: 'rgba(20, 27, 30, 0.80)',
+    backgroundColor: 'rgba(16, 22, 26, 0.82)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.16)',
+    borderColor: 'rgba(255, 255, 255, 0.20)',
     borderRadius: 999,
-    paddingHorizontal: 6.5,
-    paddingVertical: 2.5,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
     flexShrink: 1,
     minWidth: 0,
   },
   modePillNarrow: {
-    paddingHorizontal: 5.5,
+    paddingHorizontal: 6,
     paddingVertical: 2,
-    gap: 3,
+    gap: 4,
   },
   modeDot: {
-    width: 5,
-    height: 5,
+    width: 6,
+    height: 6,
     borderRadius: 999,
     flexShrink: 0,
   },
   modePillText: {
     color: '#F7FAF8',
-    fontSize: 9.5,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
-    letterSpacing: 0.2,
+    letterSpacing: 0.1,
     flexShrink: 1,
   },
   langPill: {
     backgroundColor: 'rgba(250, 248, 244, 0.92)',
     borderRadius: 6,
-    paddingHorizontal: 5,
+    paddingHorizontal: 6,
     paddingVertical: 2,
     borderWidth: 1,
-    borderColor: 'rgba(20, 27, 30, 0.08)',
+    borderColor: 'rgba(20, 27, 30, 0.10)',
     flexShrink: 0,
   },
   langPillNarrow: {
-    paddingHorizontal: 4.5,
-    paddingVertical: 1.5,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
   },
   langPillText: {
     color: DAWN_INK,
-    fontSize: 9,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
   },
   shelvedDot: {
-    width: 18,
-    height: 18,
+    width: 20,
+    height: 20,
     borderRadius: 999,
     backgroundColor: INK_GREEN,
     borderWidth: 1.5,
@@ -654,24 +692,24 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   shelvedDotCompact: {
-    width: 14,
-    height: 14,
+    width: 16,
+    height: 16,
   },
   bottomScrim: {
     position: 'absolute',
     left: 0,
     right: 0,
     bottom: 0,
-    height: 44,
+    height: 48,
   },
   bottomScrimNative: {
-    backgroundColor: 'rgba(16, 22, 25, 0.42)',
+    backgroundColor: 'rgba(16, 22, 25, 0.48)',
   },
   bottomCornerRow: {
     position: 'absolute',
     left: 8,
     right: 8,
-    bottom: 7,
+    bottom: 8,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -679,20 +717,24 @@ const styles = StyleSheet.create({
   },
   statusText: {
     color: '#FFFFFF',
-    fontSize: 10,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
-    letterSpacing: 0.15,
+    letterSpacing: 0.1,
     flexShrink: 1,
   },
   bottomLangTag: {
-    backgroundColor: 'rgba(255, 255, 255, 0.18)',
-    borderRadius: 5,
-    paddingHorizontal: 4.5,
-    paddingVertical: 1.5,
+    backgroundColor: 'rgba(16, 22, 26, 0.72)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.24)',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
   },
   bottomLangTagText: {
     color: '#F5F7F6',
-    fontSize: 8.5,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
   },
   cardRoot: {
@@ -703,7 +745,7 @@ const styles = StyleSheet.create({
   },
   cardMeta: {
     paddingTop: 8,
-    gap: 2,
+    gap: 4,
   },
   cardTitle: {
     fontSize: 13.5,
@@ -712,9 +754,9 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   cardAuthor: {
-    fontSize: 11.5,
+    fontSize: 12,
     color: DAWN_MUTED,
-    lineHeight: 15,
+    lineHeight: 16,
   },
   highlightText: {
     color: INK_GREEN,

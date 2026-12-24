@@ -13,13 +13,16 @@ import {
 } from '../../src/infrastructure/storage/secretStore';
 import {
   APP_AUTHOR,
+  buildAcceleratedDownloadCandidates,
   checkForGitHubUpdate,
   compareVersions,
   downloadAndInstallAndroidApk,
+  extractReleaseNotesFromHtml,
   formatByteSize,
   formatReleaseNotes,
   getApkVariantInfo,
   getReleaseAssetForPlatform,
+  GITHUB_LATEST_MANIFEST_URL,
   GITHUB_LATEST_RELEASE_API_URL,
   GITHUB_REPO_URL,
   isNewerVersion,
@@ -226,8 +229,25 @@ describe('GitHub release parsing & asset selection', () => {
 });
 
 describe('checkForGitHubUpdate', () => {
-  it('reports available update when remote release is newer', async () => {
-    const fetchMock = vi.fn(async () => makeMockResponse(200, makeReleasePayload()));
+  it('prefers static latest.json manifest to avoid GitHub API rate limits and parses asset digests', async () => {
+    const manifestPayload = makeReleasePayload({
+      assets: [
+        {
+          name: 'LumiTalk-5.8.0.apk',
+          browser_download_url:
+            'https://github.com/maobukeai/lumitalk/releases/download/v5.8.0/LumiTalk-5.8.0.apk',
+          size: 68_500_000,
+          content_type: 'application/vnd.android.package-archive',
+          digest: `sha256:${'a'.repeat(64)}`,
+        },
+      ],
+    });
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === GITHUB_LATEST_MANIFEST_URL) {
+        return makeMockResponse(200, manifestPayload);
+      }
+      throw new Error(`Unexpected API call: ${url}`);
+    });
     const result = await checkForGitHubUpdate({
       currentVersion: '5.7.0',
       fetchImpl: fetchMock as unknown as typeof fetch,
@@ -237,32 +257,64 @@ describe('checkForGitHubUpdate', () => {
     if (result.status === 'available') {
       expect(result.release.version).toBe('5.8.0');
       expect(result.release.apkAsset?.name).toBe('LumiTalk-5.8.0.apk');
+      expect(result.release.apkAsset?.sha256).toBe('a'.repeat(64));
       expect(result.checkedAt).toBe('2026-12-20T10:00:00.000Z');
     }
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const [calledUrl, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(calledUrl).toBe(GITHUB_LATEST_MANIFEST_URL);
+    expect((init.headers as Record<string, string>).Accept).toBe(
+      'application/json'
+    );
+  });
+
+  it('falls back to GitHub REST API when latest.json is unavailable', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === GITHUB_LATEST_MANIFEST_URL) {
+        return makeMockResponse(404, {});
+      }
+      return makeMockResponse(200, makeReleasePayload());
+    });
+    const result = await checkForGitHubUpdate({
+      currentVersion: '5.7.0',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      now: () => new Date('2026-12-20T10:00:00Z'),
+    });
+    expect(result.status).toBe('available');
+    if (result.status === 'available') {
+      expect(result.release.version).toBe('5.8.0');
+      expect(result.release.apkAsset?.name).toBe('LumiTalk-5.8.0.apk');
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [apiCallUrl, init] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(apiCallUrl).toBe(GITHUB_LATEST_RELEASE_API_URL);
     expect((init.headers as Record<string, string>).Accept).toBe(
       'application/vnd.github+json'
     );
   });
 
   it('reports up_to_date, 404 no_release, rate limit, and network errors cleanly', async () => {
+    const apiOnlyFetch = (status: number, body: unknown) =>
+      (async (url: string) =>
+        url === GITHUB_LATEST_MANIFEST_URL
+          ? makeMockResponse(404, {})
+          : makeMockResponse(status, body)) as unknown as typeof fetch;
+
     const sameRes = await checkForGitHubUpdate({
       currentVersion: '5.8.0',
-      fetchImpl: (async () =>
-        makeMockResponse(200, makeReleasePayload())) as unknown as typeof fetch,
+      fetchImpl: apiOnlyFetch(200, makeReleasePayload()),
     });
     expect(sameRes.status).toBe('up_to_date');
 
     const notFound = await checkForGitHubUpdate({
       currentVersion: '5.7.0',
-      fetchImpl: (async () => makeMockResponse(404, {})) as unknown as typeof fetch,
+      fetchImpl: apiOnlyFetch(404, {}),
     });
     expect(notFound.status).toBe('no_release');
 
     const rateLimited = await checkForGitHubUpdate({
       currentVersion: '5.7.0',
-      fetchImpl: (async () => makeMockResponse(429, {})) as unknown as typeof fetch,
+      fetchImpl: apiOnlyFetch(429, {}),
     });
     expect(rateLimited.status).toBe('error');
     if (rateLimited.status === 'error') {
@@ -276,6 +328,62 @@ describe('checkForGitHubUpdate', () => {
       }) as unknown as typeof fetch,
     });
     expect(netErr.status).toBe('error');
+  });
+
+  it('builds mirror candidates only when hash verification is enabled and extracts HTML notes', () => {
+    const officialUrl =
+      'https://github.com/maobukeai/lumitalk/releases/download/v5.14.0/LumiTalk-5.14.0-arm64-v8a.apk';
+    expect(buildAcceleratedDownloadCandidates(officialUrl, false)).toHaveLength(1);
+    const accelerated = buildAcceleratedDownloadCandidates(officialUrl, true);
+    expect(accelerated.length).toBeGreaterThanOrEqual(2);
+    expect(accelerated[0]?.isMirror).toBe(true);
+    expect(accelerated[accelerated.length - 1]?.isMirror).toBe(false);
+    expect(accelerated[accelerated.length - 1]?.url).toBe(officialUrl);
+
+    const html =
+      '<div class="markdown-body my-3"><h3>本版更新</h3><ul><li>下载加速</li></ul></div>';
+    const notes = extractReleaseNotesFromHtml(html);
+    expect(notes).toContain('本版更新');
+    expect(notes).toContain('下载加速');
+  });
+
+  it('falls back from tampered mirror to official GitHub URL when SHA-256 mismatches', async () => {
+    const expectedHash = 'b'.repeat(64);
+    const attemptedUrls: string[] = [];
+    const deletedCount = vi.fn();
+    const previewCount = vi.fn(async () => {});
+    const asset: ReleaseAssetInfo = {
+      name: 'LumiTalk-5.14.0-arm64-v8a.apk',
+      downloadUrl:
+        'https://github.com/maobukeai/lumitalk/releases/download/v5.14.0/LumiTalk-5.14.0-arm64-v8a.apk',
+      sizeBytes: 40_000_000,
+      contentType: 'application/vnd.android.package-archive',
+      sha256: expectedHash,
+    };
+    const adapter: FileSystemDownloadAdapter = {
+      async downloadToCache({ url }) {
+        attemptedUrls.push(url);
+        const isMirror = !url.startsWith('https://github.com/');
+        return {
+          uri: `file:///cache/${asset.name}`,
+          sha256: isMirror ? 'c'.repeat(64) : expectedHash,
+          delete: deletedCount,
+          preview: previewCount,
+        };
+      },
+    };
+    const res = await downloadAndInstallAndroidApk({
+      asset,
+      fileSystemAdapter: adapter,
+    });
+    expect(res.status).toBe('opened');
+    if (res.status === 'opened') {
+      expect(res.checksumVerified).toBe(true);
+    }
+    expect(attemptedUrls.length).toBeGreaterThanOrEqual(2);
+    expect(attemptedUrls[attemptedUrls.length - 1]).toBe(asset.downloadUrl);
+    expect(deletedCount).toHaveBeenCalled();
+    expect(previewCount).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -490,6 +598,10 @@ describe('useAppStore update workflow & persistence', () => {
         return { uri: 'file:///cache/LumiTalk-5.8.0.apk', preview };
       },
     };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: false, status: 404, text: async () => '' }))
+    );
     await useAppStore.getState().startUpdateDownload({
       platformOverride: 'android',
       fileSystemAdapter: adapter,
@@ -693,8 +805,9 @@ describe('useAppStore update workflow & persistence', () => {
       currentVersionOverride: '5.12.0',
       fetchImpl: failFetch as unknown as typeof fetch,
     });
-    expect(failFetch).toHaveBeenCalledTimes(1);
     expect(useAppStore.getState().updateCheckStatus).toBe('error');
+    const callsAfterFirst = failFetch.mock.calls.length;
+    expect(callsAfterFirst).toBeGreaterThanOrEqual(1);
 
     // 紧接着再次自动触发（如切回窗口 focus）应走冷却跳过
     await useAppStore.getState().checkForAppUpdate({
@@ -702,7 +815,7 @@ describe('useAppStore update workflow & persistence', () => {
       currentVersionOverride: '5.12.0',
       fetchImpl: failFetch as unknown as typeof fetch,
     });
-    expect(failFetch).toHaveBeenCalledTimes(1);
+    expect(failFetch).toHaveBeenCalledTimes(callsAfterFirst);
 
     // 手动触发应立即发起请求
     await useAppStore.getState().checkForAppUpdate({
@@ -710,7 +823,7 @@ describe('useAppStore update workflow & persistence', () => {
       currentVersionOverride: '5.12.0',
       fetchImpl: failFetch as unknown as typeof fetch,
     });
-    expect(failFetch).toHaveBeenCalledTimes(2);
+    expect(failFetch.mock.calls.length).toBeGreaterThan(callsAfterFirst);
   });
 
   it('recovers arm64-v8a APK and SHA256SUMS.txt via releases/expanded_assets when GitHub REST API returns 403 on mobile', async () => {

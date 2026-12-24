@@ -26,8 +26,10 @@ import {
 } from '../domain/types';
 import { checkOpenAIRealtimeConnection } from '../infrastructure/voice/openaiRealtimeTransport';
 import { useAppStore } from '../state/useAppStore';
+import { getAppPalette, resolveTouchHitSlop } from '../theme/tokens';
 import { LockIcon, MicIcon } from './Icons';
 import { SheetModal } from './ScreenShell';
+import { useAppTheme } from './useAppTheme';
 
 const openAITextTemplate = AI_PROVIDER_TEMPLATE_MAP.openai!;
 
@@ -39,8 +41,10 @@ type Props = {
   night?: boolean;
 };
 
-export function OpenAIServiceNotice({ night = false }: { night?: boolean }) {
-  const s = night ? nightStyles : dayStyles;
+export function OpenAIServiceNotice({ night }: { night?: boolean }) {
+  const { isDark: globalDark } = useAppTheme();
+  const effectiveDark = night ?? globalDark;
+  const s = effectiveDark ? nightStyles : dayStyles;
   const [failed, setFailed] = useState(false);
   const url = 'https://openai.com/policies/terms-of-use/';
   return (
@@ -50,7 +54,8 @@ export function OpenAIServiceNotice({ night = false }: { night?: boolean }) {
       </Text>
       <Pressable
         accessibilityRole="link"
-        hitSlop={5}
+        hitSlop={resolveTouchHitSlop(36)}
+        style={s.linkBtn}
         onPress={() => {
           setFailed(false);
           void Linking.openURL(url).catch(() => setFailed(true));
@@ -72,9 +77,12 @@ export function OpenAISetupSheet({
   onClose,
   onAdvanced,
   onSaved,
-  night = false,
+  night,
 }: Props) {
-  const s = night ? nightStyles : dayStyles;
+  const { isDark: globalDark } = useAppTheme();
+  const effectiveDark = night ?? globalDark;
+  const palette = getAppPalette(effectiveDark ? 'obsidian' : 'dawn');
+  const s = effectiveDark ? nightStyles : dayStyles;
   const [key, setKey] = useState('');
   const [withText, setWithText] = useState(false);
   const [error, setError] = useState('');
@@ -241,7 +249,7 @@ export function OpenAISetupSheet({
   if (!visible) return null;
   return (
     <SheetModal
-      nightMode={night}
+      nightMode={effectiveDark}
       title="连接语音 AI"
       visible={visible}
       onClose={dismiss}
@@ -259,14 +267,15 @@ export function OpenAISetupSheet({
             </Text>
           </View>
         </View>
-        <OpenAIServiceNotice night={night} />
+        <OpenAIServiceNotice night={effectiveDark} />
         <View>
           <View style={s.row}>
             <Text style={s.label}>OpenAI API 密钥</Text>
             <Pressable
               accessibilityRole="link"
               disabled={busy}
-              hitSlop={8}
+              hitSlop={resolveTouchHitSlop(36)}
+              style={s.linkBtn}
               onPress={() =>
                 void Linking.openURL('https://platform.openai.com/api-keys').catch(
                   () => setError('请在浏览器打开 OpenAI Platform 获取密钥。')
@@ -293,7 +302,7 @@ export function OpenAISetupSheet({
             maxLength={256}
             accessibilityLabel="OpenAI API 密钥"
             placeholder="粘贴你的 API Key（sk-...）"
-            placeholderTextColor={night ? '#A9BBB1' : '#64736C'}
+            placeholderTextColor={palette.subtle}
             returnKeyType="done"
             onSubmitEditing={() => void connect()}
           />
@@ -316,7 +325,10 @@ export function OpenAISetupSheet({
             value={withText}
             disabled={busy}
             onValueChange={setWithText}
-            trackColor={{ false: '#D8DFD8', true: '#147C63' }}
+            trackColor={{
+              false: effectiveDark ? 'rgba(255, 255, 255, 0.16)' : '#D8DFD8',
+              true: effectiveDark ? '#18755A' : '#147C63',
+            }}
             accessibilityLabel="同时用于文字问答和复盘"
           />
         </View>
@@ -326,7 +338,7 @@ export function OpenAISetupSheet({
           </Text>
         )}
         <View style={s.note}>
-          <LockIcon size={15} color={night ? '#9EBFAF' : '#54716A'} />
+          <LockIcon size={15} color={palette.muted} />
           <Text style={[s.description, s.copy]}>
             {keyStorageHint}
             {withText ? '文字验证仅发送固定测试句。' : ''}验证不开麦，可能产生费用。
@@ -340,7 +352,7 @@ export function OpenAISetupSheet({
           onPress={() => void connect()}
           accessibilityRole="button"
           accessibilityLabel="验证并保存"
-          style={({ pressed }) => [s.cta, (busy || pressed) && { opacity: 0.75 }]}
+          style={({ pressed }) => [s.cta, (busy || pressed) && { opacity: 0.78 }]}
         >
           {busy ? <ActivityIndicator color="#FFF" size="small" /> : null}
           <Text style={s.ctaLabel}>
@@ -369,24 +381,36 @@ export function OpenAISetupSheet({
   );
 }
 
-const makeStyles = (night: boolean) =>
-  StyleSheet.create({
-    body: { gap: 15, paddingBottom: 4 },
+const makeStyles = (night: boolean) => {
+  const p = getAppPalette(night ? 'obsidian' : 'dawn');
+  return StyleSheet.create({
+    body: { gap: 16, paddingBottom: 4 },
     terms: { gap: 4, alignItems: 'flex-start' },
     card: {
-      padding: 14,
+      padding: 16,
       borderRadius: 20,
-      backgroundColor: night ? '#293D33' : '#EBF4EF',
+      borderWidth: 1,
+      borderColor: p.pineBorder,
+      backgroundColor: p.pineSoft,
       flexDirection: 'row',
       gap: 12,
       alignItems: 'center',
+      ...(Platform.OS === 'web'
+        ? ({
+            boxShadow: night
+              ? '0 10px 24px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+              : '0 4px 14px rgba(25, 74, 59, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.86)',
+          } as object)
+        : null),
     },
-    copy: { flex: 1, minWidth: 0, gap: 3 },
+    copy: { flex: 1, minWidth: 0, gap: 4 },
     badge: {
-      borderRadius: 24,
-      width: 42,
-      height: 42,
-      backgroundColor: '#14745B',
+      borderRadius: 22,
+      width: 44,
+      height: 44,
+      backgroundColor: night ? '#18755A' : p.pine,
+      borderWidth: night ? 1 : 0,
+      borderColor: p.pineBorder,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -399,42 +423,44 @@ const makeStyles = (night: boolean) =>
     heading: {
       fontSize: 17,
       fontWeight: '700',
-      color: night ? '#B4E8CC' : '#123E35',
+      color: night ? p.pine : p.ink,
     },
     label: {
       fontSize: 15,
       lineHeight: 22,
-      color: night ? '#E8F0E7' : '#1A302A',
+      color: p.ink,
       fontWeight: '600',
     },
     description: {
       fontSize: 13,
       lineHeight: 20,
-      color: night ? '#C0D1C7' : '#546761',
+      color: p.muted,
     },
-    note: { flexDirection: 'row', gap: 7, alignItems: 'flex-start' },
+    note: { flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
+    linkBtn: { minHeight: 36, justifyContent: 'center' },
     link: {
-      color: night ? '#98E5C5' : '#14674F',
-      fontWeight: '600',
+      color: p.pine,
+      fontWeight: '700',
       fontSize: 14,
-      lineHeight: 23,
+      lineHeight: 22,
     },
     input: {
       fontSize: 16,
-      marginTop: 10,
+      marginTop: 8,
       height: 52,
-      borderRadius: 15,
+      borderRadius: 16,
       borderWidth: 1,
-      paddingHorizontal: 15,
-      borderColor: night ? '#6B8478' : '#CBD9D1',
-      color: night ? '#F1F4ED' : '#18332D',
-      backgroundColor: night ? '#27372F' : '#FFF',
+      paddingHorizontal: 16,
+      borderColor: p.hairlineStrong,
+      color: p.ink,
+      backgroundColor: night ? 'rgba(14, 18, 26, 0.86)' : p.surface,
+      ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null),
     },
-    invalid: { borderColor: '#C65235' },
+    invalid: { borderColor: night ? '#FF9A85' : '#C65235' },
     error: {
-      color: night ? '#FFAD9D' : '#AE3725',
+      color: night ? '#FF9A85' : '#AE3725',
       fontSize: 14,
-      lineHeight: 21,
+      lineHeight: 20,
       marginTop: 8,
     },
     cta: {
@@ -442,18 +468,21 @@ const makeStyles = (night: boolean) =>
       alignItems: 'center',
       justifyContent: 'center',
       flexDirection: 'row',
-      gap: 7,
-      backgroundColor: '#135E4C',
+      gap: 8,
+      backgroundColor: night ? '#18755A' : p.pine,
+      borderWidth: night ? 1 : 0,
+      borderColor: p.pineBorder,
       borderRadius: 26,
     },
-    ctaLabel: { fontSize: 16, color: '#FFF', fontWeight: '700' },
+    ctaLabel: { fontSize: 16, color: '#FFFFFF', fontWeight: '700' },
     secondary: {
       alignItems: 'center',
       justifyContent: 'center',
-      minHeight: 42,
-      marginTop: -10,
+      minHeight: 44,
+      marginTop: -4,
     },
   });
+};
 
 const dayStyles = makeStyles(false);
 const nightStyles = makeStyles(true);

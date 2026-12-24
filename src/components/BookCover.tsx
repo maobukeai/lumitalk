@@ -13,6 +13,7 @@ import {
 import type { KnowledgeSource } from '../domain/types';
 import { PersonalJacket } from './PersonalJacket';
 import { resolveComicImageUrlForWeb } from './reader/comicManifest';
+import { useAppTheme } from './useAppTheme';
 
 export type BookCoverSize = 'sm' | 'md' | 'lg';
 
@@ -105,13 +106,13 @@ const SIZE_PRESETS: Record<
     spineWidth: 7,
     padH: 7,
     padV: 7,
-    categoryFont: 8.5,
-    titleFont: 11.5,
-    titleLineHeight: 15,
-    authorFont: 8.5,
-    badgeFont: 8,
-    badgePadH: 4,
-    badgePadV: 1.5,
+    categoryFont: 12,
+    titleFont: 12,
+    titleLineHeight: 16,
+    authorFont: 12,
+    badgeFont: 12,
+    badgePadH: 6,
+    badgePadV: 2,
     radiusRight: 7,
   },
   md: {
@@ -120,12 +121,12 @@ const SIZE_PRESETS: Record<
     spineWidth: 9,
     padH: 10,
     padV: 10,
-    categoryFont: 9.5,
+    categoryFont: 12,
     titleFont: 14,
     titleLineHeight: 19,
-    authorFont: 9.5,
-    badgeFont: 9,
-    badgePadH: 5.5,
+    authorFont: 12,
+    badgeFont: 12,
+    badgePadH: 6,
     badgePadV: 2,
     radiusRight: 9,
   },
@@ -135,13 +136,13 @@ const SIZE_PRESETS: Record<
     spineWidth: 11,
     padH: 12,
     padV: 12,
-    categoryFont: 10,
+    categoryFont: 12,
     titleFont: 16,
     titleLineHeight: 22,
-    authorFont: 10.5,
-    badgeFont: 9.5,
-    badgePadH: 6.5,
-    badgePadV: 2.5,
+    authorFont: 12,
+    badgeFont: 12,
+    badgePadH: 8,
+    badgePadV: 2,
     radiusRight: 11,
   },
 };
@@ -181,6 +182,7 @@ export function BookCover({
   style,
   testID,
 }: BookCoverProps): React.JSX.Element {
+  const { isDark } = useAppTheme();
   const preset = SIZE_PRESETS[size];
   const badgeText = showBadge ? resolveBadgeText(source, localOnly) : null;
   const cleanTitle = title.trim() || '未命名书目';
@@ -229,7 +231,14 @@ export function BookCover({
           backgroundColor: coverColor,
           borderTopRightRadius: preset.radiusRight,
           borderBottomRightRadius: preset.radiusRight,
+          borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(48, 42, 37, 0.14)',
         },
+        isDark && Platform.OS === 'web'
+          ? ({
+              boxShadow:
+                '0 10px 24px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.18)',
+            } as unknown as ViewStyle)
+          : null,
         style,
       ]}
     >

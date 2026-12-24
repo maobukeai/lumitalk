@@ -16,6 +16,7 @@ import { prepareSpokenReading } from '../../src/state/prepareSpokenReading';
 import { voiceScenarioForPreset } from '../../src/content/spokenExercises';
 import { useRouter, type Href } from 'expo-router';
 import {
+  useAppTheme,
   BackIcon,
   MicIcon,
   Badge,
@@ -40,13 +41,15 @@ import {
   useAppStore,
   validateRoleplayMessageInput,
 } from '../../src/state/useAppStore';
-import { colors, radius, typography } from '../../src/theme/tokens';
+import {
+  radius,
+  resolveTouchHitSlop,
+  typography,
+  type AppSurfacePalette,
+} from '../../src/theme/tokens';
 
 const NEAR_LIMIT_THRESHOLD = 1800;
 const SHORTEN_SUGGEST_THRESHOLD = 120;
-const PINE_GREEN = '#195E47';
-const DAWN_ORANGE = '#E4692D';
-const DAWN_INK = '#18211E';
 const DAWN_SERIF_STACK =
   '"Songti SC", "STSong", "Source Han Serif SC", "Noto Serif SC", "NSimSun", "SimSun", Georgia, serif';
 const DAWN_TITLE_FONT =
@@ -82,7 +85,7 @@ function SendPlaneIcon({
   );
 }
 
-function TypingWaveDots(): React.JSX.Element {
+function TypingWaveDots({ dotColor }: { dotColor: string }): React.JSX.Element {
   const dot1 = useRef(new Animated.Value(0.35)).current;
   const dot2 = useRef(new Animated.Value(0.35)).current;
   const dot3 = useRef(new Animated.Value(0.35)).current;
@@ -121,11 +124,11 @@ function TypingWaveDots(): React.JSX.Element {
   }, [dot1, dot2, dot3]);
 
   return (
-    <View style={styles.typingDotsRow}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4, paddingHorizontal: 2 }}>
       {[dot1, dot2, dot3].map((anim, idx) => (
         <Animated.View
           key={idx}
-          style={[styles.typingDot, { opacity: anim }]}
+          style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dotColor, opacity: anim }}
         />
       ))}
     </View>
@@ -221,6 +224,8 @@ function parseAssistantMessageMeta(
 
 export default function CoachSessionScreen(): React.JSX.Element {
   const router = useRouter();
+  const { palette, isDark } = useAppTheme();
+  const styles = useMemo(() => createStyles(palette, isDark), [palette, isDark]);
 
   const activeRoleplaySession = useAppStore((s) => s.activeRoleplaySession);
   const roleplayMessages = useAppStore((s) => s.roleplayMessages);
@@ -452,7 +457,7 @@ export default function CoachSessionScreen(): React.JSX.Element {
     <Pressable onPress={() => void openVoice()} accessibilityRole="button" accessibilityLabel="用本节发起语音练习"
       disabled={roleplayLoading}
       style={({pressed}) => [styles.voiceLink, pressed && {opacity:0.68}]}>
-      <MicIcon size={17} color={PINE_GREEN}/>
+      <MicIcon size={17} color={palette.pine}/>
       <Text style={styles.voiceText}>用本节练口语</Text>
       <Text style={styles.voiceDetail} numberOfLines={1}>新通话 · 不带入文字记录</Text>
     </Pressable>
@@ -471,8 +476,9 @@ export default function CoachSessionScreen(): React.JSX.Element {
           style={[
             StyleSheet.absoluteFill,
             {
-              backgroundImage:
-                'radial-gradient(ellipse 88% 42% at 88% 6%, rgba(255,176,120,0.16) 0%, transparent 62%), radial-gradient(ellipse 86% 44% at 10% 8%, rgba(25,94,71,0.10) 0%, transparent 60%)',
+              backgroundImage: isDark
+                ? 'radial-gradient(ellipse 88% 42% at 88% 6%, rgba(90,152,255,0.16) 0%, transparent 62%), radial-gradient(ellipse 86% 44% at 10% 8%, rgba(76,224,168,0.14) 0%, transparent 60%)'
+                : 'radial-gradient(ellipse 88% 42% at 88% 6%, rgba(255,176,120,0.16) 0%, transparent 62%), radial-gradient(ellipse 86% 44% at 10% 8%, rgba(25,94,71,0.10) 0%, transparent 60%)',
             } as unknown as ViewStyle,
           ]}
         />
@@ -502,6 +508,7 @@ export default function CoachSessionScreen(): React.JSX.Element {
                     <Pressable
                       onPress={handleToggleShortenDraft}
                       disabled={roleplayLoading}
+                      hitSlop={resolveTouchHitSlop(28)}
                       accessibilityRole="button"
                       accessibilityLabel={
                         originalDraft !== null
@@ -515,9 +522,11 @@ export default function CoachSessionScreen(): React.JSX.Element {
                       ]}
                     >
                       <SparkIcon
-                        size={11}
+                        size={12}
                         color={
-                          originalDraft !== null ? PINE_GREEN : '#C4521B'
+                          originalDraft !== null
+                            ? palette.pine
+                            : (isDark ? palette.warm : palette.warmDeep)
                         }
                       />
                       <Text
@@ -563,7 +572,7 @@ export default function CoachSessionScreen(): React.JSX.Element {
                   value={draft}
                   onChangeText={handleDraftChange}
                   placeholder="输入你的真实回复，练出松弛感…"
-                  placeholderTextColor="#8B9691"
+                  placeholderTextColor={palette.subtle}
                   multiline
                   style={styles.composerInput}
                   returnKeyType="send"
@@ -574,6 +583,7 @@ export default function CoachSessionScreen(): React.JSX.Element {
                 <Pressable
                   onPress={() => void handleSend()}
                   disabled={roleplayLoading || draftCharCount === 0}
+                  hitSlop={resolveTouchHitSlop(38)}
                   accessibilityRole="button"
                   accessibilityLabel="发送回复"
                   style={({ pressed }) => [
@@ -594,7 +604,7 @@ export default function CoachSessionScreen(): React.JSX.Element {
                   {roleplayLoading ? (
                     <ActivityIndicator size="small" color="#FFFFFF" />
                   ) : (
-                    <SendPlaneIcon size={15} color="#FFFFFF" />
+                    <SendPlaneIcon size={16} color="#FFFFFF" />
                   )}
                 </Pressable>
               </View>
@@ -609,13 +619,13 @@ export default function CoachSessionScreen(): React.JSX.Element {
               onPress={handleBack}
               accessibilityRole="button"
               accessibilityLabel="返回对话"
-              hitSlop={6}
+              hitSlop={resolveTouchHitSlop(36)}
               style={({ pressed }) => [
                 styles.silkCircleBtn,
                 pressed && styles.tactilePressed,
               ]}
             >
-              <BackIcon size={16} color={DAWN_INK} />
+              <BackIcon size={16} color={palette.ink} />
             </Pressable>
 
             <View style={styles.dawnTopTitleRow}>
@@ -628,8 +638,8 @@ export default function CoachSessionScreen(): React.JSX.Element {
                     styles.channelChipDot,
                     {
                       backgroundColor: isSessionOffline
-                        ? '#6B7772'
-                        : PINE_GREEN,
+                        ? palette.subtle
+                        : palette.pine,
                     },
                   ]}
                 />
@@ -655,6 +665,7 @@ export default function CoachSessionScreen(): React.JSX.Element {
               <Pressable
                 onPress={() => void handleFinish()}
                 disabled={roleplayLoading}
+                hitSlop={resolveTouchHitSlop(34)}
                 accessibilityRole="button"
                 accessibilityLabel="结束复盘"
                 style={({ pressed }) => [
@@ -692,7 +703,7 @@ export default function CoachSessionScreen(): React.JSX.Element {
         <View style={styles.sessionBody}>
           {resolvedEndpointNotice ? (
             <View style={styles.endpointLockStrip}>
-              <ShieldIcon size={14} color="#2D7050" />
+              <ShieldIcon size={14} color={palette.pine} />
               <Text style={styles.endpointLockText} numberOfLines={2}>
                 {resolvedEndpointNotice}
               </Text>
@@ -749,7 +760,7 @@ export default function CoachSessionScreen(): React.JSX.Element {
           >
             <View style={styles.contextHeaderRow}>
               <View style={styles.goalKickerRow}>
-                <SparkIcon size={12} color={PINE_GREEN} />
+                <SparkIcon size={13} color={palette.pine} />
                 <Text style={styles.goalKickerText}>本场练习目标</Text>
               </View>
               <Text style={styles.goalToggleHint}>
@@ -770,14 +781,14 @@ export default function CoachSessionScreen(): React.JSX.Element {
 
           {resolvedEndpointNotice ? (
             <View style={styles.endpointLockStrip}>
-              <ShieldIcon size={14} color="#2D7050" />
+              <ShieldIcon size={14} color={palette.pine} />
               <Text style={styles.endpointLockText} numberOfLines={2}>
                 {resolvedEndpointNotice}
               </Text>
             </View>
           ) : resolvedFallbackNotice && !showNoUtteranceCard ? (
             <View style={styles.endpointLockStrip}>
-              <ShieldIcon size={14} color={colors.text.secondary} />
+              <ShieldIcon size={14} color={palette.muted} />
               <Text style={styles.endpointFallbackText} numberOfLines={2}>
                 {resolvedFallbackNotice}
               </Text>
@@ -820,10 +831,12 @@ export default function CoachSessionScreen(): React.JSX.Element {
                           styles.chatBubbleUser,
                           Platform.OS === 'web'
                             ? ({
-                                backgroundImage:
-                                  'linear-gradient(145deg, #1E634C, #164838)',
-                                boxShadow:
-                                  '0 6px 16px rgba(24,66,55,0.18)',
+                                backgroundImage: isDark
+                                  ? 'linear-gradient(145deg, #1E7E60, #165B45)'
+                                  : 'linear-gradient(145deg, #1E634C, #164838)',
+                                boxShadow: isDark
+                                  ? '0 8px 22px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(76, 224, 168, 0.25)'
+                                  : '0 6px 16px rgba(24,66,55,0.18)',
                               } as unknown as ViewStyle)
                             : null,
                         ]
@@ -837,7 +850,7 @@ export default function CoachSessionScreen(): React.JSX.Element {
                           <Badge
                             label="AI 模型回复"
                             tone="sage"
-                            icon={<SparkIcon size={11} color="#2D7050" />}
+                            icon={<SparkIcon size={12} color={palette.pine} />}
                           />
                         ) : isOfflineReply ? (
                           <Badge
@@ -857,6 +870,7 @@ export default function CoachSessionScreen(): React.JSX.Element {
                             cardId: citedItems[0]?.id,
                           })
                         }
+                        hitSlop={resolveTouchHitSlop(28)}
                         accessibilityRole="button"
                         accessibilityLabel={
                           isFavorited ? '取消收藏这条教练回复' : '收藏这条教练回复'
@@ -873,8 +887,8 @@ export default function CoachSessionScreen(): React.JSX.Element {
                           filled={isFavorited}
                           color={
                             isFavorited
-                              ? '#DB570E'
-                              : colors.text.secondary
+                              ? (isDark ? palette.warm : palette.warmDeep)
+                              : palette.muted
                           }
                         />
                         <Text
@@ -913,6 +927,7 @@ export default function CoachSessionScreen(): React.JSX.Element {
                         {citedItems.map((kb) => (
                           <Pressable
                             key={kb.id}
+                            hitSlop={resolveTouchHitSlop(32)}
                             onPress={() => {
                               selectKnowledge(kb.id);
                               router.push(`/knowledge/${kb.id}` as Href);
@@ -926,7 +941,7 @@ export default function CoachSessionScreen(): React.JSX.Element {
                           >
                             <LinkBookIcon
                               size={12}
-                              color={colors.brand.primaryDeep}
+                              color={palette.pine}
                             />
                             <Text
                               style={styles.citationPillText}
@@ -944,7 +959,7 @@ export default function CoachSessionScreen(): React.JSX.Element {
             })}
             {roleplayLoading ? (
               <View style={[styles.chatBubble, styles.chatBubbleAssistant]}>
-                <TypingWaveDots />
+                <TypingWaveDots dotColor={palette.pine} />
               </View>
             ) : null}
           </View>
@@ -955,513 +970,510 @@ export default function CoachSessionScreen(): React.JSX.Element {
   );
 }
 
-const styles = StyleSheet.create({
-  pageRoot: {
-    flex: 1,
-    backgroundColor: '#FAF8F4',
-  },
-  shellBg: {
-    backgroundColor: 'transparent',
-  },
-  tactilePressed: {
-    opacity: 0.78,
-  },
-  dawnTopBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    paddingTop: 2,
-    paddingBottom: 10,
-  },
-  dawnTopLeft: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-  },
-  silkCircleBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: 'rgba(24, 66, 55, 0.09)',
-    backgroundColor: 'rgba(255, 255, 255, 0.90)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-    shadowColor: '#18211E',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.05,
-    shadowRadius: 8,
-    elevation: 2,
-  },
-  dawnTopTitleRow: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  dawnTopTitle: {
-    fontFamily: DAWN_TITLE_FONT,
-    fontSize: 16.5,
-    fontWeight: '700',
-    color: DAWN_INK,
-    flexShrink: 1,
-  },
-  channelChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 7,
-    paddingVertical: 2.5,
-    borderRadius: radius.pill,
-    backgroundColor: '#E8F4EF',
-    flexShrink: 0,
-  },
-  channelChipDot: {
-    width: 5,
-    height: 5,
-    borderRadius: 2.5,
-  },
-  channelChipText: {
-    fontSize: 10,
-    fontWeight: '600',
-    color: PINE_GREEN,
-  },
-  finishPillBtn: {
-    height: 30,
-    paddingHorizontal: 11,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    borderColor: 'rgba(228, 105, 45, 0.28)',
-    backgroundColor: '#FFF1E7',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  finishPillText: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: '#C4521B',
-  },
-  reviewedTopPill: {
-    height: 28,
-    paddingHorizontal: 10,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    borderColor: 'rgba(25, 94, 71, 0.20)',
-    backgroundColor: '#E8F4EF',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  reviewedTopPillText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: PINE_GREEN,
-  },
-  emptyCard: {
-    gap: 12,
-    marginTop: 8,
-    borderRadius: 22,
-    backgroundColor: 'rgba(255, 255, 255, 0.92)',
-    borderColor: 'rgba(24, 66, 55, 0.08)',
-  },
-  emptyTitle: {
-    fontFamily: DAWN_TITLE_FONT,
-    fontSize: 18,
-    fontWeight: '700',
-    color: DAWN_INK,
-  },
-  emptyDesc: {
-    fontSize: 13,
-    lineHeight: 20,
-    color: '#5A6762',
-    marginBottom: 4,
-  },
-  sessionBody: {
-    gap: 12,
-  },
-  endpointLockStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 13,
-    backgroundColor: '#E8F4EF',
-    borderWidth: 1,
-    borderColor: 'rgba(25, 94, 71, 0.18)',
-  },
-  endpointLockText: {
-    flex: 1,
-    fontSize: 11.5,
-    lineHeight: 17,
-    color: PINE_GREEN,
-    fontWeight: '500',
-  },
-  endpointFallbackText: {
-    flex: 1,
-    fontSize: 11.5,
-    lineHeight: 17,
-    color: '#5A6762',
-  },
-  noUtteranceCard: {
-    gap: 12,
-    marginTop: 8,
-    borderRadius: 22,
-    backgroundColor: 'rgba(255, 255, 255, 0.92)',
-  },
-  noUtteranceHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  noUtteranceTitle: {
-    fontFamily: DAWN_TITLE_FONT,
-    fontSize: 16.5,
-    fontWeight: '700',
-    color: DAWN_INK,
-  },
-  noUtteranceDesc: {
-    fontSize: 13.5,
-    lineHeight: 21,
-    color: '#5A6762',
-  },
-  noUtteranceActions: {
-    flexDirection: 'row',
-    gap: 10,
-    marginTop: 4,
-  },
-  noUtteranceActionBtn: {
-    flex: 1,
-  },
-  voiceLink:{minHeight:47, flexDirection:'row',alignItems:'center',gap:7,paddingHorizontal:14,backgroundColor:'#E6F1E9',borderRadius:16},
-  voiceText:{fontSize:14,fontWeight:'600',color:PINE_GREEN},
-  voiceDetail:{fontSize:12,color:'#4C695D',flex:1,textAlign:'right'},
-  contextPaper: {
-    backgroundColor: 'rgba(255, 255, 255, 0.88)',
-    borderWidth: 1,
-    borderColor: 'rgba(24, 66, 55, 0.08)',
-    borderRadius: 16,
-    paddingHorizontal: 13,
-    paddingVertical: 10,
-    gap: 5,
-    shadowColor: '#18211E',
-    shadowOffset: { width: 0, height: 5 },
-    shadowOpacity: 0.04,
-    shadowRadius: 14,
-    elevation: 2,
-  },
-  contextHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  goalKickerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  goalKickerText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: PINE_GREEN,
-  },
-  goalToggleHint: {
-    fontSize: 10.5,
-    fontWeight: '600',
-    color: '#7A8580',
-  },
-  contextGoal: {
-    fontSize: 12,
-    lineHeight: 19,
-    color: '#46524D',
-  },
-  chatStream: {
-    gap: 11,
-    paddingBottom: 28,
-  },
-  chatBubble: {
-    maxWidth: '90%',
-    paddingHorizontal: 13,
-    paddingVertical: 11,
-    borderRadius: 18,
-  },
-  chatBubbleAssistant: {
-    alignSelf: 'flex-start',
-    width: '92%',
-    backgroundColor: 'rgba(255, 255, 255, 0.94)',
-    borderWidth: 1,
-    borderColor: 'rgba(24, 66, 55, 0.08)',
-    borderBottomLeftRadius: 5,
-    gap: 8,
-    shadowColor: '#18211E',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.05,
-    shadowRadius: 16,
-    elevation: 2,
-  },
-  chatBubbleUser: {
-    alignSelf: 'flex-end',
-    maxWidth: '84%',
-    backgroundColor: PINE_GREEN,
-    borderBottomRightRadius: 5,
-    shadowColor: '#184237',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.16,
-    shadowRadius: 14,
-    elevation: 3,
-  },
-  msgHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  msgSourceRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 6,
-    flex: 1,
-    minWidth: 0,
-  },
-  favPillBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3.5,
-    borderRadius: radius.pill,
-    backgroundColor: '#F6F3EC',
-    borderWidth: 1,
-    borderColor: 'rgba(24, 66, 55, 0.09)',
-    flexShrink: 0,
-  },
-  favPillBtnActive: {
-    backgroundColor: '#FFF1E7',
-    borderColor: 'rgba(228, 105, 45, 0.30)',
-  },
-  favPillBtnPressed: {
-    opacity: 0.78,
-  },
-  favPillText: {
-    fontSize: 10.5,
-    fontWeight: '600',
-    color: '#5E6A65',
-  },
-  favPillTextActive: {
-    color: '#D1571E',
-  },
-  fallbackNotice: {
-    backgroundColor: '#F4F1EA',
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderWidth: 1,
-    borderColor: 'rgba(24, 66, 55, 0.08)',
-  },
-  fallbackNoticeText: {
-    fontSize: 11,
-    lineHeight: 16,
-    color: '#5A6762',
-  },
-  citationBlock: {
-    paddingTop: 7,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(24, 66, 55, 0.06)',
-    gap: 6,
-  },
-  citationLabel: {
-    fontSize: 10.5,
-    fontWeight: '600',
-    color: '#7A8580',
-  },
-  citationRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  citationPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
-    backgroundColor: '#F3F8F5',
-    borderWidth: 1,
-    borderColor: 'rgba(25, 94, 71, 0.16)',
-    maxWidth: '100%',
-  },
-  citationPillPressed: {
-    backgroundColor: '#E8F4EF',
-  },
-  citationPillText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: PINE_GREEN,
-    flexShrink: 1,
-  },
-  chatBubbleText: {
-    fontSize: 13.5,
-    lineHeight: 21,
-    color: '#1F2825',
-  },
-  chatBubbleTextUser: {
-    color: '#FFFFFF',
-  },
-  typingDotsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingVertical: 4,
-    paddingHorizontal: 2,
-  },
-  typingDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: PINE_GREEN,
-  },
-  composerWrap: {
-    width: '100%',
-    maxWidth: 760,
-    alignSelf: 'center',
-    paddingHorizontal: 14,
-    paddingTop: 6,
-    paddingBottom: 12,
-    gap: 6,
-  },
-  composerErrorBar: {
-    backgroundColor: '#FDEEE9',
-    borderWidth: 1,
-    borderColor: 'rgba(196, 65, 36, 0.28)',
-    borderRadius: 11,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-  composerErrorText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: '#A8351C',
-    lineHeight: 17,
-  },
-  composerMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    minHeight: 22,
-    paddingHorizontal: 2,
-  },
-  composerMetaLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    flexShrink: 1,
-  },
-  composerHelperText: {
-    fontSize: 10.5,
-    color: '#84908B',
-  },
-  shortenPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 9,
-    paddingVertical: 3.5,
-    borderRadius: radius.pill,
-    backgroundColor: '#FFF1E7',
-    borderWidth: 1,
-    borderColor: 'rgba(228, 105, 45, 0.28)',
-  },
-  shortenPillRestore: {
-    backgroundColor: '#E8F4EF',
-    borderColor: 'rgba(25, 94, 71, 0.25)',
-  },
-  shortenPillPressed: {
-    opacity: 0.78,
-  },
-  shortenPillText: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    color: '#C4521B',
-  },
-  shortenPillTextRestore: {
-    color: PINE_GREEN,
-  },
-  charCounterText: {
-    fontSize: 10.5,
-    fontWeight: '600',
-    color: '#7E8A85',
-    fontVariant: ['tabular-nums'],
-    flexShrink: 0,
-  },
-  charCounterWarn: {
-    color: '#B85A0E',
-    fontWeight: '700',
-  },
-  charCounterDanger: {
-    color: '#C23A22',
-    fontWeight: '700',
-  },
-  composerPillBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 8,
-    width: '100%',
-    backgroundColor: 'rgba(255, 255, 255, 0.96)',
-    borderWidth: 1,
-    borderColor: 'rgba(24, 66, 55, 0.12)',
-    borderRadius: 22,
-    paddingLeft: 13,
-    paddingRight: 6,
-    paddingVertical: 5,
-    shadowColor: '#18211E',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.06,
-    shadowRadius: 20,
-    elevation: 4,
-  },
-  composerPillBoxError: {
-    borderColor: '#D2492A',
-    backgroundColor: '#FFFDFC',
-  },
-  composerInput: {
-    flex: 1,
-    minHeight: 34,
-    maxHeight: 96,
-    paddingVertical: 7,
-    fontSize: 13,
-    lineHeight: 19,
-    color: DAWN_INK,
-    ...(Platform.OS === 'web'
-      ? ({ outlineStyle: 'none', scrollbarWidth: 'none' } as Record<string, unknown>)
-      : {}),
-  },
-  sendCircleBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: DAWN_ORANGE,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  sendBtnDisabled: {
-    opacity: 0.42,
-  },
-  sendBtnOverLimit: {
-    backgroundColor: '#B85B38',
-    opacity: 0.85,
-  },
-  sendBtnPressed: {
-    opacity: 0.82,
-  },
-});
+function createStyles(palette: AppSurfacePalette, isDark: boolean) {
+  const warmAccentText = isDark ? palette.warm : palette.warmDeep;
+  const primarySolid = isDark ? '#18755A' : palette.pine;
+  const dangerText = isDark ? '#FF9A85' : '#A8351C';
+  const glassShadow = Platform.OS === 'web'
+    ? ({
+        boxShadow: isDark
+          ? '0 10px 26px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+          : '0 4px 16px rgba(25, 74, 59, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.86)',
+      } as object)
+    : null;
+
+  return StyleSheet.create({
+    pageRoot: {
+      flex: 1,
+      backgroundColor: palette.canvas,
+    },
+    shellBg: {
+      backgroundColor: 'transparent',
+    },
+    tactilePressed: {
+      opacity: 0.78,
+    },
+    dawnTopBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      paddingTop: 4,
+      paddingBottom: 12,
+    },
+    dawnTopLeft: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+    },
+    silkCircleBtn: {
+      width: 36,
+      height: 36,
+      borderRadius: 18,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      backgroundColor: palette.surfaceTranslucent,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+      ...glassShadow,
+    },
+    dawnTopTitleRow: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    dawnTopTitle: {
+      fontFamily: DAWN_TITLE_FONT,
+      fontSize: 17,
+      fontWeight: '700',
+      color: palette.ink,
+      flexShrink: 1,
+    },
+    channelChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: radius.pill,
+      backgroundColor: palette.pineSoft,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      flexShrink: 0,
+    },
+    channelChipDot: {
+      width: 6,
+      height: 6,
+      borderRadius: 3,
+    },
+    channelChipText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.pine,
+    },
+    finishPillBtn: {
+      minHeight: 34,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      borderWidth: 1,
+      borderColor: palette.warmBorder,
+      backgroundColor: palette.warmSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    finishPillText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: warmAccentText,
+    },
+    reviewedTopPill: {
+      minHeight: 32,
+      paddingHorizontal: 12,
+      borderRadius: radius.pill,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      backgroundColor: palette.pineSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    reviewedTopPillText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: palette.pine,
+    },
+    emptyCard: {
+      gap: 12,
+      marginTop: 8,
+      borderRadius: 22,
+      backgroundColor: palette.surfaceTranslucent,
+      borderColor: palette.hairline,
+    },
+    emptyTitle: {
+      fontFamily: DAWN_TITLE_FONT,
+      fontSize: 18,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    emptyDesc: {
+      fontSize: 13,
+      lineHeight: 20,
+      color: palette.muted,
+      marginBottom: 4,
+    },
+    sessionBody: {
+      gap: 12,
+    },
+    endpointLockStrip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: 14,
+      backgroundColor: palette.pineSoft,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+    },
+    endpointLockText: {
+      flex: 1,
+      fontSize: 12,
+      lineHeight: 18,
+      color: palette.pine,
+      fontWeight: '600',
+    },
+    endpointFallbackText: {
+      flex: 1,
+      fontSize: 12,
+      lineHeight: 18,
+      color: palette.muted,
+    },
+    noUtteranceCard: {
+      gap: 12,
+      marginTop: 8,
+      borderRadius: 22,
+      backgroundColor: palette.surfaceTranslucent,
+      borderColor: palette.hairline,
+    },
+    noUtteranceHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    noUtteranceTitle: {
+      fontFamily: DAWN_TITLE_FONT,
+      fontSize: 17,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    noUtteranceDesc: {
+      fontSize: 14,
+      lineHeight: 22,
+      color: palette.muted,
+    },
+    noUtteranceActions: {
+      flexDirection: 'row',
+      gap: 12,
+      marginTop: 4,
+    },
+    noUtteranceActionBtn: {
+      flex: 1,
+    },
+    voiceLink: {
+      minHeight: 48,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingHorizontal: 14,
+      backgroundColor: palette.pineSoft,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      borderRadius: 16,
+    },
+    voiceText: { fontSize: 14, fontWeight: '700', color: palette.pine },
+    voiceDetail: { fontSize: 12, color: palette.muted, flex: 1, textAlign: 'right' },
+    contextPaper: {
+      backgroundColor: palette.surfaceTranslucent,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 18,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+      gap: 6,
+      ...glassShadow,
+    },
+    contextHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    goalKickerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    goalKickerText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: palette.pine,
+    },
+    goalToggleHint: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    contextGoal: {
+      fontSize: 13,
+      lineHeight: 20,
+      color: palette.muted,
+    },
+    chatStream: {
+      gap: 12,
+      paddingBottom: 28,
+    },
+    chatBubble: {
+      maxWidth: '90%',
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+      borderRadius: 18,
+    },
+    chatBubbleAssistant: {
+      alignSelf: 'flex-start',
+      width: '92%',
+      backgroundColor: palette.surfaceTranslucent,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderBottomLeftRadius: 6,
+      gap: 8,
+      ...glassShadow,
+    },
+    chatBubbleUser: {
+      alignSelf: 'flex-end',
+      maxWidth: '84%',
+      backgroundColor: primarySolid,
+      borderWidth: isDark ? 1 : 0,
+      borderColor: palette.pineBorder,
+      borderBottomRightRadius: 6,
+    },
+    msgHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    msgSourceRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: 6,
+      flex: 1,
+      minWidth: 0,
+    },
+    favPillBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      minHeight: 28,
+      borderRadius: radius.pill,
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      flexShrink: 0,
+    },
+    favPillBtnActive: {
+      backgroundColor: palette.warmSoft,
+      borderColor: palette.warmBorder,
+    },
+    favPillBtnPressed: {
+      opacity: 0.78,
+    },
+    favPillText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    favPillTextActive: {
+      color: warmAccentText,
+    },
+    fallbackNotice: {
+      backgroundColor: palette.surfaceSubtle,
+      borderRadius: 10,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+    },
+    fallbackNoticeText: {
+      fontSize: 12,
+      lineHeight: 18,
+      color: palette.muted,
+    },
+    citationBlock: {
+      paddingTop: 8,
+      borderTopWidth: 1,
+      borderTopColor: palette.hairline,
+      gap: 6,
+    },
+    citationLabel: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    citationRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    citationPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      minHeight: 32,
+      borderRadius: radius.pill,
+      backgroundColor: palette.pineSoft,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      maxWidth: '100%',
+    },
+    citationPillPressed: {
+      opacity: 0.78,
+    },
+    citationPillText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.pine,
+      flexShrink: 1,
+    },
+    chatBubbleText: {
+      fontSize: 14,
+      lineHeight: 22,
+      color: palette.ink,
+    },
+    chatBubbleTextUser: {
+      color: '#FFFFFF',
+    },
+    composerWrap: {
+      width: '100%',
+      maxWidth: 760,
+      alignSelf: 'center',
+      paddingHorizontal: 16,
+      paddingTop: 8,
+      paddingBottom: 12,
+      gap: 8,
+    },
+    composerErrorBar: {
+      backgroundColor: isDark ? 'rgba(255, 118, 92, 0.16)' : '#FDEEE9',
+      borderWidth: 1,
+      borderColor: isDark ? 'rgba(255, 138, 112, 0.34)' : 'rgba(196, 65, 36, 0.28)',
+      borderRadius: 12,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+    },
+    composerErrorText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: dangerText,
+      lineHeight: 18,
+    },
+    composerMetaRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      minHeight: 24,
+      paddingHorizontal: 2,
+    },
+    composerMetaLeft: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      flexShrink: 1,
+    },
+    composerHelperText: {
+      fontSize: 12,
+      color: palette.subtle,
+    },
+    shortenPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      minHeight: 28,
+      borderRadius: radius.pill,
+      backgroundColor: palette.warmSoft,
+      borderWidth: 1,
+      borderColor: palette.warmBorder,
+    },
+    shortenPillRestore: {
+      backgroundColor: palette.pineSoft,
+      borderColor: palette.pineBorder,
+    },
+    shortenPillPressed: {
+      opacity: 0.78,
+    },
+    shortenPillText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: warmAccentText,
+    },
+    shortenPillTextRestore: {
+      color: palette.pine,
+    },
+    charCounterText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.subtle,
+      fontVariant: ['tabular-nums'],
+      flexShrink: 0,
+    },
+    charCounterWarn: {
+      color: isDark ? palette.warm : '#B85A0E',
+      fontWeight: '700',
+    },
+    charCounterDanger: {
+      color: dangerText,
+      fontWeight: '700',
+    },
+    composerPillBox: {
+      flexDirection: 'row',
+      alignItems: 'flex-end',
+      gap: 8,
+      width: '100%',
+      backgroundColor: isDark ? palette.surfaceElevated : 'rgba(255, 255, 255, 0.96)',
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+      borderRadius: 24,
+      paddingLeft: 14,
+      paddingRight: 6,
+      paddingVertical: 6,
+      ...glassShadow,
+    },
+    composerPillBoxError: {
+      borderColor: dangerText,
+    },
+    composerInput: {
+      flex: 1,
+      minHeight: 38,
+      maxHeight: 104,
+      paddingVertical: 8,
+      fontSize: 14,
+      lineHeight: 20,
+      color: palette.ink,
+      ...(Platform.OS === 'web'
+        ? ({ outlineStyle: 'none', scrollbarWidth: 'none' } as Record<string, unknown>)
+        : {}),
+    },
+    sendCircleBtn: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      backgroundColor: palette.warm,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    sendBtnDisabled: {
+      opacity: 0.42,
+    },
+    sendBtnOverLimit: {
+      backgroundColor: '#B85B38',
+      opacity: 0.85,
+    },
+    sendBtnPressed: {
+      opacity: 0.82,
+    },
+  });
+}

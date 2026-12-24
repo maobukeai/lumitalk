@@ -1,24 +1,28 @@
 import { ContentReport } from '../../src/components/ContentReport';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View, type ViewStyle } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import type { SubmitKnowledgeQuizResult } from '../../src/application';
 import {
   Badge, BookIcon, CheckIcon, ChevronIcon, LockIcon, MasteryBadge, MicIcon, PrimaryButton,
   RefreshIcon, ScreenShell, SecondaryButton, SheetModal, SparkIcon, SubpageBar,
 } from '../../src/components';
+import { useAppTheme } from '../../src/components/useAppTheme';
 import { isBoilerplateContentCard } from '../../src/domain/bookMatter';
 import type { DynamicQuizQuestion } from '../../src/domain/knowledgeEngine';
 import { prepareSpokenReading } from '../../src/state/prepareSpokenReading';
 import { useAppStore } from '../../src/state/useAppStore';
+import type { AppSurfacePalette } from '../../src/theme/tokens';
 
 type OnlineAction = 'generate' | 'evaluate';
 type Busy = 'load' | 'local' | 'voice' | OnlineAction;
-const green = '#10634E';
 const shortParam = (p?: string | string[]) => Array.isArray(p) ? p[0] : p;
 
 export default function QuizScreen() {
   const router = useRouter();
+  const { palette, isDark } = useAppTheme();
+  const green = isDark ? palette.pine : '#10634E';
+  const s = useMemo(() => createStyles(palette, isDark), [palette, isDark]);
   const params = useLocalSearchParams<{ kbId?: string; quizId?: string }>();
   const entryQuiz = shortParam(params.quizId);
   const entryId = shortParam(params.kbId);
@@ -211,7 +215,7 @@ export default function QuizScreen() {
               <Text style={s.book} numberOfLines={1}>{card.title}</Text>
             </View>
             {locked && <LockIcon size={15} color={green} />}
-            <ChevronIcon size={16} color="#577068" />
+            <ChevronIcon size={16} color={palette.muted} />
           </Pressable>
           {busy === 'load' ? <ActivityIndicator color={green} /> : null}
           {question && (
@@ -290,7 +294,7 @@ export default function QuizScreen() {
                   </View>
                   {hint && <Text style={s.muted}>{question.reason}</Text>}
                   <TextInput accessibilityLabel="你的真实回复" textAlignVertical="top" multiline
-                    placeholder="试着用你平时说话的方式写下来…" placeholderTextColor="#708077"
+                    placeholder="试着用你平时说话的方式写下来…" placeholderTextColor={palette.subtle}
                     maxLength={1800} value={answer} onChangeText={value => {setAnswer(value);setError('');}}
                     editable={!busy} style={s.input}/>
                   <View style={s.answerActions}>
@@ -382,32 +386,130 @@ export default function QuizScreen() {
   );
 }
 
-const s = StyleSheet.create({
-  flex: {flex:1,minWidth:0},
-  stack: {gap:12,paddingBottom:12},
-  voice: {alignItems:'center',justifyContent:'center',flexDirection:'row',gap:4,borderRadius:22,backgroundColor:'#E0EFE6',paddingHorizontal:12,minHeight:42},
-  link: {fontSize:13,fontWeight:'700',color:green},
-  source: {alignItems:'center',flexDirection:'row',gap:12,paddingHorizontal:5,marginBottom:17},
-  icon: {width:42,height:48,borderRadius:11,alignItems:'center',justifyContent:'center',backgroundColor:'#E5EFE5'},
-  book: {color:'#22352C',fontSize:16,lineHeight:23,fontWeight:'700'},
-  paper: {gap:12,backgroundColor:'#FFFEFC',borderWidth:1,borderColor:'#E7E5DC',padding:17,borderRadius:22,boxShadow:'0 5px 15px rgba(34,58,43,.04)'},
-  kicker: {color:green,fontWeight:'600',fontSize:13,lineHeight:20,flexShrink:1},
-  tiny: {color:'#53675D',fontSize:12,lineHeight:19},
-  muted: {color:'#53675D',fontSize:14,lineHeight:22},
-  body: {color:'#2E4036',fontSize:15,lineHeight:24},
-  title: {color:'#162D24',fontSize:19,lineHeight:29,fontWeight:'700'},
-  excerpt: {paddingVertical:10,paddingHorizontal:14,backgroundColor:'#F4F3E9',gap:6,borderRadius:13},
-  row: {flexDirection:'row',alignItems:'center',gap:10,justifyContent:'space-between',flexWrap:'wrap'},
-  actions: {flexDirection:'row',alignItems:'center',gap:8,justifyContent:'space-between',borderTopColor:'#EDEBE5',borderTopWidth:1,paddingTop:4,marginBottom:-9},
-  chip: {flexDirection:'row',alignItems:'center',gap:5,minHeight:42,paddingHorizontal:5},
-  answerActions: {flexDirection:'row',alignItems:'center',gap:10},
-  input: {color:'#24362D',fontSize:16,lineHeight:25,borderRadius:16,backgroundColor:'#F6F5F0',padding:14,minHeight:122},
-  option: {flexDirection:'row',alignItems:'flex-start',gap:12,borderRadius:19,borderWidth:1,borderColor:'#E7E5DC',backgroundColor:'#FFFFFF',padding:15},
-  letter: {width:27,height:27,borderRadius:14,backgroundColor:'#EDF4EE',alignItems:'center',justifyContent:'center'},
-  good: {backgroundColor:'#E4F4E9',borderColor:'#509B77'},
-  bad: {backgroundColor:'#FFF1E5',borderColor:'#E5A16D'},
-  solid: {backgroundColor:green},
-  faded: {opacity:.42},
-  pressed: {opacity:.72,transform:[{scale:.99}]},
-  error: {backgroundColor:'#FFEEDA',color:'#8E391B',borderRadius:15,fontSize:14,lineHeight:22,padding:14},
-});
+function createStyles(palette: AppSurfacePalette, isDark: boolean) {
+  const green = isDark ? palette.pine : '#10634E';
+  const solidGreen = isDark ? '#18755A' : '#10634E';
+  const glassShadow: ViewStyle =
+    isDark && Platform.OS === 'web'
+      ? ({
+          backdropFilter: 'blur(22px) saturate(160%)',
+          WebkitBackdropFilter: 'blur(22px) saturate(160%)',
+          boxShadow:
+            '0 12px 30px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.14)',
+        } as unknown as ViewStyle)
+      : ({
+          boxShadow: '0 5px 15px rgba(34,58,43,.04)',
+        } as unknown as ViewStyle);
+
+  return StyleSheet.create({
+    flex: { flex: 1, minWidth: 0 },
+    stack: { gap: 12, paddingBottom: 12 },
+    voice: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexDirection: 'row',
+      gap: 6,
+      borderRadius: 22,
+      backgroundColor: palette.pineSoft,
+      borderWidth: 1,
+      borderColor: isDark ? palette.pineBorder : 'transparent',
+      paddingHorizontal: 14,
+      minHeight: 44,
+    },
+    link: { fontSize: 13, fontWeight: '700', color: green },
+    source: { alignItems: 'center', flexDirection: 'row', gap: 12, paddingHorizontal: 4, marginBottom: 16 },
+    icon: {
+      width: 44,
+      height: 48,
+      borderRadius: 12,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: palette.pineSoft,
+    },
+    book: { color: palette.ink, fontSize: 16, lineHeight: 23, fontWeight: '700' },
+    paper: {
+      gap: 12,
+      backgroundColor: isDark ? palette.surfaceTranslucent : '#FFFEFC',
+      borderWidth: 1,
+      borderColor: isDark ? palette.hairline : '#E7E5DC',
+      padding: 16,
+      borderRadius: 20,
+      ...glassShadow,
+    },
+    kicker: { color: green, fontWeight: '600', fontSize: 13, lineHeight: 20, flexShrink: 1 },
+    tiny: { color: palette.muted, fontSize: 12, lineHeight: 19 },
+    muted: { color: palette.muted, fontSize: 14, lineHeight: 22 },
+    body: { color: palette.ink, fontSize: 15, lineHeight: 24 },
+    title: { color: palette.ink, fontSize: 19, lineHeight: 29, fontWeight: '700' },
+    excerpt: {
+      paddingVertical: 12,
+      paddingHorizontal: 14,
+      backgroundColor: isDark ? palette.surfaceSubtle : '#F4F3E9',
+      borderWidth: isDark ? 1 : 0,
+      borderColor: palette.hairline,
+      gap: 6,
+      borderRadius: 14,
+    },
+    row: { flexDirection: 'row', alignItems: 'center', gap: 10, justifyContent: 'space-between', flexWrap: 'wrap' },
+    actions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      justifyContent: 'space-between',
+      borderTopColor: palette.hairline,
+      borderTopWidth: 1,
+      paddingTop: 6,
+      marginBottom: -8,
+    },
+    chip: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, paddingHorizontal: 6 },
+    answerActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    input: {
+      color: palette.ink,
+      fontSize: 16,
+      lineHeight: 25,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      backgroundColor: isDark ? palette.surfaceSubtle : '#F6F5F0',
+      padding: 14,
+      minHeight: 122,
+    },
+    option: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 12,
+      borderRadius: 18,
+      borderWidth: 1,
+      borderColor: isDark ? palette.hairline : '#E7E5DC',
+      backgroundColor: isDark ? palette.surfaceTranslucent : '#FFFFFF',
+      padding: 16,
+    },
+    letter: {
+      width: 28,
+      height: 28,
+      borderRadius: 14,
+      backgroundColor: palette.pineSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    good: {
+      backgroundColor: isDark ? 'rgba(76, 224, 168, 0.16)' : '#E4F4E9',
+      borderColor: isDark ? palette.pineBorder : '#509B77',
+    },
+    bad: {
+      backgroundColor: isDark ? palette.warmSoft : '#FFF1E5',
+      borderColor: isDark ? palette.warmBorder : '#E5A16D',
+    },
+    solid: { backgroundColor: solidGreen },
+    faded: { opacity: 0.42 },
+    pressed: { opacity: 0.72, transform: [{ scale: 0.99 }] },
+    error: {
+      backgroundColor: isDark ? palette.warmSoft : '#FFEEDA',
+      color: isDark ? palette.warm : '#8E391B',
+      borderRadius: 16,
+      fontSize: 14,
+      lineHeight: 22,
+      padding: 14,
+    },
+  });
+}

@@ -126,6 +126,7 @@ import {
   type ReadingNoteItem,
 } from '../../src/state/useAppStore';
 import { radius, resolveTouchHitSlop, typography } from '../../src/theme/tokens';
+import { useAppTheme } from '../../src/components/useAppTheme';
 
 interface FlatBookSection {
   card: KnowledgeItem;
@@ -250,37 +251,37 @@ const SEPIA_PALETTE: ReaderPalette = {
 };
 
 const NIGHT_PALETTE: ReaderPalette = {
-  canvasBg: '#151C1A',
-  surfaceBg: 'rgba(29, 39, 36, 0.94)',
-  surfaceElevated: '#1E2825',
-  surfaceSoft: '#24312D',
-  textPrimary: '#E9EFEA',
-  textSecondary: '#9CB0A8',
-  textMuted: '#A0B7AD',
-  accent: '#7CCFB2',
-  accentSolid: '#7CCFB2',
-  accentSoft: 'rgba(124, 207, 178, 0.14)',
-  accentBorder: 'rgba(124, 207, 178, 0.26)',
-  accentTextOnSolid: '#131B18',
-  warm: '#F59A66',
-  warmSolid: '#E4692D',
-  warmSoft: 'rgba(245, 154, 102, 0.16)',
-  warmBorder: 'rgba(245, 154, 102, 0.34)',
-  border: 'rgba(176, 212, 198, 0.11)',
-  divider: 'rgba(176, 212, 198, 0.08)',
-  activeParaBg: 'rgba(245, 154, 102, 0.15)',
-  activeParaBorder: '#F59A66',
-  speakingParaBg: 'rgba(124, 207, 178, 0.13)',
-  speakingParaBorder: '#7CCFB2',
-  pitfallBg: 'rgba(186, 74, 52, 0.16)',
-  pitfallBorder: 'rgba(227, 118, 95, 0.34)',
-  pitfallTitle: '#F2A999',
-  pitfallText: '#E8CDC6',
-  goodBg: 'rgba(124, 207, 178, 0.14)',
-  goodBorder: 'rgba(124, 207, 178, 0.30)',
-  goodTitle: '#7CCFB2',
-  goodText: '#DCE8E1',
-  backdrop: 'rgba(8, 12, 11, 0.66)',
+  canvasBg: '#0D1016',
+  surfaceBg: 'rgba(20, 25, 34, 0.90)',
+  surfaceElevated: '#171C26',
+  surfaceSoft: '#1D2432',
+  textPrimary: '#F0F4F8',
+  textSecondary: '#A6B2C0',
+  textMuted: '#8D9AA8',
+  accent: '#4CE0A8',
+  accentSolid: '#2CB683',
+  accentSoft: 'rgba(76, 224, 168, 0.14)',
+  accentBorder: 'rgba(76, 224, 168, 0.30)',
+  accentTextOnSolid: '#0A0B0E',
+  warm: '#FF8A4C',
+  warmSolid: '#E36B2C',
+  warmSoft: 'rgba(255, 138, 76, 0.16)',
+  warmBorder: 'rgba(255, 138, 76, 0.36)',
+  border: 'rgba(255, 255, 255, 0.11)',
+  divider: 'rgba(255, 255, 255, 0.08)',
+  activeParaBg: 'rgba(255, 138, 76, 0.15)',
+  activeParaBorder: '#FF8A4C',
+  speakingParaBg: 'rgba(76, 224, 168, 0.14)',
+  speakingParaBorder: '#4CE0A8',
+  pitfallBg: 'rgba(255, 110, 92, 0.14)',
+  pitfallBorder: 'rgba(255, 110, 92, 0.34)',
+  pitfallTitle: '#FF9E91',
+  pitfallText: '#F0D5D0',
+  goodBg: 'rgba(76, 224, 168, 0.14)',
+  goodBorder: 'rgba(76, 224, 168, 0.30)',
+  goodTitle: '#4CE0A8',
+  goodText: '#DCECE4',
+  backdrop: 'rgba(6, 8, 12, 0.72)',
 };
 
 const RATE_CYCLE: readonly AudiobookRate[] = BOOK_RATES;
@@ -638,12 +639,14 @@ export default function BookDetailScreen(): React.JSX.Element {
     }
   }, [initialized, loading, bootstrap]);
 
+  const { isDark: isAppObsidian } = useAppTheme();
   const [sepiaMode, setSepiaMode] = useState(false);
-  const paperTheme: ReaderPaperTheme = readerNightMode
-    ? 'night'
-    : sepiaMode
-      ? 'sepia'
-      : 'day';
+  const paperTheme: ReaderPaperTheme =
+    readerNightMode || (isAppObsidian && !sepiaMode)
+      ? 'night'
+      : sepiaMode
+        ? 'sepia'
+        : 'day';
   const palette =
     paperTheme === 'night'
       ? NIGHT_PALETTE
@@ -6236,7 +6239,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   mantraEyebrow: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '700',
     letterSpacing: 0.6,
   },
@@ -6438,7 +6441,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   pagerBtnSub: {
-    fontSize: 11.5,
+    fontSize: 12,
   },
   // ---- 章末三步闭环卡片 ----
   closureCard: {
@@ -6453,7 +6456,7 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   closureEyebrow: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
     letterSpacing: 0.3,
   },
@@ -6546,7 +6549,9 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   tocCloseBtn: {
-    paddingHorizontal: 12,
+    minHeight: 36,
+    justifyContent: 'center',
+    paddingHorizontal: 14,
     paddingVertical: 6,
     borderRadius: radius.pill,
     borderWidth: 1,
@@ -6584,7 +6589,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   tocChapterMeta: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontVariant: ['tabular-nums'],
   },
   tocRow: {
@@ -6623,11 +6628,11 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   tocCurrentTag: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '700',
   },
   tocReadTag: {
-    fontSize: 11.5,
+    fontSize: 12,
   },
   // ---- 空状态 ----
   emptyWrap: {
@@ -6708,10 +6713,11 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   markReadBtn: {
+    minHeight: 36,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 11,
+    paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: radius.pill,
     borderWidth: 1,
@@ -6742,9 +6748,9 @@ const styles = StyleSheet.create({
     zIndex: 18,
   },
   silkCircleBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
@@ -6779,7 +6785,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   speakingBadgeText: {
-    fontSize: 10.5,
+    fontSize: 12,
     fontWeight: '700',
   },
   inlineBubbleRow: {
@@ -6808,23 +6814,27 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 248, 236, 0.18)',
   },
   inlineBubbleBtn: {
-    paddingHorizontal: 9,
-    paddingVertical: 5,
+    minHeight: 34,
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: radius.pill,
   },
   inlineBubbleBtnText: {
     color: '#F2F7F4',
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
   },
   inlineBubbleWarmBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    minHeight: 34,
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: radius.pill,
   },
   inlineBubbleWarmText: {
     color: '#FFFFFF',
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
   },
   floatingFindWrap: {
@@ -6880,9 +6890,9 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   floatingFindIconBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -6927,26 +6937,26 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   typoPopBtn: {
-    height: 28,
-    paddingHorizontal: 11,
+    height: 36,
+    paddingHorizontal: 12,
     borderRadius: radius.pill,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   typoPopBtnText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '600',
   },
   paperSwatchBtn: {
-    height: 28,
-    paddingHorizontal: 11,
+    height: 36,
+    paddingHorizontal: 12,
     borderRadius: radius.pill,
     alignItems: 'center',
     justifyContent: 'center',
   },
   paperSwatchText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '600',
   },
   dock5ac1Wrap: {

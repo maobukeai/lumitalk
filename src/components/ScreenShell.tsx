@@ -469,11 +469,19 @@ export function SubpageBar({
         accessibilityLabel={backLabel}
         style={({ pressed }) => [
           styles.iconBtn,
-          isDark && {
-            backgroundColor: palette.surfaceTranslucent,
-            borderColor: palette.hairline,
+          {
+            backgroundColor: isDark ? palette.glassPillBg : palette.surface,
+            borderColor: isDark ? palette.hairlineStrong : palette.hairline,
           },
-          pressed && (isDark ? { backgroundColor: palette.surfaceSubtle } : styles.iconBtnPressed),
+          isDark && Platform.OS === 'web'
+            ? ({
+                backdropFilter: 'blur(18px) saturate(175%)',
+                WebkitBackdropFilter: 'blur(18px) saturate(175%)',
+                boxShadow:
+                  '0 4px 14px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.16)',
+              } as unknown as ViewStyle)
+            : null,
+          pressed && { backgroundColor: palette.surfaceSubtle },
         ]}
       >
         <BackIcon size={20} color={palette.ink} />
@@ -536,7 +544,7 @@ const DARK_CARD_VARIANT_STYLES: Record<PaperCardVariant, ViewStyle> = {
   },
   subtle: {
     backgroundColor: obsidianPalette.surfaceSubtle,
-    borderColor: 'rgba(255, 255, 255, 0.06)',
+    borderColor: obsidianPalette.hairline,
   },
   warm: {
     backgroundColor: 'rgba(255, 138, 76, 0.11)',
@@ -558,7 +566,7 @@ export function PaperCard({
   testID,
 }: PaperCardProps): React.JSX.Element {
   const { isWide } = useResponsiveLayout();
-  const { isDark, spacingProfile } = useAppTheme();
+  const { palette, isDark, spacingProfile } = useAppTheme();
   const cardPadding = padded
     ? isWide
       ? spacingProfile.cardPaddingWide
@@ -571,15 +579,24 @@ export function PaperCard({
     isDark ? DARK_CARD_VARIANT_STYLES[variant] : CARD_VARIANT_STYLES[variant],
     isDark && Platform.OS === 'web'
       ? ({
-          backdropFilter: 'blur(22px) saturate(170%)',
-          WebkitBackdropFilter: 'blur(22px) saturate(170%)',
-          boxShadow:
-            '0 12px 32px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.14)',
+          backdropFilter: 'blur(22px) saturate(175%)',
+          WebkitBackdropFilter: 'blur(22px) saturate(175%)',
+          boxShadow: `0 12px 32px rgba(0, 0, 0, 0.36), inset 0 1px 0 ${palette.specularRim}`,
         } as unknown as ViewStyle)
       : null,
     { padding: cardPadding, marginBottom: spacingProfile.cardGap },
     style,
   ];
+
+  const specularRimNode = isDark ? (
+    <View
+      pointerEvents="none"
+      style={[
+        styles.cardSpecularRim,
+        { backgroundColor: palette.specularRim },
+      ]}
+    />
+  ) : null;
 
   if (onPress) {
     return (
@@ -590,9 +607,10 @@ export function PaperCard({
         testID={testID}
         style={({ pressed }) => [
           baseStyle,
-          pressed && styles.cardPressed,
+          pressed && (isDark ? { borderColor: palette.pineBorder, opacity: 0.92 } : styles.cardPressed),
         ]}
       >
+        {specularRimNode}
         {children}
       </Pressable>
     );
@@ -600,6 +618,7 @@ export function PaperCard({
 
   return (
     <View style={baseStyle} testID={testID}>
+      {specularRimNode}
       {children}
     </View>
   );
@@ -638,6 +657,7 @@ export function PrimaryButton({
   accessibilityLabel,
   testID,
 }: ActionButtonProps): React.JSX.Element {
+  const { palette, isDark } = useAppTheme();
   const isDisabled = disabled || loading;
 
   return (
@@ -650,9 +670,26 @@ export function PrimaryButton({
       testID={testID}
       style={({ pressed }) => [
         styles.btnPrimary,
+        isDark
+          ? {
+              backgroundColor: '#197355',
+              borderWidth: 1,
+              borderColor: palette.pineBorder,
+            }
+          : { backgroundColor: palette.pine },
+        isDark && Platform.OS === 'web'
+          ? ({
+              boxShadow:
+                '0 8px 22px rgba(76, 224, 168, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.22)',
+            } as unknown as ViewStyle)
+          : null,
         fullWidth && styles.btnFullWidth,
         pill && styles.btnPill,
-        pressed && !isDisabled && styles.btnPrimaryPressed,
+        pressed &&
+          !isDisabled &&
+          (isDark
+            ? { backgroundColor: '#145E45', transform: [{ scale: 0.985 }] }
+            : styles.btnPrimaryPressed),
         isDisabled && styles.btnDisabled,
         style,
       ]}
@@ -684,6 +721,7 @@ export function SecondaryButton({
   accessibilityLabel,
   testID,
 }: ActionButtonProps): React.JSX.Element {
+  const { palette, isDark } = useAppTheme();
   const isDisabled = disabled || loading;
 
   return (
@@ -696,19 +734,32 @@ export function SecondaryButton({
       testID={testID}
       style={({ pressed }) => [
         styles.btnSecondary,
+        {
+          backgroundColor: isDark ? palette.glassPillBg : palette.surface,
+          borderColor: isDark ? palette.hairlineStrong : colors.border.subtle,
+        },
+        isDark && Platform.OS === 'web'
+          ? ({
+              backdropFilter: 'blur(18px) saturate(170%)',
+              WebkitBackdropFilter: 'blur(18px) saturate(170%)',
+              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.16)',
+            } as unknown as ViewStyle)
+          : null,
         fullWidth && styles.btnFullWidth,
         pill && styles.btnPill,
-        pressed && !isDisabled && styles.btnSecondaryPressed,
+        pressed && !isDisabled && { backgroundColor: palette.surfaceSubtle },
         isDisabled && styles.btnDisabled,
         style,
       ]}
     >
       {loading ? (
-        <ActivityIndicator size="small" color={colors.text.primary} />
+        <ActivityIndicator size="small" color={palette.ink} />
       ) : (
         <>
           {icon}
-          <Text style={[styles.btnSecondaryText, textStyle]}>{label}</Text>
+          <Text style={[styles.btnSecondaryText, { color: palette.ink }, textStyle]}>
+            {label}
+          </Text>
           {trailingIcon}
         </>
       )}
@@ -733,17 +784,38 @@ export interface GhostButtonProps {
 }
 
 const GHOST_TONE_BG: Record<GhostButtonTone, string> = {
-  warm: colors.brand.primarySoft,
-  sage: colors.brand.accentSoft,
-  neutral: colors.bg.subtle,
+  warm: dawnPalette.warmSoft,
+  sage: dawnPalette.pineSoft,
+  neutral: dawnPalette.surfaceSubtle,
   plain: 'transparent',
 };
 
 const GHOST_TONE_TEXT: Record<GhostButtonTone, string> = {
-  warm: colors.brand.primaryDeep,
-  sage: '#2E6F50',
-  neutral: colors.text.secondary,
-  plain: colors.text.secondary,
+  warm: '#A64912',
+  sage: dawnPalette.pine,
+  neutral: dawnPalette.muted,
+  plain: dawnPalette.muted,
+};
+
+const DARK_GHOST_TONE_BG: Record<GhostButtonTone, string> = {
+  warm: obsidianPalette.warmSoft,
+  sage: obsidianPalette.pineSoft,
+  neutral: obsidianPalette.surfaceSubtle,
+  plain: 'transparent',
+};
+
+const DARK_GHOST_TONE_BORDER: Record<GhostButtonTone, string> = {
+  warm: obsidianPalette.warmBorder,
+  sage: obsidianPalette.pineBorder,
+  neutral: obsidianPalette.hairline,
+  plain: 'transparent',
+};
+
+const DARK_GHOST_TONE_TEXT: Record<GhostButtonTone, string> = {
+  warm: obsidianPalette.warm,
+  sage: obsidianPalette.pine,
+  neutral: obsidianPalette.ink,
+  plain: obsidianPalette.muted,
 };
 
 export function GhostButton({
@@ -759,10 +831,15 @@ export function GhostButton({
   accessibilityLabel,
   testID,
 }: GhostButtonProps): React.JSX.Element {
+  const { isDark } = useAppTheme();
+  const bgColor = isDark ? DARK_GHOST_TONE_BG[tone] : GHOST_TONE_BG[tone];
+  const textColor = isDark ? DARK_GHOST_TONE_TEXT[tone] : GHOST_TONE_TEXT[tone];
+
   return (
     <Pressable
       onPress={onPress}
       disabled={disabled}
+      hitSlop={size === 'sm' ? resolveTouchHitSlop(36) : undefined}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
       accessibilityState={{ disabled }}
@@ -770,7 +847,10 @@ export function GhostButton({
       style={({ pressed }) => [
         styles.btnGhost,
         size === 'md' ? styles.btnGhostMd : styles.btnGhostSm,
-        { backgroundColor: GHOST_TONE_BG[tone] },
+        { backgroundColor: bgColor },
+        isDark && tone !== 'plain'
+          ? { borderWidth: 1, borderColor: DARK_GHOST_TONE_BORDER[tone] }
+          : null,
         pressed && !disabled && styles.btnGhostPressed,
         disabled && styles.btnDisabled,
         style,
@@ -781,7 +861,7 @@ export function GhostButton({
         style={[
           styles.btnGhostText,
           size === 'md' && styles.btnGhostTextMd,
-          { color: GHOST_TONE_TEXT[tone] },
+          { color: textColor },
           textStyle,
         ]}
       >
@@ -806,12 +886,46 @@ export interface BadgeProps {
   textStyle?: StyleProp<TextStyle>;
 }
 
-const BADGE_PALETTE: Record<BadgeTone, { bg: string; text: string }> = {
-  warm: { bg: colors.brand.primarySoft, text: colors.brand.primaryDeep },
-  sage: { bg: colors.brand.accentSoft, text: '#2D7050' },
-  neutral: { bg: colors.bg.subtle, text: colors.text.secondary },
-  warn: { bg: colors.status.warningSoft, text: '#9C5A14' },
+interface BadgeColorSet {
+  readonly bg: string;
+  readonly text: string;
+  readonly border?: string;
+}
+
+const BADGE_PALETTE: Record<BadgeTone, BadgeColorSet> = {
+  warm: { bg: dawnPalette.warmSoft, text: '#A64912' },
+  sage: { bg: dawnPalette.pineSoft, text: dawnPalette.pine },
+  neutral: { bg: dawnPalette.surfaceSubtle, text: dawnPalette.muted },
+  warn: { bg: colors.status.warningSoft, text: '#8F5110' },
   danger: { bg: colors.status.dangerSoft, text: colors.status.danger },
+};
+
+const DARK_BADGE_PALETTE: Record<BadgeTone, BadgeColorSet> = {
+  warm: {
+    bg: obsidianPalette.warmSoft,
+    text: obsidianPalette.warm,
+    border: obsidianPalette.warmBorder,
+  },
+  sage: {
+    bg: obsidianPalette.pineSoft,
+    text: obsidianPalette.pine,
+    border: obsidianPalette.pineBorder,
+  },
+  neutral: {
+    bg: 'rgba(255, 255, 255, 0.08)',
+    text: obsidianPalette.muted,
+    border: obsidianPalette.hairline,
+  },
+  warn: {
+    bg: 'rgba(255, 184, 77, 0.16)',
+    text: '#FFC266',
+    border: 'rgba(255, 184, 77, 0.34)',
+  },
+  danger: {
+    bg: 'rgba(248, 113, 113, 0.16)',
+    text: '#FF8A80',
+    border: 'rgba(248, 113, 113, 0.34)',
+  },
 };
 
 export function Badge({
@@ -821,11 +935,21 @@ export function Badge({
   style,
   textStyle,
 }: BadgeProps): React.JSX.Element {
-  const palette = BADGE_PALETTE[tone];
+  const { isDark } = useAppTheme();
+  const badgeColors = isDark ? DARK_BADGE_PALETTE[tone] : BADGE_PALETTE[tone];
   return (
-    <View style={[styles.badge, { backgroundColor: palette.bg }, style]}>
+    <View
+      style={[
+        styles.badge,
+        { backgroundColor: badgeColors.bg },
+        badgeColors.border
+          ? { borderWidth: StyleSheet.hairlineWidth, borderColor: badgeColors.border }
+          : null,
+        style,
+      ]}
+    >
       {icon}
-      <Text style={[styles.badgeText, { color: palette.text }, textStyle]}>
+      <Text style={[styles.badgeText, { color: badgeColors.text }, textStyle]}>
         {label}
       </Text>
     </View>
@@ -837,32 +961,64 @@ interface MasteryVisualMeta {
   readonly bg: string;
   readonly text: string;
   readonly dot: string;
+  readonly border?: string;
 }
 
 const MASTERY_VISUAL_MAP: Record<MasteryLevel, MasteryVisualMeta> = {
   new: {
     label: '未学',
-    bg: colors.bg.subtle,
-    text: colors.text.secondary,
-    dot: colors.text.muted,
+    bg: dawnPalette.surfaceSubtle,
+    text: dawnPalette.muted,
+    dot: dawnPalette.subtle,
   },
   learning: {
     label: '学习中',
-    bg: colors.brand.primarySoft,
-    text: colors.brand.primaryDeep,
-    dot: colors.brand.primary,
+    bg: dawnPalette.warmSoft,
+    text: '#A64912',
+    dot: dawnPalette.warm,
   },
   review: {
     label: '待复习',
     bg: colors.status.warningSoft,
-    text: '#9C5A14',
+    text: '#8F5110',
     dot: colors.status.warning,
   },
   mastered: {
     label: '已内化',
-    bg: colors.brand.accentSoft,
-    text: '#2D7050',
+    bg: dawnPalette.pineSoft,
+    text: dawnPalette.pine,
     dot: colors.brand.accent,
+  },
+};
+
+const DARK_MASTERY_VISUAL_MAP: Record<MasteryLevel, MasteryVisualMeta> = {
+  new: {
+    label: '未学',
+    bg: 'rgba(255, 255, 255, 0.08)',
+    text: obsidianPalette.muted,
+    dot: obsidianPalette.subtle,
+    border: obsidianPalette.hairline,
+  },
+  learning: {
+    label: '学习中',
+    bg: obsidianPalette.warmSoft,
+    text: obsidianPalette.warm,
+    dot: obsidianPalette.warm,
+    border: obsidianPalette.warmBorder,
+  },
+  review: {
+    label: '待复习',
+    bg: 'rgba(255, 184, 77, 0.16)',
+    text: '#FFC266',
+    dot: '#FFC266',
+    border: 'rgba(255, 184, 77, 0.34)',
+  },
+  mastered: {
+    label: '已内化',
+    bg: obsidianPalette.pineSoft,
+    text: obsidianPalette.pine,
+    dot: obsidianPalette.pine,
+    border: obsidianPalette.pineBorder,
   },
 };
 
@@ -875,9 +1031,17 @@ export function MasteryBadge({
   mastery,
   style,
 }: MasteryBadgeProps): React.JSX.Element {
-  const meta = MASTERY_VISUAL_MAP[mastery];
+  const { isDark } = useAppTheme();
+  const meta = isDark ? DARK_MASTERY_VISUAL_MAP[mastery] : MASTERY_VISUAL_MAP[mastery];
   return (
-    <View style={[styles.masteryPill, { backgroundColor: meta.bg }, style]}>
+    <View
+      style={[
+        styles.masteryPill,
+        { backgroundColor: meta.bg },
+        meta.border ? { borderWidth: StyleSheet.hairlineWidth, borderColor: meta.border } : null,
+        style,
+      ]}
+    >
       <View style={[styles.masteryDot, { backgroundColor: meta.dot }]} />
       <Text style={[styles.masteryText, { color: meta.text }]}>{meta.label}</Text>
     </View>
@@ -910,6 +1074,7 @@ export function ToastBanner({
 }: ToastBannerProps): React.JSX.Element | null {
   const isShown = (visible ?? Boolean(message)) && Boolean(message);
   const { width, isWide, isCompact } = useResponsiveLayout();
+  const { palette, isDark } = useAppTheme();
   const safeInsets = useContext(SafeAreaInsetsContext) ?? {
     top: 0,
     bottom: 0,
@@ -1012,6 +1177,20 @@ export function ToastBanner({
         accessibilityLiveRegion="polite"
         style={[
           styles.toastPill,
+          isDark
+            ? {
+                backgroundColor: palette.surfaceElevated,
+                borderColor: palette.hairlineStrong,
+              }
+            : null,
+          isDark && Platform.OS === 'web'
+            ? ({
+                backdropFilter: 'blur(20px) saturate(180%)',
+                WebkitBackdropFilter: 'blur(20px) saturate(180%)',
+                boxShadow:
+                  '0 12px 32px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.20)',
+              } as unknown as ViewStyle)
+            : null,
           {
             maxWidth: maxPillWidth,
             opacity,
@@ -1019,7 +1198,7 @@ export function ToastBanner({
           },
         ]}
       >
-        <Text style={styles.toastText}>{message}</Text>
+        <Text style={[styles.toastText, isDark && { color: palette.ink }]}>{message}</Text>
       </Animated.View>
     </View>
   );
@@ -1115,10 +1294,13 @@ function SheetModalContent({
     ]).start();
   }, [backdropOpacity, panelTranslateY, reduceMotion, useNativeDriver, visible]);
 
+  const sheetPalette = effectiveNightMode ? obsidianPalette : dawnPalette;
+
   const sheetContent = (
     <Animated.View
       style={[
         styles.sheetBackdrop,
+        effectiveNightMode && styles.sheetBackdropDark,
         isWide ? styles.sheetBackdropWide : styles.sheetBackdropNarrow,
         !isWide && Platform.OS !== 'web' && { paddingTop: (insets?.top ?? 0) + 8 },
         { opacity: backdropOpacity },
@@ -1151,9 +1333,18 @@ function SheetModalContent({
             : effectiveNightMode
               ? { backgroundColor: 'rgba(18, 22, 30, 0.96)' }
               : { backgroundColor: 'rgba(252, 250, 246, 0.96)' },
-          effectiveNightMode
-            ? { borderColor: 'rgba(255, 255, 255, 0.14)' }
-            : { borderColor: 'rgba(24, 52, 40, 0.11)' },
+          {
+            borderColor: effectiveNightMode
+              ? sheetPalette.hairlineStrong
+              : 'rgba(24, 52, 40, 0.11)',
+          },
+          Platform.OS === 'web'
+            ? ({
+                boxShadow: effectiveNightMode
+                  ? `0 24px 64px rgba(0, 0, 0, 0.65), inset 0 1px 0 ${sheetPalette.specularRim}`
+                  : `0 16px 48px rgba(24, 36, 30, 0.14), inset 0 1px 0 ${sheetPalette.specularRim}`,
+              } as unknown as ViewStyle)
+            : null,
           {
             maxHeight: maxPanelHeight,
             transform: [{ translateY: panelTranslateY }],
@@ -1167,32 +1358,64 @@ function SheetModalContent({
           borderTopLeftRadius={!isWide ? 28 : undefined}
           borderTopRightRadius={!isWide ? 28 : undefined}
         />
-        {!isWide ? <View style={[styles.sheetHandle, styles.sheetLayerAbove, effectiveNightMode && { backgroundColor: '#576861' }]} /> : null}
+        <View
+          pointerEvents="none"
+          style={[
+            styles.sheetSpecularRim,
+            { backgroundColor: sheetPalette.specularRim },
+          ]}
+        />
+        {!isWide ? (
+          <View
+            style={[
+              styles.sheetHandle,
+              styles.sheetLayerAbove,
+              effectiveNightMode && { backgroundColor: sheetPalette.hairlineStrong },
+            ]}
+          />
+        ) : null}
         {title ? (
           <View style={[styles.sheetHeaderRow, styles.sheetLayerAbove]}>
             <View style={styles.sheetHeaderCopy}>
-              <Text style={[styles.sheetTitle, effectiveNightMode && { color: '#F3F6FA' }]} accessibilityRole="header">
+              <Text
+                style={[styles.sheetTitle, { color: sheetPalette.ink }]}
+                accessibilityRole="header"
+              >
                 {title}
               </Text>
               {subtitle ? (
-                <Text style={[styles.sheetSubtitle, effectiveNightMode && { color: '#A6B2C0' }]}>{subtitle}</Text>
+                <Text
+                  style={[
+                    styles.sheetSubtitle,
+                    { color: effectiveNightMode ? sheetPalette.muted : sheetPalette.subtle },
+                  ]}
+                >
+                  {subtitle}
+                </Text>
               ) : null}
             </View>
             <Pressable
               onPress={onClose}
-              hitSlop={resolveTouchHitSlop(32)}
+              hitSlop={resolveTouchHitSlop(36)}
               accessibilityRole="button"
               accessibilityLabel="关闭弹窗"
               style={({ pressed }) => [
                 styles.sheetCloseCircle,
-                effectiveNightMode && { backgroundColor: 'rgba(255, 255, 255, 0.10)' },
+                {
+                  backgroundColor: effectiveNightMode
+                    ? 'rgba(255, 255, 255, 0.10)'
+                    : 'rgba(24, 36, 30, 0.06)',
+                  borderColor: effectiveNightMode
+                    ? sheetPalette.hairline
+                    : 'rgba(24, 52, 40, 0.08)',
+                },
                 pressed && { opacity: 0.72, transform: [{ scale: 0.92 }] },
               ]}
             >
               <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
                 <Path
                   d="M18 6 6 18M6 6l12 12"
-                  stroke={effectiveNightMode ? '#DCE6F2' : '#3D4742'}
+                  stroke={effectiveNightMode ? sheetPalette.ink : '#3D4742'}
                   strokeWidth={2.2}
                   strokeLinecap="round"
                 />
@@ -1376,9 +1599,19 @@ const styles = StyleSheet.create({
     height: 44,
   },
   cardBase: {
+    position: 'relative',
     borderWidth: 1,
     borderRadius: radius.cardLarge,
     marginBottom: spacing.cardGap,
+  },
+  cardSpecularRim: {
+    position: 'absolute',
+    top: 0,
+    left: 20,
+    right: 20,
+    height: 1,
+    opacity: 0.85,
+    zIndex: 2,
   },
   cardShadow: {
     shadowColor: elevation.card.shadowColor,
@@ -1560,6 +1793,18 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: Platform.OS === 'android' ? 'rgba(14, 20, 17, 0.42)' : 'rgba(18, 22, 19, 0.28)',
   },
+  sheetBackdropDark: {
+    backgroundColor: Platform.OS === 'android' ? 'rgba(4, 6, 10, 0.70)' : 'rgba(4, 6, 10, 0.58)',
+  },
+  sheetSpecularRim: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 1,
+    opacity: 0.92,
+    zIndex: 2,
+  },
   sheetBackdropNarrow: {
     justifyContent: 'flex-end',
     alignItems: 'center',
@@ -1621,9 +1866,11 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   sheetCloseCircle: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: 'rgba(24, 52, 40, 0.08)',
     backgroundColor: 'rgba(0, 0, 0, 0.05)',
     alignItems: 'center',
     justifyContent: 'center',

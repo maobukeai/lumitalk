@@ -19,14 +19,15 @@ import {
 } from '../../application/storeMediaHistory';
 import { BookIcon, ChevronIcon } from '../Icons';
 import { SheetModal, useResponsiveLayout } from '../ScreenShell';
+import { useAppTheme } from '../useAppTheme';
+import { resolveTouchHitSlop } from '../../theme/tokens';
 import { VideoPosterCover } from '../video/VideoPosterCard';
 import { ComicPosterCover } from './ComicPosterCard';
+import type { ViewStyle } from 'react-native';
 
 const PAPER_CANVAS = '#FAF8F4';
 const INK_GREEN = '#195E47';
 const INK_GREEN_SOFT = '#E8F4EF';
-const WARM_ORANGE = '#EE7842';
-const WARM_ORANGE_SOFT = '#FFF2E6';
 const CARD_BORDER = 'rgba(25, 74, 59, 0.09)';
 const DAWN_INK = '#1B211E';
 const DAWN_MUTED = '#5C6661';
@@ -156,13 +157,26 @@ export function StoreRecentHistoryStrip({
   onChatBook,
 }: StoreRecentHistoryStripProps): React.JSX.Element | null {
   const { width } = useResponsiveLayout();
+  const { isDark, palette } = useAppTheme();
   if (items.length === 0) return null;
 
   const isBook = channel === 'book';
-  const accentColor = isBook ? INK_GREEN : WARM_ORANGE;
+  const accentColor = isBook ? palette.pine : palette.warm;
+  const accentSoft = isBook ? palette.pineSoft : palette.warmSoft;
+  const accentPillText = isBook ? palette.pine : isDark ? palette.warm : '#B8541A';
+  const solidBtnText = isDark ? '#081611' : '#FFFFFF';
   const visibleItems = items.slice(0, 6);
   const singleItem = visibleItems.length === 1 ? visibleItems[0]! : null;
   const isMobileCompact = width > 0 && width < 600;
+  const webLiftAttr = Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>) : {};
+  const glassCardShadow =
+    Platform.OS === 'web'
+      ? ({
+          boxShadow: isDark
+            ? `0 10px 26px rgba(0, 0, 0, 0.36), inset 0 1px 0 ${palette.specularRim}`
+            : `0 6px 18px rgba(24, 38, 32, 0.05), inset 0 1px 0 ${palette.specularRim}`,
+        } as unknown as ViewStyle)
+      : null;
 
   if (isMobileCompact) {
     const latest = visibleItems[0]!;
@@ -172,7 +186,17 @@ export function StoreRecentHistoryStrip({
 
     return (
       <View style={styles.mobileBarRoot} testID="store-recent-history-strip">
-        <View style={styles.mobileBarCard}>
+        <View
+          {...webLiftAttr}
+          style={[
+            styles.mobileBarCard,
+            {
+              backgroundColor: palette.surfaceTranslucent,
+              borderColor: palette.hairline,
+            },
+            glassCardShadow,
+          ]}
+        >
           <Pressable
             onPress={() => onResumeItem(latest)}
             disabled={isBusy}
@@ -186,25 +210,25 @@ export function StoreRecentHistoryStrip({
                 <View
                   style={[
                     styles.mobileBarBadge,
-                    { backgroundColor: isBook ? INK_GREEN_SOFT : WARM_ORANGE_SOFT },
+                    { backgroundColor: accentSoft },
                   ]}
                 >
                   <View style={[styles.mobileBarDot, { backgroundColor: accentColor }]} />
                   <Text
                     style={[
                       styles.mobileBarBadgeText,
-                      { color: isBook ? INK_GREEN : '#B8541A' },
+                      { color: accentPillText },
                       WEB_NOWRAP_STYLE,
                     ]}
                   >
                     {STRIP_TITLES[channel]}
                   </Text>
                 </View>
-                <Text style={styles.mobileBarTitle} numberOfLines={1}>
+                <Text style={[styles.mobileBarTitle, { color: palette.ink }]} numberOfLines={1}>
                   《{latest.title}》
                 </Text>
               </View>
-              <Text style={styles.mobileBarMeta} numberOfLines={1}>
+              <Text style={[styles.mobileBarMeta, { color: palette.subtle }]} numberOfLines={1}>
                 {metaLine}
               </Text>
             </View>
@@ -214,6 +238,7 @@ export function StoreRecentHistoryStrip({
             <Pressable
               onPress={() => onResumeItem(latest)}
               disabled={isBusy}
+              hitSlop={resolveTouchHitSlop(32)}
               accessibilityRole="button"
               accessibilityLabel={`${ACTION_LABELS[channel]}《${latest.title}》`}
               style={({ pressed }) => [
@@ -223,29 +248,33 @@ export function StoreRecentHistoryStrip({
               ]}
             >
               {isBusy ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
+                <ActivityIndicator size="small" color={solidBtnText} />
               ) : (
-                <Text style={[styles.mobileResumeBtnText, WEB_NOWRAP_STYLE]}>
+                <Text style={[styles.mobileResumeBtnText, { color: solidBtnText }, WEB_NOWRAP_STYLE]}>
                   {ACTION_LABELS[channel]}
                 </Text>
               )}
             </Pressable>
             <Pressable
               onPress={onOpenAllHistory}
-              hitSlop={6}
+              hitSlop={resolveTouchHitSlop(32)}
               accessibilityRole="button"
               accessibilityLabel="查看全部阅读与观看历史"
-              style={({ pressed }) => [styles.mobileHistoryBtn, pressed && styles.pressed]}
+              style={({ pressed }) => [
+                styles.mobileHistoryBtn,
+                { backgroundColor: palette.pineSoft },
+                pressed && styles.pressed,
+              ]}
             >
-              <Text style={[styles.mobileHistoryBtnText, WEB_NOWRAP_STYLE]}>
+              <Text style={[styles.mobileHistoryBtnText, { color: palette.pine }, WEB_NOWRAP_STYLE]}>
                 {items.length > 1 ? `${items.length}条` : '历史'}
               </Text>
-              <ChevronIcon size={11} color={INK_GREEN} />
+              <ChevronIcon size={12} color={palette.pine} />
             </Pressable>
           </View>
 
           {latest.progressPercent > 0 ? (
-            <View pointerEvents="none" style={styles.mobileBarProgressTrack}>
+            <View pointerEvents="none" style={[styles.mobileBarProgressTrack, { backgroundColor: palette.hairline }]}>
               <View
                 style={[
                   styles.mobileBarProgressFill,
@@ -264,27 +293,41 @@ export function StoreRecentHistoryStrip({
       <View style={styles.stripHeader}>
         <View style={styles.stripTitleRow}>
           <View style={[styles.stripDot, { backgroundColor: accentColor }]} />
-          <Text style={styles.stripTitle}>{STRIP_TITLES[channel]}</Text>
+          <Text style={[styles.stripTitle, { color: palette.ink }]}>{STRIP_TITLES[channel]}</Text>
           {items.length > 1 ? (
-            <View style={styles.stripCountPill}>
-              <Text style={styles.stripCountText}>{items.length}</Text>
+            <View style={[styles.stripCountPill, { backgroundColor: palette.surfaceSubtle }]}>
+              <Text style={[styles.stripCountText, { color: palette.muted }]}>{items.length}</Text>
             </View>
           ) : null}
         </View>
         <Pressable
           onPress={onOpenAllHistory}
-          hitSlop={8}
+          hitSlop={resolveTouchHitSlop(32)}
           accessibilityRole="button"
           accessibilityLabel="查看全部阅读与观看历史"
-          style={({ pressed }) => [styles.stripMoreBtn, pressed && styles.pressed]}
+          style={({ pressed }) => [
+            styles.stripMoreBtn,
+            { backgroundColor: palette.pineSoft },
+            pressed && styles.pressed,
+          ]}
         >
-          <Text style={[styles.stripMoreText, WEB_NOWRAP_STYLE]}>全部历史</Text>
-          <ChevronIcon size={12} color={INK_GREEN} />
+          <Text style={[styles.stripMoreText, { color: palette.pine }, WEB_NOWRAP_STYLE]}>全部历史</Text>
+          <ChevronIcon size={12} color={palette.pine} />
         </Pressable>
       </View>
 
       {singleItem ? (
-        <View style={styles.singleCard}>
+        <View
+          {...webLiftAttr}
+          style={[
+            styles.singleCard,
+            {
+              backgroundColor: palette.surfaceTranslucent,
+              borderColor: palette.hairline,
+            },
+            glassCardShadow,
+          ]}
+        >
           <Pressable
             onPress={() => onResumeItem(singleItem)}
             disabled={busyItemId === singleItem.id}
@@ -292,16 +335,16 @@ export function StoreRecentHistoryStrip({
             accessibilityLabel={`${ACTION_LABELS[channel]}《${singleItem.title}》`}
             style={({ pressed }) => [styles.singleCardMain, pressed && styles.pressed]}
           >
-            <HistoryItemCover item={singleItem} width={34} height={46} />
+            <HistoryItemCover item={singleItem} width={36} height={48} />
             <View style={styles.singleCardCopy}>
-              <Text style={styles.singleCardTitle} numberOfLines={1}>
+              <Text style={[styles.singleCardTitle, { color: palette.ink }]} numberOfLines={1}>
                 《{singleItem.title}》
               </Text>
-              <Text style={styles.singleCardMeta} numberOfLines={1}>
+              <Text style={[styles.singleCardMeta, { color: palette.muted }]} numberOfLines={1}>
                 {singleItem.progressText}
               </Text>
               {singleItem.progressPercent > 0 ? (
-                <View style={styles.progressTrack}>
+                <View style={[styles.progressTrack, { backgroundColor: palette.hairline }]}>
                   <View
                     style={[
                       styles.progressFill,
@@ -317,17 +360,22 @@ export function StoreRecentHistoryStrip({
             {isBook && onChatBook ? (
               <Pressable
                 onPress={() => onChatBook(singleItem)}
-                hitSlop={6}
+                hitSlop={resolveTouchHitSlop(34)}
                 accessibilityRole="button"
                 accessibilityLabel={`聊《${singleItem.title}》`}
-                style={({ pressed }) => [styles.chatChipBtn, pressed && styles.pressed]}
+                style={({ pressed }) => [
+                  styles.chatChipBtn,
+                  { backgroundColor: palette.pineSoft },
+                  pressed && styles.pressed,
+                ]}
               >
-                <Text style={[styles.chatChipText, WEB_NOWRAP_STYLE]}>聊这节</Text>
+                <Text style={[styles.chatChipText, { color: palette.pine }, WEB_NOWRAP_STYLE]}>聊这节</Text>
               </Pressable>
             ) : null}
             <Pressable
               onPress={() => onResumeItem(singleItem)}
               disabled={busyItemId === singleItem.id}
+              hitSlop={resolveTouchHitSlop(34)}
               accessibilityRole="button"
               accessibilityLabel={`${ACTION_LABELS[channel]}《${singleItem.title}》`}
               style={({ pressed }) => [
@@ -337,9 +385,9 @@ export function StoreRecentHistoryStrip({
               ]}
             >
               {busyItemId === singleItem.id ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
+                <ActivityIndicator size="small" color={solidBtnText} />
               ) : (
-                <Text style={[styles.resumePillText, WEB_NOWRAP_STYLE]}>
+                <Text style={[styles.resumePillText, { color: solidBtnText }, WEB_NOWRAP_STYLE]}>
                   {ACTION_LABELS[channel]}
                 </Text>
               )}
@@ -361,19 +409,28 @@ export function StoreRecentHistoryStrip({
                 disabled={isBusy}
                 accessibilityRole="button"
                 accessibilityLabel={`${ACTION_LABELS[item.kind]}《${item.title}》，${item.shortProgressText}`}
-                style={({ pressed }) => [styles.miniCard, pressed && styles.pressed]}
+                {...webLiftAttr}
+                style={({ pressed }) => [
+                  styles.miniCard,
+                  {
+                    backgroundColor: palette.surfaceTranslucent,
+                    borderColor: palette.hairline,
+                  },
+                  glassCardShadow,
+                  pressed && styles.pressed,
+                ]}
               >
                 <View style={styles.miniCardTop}>
                   <HistoryItemCover item={item} width={36} height={48} />
                   <View style={styles.miniCardCopy}>
-                    <Text style={styles.miniCardTitle} numberOfLines={1}>
+                    <Text style={[styles.miniCardTitle, { color: palette.ink }]} numberOfLines={1}>
                       《{item.title}》
                     </Text>
-                    <Text style={styles.miniCardMeta} numberOfLines={1}>
+                    <Text style={[styles.miniCardMeta, { color: palette.muted }]} numberOfLines={1}>
                       {item.shortProgressText}
                     </Text>
                     <View style={styles.miniCardFoot}>
-                      <Text style={styles.miniCardTime} numberOfLines={1}>
+                      <Text style={[styles.miniCardTime, { color: palette.subtle }]} numberOfLines={1}>
                         {formatRelativeHistoryTime(item.updatedAtMs)}
                       </Text>
                       {isBusy ? (
@@ -386,7 +443,7 @@ export function StoreRecentHistoryStrip({
                     </View>
                   </View>
                 </View>
-                <View style={styles.progressTrack}>
+                <View style={[styles.progressTrack, { backgroundColor: palette.hairline }]}>
                   <View
                     style={[
                       styles.progressFill,
@@ -440,6 +497,7 @@ function StoreHistorySheetContent({
   onRemoveItem,
   onClearFilter,
 }: StoreHistorySheetProps): React.JSX.Element {
+  const { isDark, palette } = useAppTheme();
   const [activeFilter, setActiveFilter] = useState<StoreHistoryFilter>(initialFilter);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -505,6 +563,9 @@ function StoreHistorySheetContent({
   };
 
   const filterKeys: readonly StoreHistoryFilter[] = ['all', 'book', 'comic', 'video', 'drama'];
+  const selectedChipTextColor = isDark ? '#081611' : '#FFFFFF';
+  const neutralChipBg = isDark ? 'rgba(255, 255, 255, 0.06)' : '#EEF2EE';
+  const webLiftAttr = Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>) : {};
 
   const toolbar = (
     <View style={styles.sheetToolbar}>
@@ -520,19 +581,24 @@ function StoreHistorySheetContent({
             <Pressable
               key={key}
               onPress={() => setActiveFilter(key)}
+              hitSlop={resolveTouchHitSlop(34)}
               accessibilityRole="tab"
               accessibilityState={{ selected }}
               accessibilityLabel={`筛选${FILTER_LABELS[key]}历史`}
               style={({ pressed }) => [
                 styles.filterChip,
-                selected && styles.filterChipActive,
+                {
+                  backgroundColor: selected ? palette.pine : neutralChipBg,
+                  borderColor: selected ? palette.pine : palette.hairline,
+                },
                 pressed && styles.pressed,
               ]}
             >
               <Text
                 style={[
                   styles.filterChipText,
-                  selected && styles.filterChipTextActive,
+                  { color: selected ? selectedChipTextColor : palette.muted },
+                  selected && { fontWeight: '700' },
                   WEB_NOWRAP_STYLE,
                 ]}
               >
@@ -547,14 +613,20 @@ function StoreHistorySheetContent({
       <Pressable
         onPress={handlePressClear}
         disabled={filteredItems.length === 0}
-        hitSlop={6}
+        hitSlop={resolveTouchHitSlop(34)}
         accessibilityRole="button"
         accessibilityLabel={
           confirmingClear ? `确认清空${FILTER_LABELS[activeFilter]}历史` : `清空${FILTER_LABELS[activeFilter]}历史`
         }
         style={({ pressed }) => [
           styles.clearBtn,
-          confirmingClear && styles.clearBtnDanger,
+          {
+            backgroundColor: confirmingClear
+              ? palette.warmSoft
+              : isDark
+                ? 'rgba(255, 255, 255, 0.06)'
+                : 'rgba(25, 74, 59, 0.06)',
+          },
           filteredItems.length === 0 && styles.clearBtnDisabled,
           pressed && filteredItems.length > 0 && styles.pressed,
         ]}
@@ -562,7 +634,7 @@ function StoreHistorySheetContent({
         <Text
           style={[
             styles.clearBtnText,
-            confirmingClear && styles.clearBtnTextDanger,
+            { color: confirmingClear ? (isDark ? palette.warm : '#C84B1C') : palette.muted },
             WEB_NOWRAP_STYLE,
           ]}
         >
@@ -584,11 +656,19 @@ function StoreHistorySheetContent({
       testID="store-history-sheet"
     >
       {daySections.length === 0 ? (
-        <View style={styles.emptyBox}>
-          <Text style={styles.emptyTitle}>
+        <View
+          style={[
+            styles.emptyBox,
+            {
+              backgroundColor: palette.surfaceSubtle,
+              borderColor: palette.hairlineStrong,
+            },
+          ]}
+        >
+          <Text style={[styles.emptyTitle, { color: palette.ink }]}>
             暂无{activeFilter === 'all' ? '阅读或观看' : FILTER_LABELS[activeFilter]}历史
           </Text>
-          <Text style={styles.emptyDesc}>
+          <Text style={[styles.emptyDesc, { color: palette.muted }]}>
             打开图书、漫画、影视或短剧开始浏览后，这里会自动记录上次看到的位置。
           </Text>
         </View>
@@ -596,14 +676,25 @@ function StoreHistorySheetContent({
         <View style={styles.sectionsWrap}>
           {daySections.map((section) => (
             <View key={section.key} style={styles.daySection}>
-              <Text style={styles.dayLabel}>{section.label}</Text>
+              <Text style={[styles.dayLabel, { color: palette.subtle }]}>{section.label}</Text>
               <View style={styles.dayList}>
                 {section.items.map((item) => {
                   const isBook = item.kind === 'book';
-                  const accentColor = isBook ? INK_GREEN : WARM_ORANGE;
+                  const accentColor = isBook ? palette.pine : palette.warm;
+                  const accentSoft = isBook ? palette.pineSoft : palette.warmSoft;
                   const isBusy = busyItemId === item.id;
                   return (
-                    <View key={item.id} style={styles.historyRow}>
+                    <View
+                      key={item.id}
+                      {...webLiftAttr}
+                      style={[
+                        styles.historyRow,
+                        {
+                          backgroundColor: palette.surfaceTranslucent,
+                          borderColor: palette.hairline,
+                        },
+                      ]}
+                    >
                       <Pressable
                         onPress={() => onResumeItem(item)}
                         disabled={isBusy}
@@ -614,14 +705,14 @@ function StoreHistorySheetContent({
                         <HistoryItemCover item={item} width={40} height={54} />
                         <View style={styles.historyCopy}>
                           <View style={styles.historyTitleLine}>
-                            <Text style={styles.historyTitle} numberOfLines={1}>
+                            <Text style={[styles.historyTitle, { color: palette.ink }]} numberOfLines={1}>
                               《{item.title}》
                             </Text>
                             {activeFilter === 'all' ? (
                               <View
                                 style={[
                                   styles.kindBadge,
-                                  { backgroundColor: isBook ? INK_GREEN_SOFT : WARM_ORANGE_SOFT },
+                                  { backgroundColor: accentSoft },
                                 ]}
                               >
                                 <Text style={[styles.kindBadgeText, { color: accentColor }]}>
@@ -629,17 +720,17 @@ function StoreHistorySheetContent({
                                 </Text>
                               </View>
                             ) : null}
-                            <Text style={styles.historyTime}>
+                            <Text style={[styles.historyTime, { color: palette.subtle }]}>
                               {formatRelativeHistoryTime(item.updatedAtMs)}
                             </Text>
                           </View>
 
-                          <Text style={styles.historyMeta} numberOfLines={1}>
+                          <Text style={[styles.historyMeta, { color: palette.muted }]} numberOfLines={1}>
                             {item.progressText} · {item.sourceName}
                           </Text>
 
                           {item.progressPercent > 0 ? (
-                            <View style={styles.progressTrack}>
+                            <View style={[styles.progressTrack, { backgroundColor: palette.hairline }]}>
                               <View
                                 style={[
                                   styles.progressFill,
@@ -661,22 +752,30 @@ function StoreHistorySheetContent({
                         {isBook && onChatBook ? (
                           <Pressable
                             onPress={() => onChatBook(item)}
-                            hitSlop={6}
+                            hitSlop={resolveTouchHitSlop(32)}
                             accessibilityRole="button"
                             accessibilityLabel={`聊《${item.title}》`}
-                            style={({ pressed }) => [styles.rowChatBtn, pressed && styles.pressed]}
+                            style={({ pressed }) => [
+                              styles.rowChatBtn,
+                              { backgroundColor: palette.pineSoft },
+                              pressed && styles.pressed,
+                            ]}
                           >
-                            <Text style={[styles.rowChatText, WEB_NOWRAP_STYLE]}>聊</Text>
+                            <Text style={[styles.rowChatText, { color: palette.pine }, WEB_NOWRAP_STYLE]}>聊</Text>
                           </Pressable>
                         ) : null}
                         <Pressable
                           onPress={() => onRemoveItem(item)}
-                          hitSlop={6}
+                          hitSlop={resolveTouchHitSlop(32)}
                           accessibilityRole="button"
                           accessibilityLabel={`移除《${item.title}》历史`}
-                          style={({ pressed }) => [styles.rowRemoveBtn, pressed && styles.pressed]}
+                          style={({ pressed }) => [
+                            styles.rowRemoveBtn,
+                            { backgroundColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(25, 74, 59, 0.06)' },
+                            pressed && styles.pressed,
+                          ]}
                         >
-                          <RemoveXGlyph size={13} color={DAWN_SUBTLE} />
+                          <RemoveXGlyph size={13} color={palette.subtle} />
                         </Pressable>
                       </View>
                     </View>
@@ -707,11 +806,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
     backgroundColor: '#FFFFFF',
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: CARD_BORDER,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     overflow: 'hidden',
   },
   mobileBarMain: {
@@ -729,67 +828,69 @@ const styles = StyleSheet.create({
   mobileBarTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 6,
     minWidth: 0,
   },
   mobileBarBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 1.5,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
     borderRadius: 999,
     flexShrink: 0,
   },
   mobileBarDot: {
-    width: 5,
-    height: 5,
+    width: 6,
+    height: 6,
     borderRadius: 3,
   },
   mobileBarBadgeText: {
-    fontSize: 10,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
   },
   mobileBarTitle: {
     flex: 1,
     minWidth: 0,
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '700',
     color: DAWN_INK,
   },
   mobileBarMeta: {
-    fontSize: 11,
+    fontSize: 12,
+    lineHeight: 16,
     color: DAWN_SUBTLE,
   },
   mobileBarActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 6,
     flexShrink: 0,
   },
   mobileResumeBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingHorizontal: 12,
+    minHeight: 32,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
   },
   mobileResumeBtnText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '700',
     color: '#FFFFFF',
   },
   mobileHistoryBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 1,
-    paddingHorizontal: 7,
-    paddingVertical: 5,
+    gap: 2,
+    paddingHorizontal: 8,
+    minHeight: 32,
     borderRadius: 999,
     backgroundColor: INK_GREEN_SOFT,
   },
   mobileHistoryBtnText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
     color: INK_GREEN,
   },
@@ -798,7 +899,7 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    height: 2.5,
+    height: 3,
     backgroundColor: 'rgba(25, 74, 59, 0.06)',
   },
   mobileBarProgressFill: {
@@ -807,7 +908,7 @@ const styles = StyleSheet.create({
   },
   stripRoot: {
     gap: 8,
-    marginBottom: 10,
+    marginBottom: 12,
   },
   stripHeader: {
     flexDirection: 'row',
@@ -818,26 +919,27 @@ const styles = StyleSheet.create({
   stripTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
   },
   stripDot: {
-    width: 7,
-    height: 7,
+    width: 8,
+    height: 8,
     borderRadius: 4,
   },
   stripTitle: {
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '700',
     color: DAWN_INK,
   },
   stripCountPill: {
-    paddingHorizontal: 6,
-    paddingVertical: 1,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
     borderRadius: 999,
     backgroundColor: 'rgba(25, 74, 59, 0.08)',
   },
   stripCountText: {
-    fontSize: 11,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
     color: DAWN_MUTED,
   },
@@ -845,8 +947,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 2,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingHorizontal: 10,
+    minHeight: 32,
     borderRadius: 999,
     backgroundColor: INK_GREEN_SOFT,
   },
@@ -859,20 +961,20 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
+    gap: 12,
     backgroundColor: '#FFFFFF',
     borderRadius: 16,
     borderWidth: 1,
     borderColor: CARD_BORDER,
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 12,
   },
   singleCardMain: {
     flex: 1,
     minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 12,
   },
   singleCardCopy: {
     flex: 1,
@@ -891,12 +993,13 @@ const styles = StyleSheet.create({
   singleCardActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
     flexShrink: 0,
   },
   chatChipBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 7,
+    paddingHorizontal: 12,
+    minHeight: 34,
+    justifyContent: 'center',
     borderRadius: 999,
     backgroundColor: INK_GREEN_SOFT,
   },
@@ -906,9 +1009,9 @@ const styles = StyleSheet.create({
     color: INK_GREEN,
   },
   resumePillBtn: {
-    minWidth: 52,
+    minWidth: 56,
+    minHeight: 34,
     paddingHorizontal: 12,
-    paddingVertical: 7,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
@@ -919,16 +1022,16 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   horizontalScrollContent: {
-    gap: 10,
+    gap: 12,
     paddingRight: 4,
   },
   miniCard: {
-    width: 236,
+    width: 244,
     backgroundColor: '#FFFFFF',
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: CARD_BORDER,
-    padding: 10,
+    padding: 12,
     gap: 8,
   },
   miniCardTop: {
@@ -939,10 +1042,10 @@ const styles = StyleSheet.create({
   miniCardCopy: {
     flex: 1,
     minWidth: 0,
-    gap: 3,
+    gap: 4,
   },
   miniCardTitle: {
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '700',
     color: DAWN_INK,
   },
@@ -954,10 +1057,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 6,
+    gap: 8,
   },
   miniCardTime: {
-    fontSize: 11,
+    fontSize: 12,
     color: DAWN_SUBTLE,
   },
   miniCardAction: {
@@ -966,7 +1069,7 @@ const styles = StyleSheet.create({
   },
   // 通用封面 & 进度条
   bookCoverFrame: {
-    borderRadius: 7,
+    borderRadius: 8,
     overflow: 'hidden',
     backgroundColor: INK_GREEN_SOFT,
     flexShrink: 0,
@@ -976,7 +1079,7 @@ const styles = StyleSheet.create({
     height: '100%',
   },
   bookCoverFallback: {
-    borderRadius: 7,
+    borderRadius: 8,
     overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
@@ -992,7 +1095,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0, 0, 0, 0.16)',
   },
   progressTrack: {
-    height: 3,
+    height: 4,
     width: '100%',
     borderRadius: 999,
     backgroundColor: '#E6ECE7',
@@ -1013,35 +1116,29 @@ const styles = StyleSheet.create({
   filterRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
     paddingRight: 4,
   },
   filterChip: {
-    paddingHorizontal: 11,
-    paddingVertical: 6,
+    paddingHorizontal: 12,
+    minHeight: 34,
+    justifyContent: 'center',
     borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
     backgroundColor: '#EEF2EE',
-  },
-  filterChipActive: {
-    backgroundColor: INK_GREEN,
   },
   filterChipText: {
     fontSize: 12,
     fontWeight: '600',
     color: '#46534C',
   },
-  filterChipTextActive: {
-    color: '#FFFFFF',
-  },
   clearBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingHorizontal: 12,
+    minHeight: 34,
+    justifyContent: 'center',
     borderRadius: 999,
     backgroundColor: 'rgba(25, 74, 59, 0.06)',
     flexShrink: 0,
-  },
-  clearBtnDanger: {
-    backgroundColor: WARM_ORANGE_SOFT,
   },
   clearBtnDisabled: {
     opacity: 0.42,
@@ -1050,9 +1147,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: DAWN_MUTED,
-  },
-  clearBtnTextDanger: {
-    color: '#C84B1C',
   },
   emptyBox: {
     borderRadius: 16,
@@ -1063,7 +1157,7 @@ const styles = StyleSheet.create({
     paddingVertical: 32,
     paddingHorizontal: 20,
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
     marginTop: 8,
   },
   emptyTitle: {
@@ -1078,7 +1172,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   sectionsWrap: {
-    gap: 14,
+    gap: 16,
     paddingBottom: 12,
   },
   daySection: {
@@ -1096,20 +1190,20 @@ const styles = StyleSheet.create({
   historyRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
     backgroundColor: PAPER_CANVAS,
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: CARD_BORDER,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
   },
   historyRowMain: {
     flex: 1,
     minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 12,
   },
   historyCopy: {
     flex: 1,
@@ -1123,22 +1217,23 @@ const styles = StyleSheet.create({
   },
   historyTitle: {
     flexShrink: 1,
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '700',
     color: DAWN_INK,
   },
   kindBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 1,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
     borderRadius: 999,
     flexShrink: 0,
   },
   kindBadgeText: {
-    fontSize: 10,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
   },
   historyTime: {
-    fontSize: 11,
+    fontSize: 12,
     color: DAWN_SUBTLE,
     marginLeft: 'auto',
     flexShrink: 0,
@@ -1150,27 +1245,27 @@ const styles = StyleSheet.create({
   rowRightActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
     flexShrink: 0,
   },
   rowChatBtn: {
-    minWidth: 28,
-    minHeight: 28,
-    borderRadius: 14,
+    minWidth: 32,
+    minHeight: 32,
+    borderRadius: 16,
     backgroundColor: INK_GREEN_SOFT,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 7,
+    paddingHorizontal: 10,
   },
   rowChatText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
     color: INK_GREEN,
   },
   rowRemoveBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     backgroundColor: 'rgba(25, 74, 59, 0.06)',
     alignItems: 'center',
     justifyContent: 'center',

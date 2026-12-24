@@ -1,11 +1,17 @@
 import { useRef, useState } from 'react';
-import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useAppStore, type ReadingNoteItem } from '../state/useAppStore';
+import { getAppPalette, resolveTouchHitSlop } from '../theme/tokens';
 import { SheetModal } from './ScreenShell';
+import { useAppTheme } from './useAppTheme';
 
 type Props = { item: ReadingNoteItem; night?: boolean; onClose(): void };
 
 export function ReadingNoteEditor({ item, night, onClose }: Props) {
+  const { isDark: globalDark } = useAppTheme();
+  const effectiveDark = night ?? globalDark;
+  const palette = getAppPalette(effectiveDark ? 'obsidian' : 'dawn');
+
   const [draft, setDraft] = useState(item.note);
   const [confirm, setConfirm] = useState<'delete' | 'discard' | null>(null);
   const [failure, setFailure] = useState('');
@@ -14,11 +20,10 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
   const working = useRef(false);
   const dirty = draft.trim() !== item.note;
   const canSave = dirty && draft.trim().length > 0 && draft.length <= 4000;
-  const ink = night ? '#F4EEDF' : '#182E28';
-  const muted = night ? '#BBC6C0' : '#596C65';
-  const green = night ? '#99E8C4' : '#195C4B';
-  const soft = night ? '#243E35' : '#EDF4EF';
-  const red = night ? '#FFA78E' : '#AE3A24';
+  const red = effectiveDark ? '#FF9A85' : '#AE3A24';
+  const primaryBg = effectiveDark ? '#18755A' : palette.pine;
+  const dangerBg = effectiveDark ? '#C24234' : '#AD3D28';
+
   const review = (kind: 'delete' | 'discard' | null) => {
     Keyboard.dismiss();
     setFailure('');
@@ -51,71 +56,163 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
       setBusy(false);
     }
   };
-  return <SheetModal visible onClose={close} nightMode={night}
-    title={confirm === 'delete' ? '删除这条笔记？' : confirm ? '放弃这次修改？' : '编辑读书笔记'}
-    maxHeightRatio={0.92} footer={<View style={s.footer}>
-      {failure ? <Text accessibilityRole="alert" style={[s.explain, { color: red }]}>{failure}</Text> : null}
-      <View style={s.buttons}>
-        <Pressable accessibilityRole="button" disabled={busy} onPress={() => review(confirm ? null : 'delete')}
-          style={({ pressed }) => [s.secondary, pressed && s.pressed]}>
-          <Text style={[s.label, { color: confirm ? green : red }]}>{confirm ? '继续编辑' : '删除笔记'}</Text>
-        </Pressable>
-        <Pressable accessibilityRole="button" disabled={busy || (!confirm && !canSave)}
-          onPress={() => void commit()}
-          style={({ pressed }) => [s.primary, confirm && s.danger,
-            (busy || (!confirm && !canSave)) && s.disabled, pressed && s.pressed]}>
-          <Text style={[s.label, { color: '#FFFFFF' }]}>{busy ? '处理中…' : confirm === 'delete'
-            ? '确认删除' : confirm ? '放弃修改' : '保存修改'}</Text>
-        </Pressable>
-      </View>
-    </View>}>
-    <View style={s.body}>
-      <Text style={[s.explain, { color: green }]} numberOfLines={2}>{'《' + item.bookTitle + '》' + item.chapterTitle}</Text>
-      {confirm ? <>
-        <View style={[s.quoteBox, { backgroundColor: soft }]}>
-          <Text style={[s.quote, { color: ink }]} numberOfLines={4}>
-            {confirm === 'delete' ? item.note : draft || item.note}
-          </Text>
+  return (
+    <SheetModal
+      visible
+      onClose={close}
+      nightMode={effectiveDark}
+      title={confirm === 'delete' ? '删除这条笔记？' : confirm ? '放弃这次修改？' : '编辑读书笔记'}
+      maxHeightRatio={0.92}
+      footer={
+        <View style={s.footer}>
+          {failure ? <Text accessibilityRole="alert" style={[s.explain, { color: red }]}>{failure}</Text> : null}
+          <View style={s.buttons}>
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={() => review(confirm ? null : 'delete')}
+              style={({ pressed }) => [
+                s.secondary,
+                {
+                  backgroundColor: confirm
+                    ? palette.pineSoft
+                    : (effectiveDark ? 'rgba(255, 118, 92, 0.14)' : 'rgba(174, 58, 36, 0.08)'),
+                  borderColor: confirm
+                    ? palette.pineBorder
+                    : (effectiveDark ? 'rgba(255, 138, 112, 0.30)' : 'rgba(174, 58, 36, 0.22)'),
+                },
+                pressed && s.pressed,
+              ]}
+            >
+              <Text style={[s.label, { color: confirm ? palette.pine : red }]}>{confirm ? '继续编辑' : '删除笔记'}</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy || (!confirm && !canSave)}
+              onPress={() => void commit()}
+              style={({ pressed }) => [
+                s.primary,
+                {
+                  backgroundColor: confirm ? dangerBg : primaryBg,
+                  borderColor: effectiveDark
+                    ? (confirm ? 'rgba(255, 154, 133, 0.36)' : palette.pineBorder)
+                    : 'transparent',
+                  borderWidth: effectiveDark ? 1 : 0,
+                },
+                (busy || (!confirm && !canSave)) && s.disabled,
+                pressed && s.pressed,
+              ]}
+            >
+              <Text style={[s.label, { color: '#FFFFFF' }]}>
+                {busy ? '处理中…' : confirm === 'delete' ? '确认删除' : confirm ? '放弃修改' : '保存修改'}
+              </Text>
+            </Pressable>
+          </View>
         </View>
-        <Text style={[s.explain, { color: muted }]}>{confirm === 'delete'
-          ? '会移除这条笔记和它的摘录。书中原文与书签都会保留。' : '当前修改不会保存，原笔记会保留。'}</Text>
-      </> : <>
-        {item.passage ? <View style={[s.quoteBox, { backgroundColor: soft }]}>
-          <Text selectable numberOfLines={expanded ? undefined : 3}
-            style={[s.quote, { color: muted }]}>{item.passage}</Text>
-          {item.passage.length > 42 || item.passage.includes('\n') ?
-            <Pressable accessibilityRole="button" hitSlop={5} accessibilityState={{ expanded }}
-              style={s.toggle} onPress={() => { Keyboard.dismiss(); setExpanded(!expanded); }}>
-              <Text style={[s.toggleText, { color: green }]}>{expanded ? '收起摘录' : '展开摘录'}</Text>
-            </Pressable> : null}
-        </View> : null}
-        <TextInput value={draft} editable={!busy} multiline maxLength={4000} textAlignVertical="top"
-          style={[s.input, { color: ink, borderColor: night ? '#50665D' : '#B8CFC4' }]}
-          onChangeText={value => { setDraft(value); setFailure(''); }} selectionColor={green}
-          accessibilityLabel="修改笔记内容" placeholder="写下你的想法" placeholderTextColor={muted}/>
-        <Text style={[s.count, { color: muted }]}>{draft.length} / 4000</Text>
-      </>}
-    </View>
-  </SheetModal>;
+      }
+    >
+      <View style={s.body}>
+        <Text style={[s.explain, { color: palette.pine, fontWeight: '600' }]} numberOfLines={2}>
+          {'《' + item.bookTitle + '》' + item.chapterTitle}
+        </Text>
+        {confirm ? (
+          <>
+            <View style={[s.quoteBox, { backgroundColor: palette.pineSoft, borderColor: palette.pineBorder }]}>
+              <Text style={[s.quote, { color: palette.ink }]} numberOfLines={4}>
+                {confirm === 'delete' ? item.note : draft || item.note}
+              </Text>
+            </View>
+            <Text style={[s.explain, { color: palette.muted }]}>
+              {confirm === 'delete'
+                ? '会移除这条笔记和它的摘录。书中原文与书签都会保留。'
+                : '当前修改不会保存，原笔记会保留。'}
+            </Text>
+          </>
+        ) : (
+          <>
+            {item.passage ? (
+              <View style={[s.quoteBox, { backgroundColor: palette.pineSoft, borderColor: palette.pineBorder }]}>
+                <Text selectable numberOfLines={expanded ? undefined : 3} style={[s.quote, { color: palette.muted }]}>
+                  {item.passage}
+                </Text>
+                {item.passage.length > 42 || item.passage.includes('\n') ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    hitSlop={resolveTouchHitSlop(32)}
+                    accessibilityState={{ expanded }}
+                    style={s.toggle}
+                    onPress={() => { Keyboard.dismiss(); setExpanded(!expanded); }}
+                  >
+                    <Text style={[s.toggleText, { color: palette.pine }]}>{expanded ? '收起摘录' : '展开摘录'}</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
+            <TextInput
+              value={draft}
+              editable={!busy}
+              multiline
+              maxLength={4000}
+              textAlignVertical="top"
+              style={[
+                s.input,
+                {
+                  color: palette.ink,
+                  borderColor: palette.hairlineStrong,
+                  backgroundColor: effectiveDark ? 'rgba(14, 18, 26, 0.84)' : palette.surface,
+                },
+                Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null,
+              ]}
+              onChangeText={value => { setDraft(value); setFailure(''); }}
+              selectionColor={palette.pine}
+              accessibilityLabel="修改笔记内容"
+              placeholder="写下你的想法"
+              placeholderTextColor={palette.subtle}
+            />
+            <Text style={[s.count, { color: palette.subtle }]}>{draft.length} / 4000</Text>
+          </>
+        )}
+      </View>
+    </SheetModal>
+  );
 }
 
 const s = StyleSheet.create({
   body: { gap: 12 },
-  quoteBox: { borderRadius: 14, padding: 13 },
+  quoteBox: { borderRadius: 16, borderWidth: 1, padding: 14, gap: 6 },
   quote: { fontSize: 14, lineHeight: 22 },
-  toggle: { minHeight: 30, justifyContent: 'flex-end', alignSelf: 'flex-start' },
-  toggleText: { fontSize: 13, fontWeight: '600' },
+  toggle: { minHeight: 32, justifyContent: 'center', alignSelf: 'flex-start' },
+  toggleText: { fontSize: 13, fontWeight: '700' },
   explain: { fontSize: 13, lineHeight: 20 },
-  input: { minHeight: 114, maxHeight: 212, fontSize: 16, lineHeight: 24, padding: 13,
-    borderWidth: 1, borderRadius: 15 },
-  count: { fontSize: 12, textAlign: 'right' },
-  footer: { gap: 10 },
-  buttons: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  secondary: { minHeight: 46, justifyContent: 'center', paddingHorizontal: 8 },
-  primary: { flex: 1, borderRadius: 24, minHeight: 47, alignItems: 'center',
-    justifyContent: 'center', backgroundColor: '#106451', paddingHorizontal: 8 },
-  danger: { backgroundColor: '#AD3D28' },
+  input: {
+    minHeight: 120,
+    maxHeight: 220,
+    fontSize: 16,
+    lineHeight: 24,
+    padding: 14,
+    borderWidth: 1,
+    borderRadius: 16,
+  },
+  count: { fontSize: 12, textAlign: 'right', fontVariant: ['tabular-nums'] },
+  footer: { gap: 12 },
+  buttons: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  secondary: {
+    minHeight: 48,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    borderRadius: 24,
+    borderWidth: 1,
+  },
+  primary: {
+    flex: 1,
+    borderRadius: 24,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
   label: { fontSize: 15, fontWeight: '700', textAlign: 'center' },
-  disabled: { opacity: 0.5 },
-  pressed: { opacity: 0.65 },
+  disabled: { opacity: 0.48 },
+  pressed: { opacity: 0.72 },
 });

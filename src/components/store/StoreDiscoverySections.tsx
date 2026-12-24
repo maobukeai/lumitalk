@@ -702,6 +702,7 @@ function StoreHeroCarouselImpl({
         : 88;
   const coverH = isComic ? Math.round(coverW * 1.48) : Math.round(coverW * 1.4);
   const showArrows = isWide && visibleItems.length > 1;
+  const useDarkHero = isComic || isDark;
 
   return (
     <View style={[styles.heroWrap, isMobileCompact && styles.heroWrapCompact, style]} testID={testID}>
@@ -710,15 +711,22 @@ function StoreHeroCarouselImpl({
         style={[
           styles.heroFrame,
           isMobileCompact && styles.heroFrameCompact,
-          isComic ? styles.heroFrameComic : styles.heroFrameBook,
+          useDarkHero
+            ? {
+                backgroundColor: isComic ? COMIC_SLATE : '#131A22',
+                borderColor: isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.08)',
+              }
+            : styles.heroFrameBook,
           Platform.OS === 'web'
             ? ({
                 backgroundImage: isComic
                   ? 'linear-gradient(128deg, #131B1E 0%, #1C292A 56%, #183029 100%)'
-                  : 'linear-gradient(132deg, #FFFDF8 0%, #F7EFE2 56%, #EBF4EF 100%)',
-                boxShadow: isComic
-                  ? '0 10px 24px rgba(13, 20, 22, 0.20)'
-                  : '0 8px 20px rgba(25, 64, 50, 0.08)',
+                  : isDark
+                    ? 'linear-gradient(132deg, #141C24 0%, #17252B 56%, #152D28 100%)'
+                    : 'linear-gradient(132deg, #FFFDF8 0%, #F7EFE2 56%, #EBF4EF 100%)',
+                boxShadow: useDarkHero
+                  ? `0 14px 32px rgba(0, 0, 0, 0.42), inset 0 1px 0 ${palette.specularRim}`
+                  : `0 8px 20px rgba(25, 64, 50, 0.08), inset 0 1px 0 ${palette.specularRim}`,
               } as unknown as ViewStyle)
             : null,
         ]}
@@ -766,14 +774,25 @@ function StoreHeroCarouselImpl({
                       style={[
                         styles.heroEyebrowPill,
                         isMobileCompact && styles.heroEyebrowPillCompact,
-                        isComic ? styles.heroEyebrowPillComic : styles.heroEyebrowPillBook,
+                        isComic
+                          ? styles.heroEyebrowPillComic
+                          : isDark
+                            ? {
+                                backgroundColor: palette.pineSoft,
+                                borderWidth: 1,
+                                borderColor: palette.pineBorder,
+                              }
+                            : styles.heroEyebrowPillBook,
                       ]}
                     >
                       <Text
                         style={[
                           styles.heroEyebrowText,
-                          isMobileCompact && styles.heroEyebrowTextCompact,
-                          isComic ? styles.heroEyebrowTextComic : styles.heroEyebrowTextBook,
+                          isComic
+                            ? styles.heroEyebrowTextComic
+                            : isDark
+                              ? { color: palette.pine }
+                              : styles.heroEyebrowTextBook,
                         ]}
                         numberOfLines={1}
                       >
@@ -793,7 +812,7 @@ function StoreHeroCarouselImpl({
                         styles.heroTitle,
                         isMobileCompact && styles.heroTitleCompact,
                         isWide && styles.heroTitleWide,
-                        isComic ? styles.heroTitleComic : styles.heroTitleBook,
+                        useDarkHero ? styles.heroTitleComic : styles.heroTitleBook,
                         !isComic && { fontFamily: DAWN_SERIF },
                       ]}
                       numberOfLines={isMobileCompact ? 1 : 2}
@@ -807,7 +826,7 @@ function StoreHeroCarouselImpl({
                       style={[
                         styles.heroAuthor,
                         isMobileCompact && styles.heroAuthorCompact,
-                        isComic ? styles.heroAuthorComic : styles.heroAuthorBook,
+                        useDarkHero ? styles.heroAuthorComic : styles.heroAuthorBook,
                       ]}
                       numberOfLines={1}
                     >
@@ -819,7 +838,7 @@ function StoreHeroCarouselImpl({
                     style={[
                       styles.heroDesc,
                       isMobileCompact && styles.heroDescCompact,
-                      isComic ? styles.heroDescComic : styles.heroDescBook,
+                      useDarkHero ? styles.heroDescComic : styles.heroDescBook,
                     ]}
                     numberOfLines={isMobileCompact ? 1 : 2}
                   >
@@ -829,19 +848,24 @@ function StoreHeroCarouselImpl({
                   <View style={[styles.heroCtaRow, isMobileCompact && styles.heroCtaRowCompact]}>
                     <Pressable
                       onPress={() => onPrimaryPress(item)}
+                      hitSlop={resolveTouchHitSlop(isMobileCompact ? 34 : 38)}
                       accessibilityRole="button"
                       accessibilityLabel={`${resolvedPrimaryLabel}：${item.title}`}
                       style={({ pressed }) => [
                         styles.heroPrimaryBtn,
                         isMobileCompact && styles.heroPrimaryBtnCompact,
-                        isComic ? styles.heroPrimaryBtnComic : styles.heroPrimaryBtnBook,
+                        isComic
+                          ? styles.heroPrimaryBtnComic
+                          : isDark
+                            ? { backgroundColor: palette.pine }
+                            : styles.heroPrimaryBtnBook,
                         pressed && styles.btnPressed,
                       ]}
                     >
                       {isComic ? (
                         <SparkIcon size={isMobileCompact ? 13 : 14} color={COMIC_SLATE} strokeWidth={2} />
                       ) : (
-                        <ChatIcon size={isMobileCompact ? 13 : 14} color="#FFFFFF" strokeWidth={2} />
+                        <ChatIcon size={isMobileCompact ? 13 : 14} color={isDark ? '#081611' : '#FFFFFF'} strokeWidth={2} />
                       )}
                       <Text
                         style={[
@@ -849,7 +873,9 @@ function StoreHeroCarouselImpl({
                           isMobileCompact && styles.heroPrimaryBtnTextCompact,
                           isComic
                             ? styles.heroPrimaryBtnTextComic
-                            : styles.heroPrimaryBtnTextBook,
+                            : isDark
+                              ? { color: '#081611' }
+                              : styles.heroPrimaryBtnTextBook,
                         ]}
                       >
                         {resolvedPrimaryLabel}
@@ -858,12 +884,13 @@ function StoreHeroCarouselImpl({
 
                     <Pressable
                       onPress={() => onDetailPress(item)}
+                      hitSlop={resolveTouchHitSlop(isMobileCompact ? 34 : 38)}
                       accessibilityRole="button"
                       accessibilityLabel={`${detailLabel}：${item.title}`}
                       style={({ pressed }) => [
                         styles.heroSecondaryBtn,
                         isMobileCompact && styles.heroSecondaryBtnCompact,
-                        isComic ? styles.heroSecondaryBtnComic : styles.heroSecondaryBtnBook,
+                        useDarkHero ? styles.heroSecondaryBtnComic : styles.heroSecondaryBtnBook,
                         pressed && styles.btnPressed,
                       ]}
                     >
@@ -871,16 +898,14 @@ function StoreHeroCarouselImpl({
                         style={[
                           styles.heroSecondaryBtnText,
                           isMobileCompact && styles.heroSecondaryBtnTextCompact,
-                          isComic
-                            ? styles.heroSecondaryBtnTextComic
-                            : styles.heroSecondaryBtnTextBook,
+                          useDarkHero ? styles.heroSecondaryBtnTextComic : styles.heroSecondaryBtnTextBook,
                         ]}
                       >
                         {detailLabel}
                       </Text>
                       <ChevronIcon
                         size={isMobileCompact ? 13 : 14}
-                        color={isComic ? '#DCE7E2' : INK_GREEN}
+                        color={useDarkHero ? '#DCE7E2' : INK_GREEN}
                         strokeWidth={2}
                       />
                     </Pressable>
@@ -911,7 +936,7 @@ function StoreHeroCarouselImpl({
                       compact={!isWide}
                       showModeBadge={isWide && Boolean(item.comicMeta?.modeLabel)}
                       showStatusBadge={isWide && Boolean(item.comicMeta?.statusLabel)}
-                      borderRadius={11}
+                      borderRadius={12}
                     />
                   ) : renderBookCover ? (
                     renderBookCover(item, coverW, coverH)
@@ -935,29 +960,31 @@ function StoreHeroCarouselImpl({
           <>
             <Pressable
               onPress={() => goToIndex(activeIndex - 1)}
+              hitSlop={resolveTouchHitSlop(36)}
               accessibilityRole="button"
               accessibilityLabel="上一张精选"
               style={({ pressed }) => [
                 styles.heroArrowBtn,
                 styles.heroArrowLeft,
-                isComic ? styles.heroArrowBtnComic : styles.heroArrowBtnBook,
+                useDarkHero ? styles.heroArrowBtnComic : styles.heroArrowBtnBook,
                 pressed && styles.btnPressed,
               ]}
             >
-              <BackIcon size={16} color={isComic ? '#F2F7F4' : DAWN_INK} strokeWidth={2.2} />
+              <BackIcon size={16} color={useDarkHero ? '#F2F7F4' : DAWN_INK} strokeWidth={2.2} />
             </Pressable>
             <Pressable
               onPress={() => goToIndex(activeIndex + 1)}
+              hitSlop={resolveTouchHitSlop(36)}
               accessibilityRole="button"
               accessibilityLabel="下一张精选"
               style={({ pressed }) => [
                 styles.heroArrowBtn,
                 styles.heroArrowRight,
-                isComic ? styles.heroArrowBtnComic : styles.heroArrowBtnBook,
+                useDarkHero ? styles.heroArrowBtnComic : styles.heroArrowBtnBook,
                 pressed && styles.btnPressed,
               ]}
             >
-              <ChevronIcon size={16} color={isComic ? '#F2F7F4' : DAWN_INK} strokeWidth={2.2} />
+              <ChevronIcon size={16} color={useDarkHero ? '#F2F7F4' : DAWN_INK} strokeWidth={2.2} />
             </Pressable>
           </>
         ) : null}
@@ -971,7 +998,7 @@ function StoreHeroCarouselImpl({
               <Pressable
                 key={item.id}
                 onPress={() => goToIndex(idx)}
-                hitSlop={6}
+                hitSlop={resolveTouchHitSlop(16)}
                 accessibilityRole="button"
                 accessibilityLabel={`切换到第 ${idx + 1} 项：${item.title}`}
                 style={styles.heroDotHit}
@@ -980,10 +1007,11 @@ function StoreHeroCarouselImpl({
                   style={[
                     styles.heroDot,
                     isActive
-                      ? isComic
-                        ? styles.heroDotActiveComic
-                        : styles.heroDotActiveBook
-                      : styles.heroDotInactive,
+                      ? { width: 20, backgroundColor: isDark ? palette.pine : isComic ? COMIC_SLATE_SOFT : INK_GREEN }
+                      : {
+                          width: 6,
+                          backgroundColor: isDark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(27, 33, 30, 0.20)',
+                        },
                   ]}
                 />
               </Pressable>
@@ -2125,12 +2153,10 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(238, 120, 66, 0.36)',
   },
   heroEyebrowText: {
-    fontSize: 11,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
-    letterSpacing: 0.3,
-  },
-  heroEyebrowTextCompact: {
-    fontSize: 10.5,
+    letterSpacing: 0.2,
   },
   heroEyebrowTextBook: {
     color: INK_GREEN,
@@ -2159,11 +2185,12 @@ const styles = StyleSheet.create({
     color: '#FAFBF9',
   },
   heroAuthor: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '500',
   },
   heroAuthorCompact: {
-    fontSize: 11.5,
+    fontSize: 12,
+    lineHeight: 16,
   },
   heroAuthorBook: {
     color: DAWN_MUTED,
@@ -2388,7 +2415,7 @@ const styles = StyleSheet.create({
     gap: 1,
   },
   quickLabel: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '700',
     color: DAWN_INK,
   },
@@ -2399,29 +2426,31 @@ const styles = StyleSheet.create({
     maxWidth: '100%',
   },
   quickSublabel: {
-    fontSize: 10.5,
+    fontSize: 12,
+    lineHeight: 16,
     color: DAWN_SUBTLE,
   },
   quickSublabelStacked: {
-    fontSize: 10,
-    lineHeight: 13,
+    fontSize: 12,
+    lineHeight: 15,
     textAlign: 'center',
     maxWidth: '100%',
   },
   quickBadge: {
     backgroundColor: WARM_ORANGE_SOFT,
     borderRadius: 999,
-    paddingHorizontal: 6,
+    paddingHorizontal: 8,
     paddingVertical: 2,
     flexShrink: 0,
   },
   quickBadgeStacked: {
     position: 'absolute',
-    top: 5,
-    right: 5,
+    top: 4,
+    right: 4,
   },
   quickBadgeText: {
-    fontSize: 9.5,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
     color: '#B95419',
   },
@@ -2434,7 +2463,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
+    gap: 12,
   },
   sectionHeaderCopy: {
     flex: 1,
@@ -2444,7 +2473,7 @@ const styles = StyleSheet.create({
   sectionTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
+    gap: 8,
     flexWrap: 'wrap',
   },
   sectionTitle: {
@@ -2456,11 +2485,12 @@ const styles = StyleSheet.create({
   sectionBadge: {
     backgroundColor: INK_GREEN_SOFT,
     borderRadius: 999,
-    paddingHorizontal: 7,
+    paddingHorizontal: 8,
     paddingVertical: 2,
   },
   sectionBadgeText: {
-    fontSize: 10.5,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
     color: INK_GREEN,
   },
@@ -2707,15 +2737,15 @@ const styles = StyleSheet.create({
     paddingRight: 4,
   },
   sortPrefix: {
-    fontSize: 11.5,
+    fontSize: 12,
     color: DAWN_SUBTLE,
     fontWeight: '500',
     marginRight: 2,
   },
   sortChip: {
-    paddingHorizontal: 7,
+    paddingHorizontal: 8,
     paddingVertical: 4,
-    borderRadius: 7,
+    borderRadius: 8,
   },
   sortChipActive: {
     backgroundColor: '#F1EFEA',
@@ -2736,7 +2766,7 @@ const styles = StyleSheet.create({
   viewRightGroup: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
     flexShrink: 0,
   },
   countLabel: {
@@ -2756,15 +2786,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    width: 28,
-    height: 28,
+    width: 30,
+    height: 30,
     borderRadius: 8,
   },
   viewToggleBtnActive: {
     backgroundColor: '#FFFFFF',
   },
   viewToggleText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '500',
     color: DAWN_SUBTLE,
   },

@@ -760,6 +760,7 @@ function InlineDownloadStageBar({
   format?: BookSourceFormat;
   unit?: 'bytes' | 'chapters';
 }): React.JSX.Element {
+  const { isDark, palette } = useAppTheme();
   const reduceMotion = useReduceMotion();
   const checkScale = useRef(new Animated.Value(1)).current;
   const activeIdx = getStageIndex(stage);
@@ -794,12 +795,18 @@ function InlineDownloadStageBar({
           ? 24
           : 0;
 
+  const errorBg = isDark ? 'rgba(220, 76, 62, 0.16)' : colors.status.dangerSoft;
+  const errorBorder = isDark ? 'rgba(255, 118, 102, 0.34)' : '#EBC2B7';
+  const errorText = isDark ? '#FF9A8B' : colors.status.danger;
+
   return (
     <View
       style={[
         styles.stageCard,
-        isError && styles.stageCardError,
-        isReady && styles.stageCardReady,
+        {
+          backgroundColor: isError ? errorBg : isReady ? palette.pineSoft : palette.surfaceTranslucent,
+          borderColor: isError ? errorBorder : isReady ? palette.pineBorder : palette.hairline,
+        },
       ]}
       accessibilityRole="progressbar"
     >
@@ -808,16 +815,16 @@ function InlineDownloadStageBar({
           <Animated.View
             style={[
               styles.stageReadyBadge,
-              { transform: [{ scale: checkScale }] },
+              { backgroundColor: palette.pine, transform: [{ scale: checkScale }] },
             ]}
           >
-            <CheckIcon size={10} color="#FFFFFF" strokeWidth={2.8} />
+            <CheckIcon size={10} color={isDark ? '#081611' : '#FFFFFF'} strokeWidth={2.8} />
           </Animated.View>
         ) : null}
         <Text
           style={[
             styles.stageHeaderTitle,
-            isError && styles.stageHeaderTitleError,
+            { color: isError ? errorText : palette.pine },
           ]}
           numberOfLines={1}
         >
@@ -835,7 +842,7 @@ function InlineDownloadStageBar({
                       : '正在下载原书…'
                   : '正在拉取原书目录…'}
         </Text>
-        <Text style={styles.stageBytesText}>
+        <Text style={[styles.stageBytesText, { color: isError ? errorText : palette.pine }]}>
           {isError
             ? '重试'
             : totalBytes && stage === 'downloading'
@@ -847,8 +854,8 @@ function InlineDownloadStageBar({
       </View>
 
       {!isError ? (
-        <View style={styles.stageTrack}>
-          <View style={[styles.stageFill, { width: `${percentValue}%` }]} />
+        <View style={[styles.stageTrack, { backgroundColor: palette.hairline }]}>
+          <View style={[styles.stageFill, { width: `${percentValue}%`, backgroundColor: palette.pine }]} />
         </View>
       ) : null}
 
@@ -861,14 +868,15 @@ function InlineDownloadStageBar({
               key={step.key}
               style={[
                 styles.stageStepPill,
-                done && styles.stageStepPillDone,
-                current && styles.stageStepPillCurrent,
+                done && { backgroundColor: palette.pineSoft },
+                current && { backgroundColor: palette.warmSoft },
               ]}
             >
               <Text
                 style={[
                   styles.stageStepPillText,
-                  done && styles.stageStepPillTextDone,
+                  { color: done ? palette.pine : current ? palette.warm : palette.subtle },
+                  (done || current) && { fontWeight: '600' },
                 ]}
                 numberOfLines={1}
               >
@@ -5503,7 +5511,7 @@ export default function BookstoreScreen(): React.JSX.Element {
               const webCardAttrs =
                 Platform.OS === 'web'
                   ? ({
-                      dataSet: { dawnBookCard: '1' },
+                      dataSet: { dawnBookCard: '1', cardLift: '1' },
                     } as Record<string, unknown>)
                   : {};
 
@@ -5538,12 +5546,18 @@ export default function BookstoreScreen(): React.JSX.Element {
                   <View style={styles.coverTileMeta}>
                     <Text
                       {...DAWN_SERIF_WEB_ATTR}
-                      style={styles.coverTileTitle}
+                      style={[styles.coverTileTitle, { color: activePalette.ink }]}
                       numberOfLines={2}
                     >
                       {book.title}
                     </Text>
-                    <Text style={styles.coverTilePracticeCue} numberOfLines={1}>
+                    <Text
+                      style={[
+                        styles.coverTilePracticeCue,
+                        { color: isObsidianTheme ? activePalette.pine : '#476B62' },
+                      ]}
+                      numberOfLines={1}
+                    >
                       {topScenario ? topScenario.tag : book.author || catLabel}
                     </Text>
                   </View>
@@ -5593,14 +5607,31 @@ export default function BookstoreScreen(): React.JSX.Element {
             ? (primaryScenarioByBookId.get(book.id) ?? null)
             : null;
 
+          const webListLiftAttrs =
+            Platform.OS === 'web'
+              ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>)
+              : {};
+
           return (
             <Pressable
               key={`${keyPrefix}-${book.id}`}
+              {...webListLiftAttrs}
               onPress={() => openBookDetail(book)}
               accessibilityRole="button"
               accessibilityLabel={`查看《${book.title}》`}
               style={({ pressed }) => [
                 styles.libraryListRow,
+                {
+                  backgroundColor: activePalette.surfaceTranslucent,
+                  borderColor: activePalette.hairline,
+                },
+                Platform.OS === 'web'
+                  ? ({
+                      boxShadow: isObsidianTheme
+                        ? `0 10px 26px rgba(0, 0, 0, 0.34), inset 0 1px 0 ${activePalette.specularRim}`
+                        : `0 6px 18px rgba(24, 38, 32, 0.05), inset 0 1px 0 ${activePalette.specularRim}`,
+                    } as unknown as ViewStyle)
+                  : null,
                 pressed && styles.tactilePressed,
               ]}
             >
@@ -5634,45 +5665,70 @@ export default function BookstoreScreen(): React.JSX.Element {
               <View style={styles.libraryListCopy}>
                 <Text
                   {...(itemIsComic ? {} : DAWN_SERIF_WEB_ATTR)}
-                  style={styles.libraryListTitle}
+                  style={[styles.libraryListTitle, { color: activePalette.ink }]}
                   numberOfLines={1}
                 >
                   {book.title}
                 </Text>
-                <Text style={styles.libraryListAuthor} numberOfLines={1}>
+                <Text style={[styles.libraryListAuthor, { color: activePalette.muted }]} numberOfLines={1}>
                   {book.author ? `${book.author} · ` : ''}
                   {catLabel}
                   {topScenario ? ` · 练：${topScenario.tag}` : ''}
                 </Text>
                 {book.description ? (
-                  <Text style={styles.libraryListDesc} numberOfLines={2}>
+                  <Text style={[styles.libraryListDesc, { color: activePalette.subtle }]} numberOfLines={2}>
                     {book.description}
                   </Text>
                 ) : null}
                 <View style={styles.libraryListChipRow}>
                   {itemIsComic && comicMeta?.modeLabel ? (
-                    <View style={styles.libraryListChipComic}>
-                      <Text style={styles.libraryListChipComicText}>
+                    <View
+                      style={[
+                        styles.libraryListChipComic,
+                        isObsidianTheme && { backgroundColor: activePalette.pineSoft },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.libraryListChipComicText,
+                          isObsidianTheme && { color: activePalette.pine },
+                        ]}
+                      >
                         {comicMeta.modeLabel}
                       </Text>
                     </View>
                   ) : null}
                   {itemIsComic && comicMeta?.languageLabel ? (
-                    <View style={styles.libraryListChipMuted}>
-                      <Text style={styles.libraryListChipMutedText}>
+                    <View
+                      style={[
+                        styles.libraryListChipMuted,
+                        { backgroundColor: activePalette.surfaceSubtle },
+                      ]}
+                    >
+                      <Text style={[styles.libraryListChipMutedText, { color: activePalette.muted }]}>
                         {comicMeta.languageLabel}
                       </Text>
                     </View>
                   ) : null}
                   {itemIsComic && comicMeta?.statusLabel ? (
-                    <View style={styles.libraryListChipMuted}>
-                      <Text style={styles.libraryListChipMutedText}>
+                    <View
+                      style={[
+                        styles.libraryListChipMuted,
+                        { backgroundColor: activePalette.surfaceSubtle },
+                      ]}
+                    >
+                      <Text style={[styles.libraryListChipMutedText, { color: activePalette.muted }]}>
                         {comicMeta.statusLabel}
                       </Text>
                     </View>
                   ) : !itemIsComic ? (
-                    <View style={styles.libraryListChipMuted}>
-                      <Text style={styles.libraryListChipMutedText}>
+                    <View
+                      style={[
+                        styles.libraryListChipMuted,
+                        { backgroundColor: activePalette.surfaceSubtle },
+                      ]}
+                    >
+                      <Text style={[styles.libraryListChipMutedText, { color: activePalette.muted }]}>
                         {book.format.toUpperCase()}
                         {book.sizeBytes > 0
                           ? ` · ${formatFileSize(book.sizeBytes)}`
@@ -5681,8 +5737,8 @@ export default function BookstoreScreen(): React.JSX.Element {
                     </View>
                   ) : null}
                   {isImportedOriginal ? (
-                    <View style={styles.libraryListChipShelved}>
-                      <Text style={styles.libraryListChipShelvedText}>
+                    <View style={[styles.libraryListChipShelved, { backgroundColor: activePalette.pineSoft }]}>
+                      <Text style={[styles.libraryListChipShelvedText, { color: activePalette.pine }]}>
                         {itemIsComic ? '已追更' : '已在书架'}
                       </Text>
                     </View>
@@ -5690,7 +5746,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                 </View>
               </View>
 
-              <ChevronIcon size={14} color="#8A928E" />
+              <ChevronIcon size={14} color={activePalette.subtle} />
             </Pressable>
           );
         })}
@@ -5761,9 +5817,63 @@ export default function BookstoreScreen(): React.JSX.Element {
   const canRevealMoreComics = renderedLibraryCount < activeVisibleTotalCount;
   const comicPageLoadError = !canRevealMoreComics ? activeCatalogStatus?.error : null;
   const comicLoadMoreLabel = comicPageLoadError ? '重试加载漫画' : '加载更多漫画';
+  const storeGlassCardShadow =
+    Platform.OS === 'web'
+      ? ({
+          boxShadow: isObsidianTheme
+            ? `0 10px 26px rgba(0, 0, 0, 0.36), inset 0 1px 0 ${activePalette.specularRim}`
+            : `0 6px 18px rgba(24, 38, 32, 0.055), inset 0 1px 0 ${activePalette.specularRim}`,
+        } as unknown as ViewStyle)
+      : null;
+  const storeGlassPillShadow =
+    Platform.OS === 'web'
+      ? ({
+          boxShadow: isObsidianTheme
+            ? `0 6px 18px rgba(0, 0, 0, 0.32), inset 0 1px 0 ${activePalette.specularRim}`
+            : `0 2px 8px rgba(24, 38, 32, 0.045), inset 0 1px 0 ${activePalette.specularRim}`,
+        } as unknown as ViewStyle)
+      : null;
+  const solidAccentText = isObsidianTheme ? '#081611' : '#FFFFFF';
+  const webCardLiftAttr =
+    Platform.OS === 'web'
+      ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>)
+      : {};
+  const webLiquidPillAttr =
+    Platform.OS === 'web'
+      ? ({ dataSet: { liquidPill: '1' } } as Record<string, unknown>)
+      : {};
+  const channelActiveThumbStyle: ViewStyle = isObsidianTheme
+    ? activeChannel === 'book'
+      ? {
+          backgroundColor: activePalette.pine,
+          ...(Platform.OS === 'web'
+            ? ({ boxShadow: '0 4px 16px rgba(76, 224, 168, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.42)' } as unknown as ViewStyle)
+            : {}),
+        }
+      : {
+          backgroundColor: 'rgba(255, 255, 255, 0.16)',
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: 'rgba(255, 255, 255, 0.28)',
+          ...(Platform.OS === 'web'
+            ? ({ boxShadow: '0 4px 16px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.26)' } as unknown as ViewStyle)
+            : {}),
+        }
+    : activeChannel === 'book'
+      ? styles.channelSegmentBtnBookActive
+      : styles.channelSegmentBtnComicActive;
+  const bookActiveTextColor = isObsidianTheme ? '#081611' : '#FFFFFF';
+  const mediaActiveTextColor = '#FFFFFF';
+  const searchHighlightStyle: TextStyle = isObsidianTheme
+    ? {
+        backgroundColor: 'rgba(255, 138, 76, 0.24)',
+        color: '#FFB88C',
+        borderRadius: 4,
+      }
+    : styles.searchHighlight;
+
   const comicDirectoryMoreAction = isComicChannel && (canRevealMoreComics || activeRemoteNextPageUrl) ? (
     <>
-      {comicPageLoadError ? <Text style={styles.stateSub} accessibilityRole="alert">{comicPageLoadError}</Text> : null}
+      {comicPageLoadError ? <Text style={[styles.stateSub, { color: activePalette.muted }]} accessibilityRole="alert">{comicPageLoadError}</Text> : null}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={comicLoadMoreLabel}
@@ -5775,11 +5885,19 @@ export default function BookstoreScreen(): React.JSX.Element {
             void handleLoadMoreRemoteBooks();
           }
         }}
-        style={({ pressed }) => [styles.loadMoreBtn, styles.loadMoreRemoteBtn, pressed && styles.tactilePressed]}
+        style={({ pressed }) => [
+          styles.loadMoreBtn,
+          {
+            backgroundColor: activePalette.pineSoft,
+            borderColor: activePalette.pineBorder,
+          },
+          storeGlassPillShadow,
+          pressed && styles.tactilePressed,
+        ]}
       >
         <View style={styles.loadMoreRemoteInner}>
-          {bookSourceLoadingMore && !canRevealMoreComics ? <ActivityIndicator size="small" color={COMIC_SLATE} /> : null}
-          <Text style={styles.loadMoreRemoteText}>
+          {bookSourceLoadingMore && !canRevealMoreComics ? <ActivityIndicator size="small" color={activePalette.pine} /> : null}
+          <Text style={[styles.loadMoreRemoteText, { color: activePalette.pine }]}>
             {bookSourceLoadingMore && !canRevealMoreComics ? '正在加载漫画…' : comicLoadMoreLabel}
           </Text>
         </View>
@@ -5850,7 +5968,20 @@ export default function BookstoreScreen(): React.JSX.Element {
           <View style={[styles.topBar, isWide && styles.topBarWide, isNarrowTopBar && styles.topBarCompact]}>
             <View style={styles.topBarTitleGroup}>
               <View
-                style={styles.channelSegmentTrack}
+                style={[
+                  styles.channelSegmentTrack,
+                  {
+                    backgroundColor: isObsidianTheme
+                      ? 'rgba(255, 255, 255, 0.06)'
+                      : 'rgba(25, 40, 34, 0.065)',
+                    borderColor: isObsidianTheme
+                      ? activePalette.hairlineStrong
+                      : activePalette.hairline,
+                  },
+                  Platform.OS === 'web' && isObsidianTheme
+                    ? ({ boxShadow: `inset 0 1px 0 ${activePalette.specularRim}` } as unknown as ViewStyle)
+                    : null,
+                ]}
                 accessibilityRole="tablist"
               >
                 {hasChannelThumbRect ? (
@@ -5860,9 +5991,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                       testID="store-channel-sliding-thumb"
                       style={[
                         styles.channelSegmentThumb,
-                        activeChannel === 'book'
-                          ? styles.channelSegmentBtnBookActive
-                          : styles.channelSegmentBtnComicActive,
+                        channelActiveThumbStyle,
                         {
                           width: activeChannelTabRect!.width,
                           transform: [{ translateX: activeChannelTabRect!.x }],
@@ -5882,9 +6011,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                       testID="store-channel-sliding-thumb"
                       style={[
                         styles.channelSegmentThumb,
-                        activeChannel === 'book'
-                          ? styles.channelSegmentBtnBookActive
-                          : styles.channelSegmentBtnComicActive,
+                        channelActiveThumbStyle,
                         {
                           width: channelThumbWidth,
                           transform: [{ translateX: channelThumbX }],
@@ -5900,6 +6027,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   }}
                   onLayout={(ev) => handleChannelTabLayout('book', ev)}
                   onPress={() => handleSwitchChannel('book')}
+                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 36 : 38)}
                   accessibilityRole="tab"
                   accessibilityState={{ selected: activeChannel === 'book' }}
                   accessibilityLabel="切换到图书频道"
@@ -5908,7 +6036,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                     isNarrowTopBar && styles.channelSegmentBtnCompact,
                     !hasChannelThumbRect &&
                       activeChannel === 'book' &&
-                      styles.channelSegmentBtnBookActive,
+                      channelActiveThumbStyle,
                     pressed && styles.tactilePressed,
                   ]}
                 >
@@ -5916,7 +6044,13 @@ export default function BookstoreScreen(): React.JSX.Element {
                     style={[
                       styles.channelSegmentText,
                       isNarrowTopBar && styles.channelSegmentTextCompact,
-                      activeChannel === 'book' && styles.channelSegmentTextActive,
+                      {
+                        color:
+                          activeChannel === 'book'
+                            ? bookActiveTextColor
+                            : activePalette.muted,
+                      },
+                      activeChannel === 'book' && styles.channelSegmentTextActiveWeight,
                       WEB_NOWRAP_STYLE,
                     ]}
                   >
@@ -5926,13 +6060,27 @@ export default function BookstoreScreen(): React.JSX.Element {
                     <View
                       style={[
                         styles.channelCountBadge,
-                        activeChannel === 'book' && styles.channelCountBadgeActive,
+                        {
+                          backgroundColor:
+                            activeChannel === 'book'
+                              ? isObsidianTheme
+                                ? 'rgba(8, 22, 17, 0.18)'
+                                : 'rgba(255, 255, 255, 0.22)'
+                              : isObsidianTheme
+                                ? 'rgba(255, 255, 255, 0.10)'
+                                : 'rgba(25, 40, 34, 0.08)',
+                        },
                       ]}
                     >
                       <Text
                         style={[
                           styles.channelCountBadgeText,
-                          activeChannel === 'book' && styles.channelCountBadgeTextActive,
+                          {
+                            color:
+                              activeChannel === 'book'
+                                ? bookActiveTextColor
+                                : activePalette.muted,
+                          },
                         ]}
                       >
                         {bookChannelSources.length}
@@ -5947,6 +6095,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   }}
                   onLayout={(ev) => handleChannelTabLayout('comic', ev)}
                   onPress={() => handleSwitchChannel('comic')}
+                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 36 : 38)}
                   accessibilityRole="tab"
                   accessibilityState={{ selected: isComicChannel }}
                   accessibilityLabel="切换到漫画频道"
@@ -5955,7 +6104,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                     isNarrowTopBar && styles.channelSegmentBtnCompact,
                     !hasChannelThumbRect &&
                       isComicChannel &&
-                      styles.channelSegmentBtnComicActive,
+                      channelActiveThumbStyle,
                     pressed && styles.tactilePressed,
                   ]}
                 >
@@ -5963,7 +6112,12 @@ export default function BookstoreScreen(): React.JSX.Element {
                     style={[
                       styles.channelSegmentText,
                       isNarrowTopBar && styles.channelSegmentTextCompact,
-                      isComicChannel && styles.channelSegmentTextActive,
+                      {
+                        color: isComicChannel
+                          ? mediaActiveTextColor
+                          : activePalette.muted,
+                      },
+                      isComicChannel && styles.channelSegmentTextActiveWeight,
                       WEB_NOWRAP_STYLE,
                     ]}
                   >
@@ -5977,6 +6131,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   }}
                   onLayout={(ev) => handleChannelTabLayout('video', ev)}
                   onPress={() => handleSwitchChannel('video')}
+                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 36 : 38)}
                   accessibilityRole="tab"
                   accessibilityState={{ selected: isVideoChannel }}
                   accessibilityLabel="切换到影视频道"
@@ -5985,7 +6140,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                     isNarrowTopBar && styles.channelSegmentBtnCompact,
                     !hasChannelThumbRect &&
                       isVideoChannel &&
-                      styles.channelSegmentBtnComicActive,
+                      channelActiveThumbStyle,
                     pressed && styles.tactilePressed,
                   ]}
                 >
@@ -5993,7 +6148,12 @@ export default function BookstoreScreen(): React.JSX.Element {
                     style={[
                       styles.channelSegmentText,
                       isNarrowTopBar && styles.channelSegmentTextCompact,
-                      isVideoChannel && styles.channelSegmentTextActive,
+                      {
+                        color: isVideoChannel
+                          ? mediaActiveTextColor
+                          : activePalette.muted,
+                      },
+                      isVideoChannel && styles.channelSegmentTextActiveWeight,
                       WEB_NOWRAP_STYLE,
                     ]}
                   >
@@ -6003,13 +6163,23 @@ export default function BookstoreScreen(): React.JSX.Element {
                     <View
                       style={[
                         styles.channelCountBadge,
-                        isVideoChannel && styles.channelCountBadgeActive,
+                        {
+                          backgroundColor: isVideoChannel
+                            ? 'rgba(255, 255, 255, 0.22)'
+                            : isObsidianTheme
+                              ? 'rgba(255, 255, 255, 0.10)'
+                              : 'rgba(25, 40, 34, 0.08)',
+                        },
                       ]}
                     >
                       <Text
                         style={[
                           styles.channelCountBadgeText,
-                          isVideoChannel && styles.channelCountBadgeTextActive,
+                          {
+                            color: isVideoChannel
+                              ? mediaActiveTextColor
+                              : activePalette.muted,
+                          },
                         ]}
                       >
                         {videoChannelSources.length}
@@ -6024,6 +6194,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   }}
                   onLayout={(ev) => handleChannelTabLayout('drama', ev)}
                   onPress={() => handleSwitchChannel('drama')}
+                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 36 : 38)}
                   accessibilityRole="tab"
                   accessibilityState={{ selected: isDramaChannel }}
                   accessibilityLabel="切换到短剧频道"
@@ -6032,7 +6203,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                     isNarrowTopBar && styles.channelSegmentBtnCompact,
                     !hasChannelThumbRect &&
                       isDramaChannel &&
-                      styles.channelSegmentBtnComicActive,
+                      channelActiveThumbStyle,
                     pressed && styles.tactilePressed,
                   ]}
                 >
@@ -6040,7 +6211,12 @@ export default function BookstoreScreen(): React.JSX.Element {
                     style={[
                       styles.channelSegmentText,
                       isNarrowTopBar && styles.channelSegmentTextCompact,
-                      isDramaChannel && styles.channelSegmentTextActive,
+                      {
+                        color: isDramaChannel
+                          ? mediaActiveTextColor
+                          : activePalette.muted,
+                      },
+                      isDramaChannel && styles.channelSegmentTextActiveWeight,
                       WEB_NOWRAP_STYLE,
                     ]}
                   >
@@ -6050,13 +6226,23 @@ export default function BookstoreScreen(): React.JSX.Element {
                     <View
                       style={[
                         styles.channelCountBadge,
-                        isDramaChannel && styles.channelCountBadgeActive,
+                        {
+                          backgroundColor: isDramaChannel
+                            ? 'rgba(255, 255, 255, 0.22)'
+                            : isObsidianTheme
+                              ? 'rgba(255, 255, 255, 0.10)'
+                              : 'rgba(25, 40, 34, 0.08)',
+                        },
                       ]}
                     >
                       <Text
                         style={[
                           styles.channelCountBadgeText,
-                          isDramaChannel && styles.channelCountBadgeTextActive,
+                          {
+                            color: isDramaChannel
+                              ? mediaActiveTextColor
+                              : activePalette.muted,
+                          },
                         ]}
                       >
                         {dramaChannelSources.length}
@@ -6067,8 +6253,8 @@ export default function BookstoreScreen(): React.JSX.Element {
               </View>
 
               {!isCompact && !isComicChannel && !isStreamVideoChannel && activeCatalog ? (
-                <View style={styles.bookCountPill}>
-                  <Text style={styles.bookCountPillText}>
+                <View style={[styles.bookCountPill, { backgroundColor: activePalette.pineSoft }]}>
+                  <Text style={[styles.bookCountPillText, { color: activePalette.pine }]}>
                     {activeCatalog.totalResults && activeCatalog.totalResults > activeCatalog.books.length
                       ? `${activeCatalog.books.length}/${activeCatalog.totalResults.toLocaleString('zh-CN')}本`
                       : activeCatalog.nextPageUrl || activeCatalog.categories.some((cat) => Boolean(cat.nextPageUrl))
@@ -6091,10 +6277,16 @@ export default function BookstoreScreen(): React.JSX.Element {
                         ? '管理漫源'
                         : '管理书源'
                 }
-                hitSlop={5}
+                hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 38 : 40)}
+                {...webLiquidPillAttr}
                 style={({ pressed }) => [
                   styles.topBackFeaturedBtn,
                   isNarrowTopBar && styles.topBackFeaturedBtnCompact,
+                  {
+                    backgroundColor: activePalette.surfaceTranslucent,
+                    borderColor: isObsidianTheme ? activePalette.hairlineStrong : activePalette.hairline,
+                  },
+                  storeGlassPillShadow,
                   pressed && styles.tactilePressed,
                 ]}
                 onPress={() =>
@@ -6113,6 +6305,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   style={[
                     styles.topBackFeaturedText,
                     isNarrowTopBar && styles.topBackFeaturedTextCompact,
+                    { color: activePalette.pine },
                     WEB_NOWRAP_STYLE,
                   ]}
                 >
@@ -6133,16 +6326,30 @@ export default function BookstoreScreen(): React.JSX.Element {
                 onPress={() => openHistorySheet(activeChannel)}
                 accessibilityRole="button"
                 accessibilityLabel="阅读与观看历史"
-                hitSlop={resolveTouchHitSlop(36)}
+                hitSlop={resolveTouchHitSlop(40)}
+                {...webLiquidPillAttr}
                 style={({ pressed }) => [
                   styles.searchCircleBtn,
                   styles.historyCircleBtn,
+                  {
+                    backgroundColor: activePalette.surfaceTranslucent,
+                    borderColor: isObsidianTheme ? activePalette.hairlineStrong : activePalette.hairline,
+                  },
+                  storeGlassPillShadow,
                   pressed && styles.tactilePressed,
                 ]}
               >
-                <ClockIcon size={15} color="#3A433E" strokeWidth={2} />
+                <ClockIcon size={16} color={activePalette.ink} strokeWidth={2} />
                 {unifiedHistoryItems.length > 0 ? (
-                  <View style={styles.historyActiveDot} />
+                  <View
+                    style={[
+                      styles.historyActiveDot,
+                      {
+                        backgroundColor: activePalette.warm,
+                        borderColor: activePalette.surface,
+                      },
+                    ]}
+                  />
                 ) : null}
               </Pressable>
 
@@ -6155,17 +6362,23 @@ export default function BookstoreScreen(): React.JSX.Element {
                     setSearchScope(totalSources > 1 ? 'all' : 'current');
                     setSearchOpen(true);
                   }}
-                  hitSlop={resolveTouchHitSlop(36)}
+                  hitSlop={resolveTouchHitSlop(40)}
                   accessibilityRole="button"
                   accessibilityLabel={
                     isStreamVideoChannel ? videoSearchLabel : isComicChannel ? '搜索漫画' : '搜索书城'
                   }
+                  {...webLiquidPillAttr}
                   style={({ pressed }) => [
                     styles.searchCircleBtn,
+                    {
+                      backgroundColor: activePalette.surfaceTranslucent,
+                      borderColor: isObsidianTheme ? activePalette.hairlineStrong : activePalette.hairline,
+                    },
+                    storeGlassPillShadow,
                     pressed && styles.tactilePressed,
                   ]}
                 >
-                  <SearchIcon size={15} color="#3A433E" />
+                  <SearchIcon size={16} color={activePalette.ink} />
                 </Pressable>
               ) : null}
             </View>
@@ -6178,33 +6391,80 @@ export default function BookstoreScreen(): React.JSX.Element {
             {currentSource ? (
               <Pressable
                 onPress={() => setSourceMarketMode('switch')}
+                hitSlop={resolveTouchHitSlop(42)}
                 accessibilityRole="button"
                 accessibilityLabel={`切换${sourceNoun}，当前${currentSource.name}${currentSourceIsAdult ? '，18+' : ''}`}
                 accessibilityHint={sourceQualityLabel}
                 accessibilityState={{ expanded: sourceMarketMode === 'switch' }}
+                {...webLiquidPillAttr}
                 style={({ pressed }) => [
                   styles.currentSourceButton,
                   showVideoTools && styles.videoSourceButton,
                   compactVideoTools && styles.videoSourceButtonCompact,
-                  darkSourceControls && styles.currentSourceButtonDark,
+                  isObsidianTheme
+                    ? {
+                        backgroundColor: activePalette.surfaceTranslucent,
+                        borderColor: activePalette.pineBorder,
+                      }
+                    : darkSourceControls
+                      ? styles.currentSourceButtonDark
+                      : undefined,
+                  isObsidianTheme ? storeGlassPillShadow : null,
                   pressed && styles.tactilePressed,
                 ]}
               >
                 <View style={styles.currentSourceCopy}>
-                  <Text numberOfLines={1} style={[styles.currentSourceName, darkSourceControls && styles.currentSourceNameDark]}>
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.currentSourceName,
+                      isObsidianTheme
+                        ? { color: activePalette.ink }
+                        : darkSourceControls
+                          ? styles.currentSourceNameDark
+                          : undefined,
+                    ]}
+                  >
                     {isBookAllSourcesActive
                       ? `全站书源 (${aggregatedBookView.loadedSourceCount || activeChannelSources.length}/${activeChannelSources.length})`
                       : sourceDisplayName}
                   </Text>
                 </View>
                 {currentSourceIsAdult && !isBookAllSourcesActive ? (
-                  <Text style={[styles.currentSourceMark, darkSourceControls && styles.currentSourceMarkDark]}>18+</Text>
+                  <Text
+                    style={[
+                      styles.currentSourceMark,
+                      isObsidianTheme
+                        ? { color: activePalette.warm }
+                        : darkSourceControls
+                          ? styles.currentSourceMarkDark
+                          : undefined,
+                    ]}
+                  >
+                    18+
+                  </Text>
                 ) : null}
                 {showSourceQuality && !isBookAllSourcesActive ? (
-                  <Text style={styles.currentSourceMark}>{sourceQualityLabel}</Text>
+                  <Text
+                    style={[
+                      styles.currentSourceMark,
+                      { color: isObsidianTheme ? activePalette.pine : INK_GREEN },
+                    ]}
+                  >
+                    {sourceQualityLabel}
+                  </Text>
                 ) : null}
                 <View style={styles.currentSourceChevron}>
-                  <ChevronIcon size={14} color={darkSourceControls ? '#E6EFEC' : INK_GREEN} />
+                  <ChevronIcon
+                    size={14}
+                    color={
+                      isObsidianTheme
+                        ? activePalette.pine
+                        : darkSourceControls
+                          ? '#E6EFEC'
+                          : INK_GREEN
+                    }
+                  />
                 </View>
               </Pressable>
             ) : null}
@@ -6217,20 +6477,29 @@ export default function BookstoreScreen(): React.JSX.Element {
                   setActiveTabId(FEATURED_TAB_ID);
                   setRenderedLibraryCount(STORE_RENDER_BATCH_SIZE);
                 }}
+                hitSlop={resolveTouchHitSlop(40)}
                 accessibilityRole="button"
                 accessibilityState={{ selected: isBookAllSourcesActive }}
                 accessibilityLabel={isBookAllSourcesActive ? '切换到单源浏览' : '切换到全站聚合浏览'}
+                {...webLiquidPillAttr}
                 style={({ pressed }) => [
                   styles.discoverSourcePill,
                   styles.discoverSourceControl,
-                  isBookAllSourcesActive && { backgroundColor: INK_GREEN, borderColor: INK_GREEN },
+                  {
+                    backgroundColor: isBookAllSourcesActive
+                      ? activePalette.pine
+                      : activePalette.pineSoft,
+                    borderColor: isBookAllSourcesActive
+                      ? activePalette.pine
+                      : activePalette.pineBorder,
+                  },
                   pressed && styles.tactilePressed,
                 ]}
               >
                 <Text
                   style={[
                     styles.discoverSourcePillText,
-                    isBookAllSourcesActive && { color: '#FFFFFF' },
+                    { color: isBookAllSourcesActive ? solidAccentText : activePalette.pine },
                     WEB_NOWRAP_STYLE,
                   ]}
                 >
@@ -6240,6 +6509,7 @@ export default function BookstoreScreen(): React.JSX.Element {
             ) : null}
             <Pressable
               onPress={() => setSourceMarketMode('discover')}
+              hitSlop={resolveTouchHitSlop(40)}
               accessibilityRole="button"
               accessibilityLabel={
                 isDramaChannel
@@ -6250,22 +6520,46 @@ export default function BookstoreScreen(): React.JSX.Element {
                       ? '发现更多漫画源'
                       : '发现更多书源'
               }
+              {...webLiquidPillAttr}
               style={({ pressed }) => [
                 styles.discoverSourcePill,
                 styles.discoverSourceControl,
                 showVideoTools && styles.videoToolButton,
                 compactVideoTools && styles.videoIconButton,
-                darkSourceControls && styles.discoverSourcePillComic,
+                isObsidianTheme
+                  ? {
+                      backgroundColor: activePalette.pineSoft,
+                      borderColor: activePalette.pineBorder,
+                    }
+                  : darkSourceControls
+                    ? styles.discoverSourcePillComic
+                    : undefined,
                 pressed && styles.tactilePressed,
               ]}
             >
-              <PlusIcon size={compactVideoTools ? 18 : 12} color={darkSourceControls ? COMIC_SLATE : INK_GREEN} strokeWidth={2.3} />
+              <PlusIcon
+                size={compactVideoTools ? 18 : 13}
+                color={
+                  isObsidianTheme
+                    ? activePalette.pine
+                    : darkSourceControls
+                      ? COMIC_SLATE
+                      : INK_GREEN
+                }
+                strokeWidth={2.3}
+              />
               {!compactVideoTools ? (
-                <Text style={[
-                  styles.discoverSourcePillText,
-                  darkSourceControls && styles.discoverSourcePillTextComic,
-                  WEB_NOWRAP_STYLE,
-                ]}>
+                <Text
+                  style={[
+                    styles.discoverSourcePillText,
+                    isObsidianTheme
+                      ? { color: activePalette.pine }
+                      : darkSourceControls
+                        ? styles.discoverSourcePillTextComic
+                        : undefined,
+                    WEB_NOWRAP_STYLE,
+                  ]}
+                >
                   发现{sourceNoun}
                 </Text>
               ) : null}
@@ -6292,7 +6586,17 @@ export default function BookstoreScreen(): React.JSX.Element {
           {activeChannel === 'book' &&
           lastResumeInfo &&
           (Boolean(activeVoiceSessionId) || activeChannelHistoryItems.length === 0) ? (
-            <View style={styles.resumeStripCard}>
+            <View
+              {...webCardLiftAttr}
+              style={[
+                styles.resumeStripCard,
+                {
+                  backgroundColor: activePalette.surfaceTranslucent,
+                  borderColor: activePalette.hairline,
+                },
+                storeGlassCardShadow,
+              ]}
+            >
               <View style={styles.resumeMainRow}>
                 <Dawn3DBookCover
                   width={26}
@@ -6322,9 +6626,9 @@ export default function BookstoreScreen(): React.JSX.Element {
                       {...(Platform.OS === 'web'
                         ? ({ dataSet: { dawnDotBreath: '1' } } as Record<string, unknown>)
                         : {})}
-                      style={styles.resumeBreathDot}
+                      style={[styles.resumeBreathDot, { backgroundColor: activePalette.warm }]}
                     />
-                    <Text style={styles.resumeKickerText} numberOfLines={1}>
+                    <Text style={[styles.resumeKickerText, { color: activePalette.pine }]} numberOfLines={1}>
                       {lastResumeInfo.origin === 'active' ? '正在通话' : lastResumeInfo.origin === 'reading' ? '上次读到' : '上次聊到'} ·{' '}
                       {lastResumeInfo.chapterTitle.trim() ===
                       lastResumeInfo.book.title.trim()
@@ -6334,7 +6638,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   </View>
                   <Text
                     {...DAWN_SERIF_WEB_ATTR}
-                    style={styles.resumeBookTitle}
+                    style={[styles.resumeBookTitle, { color: activePalette.ink }]}
                     numberOfLines={1}
                   >
                     《{lastResumeInfo.book.title}》
@@ -6345,24 +6649,25 @@ export default function BookstoreScreen(): React.JSX.Element {
               <Pressable
                 onPress={() => void handleContinueLastChat()}
                 disabled={resumingLastChat}
-                hitSlop={resolveTouchHitSlop(32)}
+                hitSlop={resolveTouchHitSlop(34)}
                 accessibilityRole="button"
                 accessibilityLabel={`${lastResumeInfo.origin === 'active' ? '回到通话' : lastResumeInfo.origin === 'reading' ? '聊这节' : '继续聊'}《${lastResumeInfo.book.title}》`}
                 style={({ pressed }) => [
                   styles.resumePrimaryBtn,
+                  { backgroundColor: activePalette.pine },
                   pressed && styles.tactilePressed,
                 ]}
               >
                 {resumingLastChat ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
+                  <ActivityIndicator size="small" color={solidAccentText} />
                 ) : (
                   <View style={styles.resumePrimaryBtnInner}>
                     <Text
-                      style={[styles.resumePrimaryBtnText, WEB_NOWRAP_STYLE]}
+                      style={[styles.resumePrimaryBtnText, { color: solidAccentText }, WEB_NOWRAP_STYLE]}
                     >
                       {lastResumeInfo.origin === 'active' ? '回通话' : lastResumeInfo.origin === 'reading' ? '聊这节' : '继续聊'}
                     </Text>
-                    <ChevronIcon size={11} color="#FFFFFF" />
+                    <ChevronIcon size={12} color={solidAccentText} />
                   </View>
                 )}
               </Pressable>
@@ -6394,22 +6699,42 @@ export default function BookstoreScreen(): React.JSX.Element {
                       setActiveTabId(FEATURED_TAB_ID);
                       setCategoryPanelExpanded(false);
                     }}
+                    hitSlop={resolveTouchHitSlop(36)}
                     accessibilityRole="tab"
                     accessibilityState={{ selected: activeTabId === FEATURED_TAB_ID }}
                     style={({ pressed }) => [
                       styles.categoryPill,
-                      activeTabId === FEATURED_TAB_ID &&
-                        (isComicChannel
-                          ? styles.categoryPillActiveComic
-                          : styles.categoryPillActive),
+                      {
+                        backgroundColor:
+                          activeTabId === FEATURED_TAB_ID
+                            ? isObsidianTheme
+                              ? activePalette.pine
+                              : isComicChannel
+                                ? COMIC_SLATE
+                                : INK_GREEN
+                            : activePalette.surfaceTranslucent,
+                        borderColor:
+                          activeTabId === FEATURED_TAB_ID
+                            ? isObsidianTheme
+                              ? activePalette.pine
+                              : isComicChannel
+                                ? COMIC_SLATE
+                                : INK_GREEN
+                            : activePalette.hairline,
+                      },
                       pressed && styles.tactilePressed,
                     ]}
                   >
                     <Text
                       style={[
                         styles.categoryPillText,
-                        activeTabId === FEATURED_TAB_ID &&
-                          styles.categoryPillTextActive,
+                        {
+                          color:
+                            activeTabId === FEATURED_TAB_ID
+                              ? solidAccentText
+                              : activePalette.muted,
+                        },
+                        activeTabId === FEATURED_TAB_ID && { fontWeight: '700' },
                         WEB_NOWRAP_STYLE,
                       ]}
                     >
@@ -6419,6 +6744,11 @@ export default function BookstoreScreen(): React.JSX.Element {
 
                   {categories.map((cat) => {
                     const active = activeTabId === cat.id;
+                    const activePillBg = isObsidianTheme
+                      ? activePalette.pine
+                      : isComicChannel
+                        ? COMIC_SLATE
+                        : INK_GREEN;
                     return (
                       <Pressable
                         key={cat.id}
@@ -6426,21 +6756,25 @@ export default function BookstoreScreen(): React.JSX.Element {
                           setActiveTabId(cat.id);
                           setCategoryPanelExpanded(false);
                         }}
+                        hitSlop={resolveTouchHitSlop(36)}
                         accessibilityRole="tab"
                         accessibilityState={{ selected: active }}
                         style={({ pressed }) => [
                           styles.categoryPill,
-                          active &&
-                            (isComicChannel
-                              ? styles.categoryPillActiveComic
-                              : styles.categoryPillActive),
+                          {
+                            backgroundColor: active
+                              ? activePillBg
+                              : activePalette.surfaceTranslucent,
+                            borderColor: active ? activePillBg : activePalette.hairline,
+                          },
                           pressed && styles.tactilePressed,
                         ]}
                       >
                         <Text
                           style={[
                             styles.categoryPillText,
-                            active && styles.categoryPillTextActive,
+                            { color: active ? solidAccentText : activePalette.muted },
+                            active && { fontWeight: '700' },
                             WEB_NOWRAP_STYLE,
                           ]}
                         >
@@ -6454,6 +6788,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                 {categories.length >= (isCompact ? 3 : 4) ? (
                   <Pressable
                     onPress={() => setCategoryPanelExpanded((prev) => !prev)}
+                    hitSlop={resolveTouchHitSlop(36)}
                     accessibilityRole="button"
                     accessibilityLabel={categoryPanelExpanded ? '收起全部分类' : '展开全部分类'}
                     accessibilityState={{ expanded: categoryPanelExpanded }}
@@ -6462,15 +6797,29 @@ export default function BookstoreScreen(): React.JSX.Element {
                       Platform.OS === 'web'
                         ? ({ outlineStyle: 'none' } as unknown as ViewStyle)
                         : null,
-                      categoryPanelExpanded &&
-                        (isComicChannel ? styles.categoryPillActiveComic : styles.categoryPillActive),
+                      {
+                        backgroundColor: categoryPanelExpanded
+                          ? isObsidianTheme
+                            ? activePalette.pine
+                            : isComicChannel
+                              ? COMIC_SLATE
+                              : INK_GREEN
+                          : activePalette.surfaceTranslucent,
+                        borderColor: categoryPanelExpanded
+                          ? isObsidianTheme
+                            ? activePalette.pine
+                            : isComicChannel
+                              ? COMIC_SLATE
+                              : INK_GREEN
+                          : activePalette.pineBorder,
+                      },
                       pressed && styles.tactilePressed,
                     ]}
                   >
                     <Text
                       style={[
                         styles.categoryExpandBtnText,
-                        categoryPanelExpanded && styles.categoryPillTextActive,
+                        { color: categoryPanelExpanded ? solidAccentText : activePalette.pine },
                         WEB_NOWRAP_STYLE,
                       ]}
                     >
@@ -6484,7 +6833,14 @@ export default function BookstoreScreen(): React.JSX.Element {
                 <ScrollView
                   nestedScrollEnabled
                   showsVerticalScrollIndicator={false}
-                  style={styles.categoryGridPanelScroll}
+                  style={[
+                    styles.categoryGridPanelScroll,
+                    {
+                      backgroundColor: activePalette.surfaceElevated,
+                      borderColor: activePalette.hairlineStrong,
+                    },
+                    storeGlassCardShadow,
+                  ]}
                   contentContainerStyle={styles.categoryGridPanel}
                 >
                   <Pressable
@@ -6502,10 +6858,26 @@ export default function BookstoreScreen(): React.JSX.Element {
                       Platform.OS === 'web'
                         ? ({ outlineStyle: 'none' } as unknown as ViewStyle)
                         : null,
-                      activeTabId === FEATURED_TAB_ID &&
-                        (isComicChannel
-                          ? styles.categoryPillActiveComic
-                          : styles.categoryPillActive),
+                      {
+                        backgroundColor:
+                          activeTabId === FEATURED_TAB_ID
+                            ? isObsidianTheme
+                              ? activePalette.pine
+                              : isComicChannel
+                                ? COMIC_SLATE
+                                : INK_GREEN
+                            : isObsidianTheme
+                              ? 'rgba(255, 255, 255, 0.06)'
+                              : '#F4F1EA',
+                        borderColor:
+                          activeTabId === FEATURED_TAB_ID
+                            ? isObsidianTheme
+                              ? activePalette.pine
+                              : isComicChannel
+                                ? COMIC_SLATE
+                                : INK_GREEN
+                            : activePalette.hairline,
+                      },
                       pressed && styles.tactilePressed,
                     ]}
                   >
@@ -6513,8 +6885,12 @@ export default function BookstoreScreen(): React.JSX.Element {
                       numberOfLines={1}
                       style={[
                         styles.categoryGridChipText,
-                        activeTabId === FEATURED_TAB_ID &&
-                          styles.categoryPillTextActive,
+                        {
+                          color:
+                            activeTabId === FEATURED_TAB_ID
+                              ? solidAccentText
+                              : activePalette.ink,
+                        },
                       ]}
                     >
                       {showComicDirectory ? '全部' : isComicChannel ? '追漫精选' : '精选'}
@@ -6522,8 +6898,14 @@ export default function BookstoreScreen(): React.JSX.Element {
                     <Text
                       style={[
                         styles.categoryGridChipCount,
-                        activeTabId === FEATURED_TAB_ID &&
-                          styles.categoryGridChipCountActive,
+                        {
+                          color:
+                            activeTabId === FEATURED_TAB_ID
+                              ? isObsidianTheme
+                                ? 'rgba(8, 22, 17, 0.78)'
+                                : 'rgba(255, 255, 255, 0.85)'
+                              : activePalette.subtle,
+                        },
                       ]}
                     >
                       {activeCatalog.books.length}
@@ -6533,6 +6915,11 @@ export default function BookstoreScreen(): React.JSX.Element {
                   {categories.map((cat) => {
                     const active = activeTabId === cat.id;
                     const count = categoryBookCountMap.get(cat.id) ?? 0;
+                    const activeChipBg = isObsidianTheme
+                      ? activePalette.pine
+                      : isComicChannel
+                        ? COMIC_SLATE
+                        : INK_GREEN;
                     return (
                       <Pressable
                         key={cat.id}
@@ -6550,10 +6937,14 @@ export default function BookstoreScreen(): React.JSX.Element {
                           Platform.OS === 'web'
                             ? ({ outlineStyle: 'none' } as unknown as ViewStyle)
                             : null,
-                          active &&
-                            (isComicChannel
-                              ? styles.categoryPillActiveComic
-                              : styles.categoryPillActive),
+                          {
+                            backgroundColor: active
+                              ? activeChipBg
+                              : isObsidianTheme
+                                ? 'rgba(255, 255, 255, 0.06)'
+                                : '#F4F1EA',
+                            borderColor: active ? activeChipBg : activePalette.hairline,
+                          },
                           pressed && styles.tactilePressed,
                         ]}
                       >
@@ -6561,7 +6952,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                           numberOfLines={1}
                           style={[
                             styles.categoryGridChipText,
-                            active && styles.categoryPillTextActive,
+                            { color: active ? solidAccentText : activePalette.ink },
                           ]}
                         >
                           {cat.label}
@@ -6570,7 +6961,13 @@ export default function BookstoreScreen(): React.JSX.Element {
                           <Text
                             style={[
                               styles.categoryGridChipCount,
-                              active && styles.categoryGridChipCountActive,
+                              {
+                                color: active
+                                  ? isObsidianTheme
+                                    ? 'rgba(8, 22, 17, 0.78)'
+                                    : 'rgba(255, 255, 255, 0.85)'
+                                  : activePalette.subtle,
+                              },
                             ]}
                           >
                             {count}
@@ -6685,19 +7082,19 @@ export default function BookstoreScreen(): React.JSX.Element {
                 ) : null}
                 {!activeVideoData ? (
                   videoLoading || !videoError ? (
-                    <PaperCard style={styles.stateCard}>
-                      <ActivityIndicator size="small" color={COMIC_SLATE} />
-                      <Text {...DAWN_SERIF_WEB_ATTR} style={styles.stateTitle}>
+                    <PaperCard style={[styles.stateCard, { backgroundColor: activePalette.surfaceTranslucent, borderColor: activePalette.hairline }, storeGlassCardShadow]}>
+                      <ActivityIndicator size="small" color={activePalette.pine} />
+                      <Text {...DAWN_SERIF_WEB_ATTR} style={[styles.stateTitle, { color: activePalette.ink }]}>
                         {isDramaChannel ? '正在加载剧单…' : videoBrowseMode === 'live' ? '正在加载直播频道…' : '正在加载片库…'}
                       </Text>
                     </PaperCard>
                   ) : (
-                    <PaperCard style={styles.stateCard}>
-                      <BookIcon size={28} color={COMIC_SLATE} />
-                      <Text {...DAWN_SERIF_WEB_ATTR} style={styles.stateTitle}>
+                    <PaperCard style={[styles.stateCard, { backgroundColor: activePalette.surfaceTranslucent, borderColor: activePalette.hairline }, storeGlassCardShadow]}>
+                      <BookIcon size={28} color={activePalette.pine} />
+                      <Text {...DAWN_SERIF_WEB_ATTR} style={[styles.stateTitle, { color: activePalette.ink }]}>
                         {isDramaChannel ? '剧源暂时无法连接' : '片源暂时无法连接'}
                       </Text>
-                      <Text style={styles.stateSub} accessibilityRole="alert">
+                      <Text style={[styles.stateSub, { color: activePalette.muted }]} accessibilityRole="alert">
                         {videoError || `请检查网络后重试，或点击「发现${sourceNoun}」切换其他快速源。`}
                       </Text>
                       <View
@@ -6725,15 +7122,24 @@ export default function BookstoreScreen(): React.JSX.Element {
                 ) : (
                   <View style={styles.sectionBlock}>
                     {unavailableLiveSections?.length ? (
-                      <View style={styles.liveSectionsNotice}>
+                      <View
+                        style={[
+                          styles.liveSectionsNotice,
+                          {
+                            backgroundColor: isObsidianTheme ? activePalette.warmSoft : '#FAF6EB',
+                            borderColor: isObsidianTheme ? activePalette.warmBorder : '#E6D8BE',
+                          },
+                        ]}
+                      >
                         <View style={styles.liveSectionsNoticeCopy}>
-                          <Text style={styles.liveSectionsNoticeTitle} accessibilityLiveRegion="polite">部分直播分类暂未加载</Text>
-                          <Text style={styles.liveSectionsNoticeDetails} numberOfLines={2}>
+                          <Text style={[styles.liveSectionsNoticeTitle, { color: activePalette.ink }]} accessibilityLiveRegion="polite">部分直播分类暂未加载</Text>
+                          <Text style={[styles.liveSectionsNoticeDetails, { color: activePalette.muted }]} numberOfLines={2}>
                             {videoError ?? unavailableLiveSections.join('、')}
                           </Text>
                         </View>
                         <Pressable
                           onPress={handleRetryVideoCatalog}
+                          hitSlop={resolveTouchHitSlop(36)}
                           disabled={videoLoading}
                           accessibilityRole="button"
                           accessibilityLabel="重试未加载的直播分类"
@@ -6741,17 +7147,17 @@ export default function BookstoreScreen(): React.JSX.Element {
                           style={({ pressed }) => [styles.liveSectionsRetry, pressed && styles.tactilePressed]}
                         >
                           {videoLoading ? (
-                            <ActivityIndicator size="small" color={INK_GREEN} />
+                            <ActivityIndicator size="small" color={activePalette.pine} />
                           ) : (
-                            <RefreshIcon size={13} color={INK_GREEN} />
+                            <RefreshIcon size={13} color={activePalette.pine} />
                           )}
-                          <Text style={styles.liveSectionsRetryText}>{videoLoading ? '加载中' : '重试'}</Text>
+                          <Text style={[styles.liveSectionsRetryText, { color: activePalette.pine }]}>{videoLoading ? '加载中' : '重试'}</Text>
                         </Pressable>
                       </View>
                     ) : null}
                     {filteredVideoItems.length === 0 ? (
-                      <PaperCard style={styles.filterEmptyCard}>
-                        <Text style={styles.filterEmptyTitle}>
+                      <PaperCard style={[styles.filterEmptyCard, { backgroundColor: activePalette.surfaceTranslucent, borderColor: activePalette.hairline }]}>
+                        <Text style={[styles.filterEmptyTitle, { color: activePalette.muted }]}>
                           {rawVideoItems.length > 0
                             ? '当前筛选条件下没有结果'
                             : isDramaChannel ? '这个分类暂无短剧' : videoBrowseMode === 'live' ? '这个分类暂无频道' : '这个分类暂无影片'}
@@ -6759,10 +7165,15 @@ export default function BookstoreScreen(): React.JSX.Element {
                         {rawVideoItems.length > 0 ? (
                           <Pressable
                             onPress={() => setVideoFilterState(DEFAULT_VIDEO_FILTER_STATE)}
+                            hitSlop={resolveTouchHitSlop(36)}
                             accessibilityRole="button"
-                            style={({ pressed }) => [styles.filterResetBtn, pressed && styles.tactilePressed]}
+                            style={({ pressed }) => [
+                              styles.filterResetBtn,
+                              { backgroundColor: activePalette.pineSoft },
+                              pressed && styles.tactilePressed,
+                            ]}
                           >
-                            <Text style={styles.filterResetBtnText}>重置筛选</Text>
+                            <Text style={[styles.filterResetBtnText, { color: activePalette.pine }]}>重置筛选</Text>
                           </Pressable>
                         ) : null}
                       </PaperCard>
@@ -6812,11 +7223,19 @@ export default function BookstoreScreen(): React.JSX.Element {
                         disabled={videoLoadingMore}
                         accessibilityRole="button"
                         accessibilityState={{ busy: videoLoadingMore, disabled: videoLoadingMore }}
-                        style={({ pressed }) => [styles.loadMoreBtn, styles.loadMoreRemoteBtn, pressed && styles.tactilePressed]}
+                        style={({ pressed }) => [
+                          styles.loadMoreBtn,
+                          {
+                            backgroundColor: activePalette.pineSoft,
+                            borderColor: activePalette.pineBorder,
+                          },
+                          storeGlassPillShadow,
+                          pressed && styles.tactilePressed,
+                        ]}
                       >
                         <View style={styles.loadMoreRemoteInner}>
-                          {videoLoadingMore ? <ActivityIndicator size="small" color={INK_GREEN} /> : null}
-                          <Text style={styles.loadMoreRemoteText}>
+                          {videoLoadingMore ? <ActivityIndicator size="small" color={activePalette.pine} /> : null}
+                          <Text style={[styles.loadMoreRemoteText, { color: activePalette.pine }]}>
                             {videoLoadingMore ? '正在加载…' : videoBrowseMode === 'live' ? '加载更多频道' : '加载更多影片'}
                           </Text>
                         </View>
@@ -6918,34 +7337,34 @@ export default function BookstoreScreen(): React.JSX.Element {
             </View>
           ) : !activeCatalog ? (
             bookSourceLoading ? (
-              <PaperCard style={styles.stateCard}>
+              <PaperCard style={[styles.stateCard, { backgroundColor: activePalette.surfaceTranslucent, borderColor: activePalette.hairline }, storeGlassCardShadow]}>
                 <ActivityIndicator
                   size="small"
-                  color={isComicChannel ? COMIC_SLATE : INK_GREEN}
+                  color={activePalette.pine}
                 />
-                <Text {...DAWN_SERIF_WEB_ATTR} style={styles.stateTitle}>
+                <Text {...DAWN_SERIF_WEB_ATTR} style={[styles.stateTitle, { color: activePalette.ink }]}>
                   {isComicChannel ? '正在连接漫画源…' : '正在整理书架与封面…'}
                 </Text>
-                <Text style={styles.stateSub}>
+                <Text style={[styles.stateSub, { color: activePalette.muted }]}>
                   {isComicChannel
                     ? resolvedActiveSource?.name
                     : '稍等片刻，真实书封与分类书目即将呈现。'}
                 </Text>
               </PaperCard>
             ) : (
-              <PaperCard style={styles.stateCard}>
+              <PaperCard style={[styles.stateCard, { backgroundColor: activePalette.surfaceTranslucent, borderColor: activePalette.hairline }, storeGlassCardShadow]}>
                 <BookIcon
                   size={28}
-                  color={isComicChannel ? COMIC_SLATE : INK_GREEN}
+                  color={activePalette.pine}
                 />
-                <Text {...DAWN_SERIF_WEB_ATTR} style={styles.stateTitle}>
+                <Text {...DAWN_SERIF_WEB_ATTR} style={[styles.stateTitle, { color: activePalette.ink }]}>
                   {resolvedActiveSource
                     ? isComicChannel
                       ? '漫源暂时无法连接'
                       : '书源暂时无法连接'
                     : '连接你的在线书源'}
                 </Text>
-                <Text style={styles.stateSub}>
+                <Text style={[styles.stateSub, { color: activePalette.muted }]}>
                   {resolvedActiveSource
                     ? activeCatalogStatus?.error || '请检查网络或源地址后重试，也可以切换其他来源。'
                     : '晴语不包含内置书库。一键发现精选公开 OPDS 书源，或导入你的本地电子书。'}
@@ -7094,6 +7513,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                         const shelfBookW = isWide ? 114 : 100;
                         return (
                           <Pressable
+                            {...webCardLiftAttr}
                             onPress={() => openBookDetail(book)}
                             accessibilityRole="button"
                             accessibilityLabel={`查看《${book.title}》`}
@@ -7119,13 +7539,16 @@ export default function BookstoreScreen(): React.JSX.Element {
                             <View style={styles.shelfBookMeta}>
                               <Text
                                 {...DAWN_SERIF_WEB_ATTR}
-                                style={styles.shelfBookTitle}
+                                style={[styles.shelfBookTitle, { color: activePalette.ink }]}
                                 numberOfLines={2}
                               >
                                 {book.title}
                               </Text>
                               <Text
-                                style={styles.shelfBookCue}
+                                style={[
+                                  styles.shelfBookCue,
+                                  { color: isObsidianTheme ? activePalette.pine : '#4B6E64' },
+                                ]}
                                 numberOfLines={1}
                               >
                                 {topScenario
@@ -7201,7 +7624,7 @@ export default function BookstoreScreen(): React.JSX.Element {
               >
                 <View style={styles.sectionHeaderRow}>
                   <View style={styles.sectionTitleCopy}>
-                    <Text {...DAWN_SERIF_WEB_ATTR} style={styles.sectionTitle}>
+                    <Text {...DAWN_SERIF_WEB_ATTR} style={[styles.sectionTitle, { color: activePalette.ink }]}>
                       {isComicChannel
                         ? '漫画目录'
                         : activeCatalog.totalResults && activeCatalog.totalResults > activeCatalog.books.length
@@ -7213,7 +7636,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                               : `全部书库（${activeCatalog.books.length} 本）`}
                     </Text>
                     {!isComicChannel ? (
-                      <Text style={styles.sectionSub} numberOfLines={1}>
+                      <Text style={[styles.sectionSub, { color: activePalette.subtle }]} numberOfLines={1}>
                         支持按入架状态与格式筛选，点击封面开始阅读或对话
                       </Text>
                     ) : null}
@@ -7235,20 +7658,22 @@ export default function BookstoreScreen(): React.JSX.Element {
                 />
 
                 {filteredLibraryBooks.length === 0 ? (
-                  <PaperCard style={styles.filterEmptyCard}>
-                    <Text style={styles.filterEmptyTitle}>
+                  <PaperCard style={[styles.filterEmptyCard, { backgroundColor: activePalette.surfaceTranslucent, borderColor: activePalette.hairline }]}>
+                    <Text style={[styles.filterEmptyTitle, { color: activePalette.muted }]}>
                       当前筛选条件下暂无{isComicChannel ? '漫画' : '书目'}
                     </Text>
                     <Pressable
                       onPress={() => setFilterState(DEFAULT_STORE_FILTER_STATE)}
+                      hitSlop={resolveTouchHitSlop(36)}
                       accessibilityRole="button"
                       accessibilityLabel="重置全部筛选条件"
                       style={({ pressed }) => [
                         styles.filterResetBtn,
+                        { backgroundColor: activePalette.pineSoft },
                         pressed && styles.tactilePressed,
                       ]}
                     >
-                      <Text style={styles.filterResetBtnText}>重置筛选</Text>
+                      <Text style={[styles.filterResetBtnText, { color: activePalette.pine }]}>重置筛选</Text>
                     </Pressable>
                   </PaperCard>
                 ) : libraryViewMode === 'grid' ? (
@@ -7272,10 +7697,15 @@ export default function BookstoreScreen(): React.JSX.Element {
                     accessibilityLabel="展开更多书目"
                     style={({ pressed }) => [
                       styles.loadMoreBtn,
+                      {
+                        backgroundColor: activePalette.surfaceTranslucent,
+                        borderColor: activePalette.hairline,
+                      },
+                      storeGlassPillShadow,
                       pressed && styles.tactilePressed,
                     ]}
                   >
-                    <Text style={styles.loadMoreText}>
+                    <Text style={[styles.loadMoreText, { color: activePalette.pine }]}>
                       展开更多（已显示{' '}
                       {Math.min(renderedLibraryCount, filteredLibraryBooks.length)}{' '}
                       / {filteredLibraryBooks.length}{' '}
@@ -7292,19 +7722,23 @@ export default function BookstoreScreen(): React.JSX.Element {
                     accessibilityLabel="继续加载下一页书目"
                     style={({ pressed }) => [
                       styles.loadMoreBtn,
-                      styles.loadMoreRemoteBtn,
+                      {
+                        backgroundColor: activePalette.pineSoft,
+                        borderColor: activePalette.pineBorder,
+                      },
+                      storeGlassPillShadow,
                       pressed && styles.tactilePressed,
                     ]}
                   >
                     {bookSourceLoadingMore ? (
                       <View style={styles.loadMoreRemoteInner}>
-                        <ActivityIndicator size="small" color={INK_GREEN} />
-                        <Text style={styles.loadMoreRemoteText}>
+                        <ActivityIndicator size="small" color={activePalette.pine} />
+                        <Text style={[styles.loadMoreRemoteText, { color: activePalette.pine }]}>
                           正在自动加载下一页书目…
                         </Text>
                       </View>
                     ) : (
-                      <Text style={styles.loadMoreRemoteText}>
+                      <Text style={[styles.loadMoreRemoteText, { color: activePalette.pine }]}>
                         继续加载下一页（已载入 {activeCatalog.books.length}{' '}
                         本，下滑自动续载）
                       </Text>
@@ -7332,20 +7766,22 @@ export default function BookstoreScreen(): React.JSX.Element {
                 />
 
                 {activeCategoryBooks.length === 0 ? (
-                  <PaperCard style={styles.filterEmptyCard}>
-                    <Text style={styles.filterEmptyTitle}>
+                  <PaperCard style={[styles.filterEmptyCard, { backgroundColor: activePalette.surfaceTranslucent, borderColor: activePalette.hairline }]}>
+                    <Text style={[styles.filterEmptyTitle, { color: activePalette.muted }]}>
                       当前筛选条件下暂无{isComicChannel ? '漫画' : '书目'}
                     </Text>
                     <Pressable
                       onPress={() => setFilterState(DEFAULT_STORE_FILTER_STATE)}
+                      hitSlop={resolveTouchHitSlop(36)}
                       accessibilityRole="button"
                       accessibilityLabel="重置筛选条件"
                       style={({ pressed }) => [
                         styles.filterResetBtn,
+                        { backgroundColor: activePalette.pineSoft },
                         pressed && styles.tactilePressed,
                       ]}
                     >
-                      <Text style={styles.filterResetBtnText}>重置筛选</Text>
+                      <Text style={[styles.filterResetBtnText, { color: activePalette.pine }]}>重置筛选</Text>
                     </Pressable>
                   </PaperCard>
                 ) : libraryViewMode === 'grid' ? (
@@ -7369,10 +7805,15 @@ export default function BookstoreScreen(): React.JSX.Element {
                     accessibilityLabel="展开更多分类书目"
                     style={({ pressed }) => [
                       styles.loadMoreBtn,
+                      {
+                        backgroundColor: activePalette.surfaceTranslucent,
+                        borderColor: activePalette.hairline,
+                      },
+                      storeGlassPillShadow,
                       pressed && styles.tactilePressed,
                     ]}
                   >
-                    <Text style={styles.loadMoreText}>
+                    <Text style={[styles.loadMoreText, { color: activePalette.pine }]}>
                       展开更多（已显示{' '}
                       {Math.min(renderedLibraryCount, activeCategoryBooks.length)}{' '}
                       / {activeCategoryBooks.length}{' '}
@@ -7388,19 +7829,23 @@ export default function BookstoreScreen(): React.JSX.Element {
                     accessibilityRole="button"
                     style={({ pressed }) => [
                       styles.loadMoreBtn,
-                      styles.loadMoreRemoteBtn,
+                      {
+                        backgroundColor: activePalette.pineSoft,
+                        borderColor: activePalette.pineBorder,
+                      },
+                      storeGlassPillShadow,
                       pressed && styles.tactilePressed,
                     ]}
                   >
                     {bookSourceLoadingMore ? (
                       <View style={styles.loadMoreRemoteInner}>
-                        <ActivityIndicator size="small" color={INK_GREEN} />
-                        <Text style={styles.loadMoreRemoteText}>
+                        <ActivityIndicator size="small" color={activePalette.pine} />
+                        <Text style={[styles.loadMoreRemoteText, { color: activePalette.pine }]}>
                           正在拉取{activeCategory ? `「${activeCategory.label}」` : ''}下一页书目…
                         </Text>
                       </View>
                     ) : (
-                      <Text style={styles.loadMoreRemoteText}>
+                      <Text style={[styles.loadMoreRemoteText, { color: activePalette.pine }]}>
                         {activeCategory && activeRemoteCategoryId
                           ? `加载更多「${activeCategory.label}」（当前 ${activeCategoryBooks.length} 本）`
                           : `加载下一页更多书目（已载入 ${activeCatalog.books.length} 本）`}
@@ -7417,11 +7862,11 @@ export default function BookstoreScreen(): React.JSX.Element {
                     <View style={styles.sectionTitleCopy}>
                       <Text
                         {...DAWN_SERIF_WEB_ATTR}
-                        style={styles.sectionTitle}
+                        style={[styles.sectionTitle, { color: activePalette.ink }]}
                       >
                         从一个场景开始
                       </Text>
-                      <Text style={styles.sectionSub} numberOfLines={1}>
+                      <Text style={[styles.sectionSub, { color: activePalette.subtle }]} numberOfLines={1}>
                         点一个具体问题，直接带入对应书目开口练
                       </Text>
                     </View>
@@ -7430,15 +7875,21 @@ export default function BookstoreScreen(): React.JSX.Element {
                         onPress={() =>
                           setScenarioBatchIndex((prev) => prev + 1)
                         }
+                        hitSlop={resolveTouchHitSlop(40)}
                         accessibilityRole="button"
                         accessibilityLabel="换一组练习场景"
                         style={({ pressed }) => [
                           styles.shuffleBtn,
+                          {
+                            backgroundColor: activePalette.surfaceTranslucent,
+                            borderColor: activePalette.hairline,
+                          },
+                          storeGlassPillShadow,
                           pressed && styles.tactilePressed,
                         ]}
                       >
-                        <RefreshIcon size={11.5} color={INK_GREEN} />
-                        <Text style={styles.shuffleBtnText}>换一组</Text>
+                        <RefreshIcon size={12} color={activePalette.pine} />
+                        <Text style={[styles.shuffleBtnText, { color: activePalette.pine }]}>换一组</Text>
                       </Pressable>
                     ) : null}
                   </View>
@@ -7449,24 +7900,30 @@ export default function BookstoreScreen(): React.JSX.Element {
                       return (
                         <Pressable
                           key={sc.id}
+                          {...webCardLiftAttr}
                           onPress={() => void handleStartCategoryScenario(sc)}
                           accessibilityRole="button"
                           accessibilityLabel={`开始情景对话：${sc.tag}，${sc.promptLine1}`}
                           style={({ pressed }) => [
                             styles.scenarioCard,
+                            {
+                              backgroundColor: activePalette.surfaceTranslucent,
+                              borderColor: activePalette.hairline,
+                            },
+                            storeGlassCardShadow,
                             pressed && styles.tactilePressed,
                           ]}
                         >
                           <View style={styles.scenarioCardBody}>
                             <Text
-                              style={styles.scenarioTagLine}
+                              style={[styles.scenarioTagLine, { color: activePalette.pine }]}
                               numberOfLines={1}
                             >
                               {sc.tag} · 面对{sc.role}
                             </Text>
                             <Text
                               {...DAWN_SERIF_WEB_ATTR}
-                              style={styles.scenarioPrompt}
+                              style={[styles.scenarioPrompt, { color: activePalette.ink }]}
                               numberOfLines={2}
                             >
                               “{sc.promptLine1}
@@ -7477,12 +7934,12 @@ export default function BookstoreScreen(): React.JSX.Element {
                             {isBusy ? (
                               <ActivityIndicator
                                 size="small"
-                                color={INK_GREEN}
+                                color={activePalette.pine}
                               />
                             ) : (
-                              <View style={styles.scenarioGoPill}>
-                                <MicIcon size={10} color={INK_GREEN} />
-                                <Text style={styles.scenarioGoText}>去聊</Text>
+                              <View style={[styles.scenarioGoPill, { backgroundColor: activePalette.pineSoft }]}>
+                                <MicIcon size={12} color={activePalette.pine} />
+                                <Text style={[styles.scenarioGoText, { color: activePalette.pine }]}>去聊</Text>
                               </View>
                             )}
                           </View>
@@ -7533,7 +7990,16 @@ export default function BookstoreScreen(): React.JSX.Element {
       >
         <View style={styles.searchSheetBody}>
           {/* 搜索范围切换：当前源 ｜ 全源聚合 */}
-          <View style={styles.searchScopeTrack} accessibilityRole="tablist">
+          <View
+            style={[
+              styles.searchScopeTrack,
+              {
+                backgroundColor: isObsidianTheme ? 'rgba(255, 255, 255, 0.06)' : 'rgba(25, 40, 34, 0.06)',
+                borderColor: activePalette.hairline,
+              },
+            ]}
+            accessibilityRole="tablist"
+          >
             <Pressable
               onPress={() => {
                 if (searchScope !== 'current') {
@@ -7541,21 +8007,25 @@ export default function BookstoreScreen(): React.JSX.Element {
                   setSearchScope('current');
                 }
               }}
+              hitSlop={resolveTouchHitSlop(36)}
               accessibilityRole="tab"
               accessibilityState={{ selected: searchScope === 'current' }}
               style={({ pressed }) => [
                 styles.searchScopeBtn,
                 searchScope === 'current' &&
-                  (isComicChannel || isStreamVideoChannel
-                    ? styles.searchScopeBtnActiveComic
-                    : styles.searchScopeBtnActiveBook),
+                  (isObsidianTheme
+                    ? { backgroundColor: activePalette.pine }
+                    : isComicChannel || isStreamVideoChannel
+                      ? styles.searchScopeBtnActiveComic
+                      : styles.searchScopeBtnActiveBook),
                 pressed && styles.tactilePressed,
               ]}
             >
               <Text
                 style={[
                   styles.searchScopeText,
-                  searchScope === 'current' && styles.searchScopeTextActive,
+                  { color: searchScope === 'current' ? solidAccentText : activePalette.muted },
+                  searchScope === 'current' && { fontWeight: '700' },
                 ]}
               >
                 当前源
@@ -7568,21 +8038,25 @@ export default function BookstoreScreen(): React.JSX.Element {
                   setSearchScope('all');
                 }
               }}
+              hitSlop={resolveTouchHitSlop(36)}
               accessibilityRole="tab"
               accessibilityState={{ selected: searchScope === 'all' }}
               style={({ pressed }) => [
                 styles.searchScopeBtn,
                 searchScope === 'all' &&
-                  (isComicChannel || isStreamVideoChannel
-                    ? styles.searchScopeBtnActiveComic
-                    : styles.searchScopeBtnActiveBook),
+                  (isObsidianTheme
+                    ? { backgroundColor: activePalette.pine }
+                    : isComicChannel || isStreamVideoChannel
+                      ? styles.searchScopeBtnActiveComic
+                      : styles.searchScopeBtnActiveBook),
                 pressed && styles.tactilePressed,
               ]}
             >
               <Text
                 style={[
                   styles.searchScopeText,
-                  searchScope === 'all' && styles.searchScopeTextActive,
+                  { color: searchScope === 'all' ? solidAccentText : activePalette.muted },
+                  searchScope === 'all' && { fontWeight: '700' },
                 ]}
               >
                 全源聚合
@@ -7591,8 +8065,16 @@ export default function BookstoreScreen(): React.JSX.Element {
             </Pressable>
           </View>
 
-          <View style={styles.searchInputWrap}>
-            <SearchIcon size={14} color={DAWN_SUBTLE} />
+          <View
+            style={[
+              styles.searchInputWrap,
+              {
+                backgroundColor: isObsidianTheme ? 'rgba(255, 255, 255, 0.06)' : PAPER_SURFACE_SOLID,
+                borderColor: activePalette.hairlineStrong,
+              },
+            ]}
+          >
+            <SearchIcon size={15} color={activePalette.muted} />
             <TextInput
               value={searchQuery}
               onChangeText={(text) => {
@@ -7627,10 +8109,10 @@ export default function BookstoreScreen(): React.JSX.Element {
                           ? '搜书名 / 作者（支持全库在线检索）…'
                           : '搜已加载书名 / 作者 / 编号 / 场景…'
               }
-              placeholderTextColor="#8A928E"
+              placeholderTextColor={activePalette.subtle}
               autoFocus={Platform.OS === 'web'}
               returnKeyType="search"
-              style={styles.searchInput}
+              style={[styles.searchInput, { color: activePalette.ink }]}
             />
             {searchQuery.length > 0 ? (
               <Pressable
@@ -7638,11 +8120,12 @@ export default function BookstoreScreen(): React.JSX.Element {
                   setSearchQuery('');
                   clearRemoteSearchResults();
                 }}
+                hitSlop={resolveTouchHitSlop(32)}
                 accessibilityRole="button"
                 accessibilityLabel="清空搜索词"
                 style={styles.searchClearBtn}
               >
-                <Text style={styles.searchClearText}>清空</Text>
+                <Text style={[styles.searchClearText, { color: activePalette.pine }]}>清空</Text>
               </Pressable>
             ) : null}
           </View>
@@ -7655,15 +8138,19 @@ export default function BookstoreScreen(): React.JSX.Element {
               accessibilityLabel={`在线检索：${searchQuery.trim()}`}
               style={({ pressed }) => [
                 styles.remoteSearchBar,
+                {
+                  backgroundColor: activePalette.pineSoft,
+                  borderColor: activePalette.pineBorder,
+                },
                 pressed && styles.tactilePressed,
               ]}
             >
               {remoteSearching ? (
-                <ActivityIndicator size="small" color={INK_GREEN} />
+                <ActivityIndicator size="small" color={activePalette.pine} />
               ) : (
-                <SearchIcon size={13} color={INK_GREEN} />
+                <SearchIcon size={14} color={activePalette.pine} />
               )}
-              <Text style={styles.remoteSearchBarText} numberOfLines={1}>
+              <Text style={[styles.remoteSearchBarText, { color: activePalette.pine }]} numberOfLines={1}>
                 {remoteSearching
                   ? searchScope === 'all'
                     ? isStreamVideoChannel
@@ -7696,6 +8183,7 @@ export default function BookstoreScreen(): React.JSX.Element {
             ).map((tag) => (
               <Pressable
                 key={tag}
+                hitSlop={resolveTouchHitSlop(32)}
                 onPress={() => {
                   setSearchQuery(tag);
                   if (canRunRemoteSearchForCurrentScope) {
@@ -7704,10 +8192,11 @@ export default function BookstoreScreen(): React.JSX.Element {
                 }}
                 style={({ pressed }) => [
                   styles.quickTagChip,
+                  { backgroundColor: activePalette.pineSoft },
                   pressed && styles.tactilePressed,
                 ]}
               >
-                <Text style={styles.quickTagText}>{tag}</Text>
+                <Text style={[styles.quickTagText, { color: activePalette.pine }]}>{tag}</Text>
               </Pressable>
             ))}
           </View>
@@ -7716,7 +8205,7 @@ export default function BookstoreScreen(): React.JSX.Element {
             searchScope === 'all' ? (
               <>
                 {searchQuery.trim().length > 0 ? (
-                  <Text style={styles.searchCountHint}>
+                  <Text style={[styles.searchCountHint, { color: activePalette.subtle }]}>
                     {remoteSearching
                       ? videoCrossSourceTotalHits > 0
                         ? `已找到 ${videoCrossSourceTotalHits} 部（正在继续在线检索其余${sourceNoun}…）`
@@ -7730,7 +8219,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                         }`}
                   </Text>
                 ) : (
-                  <Text style={styles.searchCountHint}>
+                  <Text style={[styles.searchCountHint, { color: activePalette.subtle }]}>
                     {isDramaChannel ? '输入短剧名称或题材，将自动在线检索全部短剧源。' : '输入片名、演员或频道名称，将自动在线检索全部影视源。'}
                   </Text>
                 )}
@@ -7738,9 +8227,9 @@ export default function BookstoreScreen(): React.JSX.Element {
                 {videoCrossSourceSearchGroups.length === 0 ? (
                   <View style={styles.searchEmptyBox}>
                     {remoteSearching ? (
-                      <ActivityIndicator size="small" color={INK_GREEN} style={{ marginBottom: 8 }} />
+                      <ActivityIndicator size="small" color={activePalette.pine} style={{ marginBottom: 8 }} />
                     ) : null}
-                    <Text style={styles.searchEmptyText}>
+                    <Text style={[styles.searchEmptyText, { color: activePalette.subtle }]}>
                       {remoteSearching
                         ? `正在在线检索全部 ${activeStreamChannelSources.length} 个${sourceNoun}中的「${searchQuery.trim()}」…`
                         : searchQuery.trim().length > 0
@@ -7759,20 +8248,22 @@ export default function BookstoreScreen(): React.JSX.Element {
                           <View
                             style={[
                               styles.crossSourceBadge,
-                              styles.crossSourceBadgeComic,
+                              {
+                                backgroundColor: isObsidianTheme ? activePalette.pineSoft : COMIC_SLATE_SOFT,
+                              },
                             ]}
                           >
                             <Text
                               style={[
                                 styles.crossSourceBadgeText,
-                                styles.crossSourceBadgeTextComic,
+                                { color: isObsidianTheme ? activePalette.pine : COMIC_SLATE },
                               ]}
                               numberOfLines={1}
                             >
                               {group.sourceName}
                             </Text>
                           </View>
-                          <Text style={styles.crossSourceGroupCount}>
+                          <Text style={[styles.crossSourceGroupCount, { color: activePalette.subtle }]}>
                             {group.items.length} 条
                           </Text>
                         </View>
@@ -7803,7 +8294,7 @@ export default function BookstoreScreen(): React.JSX.Element {
             ) : (
               <>
                 {searchQuery.trim().length > 0 ? (
-                  <Text style={styles.searchCountHint}>
+                  <Text style={[styles.searchCountHint, { color: activePalette.subtle }]}>
                     {remoteSearching
                       ? videoCurrentSearchResults.length > 0
                         ? `已先展示 ${videoCurrentSearchResults.length} 部缓存命中，正在在线补充检索全库…`
@@ -7825,7 +8316,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                     {remoteSearching ? (
                       <ActivityIndicator size="small" color={INK_GREEN} style={{ marginBottom: 8 }} />
                     ) : null}
-                    <Text style={styles.searchEmptyText}>
+                    <Text style={[styles.searchEmptyText, { color: activePalette.subtle }]}>
                       {remoteSearching
                         ? `正在向「${resolvedActiveVideoSource?.name ?? sourceNoun}」在线检索「${searchQuery.trim()}」…`
                         : `当前${sourceNoun}全库暂未找到「${searchQuery.trim()}」，可换关键词或切换「全源聚合」。`}
@@ -7852,7 +8343,7 @@ export default function BookstoreScreen(): React.JSX.Element {
           ) : searchScope === 'all' ? (
             <>
               {searchQuery.trim().length > 0 ? (
-                <Text style={styles.searchCountHint}>
+                <Text style={[styles.searchCountHint, { color: activePalette.subtle }]}>
                   {remoteSearching
                     ? crossSourceTotalHits > 0
                       ? `已找到 ${crossSourceTotalHits} ${isComicChannel ? '部' : '本'}，正在继续在线检索其余${isComicChannel ? '漫源' : '书源'}…`
@@ -7874,7 +8365,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                       }`}
                 </Text>
               ) : (
-                <Text style={styles.searchCountHint}>
+                <Text style={[styles.searchCountHint, { color: activePalette.subtle }]}>
                   已缓存目录快捷预览（输入关键词将自动在线跨源检索）
                 </Text>
               )}
@@ -7884,7 +8375,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   {remoteSearching ? (
                     <ActivityIndicator size="small" color={INK_GREEN} style={{ marginBottom: 8 }} />
                   ) : null}
-                  <Text style={styles.searchEmptyText}>
+                  <Text style={[styles.searchEmptyText, { color: activePalette.subtle }]}>
                     {remoteSearching
                       ? `正在向全部已启用${isComicChannel ? '漫源' : '书源'}在线检索「${searchQuery.trim()}」…`
                       : searchQuery.trim().length > 0
@@ -7909,20 +8400,34 @@ export default function BookstoreScreen(): React.JSX.Element {
                           <View
                             style={[
                               styles.crossSourceBadge,
-                              groupIsComic && styles.crossSourceBadgeComic,
+                              {
+                                backgroundColor:
+                                  isObsidianTheme
+                                    ? activePalette.pineSoft
+                                    : groupIsComic
+                                      ? COMIC_SLATE_SOFT
+                                      : INK_GREEN_SOFT_SOLID,
+                              },
                             ]}
                           >
                             <Text
                               style={[
                                 styles.crossSourceBadgeText,
-                                groupIsComic && styles.crossSourceBadgeTextComic,
+                                {
+                                  color:
+                                    isObsidianTheme
+                                      ? activePalette.pine
+                                      : groupIsComic
+                                        ? COMIC_SLATE
+                                        : INK_GREEN,
+                                },
                               ]}
                               numberOfLines={1}
                             >
                               {group.sourceName}
                             </Text>
                           </View>
-                          <Text style={styles.crossSourceGroupCount}>{group.items.length} 条</Text>
+                          <Text style={[styles.crossSourceGroupCount, { color: activePalette.subtle }]}>{group.items.length} 条</Text>
                         </View>
 
                         <View style={styles.searchResultList}>
@@ -7951,6 +8456,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                             return (
                               <Pressable
                                 key={`${group.sourceId}-${book.id}`}
+                                {...webCardLiftAttr}
                                 onPress={() => {
                                   setSearchOpen(false);
                                   openBookDetail(book, group.sourceId);
@@ -7959,6 +8465,10 @@ export default function BookstoreScreen(): React.JSX.Element {
                                 accessibilityLabel={`查看《${book.title}》，来自 ${group.sourceName}`}
                                 style={({ pressed }) => [
                                   styles.searchResultRow,
+                                  {
+                                    backgroundColor: activePalette.surfaceTranslucent,
+                                    borderColor: activePalette.hairline,
+                                  },
                                   pressed && styles.tactilePressed,
                                 ]}
                               >
@@ -7992,20 +8502,20 @@ export default function BookstoreScreen(): React.JSX.Element {
                                   <View style={styles.searchResultTitleRow}>
                                     <Text
                                       {...(itemIsComic ? {} : DAWN_SERIF_WEB_ATTR)}
-                                      style={styles.searchResultTitle}
+                                      style={[styles.searchResultTitle, { color: activePalette.ink }]}
                                       numberOfLines={1}
                                     >
                                       {itemIsComic ? '' : '《'}
                                       {renderHighlightedText(
                                         book.title,
                                         searchQuery,
-                                        styles.searchHighlight
+                                        searchHighlightStyle
                                       )}
                                       {itemIsComic ? '' : '》'}
                                     </Text>
                                   </View>
                                   <Text
-                                    style={styles.searchResultMeta}
+                                    style={[styles.searchResultMeta, { color: activePalette.muted }]}
                                     numberOfLines={1}
                                   >
                                     {book.author ? (
@@ -8013,7 +8523,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                                         {renderHighlightedText(
                                           book.author,
                                           searchQuery,
-                                          styles.searchHighlight
+                                          searchHighlightStyle
                                         )}
                                         {' · '}
                                       </>
@@ -8025,7 +8535,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                                       : DIMENSION_META[book.dimension].label}
                                   </Text>
                                 </View>
-                                <ChevronIcon size={13} color="#8A928E" />
+                                <ChevronIcon size={14} color={activePalette.subtle} />
                               </Pressable>
                             );
                           })}
@@ -8039,7 +8549,7 @@ export default function BookstoreScreen(): React.JSX.Element {
           ) : (
             <>
               {searchQuery.trim().length > 0 ? (
-                <Text style={styles.searchCountHint}>
+                <Text style={[styles.searchCountHint, { color: activePalette.subtle }]}>
                   {remoteSearching
                     ? searchResults.length > 0
                       ? `已先展示 ${searchResults.length} ${isComicChannel ? '部' : '本'}缓存命中，正在在线补充检索…`
@@ -8064,7 +8574,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   {remoteSearching ? (
                     <ActivityIndicator size="small" color={INK_GREEN} style={{ marginBottom: 8 }} />
                   ) : null}
-                  <Text style={styles.searchEmptyText}>
+                  <Text style={[styles.searchEmptyText, { color: activePalette.subtle }]}>
                     {remoteSearching
                       ? `正在向「${resolvedActiveSource?.name ?? '当前源'}」在线检索「${searchQuery.trim()}」…`
                       : hasRemoteSearchTemplate(activeSourceId)
@@ -8103,6 +8613,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                     return (
                       <Pressable
                         key={book.id}
+                        {...webCardLiftAttr}
                         onPress={() => {
                           setSearchOpen(false);
                           openBookDetail(book, activeSourceId);
@@ -8111,6 +8622,10 @@ export default function BookstoreScreen(): React.JSX.Element {
                         accessibilityLabel={`查看《${book.title}》`}
                         style={({ pressed }) => [
                           styles.searchResultRow,
+                          {
+                            backgroundColor: activePalette.surfaceTranslucent,
+                            borderColor: activePalette.hairline,
+                          },
                           pressed && styles.tactilePressed,
                         ]}
                       >
@@ -8144,25 +8659,25 @@ export default function BookstoreScreen(): React.JSX.Element {
                           <View style={styles.searchResultTitleRow}>
                             <Text
                               {...(itemIsComic ? {} : DAWN_SERIF_WEB_ATTR)}
-                              style={styles.searchResultTitle}
+                              style={[styles.searchResultTitle, { color: activePalette.ink }]}
                               numberOfLines={1}
                             >
                               {itemIsComic ? '' : '《'}
                               {renderHighlightedText(
                                 book.title,
                                 searchQuery,
-                                styles.searchHighlight
+                                searchHighlightStyle
                               )}
                               {itemIsComic ? '' : '》'}
                             </Text>
                           </View>
-                          <Text style={styles.searchResultMeta} numberOfLines={1}>
+                          <Text style={[styles.searchResultMeta, { color: activePalette.muted }]} numberOfLines={1}>
                             {book.author ? (
                               <>
                                 {renderHighlightedText(
                                   book.author,
                                   searchQuery,
-                                  styles.searchHighlight
+                                  searchHighlightStyle
                                 )}
                                 {' · '}
                               </>
@@ -8174,7 +8689,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                               : `${catLabel}${topScenario ? ` · 练：${topScenario.tag}` : ''}`}
                           </Text>
                         </View>
-                        <ChevronIcon size={13} color="#8A928E" />
+                        <ChevronIcon size={14} color={activePalette.subtle} />
                       </Pressable>
                     );
                   })}
@@ -8194,14 +8709,23 @@ export default function BookstoreScreen(): React.JSX.Element {
         {selectedBook ? (
           <View style={styles.detailBody}>
             {/* 顶部左封面（图书 3D 精装 / 漫画纯海报）+ 右侧标题、作者、标签 */}
-            <View style={styles.detailHeroCard}>
+            <View
+              style={[
+                styles.detailHeroCard,
+                {
+                  backgroundColor: activePalette.surfaceTranslucent,
+                  borderColor: activePalette.hairline,
+                },
+                storeGlassCardShadow,
+              ]}
+            >
               {Platform.OS === 'web' ? (
                 <View
                   pointerEvents="none"
                   style={[
                     StyleSheet.absoluteFill,
                     {
-                      backgroundImage: `radial-gradient(ellipse 90% 100% at 18% 12%, ${hexToRgba(selectedBookCoverColor, 0.14)}, transparent 72%)`,
+                      backgroundImage: `radial-gradient(ellipse 90% 100% at 18% 12%, ${hexToRgba(selectedBookCoverColor, isObsidianTheme ? 0.20 : 0.14)}, transparent 72%)`,
                     } as unknown as ViewStyle,
                   ]}
                 />
@@ -8241,20 +8765,25 @@ export default function BookstoreScreen(): React.JSX.Element {
                   {selectedBookCanRetryPrivateCover ? (
                     <Pressable
                       onPress={() => void handleRetryPrivateCover()}
+                      hitSlop={resolveTouchHitSlop(32)}
                       disabled={retryingPrivateCover}
                       accessibilityRole="button"
                       accessibilityLabel="重试加载私有源封面"
                       style={({ pressed }) => [
                         styles.retryCoverBtn,
+                        {
+                          backgroundColor: activePalette.pineSoft,
+                          borderColor: activePalette.pineBorder,
+                        },
                         pressed && styles.tactilePressed,
                       ]}
                     >
                       {retryingPrivateCover ? (
-                        <ActivityIndicator size="small" color={INK_GREEN} />
+                        <ActivityIndicator size="small" color={activePalette.pine} />
                       ) : (
-                        <RefreshIcon size={11} color={INK_GREEN} />
+                        <RefreshIcon size={12} color={activePalette.pine} />
                       )}
-                      <Text style={styles.retryCoverBtnText} numberOfLines={1}>
+                      <Text style={[styles.retryCoverBtnText, { color: activePalette.pine }]} numberOfLines={1}>
                         {retryingPrivateCover ? '加载中…' : '重试封面'}
                       </Text>
                     </Pressable>
@@ -8264,14 +8793,14 @@ export default function BookstoreScreen(): React.JSX.Element {
                 <View style={styles.detailHeroInfo}>
                   <Text
                     {...(isSelectedComic ? {} : DAWN_SERIF_WEB_ATTR)}
-                    style={styles.detailBookTitle}
+                    style={[styles.detailBookTitle, { color: activePalette.ink }]}
                     numberOfLines={2}
                   >
                     {isSelectedComic
                       ? selectedBook.title
                       : `《${selectedBook.title}》`}
                   </Text>
-                  <Text style={styles.detailBookAuthor} numberOfLines={1}>
+                  <Text style={[styles.detailBookAuthor, { color: activePalette.muted }]} numberOfLines={1}>
                     {selectedBook.author ? `${selectedBook.author} · ` : ''}
                     {categoryLabelMap.get(selectedBook.categoryId) ??
                       DIMENSION_META[selectedBook.dimension].label}
@@ -8281,20 +8810,30 @@ export default function BookstoreScreen(): React.JSX.Element {
                   <View style={styles.detailBadgeRow}>
                     {isSelectedComic && selectedComicMeta ? (
                       <>
-                        <View style={styles.detailComicModeChip}>
-                          <Text style={styles.detailComicModeChipText}>
+                        <View
+                          style={[
+                            styles.detailComicModeChip,
+                            isObsidianTheme && { backgroundColor: activePalette.pineSoft },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.detailComicModeChipText,
+                              isObsidianTheme && { color: activePalette.pine },
+                            ]}
+                          >
                             {selectedComicMeta.modeLabel}
                           </Text>
                         </View>
                         {selectedComicMeta.languageLabel ? (
-                          <View style={styles.detailMetaChip}>
-                            <Text style={styles.detailMetaChipText}>
+                          <View style={[styles.detailMetaChip, { backgroundColor: activePalette.surfaceSubtle }]}>
+                            <Text style={[styles.detailMetaChipText, { color: activePalette.muted }]}>
                               {selectedComicMeta.languageLabel}
                             </Text>
                           </View>
                         ) : null}
-                        <View style={styles.detailMetaChip}>
-                          <Text style={styles.detailMetaChipText}>
+                        <View style={[styles.detailMetaChip, { backgroundColor: activePalette.surfaceSubtle }]}>
+                          <Text style={[styles.detailMetaChipText, { color: activePalette.muted }]}>
                             {comicPreviewTotalCount > 0
                               ? `共 ${comicPreviewTotalCount} 话`
                               : selectedComicMeta.statusLabel}
@@ -8304,8 +8843,8 @@ export default function BookstoreScreen(): React.JSX.Element {
                     ) : selectedBook.sizeBytes > 0 ||
                       (typeof selectedBook.chapterCount === 'number' &&
                         selectedBook.chapterCount > 0) ? (
-                      <View style={styles.detailMetaChip}>
-                        <Text style={styles.detailMetaChipText}>
+                      <View style={[styles.detailMetaChip, { backgroundColor: activePalette.surfaceSubtle }]}>
+                        <Text style={[styles.detailMetaChipText, { color: activePalette.muted }]}>
                           {typeof selectedBook.chapterCount === 'number' &&
                           selectedBook.chapterCount > 0
                             ? `${selectedBook.chapterCount} 章${selectedBook.sizeBytes > 0 ? ' · ' : ''}`
@@ -8321,16 +8860,16 @@ export default function BookstoreScreen(): React.JSX.Element {
                       style={[
                         styles.detailStatusChip,
                         (selectedBookImportedId || (isSelectedOnlineComicFollowed && !selectedComicHasNoReadableChapters))
-                          ? styles.detailStatusChipShelved
-                          : styles.detailStatusChipCloud,
+                          ? { backgroundColor: activePalette.pineSoft }
+                          : { backgroundColor: activePalette.warmSoft },
                       ]}
                     >
                       <Text
                         style={[
                           styles.detailStatusChipText,
                           (selectedBookImportedId || (isSelectedOnlineComicFollowed && !selectedComicHasNoReadableChapters))
-                            ? styles.detailStatusChipTextShelved
-                            : styles.detailStatusChipTextCloud,
+                            ? { color: activePalette.pine }
+                            : { color: isObsidianTheme ? activePalette.warm : '#B95419' },
                         ]}
                       >
                         {isSelectedOnlineComic
@@ -8352,9 +8891,9 @@ export default function BookstoreScreen(): React.JSX.Element {
                     </View>
 
                     {selectedBookSource ? (
-                      <View style={styles.detailSourceChip}>
+                      <View style={[styles.detailSourceChip, { backgroundColor: activePalette.pineSoft }]}>
                         <Text
-                          style={styles.detailSourceChipText}
+                          style={[styles.detailSourceChipText, { color: activePalette.pine }]}
                           numberOfLines={1}
                         >
                           {selectedBookSource.name}
@@ -8375,7 +8914,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   </View>
 
                   {isSelectedChapterLimitedNovel ? (
-                    <Text style={styles.detailLimitedImportHint}>
+                    <Text style={[styles.detailLimitedImportHint, { color: activePalette.muted }]}>
                       {mainlandNovelImportHint}。
                     </Text>
                   ) : null}
@@ -8385,6 +8924,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                       accessibilityRole="button"
                       accessibilityLabel="加入书架"
                       accessibilityHint={mainlandNovelImportHint}
+                      hitSlop={resolveTouchHitSlop(36)}
                       disabled={
                         addingToShelf ||
                         startingDialogue ||
@@ -8394,10 +8934,11 @@ export default function BookstoreScreen(): React.JSX.Element {
                       onPress={() => void handleAddSelectedBookToShelf()}
                       style={({ pressed }) => [
                         styles.addToShelf,
+                        { backgroundColor: activePalette.pineSoft },
                         pressed && styles.tactilePressed,
                       ]}
                     >
-                      <Text style={styles.addLabel}>
+                      <Text style={[styles.addLabel, { color: activePalette.pine }]}>
                         {addingToShelf ? '正在下载…' : '＋ 加入书架'}
                       </Text>
                     </Pressable>
@@ -8406,9 +8947,9 @@ export default function BookstoreScreen(): React.JSX.Element {
               </View>
 
               {selectedBook.description ? (
-                <View style={styles.detailDescBlock}>
+                <View style={[styles.detailDescBlock, { borderTopColor: activePalette.hairline }]}>
                   <View style={styles.detailDescHeaderRow}>
-                    <Text style={styles.detailDescLabel}>内容简介</Text>
+                    <Text style={[styles.detailDescLabel, { color: activePalette.subtle }]}>内容简介</Text>
                     {selectedBook.description.length > 90 ? (
                       <Pressable
                         onPress={() =>
@@ -8416,16 +8957,16 @@ export default function BookstoreScreen(): React.JSX.Element {
                         }
                         accessibilityRole="button"
                         accessibilityState={{ expanded: detailDescExpanded }}
-                        hitSlop={6}
+                        hitSlop={resolveTouchHitSlop(28)}
                       >
-                        <Text style={styles.detailDescToggle}>
+                        <Text style={[styles.detailDescToggle, { color: activePalette.pine }]}>
                           {detailDescExpanded ? '收起' : '展开全文'}
                         </Text>
                       </Pressable>
                     ) : null}
                   </View>
                   <Text
-                    style={styles.detailDesc}
+                    style={[styles.detailDesc, { color: activePalette.muted }]}
                     numberOfLines={detailDescExpanded ? undefined : 3}
                   >
                     {selectedBook.description}
@@ -8438,13 +8979,21 @@ export default function BookstoreScreen(): React.JSX.Element {
             {!isSelectedComic &&
             selectedBookHasPersonalConflict &&
             selectedBookStatus?.matchedPersonalBookId ? (
-              <View style={styles.personalConflictCard}>
+              <View
+                style={[
+                  styles.personalConflictCard,
+                  {
+                    backgroundColor: activePalette.warmSoft,
+                    borderColor: activePalette.warmBorder,
+                  },
+                ]}
+              >
                 <View style={styles.personalConflictCopy}>
-                  <Text style={styles.personalConflictTitle}>
+                  <Text style={[styles.personalConflictTitle, isObsidianTheme && { color: '#FFD2B3' }]}>
                     书架已有同名自建笔记《
                     {selectedBookPersonalNoteItem?.title || selectedBook.title}》
                   </Text>
-                  <Text style={styles.personalConflictDesc}>
+                  <Text style={[styles.personalConflictDesc, isObsidianTheme && { color: activePalette.muted }]}>
                     自建笔记与书城完整原书互相独立，下载书城原书不会覆盖你的笔记，也可直接切去使用你的同名笔记。
                   </Text>
                 </View>
@@ -8475,6 +9024,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                         handleOpenBookReader(personalId);
                       }
                     }}
+                    hitSlop={resolveTouchHitSlop(32)}
                     disabled={
                       addingToShelf ||
                       startingDialogue ||
@@ -8488,7 +9038,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                       pressed && styles.tactilePressed,
                     ]}
                   >
-                    <Text style={styles.personalConflictLinkText}>
+                    <Text style={[styles.personalConflictLinkText, { color: activePalette.warm }]}>
                       去阅读笔记 ›
                     </Text>
                   </Pressable>
@@ -8498,10 +9048,18 @@ export default function BookstoreScreen(): React.JSX.Element {
 
             {/* 推荐实战场景 / 默认先练章节卡（仅图书显示） */}
             {!isSelectedComic && selectedBookFirstPractice ? (
-              <View style={styles.detailFirstPracticeCard}>
+              <View
+                style={[
+                  styles.detailFirstPracticeCard,
+                  {
+                    backgroundColor: activePalette.pineSoftTint,
+                    borderColor: activePalette.pineBorder,
+                  },
+                ]}
+              >
                 <View style={styles.detailFirstPracticeHeader}>
-                  <SparkIcon size={11} color={INK_GREEN} />
-                  <Text style={styles.detailFirstPracticeEyebrow}>
+                  <SparkIcon size={12} color={activePalette.pine} />
+                  <Text style={[styles.detailFirstPracticeEyebrow, { color: activePalette.pine }]}>
                     {selectedBookFirstPractice.eyebrow}
                     {selectedBookScenarios[0]
                       ? ` · ${selectedBookScenarios[0].tag}`
@@ -8510,7 +9068,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                 </View>
                 <Text
                   {...DAWN_SERIF_WEB_ATTR}
-                  style={styles.detailFirstPracticeHeading}
+                  style={[styles.detailFirstPracticeHeading, { color: activePalette.ink }]}
                   numberOfLines={2}
                 >
                   {selectedBookScenarios[0]
@@ -8518,7 +9076,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                     : selectedBookFirstPractice.heading}
                 </Text>
                 <Text
-                  style={styles.detailFirstPracticeMethod}
+                  style={[styles.detailFirstPracticeMethod, { color: activePalette.muted }]}
                   numberOfLines={2}
                 >
                   {selectedBookFirstPractice.methodLine}
@@ -8569,13 +9127,15 @@ export default function BookstoreScreen(): React.JSX.Element {
                   }
                   style={({ pressed }) => [
                     styles.detailPrimaryPillBtn,
-                    styles.detailPrimaryPillBtnComic,
+                    isObsidianTheme
+                      ? { backgroundColor: activePalette.pine }
+                      : styles.detailPrimaryPillBtnComic,
                     selectedComicHasNoReadableChapters && styles.detailUnavailableComicAction,
                     pressed && styles.tactilePressed,
                   ]}
                 >
-                  <BookIcon size={15} color="#FFFFFF" />
-                  <Text style={styles.detailPrimaryPillText} numberOfLines={1}>
+                  <BookIcon size={15} color={solidAccentText} />
+                  <Text style={[styles.detailPrimaryPillText, { color: solidAccentText }]} numberOfLines={1}>
                     {selectedComicHasNoReadableChapters
                       ? '暂无可读章节'
                       : selectedOnlineComicRecord && (selectedOnlineComicRecord.chapterId || selectedOnlineComicRecord.pageIndex > 0)
@@ -8597,21 +9157,29 @@ export default function BookstoreScreen(): React.JSX.Element {
                   }
                   style={({ pressed }) => [
                     styles.detailSecondaryPillBtn,
-                    isSelectedOnlineComicFollowed &&
-                      styles.detailSecondaryPillBtnShelved,
+                    {
+                      backgroundColor: isSelectedOnlineComicFollowed
+                        ? activePalette.pineSoft
+                        : isObsidianTheme
+                          ? 'rgba(255, 255, 255, 0.08)'
+                          : 'rgba(0, 0, 0, 0.055)',
+                    },
                     pressed && styles.tactilePressed,
                   ]}
                 >
                   {isSelectedOnlineComicFollowed ? (
-                    <CheckIcon size={13} color={INK_GREEN} strokeWidth={2.6} />
+                    <CheckIcon size={13} color={activePalette.pine} strokeWidth={2.6} />
                   ) : (
-                    <PlusIcon size={14} color={DAWN_INK} strokeWidth={2.2} />
+                    <PlusIcon size={14} color={activePalette.ink} strokeWidth={2.2} />
                   )}
                   <Text
                     style={[
                       styles.detailSecondaryPillText,
-                      isSelectedOnlineComicFollowed &&
-                        styles.detailSecondaryPillTextShelved,
+                      {
+                        color: isSelectedOnlineComicFollowed
+                          ? activePalette.pine
+                          : activePalette.ink,
+                      },
                     ]}
                     numberOfLines={1}
                   >
@@ -8637,16 +9205,18 @@ export default function BookstoreScreen(): React.JSX.Element {
                   }
                   style={({ pressed }) => [
                     styles.detailPrimaryPillBtn,
-                    styles.detailPrimaryPillBtnComic,
+                    isObsidianTheme
+                      ? { backgroundColor: activePalette.pine }
+                      : styles.detailPrimaryPillBtnComic,
                     pressed && styles.tactilePressed,
                   ]}
                 >
                   {addingToShelf ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
+                    <ActivityIndicator size="small" color={solidAccentText} />
                   ) : (
-                    <BookIcon size={15} color="#FFFFFF" />
+                    <BookIcon size={15} color={solidAccentText} />
                   )}
-                  <Text style={styles.detailPrimaryPillText} numberOfLines={1}>
+                  <Text style={[styles.detailPrimaryPillText, { color: solidAccentText }]} numberOfLines={1}>
                     {addingToShelf ? '正在下载…' : selectedBookImportedId ? '去阅读' : '开始阅读'}
                   </Text>
                 </Pressable>
@@ -8665,8 +9235,13 @@ export default function BookstoreScreen(): React.JSX.Element {
                   }
                   style={({ pressed }) => [
                     styles.detailSecondaryPillBtn,
-                    selectedBookImportedId &&
-                      styles.detailSecondaryPillBtnShelved,
+                    {
+                      backgroundColor: selectedBookImportedId
+                        ? activePalette.pineSoft
+                        : isObsidianTheme
+                          ? 'rgba(255, 255, 255, 0.08)'
+                          : 'rgba(0, 0, 0, 0.055)',
+                    },
                     pressed && styles.tactilePressed,
                   ]}
                 >
@@ -8674,16 +9249,19 @@ export default function BookstoreScreen(): React.JSX.Element {
                     <Animated.View
                       style={{ transform: [{ scale: shelfAddedCheckScale }] }}
                     >
-                      <CheckIcon size={13} color={INK_GREEN} strokeWidth={2.6} />
+                      <CheckIcon size={13} color={activePalette.pine} strokeWidth={2.6} />
                     </Animated.View>
                   ) : (
-                    <PlusIcon size={14} color={DAWN_INK} strokeWidth={2.2} />
+                    <PlusIcon size={14} color={activePalette.ink} strokeWidth={2.2} />
                   )}
                   <Text
                     style={[
                       styles.detailSecondaryPillText,
-                      selectedBookImportedId &&
-                        styles.detailSecondaryPillTextShelved,
+                      {
+                        color: selectedBookImportedId
+                          ? activePalette.pine
+                          : activePalette.ink,
+                      },
                     ]}
                     numberOfLines={1}
                   >
@@ -8711,6 +9289,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   accessibilityHint={selectedBookImportedId ? undefined : mainlandNovelImportHint}
                   style={({ pressed }) => [
                     styles.detailPrimaryPillBtn,
+                    { backgroundColor: activePalette.pine },
                     pressed && styles.tactilePressed,
                     (addingToShelf || usingPersonalNote || upgradingStructure) && {
                       opacity: 0.55,
@@ -8718,11 +9297,11 @@ export default function BookstoreScreen(): React.JSX.Element {
                   ]}
                 >
                   {startingDialogue ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
+                    <ActivityIndicator size="small" color={solidAccentText} />
                   ) : (
-                    <MicIcon size={14} color="#FFFFFF" />
+                    <MicIcon size={14} color={solidAccentText} />
                   )}
-                  <Text style={styles.detailPrimaryPillText} numberOfLines={1}>
+                  <Text style={[styles.detailPrimaryPillText, { color: solidAccentText }]} numberOfLines={1}>
                     {startingDialogue ? '准备中…' : '用这本对话'}
                   </Text>
                 </Pressable>
@@ -8742,8 +9321,13 @@ export default function BookstoreScreen(): React.JSX.Element {
                   accessibilityHint={selectedBookImportedId ? undefined : mainlandNovelImportHint}
                   style={({ pressed }) => [
                     styles.detailSecondaryPillBtn,
-                    selectedBookImportedId &&
-                      styles.detailSecondaryPillBtnShelved,
+                    {
+                      backgroundColor: selectedBookImportedId
+                        ? activePalette.pineSoft
+                        : isObsidianTheme
+                          ? 'rgba(255, 255, 255, 0.08)'
+                          : 'rgba(0, 0, 0, 0.055)',
+                    },
                     pressed && styles.tactilePressed,
                     (startingDialogue || usingPersonalNote || upgradingStructure) && {
                       opacity: 0.55,
@@ -8751,21 +9335,24 @@ export default function BookstoreScreen(): React.JSX.Element {
                   ]}
                 >
                   {addingToShelf ? (
-                    <ActivityIndicator size="small" color={INK_GREEN} />
+                    <ActivityIndicator size="small" color={activePalette.pine} />
                   ) : detailReadyBookId ? (
                     <Animated.View
                       style={{ transform: [{ scale: shelfAddedCheckScale }] }}
                     >
-                      <CheckIcon size={13} color={INK_GREEN} strokeWidth={2.6} />
+                      <CheckIcon size={13} color={activePalette.pine} strokeWidth={2.6} />
                     </Animated.View>
                   ) : (
-                    <BookIcon size={16} color={INK_GREEN} />
+                    <BookIcon size={16} color={activePalette.pine} />
                   )}
                   <Text
                     style={[
                       styles.detailSecondaryPillText,
-                      selectedBookImportedId &&
-                        styles.detailSecondaryPillTextShelved,
+                      {
+                        color: selectedBookImportedId
+                          ? activePalette.pine
+                          : activePalette.ink,
+                      },
                     ]}
                     numberOfLines={1}
                   >
@@ -8781,8 +9368,19 @@ export default function BookstoreScreen(): React.JSX.Element {
 
             {/* 失败明确提示，支持直接重试 */}
             {detailError ? (
-              <View style={styles.detailErrorBox} accessibilityRole="alert">
-                <Text style={styles.detailErrorText}>{detailError}</Text>
+              <View
+                style={[
+                  styles.detailErrorBox,
+                  isObsidianTheme && {
+                    backgroundColor: 'rgba(220, 76, 62, 0.16)',
+                    borderColor: 'rgba(255, 118, 102, 0.34)',
+                  },
+                ]}
+                accessibilityRole="alert"
+              >
+                <Text style={[styles.detailErrorText, isObsidianTheme && { color: '#FF9A8B' }]}>
+                  {detailError}
+                </Text>
               </View>
             ) : null}
 
@@ -8818,8 +9416,16 @@ export default function BookstoreScreen(): React.JSX.Element {
 
             {/* 旧版 v5.0 目录结构升级提示（仅已入架图书检查） */}
             {!isSelectedComic && selectedBookUpgradeHint?.needsUpgrade ? (
-              <View style={styles.structureUpgradeCard}>
-                <Text style={styles.structureUpgradeText}>
+              <View
+                style={[
+                  styles.structureUpgradeCard,
+                  {
+                    backgroundColor: activePalette.surfaceSubtle,
+                    borderColor: activePalette.hairlineStrong,
+                  },
+                ]}
+              >
+                <Text style={[styles.structureUpgradeText, { color: activePalette.muted }]}>
                   检测到旧版目录结构（当前 {selectedBookUpgradeHint.existingSections}{' '}
                   节
                   {selectedBookUpgradeHint.catalogChapters > 0
@@ -8829,6 +9435,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                 </Text>
                 <Pressable
                   onPress={() => void handleUpgradeSelectedBookStructure()}
+                  hitSlop={resolveTouchHitSlop(36)}
                   disabled={
                     upgradingStructure ||
                     addingToShelf ||
@@ -8839,16 +9446,20 @@ export default function BookstoreScreen(): React.JSX.Element {
                   accessibilityLabel="更新目录结构（保留阅读记录）"
                   style={({ pressed }) => [
                     styles.structureUpgradeBtn,
+                    {
+                      backgroundColor: activePalette.pineSoft,
+                      borderColor: activePalette.pineBorder,
+                    },
                     pressed && styles.tactilePressed,
                     upgradingStructure && styles.structureUpgradeBtnBusy,
                   ]}
                 >
                   {upgradingStructure ? (
-                    <ActivityIndicator size="small" color={INK_GREEN} />
+                    <ActivityIndicator size="small" color={activePalette.pine} />
                   ) : (
-                    <RefreshIcon size={13} color={INK_GREEN} />
+                    <RefreshIcon size={13} color={activePalette.pine} />
                   )}
-                  <Text style={styles.structureUpgradeBtnText}>
+                  <Text style={[styles.structureUpgradeBtnText, { color: activePalette.pine }]}>
                     {upgradingStructure
                       ? '正在更新目录结构…'
                       : '更新目录结构（保留阅读记录）'}
@@ -8863,8 +9474,10 @@ export default function BookstoreScreen(): React.JSX.Element {
                 style={[
                   styles.upgradeFeedbackBox,
                   upgradeFeedback.ok
-                    ? styles.upgradeFeedbackOk
-                    : styles.upgradeFeedbackError,
+                    ? { backgroundColor: activePalette.pineSoft, borderColor: activePalette.pineBorder }
+                    : isObsidianTheme
+                      ? { backgroundColor: 'rgba(220, 76, 62, 0.16)', borderColor: 'rgba(255, 118, 102, 0.34)' }
+                      : styles.upgradeFeedbackError,
                 ]}
                 accessibilityRole="alert"
               >
@@ -8872,8 +9485,8 @@ export default function BookstoreScreen(): React.JSX.Element {
                   style={[
                     styles.upgradeFeedbackText,
                     upgradeFeedback.ok
-                      ? styles.upgradeFeedbackTextOk
-                      : styles.upgradeFeedbackTextError,
+                      ? { color: activePalette.pine }
+                      : { color: isObsidianTheme ? '#FF9A8B' : colors.status.danger },
                   ]}
                 >
                   {upgradeFeedback.message}
@@ -8884,13 +9497,14 @@ export default function BookstoreScreen(): React.JSX.Element {
             {/* 中部：「可以这样练」具体情景（仅图书显示） */}
             {!isSelectedComic && selectedBookScenarios.length > 0 ? (
               <View style={styles.detailPracticeBlock}>
-                <Text {...DAWN_SERIF_WEB_ATTR} style={styles.detailSectionTitle}>
+                <Text {...DAWN_SERIF_WEB_ATTR} style={[styles.detailSectionTitle, { color: activePalette.ink }]}>
                   可以这样练
                 </Text>
                 <View style={styles.detailScenarioList}>
                   {selectedBookScenarios.map((sc) => (
                     <Pressable
                       key={sc.id}
+                      {...webCardLiftAttr}
                       disabled={
                         startingDialogue ||
                         addingToShelf ||
@@ -8904,26 +9518,30 @@ export default function BookstoreScreen(): React.JSX.Element {
                       accessibilityLabel={`用情景「${sc.tag}」开启对话`}
                       style={({ pressed }) => [
                         styles.detailScenarioCard,
+                        {
+                          backgroundColor: activePalette.surfaceTranslucent,
+                          borderColor: activePalette.hairline,
+                        },
                         pressed && styles.tactilePressed,
                       ]}
                     >
                       <View style={styles.detailScenarioCopy}>
                         <Text
-                          style={styles.detailScenarioTag}
+                          style={[styles.detailScenarioTag, { color: activePalette.pine }]}
                           numberOfLines={1}
                         >
                           {sc.tag} · 面对{sc.role}
                         </Text>
                         <Text
                           {...DAWN_SERIF_WEB_ATTR}
-                          style={styles.detailScenarioPrompt}
+                          style={[styles.detailScenarioPrompt, { color: activePalette.ink }]}
                           numberOfLines={2}
                         >
                           “{sc.promptLine1}
                           {sc.promptLine2}”
                         </Text>
                       </View>
-                      <ChevronIcon size={14} color={INK_GREEN} />
+                      <ChevronIcon size={14} color={activePalette.pine} />
                     </Pressable>
                   ))}
                 </View>
@@ -8931,25 +9549,26 @@ export default function BookstoreScreen(): React.JSX.Element {
             ) : null}
 
             {/* 底部极低调折叠区：技术信息（编号、年份、章节数、格式大小、SHA-256） */}
-            <View style={styles.techCollapseWrap}>
+            <View style={[styles.techCollapseWrap, { borderTopColor: activePalette.hairline }]}>
               <Pressable
                 onPress={() => setDetailTechExpanded((prev) => !prev)}
+                hitSlop={resolveTouchHitSlop(28)}
                 accessibilityRole="button"
                 accessibilityState={{ expanded: detailTechExpanded }}
                 style={styles.techCollapseHead}
               >
-                <Text style={styles.techCollapseLabel}>
+                <Text style={[styles.techCollapseLabel, { color: activePalette.subtle }]}>
                   {isSelectedComic ? '漫画信息与来源' : '图书信息与校验'}
                 </Text>
-                <Text style={styles.techCollapseToggle}>
+                <Text style={[styles.techCollapseToggle, { color: activePalette.muted }]}>
                   {detailTechExpanded ? '收起' : '展开'}
                 </Text>
               </Pressable>
 
               {detailTechExpanded ? (
-                <View style={styles.techMetaGrid}>
+                <View style={[styles.techMetaGrid, { backgroundColor: activePalette.surfaceSubtle }]}>
                   {selectedBookSource ? (
-                    <Text style={styles.techMetaLine}>
+                    <Text style={[styles.techMetaLine, { color: activePalette.muted }]}>
                       所属来源：{selectedBookSource.name}
                       {selectedBookCatalog?.protocol === 'opds_1_2'
                         ? '（OPDS 1.2）'
@@ -8966,22 +9585,22 @@ export default function BookstoreScreen(): React.JSX.Element {
                                   : '（晴语目录协议）'}
                     </Text>
                   ) : null}
-                  <Text style={styles.techMetaLine}>
+                  <Text style={[styles.techMetaLine, { color: activePalette.muted }]}>
                     作品编号：{selectedBook.code || selectedBook.id}
                   </Text>
                   {selectedBook.year ? (
-                    <Text style={styles.techMetaLine}>
+                    <Text style={[styles.techMetaLine, { color: activePalette.muted }]}>
                       出版年份：{selectedBook.year}
                     </Text>
                   ) : null}
                   {typeof selectedBook.chapterCount === 'number' &&
                   selectedBook.chapterCount > 0 ? (
-                    <Text style={styles.techMetaLine}>
+                    <Text style={[styles.techMetaLine, { color: activePalette.muted }]}>
                       章节结构：约 {selectedBook.chapterCount}{' '}
                       {isSelectedComic ? '话' : '章'}
                     </Text>
                   ) : null}
-                  <Text style={styles.techMetaLine}>
+                  <Text style={[styles.techMetaLine, { color: activePalette.muted }]}>
                     文件格式：{selectedBook.format.toUpperCase()}
                     {selectedBook.sizeBytes > 0
                       ? ` · ${formatFileSize(selectedBook.sizeBytes)}`
@@ -8990,7 +9609,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                         : ' · 下载时获取大小'}
                   </Text>
                   {!isSelectedComic ? (
-                    <Text style={styles.techMetaLine}>
+                    <Text style={[styles.techMetaLine, { color: activePalette.muted }]}>
                       完整性校验：
                       {selectedBook.sha256
                         ? `已启用 SHA-256（${selectedBook.sha256.slice(0, 12)}…）`
@@ -9360,10 +9979,10 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   topBackFeaturedBtn: {
-    minHeight: 36,
+    minHeight: 40,
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 18,
+    borderRadius: 20,
     backgroundColor: 'rgba(255,255,255,0.86)',
     borderWidth: 0.75,
     borderColor: CARD_BORDER,
@@ -9373,11 +9992,11 @@ const styles = StyleSheet.create({
     ...SILK_PILL_SHADOW_WEB,
   },
   topBackFeaturedBtnCompact: {
-    minHeight: 36,
-    paddingHorizontal: 8,
+    minHeight: 38,
+    paddingHorizontal: 10,
   },
   topBackFeaturedText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '600',
     color: INK_GREEN,
   },
@@ -9455,9 +10074,9 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   searchCircleBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: 'rgba(255,255,255,0.86)',
     borderWidth: 0.75,
     borderColor: CARD_BORDER,
@@ -9646,10 +10265,11 @@ const styles = StyleSheet.create({
     color: '#4A544F',
   },
   categoryGridChipCount: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
     color: '#7A877F',
     flexShrink: 0,
+    fontVariant: ['tabular-nums'],
   },
   categoryGridChipCountActive: {
     color: 'rgba(255,255,255,0.85)',
@@ -9883,38 +10503,39 @@ const styles = StyleSheet.create({
   scenarioGoPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3.5,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: radius.pill,
     backgroundColor: INK_GREEN_SOFT_SOLID,
   },
   scenarioGoText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
     color: INK_GREEN,
   },
 
   // 搜索 Sheet（2A1 胶囊输入框 + 热搜快选 + 关键词高亮）
   searchSheetBody: {
-    gap: 10,
-    paddingBottom: 10,
+    gap: 12,
+    paddingBottom: 12,
   },
   searchInputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    minHeight: 44,
     backgroundColor: PAPER_SURFACE_SOLID,
     borderWidth: 1,
     borderColor: 'rgba(25,74,59,0.12)',
     borderRadius: radius.pill,
-    paddingHorizontal: 13,
+    paddingHorizontal: 14,
     paddingVertical: 8,
   },
   searchInput: {
     flex: 1,
     minWidth: 0,
-    fontSize: 13,
+    fontSize: 14,
     color: DAWN_INK,
     padding: 0,
     ...(Platform.OS === 'web'
@@ -9922,32 +10543,32 @@ const styles = StyleSheet.create({
       : {}),
   },
   searchClearBtn: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
   },
   searchClearText: {
-    fontSize: 11.5,
+    fontSize: 12,
     color: '#7A837E',
     fontWeight: '600',
   },
   quickTagsWrap: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 6,
+    gap: 8,
   },
   quickTagChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: radius.pill,
     backgroundColor: 'rgba(25,94,71,0.075)',
   },
   quickTagText: {
-    fontSize: 11,
+    fontSize: 12,
     color: INK_GREEN,
-    fontWeight: '500',
+    fontWeight: '600',
   },
   searchCountHint: {
-    fontSize: 11.5,
+    fontSize: 12,
     color: DAWN_SUBTLE,
   },
   searchEmptyBox: {
@@ -9955,7 +10576,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   searchEmptyText: {
-    fontSize: 12.5,
+    fontSize: 13,
     color: DAWN_SUBTLE,
     textAlign: 'center',
   },
@@ -9965,18 +10586,18 @@ const styles = StyleSheet.create({
   searchResultRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
+    gap: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     borderRadius: 16,
     backgroundColor: PAPER_SURFACE_SOLID,
-    borderWidth: 0.75,
+    borderWidth: 1,
     borderColor: 'rgba(25,40,34,0.07)',
   },
   searchResultCopy: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    gap: 4,
   },
   searchResultTitleRow: {
     flexDirection: 'row',
@@ -9986,7 +10607,7 @@ const styles = StyleSheet.create({
   searchResultTitle: {
     fontFamily: DAWN_SERIF,
     flexShrink: 1,
-    fontSize: 13.5,
+    fontSize: 14,
     fontWeight: '700',
     color: DAWN_INK,
   },
@@ -9996,20 +10617,20 @@ const styles = StyleSheet.create({
     borderRadius: 3,
   },
   searchResultMeta: {
-    fontSize: 11,
+    fontSize: 12,
     color: DAWN_MUTED,
   },
 
   // 选书详情 Sheet（2A1 朝霞画廊）
   detailBody: {
     gap: 12,
-    paddingBottom: 10,
+    paddingBottom: 12,
   },
   detailHeroCard: {
     borderRadius: 20,
-    padding: 12,
+    padding: 16,
     backgroundColor: 'rgba(255,255,255,0.78)',
-    borderWidth: 0.75,
+    borderWidth: 1,
     borderColor: CARD_BORDER,
     position: 'relative',
     overflow: 'hidden',
@@ -10017,11 +10638,11 @@ const styles = StyleSheet.create({
   detailHeroRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
+    gap: 16,
   },
   detailCoverCol: {
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
     flexShrink: 0,
   },
   retryCoverBtn: {
@@ -10029,32 +10650,32 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: radius.pill,
     backgroundColor: INK_GREEN_SOFT_SOLID,
     borderWidth: 1,
     borderColor: 'rgba(25,94,71,0.18)',
   },
   retryCoverBtnText: {
-    fontSize: 10.5,
+    fontSize: 12,
     fontWeight: '600',
     color: INK_GREEN,
   },
   detailHeroInfo: {
     flex: 1,
     minWidth: 0,
-    gap: 5,
+    gap: 6,
   },
   detailBookTitle: {
     fontFamily: DAWN_SERIF,
-    fontSize: 16.5,
+    fontSize: 17,
     fontWeight: '700',
     color: DAWN_INK,
-    lineHeight: 22,
+    lineHeight: 23,
   },
   detailBookAuthor: {
-    fontSize: 12,
+    fontSize: 12.5,
     color: DAWN_MUTED,
   },
   detailBadgeRow: {
@@ -10065,18 +10686,18 @@ const styles = StyleSheet.create({
   },
   detailMetaChip: {
     paddingHorizontal: 8,
-    paddingVertical: 2.5,
+    paddingVertical: 3,
     borderRadius: radius.pill,
     backgroundColor: 'rgba(0,0,0,0.048)',
   },
   detailMetaChipText: {
-    fontSize: 10.5,
+    fontSize: 12,
     color: '#4A544F',
     fontWeight: '500',
   },
   detailStatusChip: {
     paddingHorizontal: 8,
-    paddingVertical: 2.5,
+    paddingVertical: 3,
     borderRadius: radius.pill,
   },
   detailStatusChipShelved: {
@@ -10086,7 +10707,7 @@ const styles = StyleSheet.create({
     backgroundColor: WARM_ORANGE_SOFT,
   },
   detailStatusChipText: {
-    fontSize: 10.5,
+    fontSize: 12,
     fontWeight: '600',
   },
   detailStatusChipTextShelved: {
@@ -10097,25 +10718,25 @@ const styles = StyleSheet.create({
   },
   detailLimitedImportHint: {
     color: DAWN_MUTED,
-    fontSize: 11.5,
-    lineHeight: 17,
+    fontSize: 12,
+    lineHeight: 18,
   },
   detailSourceChip: {
-    maxWidth: 180,
+    maxWidth: 196,
     paddingHorizontal: 8,
-    paddingVertical: 2.5,
+    paddingVertical: 3,
     borderRadius: radius.pill,
     backgroundColor: 'rgba(25,94,71,0.075)',
   },
   detailSourceChipText: {
-    fontSize: 10.5,
+    fontSize: 12,
     fontWeight: '500',
     color: INK_GREEN,
   },
   detailDescBlock: {
-    marginTop: 11,
-    paddingTop: 10,
-    borderTopWidth: 0.75,
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: 'rgba(25,40,34,0.07)',
     gap: 4,
   },
@@ -10125,43 +10746,43 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   detailDescLabel: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
     color: '#6B7470',
   },
   detailDescToggle: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '600',
     color: INK_GREEN,
   },
   detailDesc: {
-    fontSize: 12,
+    fontSize: 12.5,
     color: DAWN_MUTED,
-    lineHeight: 18.5,
+    lineHeight: 19,
   },
   // 同名自建笔记与书城原书双入口提示卡
   personalConflictCard: {
     borderRadius: 16,
     backgroundColor: WARM_ORANGE_SOFT,
-    borderWidth: 0.75,
+    borderWidth: 1,
     borderColor: 'rgba(238,120,66,0.28)',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
     gap: 8,
   },
   personalConflictCopy: {
-    gap: 3,
+    gap: 4,
   },
   personalConflictTitle: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '700',
     color: '#9C420E',
-    lineHeight: 17.5,
+    lineHeight: 18,
   },
   personalConflictDesc: {
-    fontSize: 11.5,
+    fontSize: 12,
     color: '#7B4A27',
-    lineHeight: 17,
+    lineHeight: 18,
   },
   personalConflictActions: {
     flexDirection: 'row',
@@ -10171,53 +10792,53 @@ const styles = StyleSheet.create({
   },
   personalConflictBtn: {
     paddingHorizontal: 12,
-    minHeight: 34,
+    minHeight: 36,
   },
   personalConflictLinkBtn: {
-    paddingHorizontal: 6,
+    paddingHorizontal: 8,
     paddingVertical: 6,
   },
   personalConflictLinkText: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '600',
     color: WARM_ORANGE,
   },
   // 详情页推荐实战场景卡
   addToShelf: {
     minHeight: 36, alignSelf: 'flex-start', justifyContent:'center',
-    backgroundColor:'#E3F1E9', borderRadius:18, paddingHorizontal:12, marginTop:3,
+    backgroundColor:'#E3F1E9', borderRadius:18, paddingHorizontal:12, marginTop:4,
   },
   addLabel: { fontSize:13, fontWeight:'700', color:INK_GREEN },
   detailFirstPracticeCard: {
-    borderRadius: 18,
+    borderRadius: 16,
     backgroundColor: 'rgba(25,94,71,0.055)',
-    borderWidth: 0.75,
+    borderWidth: 1,
     borderColor: 'rgba(25,74,59,0.08)',
-    paddingHorizontal: 12,
-    paddingVertical: 11,
-    gap: 5,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 6,
   },
   detailFirstPracticeHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 6,
   },
   detailFirstPracticeEyebrow: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
     color: INK_GREEN,
   },
   detailFirstPracticeHeading: {
     fontFamily: DAWN_SERIF,
-    fontSize: 13.5,
+    fontSize: 14,
     fontWeight: '700',
     color: DAWN_INK,
-    lineHeight: 19.5,
+    lineHeight: 20,
   },
   detailFirstPracticeMethod: {
-    fontSize: 11.5,
+    fontSize: 12,
     color: DAWN_MUTED,
-    lineHeight: 17,
+    lineHeight: 18,
   },
   // 详情双按钮（2A1 胶囊）
   detailActionsRow: {
@@ -10375,22 +10996,22 @@ const styles = StyleSheet.create({
     gap: 2.5,
   },
   detailScenarioTag: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '600',
     color: INK_GREEN,
   },
   detailScenarioPrompt: {
     fontFamily: DAWN_SERIF,
-    fontSize: 12,
+    fontSize: 12.5,
     color: '#3A433E',
-    lineHeight: 17.5,
+    lineHeight: 18,
   },
 
   // 底部折叠技术信息
   techCollapseWrap: {
-    borderTopWidth: 0.75,
+    borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: 'rgba(25,40,34,0.07)',
-    paddingTop: 10,
+    paddingTop: 12,
     gap: 8,
   },
   techCollapseHead: {
@@ -10399,35 +11020,35 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   techCollapseLabel: {
-    fontSize: 11.5,
+    fontSize: 12,
     color: '#7A837E',
     fontWeight: '600',
   },
   techCollapseToggle: {
-    fontSize: 11.5,
+    fontSize: 12,
     color: DAWN_MUTED,
   },
   techMetaGrid: {
     backgroundColor: 'rgba(25,40,34,0.03)',
     borderRadius: 12,
-    paddingHorizontal: 11,
-    paddingVertical: 8,
-    gap: 3.5,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 4,
   },
   techMetaLine: {
-    fontSize: 11,
+    fontSize: 12,
     color: DAWN_MUTED,
-    lineHeight: 16.5,
+    lineHeight: 18,
   },
 
   // 4 阶段下载校验条（2A1 精修胶囊进度卡）
   stageCard: {
     borderRadius: 16,
     backgroundColor: PAPER_SURFACE_SOLID,
-    borderWidth: 0.75,
+    borderWidth: 1,
     borderColor: 'rgba(25,40,34,0.08)',
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 12,
     gap: 8,
   },
   stageCardError: {
@@ -10445,9 +11066,9 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   stageReadyBadge: {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
     backgroundColor: INK_GREEN,
     alignItems: 'center',
     justifyContent: 'center',
@@ -10456,7 +11077,7 @@ const styles = StyleSheet.create({
   stageHeaderTitle: {
     flex: 1,
     minWidth: 0,
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '600',
     color: INK_GREEN,
   },
@@ -10464,7 +11085,7 @@ const styles = StyleSheet.create({
     color: colors.status.danger,
   },
   stageBytesText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
     color: INK_GREEN,
   },
@@ -10486,7 +11107,7 @@ const styles = StyleSheet.create({
   },
   stageStepPill: {
     flex: 1,
-    paddingVertical: 3,
+    paddingVertical: 4,
     borderRadius: radius.pill,
     alignItems: 'center',
     justifyContent: 'center',
@@ -10498,7 +11119,7 @@ const styles = StyleSheet.create({
     backgroundColor: WARM_ORANGE_SOFT,
   },
   stageStepPillText: {
-    fontSize: 10,
+    fontSize: 12,
     color: '#8A928E',
     fontWeight: '500',
   },
@@ -10522,7 +11143,7 @@ const styles = StyleSheet.create({
     padding: 3,
     borderRadius: radius.pill,
     backgroundColor: 'rgba(25, 40, 34, 0.065)',
-    borderWidth: 0.75,
+    borderWidth: 1,
     borderColor: CARD_BORDER,
     gap: 2,
   },
@@ -10540,9 +11161,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
-    paddingHorizontal: 13,
-    minHeight: 32,
+    gap: 6,
+    paddingHorizontal: 14,
+    minHeight: 38,
     borderRadius: radius.pill,
   },
   channelSegmentBtnBookActive: {
@@ -10558,7 +11179,7 @@ const styles = StyleSheet.create({
       : {}),
   },
   channelSegmentText: {
-    fontSize: 13.5,
+    fontSize: 14,
     fontWeight: '600',
     color: '#46524C',
     ...(Platform.OS === 'web'
@@ -10569,11 +11190,14 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontWeight: '700',
   },
+  channelSegmentTextActiveWeight: {
+    fontWeight: '700',
+  },
   channelCountBadge: {
-    minWidth: 18,
-    height: 18,
-    paddingHorizontal: 5,
-    borderRadius: 9,
+    minWidth: 20,
+    height: 20,
+    paddingHorizontal: 6,
+    borderRadius: 10,
     backgroundColor: 'rgba(25, 40, 34, 0.08)',
     alignItems: 'center',
     justifyContent: 'center',
@@ -10585,9 +11209,11 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 255, 255, 0.22)',
   },
   channelCountBadgeText: {
-    fontSize: 10.5,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
     color: '#4B5751',
+    fontVariant: ['tabular-nums'],
   },
   channelCountBadgeTextActive: {
     color: '#FFFFFF',
@@ -10642,7 +11268,7 @@ const styles = StyleSheet.create({
   currentSourceMark: {
     flexShrink: 0,
     color: INK_GREEN,
-    fontSize: 10,
+    fontSize: 12,
     fontWeight: '700',
   },
   currentSourceMarkDark: {
@@ -10719,7 +11345,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(140, 226, 192, 0.14)',
   },
   comicOnboardEyebrowText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
     color: '#9BE7C9',
   },
@@ -10730,9 +11356,9 @@ const styles = StyleSheet.create({
     letterSpacing: -0.2,
   },
   comicOnboardSub: {
-    fontSize: 12.5,
-    lineHeight: 19,
-    color: 'rgba(232, 244, 239, 0.78)',
+    fontSize: 13,
+    lineHeight: 20,
+    color: 'rgba(232, 244, 239, 0.80)',
   },
   comicOnboardPresetList: {
     gap: 8,
@@ -10742,17 +11368,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
-    paddingHorizontal: 13,
-    paddingVertical: 11,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
     borderRadius: 16,
     backgroundColor: 'rgba(255, 255, 255, 0.065)',
-    borderWidth: 0.75,
-    borderColor: 'rgba(255, 255, 255, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
   },
   comicOnboardPresetCopy: {
     flex: 1,
     minWidth: 0,
-    gap: 2.5,
+    gap: 4,
   },
   comicOnboardPresetTitle: {
     fontSize: 14,
@@ -10760,14 +11386,14 @@ const styles = StyleSheet.create({
     color: '#F7FBF9',
   },
   comicOnboardPresetDesc: {
-    fontSize: 11.5,
-    lineHeight: 16.5,
-    color: 'rgba(226, 239, 234, 0.72)',
+    fontSize: 12,
+    lineHeight: 18,
+    color: 'rgba(226, 239, 234, 0.78)',
   },
   comicOnboardPresetActionPill: {
-    minWidth: 64,
-    height: 32,
-    paddingHorizontal: 11,
+    minWidth: 68,
+    minHeight: 36,
+    paddingHorizontal: 12,
     borderRadius: radius.pill,
     backgroundColor: INK_GREEN,
     flexDirection: 'row',
@@ -10792,30 +11418,30 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 13,
-    minHeight: 36,
+    paddingHorizontal: 14,
+    minHeight: 40,
     borderRadius: radius.pill,
     backgroundColor: 'rgba(140, 226, 192, 0.16)',
-    borderWidth: 0.75,
-    borderColor: 'rgba(140, 226, 192, 0.28)',
+    borderWidth: 1,
+    borderColor: 'rgba(140, 226, 192, 0.30)',
   },
   comicOnboardMarketBtnText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '700',
     color: '#D8F2E6',
   },
   comicOnboardGhostBtn: {
-    paddingHorizontal: 12,
-    minHeight: 36,
+    paddingHorizontal: 14,
+    minHeight: 40,
     borderRadius: radius.pill,
     backgroundColor: 'rgba(255, 255, 255, 0.08)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   comicOnboardGhostBtnText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '600',
-    color: 'rgba(235, 245, 240, 0.84)',
+    color: 'rgba(235, 245, 240, 0.86)',
   },
 
   // 主题横向书架
@@ -10840,7 +11466,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   shelfBookCue: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '500',
     color: '#4B6E64',
     textAlign: 'center',
@@ -10851,39 +11477,40 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 24,
     paddingHorizontal: 16,
-    gap: 10,
+    gap: 12,
     borderRadius: 18,
     backgroundColor: PAPER_SURFACE,
     borderColor: CARD_BORDER,
   },
   filterEmptyTitle: {
-    fontSize: 13.5,
+    fontSize: 14,
     color: DAWN_MUTED,
     fontWeight: '500',
   },
   filterResetBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 7,
+    paddingHorizontal: 16,
+    minHeight: 36,
+    justifyContent: 'center',
     borderRadius: radius.pill,
     backgroundColor: INK_GREEN_SOFT_SOLID,
   },
   filterResetBtnText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '700',
     color: INK_GREEN,
   },
   libraryListStack: {
-    gap: 9,
+    gap: 10,
   },
   libraryListRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 12,
     borderRadius: 18,
     backgroundColor: PAPER_SURFACE,
-    borderWidth: 0.75,
+    borderWidth: 1,
     borderColor: CARD_BORDER,
     ...SILK_GLASS_SHADOW_WEB,
     ...(Platform.OS === 'web'
@@ -10896,60 +11523,63 @@ const styles = StyleSheet.create({
   libraryListCopy: {
     flex: 1,
     minWidth: 0,
-    gap: 3,
+    gap: 4,
   },
   libraryListTitle: {
-    fontSize: 14.5,
+    fontSize: 15,
     fontWeight: '700',
     color: DAWN_INK,
     lineHeight: 20,
   },
   libraryListAuthor: {
-    fontSize: 11.5,
+    fontSize: 12,
     color: DAWN_MUTED,
   },
   libraryListDesc: {
-    fontSize: 11.5,
+    fontSize: 12,
     color: DAWN_SUBTLE,
-    lineHeight: 16.5,
+    lineHeight: 18,
   },
   libraryListChipRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 5,
+    gap: 6,
     marginTop: 2,
   },
   libraryListChipComic: {
-    paddingHorizontal: 7,
+    paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: radius.pill,
     backgroundColor: COMIC_SLATE,
   },
   libraryListChipComicText: {
-    fontSize: 10,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
     color: '#FFFFFF',
   },
   libraryListChipMuted: {
-    paddingHorizontal: 7,
+    paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: radius.pill,
     backgroundColor: 'rgba(25, 40, 34, 0.055)',
   },
   libraryListChipMutedText: {
-    fontSize: 10,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '600',
     color: '#4B5751',
   },
   libraryListChipShelved: {
-    paddingHorizontal: 7,
+    paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: radius.pill,
     backgroundColor: INK_GREEN_SOFT_SOLID,
   },
   libraryListChipShelvedText: {
-    fontSize: 10,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
     color: INK_GREEN,
   },
@@ -10960,12 +11590,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     padding: 3,
     borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
     backgroundColor: 'rgba(25, 40, 34, 0.06)',
-    gap: 3,
+    gap: 4,
   },
   searchScopeBtn: {
     flex: 1,
-    minHeight: 34,
+    minHeight: 36,
     borderRadius: radius.pill,
     alignItems: 'center',
     justifyContent: 'center',
@@ -10977,7 +11608,7 @@ const styles = StyleSheet.create({
     backgroundColor: COMIC_SLATE,
   },
   searchScopeText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '600',
     color: '#4A5650',
   },
@@ -10986,7 +11617,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   crossSourceGroupList: {
-    gap: 14,
+    gap: 16,
   },
   crossSourceGroupBlock: {
     gap: 8,
@@ -11000,7 +11631,7 @@ const styles = StyleSheet.create({
   crossSourceBadge: {
     maxWidth: '78%',
     paddingHorizontal: 10,
-    paddingVertical: 3.5,
+    paddingVertical: 4,
     borderRadius: radius.pill,
     backgroundColor: INK_GREEN_SOFT_SOLID,
   },
@@ -11008,7 +11639,7 @@ const styles = StyleSheet.create({
     backgroundColor: COMIC_SLATE_SOFT,
   },
   crossSourceBadgeText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '700',
     color: INK_GREEN,
   },
@@ -11016,7 +11647,7 @@ const styles = StyleSheet.create({
     color: COMIC_SLATE,
   },
   crossSourceGroupCount: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
     color: DAWN_SUBTLE,
   },
@@ -11024,12 +11655,12 @@ const styles = StyleSheet.create({
   // 详情 Sheet 漫画专属徽章与按钮
   detailComicModeChip: {
     paddingHorizontal: 8,
-    paddingVertical: 2.5,
+    paddingVertical: 3,
     borderRadius: radius.pill,
     backgroundColor: COMIC_SLATE,
   },
   detailComicModeChipText: {
-    fontSize: 10.5,
+    fontSize: 12,
     fontWeight: '700',
     color: '#FFFFFF',
   },
@@ -11042,12 +11673,12 @@ const styles = StyleSheet.create({
 
   // 四频道窄屏分段紧凑间距 & 影视频道续播条 / 筛选条样式
   channelSegmentBtnCompact: {
-    paddingHorizontal: 8,
-    minHeight: 30,
-    gap: 3,
+    paddingHorizontal: 10,
+    minHeight: 36,
+    gap: 4,
   },
   channelSegmentTextCompact: {
-    fontSize: 12.5,
+    fontSize: 13,
   },
   videoResumeCard: {
     flexDirection: 'row',
@@ -11055,12 +11686,12 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
     backgroundColor: '#172125',
-    borderWidth: 0.75,
+    borderWidth: 1,
     borderColor: 'rgba(140, 226, 192, 0.16)',
     borderRadius: 18,
-    paddingLeft: 10,
-    paddingRight: 9,
-    paddingVertical: 7,
+    paddingLeft: 12,
+    paddingRight: 10,
+    paddingVertical: 8,
     marginBottom: 10,
   },
   videoResumeDot: {
@@ -11071,7 +11702,7 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   videoResumeKickerText: {
-    fontSize: 10.5,
+    fontSize: 12,
     fontWeight: '600',
     color: '#9BE7C9',
     flexShrink: 1,

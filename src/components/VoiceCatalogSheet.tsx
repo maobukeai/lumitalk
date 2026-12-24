@@ -22,13 +22,9 @@ import {
 } from '../infrastructure/voice/voiceLocalization';
 import { CheckIcon, RefreshIcon, SearchIcon } from './Icons';
 import { SheetModal } from './ScreenShell';
+import { resolveTouchHitSlop, type AppSurfacePalette } from '../theme/tokens';
+import { useAppTheme } from './useAppTheme';
 
-const PINE_GREEN = '#10614C';
-const PINE_SOFT = '#E5F2EC';
-const DAWN_ORANGE = '#C25624';
-const DAWN_SOFT = '#FDEEE4';
-const INK = '#19352D';
-const MUTED = '#66756F';
 const MONO_FONT =
   Platform.OS === 'web'
     ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
@@ -75,6 +71,33 @@ function hashIndex(text: string, mod: number): number {
   return acc % mod;
 }
 
+function resolveVoiceAvatarColors(
+  item: GeminiPrebuiltVoiceItem,
+  ui: LocalizedVoiceDisplay,
+  isDark: boolean,
+  isActive: boolean,
+  palette: AppSurfacePalette,
+): { bg: string; ink: string } {
+  if (isActive) {
+    return { bg: isDark ? '#18755A' : palette.pine, ink: '#FFFFFF' };
+  }
+  if (!isDark) {
+    return { bg: ui.avatarBg, ink: ui.avatarInk };
+  }
+  if (item.isExplicitChinese) {
+    return item.gender === 'male'
+      ? { bg: palette.pineSoft, ink: palette.pine }
+      : { bg: palette.warmSoft, ink: palette.warm };
+  }
+  if (item.gender === 'female') {
+    return { bg: palette.warmSoft, ink: '#FFA372' };
+  }
+  if (item.gender === 'male') {
+    return { bg: 'rgba(90, 152, 255, 0.16)', ink: '#8CC0FF' };
+  }
+  return { bg: palette.pineSoft, ink: palette.pine };
+}
+
 export function VoiceCatalogSheet({
   visible,
   onClose,
@@ -82,6 +105,8 @@ export function VoiceCatalogSheet({
   activeModelName,
   onSelectVoice,
 }: VoiceCatalogSheetProps): React.JSX.Element | null {
+  const { palette, isDark } = useAppTheme();
+  const styles = useMemo(() => createStyles(palette, isDark), [palette, isDark]);
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
   const [voices, setVoices] = useState<GeminiPrebuiltVoiceItem[]>(
@@ -341,7 +366,7 @@ export function VoiceCatalogSheet({
         {/* 搜索 + 刷新 */}
         <View style={styles.toolbarRow}>
           <View style={styles.searchBox}>
-            <SearchIcon size={14} color="#7A8680" />
+            <SearchIcon size={14} color={palette.subtle} />
             <TextInput
               value={searchQuery}
               onChangeText={(val) => {
@@ -349,7 +374,7 @@ export function VoiceCatalogSheet({
                 setVisibleCount(PAGE_STEP);
               }}
               placeholder="搜中文风格（如 温暖、粤语、顾问）或英文名…"
-              placeholderTextColor="#97A19B"
+              placeholderTextColor={palette.subtle}
               autoCapitalize="none"
               autoCorrect={false}
               accessibilityLabel="搜索官方音色"
@@ -363,7 +388,8 @@ export function VoiceCatalogSheet({
                   setSearchQuery('');
                   setVisibleCount(PAGE_STEP);
                 }}
-                hitSlop={6}
+                hitSlop={resolveTouchHitSlop(28)}
+                style={styles.clearBtn}
               >
                 <Text style={styles.clearText}>✕</Text>
               </Pressable>
@@ -380,7 +406,7 @@ export function VoiceCatalogSheet({
               pressed && { opacity: 0.78 },
             ]}
           >
-            <RefreshIcon size={13} color={PINE_GREEN} />
+            <RefreshIcon size={13} color={palette.pine} />
             <Text style={styles.refreshBtnText}>{loading ? '同步中' : '刷新'}</Text>
           </Pressable>
         </View>
@@ -390,6 +416,7 @@ export function VoiceCatalogSheet({
           <View style={styles.filterGroup}>
             <Pressable
               accessibilityRole="button"
+              hitSlop={resolveTouchHitSlop(36)}
               onPress={() => {
                 setLangFilter('all');
                 setGenderFilter('all');
@@ -410,6 +437,7 @@ export function VoiceCatalogSheet({
             {counts.explicitZhCount > 0 && counts.explicitZhCount < voices.length ? (
               <Pressable
                 accessibilityRole="button"
+                hitSlop={resolveTouchHitSlop(36)}
                 onPress={() => {
                   setLangFilter((v) => (v === 'zh' ? 'all' : 'zh'));
                   setVisibleCount(PAGE_STEP);
@@ -433,6 +461,7 @@ export function VoiceCatalogSheet({
             {counts.femaleCount > 0 ? (
               <Pressable
                 accessibilityRole="button"
+                hitSlop={resolveTouchHitSlop(36)}
                 onPress={() => {
                   setGenderFilter((v) => (v === 'female' ? 'all' : 'female'));
                   setVisibleCount(PAGE_STEP);
@@ -456,6 +485,7 @@ export function VoiceCatalogSheet({
             {counts.maleCount > 0 ? (
               <Pressable
                 accessibilityRole="button"
+                hitSlop={resolveTouchHitSlop(36)}
                 onPress={() => {
                   setGenderFilter((v) => (v === 'male' ? 'all' : 'male'));
                   setVisibleCount(PAGE_STEP);
@@ -493,7 +523,7 @@ export function VoiceCatalogSheet({
         {/* 状态 / 列表 */}
         {loading ? (
           <View style={styles.stateBox}>
-            <ActivityIndicator size="small" color={PINE_GREEN} />
+            <ActivityIndicator size="small" color={palette.pine} />
             <Text style={styles.stateTitle}>正在同步 Google 官方音色库…</Text>
             <Text style={styles.stateSub}>
               正在获取最新预置人声并自动转译中文简介，请稍候。
@@ -550,9 +580,20 @@ export function VoiceCatalogSheet({
                         : '试听'
                   : '试听';
 
+              const avatarColors = resolveVoiceAvatarColors(
+                item,
+                ui,
+                isDark,
+                isThisActivePreview,
+                palette,
+              );
+
               return (
                 <View
                   key={item.id}
+                  {...(Platform.OS === 'web'
+                    ? ({ dataSet: { cardLift: '1' } } as object)
+                    : null)}
                   style={[
                     styles.voiceCard,
                     isSelected && styles.voiceCardSelected,
@@ -574,11 +615,7 @@ export function VoiceCatalogSheet({
                       <View
                         style={[
                           styles.waveAvatar,
-                          {
-                            backgroundColor: isThisActivePreview
-                              ? PINE_GREEN
-                              : ui.avatarBg,
-                          },
+                          { backgroundColor: avatarColors.bg },
                         ]}
                       >
                         {waveBars.map((h, idx) => (
@@ -588,9 +625,7 @@ export function VoiceCatalogSheet({
                               width: 2.5,
                               height: h,
                               borderRadius: 3,
-                              backgroundColor: isThisActivePreview
-                                ? '#FFFFFF'
-                                : ui.avatarInk,
+                              backgroundColor: avatarColors.ink,
                             }}
                           />
                         ))}
@@ -646,6 +681,7 @@ export function VoiceCatalogSheet({
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={`试听音色 ${ui.title}`}
+                        hitSlop={resolveTouchHitSlop(36)}
                         onPress={() => void handlePreviewVoice(item.id)}
                         style={({ pressed }) => [
                           styles.previewBtn,
@@ -669,7 +705,7 @@ export function VoiceCatalogSheet({
                             ) : (
                               <Path
                                 d="M5 3Q5 1 7 2L17 9Q18 10 17 11L7 18Q5 19 5 17Z"
-                                fill={PINE_GREEN}
+                                fill={palette.pine}
                               />
                             )}
                           </Svg>
@@ -688,7 +724,7 @@ export function VoiceCatalogSheet({
                         accessibilityRole="radio"
                         accessibilityLabel={`选中音色 ${ui.title}`}
                         accessibilityState={{ checked: isSelected }}
-                        hitSlop={6}
+                        hitSlop={resolveTouchHitSlop(24)}
                         onPress={() => setSelectedId(item.id)}
                         style={[
                           styles.radioCircle,
@@ -726,364 +762,410 @@ export function VoiceCatalogSheet({
   );
 }
 
-const styles = StyleSheet.create({
-  body: {
-    gap: 11,
-    paddingBottom: 10,
-  },
-  toolbarRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  searchBox: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    backgroundColor: '#FAF8F4',
-    borderWidth: 1,
-    borderColor: 'rgba(25, 53, 45, 0.1)',
-    borderRadius: 13,
-    paddingHorizontal: 11,
-    minHeight: 40,
-  },
-  searchInput: {
-    flex: 1,
-    fontSize: 13,
-    color: INK,
-    paddingVertical: 7,
-    ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null),
-  },
-  clearText: {
-    fontSize: 12,
-    color: MUTED,
-    paddingHorizontal: 4,
-  },
-  refreshBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: PINE_SOFT,
-    borderRadius: 13,
-    paddingHorizontal: 13,
-    minHeight: 40,
-    justifyContent: 'center',
-  },
-  refreshBtnText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: PINE_GREEN,
-  },
-  filterGroup: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 7,
-  },
-  filterChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-    backgroundColor: '#F3EFE8',
-    borderWidth: 1,
-    borderColor: 'rgba(25, 53, 45, 0.07)',
-  },
-  filterChipActive: {
-    backgroundColor: PINE_GREEN,
-    borderColor: PINE_GREEN,
-  },
-  filterChipText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#4F5C56',
-  },
-  filterChipTextActive: {
-    color: '#FFFFFF',
-  },
-  tipBar: {
-    backgroundColor: '#F6F4EE',
-    borderRadius: 11,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-  },
-  sampleHint: {
-    fontSize: 11.5,
-    color: MUTED,
-    lineHeight: 17,
-  },
-  previewErrorBanner: {
-    backgroundColor: '#FFF5F2',
-    borderWidth: 1,
-    borderColor: 'rgba(171, 56, 39, 0.2)',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-  },
-  previewErrorText: {
-    fontSize: 12,
-    color: '#9F2F1F',
-    lineHeight: 17,
-  },
-  stateBox: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 30,
-    paddingHorizontal: 16,
-    gap: 8,
-    backgroundColor: '#FAF8F4',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: 'rgba(25, 53, 45, 0.06)',
-  },
-  stateTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: INK,
-  },
-  stateSub: {
-    fontSize: 12.5,
-    color: MUTED,
-    textAlign: 'center',
-    lineHeight: 18,
-  },
-  errorBox: {
-    padding: 14,
-    borderRadius: 16,
-    backgroundColor: '#FFF5F2',
-    borderWidth: 1,
-    borderColor: 'rgba(171, 56, 39, 0.2)',
-    gap: 8,
-  },
-  errorTitle: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#9F2F1F',
-  },
-  errorText: {
-    fontSize: 12.5,
-    color: '#7E2E22',
-    lineHeight: 18,
-  },
-  retryBtn: {
-    alignSelf: 'flex-start',
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: 'rgba(16, 97, 76, 0.22)',
-    borderRadius: 999,
-    paddingHorizontal: 13,
-    paddingVertical: 6,
-    marginTop: 2,
-  },
-  retryBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: PINE_GREEN,
-  },
-  list: {
-    gap: 9,
-  },
-  voiceCard: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: 'rgba(25, 53, 45, 0.09)',
-    borderRadius: 18,
-    paddingHorizontal: 13,
-    paddingVertical: 12,
-    shadowColor: '#19352D',
-    shadowOpacity: 0.035,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 1,
-  },
-  voiceCardSelected: {
-    borderColor: PINE_GREEN,
-    borderWidth: 1.5,
-    backgroundColor: '#F2FAF6',
-  },
-  voiceCardPlaying: {
-    borderColor: '#1A7B61',
-  },
-  cardMainRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  leftTouchable: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 11,
-  },
-  waveAvatar: {
-    width: 38,
-    height: 38,
-    borderRadius: 13,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 2.5,
-    marginTop: 2,
-  },
-  voiceInfo: {
-    flex: 1,
-    minWidth: 0,
-    gap: 4,
-  },
-  voiceNameRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    flexWrap: 'wrap',
-  },
-  voiceDisplayName: {
-    fontSize: 14.5,
-    fontWeight: '700',
-    color: INK,
-    flexShrink: 1,
-  },
-  voiceDesc: {
-    fontSize: 12,
-    color: '#5B6A63',
-    lineHeight: 17,
-  },
-  metaBottomRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    marginTop: 1,
-    flexWrap: 'wrap',
-  },
-  tagRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 5,
-  },
-  voiceIdMuted: {
-    fontFamily: MONO_FONT,
-    fontSize: 10.5,
-    color: '#93A09A',
-  },
-  cardActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-  },
-  previewBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-    borderRadius: 999,
-    backgroundColor: PINE_SOFT,
-    borderWidth: 1,
-    borderColor: 'rgba(16, 97, 76, 0.16)',
-  },
-  previewBtnActive: {
-    backgroundColor: PINE_GREEN,
-    borderColor: PINE_GREEN,
-  },
-  previewBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: PINE_GREEN,
-  },
-  previewBtnTextActive: {
-    color: '#FFFFFF',
-  },
-  radioCircle: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    borderWidth: 1.5,
-    borderColor: 'rgba(25, 53, 45, 0.22)',
-    backgroundColor: '#FFFFFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  radioCircleSelected: {
-    backgroundColor: PINE_GREEN,
-    borderColor: PINE_GREEN,
-  },
-  tagPill: {
-    paddingHorizontal: 7.5,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
-  tagText: {
-    fontSize: 10.5,
-    fontWeight: '700',
-  },
-  tagCurrent: {
-    backgroundColor: PINE_GREEN,
-  },
-  tagCurrentText: {
-    color: '#FFFFFF',
-  },
-  tagZhHighlight: {
-    backgroundColor: DAWN_SOFT,
-  },
-  tagZhHighlightText: {
-    color: DAWN_ORANGE,
-  },
-  tagNeutral: {
-    backgroundColor: '#F1EEE8',
-  },
-  tagNeutralText: {
-    color: '#5C6963',
-  },
-  loadMoreBtn: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 12,
-    borderRadius: 14,
-    backgroundColor: '#F5F2EB',
-    borderWidth: 1,
-    borderColor: 'rgba(25, 53, 45, 0.08)',
-  },
-  loadMoreText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: PINE_GREEN,
-  },
-  footerWrap: {
-    gap: 9,
-  },
-  footerMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  footerMetaLabel: {
-    fontSize: 12,
-    color: MUTED,
-    fontWeight: '600',
-  },
-  footerMetaValue: {
-    flex: 1,
-    textAlign: 'right',
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: INK,
-  },
-  primaryBtn: {
-    minHeight: 45,
-    borderRadius: 15,
-    backgroundColor: PINE_GREEN,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 16,
-  },
-  primaryBtnText: {
-    fontSize: 14.5,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
-  btnDisabled: {
-    opacity: 0.46,
-  },
-});
+function createStyles(palette: AppSurfacePalette, isDark: boolean) {
+  const primarySolidBg = isDark ? '#18755A' : palette.pine;
+  const primarySolidBorder = isDark ? palette.pineBorder : palette.pine;
+  const dangerBg = isDark ? 'rgba(255, 118, 92, 0.14)' : '#FFF5F2';
+  const dangerBorder = isDark ? 'rgba(255, 118, 92, 0.30)' : 'rgba(171, 56, 39, 0.2)';
+  const dangerText = isDark ? '#FF9A85' : '#9F2F1F';
+  const dangerSubText = isDark ? '#FFB7A7' : '#7E2E22';
+  const inputBg = isDark ? 'rgba(14, 18, 26, 0.86)' : palette.surface;
+  const webCardShadow =
+    Platform.OS === 'web'
+      ? ({
+          boxShadow: isDark
+            ? '0 10px 26px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+            : '0 4px 16px rgba(25, 74, 59, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.86)',
+        } as object)
+      : null;
+
+  return StyleSheet.create({
+    body: {
+      gap: 12,
+      paddingBottom: 12,
+    },
+    toolbarRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    searchBox: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      backgroundColor: inputBg,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+      borderRadius: 14,
+      paddingHorizontal: 12,
+      minHeight: 44,
+    },
+    searchInput: {
+      flex: 1,
+      fontSize: 13,
+      color: palette.ink,
+      paddingVertical: 8,
+      ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null),
+    },
+    clearBtn: {
+      minWidth: 28,
+      minHeight: 28,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    clearText: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    refreshBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      backgroundColor: palette.pineSoft,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      borderRadius: 14,
+      paddingHorizontal: 14,
+      minHeight: 44,
+      justifyContent: 'center',
+    },
+    refreshBtnText: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: palette.pine,
+    },
+    filterGroup: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    filterChip: {
+      minHeight: 36,
+      justifyContent: 'center',
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 999,
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+    },
+    filterChipActive: {
+      backgroundColor: primarySolidBg,
+      borderColor: primarySolidBorder,
+    },
+    filterChipText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    filterChipTextActive: {
+      color: '#FFFFFF',
+    },
+    tipBar: {
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 12,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+    },
+    sampleHint: {
+      fontSize: 12,
+      color: palette.muted,
+      lineHeight: 18,
+    },
+    previewErrorBanner: {
+      backgroundColor: dangerBg,
+      borderWidth: 1,
+      borderColor: dangerBorder,
+      borderRadius: 12,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+    },
+    previewErrorText: {
+      fontSize: 12,
+      color: dangerText,
+      lineHeight: 18,
+    },
+    stateBox: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingVertical: 28,
+      paddingHorizontal: 16,
+      gap: 8,
+      backgroundColor: palette.surfaceTranslucent,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      ...webCardShadow,
+    },
+    stateTitle: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    stateSub: {
+      fontSize: 12.5,
+      color: palette.muted,
+      textAlign: 'center',
+      lineHeight: 18,
+    },
+    errorBox: {
+      padding: 16,
+      borderRadius: 16,
+      backgroundColor: dangerBg,
+      borderWidth: 1,
+      borderColor: dangerBorder,
+      gap: 8,
+    },
+    errorTitle: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: dangerText,
+    },
+    errorText: {
+      fontSize: 13,
+      color: dangerSubText,
+      lineHeight: 19,
+    },
+    retryBtn: {
+      alignSelf: 'flex-start',
+      minHeight: 44,
+      justifyContent: 'center',
+      backgroundColor: palette.surfaceTranslucent,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      borderRadius: 999,
+      paddingHorizontal: 16,
+      paddingVertical: 8,
+      marginTop: 4,
+    },
+    retryBtnText: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: palette.pine,
+    },
+    list: {
+      gap: 10,
+    },
+    voiceCard: {
+      backgroundColor: palette.surfaceTranslucent,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 18,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+      shadowColor: isDark ? '#000000' : '#19352D',
+      shadowOpacity: isDark ? 0.24 : 0.035,
+      shadowRadius: 10,
+      shadowOffset: { width: 0, height: 2 },
+      elevation: 1,
+      ...webCardShadow,
+    },
+    voiceCardSelected: {
+      borderColor: palette.pineBorder,
+      borderWidth: 1.5,
+      backgroundColor: palette.pineSoft,
+    },
+    voiceCardPlaying: {
+      borderColor: palette.pine,
+    },
+    cardMainRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 12,
+    },
+    leftTouchable: {
+      flex: 1,
+      minWidth: 0,
+      minHeight: 44,
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 12,
+    },
+    waveAvatar: {
+      width: 40,
+      height: 40,
+      borderRadius: 12,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 2.5,
+      marginTop: 2,
+    },
+    voiceInfo: {
+      flex: 1,
+      minWidth: 0,
+      gap: 4,
+    },
+    voiceNameRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      flexWrap: 'wrap',
+    },
+    voiceDisplayName: {
+      fontSize: 15,
+      fontWeight: '700',
+      color: palette.ink,
+      flexShrink: 1,
+    },
+    voiceDesc: {
+      fontSize: 12.5,
+      color: palette.muted,
+      lineHeight: 18,
+    },
+    metaBottomRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      marginTop: 2,
+      flexWrap: 'wrap',
+    },
+    tagRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+      marginTop: 2,
+    },
+    voiceIdMuted: {
+      fontFamily: MONO_FONT,
+      fontSize: 12,
+      color: palette.subtle,
+    },
+    cardActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    previewBtn: {
+      minHeight: 36,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 999,
+      backgroundColor: palette.pineSoft,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+    },
+    previewBtnActive: {
+      backgroundColor: primarySolidBg,
+      borderColor: primarySolidBorder,
+    },
+    previewBtnText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: palette.pine,
+    },
+    previewBtnTextActive: {
+      color: '#FFFFFF',
+    },
+    radioCircle: {
+      width: 24,
+      height: 24,
+      borderRadius: 12,
+      borderWidth: 1.5,
+      borderColor: palette.hairlineStrong,
+      backgroundColor: isDark ? 'rgba(14, 18, 26, 0.72)' : palette.surface,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    radioCircleSelected: {
+      backgroundColor: primarySolidBg,
+      borderColor: primarySolidBorder,
+    },
+    tagPill: {
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: 999,
+    },
+    tagText: {
+      fontSize: 12,
+      fontWeight: '700',
+    },
+    tagCurrent: {
+      backgroundColor: primarySolidBg,
+      borderWidth: 1,
+      borderColor: primarySolidBorder,
+    },
+    tagCurrentText: {
+      color: '#FFFFFF',
+    },
+    tagZhHighlight: {
+      backgroundColor: palette.warmSoft,
+      borderWidth: 1,
+      borderColor: palette.warmBorder,
+    },
+    tagZhHighlightText: {
+      color: isDark ? '#FFAE78' : palette.warmDeep,
+    },
+    tagNeutral: {
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+    },
+    tagNeutralText: {
+      color: palette.muted,
+    },
+    loadMoreBtn: {
+      minHeight: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingVertical: 12,
+      borderRadius: 14,
+      backgroundColor: palette.surfaceTranslucent,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      ...webCardShadow,
+    },
+    loadMoreText: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: palette.pine,
+    },
+    footerWrap: {
+      gap: 10,
+    },
+    footerMetaRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+    },
+    footerMetaLabel: {
+      fontSize: 12.5,
+      color: palette.muted,
+      fontWeight: '600',
+    },
+    footerMetaValue: {
+      flex: 1,
+      textAlign: 'right',
+      fontSize: 13,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    primaryBtn: {
+      minHeight: 48,
+      borderRadius: 16,
+      backgroundColor: primarySolidBg,
+      borderWidth: 1,
+      borderColor: primarySolidBorder,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 16,
+    },
+    primaryBtnText: {
+      fontSize: 15,
+      fontWeight: '700',
+      color: '#FFFFFF',
+    },
+    btnDisabled: {
+      opacity: 0.46,
+    },
+  });
+}

@@ -44,6 +44,8 @@ import {
   FrostedGlassBackdrop,
 } from '../FrostedGlassBackdrop';
 import { useResponsiveLayout } from '../ScreenShell';
+import { useAppTheme } from '../useAppTheme';
+import { resolveTouchHitSlop } from '../../theme/tokens';
 import { ComicPageNavigator } from './ComicPageNavigator';
 import {
   buildComicSpreads,
@@ -368,6 +370,7 @@ function FrostedSwitch({
       accessibilityRole="switch"
       accessibilityState={{ checked: value }}
       accessibilityLabel={accessibilityLabel}
+      hitSlop={resolveTouchHitSlop(24)}
       style={[
         styles.frostedSwitch,
         { backgroundColor: value ? glass.accent : glass.track },
@@ -1653,8 +1656,18 @@ function OnlineComicSession({
     flashToast(`已定位至 ${formatChapterName(activeChapter)}`);
   }, [activeChapterIdx, activeChapter, chapters.length, tocOrder, tocViewMode, flashToast]);
 
+  const { isDark: appIsDark, palette: appPalette } = useAppTheme();
   const isWeb = Platform.OS === 'web';
-  const glass = theme.glass;
+  const canvasGlass = theme.glass;
+  const chromeDark = appIsDark || canvasGlass.isDark;
+  const glass = chromeDark && !canvasGlass.isDark ? FROSTED_GLASS_THEMES.dark : canvasGlass;
+  const chromeRim = chromeDark ? appPalette.specularRim : appPalette.hairlineStrong;
+  const webGlassBlur = isWeb
+    ? ({
+        backdropFilter: 'blur(20px) saturate(160%)',
+        WebkitBackdropFilter: 'blur(20px) saturate(160%)',
+      } as object)
+    : undefined;
   const topSafePad = isWeb ? 0 : insets?.top ?? 0;
   const bottomSafePad = isWeb ? 0 : insets?.bottom ?? 0;
   const webtoonEffectiveWidth =
@@ -1687,7 +1700,8 @@ function OnlineComicSession({
         style={[
           styles.endChapterBar,
           getFrostedSurfaceStyle(glass, 'pill', isWeb) as object,
-          { borderColor: glass.border },
+          webGlassBlur,
+          { borderColor: chromeRim },
         ]}
       >
         <FrostedGrainOverlay />
@@ -1845,11 +1859,11 @@ function OnlineComicSession({
       statusBarTranslucent
     >
       {book ? (
-        <View style={[styles.readerBackdrop, { backgroundColor: glass.canvas }]}>
+        <View style={[styles.readerBackdrop, { backgroundColor: canvasGlass.canvas }]}>
           <View
             testID={testID}
             data-reader-theme={prefs.canvasTheme}
-            style={[styles.readerRoot, { maxWidth: width, backgroundColor: glass.canvas }]}
+            style={[styles.readerRoot, { maxWidth: width, backgroundColor: canvasGlass.canvas }]}
           >
             {/* Full-bleed Comic Reading Stage wrapped in FrostedBlurTarget for live Android RenderEffect blur */}
             <FrostedBlurTarget targetRef={comicBlurTargetRef} style={styles.canvasFlex}>
@@ -1860,51 +1874,96 @@ function OnlineComicSession({
               >
               {chaptersLoading ? (
                 <View style={styles.centerStatus}>
-                  <ActivityIndicator size="large" color={glass.accent} />
-                  <Text style={[styles.statusTitle, { color: glass.ink }]}>正在连接在线漫画目录…</Text>
+                  <View
+                    style={[
+                      styles.centerStatusCard,
+                      getFrostedSurfaceStyle(glass, 'pill', isWeb) as object,
+                      webGlassBlur,
+                      { borderColor: chromeRim },
+                    ]}
+                  >
+                    <ActivityIndicator size="large" color={glass.accent} />
+                    <Text style={[styles.statusTitle, { color: glass.ink }]}>正在连接在线漫画目录…</Text>
+                  </View>
                 </View>
               ) : chaptersError ? (
                 <View style={styles.centerStatus}>
-                  <Text style={[styles.statusTitle, { color: glass.ink }]}>章节目录加载失败</Text>
-                  <Text style={[styles.statusSub, { color: glass.muted }]}>{chaptersError}</Text>
-                  <Pressable
-                    onPress={() => {
-                      refreshChapterList.current = true;
-                      setChaptersReloadTick((n) => n + 1);
-                    }}
-                    accessibilityRole="button"
-                    style={[styles.retryBigBtn, { backgroundColor: glass.accent }]}
+                  <View
+                    style={[
+                      styles.centerStatusCard,
+                      getFrostedSurfaceStyle(glass, 'pill', isWeb) as object,
+                      webGlassBlur,
+                      { borderColor: chromeRim },
+                    ]}
                   >
-                    <RefreshIcon size={15} color="#FFFFFF" strokeWidth={2.2} />
-                    <Text style={styles.retryBigBtnText}>重新加载目录</Text>
-                  </Pressable>
+                    <Text style={[styles.statusTitle, { color: glass.ink }]}>章节目录加载失败</Text>
+                    <Text style={[styles.statusSub, { color: glass.muted }]}>{chaptersError}</Text>
+                    <Pressable
+                      onPress={() => {
+                        refreshChapterList.current = true;
+                        setChaptersReloadTick((n) => n + 1);
+                      }}
+                      accessibilityRole="button"
+                      style={[styles.retryBigBtn, { backgroundColor: glass.accent }]}
+                    >
+                      <RefreshIcon size={15} color="#FFFFFF" strokeWidth={2.2} />
+                      <Text style={styles.retryBigBtnText}>重新加载目录</Text>
+                    </Pressable>
+                  </View>
                 </View>
               ) : chapters.length === 0 ? (
                 <View style={styles.centerStatus}>
-                  <Text style={[styles.statusTitle, { color: glass.ink }]}>暂无可在线试读章节</Text>
-                  <Text style={[styles.statusSub, { color: glass.muted }]}>
-                    当前漫源未返回有效章节列表，可尝试切换其他漫源。
-                  </Text>
+                  <View
+                    style={[
+                      styles.centerStatusCard,
+                      getFrostedSurfaceStyle(glass, 'pill', isWeb) as object,
+                      webGlassBlur,
+                      { borderColor: chromeRim },
+                    ]}
+                  >
+                    <Text style={[styles.statusTitle, { color: glass.ink }]}>暂无可在线试读章节</Text>
+                    <Text style={[styles.statusSub, { color: glass.muted }]}>
+                      当前漫源未返回有效章节列表，可尝试切换其他漫源。
+                    </Text>
+                  </View>
                 </View>
               ) : pagesLoading ? (
                 <View style={styles.centerStatus}>
-                  <ActivityIndicator size="large" color={glass.accent} />
-                  <Text style={[styles.statusTitle, { color: glass.ink }]}>
-                    正在加载 {formatChapterName(activeChapter)}…
-                  </Text>
+                  <View
+                    style={[
+                      styles.centerStatusCard,
+                      getFrostedSurfaceStyle(glass, 'pill', isWeb) as object,
+                      webGlassBlur,
+                      { borderColor: chromeRim },
+                    ]}
+                  >
+                    <ActivityIndicator size="large" color={glass.accent} />
+                    <Text style={[styles.statusTitle, { color: glass.ink }]}>
+                      正在加载 {formatChapterName(activeChapter)}…
+                    </Text>
+                  </View>
                 </View>
               ) : pagesError ? (
                 <View style={styles.centerStatus}>
-                  <Text style={[styles.statusTitle, { color: glass.ink }]}>本话图片解析失败</Text>
-                  <Text style={[styles.statusSub, { color: glass.muted }]}>{pagesError}</Text>
-                  <Pressable
-                    onPress={retryActivePages}
-                    accessibilityRole="button"
-                    style={[styles.retryBigBtn, { backgroundColor: glass.accent }]}
+                  <View
+                    style={[
+                      styles.centerStatusCard,
+                      getFrostedSurfaceStyle(glass, 'pill', isWeb) as object,
+                      webGlassBlur,
+                      { borderColor: chromeRim },
+                    ]}
                   >
-                    <RefreshIcon size={15} color="#FFFFFF" strokeWidth={2.2} />
-                    <Text style={styles.retryBigBtnText}>重试本话</Text>
-                  </Pressable>
+                    <Text style={[styles.statusTitle, { color: glass.ink }]}>本话图片解析失败</Text>
+                    <Text style={[styles.statusSub, { color: glass.muted }]}>{pagesError}</Text>
+                    <Pressable
+                      onPress={retryActivePages}
+                      accessibilityRole="button"
+                      style={[styles.retryBigBtn, { backgroundColor: glass.accent }]}
+                    >
+                      <RefreshIcon size={15} color="#FFFFFF" strokeWidth={2.2} />
+                      <Text style={styles.retryBigBtnText}>重试本话</Text>
+                    </Pressable>
+                  </View>
                 </View>
               ) : effectiveMode === 'webtoon' ? (
                 <ScrollView
@@ -2088,9 +2147,10 @@ function OnlineComicSession({
                 style={[
                   styles.topChrome,
                   getFrostedSurfaceStyle(glass, 'bar', isWeb) as object,
+                  webGlassBlur,
                   nativeGlassBg,
                   {
-                    borderBottomColor: glass.border,
+                    borderBottomColor: chromeRim,
                     paddingTop: topSafePad,
                     overflow: 'hidden',
                   },
@@ -2217,10 +2277,11 @@ function OnlineComicSession({
                 style={({ pressed }) => [
                   styles.cornerHudPill,
                   getFrostedSurfaceStyle(glass, 'corner', isWeb) as object,
+                  webGlassBlur,
                   nativeGlassBg,
                   {
                     bottom: bottomSafePad + 14,
-                    borderColor: glass.cornerBorder,
+                    borderColor: chromeRim,
                     overflow: 'hidden',
                   },
                   pressed && styles.pressed,
@@ -2254,8 +2315,9 @@ function OnlineComicSession({
                   style={[
                     styles.autoScrollPill,
                     getFrostedSurfaceStyle(glass, 'pill', isWeb) as object,
+                    webGlassBlur,
                     nativeGlassBg,
-                    { borderColor: glass.border, overflow: 'hidden' },
+                    { borderColor: chromeRim, overflow: 'hidden' },
                   ]}
                 >
                   <FrostedGlassBackdrop variant={glass.key} kind="pill" borderRadius={999} webStyleHandled />
@@ -2292,6 +2354,7 @@ function OnlineComicSession({
                           }}
                           accessibilityRole="button"
                           accessibilityState={{ selected: active }}
+                          hitSlop={resolveTouchHitSlop(34)}
                           style={[
                             styles.autoScrollSpeedBtn,
                             active && {
@@ -2324,9 +2387,10 @@ function OnlineComicSession({
                     onPress={() => setAutoScrollPaused((p) => !p)}
                     accessibilityRole="button"
                     accessibilityLabel={autoScrollPaused ? '继续自动滚动' : '暂停自动滚动'}
+                    hitSlop={resolveTouchHitSlop(36)}
                     style={({ pressed }) => [
                       styles.autoScrollIconBtn,
-                      { backgroundColor: glass.cardBg, borderColor: glass.border },
+                      { backgroundColor: glass.cardBg, borderColor: appPalette.hairline },
                       pressed && styles.pressed,
                     ]}
                   >
@@ -2344,6 +2408,7 @@ function OnlineComicSession({
                     }}
                     accessibilityRole="button"
                     accessibilityLabel="关闭自动滚动"
+                    hitSlop={resolveTouchHitSlop(36)}
                     style={({ pressed }) => [
                       styles.autoScrollCloseBtn,
                       pressed && { backgroundColor: glass.recessedBg },
@@ -2365,8 +2430,9 @@ function OnlineComicSession({
                   style={[
                     styles.toastPill,
                     getFrostedSurfaceStyle(glass, 'pill', isWeb) as object,
+                    webGlassBlur,
                     nativeGlassBg,
-                    { borderColor: glass.border, overflow: 'hidden' },
+                    { borderColor: chromeRim, overflow: 'hidden' },
                   ]}
                 >
                   <FrostedGlassBackdrop variant={glass.key} kind="pill" borderRadius={999} webStyleHandled />
@@ -2386,8 +2452,9 @@ function OnlineComicSession({
                       style={[
                         styles.scrubPreviewCard,
                         getFrostedSurfaceStyle(glass, 'pill', isWeb) as object,
+                        webGlassBlur,
                         nativeGlassBg,
-                        { borderColor: glass.border, overflow: 'hidden' },
+                        { borderColor: chromeRim, overflow: 'hidden' },
                       ]}
                     >
                       <FrostedGlassBackdrop variant={glass.key} kind="pill" borderRadius={18} webStyleHandled />
@@ -2419,9 +2486,10 @@ function OnlineComicSession({
                   style={[
                     styles.bottomChrome,
                     getFrostedSurfaceStyle(glass, 'bottom', isWeb) as object,
+                    webGlassBlur,
                     nativeGlassBg,
                     {
-                      borderTopColor: glass.border,
+                      borderTopColor: chromeRim,
                       paddingBottom: bottomSafePad + 10,
                       overflow: 'hidden',
                     },
@@ -2587,9 +2655,10 @@ function OnlineComicSession({
                     styles.frostedDrawerSheet,
                     isWide ? styles.frostedDrawerSide : styles.frostedDrawerBottom,
                     getFrostedSurfaceStyle(glass, isWide ? 'sideDrawer' : 'drawer', isWeb) as object,
+                    webGlassBlur,
                     nativeGlassBg,
                     {
-                      borderColor: glass.border,
+                      borderColor: chromeRim,
                       paddingTop: isWide ? topSafePad + 16 : 12,
                       paddingBottom: bottomSafePad + 16,
                     },
@@ -2940,9 +3009,10 @@ function OnlineComicSession({
                     styles.frostedDrawerSheet,
                     isWide ? styles.frostedDrawerSideCompact : styles.frostedDrawerBottomAuto,
                     getFrostedSurfaceStyle(glass, isWide ? 'sideDrawer' : 'drawer', isWeb) as object,
+                    webGlassBlur,
                     nativeGlassBg,
                     {
-                      borderColor: glass.border,
+                      borderColor: chromeRim,
                       paddingTop: isWide ? topSafePad + 16 : 12,
                       paddingBottom: bottomSafePad + 20,
                     },
@@ -3197,8 +3267,9 @@ function OnlineComicSession({
                     styles.settingsDrawerOuter,
                     isWide ? styles.frostedDrawerSideCompact : styles.frostedDrawerBottomAuto,
                     getFrostedSurfaceStyle(glass, isWide ? 'sideDrawer' : 'drawer', isWeb) as object,
+                    webGlassBlur,
                     nativeGlassBg,
-                    { borderColor: glass.border },
+                    { borderColor: chromeRim },
                   ]}
                 >
                   <FrostedGlassBackdrop
@@ -3513,7 +3584,7 @@ function OnlineComicSession({
               <ComicPageNavigator
                 pages={pages}
                 currentPageIndex={currentPageIndex}
-                theme={theme}
+                theme={{ ...theme, glass }}
                 wide={isWide}
                 topInset={topSafePad}
                 bottomInset={bottomSafePad}
@@ -3554,6 +3625,17 @@ const styles = StyleSheet.create({
     padding: 28,
     gap: 10,
   },
+  centerStatusCard: {
+    borderRadius: 20,
+    borderWidth: 1,
+    paddingHorizontal: 24,
+    paddingVertical: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    maxWidth: 380,
+    width: '100%',
+  },
   statusTitle: {
     fontSize: 15.5,
     fontWeight: '700',
@@ -3567,8 +3649,11 @@ const styles = StyleSheet.create({
   },
   retryBigBtn: {
     marginTop: 8,
+    minHeight: 44,
+    minWidth: 44,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 6,
     borderRadius: 999,
     paddingHorizontal: 18,
@@ -3685,12 +3770,15 @@ const styles = StyleSheet.create({
   },
   pageRetryBtn: {
     marginTop: 4,
+    minHeight: 44,
+    minWidth: 44,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 6,
     borderRadius: 999,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
   },
   pageRetryBtnText: {
     color: '#FFFFFF',
@@ -3719,13 +3807,16 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   endChapterSecondaryBtn: {
+    minHeight: 44,
+    minWidth: 44,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 4,
     borderRadius: 999,
     borderWidth: 1,
-    paddingHorizontal: 13,
-    paddingVertical: 9,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     flexShrink: 0,
   },
   endChapterSecondaryText: {
@@ -3734,14 +3825,15 @@ const styles = StyleSheet.create({
   },
   endChapterPrimaryBtn: {
     flex: 1,
-    minWidth: 0,
+    minWidth: 44,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
     borderRadius: 999,
     paddingHorizontal: 15,
-    paddingVertical: 9.5,
+    paddingVertical: 10,
   },
   endChapterPrimaryText: {
     color: '#FFFFFF',
@@ -3784,8 +3876,8 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
   },
   topBackCircle: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
@@ -3818,7 +3910,8 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   topCredit: {
-    fontSize: 10.5,
+    fontSize: 12,
+    lineHeight: 16,
   },
   topActionsRight: {
     flexDirection: 'row',
@@ -3827,12 +3920,14 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   qualityPillBtn: {
-    height: 32,
-    paddingHorizontal: 10,
+    minHeight: 44,
+    minWidth: 44,
+    paddingHorizontal: 12,
     borderRadius: 999,
     borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 5,
   },
   qualityDot: {
@@ -3845,11 +3940,13 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   followBtn: {
-    height: 32,
-    paddingHorizontal: 13,
+    minHeight: 44,
+    minWidth: 44,
+    paddingHorizontal: 14,
     borderRadius: 999,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 4,
   },
   followBtnText: {
@@ -3863,26 +3960,29 @@ const styles = StyleSheet.create({
     right: 12,
     zIndex: 25,
     maxWidth: '78%',
+    minHeight: 44,
     borderRadius: 999,
     borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
   },
   cornerHudText: {
-    fontSize: 11.5,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
     flexShrink: 1,
   },
   cornerHudSep: {
-    fontSize: 11,
+    fontSize: 12,
     opacity: 0.35,
   },
   cornerHudClock: {
-    fontSize: 11.5,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
     opacity: 0.78,
@@ -3934,17 +4034,20 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   autoScrollSpeedBtn: {
+    minHeight: 34,
     paddingHorizontal: 10,
-    paddingVertical: 4,
+    paddingVertical: 6,
     borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
     flexShrink: 0,
   },
   autoScrollSpeedText: {
     fontSize: 12,
   },
   autoScrollIconBtn: {
-    width: 28,
-    height: 28,
+    width: 36,
+    height: 36,
     borderRadius: 999,
     borderWidth: 1,
     alignItems: 'center',
@@ -3952,8 +4055,8 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   autoScrollCloseBtn: {
-    width: 28,
-    height: 28,
+    width: 36,
+    height: 36,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
@@ -4018,7 +4121,8 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   scrubPreviewSub: {
-    fontSize: 11.5,
+    fontSize: 12,
+    lineHeight: 16,
     fontVariant: ['tabular-nums'],
   },
   bottomChrome: {
@@ -4039,11 +4143,13 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   chapterSkipBtn: {
-    height: 32,
-    paddingHorizontal: 8,
-    borderRadius: 8,
+    minHeight: 44,
+    minWidth: 44,
+    paddingHorizontal: 10,
+    borderRadius: 10,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 2,
     flexShrink: 0,
   },
@@ -4060,21 +4166,26 @@ const styles = StyleSheet.create({
     paddingHorizontal: 2,
   },
   pageReadoutPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    minHeight: 44,
+    minWidth: 44,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: 999,
     borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
     flexShrink: 0,
   },
   pageReadoutText: {
-    fontSize: 11.5,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
   scrubTrackHit: {
     flex: 1,
     minWidth: 24,
-    minHeight: 34,
+    minHeight: 44,
     justifyContent: 'center',
   },
   scrubTrackBg: {
@@ -4102,7 +4213,8 @@ const styles = StyleSheet.create({
   },
   dockTab: {
     flex: 1,
-    minWidth: 0,
+    minWidth: 44,
+    minHeight: 48,
     paddingVertical: 6,
     borderRadius: 12,
     alignItems: 'center',
@@ -4110,7 +4222,8 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   dockTabLabel: {
-    fontSize: 11.5,
+    fontSize: 12,
+    lineHeight: 16,
   },
   pressed: {
     opacity: 0.72,
@@ -4202,8 +4315,8 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   drawerCloseCircle: {
-    width: 32,
-    height: 32,
+    minWidth: 44,
+    minHeight: 44,
     borderRadius: 999,
     borderWidth: 1,
     alignItems: 'center',
@@ -4258,17 +4371,19 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   tocStatusPill: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
     borderRadius: 999,
     flexShrink: 0,
   },
   tocStatusPillText: {
-    fontSize: 11,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
   },
   tocSubline: {
-    fontSize: 11.5,
+    fontSize: 12,
+    lineHeight: 16,
   },
   tocControlsRow: {
     flexDirection: 'row',
@@ -4278,7 +4393,7 @@ const styles = StyleSheet.create({
   tocSearchBox: {
     flex: 1,
     minWidth: 0,
-    height: 36,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
@@ -4289,20 +4404,22 @@ const styles = StyleSheet.create({
   tocSearchInput: {
     flex: 1,
     minWidth: 0,
-    fontSize: 12.5,
+    fontSize: 13,
     padding: 0,
   },
   tocClearText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '600',
   },
   tocToolBtn: {
-    height: 36,
-    paddingHorizontal: 10,
+    minHeight: 44,
+    minWidth: 44,
+    paddingHorizontal: 12,
     borderRadius: 12,
     borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 4,
     flexShrink: 0,
   },
@@ -4311,8 +4428,8 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   tocIconSquareBtn: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 12,
     borderWidth: 1,
     alignItems: 'center',
@@ -4334,17 +4451,24 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   tocRangeChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    minHeight: 38,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
     borderRadius: 999,
     borderWidth: 1,
+    justifyContent: 'center',
   },
   tocRangeChipText: {
-    fontSize: 11.5,
+    fontSize: 12,
+    lineHeight: 16,
   },
   locateBtn: {
-    paddingHorizontal: 4,
-    paddingVertical: 4,
+    minHeight: 44,
+    minWidth: 44,
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
     flexShrink: 0,
   },
   locateBtnText: {
@@ -4365,6 +4489,7 @@ const styles = StyleSheet.create({
   },
   tocGridCell: {
     width: '31.3%',
+    minHeight: 44,
     borderRadius: 12,
     paddingHorizontal: 8,
     paddingVertical: 10,
@@ -4376,6 +4501,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   tocRow: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -4391,6 +4517,7 @@ const styles = StyleSheet.create({
   },
   loadMoreChaptersBtn: {
     width: '100%',
+    minHeight: 44,
     marginTop: 6,
     borderRadius: 12,
     borderWidth: 1,
@@ -4411,13 +4538,13 @@ const styles = StyleSheet.create({
   atmosphereBtn: {
     flex: 1,
     minWidth: 0,
-    height: 36,
+    minHeight: 44,
     borderRadius: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
-    paddingHorizontal: 6,
+    paddingHorizontal: 8,
   },
   atmosphereBtnText: {
     fontSize: 12,
@@ -4494,15 +4621,17 @@ const styles = StyleSheet.create({
   modeCard: {
     flex: 1,
     minWidth: 0,
+    minHeight: 48,
     borderRadius: 16,
     paddingVertical: 10,
-    paddingHorizontal: 4,
+    paddingHorizontal: 6,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
   },
   modeCardLabel: {
-    fontSize: 11.5,
+    fontSize: 12,
+    lineHeight: 16,
   },
   segTrack3: {
     flexDirection: 'row',
@@ -4513,7 +4642,7 @@ const styles = StyleSheet.create({
   },
   segBtn3: {
     flex: 1,
-    height: 32,
+    minHeight: 40,
     borderRadius: 9,
     flexDirection: 'row',
     alignItems: 'center',
@@ -4530,6 +4659,7 @@ const styles = StyleSheet.create({
     opacity: 0.78,
   },
   prefRow: {
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -4547,7 +4677,8 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   prefSub: {
-    fontSize: 11.5,
+    fontSize: 12,
+    lineHeight: 16,
   },
   miniSegTrack: {
     flexDirection: 'row',
@@ -4557,9 +4688,13 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   miniSegBtn: {
+    minHeight: 36,
+    minWidth: 44,
     paddingHorizontal: 12,
-    paddingVertical: 4,
+    paddingVertical: 6,
     borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   miniSegText: {
     fontSize: 12,

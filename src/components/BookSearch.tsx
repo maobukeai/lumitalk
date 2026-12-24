@@ -18,6 +18,7 @@ import type { KnowledgeItem } from '../domain/types';
 import { SearchIcon } from './Icons';
 import { FrostedGlassBackdrop } from './FrostedGlassBackdrop';
 import { FROSTED_GLASS_THEMES, getFrostedSurfaceStyle } from './reader/frostedGlass';
+import { useAppTheme } from './useAppTheme';
 
 export type BookSearchScope = 'book' | 'section';
 
@@ -116,6 +117,8 @@ function saveSearchHistory(next: string[]): void {
 }
 
 export function BookSearch<T extends Section>(p: Props<T>) {
+  const { isDark } = useAppTheme();
+  const useDarkGlass = p.night || isDark;
   const insets = useSafeAreaInsets();
   const [term, setTerm] = useState(p.initialQuery);
   const [scope, setScope] = useState<BookSearchScope>(p.initialScope ?? 'book');
@@ -137,7 +140,7 @@ export function BookSearch<T extends Section>(p: Props<T>) {
     return sections;
   }, [sections, scope, currentCardId]);
 
-  const glass = p.night ? FROSTED_GLASS_THEMES.dark : FROSTED_GLASS_THEMES.paper;
+  const glass = useDarkGlass ? FROSTED_GLASS_THEMES.dark : FROSTED_GLASS_THEMES.paper;
   const surface = glass.cardBg;
   const fieldBg = glass.recessedBg;
   const border = glass.border;
@@ -145,8 +148,8 @@ export function BookSearch<T extends Section>(p: Props<T>) {
   const ink = glass.ink;
   const green = glass.accentBright;
   const greenSoft = glass.accentSoft;
-  const matchBg = p.night ? 'rgba(242,156,86,0.34)' : '#FFE4B8';
-  const matchInk = p.night ? '#FFE7C4' : '#7C3616';
+  const matchBg = useDarkGlass ? 'rgba(242,156,86,0.34)' : '#FFE4B8';
+  const matchInk = useDarkGlass ? '#FFE7C4' : '#7C3616';
 
   const rememberQuery = (raw: string) => {
     const clean = raw.trim();
@@ -623,8 +626,10 @@ const s = StyleSheet.create({
     gap: 8,
   },
   scopePill: {
-    paddingHorizontal: 12,
-    paddingVertical: 4,
+    minHeight: 36,
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 6,
     borderRadius: 999,
     borderWidth: 1,
   },
@@ -740,7 +745,7 @@ const s = StyleSheet.create({
     minWidth: 0,
   },
   paraBadge: {
-    fontSize: 11.5,
+    fontSize: 12,
   },
   preview: {
     fontSize: 15,

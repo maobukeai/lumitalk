@@ -12,6 +12,8 @@ import {
 } from 'react-native';
 import { BackIcon, ChevronIcon } from '../Icons';
 import { FrostedGlassBackdrop, useNativeGlassContainerBg } from '../FrostedGlassBackdrop';
+import { useAppTheme } from '../useAppTheme';
+import { resolveTouchHitSlop } from '../../theme/tokens';
 import { clampComicPageIndex, resolveComicImageUrlForWeb, type ComicPageRef } from './comicManifest';
 import {
   FROSTED_GLASS_THEMES,
@@ -42,16 +44,23 @@ export interface ComicPageNavigatorProps {
   onClose: () => void;
 }
 
-function PageThumbnail({ page, theme }: { page: ComicPageRef; theme: ComicPageNavigatorTheme }): React.JSX.Element {
+function PageThumbnail({
+  page,
+  thumbBg,
+  mutedColor,
+}: {
+  page: ComicPageRef;
+  thumbBg: string;
+  mutedColor: string;
+}): React.JSX.Element {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const rawUri = page.src || page.fallbackSrc;
   const uri = rawUri && Platform.OS === 'web' ? resolveComicImageUrlForWeb(rawUri) : rawUri;
-  const thumbBg = theme.glass?.recessedBg ?? theme.border;
 
   return (
     <View style={[styles.thumbnail, { backgroundColor: thumbBg }]} accessible={false}>
-      {!uri || failed ? <Text style={[styles.placeholder, { color: theme.muted }]}>无预览</Text> : (
+      {!uri || failed ? <Text style={[styles.placeholder, { color: mutedColor }]}>无预览</Text> : (
         <Image
           source={{ uri }}
           resizeMode="contain"
@@ -76,8 +85,20 @@ export function ComicPageNavigator({
   onClose,
 }: ComicPageNavigatorProps): React.JSX.Element {
   const isWeb = Platform.OS === 'web';
-  const glass = theme.glass ?? FROSTED_GLASS_THEMES.paper;
+  const { isDark: appIsDark, palette: appPalette } = useAppTheme();
+  const baseGlass = theme.glass ?? (appIsDark ? FROSTED_GLASS_THEMES.dark : FROSTED_GLASS_THEMES.paper);
+  const chromeDark = appIsDark || baseGlass.isDark;
+  const glass = chromeDark && !baseGlass.isDark ? FROSTED_GLASS_THEMES.dark : baseGlass;
+  const panelInk = chromeDark && !baseGlass.isDark ? appPalette.ink : theme.ink;
+  const panelMuted = chromeDark && !baseGlass.isDark ? appPalette.muted : theme.muted;
+  const rimBorderColor = chromeDark ? appPalette.specularRim : appPalette.hairlineStrong;
   const nativePanelBg = useNativeGlassContainerBg(glass.glassDrawerFallback);
+  const webGlassOverride = isWeb
+    ? ({
+        backdropFilter: 'blur(20px) saturate(160%)',
+        WebkitBackdropFilter: 'blur(20px) saturate(160%)',
+      } as object)
+    : undefined;
   const activePage = clampComicPageIndex(currentPageIndex, pages.length);
   const [groupIndex, setGroupIndex] = useState(() => Math.floor(activePage / PAGES_PER_GROUP));
   const [pageInput, setPageInput] = useState(() => String(activePage + 1));
@@ -115,9 +136,10 @@ export function ComicPageNavigator({
             styles.panel,
             wide ? styles.panelSide : styles.panelBottom,
             getFrostedSurfaceStyle(glass, wide ? 'sideDrawer' : 'drawer', isWeb) as object,
+            webGlassOverride,
             !isWeb && { backgroundColor: nativePanelBg },
             {
-              borderColor: glass.border,
+              borderColor: rimBorderColor,
               paddingTop: wide ? topInset + 16 : 12,
               paddingBottom: bottomInset + 16,
             },
@@ -136,25 +158,26 @@ export function ComicPageNavigator({
           ) : null}
           <View style={[styles.header, styles.zAbove]}>
             <View style={styles.headingText}>
-              <Text accessibilityRole="header" style={[styles.title, { color: theme.ink }]}>页面导航</Text>
+              <Text accessibilityRole="header" style={[styles.title, { color: panelInk }]}>页面导航</Text>
               {pages.length > 0 ? (
-                <Text style={[styles.subtitle, { color: theme.muted }]}>第 {activePage + 1} 页 / 共 {pages.length} 页</Text>
+                <Text style={[styles.subtitle, { color: panelMuted }]}>第 {activePage + 1} 页 / 共 {pages.length} 页</Text>
               ) : null}
             </View>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="关闭页面导航"
+              hitSlop={resolveTouchHitSlop(44)}
               onPress={onClose}
               style={({ pressed }) => [
                 styles.iconButton,
-                { borderColor: glass.border, backgroundColor: glass.cardBg },
+                { borderColor: appPalette.hairline, backgroundColor: glass.cardBg },
                 pressed && styles.pressed,
               ]}
             >
-              <Text style={[styles.closeGlyph, { color: theme.ink }]}>×</Text>
+              <Text style={[styles.closeGlyph, { color: panelInk }]}>×</Text>
             </Pressable>
           </View>
-          {pages.length === 0 ? <Text style={[styles.empty, { color: theme.muted }]}>本话页图尚未加载。</Text> : (
+          {pages.length === 0 ? <Text style={[styles.empty, { color: panelMuted }]}>本话页图尚未加载。</Text> : (
             <ScrollView
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}
@@ -170,7 +193,7 @@ export function ComicPageNavigator({
                   }}
                   accessibilityLabel="输入要跳转的页码"
                   placeholder="输入页码"
-                  placeholderTextColor={theme.muted}
+                  placeholderTextColor={panelMuted}
                   keyboardType="number-pad"
                   inputMode="numeric"
                   returnKeyType="go"
@@ -178,8 +201,8 @@ export function ComicPageNavigator({
                   onSubmitEditing={submitPage}
                   maxLength={String(pages.length).length + 3}
                   style={[styles.pageInput, {
-                    color: theme.ink,
-                    borderColor: invalidPage ? glass.amber : glass.border,
+                    color: panelInk,
+                    borderColor: invalidPage ? glass.amber : appPalette.hairline,
                     backgroundColor: glass.recessedBg,
                   }]}
                 />
@@ -202,7 +225,7 @@ export function ComicPageNavigator({
                 </Text>
               ) : null}
               <View style={styles.groupBar}>
-                <Text style={[styles.groupRange, { color: theme.ink }]}>
+                <Text style={[styles.groupRange, { color: panelInk }]}>
                   {visiblePages.length > 1 ? `第 ${groupStart + 1}–${groupStart + visiblePages.length} 页` : `第 ${groupStart + 1} 页`}
                 </Text>
                 {lastGroup > 0 ? (
@@ -213,14 +236,15 @@ export function ComicPageNavigator({
                       accessibilityRole="button"
                       accessibilityLabel="上一组页图"
                       accessibilityState={{ disabled: visibleGroup === 0 }}
+                      hitSlop={resolveTouchHitSlop(44)}
                       style={({ pressed }) => [
                         styles.iconButton,
-                        { borderColor: glass.border, backgroundColor: glass.cardBg },
+                        { borderColor: appPalette.hairline, backgroundColor: glass.cardBg },
                         visibleGroup === 0 && styles.disabled,
                         pressed && styles.pressed,
                       ]}
                     >
-                      <BackIcon size={14} color={theme.ink} strokeWidth={2} />
+                      <BackIcon size={15} color={panelInk} strokeWidth={2} />
                     </Pressable>
                     <Pressable
                       onPress={() => setGroupIndex(visibleGroup + 1)}
@@ -228,14 +252,15 @@ export function ComicPageNavigator({
                       accessibilityRole="button"
                       accessibilityLabel="下一组页图"
                       accessibilityState={{ disabled: visibleGroup === lastGroup }}
+                      hitSlop={resolveTouchHitSlop(44)}
                       style={({ pressed }) => [
                         styles.iconButton,
-                        { borderColor: glass.border, backgroundColor: glass.cardBg },
+                        { borderColor: appPalette.hairline, backgroundColor: glass.cardBg },
                         visibleGroup === lastGroup && styles.disabled,
                         pressed && styles.pressed,
                       ]}
                     >
-                      <ChevronIcon size={14} color={theme.ink} strokeWidth={2} />
+                      <ChevronIcon size={15} color={panelInk} strokeWidth={2} />
                     </Pressable>
                   </View>
                 ) : null}
@@ -254,14 +279,14 @@ export function ComicPageNavigator({
                       style={({ pressed }) => [
                         styles.tile,
                         {
-                          borderColor: isCurrent ? glass.accentBorder : glass.border,
+                          borderColor: isCurrent ? glass.accentBorder : appPalette.hairline,
                           backgroundColor: isCurrent ? glass.accentSoft : glass.cardBg,
                         },
                         pressed && styles.pressed,
                       ]}
                     >
-                      <PageThumbnail page={page} theme={theme} />
-                      <Text style={[styles.pageNumber, { color: isCurrent ? glass.accentBright : theme.muted }]}>{index + 1}</Text>
+                      <PageThumbnail page={page} thumbBg={glass.recessedBg} mutedColor={panelMuted} />
+                      <Text style={[styles.pageNumber, { color: isCurrent ? glass.accentBright : panelMuted }]}>{index + 1}</Text>
                     </Pressable>
                   );
                 })}
@@ -295,16 +320,16 @@ const styles = StyleSheet.create({
   pageInput: {
     flex: 1,
     minWidth: 0,
-    minHeight: 40,
+    minHeight: 44,
     borderRadius: 12,
     borderWidth: 1,
     paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingVertical: 10,
     fontSize: 14,
     fontVariant: ['tabular-nums'],
   },
   jumpButton: {
-    minHeight: 40,
+    minHeight: 44,
     minWidth: 72,
     borderRadius: 12,
     borderWidth: 1,
@@ -312,16 +337,16 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   jumpButtonText: { fontSize: 13, fontWeight: '700' },
-  groupBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 42, marginTop: 6, marginBottom: 4 },
+  groupBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 46, marginTop: 6, marginBottom: 4 },
   groupRange: { fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  groupButtons: { flexDirection: 'row', gap: 6 },
-  iconButton: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 999, borderWidth: 1 },
+  groupButtons: { flexDirection: 'row', gap: 8 },
+  iconButton: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 999, borderWidth: 1 },
   closeGlyph: { fontSize: 20, lineHeight: 22 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  tile: { width: '23.5%', padding: 3, borderWidth: 1, borderRadius: 12, gap: 4 },
+  tile: { width: '23.5%', minHeight: 44, padding: 4, borderWidth: 1, borderRadius: 12, gap: 4 },
   thumbnail: { width: '100%', aspectRatio: 0.72, alignItems: 'center', justifyContent: 'center', borderRadius: 8, overflow: 'hidden' },
-  placeholder: { fontSize: 10 },
-  pageNumber: { fontSize: 11, fontWeight: '700', fontVariant: ['tabular-nums'], textAlign: 'center', paddingBottom: 1 },
+  placeholder: { fontSize: 12, lineHeight: 16 },
+  pageNumber: { fontSize: 12, lineHeight: 16, fontWeight: '700', fontVariant: ['tabular-nums'], textAlign: 'center', paddingBottom: 1 },
   validation: { marginTop: 6, fontSize: 12, fontWeight: '600' },
   empty: { paddingVertical: 16, fontSize: 13 },
   disabled: { opacity: 0.38 },

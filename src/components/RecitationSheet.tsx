@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { File } from 'expo-file-system';
 import { MIC_ACCESS_DENIED, MIC_ACCESS_INTERRUPTED } from '../platform/microphoneConsent';
 import { AppState, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -46,8 +46,10 @@ import {
   stopCleanSpeech,
 } from '../platform/ttsEngine';
 import { useAppStore } from '../state/useAppStore';
+import { getAppPalette, type AppSurfacePalette } from '../theme/tokens';
 import { ChevronIcon, LockIcon, MicIcon, SoundWaveIcon } from './Icons';
 import { SheetModal } from './ScreenShell';
+import { useAppTheme } from './useAppTheme';
 
 type Props = {
   paragraphs: readonly string[];
@@ -117,7 +119,7 @@ export function RecitationSheet({
   fromSearch,
   fromCurrentPage,
   initialMessage,
-  night = false,
+  night,
   localOnly,
   canUnlockBook = false,
   onUnlockSection,
@@ -128,7 +130,16 @@ export function RecitationSheet({
   onConnect,
   onClose,
 }: Props) {
-  const s = night ? nightStyles : dayStyles;
+  const { isDark: globalDark } = useAppTheme();
+  const effectiveDark = night ?? globalDark;
+  const palette = useMemo(
+    () => getAppPalette(effectiveDark ? 'obsidian' : 'dawn'),
+    [effectiveDark]
+  );
+  const s = useMemo(
+    () => createStyles(palette, effectiveDark),
+    [palette, effectiveDark]
+  );
   const voice = useAppStore(
     s =>
       s.voicePreferences.geminiLiveVoiceId?.trim() ||
@@ -570,7 +581,7 @@ export function RecitationSheet({
     idle: clip ? '重新录制' : '开始跟读', sample: '开始跟读', replay: '重新录制', feedback: '正在分析',
   }[state];
   return (
-    <SheetModal visible nightMode={night} title="朗读与跟读" onClose={onClose} maxHeightRatio={0.92}>
+    <SheetModal visible nightMode={effectiveDark} title="朗读与跟读" onClose={onClose} maxHeightRatio={0.92}>
       <View style={s.wrap}>
         <View style={s.segment}>
           {['听书', '跟读录音'].map((name, i) => {
@@ -578,7 +589,7 @@ export function RecitationSheet({
             return <Pressable key={name} accessibilityRole="tab" accessibilityState={{selected}}
               disabled={!canSwitch} onPress={() => { stop(); setState('idle'); setPractice(!!i); setMessage(''); }}
               style={[s.tab, selected && s.selected]}>
-              <Text style={[s.bold, selected && {color:night ? '#A5F7D6' : '#105F49'}]}>{name}</Text>
+              <Text style={[s.bold, selected && s.boldActive]}>{name}</Text>
             </Pressable>;
           })}
         </View>
@@ -586,12 +597,12 @@ export function RecitationSheet({
           <View style={s.row}>
             <Pressable accessibilityRole="button" accessibilityLabel="上一段" onPress={() => step(-1)}
               disabled={!canSwitch || !index} style={[s.step, (!canSwitch || !index) && s.muted]}>
-              <View style={{ transform: [{ rotate: '180deg' }] }}><ChevronIcon size={18} color={night ? "#97E7C6" : "#145B49"} /></View>
+              <View style={{ transform: [{ rotate: '180deg' }] }}><ChevronIcon size={18} color={palette.pine} /></View>
             </Pressable>
             <Text style={s.meta}>{index === startAt && fromSearch ? '搜索定位 · ' : index === startAt && fromCurrentPage ? '当前页 · ' : index > 0 && index === startAt ? '上次读到 · ' : ''}第 {index + 1} 段  /  共 {paragraphs.length} 段</Text>
             <Pressable accessibilityRole="button" accessibilityLabel="下一段" onPress={() => step(1)}
               disabled={!canSwitch || index === paragraphs.length - 1} style={[s.step, (!canSwitch || index === paragraphs.length - 1) && s.muted]}>
-              <ChevronIcon size={18} color={night ? "#97E7C6" : "#145B49"} />
+              <ChevronIcon size={18} color={palette.pine} />
             </Pressable>
           </View>
           {practice && excerpt ? <Text style={s.note}>跟读短句 · {OPENAI_PRONUNCIATION_MAX_DURATION_SECONDS} 秒内</Text> : null}
@@ -672,7 +683,7 @@ export function RecitationSheet({
           </View>
           {localOnly ? <>
             <View style={s.line}>
-              <LockIcon size={15} color={night ? "#9EDBC7" : "#316954"} />
+              <LockIcon size={15} color={palette.pine} />
               <Text style={s.note}>本节当前为仅本机保护。允许在线后即可用 AI 语音模型朗读，或直接使用设备离线朗读。</Text>
             </View>
             {onUnlockSection ? (
@@ -762,9 +773,9 @@ export function RecitationSheet({
             </Pressable>
           </View>
           <Pressable accessibilityRole="button" accessibilityLabel={recordLabel} disabled={busy && state !== 'record'}
-            onPress={() => void record()} style={[s.main, state === 'record' && { backgroundColor: '#B33B28' },
+            onPress={() => void record()} style={[s.main, state === 'record' && s.mainRecording,
               busy && state !== 'record' && s.muted]}>
-            <MicIcon size={20} color="white" />
+            <MicIcon size={20} color="#FFFFFF" />
             <Text style={s.white}>{recordLabel}{state === 'record' ? '   ' + labelTime(elapsed) : ''}</Text>
           </Pressable>
           {excerpt && clip && state !== 'record' ? <View style={s.monitor}>
@@ -802,21 +813,27 @@ export function RecitationSheet({
             </View>
             {level !== null && <View style={s.bars} accessible accessibilityLabel="麦克风输入音量">
               {Array.from({length: 18}, (_, i) => <View key={i} style={[s.bar,
-                i < level && { backgroundColor: i >= 16 ? '#E68A49' : night ? '#7ADDB9' : '#12745B' }]}/>)}
+                i < level && { backgroundColor: i >= 16 ? palette.warm : palette.pine }]}/>)}
             </View>}
             {measured.current && !heard.current && elapsed >= 3 &&
               <Text accessibilityLiveRegion="polite" style={s.note}>声音很轻，试试靠近麦克风。</Text>}
-          </View> : <Pressable disabled={busy} accessibilityRole="button" accessibilityLabel="用这段练实时朗读"
+          </View> : <Pressable
+            {...(Platform.OS === 'web'
+              ? ({ dataSet: { cardLift: '1' } } as object)
+              : null)}
+            disabled={busy}
+            accessibilityRole="button"
+            accessibilityLabel="用这段练实时朗读"
             style={({pressed}) => [s.live, (pressed || busy) && s.muted]} onPress={() => {
               reset();
               onRecite(text, index);
             }}>
-            <SoundWaveIcon size={21} color={night ? "#FFBD88" : "#9B491D"} />
+            <SoundWaveIcon size={21} color={effectiveDark ? '#FFAE78' : palette.warmDeep} />
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={s.teacher}>和晴语逐句练朗读</Text>
               <Text style={s.note}>去通话页准备这段原文，不上传跟读录音</Text>
             </View>
-            <ChevronIcon size={16} color={night ? "#FFBD88" : "#9B491D"} />
+            <ChevronIcon size={16} color={effectiveDark ? '#FFAE78' : palette.warmDeep} />
           </Pressable>}
           <Text style={s.note}>
             {excerpt
@@ -825,7 +842,7 @@ export function RecitationSheet({
           </Text>
         </>}
         {message === LOCAL_VOICE_MISSING
-          ? <LocalVoiceHelp night={night}
+          ? <LocalVoiceHelp night={effectiveDark}
               onVisit={away => { visitingVoiceSettings.current = away; }}
               onRetry={() => void checkOffline(false)}
             />
@@ -840,68 +857,171 @@ export function RecitationSheet({
   );
 }
 
-const makeStyles = (night: boolean) => StyleSheet.create({
-  wrap: { gap: 12, paddingBottom: 6 },
-  line: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 8, justifyContent: 'space-between' },
-  segment: { flexDirection: 'row', gap: 4, padding: 4, borderRadius: 18, backgroundColor: night ? '#26342F' : '#EBF0EB' },
-  tab: { flex: 1, borderRadius: 15, alignItems: 'center', justifyContent: 'center', minHeight: 42 },
-  selected: { backgroundColor: night ? '#3A5048' : '#FFF' },
-  engineBar: { flexDirection: 'row', alignItems: 'stretch', gap: 6 },
-  engineGroup: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    gap: 5,
-    padding: 3,
-    borderRadius: 15,
-    backgroundColor: night ? '#23302B' : '#EEF2EE',
-  },
-  engineDivider: {
-    width: 1,
-    marginVertical: 8,
-    backgroundColor: night ? 'rgba(255,255,255,0.10)' : 'rgba(20,91,73,0.12)',
-  },
-  engineCard: {
-    flex: 1,
-    minWidth: 0,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: 'transparent',
-    backgroundColor: 'transparent',
-    paddingHorizontal: 4,
-    paddingVertical: 7,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 1,
-  },
-  engineCardActive: {
-    borderColor: night ? '#6AD8AE' : '#136D56',
-    backgroundColor: night ? '#28453B' : '#FFFFFF',
-  },
-  engineTitle: { fontSize: 12, fontWeight: '700', color: night ? '#C9D6CF' : '#435750' },
-  engineTitleActive: { color: night ? '#A5F7D6' : '#0F5C48' },
-  engineSub: { fontSize: 10, color: night ? '#94ABA0' : '#6A7E76' },
-  bold: { fontSize: 15, fontWeight: '700', color: night ? '#C5D1C9' : '#54665F' },
-  quote: { gap: 6, backgroundColor: night ? '#302E27' : '#FBF3E7', borderRadius: 20, padding: 14, paddingTop: 9, paddingBottom: 18 },
-  step: { width: 42, height: 42, borderRadius: 24, backgroundColor: night ? '#41433B' : '#FFFDF9', alignItems: 'center', justifyContent: 'center' },
-  read: { fontSize: 18, lineHeight: 31, color: night ? '#F2EEE6' : '#2D352E', paddingHorizontal: 4, fontWeight: '500' },
-  main: { minHeight: 54, paddingHorizontal: 10, flexDirection: 'row', gap: 8, backgroundColor: night ? '#176B56' : '#10624E', borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
-  monitor: { minHeight: 72, gap: 8, backgroundColor: night ? '#26362F' : '#F0F6F3', paddingHorizontal: 15, paddingVertical: 13, borderRadius: 18 },
-  feedback: { gap: 8 },
-  bars: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  bar: { flex: 1, height: 12, borderRadius: 3, backgroundColor: night ? '#40544C' : '#CFDED5' },
-  live: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 18, backgroundColor: night ? '#3B2E24' : '#FFF0DC', paddingHorizontal: 15, paddingVertical: 12 },
-  teacher: { color: night ? '#FFBD88' : '#843E1B', fontSize: 15, fontWeight: '700' },
-  light: { minHeight: 48, backgroundColor: night ? '#29443A' : '#E5F0EA', borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
-  half: { flex: 1 },
-  green: { fontSize: 14, color: night ? '#9CE6CA' : '#115C49', fontWeight: '700' },
-  white: { fontSize: 16, fontWeight: '800', color: 'white' },
-  muted: { opacity: 0.42 },
-  note: { color: night ? '#BACCC3' : '#566D65', lineHeight: 20, fontSize: 13, flexShrink: 1 },
-  meta: { color: night ? '#EFC296' : '#795336', fontSize: 13, fontWeight: '700', flexShrink: 1, textAlign: 'center' },
-  error: { color: night ? '#FFAA96' : '#AC371E', fontSize: 14, lineHeight: 21 },
-});
+function createStyles(palette: AppSurfacePalette, isDark: boolean) {
+  const primarySolidBg = isDark ? '#18755A' : palette.pine;
+  const webCardShadow =
+    Platform.OS === 'web'
+      ? ({
+          boxShadow: isDark
+            ? '0 10px 26px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+            : '0 4px 16px rgba(25, 74, 59, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.86)',
+        } as object)
+      : null;
 
-const dayStyles = makeStyles(false);
-const nightStyles = makeStyles(true);
+  return StyleSheet.create({
+    wrap: { gap: 12, paddingBottom: 8 },
+    line: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    row: { flexDirection: 'row', alignItems: 'center', gap: 8, justifyContent: 'space-between' },
+    segment: {
+      flexDirection: 'row',
+      gap: 4,
+      padding: 4,
+      borderRadius: 18,
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+    },
+    tab: { flex: 1, borderRadius: 14, alignItems: 'center', justifyContent: 'center', minHeight: 44 },
+    selected: {
+      backgroundColor: palette.surfaceTranslucent,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      ...webCardShadow,
+    },
+    engineBar: { flexDirection: 'row', alignItems: 'stretch', gap: 8 },
+    engineGroup: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: 'row',
+      gap: 4,
+      padding: 4,
+      borderRadius: 16,
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+    },
+    engineDivider: {
+      width: 1,
+      marginVertical: 8,
+      backgroundColor: palette.hairlineStrong,
+    },
+    engineCard: {
+      flex: 1,
+      minWidth: 0,
+      minHeight: 44,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: 'transparent',
+      backgroundColor: 'transparent',
+      paddingHorizontal: 4,
+      paddingVertical: 6,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 2,
+    },
+    engineCardActive: {
+      borderColor: palette.pineBorder,
+      backgroundColor: isDark ? palette.pineSoft : palette.surface,
+      ...webCardShadow,
+    },
+    engineTitle: { fontSize: 12, fontWeight: '700', color: palette.muted },
+    engineTitleActive: { color: palette.pine },
+    engineSub: { fontSize: 12, color: palette.subtle },
+    bold: { fontSize: 15, fontWeight: '700', color: palette.muted },
+    boldActive: { color: palette.pine },
+    quote: {
+      gap: 8,
+      backgroundColor: palette.surfaceTranslucent,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 20,
+      padding: 16,
+      paddingTop: 12,
+      paddingBottom: 16,
+      ...webCardShadow,
+    },
+    step: {
+      width: 44,
+      height: 44,
+      borderRadius: 22,
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    read: { fontSize: 18, lineHeight: 31, color: palette.ink, paddingHorizontal: 4, fontWeight: '500' },
+    main: {
+      minHeight: 52,
+      paddingHorizontal: 16,
+      flexDirection: 'row',
+      gap: 8,
+      backgroundColor: primarySolidBg,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      borderRadius: 26,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    mainRecording: {
+      backgroundColor: isDark ? '#C24234' : '#B33B28',
+      borderColor: isDark ? 'rgba(255, 154, 133, 0.36)' : 'rgba(179, 59, 40, 0.35)',
+    },
+    monitor: {
+      minHeight: 72,
+      gap: 8,
+      backgroundColor: palette.surfaceTranslucent,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      paddingHorizontal: 16,
+      paddingVertical: 12,
+      borderRadius: 18,
+      ...webCardShadow,
+    },
+    feedback: { gap: 8 },
+    bars: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+    bar: {
+      flex: 1,
+      height: 12,
+      borderRadius: 3,
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.14)' : '#CFDED5',
+    },
+    live: {
+      minHeight: 60,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      borderRadius: 18,
+      backgroundColor: palette.warmSoft,
+      borderWidth: 1,
+      borderColor: palette.warmBorder,
+      paddingHorizontal: 16,
+      paddingVertical: 12,
+      ...webCardShadow,
+    },
+    teacher: { color: isDark ? '#FFAE78' : palette.warmDeep, fontSize: 15, fontWeight: '700' },
+    light: {
+      minHeight: 48,
+      paddingHorizontal: 16,
+      backgroundColor: palette.pineSoft,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      borderRadius: 24,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    half: { flex: 1 },
+    green: { fontSize: 14, color: palette.pine, fontWeight: '700' },
+    white: { fontSize: 16, fontWeight: '800', color: '#FFFFFF' },
+    muted: { opacity: 0.42 },
+    note: { color: palette.muted, lineHeight: 20, fontSize: 13, flexShrink: 1 },
+    meta: {
+      color: isDark ? '#F0C493' : '#795336',
+      fontSize: 13,
+      fontWeight: '700',
+      flexShrink: 1,
+      textAlign: 'center',
+    },
+    error: { color: isDark ? '#FF9A85' : '#AC371E', fontSize: 14, lineHeight: 21 },
+  });
+}

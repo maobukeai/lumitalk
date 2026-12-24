@@ -15,7 +15,7 @@ import type {
   RoleplayReview,
   VoiceTranscriptEntry,
 } from '../domain/types';
-import { colors, radius, typography } from '../theme/tokens';
+import { radius, typography, type AppSurfacePalette } from '../theme/tokens';
 import { MicIcon, SoundWaveIcon, SparkIcon, SunIcon } from './Icons';
 import {
   Badge,
@@ -24,6 +24,7 @@ import {
   PaperCard,
   SecondaryButton,
 } from './ScreenShell';
+import { useAppTheme } from './useAppTheme';
 
 export type RecommendedKnowledgePreview = Pick<
   KnowledgeItem,
@@ -106,16 +107,17 @@ function MiniAudioWave({
   active: boolean;
   tone: 'sage' | 'warm';
 }): React.JSX.Element {
-  const activePrimary = tone === 'warm' ? '#D96426' : '#2D7050';
-  const activeSecondary = tone === 'warm' ? '#F09A59' : '#58A37D';
-  const idleColor = tone === 'warm' ? '#E5BE9E' : '#B7CFBE';
+  const { palette, isDark } = useAppTheme();
+  const activePrimary = tone === 'warm' ? (isDark ? palette.warm : '#D96426') : (isDark ? palette.pine : '#2D7050');
+  const activeSecondary = tone === 'warm' ? '#F09A59' : (isDark ? '#6FF2C1' : '#58A37D');
+  const idleColor = tone === 'warm' ? (isDark ? 'rgba(255, 138, 76, 0.40)' : '#E5BE9E') : (isDark ? 'rgba(76, 224, 168, 0.36)' : '#B7CFBE');
   return (
-    <View style={styles.miniWaveRow} pointerEvents="none">
+    <View style={miniWaveStyles.miniWaveRow} pointerEvents="none">
       {MINI_WAVE_HEIGHTS.map((height, idx) => (
         <View
           key={`mw-${idx}`}
           style={[
-            styles.miniWaveBar,
+            miniWaveStyles.miniWaveBar,
             {
               height,
               backgroundColor: active
@@ -222,6 +224,8 @@ export function ReviewCard({
   restartLabel = '再来一轮新对练',
   style,
 }: ReviewCardProps): React.JSX.Element {
+  const { palette, isDark } = useAppTheme();
+  const styles = useMemo(() => createStyles(palette, isDark), [palette, isDark]);
   const {
     scores,
     highlights,
@@ -306,7 +310,7 @@ export function ReviewCard({
               <Badge
                 label="AI 模型生成"
                 tone="warm"
-                icon={<SparkIcon size={12} color={colors.brand.primaryDeep} />}
+                icon={<SparkIcon size={12} color={isDark ? palette.warm : palette.warmDeep} />}
               />
             ) : isOfflineRule ? (
               <Badge label="历史本地记录" tone="neutral" />
@@ -470,7 +474,9 @@ export function ReviewCard({
                             color={
                               isPlayingDemo
                                 ? '#FFFFFF'
-                                : colors.brand.primaryDeep
+                                : isDark
+                                  ? palette.warm
+                                  : palette.warmDeep
                             }
                           />
                           <Text
@@ -503,7 +509,7 @@ export function ReviewCard({
             <Badge
               label={isAiGenerated ? 'AI 课后知识补强' : '课后知识补强推荐'}
               tone="warm"
-              icon={<SparkIcon size={13} color={colors.brand.primaryDeep} />}
+              icon={<SparkIcon size={13} color={isDark ? palette.warm : palette.warmDeep} />}
             />
             <MasteryBadge mastery={recommendedKnowledge.mastery} />
           </View>
@@ -750,421 +756,7 @@ export function ReviewCard({
   );
 }
 
-const styles = StyleSheet.create({
-  btnPressed: {
-    opacity: 0.82,
-    transform: [{ scale: 0.98 }],
-  },
-  metaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginBottom: 8,
-  },
-  metaBadges: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  xpSummary: {
-    fontSize: 12,
-    color: colors.text.secondary,
-    fontVariant: ['tabular-nums'],
-  },
-  fallbackStrip: {
-    backgroundColor: colors.bg.subtle,
-    borderWidth: 1,
-    borderColor: colors.border.subtle,
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    marginBottom: 10,
-  },
-  fallbackText: {
-    fontSize: 12,
-    lineHeight: 17,
-    color: colors.text.secondary,
-  },
-  scoreGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-    marginTop: 6,
-    marginBottom: 16,
-  },
-  scoreBox: {
-    flexBasis: '47%',
-    flexGrow: 1,
-    backgroundColor: colors.bg.canvas,
-    borderWidth: 1,
-    borderColor: colors.border.subtle,
-    borderRadius: 14,
-    padding: 12,
-  },
-  scoreName: {
-    fontSize: 12,
-    color: colors.text.secondary,
-  },
-  scoreNumRow: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    marginTop: 3,
-  },
-  scoreNum: {
-    fontSize: 21,
-    fontWeight: '700',
-    color: colors.text.primary,
-    fontVariant: ['tabular-nums'],
-  },
-  scoreNumAccent: {
-    color: colors.brand.primaryDeep,
-  },
-  scoreMax: {
-    fontSize: 12,
-    color: colors.text.secondary,
-  },
-  prosodyStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.bg.canvas,
-    borderWidth: 1,
-    borderColor: colors.border.subtle,
-    borderRadius: 14,
-    paddingVertical: 10,
-    paddingHorizontal: 8,
-    marginBottom: 16,
-  },
-  prosodyCell: {
-    flex: 1,
-    alignItems: 'center',
-    paddingHorizontal: 4,
-  },
-  prosodyDivider: {
-    width: 1,
-    height: 24,
-    backgroundColor: colors.border.subtle,
-  },
-  prosodyLabel: {
-    fontSize: 11,
-    color: colors.text.secondary,
-  },
-  prosodyVal: {
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: colors.text.primary,
-    marginTop: 2,
-    fontVariant: ['tabular-nums'],
-  },
-  prosodyValSage: {
-    color: '#2D7050',
-  },
-  typedOnlyProsodyStrip: {
-    backgroundColor: colors.bg.subtle,
-    borderWidth: 1,
-    borderColor: colors.border.subtle,
-    borderRadius: 12,
-    paddingVertical: 9,
-    paddingHorizontal: 12,
-    marginBottom: 16,
-    alignItems: 'center',
-  },
-  typedOnlyProsodyText: {
-    fontSize: 12,
-    color: colors.text.secondary,
-    textAlign: 'center',
-  },
-  sectionBlock: {
-    marginTop: 2,
-  },
-  sectionSpaced: {
-    marginTop: 14,
-  },
-  sectionLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.text.secondary,
-    letterSpacing: 0.4,
-    marginBottom: 6,
-  },
-  bulletList: {
-    gap: 5,
-  },
-  bulletRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 6,
-  },
-  bulletDot: {
-    fontSize: 13.5,
-    lineHeight: 21,
-    color: colors.brand.primary,
-    fontWeight: '700',
-  },
-  sectionValue: {
-    flex: 1,
-    fontSize: 13.5,
-    color: colors.text.primary,
-    lineHeight: 21,
-  },
-  rewriteCard: {
-    backgroundColor: colors.bg.canvas,
-    borderWidth: 1,
-    borderColor: colors.border.subtle,
-    borderRadius: 14,
-    padding: 13,
-    marginTop: 8,
-    gap: 9,
-  },
-  rewriteFieldBlock: {
-    gap: 4,
-  },
-  rewriteHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  rewriteTagMuted: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: colors.text.secondary,
-  },
-  rewriteTagWarm: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: colors.brand.primaryDeep,
-  },
-  rewriteAudioPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-  },
-  rewriteAudioPillSage: {
-    backgroundColor: '#EFF7F2',
-    borderColor: 'rgba(57, 118, 88, 0.28)',
-  },
-  rewriteAudioPillSageActive: {
-    backgroundColor: '#397658',
-    borderColor: '#2D7050',
-  },
-  rewriteAudioPillWarm: {
-    backgroundColor: colors.brand.primarySoft,
-    borderColor: 'rgba(232, 131, 58, 0.34)',
-  },
-  rewriteAudioPillWarmActive: {
-    backgroundColor: '#E8732A',
-    borderColor: '#D0601C',
-  },
-  rewriteAudioPillText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-  },
-  rewriteAudioPillTextSage: {
-    color: '#2D7050',
-  },
-  rewriteAudioPillTextWarm: {
-    color: colors.brand.primaryDeep,
-  },
-  rewriteAudioPillTextActive: {
-    color: '#FFFFFF',
-  },
-  rewriteOld: {
-    fontSize: 13,
-    lineHeight: 20,
-    color: colors.text.secondary,
-    textDecorationLine: 'line-through',
-  },
-  rewriteNew: {
-    fontSize: 13.5,
-    lineHeight: 21,
-    color: colors.text.primary,
-    fontWeight: '500',
-  },
-  rewriteReason: {
-    fontSize: 12,
-    lineHeight: 18,
-    color: '#2D7050',
-  },
-  reinforceCard: {
-    borderRadius: radius.cardLarge,
-  },
-  reinforceTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: colors.text.primary,
-    lineHeight: 23,
-  },
-  reinforceReason: {
-    fontSize: 12.5,
-    color: colors.text.secondary,
-    lineHeight: 19,
-    marginTop: 4,
-  },
-  reinforceActions: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 12,
-  },
-  // ---- 本场全程语音回放时间线 ----
-  replaySectionCard: {
-    backgroundColor: '#FFFDF8',
-    gap: 12,
-  },
-  replayHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: 10,
-  },
-  replayHeaderCopy: {
-    flex: 1,
-    minWidth: 160,
-    gap: 2,
-  },
-  replaySectionTitle: {
-    fontFamily: typography.fontFamily.serif,
-    fontSize: 16,
-    fontWeight: '600',
-    color: colors.text.primary,
-  },
-  replaySectionSub: {
-    fontSize: 12,
-    color: colors.text.secondary,
-    fontVariant: ['tabular-nums'],
-  },
-  fullReplayBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 13,
-    paddingVertical: 8,
-    borderRadius: radius.pill,
-    backgroundColor: '#E8732A',
-    flexShrink: 0,
-  },
-  fullReplayBtnActive: {
-    backgroundColor: '#C44D36',
-  },
-  fullReplayBtnText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
-  replayTimelineList: {
-    gap: 4,
-  },
-  replayTurnRow: {
-    paddingVertical: 10,
-    paddingHorizontal: 10,
-    borderRadius: 12,
-    gap: 6,
-  },
-  replayTurnRowBorder: {
-    borderTopWidth: 1,
-    borderTopColor: colors.border.subtle,
-  },
-  replayTurnRowActive: {
-    backgroundColor: '#FFF5E8',
-    borderWidth: 1,
-    borderColor: 'rgba(232, 131, 58, 0.45)',
-    borderTopColor: 'rgba(232, 131, 58, 0.45)',
-  },
-  replayTurnHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  replayTurnSpeakerWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  replayTurnSpeaker: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: '#B35218',
-  },
-  replayTurnSpeakerUser: {
-    color: '#397658',
-  },
-  replayTurnIndex: {
-    fontSize: 11,
-    color: colors.text.muted,
-    fontVariant: ['tabular-nums'],
-  },
-  playingNowPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 2.5,
-    borderRadius: radius.pill,
-    backgroundColor: colors.brand.primarySoft,
-  },
-  playingNowText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#B35218',
-  },
-  replayTurnText: {
-    fontSize: 13.5,
-    lineHeight: 20.5,
-    color: colors.text.primary,
-    paddingLeft: 18,
-  },
-  turnAudioBar: {
-    marginLeft: 18,
-    alignSelf: 'flex-start',
-    maxWidth: '92%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-  },
-  turnAudioBarSage: {
-    backgroundColor: '#F2F7F3',
-    borderColor: 'rgba(57, 118, 88, 0.24)',
-  },
-  turnAudioBarSageActive: {
-    backgroundColor: '#E3F2E8',
-    borderColor: '#397658',
-  },
-  turnAudioBarWarm: {
-    backgroundColor: '#FFF5EA',
-    borderColor: 'rgba(232, 131, 58, 0.28)',
-  },
-  turnAudioBarWarmActive: {
-    backgroundColor: '#FDE8D4',
-    borderColor: '#E8833A',
-  },
-  turnPlayCircle: {
-    width: 21,
-    height: 21,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  turnPlayCircleSage: {
-    backgroundColor: '#397658',
-  },
-  turnPlayCircleWarm: {
-    backgroundColor: '#E8732A',
-  },
+const miniWaveStyles = StyleSheet.create({
   miniWaveRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1175,64 +767,488 @@ const styles = StyleSheet.create({
     width: 2,
     borderRadius: 1.5,
   },
-  turnAudioLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    fontVariant: ['tabular-nums'],
-    flexShrink: 1,
-  },
-  turnAudioLabelSage: {
-    color: '#2D6147',
-  },
-  turnAudioLabelWarm: {
-    color: '#A54A14',
-  },
-  turnTtsPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: radius.pill,
-    backgroundColor: colors.brand.primarySoft,
-    flexShrink: 0,
-  },
-  turnTtsPillActive: {
-    backgroundColor: '#E8732A',
-  },
-  turnTtsPillInline: {
-    alignSelf: 'flex-start',
-    marginLeft: 18,
-  },
-  turnTtsPillText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: '#B35218',
-  },
-  turnTtsPillTextActive: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: '#FFFFFF',
-  },
-  replayCoachingTipBox: {
-    marginLeft: 18,
-    marginTop: 2,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-    backgroundColor: colors.brand.accentSoft,
-    borderLeftWidth: 3,
-    borderLeftColor: '#397658',
-    gap: 2,
-  },
-  replayCoachingTipLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#2D7050',
-  },
-  replayCoachingTipText: {
-    fontSize: 12,
-    lineHeight: 18,
-    color: '#2D5942',
-  },
 });
+
+function createStyles(palette: AppSurfacePalette, isDark: boolean) {
+  const warmAccent = isDark ? palette.warm : palette.warmDeep;
+  const pineAccent = isDark ? palette.pine : '#2D7050';
+  return StyleSheet.create({
+    btnPressed: {
+      opacity: 0.82,
+      transform: [{ scale: 0.98 }],
+    },
+    metaRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      flexWrap: 'wrap',
+      gap: 8,
+      marginBottom: 8,
+    },
+    metaBadges: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: 6,
+    },
+    xpSummary: {
+      fontSize: 12,
+      color: palette.muted,
+      fontVariant: ['tabular-nums'],
+    },
+    fallbackStrip: {
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 12,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      marginBottom: 12,
+    },
+    fallbackText: {
+      fontSize: 12,
+      lineHeight: 18,
+      color: palette.muted,
+    },
+    scoreGrid: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 10,
+      marginTop: 6,
+      marginBottom: 16,
+    },
+    scoreBox: {
+      flexBasis: '47%',
+      flexGrow: 1,
+      backgroundColor: isDark ? palette.surfaceSubtle : palette.canvas,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 14,
+      padding: 12,
+    },
+    scoreName: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    scoreNumRow: {
+      flexDirection: 'row',
+      alignItems: 'baseline',
+      marginTop: 4,
+    },
+    scoreNum: {
+      fontSize: 21,
+      fontWeight: '700',
+      color: palette.ink,
+      fontVariant: ['tabular-nums'],
+    },
+    scoreNumAccent: {
+      color: warmAccent,
+    },
+    scoreMax: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    prosodyStrip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: isDark ? palette.surfaceSubtle : palette.canvas,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 14,
+      paddingVertical: 12,
+      paddingHorizontal: 8,
+      marginBottom: 16,
+    },
+    prosodyCell: {
+      flex: 1,
+      alignItems: 'center',
+      paddingHorizontal: 4,
+    },
+    prosodyDivider: {
+      width: 1,
+      height: 24,
+      backgroundColor: palette.hairline,
+    },
+    prosodyLabel: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    prosodyVal: {
+      fontSize: 13.5,
+      fontWeight: '600',
+      color: palette.ink,
+      marginTop: 2,
+      fontVariant: ['tabular-nums'],
+    },
+    prosodyValSage: {
+      color: pineAccent,
+    },
+    typedOnlyProsodyStrip: {
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 12,
+      paddingVertical: 10,
+      paddingHorizontal: 12,
+      marginBottom: 16,
+      alignItems: 'center',
+    },
+    typedOnlyProsodyText: {
+      fontSize: 12,
+      color: palette.muted,
+      textAlign: 'center',
+    },
+    sectionBlock: {
+      marginTop: 2,
+    },
+    sectionSpaced: {
+      marginTop: 16,
+    },
+    sectionLabel: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.muted,
+      letterSpacing: 0.4,
+      marginBottom: 6,
+    },
+    bulletList: {
+      gap: 6,
+    },
+    bulletRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 6,
+    },
+    bulletDot: {
+      fontSize: 14,
+      lineHeight: 22,
+      color: palette.warm,
+      fontWeight: '700',
+    },
+    sectionValue: {
+      flex: 1,
+      fontSize: 13.5,
+      color: palette.ink,
+      lineHeight: 21,
+    },
+    rewriteCard: {
+      backgroundColor: isDark ? palette.surfaceSubtle : palette.canvas,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 14,
+      padding: 14,
+      marginTop: 8,
+      gap: 10,
+    },
+    rewriteFieldBlock: {
+      gap: 4,
+    },
+    rewriteHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      flexWrap: 'wrap',
+      gap: 6,
+    },
+    rewriteTagMuted: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    rewriteTagWarm: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: warmAccent,
+    },
+    rewriteAudioPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      minHeight: 32,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: radius.pill,
+      borderWidth: 1,
+    },
+    rewriteAudioPillSage: {
+      backgroundColor: palette.pineSoft,
+      borderColor: palette.pineBorder,
+    },
+    rewriteAudioPillSageActive: {
+      backgroundColor: isDark ? '#18755A' : '#397658',
+      borderColor: palette.pineBorder,
+    },
+    rewriteAudioPillWarm: {
+      backgroundColor: palette.warmSoft,
+      borderColor: palette.warmBorder,
+    },
+    rewriteAudioPillWarmActive: {
+      backgroundColor: isDark ? palette.warmDeep : '#E8732A',
+      borderColor: palette.warmBorder,
+    },
+    rewriteAudioPillText: {
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    rewriteAudioPillTextSage: {
+      color: pineAccent,
+    },
+    rewriteAudioPillTextWarm: {
+      color: warmAccent,
+    },
+    rewriteAudioPillTextActive: {
+      color: '#FFFFFF',
+    },
+    rewriteOld: {
+      fontSize: 13,
+      lineHeight: 20,
+      color: palette.muted,
+      textDecorationLine: 'line-through',
+    },
+    rewriteNew: {
+      fontSize: 13.5,
+      lineHeight: 21,
+      color: palette.ink,
+      fontWeight: '500',
+    },
+    rewriteReason: {
+      fontSize: 12,
+      lineHeight: 18,
+      color: pineAccent,
+    },
+    reinforceCard: {
+      borderRadius: radius.cardLarge,
+    },
+    reinforceTitle: {
+      fontSize: 16,
+      fontWeight: '700',
+      color: palette.ink,
+      lineHeight: 23,
+    },
+    reinforceReason: {
+      fontSize: 12.5,
+      color: palette.muted,
+      lineHeight: 19,
+      marginTop: 4,
+    },
+    reinforceActions: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+      marginTop: 12,
+    },
+    replaySectionCard: {
+      backgroundColor: isDark ? palette.surfaceTranslucent : '#FFFDF8',
+      gap: 12,
+    },
+    replayHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      flexWrap: 'wrap',
+      gap: 10,
+    },
+    replayHeaderCopy: {
+      flex: 1,
+      minWidth: 160,
+      gap: 2,
+    },
+    replaySectionTitle: {
+      fontFamily: typography.fontFamily.serif,
+      fontSize: 16,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    replaySectionSub: {
+      fontSize: 12,
+      color: palette.muted,
+      fontVariant: ['tabular-nums'],
+    },
+    fullReplayBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      minHeight: 40,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: radius.pill,
+      backgroundColor: isDark ? palette.warm : '#E8732A',
+      flexShrink: 0,
+    },
+    fullReplayBtnActive: {
+      backgroundColor: '#C44D36',
+    },
+    fullReplayBtnText: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: '#FFFFFF',
+    },
+    replayTimelineList: {
+      gap: 4,
+    },
+    replayTurnRow: {
+      paddingVertical: 10,
+      paddingHorizontal: 10,
+      borderRadius: 12,
+      gap: 6,
+    },
+    replayTurnRowBorder: {
+      borderTopWidth: 1,
+      borderTopColor: palette.hairline,
+    },
+    replayTurnRowActive: {
+      backgroundColor: isDark ? palette.warmSoft : '#FFF5E8',
+      borderWidth: 1,
+      borderColor: palette.warmBorder,
+      borderTopColor: palette.warmBorder,
+    },
+    replayTurnHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    replayTurnSpeakerWrap: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    replayTurnSpeaker: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: warmAccent,
+    },
+    replayTurnSpeakerUser: {
+      color: pineAccent,
+    },
+    replayTurnIndex: {
+      fontSize: 12,
+      color: palette.subtle,
+      fontVariant: ['tabular-nums'],
+    },
+    playingNowPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: radius.pill,
+      backgroundColor: palette.warmSoft,
+    },
+    playingNowText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: warmAccent,
+    },
+    replayTurnText: {
+      fontSize: 13.5,
+      lineHeight: 21,
+      color: palette.ink,
+      paddingLeft: 18,
+    },
+    turnAudioBar: {
+      marginLeft: 18,
+      alignSelf: 'flex-start',
+      maxWidth: '92%',
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      minHeight: 36,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      borderWidth: 1,
+    },
+    turnAudioBarSage: {
+      backgroundColor: palette.pineSoft,
+      borderColor: palette.pineBorder,
+    },
+    turnAudioBarSageActive: {
+      backgroundColor: isDark ? 'rgba(76, 224, 168, 0.24)' : '#E3F2E8',
+      borderColor: palette.pine,
+    },
+    turnAudioBarWarm: {
+      backgroundColor: palette.warmSoft,
+      borderColor: palette.warmBorder,
+    },
+    turnAudioBarWarmActive: {
+      backgroundColor: isDark ? 'rgba(255, 138, 76, 0.26)' : '#FDE8D4',
+      borderColor: palette.warm,
+    },
+    turnPlayCircle: {
+      width: 22,
+      height: 22,
+      borderRadius: 11,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    turnPlayCircleSage: {
+      backgroundColor: isDark ? '#18755A' : '#397658',
+    },
+    turnPlayCircleWarm: {
+      backgroundColor: isDark ? palette.warm : '#E8732A',
+    },
+    turnAudioLabel: {
+      fontSize: 12,
+      fontWeight: '600',
+      fontVariant: ['tabular-nums'],
+      flexShrink: 1,
+    },
+    turnAudioLabelSage: {
+      color: pineAccent,
+    },
+    turnAudioLabelWarm: {
+      color: warmAccent,
+    },
+    turnTtsPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      minHeight: 32,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: radius.pill,
+      backgroundColor: palette.warmSoft,
+      flexShrink: 0,
+    },
+    turnTtsPillActive: {
+      backgroundColor: isDark ? palette.warm : '#E8732A',
+    },
+    turnTtsPillInline: {
+      alignSelf: 'flex-start',
+      marginLeft: 18,
+    },
+    turnTtsPillText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: warmAccent,
+    },
+    turnTtsPillTextActive: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: '#FFFFFF',
+    },
+    replayCoachingTipBox: {
+      marginLeft: 18,
+      marginTop: 2,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 10,
+      backgroundColor: palette.pineSoft,
+      borderLeftWidth: 3,
+      borderLeftColor: palette.pine,
+      gap: 2,
+    },
+    replayCoachingTipLabel: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: pineAccent,
+    },
+    replayCoachingTipText: {
+      fontSize: 12,
+      lineHeight: 18,
+      color: isDark ? palette.ink : '#2D5942',
+    },
+  });
+}

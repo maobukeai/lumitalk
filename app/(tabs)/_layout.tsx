@@ -53,7 +53,6 @@ interface TabNavItem {
 // 1A 朝霞书语 · Dawn Mist 统一色板（引用 src/theme/tokens.ts）
 const DAWN_BG = dawnPalette.canvas;
 const DAWN_INK = dawnPalette.ink;
-const DAWN_PINE = dawnPalette.pine;
 const DAWN_INDICATOR_DESKTOP = dawnPalette.pineIndicator;
 const DAWN_HAIRLINE = dawnPalette.hairline;
 const NAV_INACTIVE_COLOR = dawnPalette.navInactive;
@@ -197,14 +196,14 @@ function WideTopHeader(): React.JSX.Element {
             {
               width: slotWidth * TAB_ITEMS.length + 8,
               backgroundColor: palette.glassPillBg,
-              borderColor: palette.hairline,
+              borderColor: isDark ? palette.hairlineStrong : palette.hairline,
             },
             Platform.OS === 'web'
               ? ({
                   backdropFilter: 'blur(24px) saturate(190%)',
                   WebkitBackdropFilter: 'blur(24px) saturate(190%)',
                   boxShadow: isDark
-                    ? '0 8px 28px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.18)'
+                    ? '0 8px 28px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.20)'
                     : '0 6px 20px rgba(24, 36, 30, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.92)',
                 } as Record<string, unknown>)
               : null,
@@ -223,12 +222,14 @@ function WideTopHeader(): React.JSX.Element {
               {
                 width: slotWidth,
                 backgroundColor: palette.pineIndicator,
+                borderColor: isDark ? palette.pineBorder : 'rgba(25, 94, 71, 0.12)',
                 transform: [{ translateX: indicatorX }],
               },
-              isDark && Platform.OS === 'web'
+              Platform.OS === 'web'
                 ? ({
-                    boxShadow:
-                      '0 0 18px rgba(76, 224, 168, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.22)',
+                    boxShadow: isDark
+                      ? '0 0 18px rgba(76, 224, 168, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.24)'
+                      : '0 2px 8px rgba(25, 94, 71, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.86)',
                   } as Record<string, unknown>)
                 : null,
             ]}
@@ -257,8 +258,8 @@ function WideTopHeader(): React.JSX.Element {
                 <Text
                   style={[
                     styles.topNavLabel,
-                    { color: isActive ? palette.pine : palette.navInactive },
                     isActive && styles.topNavLabelActive,
+                    { color: isActive ? palette.pine : palette.navInactive },
                   ]}
                   numberOfLines={1}
                 >
@@ -284,6 +285,15 @@ function WideTopHeader(): React.JSX.Element {
                 backgroundColor: palette.glassPillBg,
                 borderColor: palette.hairlineStrong,
               },
+              Platform.OS === 'web'
+                ? ({
+                    backdropFilter: 'blur(18px) saturate(175%)',
+                    WebkitBackdropFilter: 'blur(18px) saturate(175%)',
+                    boxShadow: isDark
+                      ? '0 4px 14px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.16)'
+                      : '0 2px 8px rgba(24, 36, 30, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.88)',
+                  } as Record<string, unknown>)
+                : null,
               isDesktopShell && styles.avatarBtnDesktop,
               pressed &&
                 (reduceMotion
@@ -308,6 +318,15 @@ function WideTopHeader(): React.JSX.Element {
                 backgroundColor: palette.glassPillBg,
                 borderColor: palette.hairlineStrong,
               },
+              Platform.OS === 'web'
+                ? ({
+                    backdropFilter: 'blur(18px) saturate(175%)',
+                    WebkitBackdropFilter: 'blur(18px) saturate(175%)',
+                    boxShadow: isDark
+                      ? '0 4px 14px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.16)'
+                      : '0 2px 8px rgba(24, 36, 30, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.88)',
+                  } as Record<string, unknown>)
+                : null,
               isDesktopShell && styles.avatarBtnDesktop,
               pressed &&
                 (reduceMotion
@@ -316,11 +335,18 @@ function WideTopHeader(): React.JSX.Element {
             ]}
           >
             <SettingsIcon color={palette.pine} size={isDesktopShell ? 18 : 21} />
-            {hasUpdate ? <View style={styles.settingsUpdateDot} /> : null}
+            {hasUpdate ? (
+              <View
+                style={[
+                  styles.settingsUpdateDot,
+                  { backgroundColor: palette.warm, borderColor: palette.surface },
+                ]}
+              />
+            ) : null}
           </Pressable>
           {isDesktopShell ? (
             <>
-              <View style={styles.desktopDivider} />
+              <View style={[styles.desktopDivider, { backgroundColor: palette.hairlineStrong }]} />
               <DesktopWindowButtons />
             </>
           ) : null}
@@ -400,7 +426,7 @@ function MobileBottomTabBar({
               : Platform.OS === 'android'
                 ? 'rgba(255, 254, 252, 0.95)'
                 : 'rgba(255, 255, 255, 0.84)',
-            borderColor: isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(25, 74, 59, 0.08)',
+            borderColor: isDark ? palette.hairlineStrong : palette.hairline,
           },
           Platform.OS === 'ios' && { backgroundColor: 'transparent' },
           Platform.OS === 'web'
@@ -408,7 +434,7 @@ function MobileBottomTabBar({
                 backdropFilter: 'blur(28px) saturate(200%)',
                 WebkitBackdropFilter: 'blur(28px) saturate(200%)',
                 boxShadow: isDark
-                  ? '0 12px 34px rgba(0, 0, 0, 0.55), 0 0 24px rgba(76, 224, 168, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.22)'
+                  ? '0 12px 34px rgba(0, 0, 0, 0.55), 0 0 24px rgba(76, 224, 168, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.24)'
                   : '0 8px 26px rgba(24, 36, 30, 0.07), 0 1px 2px rgba(24, 36, 30, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.92)',
               } as Record<string, unknown>)
             : null,
@@ -447,12 +473,14 @@ function MobileBottomTabBar({
                 {
                   width: slotWidth,
                   backgroundColor: palette.pineIndicator,
+                  borderColor: isDark ? palette.pineBorder : 'rgba(25, 94, 71, 0.12)',
                   transform: [{ translateX: indicatorX }],
                 },
-                isDark && Platform.OS === 'web'
+                Platform.OS === 'web'
                   ? ({
-                      boxShadow:
-                        '0 0 20px rgba(76, 224, 168, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.22)',
+                      boxShadow: isDark
+                        ? '0 0 20px rgba(76, 224, 168, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.24)'
+                        : '0 2px 8px rgba(25, 94, 71, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.86)',
                     } as Record<string, unknown>)
                   : null,
               ]}
@@ -481,8 +509,8 @@ function MobileBottomTabBar({
                 <Text
                   style={[
                     styles.bottomTabLabel,
-                    { color: isActive ? palette.pine : palette.navInactive },
                     isActive && styles.bottomTabLabelActive,
+                    { color: isActive ? palette.pine : palette.navInactive },
                   ]}
                   numberOfLines={1}
                 >
@@ -577,6 +605,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     minWidth: 152,
+    minHeight: 44,
   },
   brandIcon: {
     width: 36,
@@ -617,10 +646,12 @@ const styles = StyleSheet.create({
     top: 4,
     bottom: 4,
     borderRadius: 999,
+    borderWidth: 1,
+    borderColor: 'rgba(25, 94, 71, 0.12)',
     backgroundColor: DAWN_INDICATOR_DESKTOP,
   },
   topNavBtn: {
-    height: 36,
+    height: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -637,7 +668,6 @@ const styles = StyleSheet.create({
     color: NAV_INACTIVE_COLOR,
   },
   topNavLabelActive: {
-    color: DAWN_PINE,
     fontWeight: '700',
   },
   topRightTools: {
@@ -754,6 +784,8 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     borderRadius: 999,
+    borderWidth: 1,
+    borderColor: 'rgba(25, 94, 71, 0.12)',
     backgroundColor: 'rgba(25, 74, 59, 0.09)',
   },
   bottomTabBtn: {
@@ -773,12 +805,11 @@ const styles = StyleSheet.create({
   },
   bottomTabLabel: {
     fontSize: 12,
-    lineHeight: 13,
+    lineHeight: 15,
     fontWeight: '500',
     color: NAV_INACTIVE_COLOR,
   },
   bottomTabLabelActive: {
-    color: DAWN_PINE,
     fontWeight: '700',
   },
 });

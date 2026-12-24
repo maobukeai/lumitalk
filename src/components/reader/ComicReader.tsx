@@ -23,6 +23,8 @@ import {
   FrostedBlurTargetContext,
   FrostedGlassBackdrop,
 } from '../FrostedGlassBackdrop';
+import { useAppTheme } from '../useAppTheme';
+import { resolveTouchHitSlop } from '../../theme/tokens';
 import type { KnowledgeItem } from '../../domain/types';
 import type {
   EnhancedBookChapterSummary,
@@ -338,11 +340,22 @@ export function ComicReader({
     ]
   );
 
-  const glass = FROSTED_GLASS_THEMES[prefs.canvasTheme] ?? FROSTED_GLASS_THEMES.paper;
-  const bg = glass.canvas;
-  const fg = glass.ink;
+  const { isDark: appIsDark, palette: appPalette } = useAppTheme();
+  const canvasGlass = FROSTED_GLASS_THEMES[prefs.canvasTheme] ?? FROSTED_GLASS_THEMES.paper;
+  const chromeDark = appIsDark || canvasGlass.isDark;
+  const glass = chromeDark && !canvasGlass.isDark ? FROSTED_GLASS_THEMES.dark : canvasGlass;
+  const bg = canvasGlass.canvas;
+  const fg = canvasGlass.ink;
+  const rimBorder = chromeDark ? appPalette.specularRim : appPalette.hairlineStrong;
   const comicBlurTargetRef = useRef<ComponentRef<typeof View> | null>(null);
   const nativeOverlayBg = Platform.OS === 'web' ? 'transparent' : 'transparent';
+  const webGlassBackdropStyle =
+    Platform.OS === 'web'
+      ? ({
+          backdropFilter: 'blur(20px) saturate(160%)',
+          WebkitBackdropFilter: 'blur(20px) saturate(160%)',
+        } as object)
+      : undefined;
 
   return (
     <View style={[styles.root, { backgroundColor: bg }]}>
@@ -422,7 +435,8 @@ export function ComicReader({
               <View
                 style={[
                   styles.endCard,
-                  { backgroundColor: glass.glassPillFallback, borderColor: glass.border },
+                  webGlassBackdropStyle,
+                  { backgroundColor: glass.glassPillFallback, borderColor: rimBorder, borderWidth: 1 },
                 ]}
               >
                 <Text style={[styles.endTitle, { color: glass.muted }]}>
@@ -519,10 +533,12 @@ export function ComicReader({
             <View
               style={[
                 styles.pagedEndBar,
+                webGlassBackdropStyle,
                 {
-                  bottom: chromeVisible ? 76 : 24,
+                  bottom: chromeVisible ? 84 : 24,
                   backgroundColor: glass.glassPillFallback,
-                  borderColor: glass.border,
+                  borderColor: rimBorder,
+                  borderWidth: 1,
                 },
               ]}
             >
@@ -575,10 +591,11 @@ export function ComicReader({
             <View
               style={[
                 styles.topBar,
+                webGlassBackdropStyle,
                 {
                   backgroundColor: nativeOverlayBg,
-                  borderBottomWidth: StyleSheet.hairlineWidth,
-                  borderBottomColor: glass.border,
+                  borderBottomWidth: 1,
+                  borderBottomColor: rimBorder,
                   overflow: 'hidden',
                 },
               ]}
@@ -586,7 +603,8 @@ export function ComicReader({
               <FrostedGlassBackdrop variant={glass.key} kind="bar" />
               <Pressable
                 onPress={onBack}
-                style={[styles.btn, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
+                hitSlop={resolveTouchHitSlop(44)}
+                style={[styles.btn, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
               >
                 <Text style={[styles.btnText, { color: glass.ink }]}>返回</Text>
               </Pressable>
@@ -601,12 +619,13 @@ export function ComicReader({
               </View>
               <Pressable
                 onPress={onToggleBookmark}
+                hitSlop={resolveTouchHitSlop(44)}
                 style={[
                   styles.btn,
                   styles.zAbove,
                   {
                     backgroundColor: isBookmarked ? glass.accentSoft : glass.cardBg,
-                    borderColor: isBookmarked ? glass.accentBorder : glass.border,
+                    borderColor: isBookmarked ? glass.accentBorder : appPalette.hairline,
                     borderWidth: 1,
                   },
                 ]}
@@ -620,10 +639,11 @@ export function ComicReader({
             <View
               style={[
                 styles.bottomBar,
+                webGlassBackdropStyle,
                 {
                   backgroundColor: nativeOverlayBg,
-                  borderTopWidth: StyleSheet.hairlineWidth,
-                  borderTopColor: glass.border,
+                  borderTopWidth: 1,
+                  borderTopColor: rimBorder,
                   overflow: 'hidden',
                 },
               ]}
@@ -636,7 +656,8 @@ export function ComicReader({
                     mode: p.mode === 'webtoon' ? 'single' : 'webtoon',
                   }))
                 }
-                style={[styles.pill, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
+                hitSlop={resolveTouchHitSlop(44)}
+                style={[styles.pill, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
               >
                 <Text style={[styles.pillText, { color: glass.ink }]}>
                   {prefs.mode === 'webtoon' ? '条漫竖滑' : '单页翻页'}
@@ -650,7 +671,8 @@ export function ComicReader({
                       direction: p.direction === 'rtl' ? 'ltr' : 'rtl',
                     }))
                   }
-                  style={[styles.pill, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
+                  hitSlop={resolveTouchHitSlop(44)}
+                  style={[styles.pill, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
                 >
                   <Text style={[styles.pillText, { color: glass.ink }]}>
                     {prefs.direction === 'rtl' ? '右→左' : '左→右'}
@@ -665,7 +687,8 @@ export function ComicReader({
                       dataSaver: !p.dataSaver,
                     }))
                   }
-                  style={[styles.pill, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
+                  hitSlop={resolveTouchHitSlop(44)}
+                  style={[styles.pill, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
                 >
                   <Text style={[styles.pillText, { color: glass.ink }]}>
                     {prefs.dataSaver ? '省流' : '原图'}
@@ -684,12 +707,14 @@ export function ComicReader({
                           : 'paper',
                   }))
                 }
-                style={[styles.pill, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
+                hitSlop={resolveTouchHitSlop(44)}
+                style={[styles.pill, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
               >
-                <Text style={[styles.pillText, { color: glass.ink }]}>{glass.label}</Text>
+                <Text style={[styles.pillText, { color: glass.ink }]}>{canvasGlass.label}</Text>
               </Pressable>
               <Pressable
                 onPress={() => setTocOpen((v) => !v)}
+                hitSlop={resolveTouchHitSlop(44)}
                 style={[styles.pill, styles.zAbove, { backgroundColor: glass.accentSoft, borderColor: glass.accentBorder, borderWidth: 1 }]}
               >
                 <Text style={[styles.pillText, { color: glass.accentBright }]}>
@@ -793,19 +818,27 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   endBtnSecondary: {
+    minHeight: 44,
+    minWidth: 44,
     paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingVertical: 10,
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(255,255,255,0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   endBtnSecondaryText: { color: '#F2F4F7', fontSize: 13, fontWeight: '600' },
   endBtnPrimary: {
+    minHeight: 44,
+    minWidth: 44,
     paddingHorizontal: 16,
-    paddingVertical: 9,
+    paddingVertical: 10,
     borderRadius: 999,
     backgroundColor: '#2FA67A',
     maxWidth: 260,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   endBtnPrimaryText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
   endMuted: { color: '#9CA3AF', fontSize: 12.5 },
@@ -827,19 +860,39 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     right: 0,
-    paddingVertical: 14,
-    paddingHorizontal: 16,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
     backgroundColor: 'rgba(14,16,18,0.9)',
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-around',
+    gap: 6,
   },
   titleWrap: { flex: 1, minWidth: 0 },
   title: { color: '#F2F4F7', fontSize: 15, fontWeight: '600' },
   subTitle: { color: '#9CA3AF', fontSize: 12, marginTop: 2 },
-  btn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: 'rgba(255,255,255,0.1)' },
+  btn: {
+    minWidth: 44,
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255,255,255,0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   btnText: { color: '#F2F4F7', fontSize: 13, fontWeight: '500' },
-  pill: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.12)' },
+  pill: {
+    minWidth: 44,
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 22,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   pillText: { color: '#F2F4F7', fontSize: 13, fontWeight: '600' },
   tocOverlay: {
     position: 'absolute',
@@ -858,8 +911,10 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   tocRow: {
-    paddingVertical: 13,
+    minHeight: 48,
+    paddingVertical: 12,
     paddingHorizontal: 12,
+    justifyContent: 'center',
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: 'rgba(255,255,255,0.08)',
   },

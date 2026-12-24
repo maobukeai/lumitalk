@@ -85,7 +85,7 @@ export const PersonalJacket = React.memo(function PersonalJacket({
         <Rect width={168} height={234} fill="#173337" fillOpacity={0.17} />
         {silhouettes[seed % silhouettes.length]}
         <Path d="M20 16h18v3H20z" fill={accent} />
-        <Label x={20} y={35} fill="#FFF1DB" fontSize={11} fontWeight="600">{smallPrint}</Label>
+        <Label x={20} y={35} fill="#FFF1DB" fontSize={12} fontWeight="600">{smallPrint}</Label>
         {rows.map((row, i) => (
           <Label key={i} x={18} y={(rows.length === 3 ? 66 : 77) + i * (size + 2)}
             fontSize={size} fill="#FFFBED" fontWeight="bold">{row}</Label>

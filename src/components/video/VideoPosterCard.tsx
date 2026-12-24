@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import Svg, { Circle, Line, Path, Rect } from 'react-native-svg';
 import { resolveComicImageUrlForWeb } from '../reader/comicManifest';
+import { useAppTheme } from '../useAppTheme';
 import { useCoverTransition } from '../useCoverTransition';
 import { tryLoadNativeFqapi } from '../../platform/nativeFqapi';
 import { isTauriDesktop } from '../../platform/desktopRuntime';
@@ -44,11 +45,15 @@ function ensureVideoPosterWebCss(): void {
   styleEl.id = VIDEO_POSTER_CSS_ID;
   styleEl.textContent = `
 [data-video-poster-card="1"] [data-video-poster-frame="1"] {
-  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.24s ease, border-color 0.22s ease;
 }
 [data-video-poster-card="1"]:hover [data-video-poster-frame="1"] {
   transform: translateY(-3px) scale(1.015);
-  box-shadow: 0 8px 18px rgba(14, 21, 24, 0.18);
+  box-shadow: 0 12px 24px rgba(14, 21, 24, 0.20);
+}
+html[data-ui-theme="obsidian"] [data-video-poster-card="1"]:hover [data-video-poster-frame="1"] {
+  border-color: rgba(255, 255, 255, 0.28) !important;
+  box-shadow: 0 16px 32px rgba(0, 0, 0, 0.50), inset 0 1px 0 rgba(255, 255, 255, 0.24) !important;
 }
 @media (prefers-reduced-motion: reduce) {
   [data-video-poster-card="1"] [data-video-poster-frame="1"] {
@@ -242,6 +247,7 @@ function VideoPosterCoverImpl({
   style,
   testID,
 }: VideoPosterCoverProps): React.JSX.Element {
+  const { isDark } = useAppTheme();
   const resolvedHeight = height ?? Math.round(width * 1.5);
   const rawUri = posterUrl?.trim() ?? '';
   const [proxyFallback, setProxyFallback] = useState(false);
@@ -318,10 +324,13 @@ function VideoPosterCoverImpl({
           width,
           height: resolvedHeight,
           borderRadius,
+          borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : CINEMA_BORDER,
         },
         Platform.OS === 'web'
           ? ({
-              boxShadow: '0 4px 12px rgba(14, 21, 24, 0.12)',
+              boxShadow: isDark
+                ? '0 10px 24px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.18)'
+                : '0 6px 16px rgba(14, 21, 24, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.35)',
               contain: 'layout style',
             } as unknown as ViewStyle)
           : styles.posterNativeShadow,
@@ -444,6 +453,7 @@ function VideoPosterCardImpl({
   style,
   testID,
 }: VideoPosterCardProps): React.JSX.Element {
+  const { palette } = useAppTheme();
   useEffect(() => {
     ensureVideoPosterWebCss();
   }, []);
@@ -461,8 +471,17 @@ function VideoPosterCardImpl({
 
   const webCardAttr =
     Platform.OS === 'web'
-      ? ({ dataSet: { videoPosterCard: '1' } } as Record<string, unknown>)
+      ? ({ dataSet: { videoPosterCard: '1', cardLift: '1' } } as Record<string, unknown>)
       : {};
+
+  const highlightStyle = useMemo<TextStyle>(
+    () => ({
+      color: palette.pine,
+      fontWeight: '700',
+      backgroundColor: palette.pineSoft,
+    }),
+    [palette.pine, palette.pineSoft]
+  );
 
   const a11yLabel =
     accessibilityLabel ??
@@ -497,10 +516,10 @@ function VideoPosterCardImpl({
         compact={compact}
       />
       <View style={styles.cardMeta}>
-        <Text style={styles.cardTitle} numberOfLines={2}>
-          {renderHighlightedText(video.title, highlightQuery, styles.highlightText)}
+        <Text style={[styles.cardTitle, { color: palette.ink }]} numberOfLines={2}>
+          {renderHighlightedText(video.title, highlightQuery, highlightStyle)}
         </Text>
-        <Text style={styles.cardSub} numberOfLines={1}>
+        <Text style={[styles.cardSub, { color: palette.muted }]} numberOfLines={1}>
           {subline}
         </Text>
       </View>
@@ -534,6 +553,7 @@ function VideoListRowImpl({
   style,
   testID,
 }: VideoListRowProps): React.JSX.Element {
+  const { isDark, palette } = useAppTheme();
   const watchLabel = useMemo(() => formatWatchProgressPill(watchRecord), [watchRecord]);
   const totalEpisodes = video.lines[0]?.episodes.length ?? 0;
 
@@ -547,16 +567,42 @@ function VideoListRowImpl({
     return parts.join(' · ');
   }, [totalEpisodes, video.area, video.lines.length, video.remarks, video.year]);
 
+  const highlightStyle = useMemo<TextStyle>(
+    () => ({
+      color: palette.pine,
+      fontWeight: '700',
+      backgroundColor: palette.pineSoft,
+    }),
+    [palette.pine, palette.pineSoft]
+  );
+
+  const webLiftAttr =
+    Platform.OS === 'web'
+      ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>)
+      : {};
+
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={`播放 ${video.title}`}
       testID={testID}
+      {...webLiftAttr}
       style={({ pressed }) => [
         styles.listRowRoot,
+        {
+          backgroundColor: palette.surfaceTranslucent,
+          borderColor: palette.hairline,
+        },
+        Platform.OS === 'web'
+          ? ({
+              boxShadow: isDark
+                ? `0 10px 26px rgba(0, 0, 0, 0.34), inset 0 1px 0 ${palette.specularRim}`
+                : `0 6px 18px rgba(24, 38, 32, 0.05), inset 0 1px 0 ${palette.specularRim}`,
+            } as unknown as ViewStyle)
+          : null,
         WEB_CONTAIN_LAYOUT_STYLE,
-        pressed && styles.listRowPressed,
+        pressed && [styles.listRowPressed, { backgroundColor: palette.surfaceSubtle }],
         style,
       ]}
     >
@@ -568,44 +614,60 @@ function VideoListRowImpl({
         category={video.category}
         rating={video.rating}
         isLive={video.isLive}
-        borderRadius={9}
+        borderRadius={10}
         compact
       />
 
       <View style={styles.listRowCopy}>
         <View style={styles.listRowTitleLine}>
-          <Text style={styles.listRowTitle} numberOfLines={1}>
-            {renderHighlightedText(video.title, highlightQuery, styles.highlightText)}
+          <Text style={[styles.listRowTitle, { color: palette.ink }]} numberOfLines={1}>
+            {renderHighlightedText(video.title, highlightQuery, highlightStyle)}
           </Text>
           {video.rating === 'adult' ? (
             <View style={styles.listAdultTag}>
               <Text style={styles.listAdultTagText}>18+</Text>
             </View>
           ) : video.isLive ? (
-            <View style={styles.listLiveTag}>
-              <Text style={styles.listLiveTagText}>直播</Text>
+            <View style={[styles.listLiveTag, { backgroundColor: palette.warmSoft }]}>
+              <Text style={[styles.listLiveTagText, { color: isDark ? palette.warm : '#B9471F' }]}>直播</Text>
             </View>
           ) : null}
         </View>
 
         <View style={styles.listBadgeRow}>
           {sourceBadge ? (
-            <View style={styles.listSourcePill}>
-              <Text style={styles.listSourcePillText} numberOfLines={1}>
+            <View
+              style={[
+                styles.listSourcePill,
+                {
+                  backgroundColor: isDark ? 'rgba(255, 255, 255, 0.08)' : '#EFF2F3',
+                  borderColor: palette.hairline,
+                },
+              ]}
+            >
+              <Text
+                style={[styles.listSourcePillText, { color: isDark ? palette.ink : '#2B3A3F' }]}
+                numberOfLines={1}
+              >
                 {sourceBadge}
               </Text>
             </View>
           ) : null}
           {video.category ? (
-            <View style={styles.listCatPill}>
-              <Text style={styles.listCatPillText} numberOfLines={1}>
+            <View
+              style={[
+                styles.listCatPill,
+                { backgroundColor: palette.surfaceSubtle },
+              ]}
+            >
+              <Text style={[styles.listCatPillText, { color: palette.muted }]} numberOfLines={1}>
                 {video.category}
               </Text>
             </View>
           ) : null}
           {watchLabel ? (
-            <View style={styles.listWatchPill}>
-              <Text style={styles.listWatchPillText} numberOfLines={1}>
+            <View style={[styles.listWatchPill, { backgroundColor: palette.pineSoft }]}>
+              <Text style={[styles.listWatchPillText, { color: palette.pine }]} numberOfLines={1}>
                 {watchLabel}
               </Text>
             </View>
@@ -613,17 +675,17 @@ function VideoListRowImpl({
         </View>
 
         {metaParts ? (
-          <Text style={styles.listMetaText} numberOfLines={1}>
+          <Text style={[styles.listMetaText, { color: palette.subtle }]} numberOfLines={1}>
             {metaParts}
           </Text>
         ) : null}
 
         {video.actors ? (
-          <Text style={styles.listActorsText} numberOfLines={1}>
+          <Text style={[styles.listActorsText, { color: palette.muted }]} numberOfLines={1}>
             主演：{video.actors}
           </Text>
         ) : video.description ? (
-          <Text style={styles.listDescText} numberOfLines={2}>
+          <Text style={[styles.listDescText, { color: palette.muted }]} numberOfLines={2}>
             {video.description}
           </Text>
         ) : null}
@@ -678,7 +740,8 @@ const styles = StyleSheet.create({
   },
   fallbackKickerText: {
     color: '#F3F7F5',
-    fontSize: 9.5,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
   },
   fallbackTitle: {
@@ -686,14 +749,14 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   fallbackTitleCompact: {
-    fontSize: 10,
-    lineHeight: 13,
+    fontSize: 12,
+    lineHeight: 15,
   },
   topCornerRow: {
     position: 'absolute',
-    top: 7,
-    left: 7,
-    right: 7,
+    top: 8,
+    left: 8,
+    right: 8,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -709,14 +772,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     borderRadius: 999,
-    paddingHorizontal: 6.5,
-    paddingVertical: 2.5,
-    maxWidth: '82%',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    maxWidth: '86%',
   },
   topPillCategory: {
-    backgroundColor: 'rgba(18, 25, 29, 0.80)',
+    backgroundColor: 'rgba(18, 25, 29, 0.82)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.15)',
+    borderColor: 'rgba(255, 255, 255, 0.18)',
   },
   topPillLive: {
     backgroundColor: 'rgba(20, 27, 30, 0.86)',
@@ -727,52 +790,55 @@ const styles = StyleSheet.create({
     backgroundColor: ADULT_RED,
   },
   liveDot: {
-    width: 5,
-    height: 5,
+    width: 6,
+    height: 6,
     borderRadius: 999,
     backgroundColor: LIVE_CORAL,
   },
   topPillText: {
     color: '#FFFFFF',
-    fontSize: 9.5,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
-    letterSpacing: 0.2,
+    letterSpacing: 0.1,
   },
   bottomScrim: {
     position: 'absolute',
     left: 0,
     right: 0,
     bottom: 0,
-    height: 46,
+    height: 48,
   },
   bottomScrimNative: {
-    backgroundColor: 'rgba(14, 20, 24, 0.46)',
+    backgroundColor: 'rgba(14, 20, 24, 0.48)',
   },
   bottomCornerRow: {
     position: 'absolute',
-    left: 7,
-    right: 7,
-    bottom: 7,
+    left: 8,
+    right: 8,
+    bottom: 8,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 5,
+    gap: 6,
   },
   watchPill: {
     backgroundColor: 'rgba(25, 94, 71, 0.90)',
-    borderRadius: 5,
-    paddingHorizontal: 5,
-    paddingVertical: 1.5,
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
     maxWidth: '58%',
   },
   watchPillText: {
     color: '#FFFFFF',
-    fontSize: 8.5,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
   },
   remarksText: {
     color: '#FBFBF9',
-    fontSize: 10,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
     flexShrink: 1,
     textAlign: 'right',
@@ -785,7 +851,7 @@ const styles = StyleSheet.create({
   },
   cardMeta: {
     paddingTop: 8,
-    gap: 2,
+    gap: 4,
   },
   cardTitle: {
     fontSize: 13.5,
@@ -794,9 +860,9 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   cardSub: {
-    fontSize: 11.5,
+    fontSize: 12,
     color: DAWN_MUTED,
-    lineHeight: 15,
+    lineHeight: 16,
   },
   highlightText: {
     color: INK_GREEN,
@@ -808,10 +874,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     backgroundColor: '#FFFFFF',
-    borderRadius: 15,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: 'rgba(25, 74, 59, 0.09)',
-    padding: 10,
+    padding: 12,
   },
   listRowPressed: {
     opacity: 0.84,
@@ -825,89 +891,98 @@ const styles = StyleSheet.create({
   listRowTitleLine: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
   },
   listRowTitle: {
-    fontSize: 14.5,
+    fontSize: 15,
     fontWeight: '700',
     color: DAWN_INK,
     flexShrink: 1,
   },
   listAdultTag: {
     backgroundColor: ADULT_RED,
-    borderRadius: 5,
-    paddingHorizontal: 5,
-    paddingVertical: 1.5,
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
     flexShrink: 0,
   },
   listAdultTagText: {
     color: '#FFFFFF',
-    fontSize: 9.5,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '800',
   },
   listLiveTag: {
     backgroundColor: '#FCEEE8',
-    borderRadius: 5,
-    paddingHorizontal: 5.5,
-    paddingVertical: 1.5,
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
     flexShrink: 0,
   },
   listLiveTagText: {
     color: '#B9471F',
-    fontSize: 9.5,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
   },
   listBadgeRow: {
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
-    gap: 5,
+    gap: 6,
   },
   listSourcePill: {
     backgroundColor: '#EFF2F3',
-    borderRadius: 5,
-    paddingHorizontal: 6,
-    paddingVertical: 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'transparent',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
   },
   listSourcePillText: {
-    fontSize: 10,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
     color: '#2B3A3F',
   },
   listCatPill: {
     backgroundColor: '#F4F1EA',
-    borderRadius: 5,
-    paddingHorizontal: 6,
-    paddingVertical: 1.5,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
   },
   listCatPillText: {
-    fontSize: 10,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '600',
     color: DAWN_MUTED,
   },
   listWatchPill: {
     backgroundColor: INK_GREEN_SOFT,
-    borderRadius: 5,
-    paddingHorizontal: 6,
-    paddingVertical: 1.5,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
   },
   listWatchPillText: {
-    fontSize: 10,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
     color: INK_GREEN,
   },
   listMetaText: {
-    fontSize: 11.5,
+    fontSize: 12,
+    lineHeight: 16,
     color: DAWN_SUBTLE,
   },
   listActorsText: {
-    fontSize: 11.5,
+    fontSize: 12,
+    lineHeight: 17,
     color: DAWN_MUTED,
   },
   listDescText: {
-    fontSize: 11.5,
+    fontSize: 12,
+    lineHeight: 18,
     color: DAWN_MUTED,
-    lineHeight: 16.5,
   },
 });
 

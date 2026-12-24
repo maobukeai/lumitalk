@@ -72,23 +72,12 @@ import {
   type BookPrivacyScope,
   type EnhancedBookShelfItem,
 } from '../../src/state/useAppStore';
-import { colors, dawnPalette, radius, resolveTouchHitSlop, typography } from '../../src/theme/tokens';
+import { colors, dawnPalette, radius, resolveTouchHitSlop, typography, type AppSurfacePalette } from '../../src/theme/tokens';
 import { useAppTheme } from '../../src/components/useAppTheme';
 
-// 3B1 墨韵书房 Pro（Study Gallery Pro）视觉常量（引用统一 dawnPalette）
+// 3B1 墨韵书房 Pro（Study Gallery Pro）字体与静态书封兼容常量
 const PAPER_CANVAS = dawnPalette.canvas;
-const PAPER_SURFACE = Platform.OS === 'android' ? dawnPalette.surfaceAndroid : dawnPalette.surfaceTranslucent;
-const PAPER_SURFACE_SOLID = dawnPalette.surface;
 const INK_GREEN = dawnPalette.pine;
-const INK_GREEN_DARK = dawnPalette.pineDark;
-const INK_GREEN_SOFT = dawnPalette.pineSoftTint;
-const INK_GREEN_SOFT_SOLID = dawnPalette.pineSoft;
-const WARM_ORANGE = dawnPalette.warm;
-const WARM_ORANGE_SOFT = dawnPalette.warmSoft;
-const CARD_BORDER = dawnPalette.hairline;
-const DAWN_INK = dawnPalette.ink;
-const DAWN_MUTED = dawnPalette.muted;
-const DAWN_SUBTLE = dawnPalette.subtle;
 const DAWN_SERIF = Platform.OS === 'web' ? 'serif' : typography.fontFamily.serif;
 
 const DAWN_SERIF_WEB_ATTR =
@@ -256,6 +245,7 @@ function Study3DBookCover({
     ? '-6px 11px 18px rgba(18,28,24,0.19), 1px 2px 5px rgba(18,28,24,0.09), inset 3.5px 0 6px rgba(0,0,0,0.28), inset 4.5px 0 1px rgba(255,255,255,0.26)'
     : '0 8px 16px rgba(18,28,24,0.15), 0 2px 4px rgba(18,28,24,0.07), inset 3px 0 5px rgba(0,0,0,0.26), inset 4px 0 1px rgba(255,255,255,0.24)';
 
+  const { isDark: isBookDark, palette: bookPalette } = useAppTheme();
   const web3dAttr =
     Platform.OS === 'web'
       ? ({ dataSet: { dawn3b13d: angled ? 'angled' : 'flat' } } as Record<string, unknown>)
@@ -266,30 +256,37 @@ function Study3DBookCover({
       : {};
 
   return (
-    <View style={[styles.studyBookOuter, { width: width + 4 }]}>
+    <View style={[studyBookStyles.studyBookOuter, { width: width + 4 }]}>
       <View
         {...web3dAttr}
         style={[
-          styles.studyBookBody,
+          studyBookStyles.studyBookBody,
           { width, height, backgroundColor: coverColor },
           manageBadge && selected
             ? {
                 borderWidth: 2,
-                borderColor: INK_GREEN,
+                borderColor: bookPalette.pine,
               }
-            : null,
+            : isBookDark
+              ? {
+                  borderWidth: 0.75,
+                  borderColor: 'rgba(255, 255, 255, 0.16)',
+                }
+              : null,
           Platform.OS === 'web'
             ? ({
                 backgroundImage: `linear-gradient(150deg, ${coverColor} 0%, ${midColor} 60%, ${darkColor} 100%)`,
-                boxShadow: webBoxShadow,
+                boxShadow: isBookDark
+                  ? `${webBoxShadow}, 0 0 18px ${hexToRgba(coverColor, 0.24)}`
+                  : webBoxShadow,
               } as unknown as ViewStyle)
-            : styles.studyBookNativeShadow,
+            : studyBookStyles.studyBookNativeShadow,
         ]}
       >
         <View
           pointerEvents="none"
           style={[
-            styles.studyBookPageEdge,
+            studyBookStyles.studyBookPageEdge,
             Platform.OS === 'web'
               ? ({
                   backgroundImage:
@@ -300,7 +297,7 @@ function Study3DBookCover({
           ]}
         />
 
-        <View style={styles.studyBookInnerClip}>
+        <View style={studyBookStyles.studyBookInnerClip}>
           {!showRealImage || !imageLoaded ? (
             <PersonalJacket title={title} color={coverColor} accent={coverAccent}
               imprint={progressPercent > 0 ? `已读 ${progressPercent}%` : undefined}
@@ -321,9 +318,9 @@ function Study3DBookCover({
             />
           ) : null}
 
-          <View pointerEvents="none" style={styles.studyBookSpineOverlay}>
-            <View style={styles.studyBookSpineDark} />
-            <View style={styles.studyBookSpineLight} />
+          <View pointerEvents="none" style={studyBookStyles.studyBookSpineOverlay}>
+            <View style={studyBookStyles.studyBookSpineDark} />
+            <View style={studyBookStyles.studyBookSpineLight} />
           </View>
 
           {Platform.OS === 'web' ? (
@@ -344,7 +341,7 @@ function Study3DBookCover({
           <View
             pointerEvents="none"
             style={[
-              styles.studyBookRibbon,
+              studyBookStyles.studyBookRibbon,
               Platform.OS === 'web'
                 ? ({
                     backgroundImage: 'linear-gradient(180deg, #F0C77E 0%, #B87B28 100%)',
@@ -358,14 +355,23 @@ function Study3DBookCover({
         {manageBadge ? (
           <View
             style={[
-              styles.studyManageCheckBadge,
-              selected && styles.studyManageCheckBadgeSelected,
+              studyBookStyles.studyManageCheckBadge,
+              selected && [
+                studyBookStyles.studyManageCheckBadgeSelected,
+                { backgroundColor: bookPalette.pineDark },
+              ],
             ]}
           >
             {selected ? <CheckIcon size={12} color="#FFFFFF" /> : null}
           </View>
         ) : localOnlyBadge ? (
-          <View style={styles.studyLocalLockBadge} accessibilityLabel="仅本机零外发">
+          <View
+            style={[
+              studyBookStyles.studyLocalLockBadge,
+              { borderColor: bookPalette.canvas },
+            ]}
+            accessibilityLabel="仅本机零外发"
+          >
             <LockIcon size={8} color="#FFFFFF" />
           </View>
         ) : null}
@@ -376,12 +382,13 @@ function Study3DBookCover({
           {...webShadowAttr}
           pointerEvents="none"
           style={[
-            styles.studyBookSeatShadow,
+            studyBookStyles.studyBookSeatShadow,
             { width: Math.round(width * 0.94), height: 7 },
             Platform.OS === 'web'
               ? ({
-                  backgroundImage:
-                    'radial-gradient(ellipse at center, rgba(24,30,26,0.28) 0%, rgba(24,30,26,0) 76%)',
+                  backgroundImage: isBookDark
+                    ? 'radial-gradient(ellipse at center, rgba(0,0,0,0.52) 0%, rgba(0,0,0,0) 76%)'
+                    : 'radial-gradient(ellipse at center, rgba(24,30,26,0.28) 0%, rgba(24,30,26,0) 76%)',
                   transition: 'transform 0.42s cubic-bezier(0.22, 1.12, 0.36, 1), opacity 0.42s ease',
                 } as unknown as ViewStyle)
               : null,
@@ -643,6 +650,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
   const reduceMotion = useReduceMotion();
   const { isWide, isCompact, width } = useResponsiveLayout();
   const { isDark: isObsidianTheme, palette: activePalette } = useAppTheme();
+  const styles = useMemo(() => createStyles(activePalette, isObsidianTheme), [activePalette, isObsidianTheme]);
   const shelfColumns = width >= 1120 ? 5 : width >= 760 ? 4 : 3;
 
   // 3B1 动效：3 段滑块指示条 + 抽屉景深缩放
@@ -1528,7 +1536,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
         {activeHeroBook && heroTarget ? (
           <View
             {...(Platform.OS === 'web'
-              ? ({ dataSet: { dawn3b1Book: '1' } } as Record<string, unknown>)
+              ? ({ dataSet: { dawn3b1Book: '1', cardLift: '1' } } as Record<string, unknown>)
               : {})}
             style={styles.heroReadingCard}
           >
@@ -1726,7 +1734,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
               <Text style={[styles.goStoreCompactText, WEB_NOWRAP_STYLE]}>
                 去书城
               </Text>
-              <ChevronIcon size={10.5} color={INK_GREEN} />
+              <ChevronIcon size={10.5} color={activePalette.pine} />
             </Pressable>
           </View>
         ) : null}
@@ -1846,12 +1854,12 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
 
         {userBooks.length > 6 || shelfSearch.length > 0 ? (
           <View style={styles.searchBox}>
-            <SearchIcon size={14} color={DAWN_SUBTLE} />
+            <SearchIcon size={14} color={activePalette.subtle} />
             <TextInput
               value={shelfSearch}
               onChangeText={setShelfSearch}
               placeholder="在书房中搜索书名或作者…"
-              placeholderTextColor="#8A928E"
+              placeholderTextColor={activePalette.subtle}
               style={styles.searchInput}
             />
             {shelfSearch.length > 0 ? (
@@ -1868,7 +1876,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
         {userBooks.length === 0 ? (
           <View style={styles.emptyCard}>
             <View style={styles.emptyIconBox}>
-              <BookIcon size={24} color={INK_GREEN} />
+              <BookIcon size={24} color={activePalette.pine} />
             </View>
             <Text {...DAWN_SERIF_WEB_ATTR} style={styles.emptyTitle}>
               {shelfSearch.trim()
@@ -2259,7 +2267,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                       pressed && styles.pressed,
                     ]}
                   >
-                    <BookmarkIcon size={15} filled color={WARM_ORANGE} />
+                    <BookmarkIcon size={15} filled color={activePalette.warm} />
                     <View style={styles.listRowCopy}>
                       <Text style={styles.listRowTitle} numberOfLines={1}>
                         {bm.sectionTitle}
@@ -2268,7 +2276,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                         《{bm.bookTitle}》 · {bm.chapterTitle}
                       </Text>
                     </View>
-                    <ChevronIcon size={15} color={colors.text.muted} />
+                    <ChevronIcon size={15} color={activePalette.muted} />
                   </Pressable>
                   <Pressable
                     onPress={() =>
@@ -2335,7 +2343,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                       pressed && styles.pressed,
                     ]}
                   >
-                    <CopyIcon size={13} color={INK_GREEN} />
+                    <CopyIcon size={13} color={activePalette.pine} />
                     <Text style={styles.noteJumpBtnText}>复制表达</Text>
                   </Pressable>
                   <Pressable
@@ -2427,7 +2435,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                     pressed && styles.pressed,
                   ]}
                 >
-                  <RefreshIcon size={13} color={WARM_ORANGE} />
+                  <RefreshIcon size={13} color={activePalette.warm} />
                   <Text style={styles.shuffleMiniText}>
                     {shufflingStudy ? '切换中…' : '换一题'}
                   </Text>
@@ -2502,7 +2510,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                         {item.summary || item.chapterTitle || '基于你的书中章节动态生成问答'}
                       </Text>
                     </View>
-                    <ChevronIcon size={16} color={colors.text.muted} />
+                    <ChevronIcon size={16} color={activePalette.muted} />
                   </Pressable>
                 );
               })}
@@ -2510,7 +2518,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
           ) : (
             <View style={styles.emptyCard}>
               <View style={styles.emptyIconBox}>
-                <BookIcon size={24} color={INK_GREEN} />
+                <BookIcon size={24} color={activePalette.pine} />
               </View>
               <Text {...DAWN_SERIF_WEB_ATTR} style={styles.emptyTitle}>
                 还没有可用于出题的书籍
@@ -2576,7 +2584,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                     {sc.subtitle}
                   </Text>
                 </View>
-                <ChevronIcon size={16} color={colors.text.muted} />
+                <ChevronIcon size={16} color={activePalette.muted} />
               </Pressable>
             );
           })}
@@ -2769,6 +2777,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                   }}
                   accessibilityRole="tab"
                   accessibilityState={{ selected: active }}
+                  hitSlop={resolveTouchHitSlop(40)}
                   style={styles.segmentBtn}
                 >
                   <Text
@@ -2883,10 +2892,10 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
 
           return (
             <View style={{ gap: 14, paddingBottom: 4 }}>
-              <Text style={{ fontSize: 14, lineHeight: 22, color: DAWN_INK }}>
+              <Text style={{ fontSize: 14, lineHeight: 22, color: activePalette.ink }}>
                 将从本机永久删除 {titlesSummary}（共 {totalChapters} 章 / {totalCards} 节正文、阅读进度、书签与封面缓存），释放本机存储空间。
               </Text>
-              <Text style={{ fontSize: 13, lineHeight: 20, color: DAWN_MUTED }}>
+              <Text style={{ fontSize: 13, lineHeight: 20, color: activePalette.muted }}>
                 来自在线书源的图书删除后，书城会恢复为未下载状态，之后仍可随时重新下载。
               </Text>
               {batchNoteCount > 0 ? (
@@ -2902,9 +2911,9 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                       gap: 10,
                       padding: 12,
                       borderRadius: 14,
-                      backgroundColor: '#FAF5EF',
+                      backgroundColor: activePalette.surfaceSubtle,
                       borderWidth: 1,
-                      borderColor: CARD_BORDER,
+                      borderColor: activePalette.hairline,
                     },
                     pressed && styles.pressed,
                   ]}
@@ -2915,7 +2924,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                       height: 20,
                       borderRadius: 6,
                       borderWidth: 1.5,
-                      borderColor: batchDeleteNotes ? '#C94433' : DAWN_MUTED,
+                      borderColor: batchDeleteNotes ? '#C94433' : activePalette.muted,
                       backgroundColor: batchDeleteNotes ? '#C94433' : 'transparent',
                       alignItems: 'center',
                       justifyContent: 'center',
@@ -2923,7 +2932,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                   >
                     {batchDeleteNotes ? <CheckIcon size={13} color="#FFFFFF" /> : null}
                   </View>
-                  <Text style={{ flex: 1, fontSize: 13.5, color: DAWN_INK }}>
+                  <Text style={{ flex: 1, fontSize: 13.5, color: activePalette.ink }}>
                     同时删除这 {selectedManageBooks.length} 本书的 {batchNoteCount} 条划线笔记（取消勾选则保留在「笔记」中）
                   </Text>
                 </Pressable>
@@ -3013,10 +3022,10 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
           ).length;
           return (
             <View style={{ gap: 14, paddingBottom: 4 }}>
-              <Text style={{ fontSize: 14, lineHeight: 22, color: DAWN_INK }}>
+              <Text style={{ fontSize: 14, lineHeight: 22, color: activePalette.ink }}>
                 将从本机永久删除《{actionMenuBook.title}》的全部 {actionMenuBook.chapters.length} 章（{actionMenuBook.totalCards} 节）正文、阅读进度、书签与封面缓存，释放本机存储空间。
               </Text>
-              <Text style={{ fontSize: 13, lineHeight: 20, color: DAWN_MUTED }}>
+              <Text style={{ fontSize: 13, lineHeight: 20, color: activePalette.muted }}>
                 若该书来自在线书源，删除后书城会恢复为未下载状态，之后仍可随时重新下载。
               </Text>
               {bookNoteCount > 0 ? (
@@ -3032,9 +3041,9 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                       gap: 10,
                       padding: 12,
                       borderRadius: 14,
-                      backgroundColor: '#FAF5EF',
+                      backgroundColor: activePalette.surfaceSubtle,
                       borderWidth: 1,
-                      borderColor: CARD_BORDER,
+                      borderColor: activePalette.hairline,
                     },
                     pressed && styles.pressed,
                   ]}
@@ -3045,7 +3054,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                       height: 20,
                       borderRadius: 6,
                       borderWidth: 1.5,
-                      borderColor: deleteBookNotes ? '#C94433' : DAWN_MUTED,
+                      borderColor: deleteBookNotes ? '#C94433' : activePalette.muted,
                       backgroundColor: deleteBookNotes ? '#C94433' : 'transparent',
                       alignItems: 'center',
                       justifyContent: 'center',
@@ -3053,7 +3062,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                   >
                     {deleteBookNotes ? <CheckIcon size={13} color="#FFFFFF" /> : null}
                   </View>
-                  <Text style={{ flex: 1, fontSize: 13.5, color: DAWN_INK }}>
+                  <Text style={{ flex: 1, fontSize: 13.5, color: activePalette.ink }}>
                     同时删除本书的 {bookNoteCount} 条划线笔记（取消勾选则保留在「笔记」中）
                   </Text>
                 </Pressable>
@@ -3117,7 +3126,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                     设为首页与书架「最近阅读」首位
                   </Text>
                 </View>
-                <ChevronIcon size={16} color={INK_GREEN} />
+                <ChevronIcon size={16} color={activePalette.pine} />
               </Pressable>
 
               <Pressable
@@ -3141,7 +3150,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                     直接打开全书章节目录抽屉定位跳转
                   </Text>
                 </View>
-                <ChevronIcon size={16} color={colors.text.muted} />
+                <ChevronIcon size={16} color={activePalette.muted} />
               </Pressable>
 
               <Pressable
@@ -3165,7 +3174,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                     从上次停留小节继续沉浸阅读
                   </Text>
                 </View>
-                <ChevronIcon size={16} color={colors.text.muted} />
+                <ChevronIcon size={16} color={activePalette.muted} />
               </Pressable>
 
               <Pressable
@@ -3188,7 +3197,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                     锁定当前章节进入语音对话
                   </Text>
                 </View>
-                <ChevronIcon size={16} color={INK_GREEN} />
+                <ChevronIcon size={16} color={activePalette.pine} />
               </Pressable>
 
               {actionMenuBook.source === 'user' && (
@@ -3200,7 +3209,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                     <Text style={styles.bookActionRowTitle}>更换封面</Text>
                     <Text style={styles.bookActionRowSub}>从本机选图，随时可恢复原封面</Text>
                   </View>
-                  <ChevronIcon size={16} color={INK_GREEN}/>
+                  <ChevronIcon size={16} color={activePalette.pine}/>
                 </Pressable>
               )}
 
@@ -3425,7 +3434,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                         ? `重新选择文件（当前：${pickedLocalFile.fileName}）`
                         : '选择本地文件'
                   }
-                  icon={<BookIcon size={16} color={INK_GREEN} />}
+                  icon={<BookIcon size={16} color={activePalette.pine} />}
                   loading={pickingFile || previewing}
                   onPress={() => void handlePickLocalFile()}
                 />
@@ -3450,7 +3459,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                   multiline
                   textAlignVertical="top"
                   placeholder="粘贴电子书章节或读书摘录（支持 # Markdown 标题或「第一章」自动分章）"
-                  placeholderTextColor={colors.text.muted}
+                  placeholderTextColor={activePalette.subtle}
                   style={[styles.textInput, styles.textArea]}
                 />
               </View>
@@ -3462,7 +3471,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                 value={importTitle}
                 onChangeText={setImportTitle}
                 placeholder="例如：非暴力沟通 / 掌控谈话"
-                placeholderTextColor={colors.text.muted}
+                placeholderTextColor={activePalette.subtle}
                 style={styles.textInput}
               />
             </View>
@@ -3473,7 +3482,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                 value={importAuthor}
                 onChangeText={setImportAuthor}
                 placeholder="例如：马歇尔·卢森堡"
-                placeholderTextColor={colors.text.muted}
+                placeholderTextColor={activePalette.subtle}
                 style={styles.textInput}
               />
             </View>
@@ -3629,7 +3638,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
 
               {importingOnline ? (
                 <View style={styles.previewLoadingRow} accessibilityLiveRegion="polite">
-                  <ActivityIndicator size="small" color={INK_GREEN} />
+                  <ActivityIndicator size="small" color={activePalette.pine} />
                   <Text style={styles.previewLoadingText}>
                     精炼进度 {completedSections} / {willImportCount} 节
                   </Text>
@@ -3726,68 +3735,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
   );
 }
 
-const SILK_GLASS_SHADOW: ViewStyle =
-  Platform.OS === 'web'
-    ? ({
-        backdropFilter: 'blur(22px)',
-        WebkitBackdropFilter: 'blur(22px)',
-        boxShadow:
-          '0 8px 26px rgba(24,36,30,0.045), 0 1px 2px rgba(24,36,30,0.02)',
-      } as unknown as ViewStyle)
-    : {
-        shadowColor: '#18241E',
-        shadowOpacity: 0.06,
-        shadowRadius: 12,
-        shadowOffset: { width: 0, height: 4 },
-        elevation: 2,
-      };
-
-const SILK_PILL_SHADOW: ViewStyle =
-  Platform.OS === 'web'
-    ? ({
-        backdropFilter: 'blur(18px)',
-        WebkitBackdropFilter: 'blur(18px)',
-        boxShadow: '0 4px 12px rgba(24,36,30,0.038)',
-      } as unknown as ViewStyle)
-    : {
-        shadowColor: '#18241E',
-        shadowOpacity: 0.05,
-        shadowRadius: 8,
-        shadowOffset: { width: 0, height: 2 },
-        elevation: 1,
-      };
-
-const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: PAPER_CANVAS,
-    position: 'relative',
-    overflow: 'hidden',
-  },
-  surfaceDepthWrap: {
-    flex: 1,
-    minHeight: 0,
-  },
-  surfaceDepthWrapOpen: {
-    borderRadius: 26,
-    overflow: 'hidden',
-  },
-  shellBg: {
-    backgroundColor: 'transparent',
-  },
-  shellContent: {
-    paddingTop: 4,
-    paddingBottom: 96,
-  },
-  pressed: {
-    opacity: 0.8,
-  },
-  tactilePressed: {
-    opacity: 0.9,
-    transform: [{ scale: 0.96 }],
-  },
-
-  // 3B1 3D 精装硬壳书封
+const studyBookStyles = StyleSheet.create({
   studyBookOuter: {
     alignItems: 'center',
     flexShrink: 0,
@@ -3876,31 +3824,13 @@ const styles = StyleSheet.create({
     backgroundColor: INK_GREEN,
     borderColor: '#FFFFFF',
   },
-  studyManagePillBadge: {
-    position: 'absolute',
-    top: -4,
-    right: -5,
-    paddingHorizontal: 6,
-    paddingVertical: 1.5,
-    borderRadius: radius.pill,
-    backgroundColor: WARM_ORANGE,
-    zIndex: 5,
-    ...(Platform.OS === 'web'
-      ? ({ boxShadow: '0 2px 6px rgba(238,120,66,0.34)' } as unknown as ViewStyle)
-      : {}),
-  },
-  studyManagePillBadgeText: {
-    fontSize: 9,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
   studyLocalLockBadge: {
     position: 'absolute',
     top: -4,
     right: -5,
-    width: 17,
-    height: 17,
-    borderRadius: 8.5,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
     backgroundColor: 'rgba(27, 33, 30, 0.84)',
     borderWidth: 2,
     borderColor: PAPER_CANVAS,
@@ -3915,1418 +3845,1541 @@ const styles = StyleSheet.create({
     backgroundColor:
       Platform.OS === 'web' ? 'transparent' : 'rgba(24,30,26,0.12)',
   },
+});
 
-  // 3B1 顶栏
-  topBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    paddingHorizontal: 2,
-    marginTop: 0,
-    marginBottom: 8,
-  },
-  topBarWide: {
-    marginTop: 6,
-    marginBottom: 14,
-  },
-  topBarTitleGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  pageTitle: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 22,
-    fontWeight: '700',
-    color: DAWN_INK,
-    letterSpacing: -0.2,
-  },
-  pageTitleWide: {
-    fontSize: 26,
-  },
-  bookCountPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 2.5,
-    borderRadius: radius.pill,
-    backgroundColor: INK_GREEN_SOFT,
-  },
-  bookCountPillText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: INK_GREEN,
-  },
-  topBarActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    flexShrink: 0,
-  },
-  headerManageBtn: {
-    minHeight: 36,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 18,
-    backgroundColor: 'rgba(255,255,255,0.85)',
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    alignItems: 'center',
-    justifyContent: 'center',
-    ...SILK_PILL_SHADOW,
-  },
-  headerManageBtnActive: {
-    backgroundColor: WARM_ORANGE,
-    borderColor: WARM_ORANGE,
-  },
-  headerManageText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#4A544F',
-  },
-  headerManageTextActive: {
-    color: '#FFFFFF',
-  },
-  headerImportPrimaryBtn: {
-    minHeight: 36,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 18,
-    backgroundColor: INK_GREEN,
-    flexShrink: 0,
-    ...(Platform.OS === 'web'
-      ? ({ boxShadow: '0 4px 12px rgba(25,94,71,0.20)' } as unknown as ViewStyle)
-      : {}),
-  },
-  headerImportPrimaryText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#FFFFFF',
-  },
-
-  // 3B1 顶部 3 段丝绒弹簧滑块
-  segmentWrap: {
-    position: 'relative',
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(25, 74, 59, 0.065)',
-    borderWidth: 0.5,
-    borderColor: 'rgba(25, 74, 59, 0.07)',
-    borderRadius: radius.pill,
-    padding: 3,
-    marginBottom: 11,
-  },
-  segmentSlidingThumb: {
-    position: 'absolute',
-    top: 3,
-    bottom: 3,
-    left: 3,
-    borderRadius: radius.pill,
-    backgroundColor: '#FFFFFF',
-    ...(Platform.OS === 'web'
+function createStyles(palette: AppSurfacePalette, isDark: boolean) {
+  const cardSurface = isDark
+    ? palette.surfaceTranslucent
+    : Platform.OS === 'android'
+      ? palette.surfaceAndroid
+      : palette.surfaceTranslucent;
+  const solidSurface = isDark ? palette.surfaceSubtle : palette.surface;
+  const pineSolid = isDark ? '#18755A' : palette.pine;
+  const warmAccent = isDark ? palette.warm : '#B54A18';
+  const dangerColor = isDark ? '#FF7B66' : '#C94433';
+  const glassShadow: ViewStyle =
+    Platform.OS === 'web'
       ? ({
-          boxShadow:
-            '0 3px 10px rgba(24,36,30,0.08), 0 1px 2px rgba(24,36,30,0.04)',
+          backdropFilter: 'blur(22px) saturate(160%)',
+          WebkitBackdropFilter: 'blur(22px) saturate(160%)',
+          boxShadow: isDark
+            ? '0 12px 32px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+            : '0 8px 26px rgba(24,36,30,0.045), 0 1px 2px rgba(24,36,30,0.02)',
         } as unknown as ViewStyle)
       : {
           shadowColor: '#18241E',
-          shadowOpacity: 0.08,
-          shadowRadius: 6,
-          shadowOffset: { width: 0, height: 2 },
+          shadowOpacity: isDark ? 0.28 : 0.06,
+          shadowRadius: 12,
+          shadowOffset: { width: 0, height: 4 },
           elevation: 2,
-        }),
-  },
-  segmentBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-    paddingVertical: 6.5,
-    paddingHorizontal: 6,
-    borderRadius: radius.pill,
-    zIndex: 1,
-  },
-  segmentLabel: {
-    fontSize: 11.5,
-    fontWeight: '500',
-    color: '#5E6862',
-  },
-  segmentLabelActive: {
-    color: INK_GREEN,
-    fontWeight: '700',
-  },
-  segmentCountInline: {
-    fontSize: 10,
-    fontWeight: '600',
-    color: '#7A837E',
-  },
-  segmentCountInlineActive: {
-    color: INK_GREEN,
-    opacity: 0.85,
-  },
-
-  sectionStack: {
-    gap: 17,
-    paddingBottom: 16,
-  },
-
-  // 3B1 正在精读主卡（左书右文 + 暖光扫过 + 双钮）
-  heroReadingCard: {
-    minHeight: 169, justifyContent: 'center',
-    backgroundColor: PAPER_SURFACE,
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    borderRadius: 22,
-    padding: 12,
-    position: 'relative',
-    overflow: 'hidden',
-    ...SILK_GLASS_SHADOW,
-  },
-  heroSheenOverlay: {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    width: '42%',
-    ...(Platform.OS === 'web'
+        };
+  const pillShadow: ViewStyle =
+    Platform.OS === 'web'
       ? ({
-          backgroundImage:
-            'linear-gradient(90deg, transparent, rgba(255,255,255,0.42), transparent)',
+          backdropFilter: 'blur(18px) saturate(150%)',
+          WebkitBackdropFilter: 'blur(18px) saturate(150%)',
+          boxShadow: isDark
+            ? '0 6px 18px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.16)'
+            : '0 4px 12px rgba(24,36,30,0.038)',
         } as unknown as ViewStyle)
-      : {}),
-  },
-  heroReadingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    zIndex: 1,
-  },
-  heroCoverWrap: {
-    paddingLeft: 2,
-    flexShrink: 0,
-  },
-  heroCopyCol: {
-    flex: 1,
-    minWidth: 0,
-    gap: 4.5,
-  },
-  heroTopMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 6,
-  },
-  heroLiveKicker: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  heroBreathDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: WARM_ORANGE,
-  },
-  heroLiveKickerText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: INK_GREEN,
-  },
-  heroPctText: {
-    fontSize: 12,
-    color: DAWN_SUBTLE,
-  },
-  heroBookTitle: {
-    fontSize: 17,
-    fontWeight: '700',
-    color: DAWN_INK,
-    lineHeight: 20,
-  },
-  heroChapterText: {
-    fontSize: 13, lineHeight: 21,
-    color: DAWN_MUTED,
-  },
-  heroProgressTrack: {
-    height: 4,
-    borderRadius: radius.pill,
-    backgroundColor: 'rgba(0,0,0,0.06)',
-    overflow: 'hidden',
-    marginTop: 1,
-  },
-  heroActionsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 2,
-  },
-  heroReadBtn: {
-    minHeight: 42, minWidth: 72, maxWidth: 144, flex:1,
-    paddingHorizontal: 5,
-    borderRadius: radius.pill,
-    backgroundColor: INK_GREEN,
-    alignItems: 'center',
-    justifyContent: 'center',
-    ...(Platform.OS === 'web'
-      ? ({ boxShadow: '0 4px 10px rgba(25,94,71,0.20)' } as unknown as ViewStyle)
-      : {}),
-  },
-  heroReadBtnText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#FFFFFF',
-  },
-  heroSpeakBtn: {
-    minHeight: 42, minWidth: 70, maxWidth: 144, flex:1,
-    paddingHorizontal: 5,
-    borderRadius: radius.pill,
-    backgroundColor: '#B15327',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-    ...(Platform.OS === 'web'
-      ? ({
-          backgroundImage: 'linear-gradient(135deg, #C85F29, #AB4420)',
-          boxShadow: '0 3px 10px rgba(238,120,66,0.24)',
-        } as unknown as ViewStyle)
-      : {}),
-  },
-  heroSpeakBtnText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#FFFFFF',
-  },
+      : {
+          shadowColor: '#18241E',
+          shadowOpacity: isDark ? 0.24 : 0.05,
+          shadowRadius: 8,
+          shadowOffset: { width: 0, height: 2 },
+          elevation: 1,
+        };
 
-  // 轻排序条 + 去书城 ›
-  shelfToolbarRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    paddingHorizontal: 2,
-  },
-  sortScrollFlex: {
-    flex: 1,
-    minWidth: 0,
-  },
-  sortPillRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingVertical: 1,
-  },
-  sortPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 3.5,
-    borderRadius: radius.pill,
-    backgroundColor: 'rgba(255,255,255,0.84)',
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-  },
-  sortPillActive: {
-    backgroundColor: INK_GREEN,
-    borderColor: INK_GREEN,
-  },
-  sortPillText: {
-    fontSize: 11,
-    fontWeight: '500',
-    color: DAWN_MUTED,
-  },
-  sortPillTextActive: {
-    color: '#FFFFFF',
-    fontWeight: '600',
-  },
-  goStoreCompactBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 2.5,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
-    backgroundColor: INK_GREEN_SOFT_SOLID,
-    flexShrink: 0,
-  },
-  goStoreCompactText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: INK_GREEN,
-  },
-  manageBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: 10,
-    backgroundColor: WARM_ORANGE_SOFT,
-    borderWidth: 0.75,
-    borderColor: 'rgba(238,120,66,0.28)',
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-  },
-  manageBannerLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 8,
-    flexShrink: 1,
-  },
-  manageBannerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  manageSelectAllBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: 'rgba(25,94,71,0.22)',
-  },
-  manageSelectAllBtnActive: {
-    backgroundColor: INK_GREEN_SOFT_SOLID,
-    borderColor: INK_GREEN,
-  },
-  manageMiniCheck: {
-    width: 14,
-    height: 14,
-    borderRadius: 7,
-    borderWidth: 1.4,
-    borderColor: DAWN_SUBTLE,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  manageMiniCheckActive: {
-    backgroundColor: INK_GREEN,
-    borderColor: INK_GREEN,
-  },
-  manageSelectAllText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: DAWN_INK,
-  },
-  manageSelectAllTextActive: {
-    color: INK_GREEN,
-  },
-  manageSecondaryActionBtn: {
-    paddingHorizontal: 11,
-    paddingVertical: 5,
-    borderRadius: radius.pill,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: CARD_BORDER,
-  },
-  manageSecondaryActionText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: DAWN_INK,
-  },
-  manageDangerActionBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: radius.pill,
-    backgroundColor: '#C94433',
-  },
-  manageDangerActionText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
-  manageBannerText: {
-    fontSize: 12,
-    color: '#9C420E',
-    lineHeight: 16,
-  },
-  restoreHiddenBtn: {
-    paddingHorizontal: 9,
-    paddingVertical: 3.5,
-    borderRadius: radius.pill,
-    backgroundColor: '#FFFFFF',
-  },
-  restoreHiddenText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: INK_GREEN,
-  },
+  return StyleSheet.create({
+    root: {
+      flex: 1,
+      backgroundColor: palette.canvas,
+      position: 'relative',
+      overflow: 'hidden',
+    },
+    surfaceDepthWrap: {
+      flex: 1,
+      minHeight: 0,
+    },
+    surfaceDepthWrapOpen: {
+      borderRadius: 26,
+      overflow: 'hidden',
+    },
+    shellBg: {
+      backgroundColor: 'transparent',
+    },
+    shellContent: {
+      paddingTop: 4,
+      paddingBottom: 96,
+    },
+    pressed: {
+      opacity: 0.8,
+    },
+    tactilePressed: {
+      opacity: 0.9,
+      transform: [{ scale: 0.96 }],
+    },
 
-  // 3B1 柔纸细檐搁板书架陈列
-  shelfLedgeStack: {
-    gap: 13,
-    paddingTop: 2,
-  },
-  shelfLedgeGroup: {
-    gap: 0,
-  },
-  shelfLedgeBooksRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 10,
-    paddingHorizontal: 4,
-  },
-  shelfLedgeBookCell: {
-    flex: 1,
-    minWidth: 0,
-    alignItems: 'center',
-    paddingTop: 4,
-  },
-  paperLedgeBar: {
-    height: 6,
-    borderRadius: 999,
-    backgroundColor: '#E5DCCB',
-    marginTop: 0,
-  },
-  shelfLedgeLabelsRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-    paddingHorizontal: 4,
-    paddingTop: 7,
-  },
-  shelfLedgeLabelCell: {
-    flex: 1,
-    minWidth: 0,
-    alignItems: 'center',
-    gap: 2.5,
-  },
-  shelfLabelMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-  },
-  coverTileOriginPill: {
-    paddingHorizontal: 5.5,
-    paddingVertical: 1,
-    borderRadius: radius.pill,
-  },
-  coverTileOriginPillBookSource: {
-    backgroundColor: INK_GREEN_SOFT_SOLID,
-  },
-  coverTileOriginPillPersonal: {
-    backgroundColor: WARM_ORANGE_SOFT,
-  },
-  coverTileOriginPillBuiltin: {
-    backgroundColor: '#EFECE4',
-  },
-  coverTileOriginText: {
-    fontSize: 9.5,
-    fontWeight: '600',
-    lineHeight: 12,
-  },
-  coverTileOriginTextBookSource: {
-    color: INK_GREEN,
-  },
-  coverTileOriginTextPersonal: {
-    color: '#B95419',
-  },
-  coverTileOriginTextBuiltin: {
-    color: '#5B5347',
-  },
-  coverTileTitle: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: DAWN_INK,
-    lineHeight: 15,
-    textAlign: 'center',
-  },
-  coverTileMeta: {
-    fontSize: 9.5,
-    color: DAWN_SUBTLE,
-  },
-  singleBookShelfHintCard: {
-    backgroundColor: PAPER_SURFACE,
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    borderRadius: 16,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    ...SILK_GLASS_SHADOW,
-  },
+    // 3B1 顶栏
+    topBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+      paddingHorizontal: 2,
+      marginTop: 0,
+      marginBottom: 10,
+    },
+    topBarWide: {
+      marginTop: 6,
+      marginBottom: 16,
+    },
+    topBarTitleGroup: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    pageTitle: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 22,
+      fontWeight: '700',
+      color: palette.ink,
+      letterSpacing: -0.2,
+    },
+    pageTitleWide: {
+      fontSize: 26,
+    },
+    bookCountPill: {
+      paddingHorizontal: 10,
+      paddingVertical: 3,
+      borderRadius: radius.pill,
+      backgroundColor: palette.pineSoft,
+      borderWidth: isDark ? 1 : 0,
+      borderColor: palette.pineBorder,
+    },
+    bookCountPillText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.pine,
+    },
+    topBarActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      flexShrink: 0,
+    },
+    headerManageBtn: {
+      minHeight: 40,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: 20,
+      backgroundColor: palette.glassPillBg,
+      borderWidth: 1,
+      borderColor: isDark ? palette.hairlineStrong : palette.hairline,
+      alignItems: 'center',
+      justifyContent: 'center',
+      ...pillShadow,
+    },
+    headerManageBtnActive: {
+      backgroundColor: palette.warm,
+      borderColor: palette.warm,
+    },
+    headerManageText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    headerManageTextActive: {
+      color: '#FFFFFF',
+    },
+    headerImportPrimaryBtn: {
+      minHeight: 40,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 4,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: 20,
+      backgroundColor: pineSolid,
+      flexShrink: 0,
+      ...(Platform.OS === 'web'
+        ? ({ boxShadow: isDark ? '0 4px 14px rgba(76,224,168,0.22)' : '0 4px 12px rgba(25,94,71,0.20)' } as unknown as ViewStyle)
+        : {}),
+    },
+    headerImportPrimaryText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: '#FFFFFF',
+    },
 
-  // 书架管理操作菜单样式
-  bookActionSheetBody: {
-    gap: 12,
-  },
-  bookActionPreviewRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    backgroundColor: PAPER_SURFACE_SOLID,
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    borderRadius: 18,
-    padding: 10,
-  },
-  bookActionCoverWrap: {
-    width: 50,
-    flexShrink: 0,
-  },
-  bookActionInfoCol: {
-    flex: 1,
-    minWidth: 0,
-    gap: 4,
-    alignItems: 'flex-start',
-  },
-  bookActionBadgeRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 6,
-  },
-  bookActionAuthor: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: DAWN_INK,
-  },
-  bookActionProgress: {
-    fontSize: 11.5,
-    color: INK_GREEN,
-    fontWeight: '600',
-  },
-  bookActionList: {
-    backgroundColor: PAPER_SURFACE_SOLID,
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    borderRadius: 18,
-    overflow: 'hidden',
-  },
-  bookActionRowBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-  },
-  bookActionRowBorder: {
-    borderTopWidth: 0.75,
-    borderTopColor: 'rgba(25,40,34,0.06)',
-  },
-  bookActionRowCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
-  },
-  bookActionRowTitle: {
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: DAWN_INK,
-  },
-  bookActionRowDanger: {
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: '#C94433',
-  },
-  bookActionRowSub: {
-    fontSize: 11,
-    color: DAWN_SUBTLE,
-  },
+    // 3B1 顶部 3 段丝绒弹簧滑块
+    segmentWrap: {
+      position: 'relative',
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(25, 74, 59, 0.065)',
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: radius.pill,
+      padding: 4,
+      marginBottom: 14,
+    },
+    segmentSlidingThumb: {
+      position: 'absolute',
+      top: 4,
+      bottom: 4,
+      left: 4,
+      borderRadius: radius.pill,
+      backgroundColor: isDark ? palette.surfaceElevated : '#FFFFFF',
+      borderWidth: isDark ? 1 : 0,
+      borderColor: isDark ? palette.hairlineStrong : 'transparent',
+      ...(Platform.OS === 'web'
+        ? ({
+            boxShadow: isDark
+              ? '0 4px 14px rgba(0,0,0,0.40), inset 0 1px 0 rgba(255,255,255,0.18)'
+              : '0 3px 10px rgba(24,36,30,0.08), 0 1px 2px rgba(24,36,30,0.04)',
+          } as unknown as ViewStyle)
+        : {
+            shadowColor: '#18241E',
+            shadowOpacity: isDark ? 0.3 : 0.08,
+            shadowRadius: 6,
+            shadowOffset: { width: 0, height: 2 },
+            elevation: 2,
+          }),
+    },
+    segmentBtn: {
+      flex: 1,
+      minHeight: 40,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 4,
+      paddingVertical: 8,
+      paddingHorizontal: 8,
+      borderRadius: radius.pill,
+      zIndex: 1,
+    },
+    segmentLabel: {
+      fontSize: 12.5,
+      fontWeight: '500',
+      color: palette.muted,
+    },
+    segmentLabelActive: {
+      color: palette.pine,
+      fontWeight: '700',
+    },
+    segmentCountInline: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.subtle,
+    },
+    segmentCountInlineActive: {
+      color: palette.pine,
+      opacity: 0.9,
+    },
 
-  searchBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: PAPER_SURFACE_SOLID,
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    borderRadius: radius.pill,
-    paddingHorizontal: 12,
-    paddingVertical: Platform.OS === 'web' ? 7.5 : 6,
-  },
-  searchInput: {
-    flex: 1,
-    minWidth: 0,
-    fontSize: 12.5,
-    color: DAWN_INK,
-    paddingVertical: 0,
-    ...(Platform.OS === 'web'
-      ? ({ outlineStyle: 'none' } as unknown as TextStyle)
-      : {}),
-  },
-  clearBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 2.5,
-    borderRadius: radius.pill,
-    backgroundColor: 'rgba(25,40,34,0.06)',
-  },
-  clearBtnText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: DAWN_MUTED,
-  },
+    sectionStack: {
+      gap: 16,
+      paddingBottom: 16,
+    },
 
-  // 精选讲解卡片网格
-  bookListGrid: {
-    gap: 10,
-  },
-  bookListGridTwoCol: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 12,
-  },
-  bookCellFull: {
-    width: '100%',
-  },
-  bookCellHalf: {
-    width: '48.8%',
-  },
-  shelfBookCard: {
-    backgroundColor: PAPER_SURFACE,
-    borderColor: CARD_BORDER,
-    borderRadius: 18,
-    padding: 12,
-    ...SILK_GLASS_SHADOW,
-  },
-  shelfBookRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  shelfBookBody: {
-    flex: 1,
-    minWidth: 0,
-    gap: 4,
-  },
-  shelfBookTopMeta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 6,
-  },
-  shelfBookCat: {
-    fontSize: 11,
-    color: DAWN_SUBTLE,
-    flex: 1,
-  },
-  shelfBookTitle: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 14.5,
-    fontWeight: '700',
-    color: DAWN_INK,
-    lineHeight: 20,
-  },
-  shelfBookAuthor: {
-    fontSize: 11.5,
-    color: DAWN_MUTED,
-  },
-  shelfProgressWrap: {
-    marginTop: 4,
-    gap: 4,
-  },
-  shelfProgressLabelRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  masteryPctLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: WARM_ORANGE,
-  },
-  progressTrack: {
-    height: 4.5,
-    borderRadius: radius.pill,
-    backgroundColor: 'rgba(0,0,0,0.06)',
-    overflow: 'hidden',
-  },
-  progressFillGreen: {
-    height: '100%',
-    borderRadius: radius.pill,
-    backgroundColor: INK_GREEN,
-  },
+    // 3B1 正在精读主卡（左书右文 + 暖光扫过 + 双钮）
+    heroReadingCard: {
+      minHeight: 169,
+      justifyContent: 'center',
+      backgroundColor: cardSurface,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 22,
+      padding: 14,
+      position: 'relative',
+      overflow: 'hidden',
+      ...glassShadow,
+    },
+    heroSheenOverlay: {
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      width: '42%',
+      ...(Platform.OS === 'web'
+        ? ({
+            backgroundImage: isDark
+              ? 'linear-gradient(90deg, transparent, rgba(255,255,255,0.08), transparent)'
+              : 'linear-gradient(90deg, transparent, rgba(255,255,255,0.42), transparent)',
+          } as unknown as ViewStyle)
+        : {}),
+    },
+    heroReadingRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 14,
+      zIndex: 1,
+    },
+    heroCoverWrap: {
+      paddingLeft: 2,
+      flexShrink: 0,
+    },
+    heroCopyCol: {
+      flex: 1,
+      minWidth: 0,
+      gap: 6,
+    },
+    heroTopMetaRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 6,
+    },
+    heroLiveKicker: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    heroBreathDot: {
+      width: 6,
+      height: 6,
+      borderRadius: 3,
+      backgroundColor: palette.warm,
+    },
+    heroLiveKickerText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.pine,
+    },
+    heroPctText: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    heroBookTitle: {
+      fontSize: 17,
+      fontWeight: '700',
+      color: palette.ink,
+      lineHeight: 22,
+    },
+    heroChapterText: {
+      fontSize: 13,
+      lineHeight: 21,
+      color: palette.muted,
+    },
+    heroProgressTrack: {
+      height: 4,
+      borderRadius: radius.pill,
+      backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.06)',
+      overflow: 'hidden',
+      marginTop: 2,
+    },
+    heroActionsRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      marginTop: 4,
+    },
+    heroReadBtn: {
+      minHeight: 44,
+      minWidth: 76,
+      maxWidth: 148,
+      flex: 1,
+      paddingHorizontal: 8,
+      borderRadius: radius.pill,
+      backgroundColor: pineSolid,
+      alignItems: 'center',
+      justifyContent: 'center',
+      ...(Platform.OS === 'web'
+        ? ({ boxShadow: isDark ? '0 4px 12px rgba(76,224,168,0.22)' : '0 4px 10px rgba(25,94,71,0.20)' } as unknown as ViewStyle)
+        : {}),
+    },
+    heroReadBtnText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: '#FFFFFF',
+    },
+    heroSpeakBtn: {
+      minHeight: 44,
+      minWidth: 74,
+      maxWidth: 148,
+      flex: 1,
+      paddingHorizontal: 8,
+      borderRadius: radius.pill,
+      backgroundColor: '#B15327',
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 4,
+      ...(Platform.OS === 'web'
+        ? ({
+            backgroundImage: 'linear-gradient(135deg, #C85F29, #AB4420)',
+            boxShadow: '0 3px 10px rgba(238,120,66,0.24)',
+          } as unknown as ViewStyle)
+        : {}),
+    },
+    heroSpeakBtnText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: '#FFFFFF',
+    },
 
-  // 空状态
-  emptyCard: {
-    alignItems: 'center',
-    backgroundColor: PAPER_SURFACE,
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    borderRadius: 22,
-    paddingVertical: 28,
-    paddingHorizontal: 18,
-    gap: 8,
-    ...SILK_GLASS_SHADOW,
-  },
-  emptyIconBox: {
-    width: 46,
-    height: 46,
-    borderRadius: 15,
-    backgroundColor: INK_GREEN_SOFT_SOLID,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  emptyTitle: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 16.5,
-    fontWeight: '700',
-    color: DAWN_INK,
-  },
-  emptySub: {
-    fontSize: 12.5,
-    color: DAWN_MUTED,
-    textAlign: 'center',
-    lineHeight: 19,
-    maxWidth: 320,
-  },
-  emptyActionsRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'center',
-    gap: 8,
-    marginTop: 6,
-  },
-  emptyBtnPad: {
-    paddingHorizontal: 16,
-  },
+    // 轻排序条 + 去书城 ›
+    shelfToolbarRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      paddingHorizontal: 2,
+    },
+    sortScrollFlex: {
+      flex: 1,
+      minWidth: 0,
+    },
+    sortPillRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingVertical: 2,
+    },
+    sortPill: {
+      minHeight: 34,
+      justifyContent: 'center',
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      backgroundColor: palette.glassPillBg,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+    },
+    sortPillActive: {
+      backgroundColor: pineSolid,
+      borderColor: isDark ? palette.pineBorder : pineSolid,
+    },
+    sortPillText: {
+      fontSize: 12,
+      fontWeight: '500',
+      color: palette.muted,
+    },
+    sortPillTextActive: {
+      color: '#FFFFFF',
+      fontWeight: '600',
+    },
+    goStoreCompactBtn: {
+      minHeight: 34,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      backgroundColor: palette.pineSoft,
+      borderWidth: isDark ? 1 : 0,
+      borderColor: palette.pineBorder,
+      flexShrink: 0,
+    },
+    goStoreCompactText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.pine,
+    },
+    manageBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      flexWrap: 'wrap',
+      gap: 10,
+      backgroundColor: palette.warmSoft,
+      borderWidth: 1,
+      borderColor: palette.warmBorder,
+      borderRadius: 16,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+    },
+    manageBannerLeft: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: 8,
+      flexShrink: 1,
+    },
+    manageBannerActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: 6,
+    },
+    manageSelectAllBtn: {
+      minHeight: 34,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      backgroundColor: solidSurface,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+    },
+    manageSelectAllBtnActive: {
+      backgroundColor: palette.pineSoft,
+      borderColor: palette.pine,
+    },
+    manageMiniCheck: {
+      width: 14,
+      height: 14,
+      borderRadius: 7,
+      borderWidth: 1.4,
+      borderColor: palette.subtle,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    manageMiniCheckActive: {
+      backgroundColor: pineSolid,
+      borderColor: pineSolid,
+    },
+    manageSelectAllText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    manageSelectAllTextActive: {
+      color: palette.pine,
+    },
+    manageSecondaryActionBtn: {
+      minHeight: 34,
+      justifyContent: 'center',
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      backgroundColor: solidSurface,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+    },
+    manageSecondaryActionText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    manageDangerActionBtn: {
+      minHeight: 34,
+      justifyContent: 'center',
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      backgroundColor: '#C94433',
+    },
+    manageDangerActionText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: '#FFFFFF',
+    },
+    manageBannerText: {
+      fontSize: 12,
+      color: warmAccent,
+      lineHeight: 17,
+    },
+    restoreHiddenBtn: {
+      minHeight: 34,
+      justifyContent: 'center',
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      backgroundColor: solidSurface,
+    },
+    restoreHiddenText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.pine,
+    },
 
-  // 笔记书签分段
-  notesSummaryRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 7,
-  },
-  notesSummaryPill: {
-    flexGrow: 1,
-    flexBasis: 60,
-    backgroundColor: '#EDF1EB',
-    borderRadius: 16,
-    paddingVertical: 11,
-    paddingHorizontal: 3,
-    alignItems: 'center',
-    gap: 3,
-  },
-  notesSummaryValue: { fontSize: 19, fontWeight: '700', color: INK_GREEN },
-  notesSummaryWarm: { color: '#A14C21' },
-  notesSummaryLabel: { fontSize: 11, fontWeight: '500', color: '#475D52', textAlign: 'center' },
-  notesSelected: { backgroundColor: INK_GREEN },
-  notesOn: { color: '#FFFFFF' },
-  clearNoteView: { alignSelf: 'flex-end', minHeight: 32, justifyContent: 'center' },
-  clearNoteText: { color: INK_GREEN, fontWeight: '600', fontSize: 13 },
-  subSectionBlock: {
-    gap: 8,
-  },
-  subSectionHead: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: 6,
-    paddingHorizontal: 2,
-  },
-  subSectionTitle: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 14.5,
-    fontWeight: '700',
-    color: DAWN_INK,
-  },
-  subSectionMeta: {
-    fontSize: 11,
-    color: DAWN_SUBTLE,
-  },
-  compactEmptyCard: {
-    backgroundColor: PAPER_SURFACE,
-    borderColor: CARD_BORDER,
-    borderRadius: 16,
-    paddingVertical: 14,
-    ...SILK_GLASS_SHADOW,
-  },
-  compactEmptyText: {
-    fontSize: 12,
-    color: DAWN_MUTED,
-    lineHeight: 18.5,
-  },
-  cardsStack: {
-    gap: 8,
-  },
-  noteCard: {
-    backgroundColor: PAPER_SURFACE,
-    borderColor: CARD_BORDER,
-    borderRadius: 18,
-    gap: 8,
-    ...SILK_GLASS_SHADOW,
-  },
-  noteHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  favSourceRow: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    minWidth: 0,
-  },
-  noteBookMeta: {
-    flex: 1,
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: INK_GREEN,
-  },
-  noteTime: {
-    fontSize: 11,
-    color: '#8A928E',
-    flexShrink: 0,
-  },
-  passageQuoteBox: {
-    borderLeftWidth: 2,
-    borderLeftColor: 'rgba(25,94,71,0.45)',
-    paddingLeft: 10,
-    paddingVertical: 2,
-  },
-  passageQuoteText: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 12.5,
-    color: '#2A332F',
-    lineHeight: 19,
-  },
-  noteBodyText: {
-    fontSize: 12,
-    color: '#4A544F',
-    lineHeight: 18.5,
-  },
-  noteActionsRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  noteJumpBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: radius.pill,
-    backgroundColor: INK_GREEN_SOFT_SOLID,
-  },
-  noteJumpBtnText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: INK_GREEN,
-  },
-  noteEditText: { fontSize: 12, color: INK_GREEN, fontWeight: '600' },
-  noteDeleteBtn: {
-    paddingHorizontal: 9,
-    paddingVertical: 10,
-    borderRadius: radius.pill,
-  },
-  noteDeleteText: {
-    fontSize: 11,
-    color: '#8A928E',
-    fontWeight: '600',
-  },
+    // 3B1 柔纸细檐搁板书架陈列
+    shelfLedgeStack: {
+      gap: 16,
+      paddingTop: 4,
+    },
+    shelfLedgeGroup: {
+      gap: 0,
+    },
+    shelfLedgeBooksRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-end',
+      gap: 10,
+      paddingHorizontal: 4,
+    },
+    shelfLedgeBookCell: {
+      flex: 1,
+      minWidth: 0,
+      alignItems: 'center',
+      paddingTop: 4,
+    },
+    paperLedgeBar: {
+      height: 6,
+      borderRadius: 999,
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.12)' : '#E5DCCB',
+      marginTop: 0,
+    },
+    shelfLedgeLabelsRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 10,
+      paddingHorizontal: 4,
+      paddingTop: 8,
+    },
+    shelfLedgeLabelCell: {
+      flex: 1,
+      minWidth: 0,
+      alignItems: 'center',
+      gap: 4,
+    },
+    shelfLabelMetaRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 4,
+      flexWrap: 'wrap',
+    },
+    coverTileOriginPill: {
+      paddingHorizontal: 6,
+      paddingVertical: 2,
+      borderRadius: radius.pill,
+    },
+    coverTileOriginPillBookSource: {
+      backgroundColor: palette.pineSoft,
+    },
+    coverTileOriginPillPersonal: {
+      backgroundColor: palette.warmSoft,
+    },
+    coverTileOriginPillBuiltin: {
+      backgroundColor: palette.surfaceSubtle,
+    },
+    coverTileOriginText: {
+      fontSize: 12,
+      fontWeight: '600',
+      lineHeight: 15,
+    },
+    coverTileOriginTextBookSource: {
+      color: palette.pine,
+    },
+    coverTileOriginTextPersonal: {
+      color: warmAccent,
+    },
+    coverTileOriginTextBuiltin: {
+      color: palette.muted,
+    },
+    coverTileTitle: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: palette.ink,
+      lineHeight: 17,
+      textAlign: 'center',
+    },
+    coverTileMeta: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    singleBookShelfHintCard: {
+      backgroundColor: cardSurface,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 16,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+      ...glassShadow,
+    },
 
-  listPaper: {
-    backgroundColor: PAPER_SURFACE,
-    borderColor: CARD_BORDER,
-    borderRadius: 18,
-    overflow: 'hidden',
-    ...SILK_GLASS_SHADOW,
-  },
-  listRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    gap: 9,
-  },
-  listRowBorder: {
-    borderTopWidth: 0.75,
-    borderTopColor: 'rgba(25,40,34,0.055)',
-  },
-  listRowMain: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-    minWidth: 0,
-  },
-  listRowCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
-  },
-  listRowTitle: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: DAWN_INK,
-  },
-  listRowSub: {
-    fontSize: 11,
-    color: DAWN_SUBTLE,
-  },
-  inlineRemoveBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
-    backgroundColor: 'rgba(25,40,34,0.05)',
-  },
-  inlineRemoveText: {
-    fontSize: 11,
-    color: DAWN_MUTED,
-    fontWeight: '600',
-  },
+    // 书架管理操作菜单样式
+    bookActionSheetBody: {
+      gap: 12,
+    },
+    bookActionPreviewRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      backgroundColor: solidSurface,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 18,
+      padding: 12,
+    },
+    bookActionCoverWrap: {
+      width: 50,
+      flexShrink: 0,
+    },
+    bookActionInfoCol: {
+      flex: 1,
+      minWidth: 0,
+      gap: 4,
+      alignItems: 'flex-start',
+    },
+    bookActionBadgeRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: 6,
+    },
+    bookActionAuthor: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    bookActionProgress: {
+      fontSize: 12,
+      color: palette.pine,
+      fontWeight: '600',
+    },
+    bookActionList: {
+      backgroundColor: solidSurface,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 18,
+      overflow: 'hidden',
+    },
+    bookActionRowBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+      minHeight: 52,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+    },
+    bookActionRowBorder: {
+      borderTopWidth: 1,
+      borderTopColor: palette.hairline,
+    },
+    bookActionRowCopy: {
+      flex: 1,
+      minWidth: 0,
+      gap: 2,
+    },
+    bookActionRowTitle: {
+      fontSize: 14,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    bookActionRowDanger: {
+      fontSize: 14,
+      fontWeight: '600',
+      color: dangerColor,
+    },
+    bookActionRowSub: {
+      fontSize: 12,
+      color: palette.muted,
+    },
 
-  // 精选讲解分段
-  guidesSubBar: {
-    flexDirection: 'row',
-    gap: 6,
-  },
-  guidesSubPill: {
-    flex: 1,
-    paddingVertical: 6.5,
-    paddingHorizontal: 8,
-    borderRadius: radius.pill,
-    backgroundColor: 'rgba(255,255,255,0.85)',
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    alignItems: 'center',
-  },
-  guidesSubPillActive: {
-    backgroundColor: INK_GREEN,
-    borderColor: INK_GREEN,
-  },
-  guidesSubPillText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: DAWN_MUTED,
-  },
-  guidesSubPillTextActive: {
-    color: '#FFFFFF',
-  },
-  quickQuizBanner: {
-    gap: 10,
-    borderRadius: 20,
-    ...SILK_GLASS_SHADOW,
-  },
-  quickQuizBannerHead: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  quickQuizBannerCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 3,
-  },
-  quickQuizBannerKicker: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: WARM_ORANGE,
-  },
-  quickQuizBannerTitle: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 15,
-    fontWeight: '700',
-    color: DAWN_INK,
-  },
-  shuffleMiniBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: radius.pill,
-    backgroundColor: 'rgba(255,255,255,0.85)',
-  },
-  shuffleMiniText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: WARM_ORANGE,
-  },
-  quickQuizBannerActions: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  bannerBtn: {
-    paddingHorizontal: 14,
-  },
-  guideEntryRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 11,
-    gap: 10,
-  },
-  guideEntryNum: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#8A928E',
-    width: 22,
-  },
-  guideEntryCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 3,
-  },
-  guideEntryMeta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  guideEntryDim: {
-    fontSize: 11,
-    color: DAWN_SUBTLE,
-  },
-  completedText: {
-    color: INK_GREEN,
-    fontWeight: '600',
-  },
-  guideEntryTitle: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 14,
-    fontWeight: '700',
-    color: DAWN_INK,
-  },
-  guideEntrySub: {
-    fontSize: 11.5,
-    color: DAWN_MUTED,
-    lineHeight: 17.5,
-  },
+    searchBox: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      minHeight: 44,
+      backgroundColor: solidSurface,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+      borderRadius: radius.pill,
+      paddingHorizontal: 14,
+      paddingVertical: Platform.OS === 'web' ? 8 : 6,
+    },
+    searchInput: {
+      flex: 1,
+      minWidth: 0,
+      fontSize: 13.5,
+      color: palette.ink,
+      paddingVertical: 0,
+      ...(Platform.OS === 'web'
+        ? ({ outlineStyle: 'none' } as unknown as TextStyle)
+        : {}),
+    },
+    clearBtn: {
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: radius.pill,
+      backgroundColor: palette.surfaceSubtle,
+    },
+    clearBtnText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.muted,
+    },
 
-  // 本地导入弹窗
-  modalFooterRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  modalCancelBtn: {
-    flex: 1,
-  },
-  modalConfirmBtn: {
-    flex: 1.5,
-  },
-  importFormStack: {
-    gap: 12,
-  },
-  importModeRow: {
-    flexDirection: 'row',
-    gap: 6,
-    padding: 3,
-    borderRadius: radius.pill,
-    backgroundColor: 'rgba(0,0,0,0.05)',
-  },
-  importModeChip: {
-    flex: 1,
-    paddingVertical: 7,
-    paddingHorizontal: 10,
-    borderRadius: radius.pill,
-    alignItems: 'center',
-  },
-  importModeChipActive: {
-    backgroundColor: '#FFFFFF',
-    ...(Platform.OS === 'web'
-      ? ({ boxShadow: '0 2px 8px rgba(0,0,0,0.08)' } as unknown as ViewStyle)
-      : {}),
-  },
-  importModeText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: DAWN_MUTED,
-  },
-  importModeTextActive: {
-    color: INK_GREEN,
-  },
-  uploadBox: {
-    gap: 8,
-  },
-  pickedMetaText: {
-    fontSize: 11.5,
-    color: INK_GREEN,
-  },
-  formField: {
-    gap: 5,
-  },
-  formLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: DAWN_MUTED,
-  },
-  textInput: {
-    borderWidth: 0.75,
-    borderColor: 'rgba(25,74,59,0.12)',
-    backgroundColor: PAPER_SURFACE_SOLID,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    fontSize: 13,
-    color: DAWN_INK,
-    ...(Platform.OS === 'web'
-      ? ({ outlineStyle: 'none' } as unknown as TextStyle)
-      : {}),
-  },
-  textArea: {
-    minHeight: 112,
-  },
-  coverPaletteRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  colorSwatch: {
-    minHeight: 40,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: radius.pill,
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    backgroundColor: '#FFFFFF',
-  },
-  colorSwatchActive: {
-    borderColor: INK_GREEN,
-    backgroundColor: INK_GREEN_SOFT_SOLID,
-  },
-  colorCircle: {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  colorLabel: {
-    fontSize: 11.5,
-    color: DAWN_INK,
-  },
-  dimChipWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  dimChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: radius.pill,
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    backgroundColor: '#FFFFFF',
-  },
-  dimChipActive: {
-    backgroundColor: INK_GREEN,
-    borderColor: INK_GREEN,
-  },
-  dimChipText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: DAWN_MUTED,
-  },
-  dimChipTextActive: {
-    color: '#FFFFFF',
-  },
-  toggleSub: {
-    fontSize: 11,
-    color: DAWN_SUBTLE,
-    lineHeight: 16.5,
-  },
-  amberAlertBox: {
-    backgroundColor: colors.status.warningSoft,
-    borderWidth: 1,
-    borderColor: '#EBC89A',
-    borderRadius: 14,
-    padding: 11,
-    gap: 4,
-  },
-  amberAlertTitle: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: '#8D490E',
-  },
-  amberAlertText: {
-    fontSize: 11.5,
-    color: '#7E4B18',
-    lineHeight: 17,
-  },
+    // 精选讲解卡片网格
+    bookListGrid: {
+      gap: 12,
+    },
+    bookListGridTwoCol: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 12,
+    },
+    bookCellFull: {
+      width: '100%',
+    },
+    bookCellHalf: {
+      width: '48.8%',
+    },
+    shelfBookCard: {
+      backgroundColor: cardSurface,
+      borderColor: palette.hairline,
+      borderRadius: 18,
+      padding: 14,
+      ...glassShadow,
+    },
+    shelfBookRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+    },
+    shelfBookBody: {
+      flex: 1,
+      minWidth: 0,
+      gap: 4,
+    },
+    shelfBookTopMeta: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 6,
+    },
+    shelfBookCat: {
+      fontSize: 12,
+      color: palette.muted,
+      flex: 1,
+    },
+    shelfBookTitle: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 15,
+      fontWeight: '700',
+      color: palette.ink,
+      lineHeight: 21,
+    },
+    shelfBookAuthor: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    shelfProgressWrap: {
+      marginTop: 4,
+      gap: 4,
+    },
+    shelfProgressLabelRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      flexWrap: 'wrap',
+      gap: 6,
+    },
+    masteryPctLabel: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: warmAccent,
+    },
+    progressTrack: {
+      height: 4.5,
+      borderRadius: radius.pill,
+      backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.06)',
+      overflow: 'hidden',
+    },
+    progressFillGreen: {
+      height: '100%',
+      borderRadius: radius.pill,
+      backgroundColor: palette.pine,
+    },
 
-  // 预览页
-  previewWrap: {
-    gap: 10,
-  },
-  previewBookHero: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    backgroundColor: PAPER_SURFACE_SOLID,
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    borderRadius: 16,
-    padding: 11,
-  },
-  previewBookInfo: {
-    flex: 1,
-    minWidth: 0,
-    gap: 4,
-  },
-  previewBookTitle: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 15.5,
-    fontWeight: '700',
-    color: DAWN_INK,
-  },
-  previewBookAuthor: {
-    fontSize: 12,
-    color: DAWN_MUTED,
-  },
-  previewStatsBadge: {
-    alignSelf: 'flex-start',
-    backgroundColor: INK_GREEN_SOFT_SOLID,
-    paddingHorizontal: 9,
-    paddingVertical: 2.5,
-    borderRadius: radius.pill,
-  },
-  previewStatsBadgeText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: INK_GREEN,
-  },
-  previewModeCard: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    borderRadius: 16,
-    padding: 11,
-    gap: 8,
-  },
-  previewModeRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  previewModeChip: {
-    flex: 1,
-    minWidth: 110,
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderRadius: radius.pill,
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    backgroundColor: PAPER_CANVAS,
-    alignItems: 'center',
-  },
-  previewModeChipGreen: {
-    backgroundColor: INK_GREEN_SOFT_SOLID,
-    borderColor: INK_GREEN,
-  },
-  previewModeChipWarm: {
-    backgroundColor: WARM_ORANGE_SOFT,
-    borderColor: WARM_ORANGE,
-  },
-  previewModeText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: DAWN_MUTED,
-  },
-  previewModeTextGreen: {
-    color: INK_GREEN_DARK,
-  },
-  previewModeTextWarm: {
-    color: '#A64915',
-  },
-  aiEstimateMeta: {
-    fontSize: 13,
-    color: DAWN_MUTED,
-    lineHeight: 20,
-  },
-  previewLoadingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  previewLoadingText: {
-    fontSize: 11.5,
-    color: DAWN_MUTED,
-  },
-  dupBox: {
-    backgroundColor: '#F6F2EA',
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    borderRadius: 14,
-    padding: 11,
-    gap: 6,
-  },
-  dupTitle: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: DAWN_INK,
-  },
-  dupSwitchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  dupLabel: {
-    fontSize: 12,
-    color: DAWN_MUTED,
-  },
-  chapterPreviewList: {
-    gap: 6,
-  },
-  chapterPreviewItem: {
-    backgroundColor: PAPER_SURFACE_SOLID,
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    borderRadius: 12,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-  },
-  chapterPreviewHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  chapterPreviewIdx: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: INK_GREEN,
-  },
-  chapterPreviewName: {
-    flex: 1,
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: DAWN_INK,
-  },
-  chapterMoreHint: {
-    fontSize: 11.5,
-    color: DAWN_SUBTLE,
-    textAlign: 'center',
-    marginTop: 4,
-  },
-  importSuccessWrap: {
-    alignItems: 'center',
-    paddingVertical: 14,
-    gap: 10,
-  },
-  importSuccessTitle: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 17,
-    fontWeight: '700',
-    color: DAWN_INK,
-    textAlign: 'center',
-  },
-  importSuccessMeta: {
-    fontSize: 12.5,
-    color: DAWN_MUTED,
-    textAlign: 'center',
-  },
-});
+    // 空状态
+    emptyCard: {
+      alignItems: 'center',
+      backgroundColor: cardSurface,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 22,
+      paddingVertical: 28,
+      paddingHorizontal: 18,
+      gap: 8,
+      ...glassShadow,
+    },
+    emptyIconBox: {
+      width: 48,
+      height: 48,
+      borderRadius: 16,
+      backgroundColor: palette.pineSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    emptyTitle: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 16.5,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    emptySub: {
+      fontSize: 13,
+      color: palette.muted,
+      textAlign: 'center',
+      lineHeight: 20,
+      maxWidth: 320,
+    },
+    emptyActionsRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      justifyContent: 'center',
+      gap: 8,
+      marginTop: 6,
+    },
+    emptyBtnPad: {
+      paddingHorizontal: 16,
+    },
+
+    // 笔记书签分段
+    notesSummaryRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    notesSummaryPill: {
+      flexGrow: 1,
+      flexBasis: 64,
+      backgroundColor: isDark ? palette.surfaceSubtle : '#EDF1EB',
+      borderWidth: isDark ? 1 : 0,
+      borderColor: palette.hairline,
+      borderRadius: 16,
+      paddingVertical: 12,
+      paddingHorizontal: 4,
+      alignItems: 'center',
+      gap: 4,
+    },
+    notesSummaryValue: { fontSize: 19, fontWeight: '700', color: palette.pine },
+    notesSummaryWarm: { color: warmAccent },
+    notesSummaryLabel: { fontSize: 12, fontWeight: '500', color: palette.muted, textAlign: 'center' },
+    notesSelected: { backgroundColor: pineSolid, borderColor: palette.pineBorder },
+    notesOn: { color: '#FFFFFF' },
+    clearNoteView: { alignSelf: 'flex-end', minHeight: 40, justifyContent: 'center' },
+    clearNoteText: { color: palette.pine, fontWeight: '600', fontSize: 13 },
+    subSectionBlock: {
+      gap: 8,
+    },
+    subSectionHead: {
+      flexDirection: 'row',
+      alignItems: 'baseline',
+      justifyContent: 'space-between',
+      flexWrap: 'wrap',
+      gap: 6,
+      paddingHorizontal: 2,
+    },
+    subSectionTitle: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 15,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    subSectionMeta: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    compactEmptyCard: {
+      backgroundColor: cardSurface,
+      borderColor: palette.hairline,
+      borderRadius: 16,
+      paddingVertical: 14,
+      ...glassShadow,
+    },
+    compactEmptyText: {
+      fontSize: 12.5,
+      color: palette.muted,
+      lineHeight: 19,
+    },
+    cardsStack: {
+      gap: 10,
+    },
+    noteCard: {
+      backgroundColor: cardSurface,
+      borderColor: palette.hairline,
+      borderRadius: 18,
+      gap: 8,
+      ...glassShadow,
+    },
+    noteHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    favSourceRow: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      minWidth: 0,
+    },
+    noteBookMeta: {
+      flex: 1,
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.pine,
+    },
+    noteTime: {
+      fontSize: 12,
+      color: palette.subtle,
+      flexShrink: 0,
+    },
+    passageQuoteBox: {
+      borderLeftWidth: 2,
+      borderLeftColor: palette.pineBorder,
+      paddingLeft: 10,
+      paddingVertical: 2,
+    },
+    passageQuoteText: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 13,
+      color: palette.ink,
+      lineHeight: 20,
+    },
+    noteBodyText: {
+      fontSize: 12.5,
+      color: palette.muted,
+      lineHeight: 19,
+    },
+    noteActionsRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    noteJumpBtn: {
+      minHeight: 34,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      backgroundColor: palette.pineSoft,
+    },
+    noteJumpBtnText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.pine,
+    },
+    noteEditText: { fontSize: 12.5, color: palette.pine, fontWeight: '600' },
+    noteDeleteBtn: {
+      minHeight: 36,
+      justifyContent: 'center',
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      borderRadius: radius.pill,
+    },
+    noteDeleteText: {
+      fontSize: 12,
+      color: palette.muted,
+      fontWeight: '600',
+    },
+
+    listPaper: {
+      backgroundColor: cardSurface,
+      borderColor: palette.hairline,
+      borderRadius: 18,
+      overflow: 'hidden',
+      ...glassShadow,
+    },
+    listRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      minHeight: 52,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      gap: 10,
+    },
+    listRowBorder: {
+      borderTopWidth: 1,
+      borderTopColor: palette.hairline,
+    },
+    listRowMain: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      minWidth: 0,
+    },
+    listRowCopy: {
+      flex: 1,
+      minWidth: 0,
+      gap: 2,
+    },
+    listRowTitle: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    listRowSub: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    inlineRemoveBtn: {
+      minHeight: 34,
+      justifyContent: 'center',
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: radius.pill,
+      backgroundColor: palette.surfaceSubtle,
+    },
+    inlineRemoveText: {
+      fontSize: 12,
+      color: palette.muted,
+      fontWeight: '600',
+    },
+
+    // 精选讲解分段
+    guidesSubBar: {
+      flexDirection: 'row',
+      gap: 8,
+    },
+    guidesSubPill: {
+      flex: 1,
+      minHeight: 40,
+      justifyContent: 'center',
+      paddingVertical: 8,
+      paddingHorizontal: 10,
+      borderRadius: radius.pill,
+      backgroundColor: palette.glassPillBg,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      alignItems: 'center',
+    },
+    guidesSubPillActive: {
+      backgroundColor: pineSolid,
+      borderColor: isDark ? palette.pineBorder : pineSolid,
+    },
+    guidesSubPillText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    guidesSubPillTextActive: {
+      color: '#FFFFFF',
+    },
+    quickQuizBanner: {
+      gap: 10,
+      borderRadius: 20,
+      ...glassShadow,
+    },
+    quickQuizBannerHead: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    quickQuizBannerCopy: {
+      flex: 1,
+      minWidth: 0,
+      gap: 4,
+    },
+    quickQuizBannerKicker: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: warmAccent,
+    },
+    quickQuizBannerTitle: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 15.5,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    shuffleMiniBtn: {
+      minHeight: 34,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      backgroundColor: palette.glassPillBg,
+      borderWidth: isDark ? 1 : 0,
+      borderColor: palette.hairline,
+    },
+    shuffleMiniText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: warmAccent,
+    },
+    quickQuizBannerActions: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    bannerBtn: {
+      paddingHorizontal: 14,
+    },
+    guideEntryRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      minHeight: 56,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+      gap: 10,
+    },
+    guideEntryNum: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 13.5,
+      fontWeight: '700',
+      color: palette.subtle,
+      width: 24,
+    },
+    guideEntryCopy: {
+      flex: 1,
+      minWidth: 0,
+      gap: 4,
+    },
+    guideEntryMeta: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      flexWrap: 'wrap',
+      gap: 6,
+    },
+    guideEntryDim: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    completedText: {
+      color: palette.pine,
+      fontWeight: '600',
+    },
+    guideEntryTitle: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 14.5,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    guideEntrySub: {
+      fontSize: 12,
+      color: palette.muted,
+      lineHeight: 18,
+    },
+
+    // 本地导入弹窗
+    modalFooterRow: {
+      flexDirection: 'row',
+      gap: 8,
+    },
+    modalCancelBtn: {
+      flex: 1,
+    },
+    modalConfirmBtn: {
+      flex: 1.5,
+    },
+    importFormStack: {
+      gap: 12,
+    },
+    importModeRow: {
+      flexDirection: 'row',
+      gap: 6,
+      padding: 4,
+      borderRadius: radius.pill,
+      backgroundColor: palette.surfaceSubtle,
+    },
+    importModeChip: {
+      flex: 1,
+      minHeight: 38,
+      justifyContent: 'center',
+      paddingVertical: 7,
+      paddingHorizontal: 10,
+      borderRadius: radius.pill,
+      alignItems: 'center',
+    },
+    importModeChipActive: {
+      backgroundColor: isDark ? palette.surfaceElevated : '#FFFFFF',
+      ...(Platform.OS === 'web'
+        ? ({ boxShadow: isDark ? '0 2px 10px rgba(0,0,0,0.35)' : '0 2px 8px rgba(0,0,0,0.08)' } as unknown as ViewStyle)
+        : {}),
+    },
+    importModeText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    importModeTextActive: {
+      color: palette.pine,
+    },
+    uploadBox: {
+      gap: 8,
+    },
+    pickedMetaText: {
+      fontSize: 12,
+      color: palette.pine,
+    },
+    formField: {
+      gap: 6,
+    },
+    formLabel: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    textInput: {
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+      backgroundColor: solidSurface,
+      borderRadius: 14,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      fontSize: 13.5,
+      color: palette.ink,
+      ...(Platform.OS === 'web'
+        ? ({ outlineStyle: 'none' } as unknown as TextStyle)
+        : {}),
+    },
+    textArea: {
+      minHeight: 112,
+    },
+    coverPaletteRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    colorSwatch: {
+      minHeight: 40,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+      backgroundColor: solidSurface,
+    },
+    colorSwatchActive: {
+      borderColor: palette.pine,
+      backgroundColor: palette.pineSoft,
+    },
+    colorCircle: {
+      width: 16,
+      height: 16,
+      borderRadius: 8,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    colorLabel: {
+      fontSize: 12,
+      color: palette.ink,
+    },
+    dimChipWrap: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    dimChip: {
+      minHeight: 36,
+      justifyContent: 'center',
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+      backgroundColor: solidSurface,
+    },
+    dimChipActive: {
+      backgroundColor: pineSolid,
+      borderColor: isDark ? palette.pineBorder : pineSolid,
+    },
+    dimChipText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    dimChipTextActive: {
+      color: '#FFFFFF',
+    },
+    toggleSub: {
+      fontSize: 12,
+      color: palette.muted,
+      lineHeight: 18,
+    },
+    amberAlertBox: {
+      backgroundColor: isDark ? palette.warmSoft : colors.status.warningSoft,
+      borderWidth: 1,
+      borderColor: isDark ? palette.warmBorder : '#EBC89A',
+      borderRadius: 14,
+      padding: 12,
+      gap: 4,
+    },
+    amberAlertTitle: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: isDark ? palette.warm : '#8D490E',
+    },
+    amberAlertText: {
+      fontSize: 12,
+      color: isDark ? palette.ink : '#7E4B18',
+      lineHeight: 18,
+    },
+
+    // 预览页
+    previewWrap: {
+      gap: 10,
+    },
+    previewBookHero: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      backgroundColor: solidSurface,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 16,
+      padding: 12,
+    },
+    previewBookInfo: {
+      flex: 1,
+      minWidth: 0,
+      gap: 4,
+    },
+    previewBookTitle: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 15.5,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    previewBookAuthor: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    previewStatsBadge: {
+      alignSelf: 'flex-start',
+      backgroundColor: palette.pineSoft,
+      paddingHorizontal: 10,
+      paddingVertical: 3,
+      borderRadius: radius.pill,
+    },
+    previewStatsBadgeText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.pine,
+    },
+    previewModeCard: {
+      backgroundColor: solidSurface,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 16,
+      padding: 12,
+      gap: 8,
+    },
+    previewModeRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    previewModeChip: {
+      flex: 1,
+      minWidth: 110,
+      minHeight: 44,
+      justifyContent: 'center',
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      borderRadius: radius.pill,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+      backgroundColor: palette.canvas,
+      alignItems: 'center',
+    },
+    previewModeChipGreen: {
+      backgroundColor: palette.pineSoft,
+      borderColor: palette.pine,
+    },
+    previewModeChipWarm: {
+      backgroundColor: palette.warmSoft,
+      borderColor: palette.warm,
+    },
+    previewModeText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    previewModeTextGreen: {
+      color: palette.pine,
+    },
+    previewModeTextWarm: {
+      color: warmAccent,
+    },
+    aiEstimateMeta: {
+      fontSize: 13,
+      color: palette.muted,
+      lineHeight: 20,
+    },
+    previewLoadingRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    previewLoadingText: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    dupBox: {
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 14,
+      padding: 12,
+      gap: 6,
+    },
+    dupTitle: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    dupSwitchRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    dupLabel: {
+      fontSize: 12.5,
+      color: palette.muted,
+    },
+    chapterPreviewList: {
+      gap: 6,
+    },
+    chapterPreviewItem: {
+      backgroundColor: solidSurface,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 12,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+    },
+    chapterPreviewHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    chapterPreviewIdx: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: palette.pine,
+    },
+    chapterPreviewName: {
+      flex: 1,
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    chapterMoreHint: {
+      fontSize: 12,
+      color: palette.muted,
+      textAlign: 'center',
+      marginTop: 4,
+    },
+    importSuccessWrap: {
+      alignItems: 'center',
+      paddingVertical: 14,
+      gap: 10,
+    },
+    importSuccessTitle: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 17,
+      fontWeight: '700',
+      color: palette.ink,
+      textAlign: 'center',
+    },
+    importSuccessMeta: {
+      fontSize: 12.5,
+      color: palette.muted,
+      textAlign: 'center',
+    },
+  });
+}

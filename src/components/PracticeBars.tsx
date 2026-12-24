@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -15,9 +16,10 @@ import Svg, {
   Stop,
   Text as SvgText,
 } from 'react-native-svg';
-import { colors } from '../theme/tokens';
+import { resolveTouchHitSlop } from '../theme/tokens';
 import { ChevronIcon } from './Icons';
 import { PaperCard, useResponsiveLayout } from './ScreenShell';
+import { useAppTheme } from './useAppTheme';
 
 export interface PracticeMetricItem {
   value: string;
@@ -120,6 +122,13 @@ export function PracticeBars({
   accessibilityLabel = '近七天开口时长柱状图',
 }: PracticeBarsProps): React.JSX.Element {
   const { isWide } = useResponsiveLayout();
+  const { palette, isDark } = useAppTheme();
+  const webCardLiftAttr =
+    Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>) : {};
+  const gridColor = isDark ? 'rgba(255, 255, 255, 0.10)' : '#E3EDE6';
+  const emptyBarFill = isDark ? 'rgba(255, 255, 255, 0.10)' : '#E5EFE8';
+  const todayTextColor = isDark ? palette.pine : '#286E51';
+  const regularValColor = isDark ? '#7CE7BE' : '#3F765D';
   const values = normalizeSevenDays(dailyMinutes);
   const resolvedWeekday = todayWeekday ?? new Date().getDay();
   const labels =
@@ -162,135 +171,138 @@ export function PracticeBars({
   const gridLines = [0.33, 0.66, 1] as const;
 
   return (
-    <PaperCard variant="sage" style={[styles.cardWrap, style]}>
-      <View style={styles.headerRow}>
-        <Text style={[styles.headerTitle, isWide && styles.headerTitleWide]}>
-          {title}
-        </Text>
-        {onActionPress ? (
-          <Pressable
-            onPress={onActionPress}
-            accessibilityRole="button"
-            accessibilityLabel={actionLabel}
-            style={({ pressed }) => [
-              styles.actionLink,
-              pressed && styles.actionLinkPressed,
-            ]}
-          >
-            <Text style={styles.actionText}>{actionLabel}</Text>
-            <ChevronIcon size={15} color={colors.text.secondary} />
-          </Pressable>
-        ) : null}
-      </View>
+    <View {...webCardLiftAttr}>
+      <PaperCard variant="sage" style={[styles.cardWrap, style]}>
+        <View style={styles.headerRow}>
+          <Text style={[styles.headerTitle, isWide && styles.headerTitleWide, { color: palette.ink }]}>
+            {title}
+          </Text>
+          {onActionPress ? (
+            <Pressable
+              onPress={onActionPress}
+              hitSlop={resolveTouchHitSlop(32)}
+              accessibilityRole="button"
+              accessibilityLabel={actionLabel}
+              style={({ pressed }) => [
+                styles.actionLink,
+                pressed && styles.actionLinkPressed,
+              ]}
+            >
+              <Text style={[styles.actionText, { color: palette.muted }]}>{actionLabel}</Text>
+              <ChevronIcon size={15} color={palette.muted} />
+            </Pressable>
+          ) : null}
+        </View>
 
-      <View
-        style={[styles.chartWrap, { aspectRatio: CHART_W / CHART_H }]}
-        accessible
-        accessibilityRole="image"
-        accessibilityLabel={accessibilityLabel}
-      >
-        <Svg
-          width="100%"
-          height="100%"
-          viewBox={`0 0 ${CHART_W} ${CHART_H}`}
+        <View
+          style={[styles.chartWrap, { aspectRatio: CHART_W / CHART_H }]}
+          accessible
+          accessibilityRole="image"
+          accessibilityLabel={accessibilityLabel}
         >
-          <Defs>
-            <LinearGradient id="sageBarGrad" x1="0" y1="0" x2="0" y2="1">
-              <Stop offset="0%" stopColor="#84C1A2" />
-              <Stop offset="100%" stopColor="#D3EADD" />
-            </LinearGradient>
-            <LinearGradient id="sageTodayGrad" x1="0" y1="0" x2="0" y2="1">
-              <Stop offset="0%" stopColor="#54A77F" />
-              <Stop offset="100%" stopColor="#7EBD96" />
-            </LinearGradient>
-          </Defs>
+          <Svg
+            width="100%"
+            height="100%"
+            viewBox={`0 0 ${CHART_W} ${CHART_H}`}
+          >
+            <Defs>
+              <LinearGradient id="sageBarGrad" x1="0" y1="0" x2="0" y2="1">
+                <Stop offset="0%" stopColor={isDark ? '#3CC893' : '#84C1A2'} stopOpacity={isDark ? 0.85 : 1} />
+                <Stop offset="100%" stopColor={isDark ? '#1D5E46' : '#D3EADD'} stopOpacity={isDark ? 0.45 : 1} />
+              </LinearGradient>
+              <LinearGradient id="sageTodayGrad" x1="0" y1="0" x2="0" y2="1">
+                <Stop offset="0%" stopColor={isDark ? '#58F0B6' : '#54A77F'} />
+                <Stop offset="100%" stopColor={isDark ? '#279B70' : '#7EBD96'} />
+              </LinearGradient>
+            </Defs>
 
-          {/* 背景细水平网格线 */}
-          {gridLines.map((ratio) => {
-            const y = PLOT_BOTTOM - PLOT_HEIGHT * ratio;
-            return (
-              <Line
-                key={`grid-${ratio}`}
-                x1={4}
-                y1={y.toFixed(1)}
-                x2={CHART_W - 4}
-                y2={y.toFixed(1)}
-                stroke="#E3EDE6"
-                strokeWidth={1}
-              />
-            );
-          })}
-          <Line
-            x1={4}
-            y1={PLOT_BOTTOM}
-            x2={CHART_W - 4}
-            y2={PLOT_BOTTOM}
-            stroke="#E3EDE6"
-            strokeWidth={1}
-          />
-
-          {/* 7 根鼠尾草绿渐变柱 */}
-          {values.map((minutes, index) => {
-            const isToday = index === 6;
-            const centerX = colWidth * index + colWidth / 2;
-            const x = centerX - barWidth / 2;
-            const ratio = minutes > 0 ? minutes / maxMinutes : 0;
-            const barHeight = minutes > 0 ? Math.max(10, Math.round(PLOT_HEIGHT * ratio)) : 4;
-            const y = PLOT_BOTTOM - barHeight;
-            const dayLabel = labels[index] ?? '';
-
-            return (
-              <React.Fragment key={`bar-${index}`}>
-                <Path
-                  d={roundedBarPath(x, y, barWidth, barHeight, minutes > 0 ? 8 : 2, 3)}
-                  fill={
-                    minutes === 0
-                      ? '#E5EFE8'
-                      : isToday
-                        ? 'url(#sageTodayGrad)'
-                        : 'url(#sageBarGrad)'
-                  }
+            {/* 背景细水平网格线 */}
+            {gridLines.map((ratio) => {
+              const y = PLOT_BOTTOM - PLOT_HEIGHT * ratio;
+              return (
+                <Line
+                  key={`grid-${ratio}`}
+                  x1={4}
+                  y1={y.toFixed(1)}
+                  x2={CHART_W - 4}
+                  y2={y.toFixed(1)}
+                  stroke={gridColor}
+                  strokeWidth={1}
                 />
-                <SvgText
-                  x={centerX.toFixed(1)}
-                  y={(y - 7).toFixed(1)}
-                  textAnchor="middle"
-                  fill={isToday ? '#286E51' : '#3F765D'}
-                  fontSize={12.5}
-                  fontWeight="600"
-                >
-                  {minutes}
-                </SvgText>
-                <SvgText
-                  x={centerX.toFixed(1)}
-                  y={CHART_H - 6}
-                  textAnchor="middle"
-                  fill={isToday ? '#286E51' : colors.text.secondary}
-                  fontSize={11.5}
-                  fontWeight={isToday ? '600' : '400'}
-                >
-                  {dayLabel}
-                </SvgText>
-              </React.Fragment>
-            );
-          })}
-        </Svg>
-      </View>
+              );
+            })}
+            <Line
+              x1={4}
+              y1={PLOT_BOTTOM}
+              x2={CHART_W - 4}
+              y2={PLOT_BOTTOM}
+              stroke={gridColor}
+              strokeWidth={1}
+            />
 
-      {/* 底部 3 指标汇总条 */}
-      <View style={styles.summaryGrid}>
-        {resolvedMetrics.map((metric) => (
-          <View key={metric.label} style={styles.summaryCell}>
-            <Text style={[styles.summaryVal, isWide && styles.summaryValWide]}>
-              {metric.value}
-            </Text>
-            <Text style={[styles.summaryLbl, isWide && styles.summaryLblWide]}>
-              {metric.label}
-            </Text>
-          </View>
-        ))}
-      </View>
-    </PaperCard>
+            {/* 7 根鼠尾草绿渐变柱 */}
+            {values.map((minutes, index) => {
+              const isToday = index === 6;
+              const centerX = colWidth * index + colWidth / 2;
+              const x = centerX - barWidth / 2;
+              const ratio = minutes > 0 ? minutes / maxMinutes : 0;
+              const barHeight = minutes > 0 ? Math.max(10, Math.round(PLOT_HEIGHT * ratio)) : 4;
+              const y = PLOT_BOTTOM - barHeight;
+              const dayLabel = labels[index] ?? '';
+
+              return (
+                <React.Fragment key={`bar-${index}`}>
+                  <Path
+                    d={roundedBarPath(x, y, barWidth, barHeight, minutes > 0 ? 8 : 2, 3)}
+                    fill={
+                      minutes === 0
+                        ? emptyBarFill
+                        : isToday
+                          ? 'url(#sageTodayGrad)'
+                          : 'url(#sageBarGrad)'
+                    }
+                  />
+                  <SvgText
+                    x={centerX.toFixed(1)}
+                    y={(y - 7).toFixed(1)}
+                    textAnchor="middle"
+                    fill={isToday ? todayTextColor : regularValColor}
+                    fontSize={12.5}
+                    fontWeight="600"
+                  >
+                    {minutes}
+                  </SvgText>
+                  <SvgText
+                    x={centerX.toFixed(1)}
+                    y={CHART_H - 6}
+                    textAnchor="middle"
+                    fill={isToday ? todayTextColor : palette.muted}
+                    fontSize={12}
+                    fontWeight={isToday ? '600' : '400'}
+                  >
+                    {dayLabel}
+                  </SvgText>
+                </React.Fragment>
+              );
+            })}
+          </Svg>
+        </View>
+
+        {/* 底部 3 指标汇总条 */}
+        <View style={[styles.summaryGrid, { borderTopColor: isDark ? palette.hairline : '#E2EDE6' }]}>
+          {resolvedMetrics.map((metric) => (
+            <View key={metric.label} style={styles.summaryCell}>
+              <Text style={[styles.summaryVal, isWide && styles.summaryValWide, { color: todayTextColor }]}>
+                {metric.value}
+              </Text>
+              <Text style={[styles.summaryLbl, isWide && styles.summaryLblWide, { color: palette.muted }]}>
+                {metric.label}
+              </Text>
+            </View>
+          ))}
+        </View>
+      </PaperCard>
+    </View>
   );
 }
 
@@ -303,12 +315,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    marginBottom: 6,
+    marginBottom: 8,
   },
   headerTitle: {
     fontSize: 17,
     fontWeight: '600',
-    color: colors.text.primary,
   },
   headerTitleWide: {
     fontSize: 19,
@@ -325,7 +336,6 @@ const styles = StyleSheet.create({
   },
   actionText: {
     fontSize: 12.5,
-    color: colors.text.secondary,
     fontWeight: '500',
   },
   chartWrap: {
@@ -335,10 +345,9 @@ const styles = StyleSheet.create({
   summaryGrid: {
     flexDirection: 'row',
     borderTopWidth: 1,
-    borderTopColor: '#E2EDE6',
     paddingTop: 12,
-    marginTop: 6,
-    gap: 6,
+    marginTop: 8,
+    gap: 8,
   },
   summaryCell: {
     flex: 1,
@@ -347,16 +356,14 @@ const styles = StyleSheet.create({
   summaryVal: {
     fontSize: 15,
     fontWeight: '700',
-    color: '#286E51',
     fontVariant: ['tabular-nums'],
   },
   summaryValWide: {
     fontSize: 19,
   },
   summaryLbl: {
-    fontSize: 11,
-    color: colors.text.secondary,
-    marginTop: 3,
+    fontSize: 12,
+    marginTop: 4,
   },
   summaryLblWide: {
     fontSize: 12.5,

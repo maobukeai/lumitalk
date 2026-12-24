@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Platform,
   StyleSheet,
   Text,
   View,
@@ -18,8 +19,8 @@ import {
   type Dimension,
   type RadarScores,
 } from '../domain/types';
-import { colors } from '../theme/tokens';
 import { Badge, PaperCard } from './ScreenShell';
+import { useAppTheme } from './useAppTheme';
 
 export interface RadarStatItem {
   value: string;
@@ -40,11 +41,11 @@ export interface RadarChartProps {
   accessibilityLabel?: string;
 }
 
-const VIEWBOX_WIDTH = 360;
-const VIEWBOX_HEIGHT = 256;
-const CX = 180;
-const CY = 128;
-const MAX_R = 74;
+const VIEWBOX_WIDTH = 368;
+const VIEWBOX_HEIGHT = 264;
+const CX = 184;
+const CY = 132;
+const MAX_R = 72;
 const RINGS = [0.33, 0.66, 1] as const;
 
 function polarPoint(index: number, radius: number): readonly [number, number] {
@@ -78,6 +79,13 @@ export function RadarChart({
   style,
   accessibilityLabel = '6 维能力成长雷达图',
 }: RadarChartProps): React.JSX.Element {
+  const { palette, isDark } = useAppTheme();
+  const gridStroke = isDark ? 'rgba(255, 255, 255, 0.13)' : palette.hairlineStrong;
+  const polygonColor = palette.warm;
+  const vertexStroke = isDark ? palette.surface : palette.surface;
+  const webCardLiftAttr =
+    Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>) : {};
+
   const normalizedScores: Record<Dimension, number> = {
     sunshine: clampScore(scores.sunshine),
     expression: clampScore(scores.expression),
@@ -122,8 +130,8 @@ export function RadarChart({
             <Polygon
               key={`ring-${scale}`}
               points={pts}
-              fill="none"
-              stroke={colors.border.subtle}
+              fill={scale === 1 && isDark ? 'rgba(255, 255, 255, 0.025)' : 'none'}
+              stroke={gridStroke}
               strokeWidth={1}
             />
           );
@@ -139,7 +147,7 @@ export function RadarChart({
               y1={CY}
               x2={x.toFixed(1)}
               y2={y.toFixed(1)}
-              stroke={colors.border.subtle}
+              stroke={gridStroke}
               strokeWidth={1}
             />
           );
@@ -149,15 +157,15 @@ export function RadarChart({
         {showScaleTicks
           ? RINGS.map((scale) => {
               const tickVal = Math.round(scale * 100);
-              const y = CY - MAX_R * scale + 3;
+              const y = CY - MAX_R * scale + 4;
               return (
                 <SvgText
                   key={`tick-${tickVal}`}
-                  x={CX + 4}
+                  x={CX + 5}
                   y={y.toFixed(1)}
                   textAnchor="start"
-                  fill={colors.text.muted}
-                  fontSize={8.5}
+                  fill={palette.subtle}
+                  fontSize={12}
                 >
                   {tickVal}
                 </SvgText>
@@ -168,9 +176,9 @@ export function RadarChart({
         {/* 暖阳橙能力覆盖多边形 */}
         <Polygon
           points={dataPolygon}
-          fill={colors.brand.primary}
-          fillOpacity={0.22}
-          stroke={colors.brand.primary}
+          fill={polygonColor}
+          fillOpacity={isDark ? 0.26 : 0.22}
+          stroke={polygonColor}
           strokeWidth={2}
           strokeLinejoin="round"
         />
@@ -181,10 +189,10 @@ export function RadarChart({
             key={`dot-${DIMENSIONS[idx] ?? idx}`}
             cx={x.toFixed(1)}
             cy={y.toFixed(1)}
-            r={3.6}
-            fill={colors.brand.primary}
-            stroke={colors.bg.surface}
-            strokeWidth={1.5}
+            r={3.8}
+            fill={polygonColor}
+            stroke={vertexStroke}
+            strokeWidth={1.6}
           />
         ))}
 
@@ -194,16 +202,16 @@ export function RadarChart({
           const { anchor, dx, dy } = getLabelPlacement(idx);
           const labelX = (x + dx).toFixed(1);
           const labelY = (y + dy).toFixed(1);
-          const scoreY = (y + dy + 13.5).toFixed(1);
+          const scoreY = (y + dy + 15).toFixed(1);
           return (
             <React.Fragment key={`lbl-${dim}`}>
               <SvgText
                 x={labelX}
                 y={labelY}
                 textAnchor={anchor}
-                fill={colors.text.primary}
-                fontSize={11.5}
-                fontWeight="500"
+                fill={palette.ink}
+                fontSize={12.5}
+                fontWeight="600"
               >
                 {DIMENSION_META[dim].label}
               </SvgText>
@@ -211,8 +219,8 @@ export function RadarChart({
                 x={labelX}
                 y={scoreY}
                 textAnchor={anchor}
-                fill={colors.text.secondary}
-                fontSize={10.5}
+                fill={palette.muted}
+                fontSize={12}
                 fontWeight="500"
               >
                 {normalizedScores[dim]}
@@ -230,27 +238,37 @@ export function RadarChart({
   }
 
   return (
-    <PaperCard style={[styles.cardWrap, style]}>
-      <View style={styles.headerRow}>
-        <Text style={styles.headerTitle}>{title ?? '能力成长'}</Text>
-        {totalXp !== undefined ? (
-          <Badge label={`累计 ${totalXp} XP`} tone="warm" />
-        ) : null}
-      </View>
-
-      <View style={styles.svgCenter}>{svgContent}</View>
-
-      {stats && stats.length > 0 ? (
-        <View style={styles.statsStrip}>
-          {stats.map((item) => (
-            <View key={item.label} style={styles.statCell}>
-              <Text style={styles.statVal}>{item.value}</Text>
-              <Text style={styles.statLbl}>{item.label}</Text>
-            </View>
-          ))}
+    <View {...webCardLiftAttr}>
+      <PaperCard
+        style={[
+          styles.cardWrap,
+          { borderColor: isDark ? palette.hairlineStrong : palette.hairline },
+          style,
+        ]}
+      >
+        <View style={styles.headerRow}>
+          <Text style={[styles.headerTitle, { color: palette.ink }]}>
+            {title ?? '能力成长'}
+          </Text>
+          {totalXp !== undefined ? (
+            <Badge label={`累计 ${totalXp} XP`} tone="warm" />
+          ) : null}
         </View>
-      ) : null}
-    </PaperCard>
+
+        <View style={styles.svgCenter}>{svgContent}</View>
+
+        {stats && stats.length > 0 ? (
+          <View style={[styles.statsStrip, { borderTopColor: palette.hairline }]}>
+            {stats.map((item) => (
+              <View key={item.label} style={styles.statCell}>
+                <Text style={[styles.statVal, { color: palette.ink }]}>{item.value}</Text>
+                <Text style={[styles.statLbl, { color: palette.muted }]}>{item.label}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+      </PaperCard>
+    </View>
   );
 }
 
@@ -267,12 +285,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    marginBottom: 6,
+    marginBottom: 8,
   },
   headerTitle: {
     fontSize: 17,
     fontWeight: '600',
-    color: colors.text.primary,
   },
   svgCenter: {
     width: '100%',
@@ -286,7 +303,6 @@ const styles = StyleSheet.create({
   statsStrip: {
     flexDirection: 'row',
     borderTopWidth: 1,
-    borderTopColor: colors.border.subtle,
     paddingTop: 12,
     marginTop: 8,
     gap: 8,
@@ -298,12 +314,10 @@ const styles = StyleSheet.create({
   statVal: {
     fontSize: 17,
     fontWeight: '700',
-    color: colors.text.primary,
     fontVariant: ['tabular-nums'],
   },
   statLbl: {
-    fontSize: 11,
-    color: colors.text.secondary,
-    marginTop: 2,
+    fontSize: 12,
+    marginTop: 4,
   },
 });

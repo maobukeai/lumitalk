@@ -19,9 +19,10 @@ import {
 } from 'react-native';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
-import { radius } from '../theme/tokens';
+import { radius, resolveTouchHitSlop, type AppSurfacePalette } from '../theme/tokens';
 import { LinkBookIcon } from './Icons';
 import { useReduceMotion, useResponsiveLayout } from './ScreenShell';
+import { useAppTheme } from './useAppTheme';
 
 export interface SourceQuoteSheetProps {
   visible: boolean;
@@ -275,6 +276,8 @@ export function SourceQuoteSheet({
   summaryFallback,
   onPracticeCard,
 }: SourceQuoteSheetProps): React.JSX.Element | null {
+  const { palette, isDark } = useAppTheme();
+  const styles = useMemo(() => createStyles(palette, isDark), [palette, isDark]);
   const { isWide, isCompact, height } = useResponsiveLayout();
   const safeInsets = useContext(SafeAreaInsetsContext) ?? {
     top: 0,
@@ -592,7 +595,7 @@ export function SourceQuoteSheet({
             <View style={styles.headerCopy}>
               {sectionLabel ? (
                 <View style={styles.sectionRow}>
-                  <LinkBookIcon size={13} color="#236E58" />
+                  <LinkBookIcon size={13} color={palette.pine} />
                   <Text style={styles.sectionLabel} numberOfLines={2}>
                     {sectionLabel}
                   </Text>
@@ -613,13 +616,13 @@ export function SourceQuoteSheet({
               onPress={onClose}
               accessibilityRole="button"
               accessibilityLabel="关闭原文"
-              hitSlop={8}
+              hitSlop={resolveTouchHitSlop(36)}
               style={({ pressed }) => [
                 styles.closeCircleBtn,
                 pressed && styles.closeCircleBtnPressed,
               ]}
             >
-              <CloseIcon size={17} color="#302A25" />
+              <CloseIcon size={17} color={palette.ink} />
             </Pressable>
           </View>
 
@@ -705,6 +708,9 @@ export function SourceQuoteSheet({
           >
             {onPracticeCard ? (
               <Pressable
+                {...(Platform.OS === 'web'
+                  ? ({ dataSet: { cardLift: '1' } } as object)
+                  : null)}
                 onPress={handlePressPractice}
                 accessibilityRole="button"
                 accessibilityLabel="用这篇练一句"
@@ -737,279 +743,321 @@ export function SourceQuoteSheet({
   );
 }
 
-const styles = StyleSheet.create({
-  modalRoot: {
-    flex: 1,
-  },
-  modalRootNarrow: {
-    justifyContent: 'flex-end',
-  },
-  modalRootWide: {
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 24,
-  },
-  backdrop: {
-    backgroundColor: 'rgba(33, 31, 27, 0.36)',
-  },
-  sheet: {
-    backgroundColor: '#FFFEFA',
-    borderColor: '#E9DFD1',
-    shadowColor: '#302A25',
-    shadowOpacity: 0.18,
-    shadowRadius: 28,
-    shadowOffset: { width: 0, height: -6 },
-    elevation: 12,
-  },
-  sheetNarrow: {
-    width: '100%',
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
-    borderTopWidth: 1,
-    paddingHorizontal: 20,
-    paddingTop: 10,
-  },
-  sheetWide: {
-    width: '100%',
-    maxWidth: 560,
-    borderRadius: 26,
-    borderWidth: 1,
-    paddingHorizontal: 26,
-    paddingTop: 24,
-  },
-  handleBar: {
-    width: 38,
-    height: 4,
-    borderRadius: radius.pill,
-    backgroundColor: '#DDD1C2',
-    alignSelf: 'center',
-    marginBottom: 14,
-  },
-  headerRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 12,
-    marginBottom: 10,
-  },
-  headerCopy: {
-    flex: 1,
-    minWidth: 0,
-  },
-  sectionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    marginBottom: 4,
-  },
-  sectionLabel: {
-    fontSize: 12.5,
-    lineHeight: 18,
-    color: '#236E58',
-    fontWeight: '600',
-    flexShrink: 1,
-  },
-  sectionLabelMuted: {
-    fontSize: 12,
-    lineHeight: 17,
-    color: '#74695F',
-    marginBottom: 3,
-  },
-  title: {
-    fontSize: 19,
-    lineHeight: 26,
-    fontWeight: '700',
-    color: '#302A25',
-    letterSpacing: -0.2,
-  },
-  titleCompact: {
-    fontSize: 17,
-    lineHeight: 24,
-  },
-  closeCircleBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E9DFD1',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  closeCircleBtnPressed: {
-    backgroundColor: '#F3ECE1',
-  },
-  statusChipMatched: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 6,
-    backgroundColor: '#EDF5EF',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
-    marginBottom: 10,
-  },
-  statusDotMatched: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: '#236E58',
-  },
-  statusChipMatchedText: {
-    fontSize: 12,
-    lineHeight: 16,
-    fontWeight: '600',
-    color: '#236E58',
-  },
-  statusChipNotice: {
-    backgroundColor: '#FDF3E6',
-    borderWidth: 1,
-    borderColor: '#F1D9B8',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    marginBottom: 10,
-  },
-  statusChipNoticeText: {
-    fontSize: 12.5,
-    lineHeight: 18,
-    color: '#9C5A14',
-  },
-  scrollArea: {
-    flexGrow: 0,
-  },
-  scrollContent: {
-    paddingBottom: 8,
-    gap: 12,
-  },
-  sourcePaper: {
-    backgroundColor: '#FBF8F3',
-    borderWidth: 1,
-    borderColor: '#EFE6D8',
-    borderRadius: 16,
-    paddingHorizontal: 14,
-    paddingVertical: 14,
-  },
-  paragraphBlock: {
-    marginBottom: 10,
-  },
-  paragraphBlockLast: {
-    marginBottom: 0,
-  },
-  sourceParagraph: {
-    fontSize: 15,
-    lineHeight: 28,
-    color: '#302A25',
-  },
-  mark: {
-    backgroundColor: '#FFDFAA',
-    color: '#302A25',
-    fontWeight: '600',
-  },
-  unmatchedQuoteBox: {
-    borderLeftWidth: 3,
-    borderLeftColor: '#94B7A6',
-    backgroundColor: '#F7FBF8',
-    paddingLeft: 12,
-    paddingRight: 10,
-    paddingVertical: 8,
-    borderRadius: 8,
-  },
-  unmatchedQuoteLabel: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: '#236E58',
-    marginBottom: 3,
-  },
-  unmatchedQuoteText: {
-    fontSize: 14,
-    lineHeight: 22,
-    color: '#302A25',
-  },
-  emptyEvidenceCard: {
-    backgroundColor: '#FBF8F3',
-    borderWidth: 1,
-    borderColor: '#E9DFD1',
-    borderRadius: 16,
-    padding: 15,
-    gap: 6,
-  },
-  emptyEvidenceTitle: {
-    fontSize: 14.5,
-    lineHeight: 21,
-    fontWeight: '600',
-    color: '#302A25',
-  },
-  emptyEvidenceDesc: {
-    fontSize: 13,
-    lineHeight: 20,
-    color: '#74695F',
-  },
-  tipBox: {
-    backgroundColor: '#EDF5EF',
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    gap: 4,
-  },
-  tipTitle: {
-    fontSize: 12,
-    lineHeight: 17,
-    fontWeight: '700',
-    color: '#236E58',
-  },
-  tipText: {
-    fontSize: 13.5,
-    lineHeight: 22,
-    color: '#295F4C',
-  },
-  footerActions: {
-    marginTop: 14,
-    gap: 10,
-  },
-  footerActionsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  footerBtnHalf: {
-    flex: 1,
-  },
-  primaryBtn: {
-    minHeight: 46,
-    borderRadius: radius.pill,
-    backgroundColor: '#DB570E',
-    paddingHorizontal: 18,
-    paddingVertical: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  primaryBtnPressed: {
-    backgroundColor: '#BE4609',
-  },
-  primaryBtnText: {
-    color: '#FFFFFF',
-    fontSize: 14.5,
-    fontWeight: '600',
-  },
-  secondaryBtn: {
-    minHeight: 46,
-    borderRadius: radius.pill,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E6CFB5',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  secondaryBtnPressed: {
-    backgroundColor: '#FBF8F3',
-  },
-  secondaryBtnText: {
-    color: '#88431D',
-    fontSize: 14.5,
-    fontWeight: '600',
-  },
-});
+function createStyles(palette: AppSurfacePalette, isDark: boolean) {
+  const primarySolidBg = isDark ? '#18755A' : palette.pine;
+  const primarySolidPressed = isDark ? '#135E48' : palette.pineDark;
+  const webCardShadow =
+    Platform.OS === 'web'
+      ? ({
+          boxShadow: isDark
+            ? '0 10px 26px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+            : '0 4px 16px rgba(25, 74, 59, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.86)',
+        } as object)
+      : null;
+  const webSheetGlass =
+    Platform.OS === 'web'
+      ? ({
+          backdropFilter: 'blur(24px) saturate(160%)',
+          WebkitBackdropFilter: 'blur(24px) saturate(160%)',
+          boxShadow: isDark
+            ? '0 18px 48px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.16)'
+            : '0 12px 36px rgba(25, 74, 59, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.90)',
+        } as object)
+      : null;
+  const webBackdropBlur =
+    Platform.OS === 'web'
+      ? ({
+          backdropFilter: 'blur(10px) saturate(135%)',
+          WebkitBackdropFilter: 'blur(10px) saturate(135%)',
+        } as object)
+      : null;
+
+  return StyleSheet.create({
+    modalRoot: {
+      flex: 1,
+    },
+    modalRootNarrow: {
+      justifyContent: 'flex-end',
+    },
+    modalRootWide: {
+      justifyContent: 'center',
+      alignItems: 'center',
+      padding: 24,
+    },
+    backdrop: {
+      backgroundColor: isDark ? 'rgba(4, 6, 10, 0.68)' : 'rgba(24, 30, 27, 0.36)',
+      ...webBackdropBlur,
+    },
+    sheet: {
+      backgroundColor: isDark ? 'rgba(18, 22, 31, 0.94)' : 'rgba(255, 254, 250, 0.96)',
+      borderColor: palette.hairlineStrong,
+      shadowColor: isDark ? '#000000' : '#1B211E',
+      shadowOpacity: isDark ? 0.42 : 0.16,
+      shadowRadius: 28,
+      shadowOffset: { width: 0, height: -6 },
+      elevation: 12,
+      ...webSheetGlass,
+    },
+    sheetNarrow: {
+      width: '100%',
+      borderTopLeftRadius: 26,
+      borderTopRightRadius: 26,
+      borderTopWidth: 1,
+      paddingHorizontal: 20,
+      paddingTop: 12,
+    },
+    sheetWide: {
+      width: '100%',
+      maxWidth: 560,
+      borderRadius: 26,
+      borderWidth: 1,
+      paddingHorizontal: 24,
+      paddingTop: 24,
+    },
+    handleBar: {
+      width: 40,
+      height: 4,
+      borderRadius: radius.pill,
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(25, 74, 59, 0.20)',
+      alignSelf: 'center',
+      marginBottom: 16,
+    },
+    headerRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      justifyContent: 'space-between',
+      gap: 12,
+      marginBottom: 12,
+    },
+    headerCopy: {
+      flex: 1,
+      minWidth: 0,
+    },
+    sectionRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      marginBottom: 4,
+    },
+    sectionLabel: {
+      fontSize: 12.5,
+      lineHeight: 18,
+      color: palette.pine,
+      fontWeight: '600',
+      flexShrink: 1,
+    },
+    sectionLabelMuted: {
+      fontSize: 12,
+      lineHeight: 18,
+      color: palette.muted,
+      marginBottom: 4,
+    },
+    title: {
+      fontSize: 19,
+      lineHeight: 26,
+      fontWeight: '700',
+      color: palette.ink,
+      letterSpacing: -0.2,
+    },
+    titleCompact: {
+      fontSize: 17,
+      lineHeight: 24,
+    },
+    closeCircleBtn: {
+      width: 36,
+      height: 36,
+      borderRadius: 18,
+      backgroundColor: palette.surfaceTranslucent,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    closeCircleBtnPressed: {
+      backgroundColor: palette.surfaceSubtle,
+    },
+    statusChipMatched: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      alignSelf: 'flex-start',
+      gap: 6,
+      backgroundColor: palette.pineSoft,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      paddingHorizontal: 12,
+      paddingVertical: 5,
+      borderRadius: radius.pill,
+      marginBottom: 12,
+    },
+    statusDotMatched: {
+      width: 6,
+      height: 6,
+      borderRadius: 3,
+      backgroundColor: palette.pine,
+    },
+    statusChipMatchedText: {
+      fontSize: 12,
+      lineHeight: 16,
+      fontWeight: '600',
+      color: palette.pine,
+    },
+    statusChipNotice: {
+      backgroundColor: palette.warmSoft,
+      borderWidth: 1,
+      borderColor: palette.warmBorder,
+      borderRadius: 12,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      marginBottom: 12,
+    },
+    statusChipNoticeText: {
+      fontSize: 12.5,
+      lineHeight: 18,
+      color: isDark ? '#FFD099' : '#9C5A14',
+    },
+    scrollArea: {
+      flexGrow: 0,
+    },
+    scrollContent: {
+      paddingBottom: 8,
+      gap: 12,
+    },
+    sourcePaper: {
+      backgroundColor: palette.surfaceTranslucent,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 16,
+      paddingHorizontal: 16,
+      paddingVertical: 16,
+      ...webCardShadow,
+    },
+    paragraphBlock: {
+      marginBottom: 12,
+    },
+    paragraphBlockLast: {
+      marginBottom: 0,
+    },
+    sourceParagraph: {
+      fontSize: 15,
+      lineHeight: 28,
+      color: palette.ink,
+    },
+    mark: {
+      backgroundColor: isDark ? 'rgba(255, 196, 92, 0.28)' : '#FFDFAA',
+      color: isDark ? '#FFF4DB' : palette.ink,
+      fontWeight: '600',
+    },
+    unmatchedQuoteBox: {
+      borderLeftWidth: 3,
+      borderLeftColor: palette.pine,
+      backgroundColor: palette.pineSoft,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      borderRadius: 12,
+    },
+    unmatchedQuoteLabel: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: palette.pine,
+      marginBottom: 4,
+    },
+    unmatchedQuoteText: {
+      fontSize: 14,
+      lineHeight: 22,
+      color: palette.ink,
+    },
+    emptyEvidenceCard: {
+      backgroundColor: palette.surfaceTranslucent,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 16,
+      padding: 16,
+      gap: 8,
+      ...webCardShadow,
+    },
+    emptyEvidenceTitle: {
+      fontSize: 15,
+      lineHeight: 22,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    emptyEvidenceDesc: {
+      fontSize: 13,
+      lineHeight: 20,
+      color: palette.muted,
+    },
+    tipBox: {
+      backgroundColor: palette.pineSoft,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      borderRadius: 16,
+      paddingHorizontal: 16,
+      paddingVertical: 12,
+      gap: 4,
+    },
+    tipTitle: {
+      fontSize: 12,
+      lineHeight: 18,
+      fontWeight: '700',
+      color: palette.pine,
+    },
+    tipText: {
+      fontSize: 13.5,
+      lineHeight: 22,
+      color: isDark ? '#D2F2E5' : '#245846',
+    },
+    footerActions: {
+      marginTop: 16,
+      gap: 12,
+    },
+    footerActionsRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+    },
+    footerBtnHalf: {
+      flex: 1,
+    },
+    primaryBtn: {
+      minHeight: 48,
+      borderRadius: radius.pill,
+      backgroundColor: primarySolidBg,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      paddingHorizontal: 20,
+      paddingVertical: 12,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    primaryBtnPressed: {
+      backgroundColor: primarySolidPressed,
+    },
+    primaryBtnText: {
+      color: '#FFFFFF',
+      fontSize: 15,
+      fontWeight: '700',
+    },
+    secondaryBtn: {
+      minHeight: 48,
+      borderRadius: radius.pill,
+      backgroundColor: palette.surfaceTranslucent,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+      paddingHorizontal: 16,
+      paddingVertical: 12,
+      alignItems: 'center',
+      justifyContent: 'center',
+      ...webCardShadow,
+    },
+    secondaryBtnPressed: {
+      backgroundColor: palette.surfaceSubtle,
+    },
+    secondaryBtnText: {
+      color: palette.pine,
+      fontSize: 15,
+      fontWeight: '600',
+    },
+  });
+}

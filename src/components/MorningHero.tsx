@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Image,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -14,6 +15,7 @@ import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { radius } from '../theme/tokens';
 import { ChevronIcon, MicIcon, SoundWaveIcon } from './Icons';
 import { useResponsiveLayout } from './ScreenShell';
+import { useAppTheme } from './useAppTheme';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const MORNING_ART: ImageSourcePropType = require('../../assets/art/morning.png');
@@ -54,16 +56,33 @@ export function MorningHero({
   testID,
 }: MorningHeroProps): React.JSX.Element {
   const { isWide, isCompact } = useResponsiveLayout();
+  const { palette, isDark } = useAppTheme();
   const { width } = useWindowDimensions();
   const isNarrow = width <= NARROW_HERO_BREAKPOINT;
+  const webCardLiftAttr =
+    Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>) : {};
+  const fadeStopColor = isDark ? '#141821' : '#FFE9CD';
+  const narrowFadeColor = isDark ? '#141821' : '#FFE8CA';
 
   return (
     <View
+      {...webCardLiftAttr}
       style={[
         styles.heroCard,
         isWide && styles.heroCardWide,
         isCompact && styles.heroCardCompact,
         isNarrow && styles.heroCardNarrow,
+        {
+          backgroundColor: isDark ? '#141821' : '#FFE8CA',
+          borderWidth: 1,
+          borderColor: isDark ? palette.hairlineStrong : 'rgba(255, 255, 255, 0.72)',
+        },
+        isDark && Platform.OS === 'web'
+          ? ({
+              boxShadow:
+                '0 14px 36px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.16)',
+            } as unknown as ViewStyle)
+          : null,
         style,
       ]}
       testID={testID}
@@ -75,10 +94,10 @@ export function MorningHero({
             source={MORNING_ART}
             resizeMode="cover"
             accessibilityIgnoresInvertColors
-            style={styles.heroImage}
+            style={[styles.heroImage, isDark && { opacity: 0.42 }]}
           />
 
-          {/* 暖杏渐变叠层，保证左侧文字清晰易读同时保留右侧插画质感 */}
+          {/* 暖杏/暮夜渐变叠层，保证左侧文字清晰易读同时保留右侧插画质感 */}
           <View pointerEvents="none" style={StyleSheet.absoluteFill}>
             <Svg
               width="100%"
@@ -88,10 +107,10 @@ export function MorningHero({
             >
               <Defs>
                 <LinearGradient id="morningWarmFade" x1="0" y1="0" x2="1" y2="0">
-                  <Stop offset="0%" stopColor="#FFE9CD" stopOpacity={0.94} />
-                  <Stop offset="42%" stopColor="#FFE9CD" stopOpacity={0.72} />
-                  <Stop offset="74%" stopColor="#FFE9CD" stopOpacity={0.08} />
-                  <Stop offset="100%" stopColor="#FFE9CD" stopOpacity={0} />
+                  <Stop offset="0%" stopColor={fadeStopColor} stopOpacity={isDark ? 0.98 : 0.94} />
+                  <Stop offset="44%" stopColor={fadeStopColor} stopOpacity={isDark ? 0.86 : 0.72} />
+                  <Stop offset="76%" stopColor={fadeStopColor} stopOpacity={isDark ? 0.42 : 0.08} />
+                  <Stop offset="100%" stopColor={fadeStopColor} stopOpacity={isDark ? 0.22 : 0} />
                 </LinearGradient>
               </Defs>
               <Rect
@@ -115,12 +134,24 @@ export function MorningHero({
         ]}
       >
         <View style={styles.kickerRow}>
-          <SoundWaveIcon size={isWide ? 20 : 17} color="#DE661D" />
-          <Text style={[styles.kickerText, isWide && styles.kickerTextWide]}>
+          <SoundWaveIcon size={isWide ? 20 : 17} color={isDark ? palette.warm : '#DE661D'} />
+          <Text
+            style={[
+              styles.kickerText,
+              isWide && styles.kickerTextWide,
+              { color: isDark ? palette.warm : '#9C491A' },
+            ]}
+          >
             {kicker}
           </Text>
-          <View style={styles.kickerDot} />
-          <Text style={[styles.kickerText, isWide && styles.kickerTextWide]}>
+          <View style={[styles.kickerDot, { backgroundColor: isDark ? palette.warm : '#9C491A' }]} />
+          <Text
+            style={[
+              styles.kickerText,
+              isWide && styles.kickerTextWide,
+              { color: isDark ? palette.warm : '#9C491A' },
+            ]}
+          >
             {durationLabel}
           </Text>
         </View>
@@ -131,6 +162,7 @@ export function MorningHero({
             isWide && styles.titleWide,
             isCompact && styles.titleCompact,
             isNarrow && styles.titleNarrow,
+            { color: isDark ? palette.ink : '#382716' },
           ]}
           numberOfLines={2}
         >
@@ -142,6 +174,7 @@ export function MorningHero({
             styles.description,
             isWide && styles.descriptionWide,
             isNarrow && styles.descriptionNarrow,
+            { color: isDark ? palette.muted : '#6C5039' },
           ]}
           numberOfLines={2}
         >
@@ -162,6 +195,7 @@ export function MorningHero({
             style={({ pressed }) => [
               styles.startBtn,
               isWide && styles.startBtnWide,
+              isDark && { backgroundColor: palette.warm },
               pressed && styles.startBtnPressed,
             ]}
           >
@@ -179,13 +213,24 @@ export function MorningHero({
               style={({ pressed }) => [
                 styles.readBtn,
                 isWide && styles.readBtnWide,
-                pressed && styles.readBtnPressed,
+                isDark && {
+                  backgroundColor: 'rgba(255, 255, 255, 0.10)',
+                  borderWidth: 1,
+                  borderColor: palette.hairlineStrong,
+                },
+                pressed && (isDark ? { backgroundColor: 'rgba(255, 255, 255, 0.16)' } : styles.readBtnPressed),
               ]}
             >
-              <Text style={[styles.readBtnText, isWide && styles.readBtnTextWide]}>
+              <Text
+                style={[
+                  styles.readBtnText,
+                  isWide && styles.readBtnTextWide,
+                  { color: isDark ? palette.ink : '#533921' },
+                ]}
+              >
                 {secondaryLabel}
               </Text>
-              <ChevronIcon size={isWide ? 16 : 15} color="#533921" />
+              <ChevronIcon size={isWide ? 16 : 15} color={isDark ? palette.ink : '#533921'} />
             </Pressable>
           ) : null}
         </View>
@@ -193,12 +238,12 @@ export function MorningHero({
 
       {/* <= 420px 移动端窄屏：独立等比插画带 + 顶缘暖色过渡，确保 320px 下人物主体清晰完整不被裁切 */}
       {isNarrow ? (
-        <View style={styles.narrowArtContainer}>
+        <View style={[styles.narrowArtContainer, { backgroundColor: narrowFadeColor }]}>
           <Image
             source={MORNING_ART}
             resizeMode="contain"
             accessibilityIgnoresInvertColors
-            style={styles.narrowHeroImage}
+            style={[styles.narrowHeroImage, isDark && { opacity: 0.72 }]}
           />
           <View pointerEvents="none" style={styles.narrowArtTopFade}>
             <Svg
@@ -215,9 +260,9 @@ export function MorningHero({
                   x2="0"
                   y2="1"
                 >
-                  <Stop offset="0%" stopColor="#FFE8CA" stopOpacity={0.96} />
-                  <Stop offset="45%" stopColor="#FFE8CA" stopOpacity={0.35} />
-                  <Stop offset="100%" stopColor="#FFE8CA" stopOpacity={0} />
+                  <Stop offset="0%" stopColor={narrowFadeColor} stopOpacity={0.96} />
+                  <Stop offset="45%" stopColor={narrowFadeColor} stopOpacity={0.35} />
+                  <Stop offset="100%" stopColor={narrowFadeColor} stopOpacity={0} />
                 </LinearGradient>
               </Defs>
               <Rect
@@ -373,14 +418,14 @@ const styles = StyleSheet.create({
     marginTop: 14,
   },
   startBtn: {
-    minHeight: 42,
-    paddingHorizontal: 17,
+    minHeight: 44,
+    paddingHorizontal: 18,
     borderRadius: radius.pill,
     backgroundColor: '#E86C25',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
+    gap: 8,
     shadowColor: '#C96326',
     shadowOpacity: 0.24,
     shadowRadius: 12,
@@ -404,14 +449,14 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   readBtn: {
-    minHeight: 42,
-    paddingHorizontal: 12,
+    minHeight: 44,
+    paddingHorizontal: 14,
     borderRadius: radius.pill,
     backgroundColor: 'rgba(255, 244, 222, 0.84)',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 2,
+    gap: 4,
   },
   readBtnWide: {
     minHeight: 48,

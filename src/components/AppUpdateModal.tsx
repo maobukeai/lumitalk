@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   APP_AUTHOR,
@@ -11,9 +11,11 @@ import {
 } from '../platform/appUpdater';
 import { isTauriDesktop } from '../platform/desktopRuntime';
 import { useAppStore } from '../state/useAppStore';
+import { resolveTouchHitSlop, type AppSurfacePalette } from '../theme/tokens';
 import { appVersion } from './ContentReport';
 import { DownloadIcon, ExternalLinkIcon, GitHubIcon } from './Icons';
 import { SheetModal } from './ScreenShell';
+import { useAppTheme } from './useAppTheme';
 
 function formatPublishedDate(iso: string | null): string | null {
   if (!iso) return null;
@@ -28,6 +30,8 @@ function formatPublishedDate(iso: string | null): string | null {
 }
 
 export function AppUpdateModal(): React.JSX.Element | null {
+  const { palette, isDark } = useAppTheme();
+  const s = useMemo(() => createStyles(palette, isDark), [palette, isDark]);
   const visible = useAppStore((s) => s.updatePromptVisible);
   const status = useAppStore((s) => s.updateCheckStatus);
   const release = useAppStore((s) => s.updateRelease);
@@ -191,9 +195,9 @@ export function AppUpdateModal(): React.JSX.Element | null {
           onPress={() => void openBrowserUrl(release.htmlUrl || GITHUB_LATEST_RELEASE_URL)}
           style={({ pressed }) => [s.ghostLink, pressed && s.pressed]}
         >
-          <GitHubIcon size={15} color="#165E4B" />
+          <GitHubIcon size={15} color={palette.pine} />
           <Text style={s.ghostLinkText}>GitHub 发布页</Text>
-          <ExternalLinkIcon size={13} color="#165E4B" />
+          <ExternalLinkIcon size={13} color={palette.pine} />
         </Pressable>
 
         <View style={s.dismissGroup}>
@@ -298,6 +302,7 @@ export function AppUpdateModal(): React.JSX.Element | null {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="取消下载"
+                hitSlop={resolveTouchHitSlop(32)}
                 onPress={cancelUpdateDownload}
                 style={({ pressed }) => [s.cancelBtn, pressed && s.pressed]}
               >
@@ -317,6 +322,14 @@ export function AppUpdateModal(): React.JSX.Element | null {
                 ? `${formatByteSize(downloadProgress.bytesWritten)}${
                     downloadProgress.totalBytes > 0
                       ? ` / ${formatByteSize(downloadProgress.totalBytes)}`
+                      : ''
+                  }${
+                    downloadProgress.speedBps && downloadProgress.speedBps > 0
+                      ? ` · ${formatByteSize(downloadProgress.speedBps)}/s`
+                      : ''
+                  }${
+                    downloadProgress.sourceLabel
+                      ? ` · ${downloadProgress.sourceLabel}`
                       : ''
                   }`
                 : '准备下载…'}
@@ -350,6 +363,7 @@ export function AppUpdateModal(): React.JSX.Element | null {
             <Pressable
               accessibilityRole="link"
               accessibilityLabel="改用浏览器下载"
+              hitSlop={resolveTouchHitSlop(36)}
               onPress={() =>
                 void openBrowserUrl(
                   targetAsset?.downloadUrl ?? release.htmlUrl
@@ -358,7 +372,7 @@ export function AppUpdateModal(): React.JSX.Element | null {
               style={({ pressed }) => [s.errorLink, pressed && s.pressed]}
             >
               <Text style={s.errorLinkText}>改用浏览器下载</Text>
-              <ExternalLinkIcon size={13} color="#A2422B" />
+              <ExternalLinkIcon size={13} color={isDark ? '#FF9A85' : '#A2422B'} />
             </Pressable>
           </View>
         ) : null}
@@ -371,301 +385,341 @@ export function AppUpdateModal(): React.JSX.Element | null {
   );
 }
 
-const s = StyleSheet.create({
-  body: {
-    gap: 14,
-    paddingBottom: 6,
-  },
-  versionRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 8,
-  },
-  currentPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    backgroundColor: '#EEF1EE',
-  },
-  currentPillText: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: '#4F5D56',
-    fontVariant: ['tabular-nums'],
-  },
-  arrowText: {
-    fontSize: 14,
-    color: '#7A867F',
-  },
-  targetPill: {
-    paddingHorizontal: 11,
-    paddingVertical: 5,
-    borderRadius: 999,
-    backgroundColor: '#FCEEE4',
-  },
-  targetPillNeutral: {
-    backgroundColor: '#E5F2EC',
-  },
-  targetPillText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: '#BF5B2B',
-    fontVariant: ['tabular-nums'],
-  },
-  targetPillTextNeutral: {
-    color: '#17604C',
-  },
-  dateText: {
-    marginLeft: 'auto',
-    fontSize: 12,
-    color: '#6C7872',
-    fontVariant: ['tabular-nums'],
-  },
-  releaseTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#1A342B',
-  },
-  assetCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    borderRadius: 14,
-    backgroundColor: '#F3F7F4',
-    borderWidth: 1,
-    borderColor: '#DFE9E3',
-  },
-  assetMeta: {
-    flex: 1,
-    gap: 2,
-  },
-  assetName: {
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: '#1B3A30',
-  },
-  assetSub: {
-    fontSize: 12,
-    color: '#586A62',
-  },
-  assetBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    backgroundColor: '#195E47',
-    color: '#FFFFFF',
-    fontSize: 11,
-    fontWeight: '600',
-    overflow: 'hidden',
-  },
-  assetBadgeMuted: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    backgroundColor: '#E3EAE6',
-    color: '#395247',
-    fontSize: 11,
-    fontWeight: '600',
-    overflow: 'hidden',
-  },
-  notesCard: {
-    borderRadius: 16,
-    backgroundColor: '#FBF8F3',
-    borderWidth: 1,
-    borderColor: '#EAE4DA',
-    padding: 14,
-    gap: 8,
-  },
-  notesHeader: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#2A433A',
-  },
-  notesText: {
-    fontSize: 13.5,
-    lineHeight: 22,
-    color: '#43534C',
-  },
-  progressCard: {
-    borderRadius: 14,
-    backgroundColor: '#F0F6F3',
-    padding: 12,
-    gap: 8,
-  },
-  progressTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  progressTitle: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#164F3E',
-    fontVariant: ['tabular-nums'],
-  },
-  cancelBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#D4E0DA',
-  },
-  cancelBtnText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#4A5D55',
-  },
-  progressTrack: {
-    height: 7,
-    borderRadius: 999,
-    backgroundColor: '#DCE6E1',
-    overflow: 'hidden',
-  },
-  progressFill: {
-    height: '100%',
-    borderRadius: 999,
-    backgroundColor: '#195E47',
-  },
-  progressDetail: {
-    fontSize: 12,
-    color: '#52655D',
-    fontVariant: ['tabular-nums'],
-  },
-  successCard: {
-    borderRadius: 14,
-    backgroundColor: '#E8F4ED',
-    padding: 12,
-  },
-  successText: {
-    fontSize: 13,
-    lineHeight: 20,
-    color: '#185340',
-  },
-  warnCard: {
-    borderRadius: 14,
-    backgroundColor: '#FDF4E6',
-    padding: 12,
-  },
-  warnText: {
-    fontSize: 13,
-    lineHeight: 20,
-    color: '#8D5518',
-  },
-  quickRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  quickChip: {
-    flex: 1,
-    minHeight: 38,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#D6E2DC',
-    backgroundColor: '#F6FAF8',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 10,
-  },
-  quickChipText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#195E47',
-  },
-  errorCard: {
-    borderRadius: 14,
-    backgroundColor: '#FDF0EC',
-    padding: 12,
-    gap: 8,
-  },
-  errorText: {
-    fontSize: 13,
-    lineHeight: 20,
-    color: '#9F3E28',
-  },
-  errorLink: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 4,
-    paddingVertical: 2,
-  },
-  errorLinkText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#A2422B',
-  },
-  privacyHint: {
-    fontSize: 12,
-    lineHeight: 18,
-    color: '#6C7872',
-  },
-  footer: {
-    gap: 10,
-  },
-  primaryBtn: {
-    minHeight: 48,
-    borderRadius: 16,
-    backgroundColor: '#155E4D',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 7,
-  },
-  primaryBtnText: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  btnDisabled: {
-    opacity: 0.65,
-  },
-  secondaryRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    flexWrap: 'wrap',
-  },
-  ghostLink: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    minHeight: 36,
-    paddingHorizontal: 4,
-  },
-  ghostLinkText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#165E4B',
-  },
-  dismissGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-  },
-  textAction: {
-    minHeight: 36,
-    justifyContent: 'center',
-    paddingHorizontal: 4,
-  },
-  ignoreText: {
-    fontSize: 13,
-    color: '#737F78',
-    fontWeight: '500',
-  },
-  laterText: {
-    fontSize: 13.5,
-    color: '#344940',
-    fontWeight: '600',
-  },
-  pressed: {
-    opacity: 0.72,
-  },
-});
+function createStyles(palette: AppSurfacePalette, isDark: boolean) {
+  const primarySolidBg = isDark ? '#18755A' : palette.pine;
+  const dangerBg = isDark ? 'rgba(255, 118, 92, 0.14)' : '#FDF0EC';
+  const dangerBorder = isDark ? 'rgba(255, 118, 92, 0.30)' : 'rgba(162, 66, 43, 0.18)';
+  const dangerText = isDark ? '#FF9A85' : '#9F3E28';
+  const webCardShadow =
+    Platform.OS === 'web'
+      ? ({
+          boxShadow: isDark
+            ? '0 10px 26px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+            : '0 4px 16px rgba(25, 74, 59, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.86)',
+        } as object)
+      : null;
+
+  return StyleSheet.create({
+    body: {
+      gap: 12,
+      paddingBottom: 8,
+    },
+    versionRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: 8,
+    },
+    currentPill: {
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 999,
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+    },
+    currentPillText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: palette.muted,
+      fontVariant: ['tabular-nums'],
+    },
+    arrowText: {
+      fontSize: 14,
+      color: palette.subtle,
+    },
+    targetPill: {
+      paddingHorizontal: 12,
+      paddingVertical: 5,
+      borderRadius: 999,
+      backgroundColor: palette.warmSoft,
+      borderWidth: 1,
+      borderColor: palette.warmBorder,
+    },
+    targetPillNeutral: {
+      backgroundColor: palette.pineSoft,
+      borderColor: palette.pineBorder,
+    },
+    targetPillText: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: isDark ? '#FFAE78' : palette.warmDeep,
+      fontVariant: ['tabular-nums'],
+    },
+    targetPillTextNeutral: {
+      color: palette.pine,
+    },
+    dateText: {
+      marginLeft: 'auto',
+      fontSize: 12,
+      color: palette.subtle,
+      fontVariant: ['tabular-nums'],
+    },
+    releaseTitle: {
+      fontSize: 16,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    assetCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 12,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+      borderRadius: 16,
+      backgroundColor: palette.surfaceTranslucent,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      ...webCardShadow,
+    },
+    assetMeta: {
+      flex: 1,
+      gap: 2,
+    },
+    assetName: {
+      fontSize: 13.5,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    assetSub: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    assetBadge: {
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: 999,
+      backgroundColor: primarySolidBg,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      color: '#FFFFFF',
+      fontSize: 12,
+      fontWeight: '600',
+      overflow: 'hidden',
+    },
+    assetBadgeMuted: {
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: 999,
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      color: palette.muted,
+      fontSize: 12,
+      fontWeight: '600',
+      overflow: 'hidden',
+    },
+    notesCard: {
+      borderRadius: 16,
+      backgroundColor: palette.surfaceTranslucent,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      padding: 16,
+      gap: 8,
+      ...webCardShadow,
+    },
+    notesHeader: {
+      fontSize: 13.5,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    notesText: {
+      fontSize: 13.5,
+      lineHeight: 22,
+      color: palette.muted,
+    },
+    progressCard: {
+      borderRadius: 16,
+      backgroundColor: palette.surfaceTranslucent,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      padding: 14,
+      gap: 8,
+      ...webCardShadow,
+    },
+    progressTop: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    progressTitle: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: palette.pine,
+      fontVariant: ['tabular-nums'],
+    },
+    cancelBtn: {
+      minHeight: 32,
+      justifyContent: 'center',
+      paddingHorizontal: 12,
+      paddingVertical: 4,
+      borderRadius: 999,
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+    },
+    cancelBtnText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    progressTrack: {
+      height: 8,
+      borderRadius: 999,
+      backgroundColor: palette.surfaceSubtle,
+      overflow: 'hidden',
+    },
+    progressFill: {
+      height: '100%',
+      borderRadius: 999,
+      backgroundColor: palette.pine,
+    },
+    progressDetail: {
+      fontSize: 12,
+      color: palette.muted,
+      fontVariant: ['tabular-nums'],
+    },
+    successCard: {
+      borderRadius: 14,
+      backgroundColor: palette.pineSoft,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      padding: 12,
+    },
+    successText: {
+      fontSize: 13,
+      lineHeight: 20,
+      color: isDark ? '#D0F5E6' : '#185340',
+    },
+    warnCard: {
+      borderRadius: 14,
+      backgroundColor: palette.warmSoft,
+      borderWidth: 1,
+      borderColor: palette.warmBorder,
+      padding: 12,
+    },
+    warnText: {
+      fontSize: 13,
+      lineHeight: 20,
+      color: isDark ? '#FFD099' : '#8D5518',
+    },
+    quickRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    quickChip: {
+      flex: 1,
+      minHeight: 44,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      backgroundColor: palette.pineSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 12,
+    },
+    quickChipText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: palette.pine,
+    },
+    errorCard: {
+      borderRadius: 14,
+      backgroundColor: dangerBg,
+      borderWidth: 1,
+      borderColor: dangerBorder,
+      padding: 12,
+      gap: 8,
+    },
+    errorText: {
+      fontSize: 13,
+      lineHeight: 20,
+      color: dangerText,
+    },
+    errorLink: {
+      minHeight: 36,
+      flexDirection: 'row',
+      alignItems: 'center',
+      alignSelf: 'flex-start',
+      gap: 4,
+      paddingVertical: 4,
+    },
+    errorLinkText: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: dangerText,
+    },
+    privacyHint: {
+      fontSize: 12,
+      lineHeight: 18,
+      color: palette.subtle,
+    },
+    footer: {
+      gap: 10,
+    },
+    primaryBtn: {
+      minHeight: 48,
+      borderRadius: 16,
+      backgroundColor: primarySolidBg,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 8,
+    },
+    primaryBtnText: {
+      color: '#FFFFFF',
+      fontSize: 15,
+      fontWeight: '700',
+    },
+    btnDisabled: {
+      opacity: 0.65,
+    },
+    secondaryRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+      flexWrap: 'wrap',
+    },
+    ghostLink: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      minHeight: 44,
+      paddingHorizontal: 4,
+    },
+    ghostLinkText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: palette.pine,
+    },
+    dismissGroup: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+    },
+    textAction: {
+      minHeight: 44,
+      justifyContent: 'center',
+      paddingHorizontal: 6,
+    },
+    ignoreText: {
+      fontSize: 13,
+      color: palette.subtle,
+      fontWeight: '500',
+    },
+    laterText: {
+      fontSize: 13.5,
+      color: palette.ink,
+      fontWeight: '600',
+    },
+    pressed: {
+      opacity: 0.72,
+    },
+  });
+}

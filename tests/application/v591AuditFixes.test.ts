@@ -331,16 +331,17 @@ describe('v5.9.1 audit regression fixes', () => {
       })) as unknown as typeof fetch,
     });
     expect(checksumFail.status).toBe('error');
-    expect(deletedSpy).toHaveBeenCalledTimes(1);
+    expect(deletedSpy).toHaveBeenCalled();
     expect(previewSpy).not.toHaveBeenCalled();
 
     // 403 限流时尝试 releases/latest 重定向回退
-    let callIdx = 0;
     const rateFallback = await checkForGitHubUpdate({
       currentVersion: '5.9.0',
-      fetchImpl: (async () => {
-        callIdx += 1;
-        if (callIdx === 1) {
+      fetchImpl: (async (url: string) => {
+        if (url.includes('latest.json')) {
+          return { ok: false, status: 404, json: async () => ({}) };
+        }
+        if (url.includes('api.github.com')) {
           return { ok: false, status: 403, json: async () => ({}) };
         }
         return {

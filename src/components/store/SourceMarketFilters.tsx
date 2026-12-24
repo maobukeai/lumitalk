@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, TextInput, View, type ViewStyle } from 'react-native';
 import type { CuratedSourceCategoryId, VideoSourceResolution } from '../../content/curatedBookSources';
+import { resolveTouchHitSlop } from '../../theme/tokens';
 import { SearchIcon } from '../Icons';
+import { useAppTheme } from '../useAppTheme';
 
 export type SourceMarketFilter = 'all' | 'added' | CuratedSourceCategoryId;
 export type SourceMarketResolution = 'all' | VideoSourceResolution;
@@ -28,30 +30,51 @@ export function SourceMarketFilters({
   query, onChangeQuery, searchLabel, filter, onChangeFilter, groups, addedCount, showCounts = true, showCategories = true,
   trailingAction, resolutionFilter,
 }: SourceMarketFiltersProps) {
+  const { isDark, palette } = useAppTheme();
   const choices: { key: SourceMarketFilter; label: string; count: number }[] = [
     { key: 'all', label: '全部', count: groups.reduce((total, group) => total + group.items.length, 0) },
     ...groups.map((group) => ({ key: group.categoryId, label: group.categoryLabel, count: group.items.length })),
   ];
   if (addedCount) choices.push({ key: 'added', label: '已添加', count: addedCount });
 
+  const webPillAttr = Platform.OS === 'web' ? ({ dataSet: { liquidPill: '1' } } as Record<string, unknown>) : {};
+  const selectedTextColor = isDark ? '#081611' : '#FFFFFF';
+  const neutralChipBg = isDark ? 'rgba(255, 255, 255, 0.06)' : palette.surfaceSubtle;
+
   return (
     <View style={styles.toolbar}>
-      <View style={styles.searchBox}>
-        <SearchIcon size={16} color="#62716A" strokeWidth={2} />
+      <View
+        style={[
+          styles.searchBox,
+          {
+            backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : palette.surfaceSubtle,
+            borderColor: palette.hairline,
+          },
+          Platform.OS === 'web'
+            ? ({ boxShadow: `inset 0 1px 0 ${palette.specularRim}` } as unknown as ViewStyle)
+            : null,
+        ]}
+      >
+        <SearchIcon size={16} color={palette.muted} strokeWidth={2} />
         <TextInput
           value={query}
           onChangeText={onChangeQuery}
           accessibilityLabel={searchLabel}
           placeholder={searchLabel}
-          placeholderTextColor="#6A7770"
+          placeholderTextColor={palette.subtle}
           returnKeyType="search"
           autoCapitalize="none"
           autoCorrect={false}
-          style={styles.searchInput}
+          style={[styles.searchInput, { color: palette.ink }]}
         />
         {query ? (
-          <Pressable accessibilityRole="button" accessibilityLabel="清空搜索" onPress={() => onChangeQuery('')} hitSlop={6}>
-            <Text style={styles.clear}>清空</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="清空搜索"
+            onPress={() => onChangeQuery('')}
+            hitSlop={resolveTouchHitSlop(32)}
+          >
+            <Text style={[styles.clear, { color: palette.pine }]}>清空</Text>
           </Pressable>
         ) : null}
       </View>
@@ -64,10 +87,25 @@ export function SourceMarketFilters({
                 key={key}
                 accessibilityRole="button"
                 accessibilityState={{ selected }}
+                hitSlop={resolveTouchHitSlop(36)}
                 onPress={() => onChangeFilter(key)}
-                style={({ pressed }) => [styles.choice, selected && styles.selected, pressed && styles.pressed]}
+                {...webPillAttr}
+                style={({ pressed }) => [
+                  styles.choice,
+                  {
+                    backgroundColor: selected ? palette.pine : neutralChipBg,
+                    borderColor: selected ? palette.pine : palette.hairline,
+                  },
+                  pressed && styles.pressed,
+                ]}
               >
-                <Text style={[styles.choiceText, selected && styles.selectedText]}>
+                <Text
+                  style={[
+                    styles.choiceText,
+                    { color: selected ? selectedTextColor : palette.muted },
+                    selected && styles.selectedTextWeight,
+                  ]}
+                >
                   {showCounts ? `${label} (${count})` : label}
                 </Text>
               </Pressable>
@@ -85,14 +123,25 @@ export function SourceMarketFilters({
                 key={value}
                 accessibilityRole="button"
                 accessibilityState={{ selected }}
+                hitSlop={resolveTouchHitSlop(32)}
                 onPress={() => resolutionFilter.onChange(value)}
+                {...webPillAttr}
                 style={({ pressed }) => [
                   styles.resolutionChoice,
-                  selected && styles.selectedResolution,
+                  {
+                    backgroundColor: selected ? palette.pineSoft : 'transparent',
+                    borderColor: selected ? palette.pineBorder : palette.hairline,
+                  },
                   pressed && styles.pressed,
                 ]}
               >
-                <Text style={[styles.choiceText, selected && styles.selectedResolutionText]}>
+                <Text
+                  style={[
+                    styles.choiceText,
+                    { color: selected ? palette.pine : palette.muted },
+                    selected && styles.selectedTextWeight,
+                  ]}
+                >
                   {value === 'all' ? '全部画质' : value}
                 </Text>
               </Pressable>
@@ -107,19 +156,33 @@ export function SourceMarketFilters({
 const styles = StyleSheet.create({
   toolbar: { gap: 8 },
   searchBox: {
-    flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12,
-    backgroundColor: '#F3F0E9', borderRadius: 11,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    minHeight: 44,
   },
-  searchInput: { flex: 1, minWidth: 0, minHeight: 38, fontSize: 13, color: '#1B211E', padding: 0 },
-  clear: { color: '#195E47', fontWeight: '600', fontSize: 12, paddingVertical: 8 },
-  choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  choice: { borderRadius: 999, paddingHorizontal: 10, minHeight: 32, justifyContent: 'center', backgroundColor: '#F0EEE7' },
-  selected: { backgroundColor: '#195E47' },
+  searchInput: { flex: 1, minWidth: 0, minHeight: 40, fontSize: 13.5, padding: 0 },
+  clear: { fontWeight: '700', fontSize: 12, paddingVertical: 8, paddingHorizontal: 4 },
+  choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  choice: {
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    minHeight: 36,
+    justifyContent: 'center',
+    borderWidth: 1,
+  },
   pressed: { opacity: 0.78 },
-  choiceText: { fontSize: 12, fontWeight: '600', color: '#46584F' },
-  selectedText: { color: '#FFFFFF' },
-  resolutionChoices: { gap: 4 },
-  resolutionChoice: { borderRadius: 8, paddingHorizontal: 9, minHeight: 30, justifyContent: 'center' },
-  selectedResolution: { backgroundColor: '#E6F2EB' },
-  selectedResolutionText: { color: '#195E47', fontWeight: '700' },
+  choiceText: { fontSize: 12, fontWeight: '600' },
+  selectedTextWeight: { fontWeight: '700' },
+  resolutionChoices: { gap: 6 },
+  resolutionChoice: {
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    minHeight: 32,
+    justifyContent: 'center',
+    borderWidth: 1,
+  },
 });

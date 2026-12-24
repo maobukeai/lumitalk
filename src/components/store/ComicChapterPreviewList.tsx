@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -9,15 +10,11 @@ import {
   type ViewStyle,
 } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
+import { resolveTouchHitSlop } from '../../theme/tokens';
 import { RefreshIcon } from '../Icons';
+import { useAppTheme } from '../useAppTheme';
 
-const INK_GREEN = '#195E47';
-const INK_GREEN_SOFT = '#E8F4EF';
 const COMIC_SLATE = '#1C262B';
-const CARD_BORDER = 'rgba(25, 74, 59, 0.10)';
-const DAWN_INK = '#1B211E';
-const DAWN_MUTED = '#5C6661';
-const DAWN_SUBTLE = '#6E7873';
 
 /** Structurally compatible with `ComicPreviewChapter` from `comicPreviewClient.ts` */
 export interface ComicPreviewChapterItem {
@@ -136,6 +133,7 @@ export function ComicChapterPreviewList({
   style,
   testID,
 }: ComicChapterPreviewListProps): React.JSX.Element {
+  const { isDark, palette } = useAppTheme();
   const [order, setOrder] = useState<'asc' | 'desc'>(defaultOrder);
   const [expanded, setExpanded] = useState(false);
 
@@ -157,14 +155,39 @@ export function ComicChapterPreviewList({
       ? orderedChapters.slice(0, initialLimit)
       : orderedChapters;
 
+  const webLiftAttr = Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>) : {};
+  const activeBg = isDark ? palette.pine : COMIC_SLATE;
+  const activeTitleColor = isDark ? '#081611' : '#FFFFFF';
+  const activeSubColor = isDark ? 'rgba(8, 22, 17, 0.72)' : 'rgba(255, 255, 255, 0.76)';
+  const errorBg = isDark ? 'rgba(220, 76, 62, 0.16)' : '#FCECE8';
+  const errorBorder = isDark ? 'rgba(255, 118, 102, 0.34)' : 'rgba(200, 75, 49, 0.22)';
+  const errorTextColor = isDark ? '#FF9A8B' : '#9F3721';
+
   return (
-    <View style={[styles.container, style]} testID={testID}>
+    <View
+      style={[
+        styles.container,
+        {
+          backgroundColor: palette.surfaceTranslucent,
+          borderColor: palette.hairline,
+        },
+        Platform.OS === 'web'
+          ? ({
+              boxShadow: isDark
+                ? `0 10px 26px rgba(0, 0, 0, 0.34), inset 0 1px 0 ${palette.specularRim}`
+                : `0 6px 18px rgba(24, 38, 32, 0.05), inset 0 1px 0 ${palette.specularRim}`,
+            } as unknown as ViewStyle)
+          : null,
+        style,
+      ]}
+      testID={testID}
+    >
       <View style={styles.headerRow}>
         <View style={styles.headerLeft}>
-          <Text style={styles.title}>章节目录</Text>
+          <Text style={[styles.title, { color: palette.ink }]}>章节目录</Text>
           {displayedCount > 0 ? (
-            <View style={styles.countBadge}>
-              <Text style={styles.countBadgeText}>
+            <View style={[styles.countBadge, { backgroundColor: palette.surfaceSubtle, borderColor: palette.hairline }]}>
+              <Text style={[styles.countBadgeText, { color: palette.muted }]}>
                 {hasMore ? `已加载 ${chapters.length} 话` : totalCount && totalCount > chapters.length
                   ? `预览 ${chapters.length} / 共 ${totalCount} 话`
                   : `共 ${displayedCount} 话`}
@@ -176,12 +199,20 @@ export function ComicChapterPreviewList({
         {chapters.length > 1 ? (
           <Pressable
             onPress={() => setOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+            hitSlop={resolveTouchHitSlop(36)}
             accessibilityRole="button"
             accessibilityLabel={order === 'asc' ? '切换为倒序排列' : '切换为正序排列'}
-            style={({ pressed }) => [styles.orderBtn, pressed && { opacity: 0.72 }]}
+            style={({ pressed }) => [
+              styles.orderBtn,
+              {
+                backgroundColor: palette.surfaceElevated,
+                borderColor: palette.hairlineStrong,
+              },
+              pressed && { opacity: 0.72 },
+            ]}
           >
-            <SortOrderIcon order={order} color={DAWN_INK} />
-            <Text style={styles.orderBtnText}>
+            <SortOrderIcon order={order} color={palette.ink} />
+            <Text style={[styles.orderBtnText, { color: palette.ink }]}>
               {order === 'asc' ? '正序' : '倒序'}
             </Text>
           </Pressable>
@@ -190,33 +221,46 @@ export function ComicChapterPreviewList({
 
       {loading ? (
         <View style={styles.loadingBox}>
-          <ActivityIndicator size="small" color={INK_GREEN} />
-          <Text style={styles.loadingText}>正在加载在线章节目录…</Text>
+          <ActivityIndicator size="small" color={palette.pine} />
+          <Text style={[styles.loadingText, { color: palette.muted }]}>正在加载在线章节目录…</Text>
         </View>
       ) : error ? (
-        <View style={styles.errorBox} accessibilityRole="alert">
-          <Text style={styles.errorText}>{error}</Text>
+        <View style={[styles.errorBox, { backgroundColor: errorBg, borderColor: errorBorder }]} accessibilityRole="alert">
+          <Text style={[styles.errorText, { color: errorTextColor }]}>{error}</Text>
           {onRetry ? (
             <Pressable
               onPress={onRetry}
+              hitSlop={resolveTouchHitSlop(36)}
               accessibilityRole="button"
               accessibilityLabel="重试加载章节列表"
-              style={({ pressed }) => [styles.retryBtn, pressed && { opacity: 0.78 }]}
+              style={({ pressed }) => [
+                styles.retryBtn,
+                { backgroundColor: palette.surfaceElevated, borderColor: palette.pineBorder },
+                pressed && { opacity: 0.78 },
+              ]}
             >
-              <RefreshIcon size={13} color={INK_GREEN} strokeWidth={2.1} />
-              <Text style={styles.retryBtnText}>重试</Text>
+              <RefreshIcon size={13} color={palette.pine} strokeWidth={2.1} />
+              <Text style={[styles.retryBtnText, { color: palette.pine }]}>重试</Text>
             </Pressable>
           ) : null}
         </View>
       ) : visibleChapters.length === 0 ? (
         <View style={styles.emptyBox}>
-          <Text style={styles.emptyText}>
+          <Text style={[styles.emptyText, { color: palette.subtle }]}>
             {hasMore ? '当前页没有可读章节，可以继续加载。' : note || '该来源暂未返回站内可读章节。'}
           </Text>
           {!hasMore && onRetry ? (
-            <Pressable onPress={onRetry} accessibilityRole="button" style={styles.retryBtn}>
-              <RefreshIcon size={13} color={INK_GREEN} strokeWidth={2.1} />
-              <Text style={styles.retryBtnText}>重试</Text>
+            <Pressable
+              onPress={onRetry}
+              hitSlop={resolveTouchHitSlop(36)}
+              accessibilityRole="button"
+              style={[
+                styles.retryBtn,
+                { backgroundColor: palette.surfaceElevated, borderColor: palette.pineBorder, alignSelf: 'flex-start', marginTop: 8 },
+              ]}
+            >
+              <RefreshIcon size={13} color={palette.pine} strokeWidth={2.1} />
+              <Text style={[styles.retryBtnText, { color: palette.pine }]}>重试</Text>
             </Pressable>
           ) : null}
         </View>
@@ -235,21 +279,31 @@ export function ComicChapterPreviewList({
                   onPress={() => onSelectChapter(chapter, canonicalIndex)}
                   accessibilityRole="button"
                   accessibilityLabel={`阅读 ${label}${subtext ? `，${subtext}` : ''}`}
+                  {...webLiftAttr}
                   style={({ pressed }) => [
                     styles.pill,
-                    isActive && styles.pillActive,
-                    pressed && styles.pillPressed,
+                    {
+                      backgroundColor: isActive ? activeBg : palette.surfaceElevated,
+                      borderColor: isActive ? activeBg : palette.hairline,
+                    },
+                    pressed && { opacity: 0.82, backgroundColor: isActive ? activeBg : palette.pineSoft },
                   ]}
                 >
                   <Text
-                    style={[styles.pillTitle, isActive && styles.pillTitleActive]}
+                    style={[
+                      styles.pillTitle,
+                      { color: isActive ? activeTitleColor : palette.ink },
+                    ]}
                     numberOfLines={1}
                   >
                     {label}
                   </Text>
                   {subtext ? (
                     <Text
-                      style={[styles.pillSub, isActive && styles.pillSubActive]}
+                      style={[
+                        styles.pillSub,
+                        { color: isActive ? activeSubColor : palette.subtle },
+                      ]}
                       numberOfLines={1}
                     >
                       {subtext}
@@ -263,11 +317,16 @@ export function ComicChapterPreviewList({
           {canExpand ? (
             <Pressable
               onPress={() => setExpanded((prev) => !prev)}
+              hitSlop={resolveTouchHitSlop(36)}
               accessibilityRole="button"
               accessibilityLabel={expanded ? '收起章节目录' : `展开全部 ${orderedChapters.length} 话`}
-              style={({ pressed }) => [styles.expandBtn, pressed && { opacity: 0.72 }]}
+              style={({ pressed }) => [
+                styles.expandBtn,
+                { backgroundColor: palette.surfaceElevated, borderColor: palette.pineBorder },
+                pressed && { opacity: 0.72 },
+              ]}
             >
-              <Text style={styles.expandBtnText}>
+              <Text style={[styles.expandBtnText, { color: palette.pine }]}>
                 {expanded ? '收起部分章节' : `展开全部 ${orderedChapters.length} 话`}
               </Text>
             </Pressable>
@@ -277,34 +336,44 @@ export function ComicChapterPreviewList({
 
       {hasMore && onLoadMore ? (
         <View style={styles.emptyBox}>
-          {loadMoreError ? <Text style={styles.errorText} accessibilityRole="alert">{loadMoreError}</Text> : null}
+          {loadMoreError ? (
+            <Text style={[styles.errorText, { color: errorTextColor }]} accessibilityRole="alert">
+              {loadMoreError}
+            </Text>
+          ) : null}
           <Pressable
             disabled={loadingMore}
+            hitSlop={resolveTouchHitSlop(36)}
             onPress={() => {
               setExpanded(true);
               onLoadMore();
             }}
             accessibilityRole="button"
-            style={styles.expandBtn}
+            style={[
+              styles.expandBtn,
+              { backgroundColor: palette.surfaceElevated, borderColor: palette.pineBorder, flexDirection: 'row', alignItems: 'center', gap: 8 },
+            ]}
           >
-            {loadingMore ? <ActivityIndicator size="small" color={INK_GREEN} /> : null}
-            <Text style={styles.expandBtnText}>{loadingMore ? '正在加载后续章节…' : loadMoreError ? '重试加载后续章节' : '加载更多章节'}</Text>
+            {loadingMore ? <ActivityIndicator size="small" color={palette.pine} /> : null}
+            <Text style={[styles.expandBtnText, { color: palette.pine }]}>
+              {loadingMore ? '正在加载后续章节…' : loadMoreError ? '重试加载后续章节' : '加载更多章节'}
+            </Text>
           </Pressable>
         </View>
       ) : null}
-      {note && (loading || error || visibleChapters.length > 0 || hasMore) ? <Text style={styles.noteText}>{note}</Text> : null}
+      {note && (loading || error || visibleChapters.length > 0 || hasMore) ? (
+        <Text style={[styles.noteText, { color: palette.muted }]}>{note}</Text>
+      ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
-    gap: 10,
-    backgroundColor: '#FAF8F4',
-    borderRadius: 14,
+    gap: 12,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: CARD_BORDER,
-    padding: 13,
+    padding: 16,
   },
   headerRow: {
     flexDirection: 'row',
@@ -320,38 +389,34 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   title: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '700',
-    color: DAWN_INK,
   },
   countBadge: {
-    backgroundColor: '#EEF2F3',
     borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 8,
     paddingVertical: 2,
   },
   countBadgeText: {
-    fontSize: 10.5,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '600',
-    color: '#344449',
     fontVariant: ['tabular-nums'],
   },
   orderBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    borderRadius: 8,
-    backgroundColor: '#FFFFFF',
+    borderRadius: 10,
     borderWidth: 1,
-    borderColor: CARD_BORDER,
-    paddingHorizontal: 8,
-    paddingVertical: 4.5,
+    paddingHorizontal: 10,
+    minHeight: 36,
     flexShrink: 0,
   },
   orderBtnText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '600',
-    color: DAWN_INK,
   },
   loadingBox: {
     flexDirection: 'row',
@@ -361,51 +426,44 @@ const styles = StyleSheet.create({
     paddingVertical: 20,
   },
   loadingText: {
-    fontSize: 12.5,
-    color: DAWN_MUTED,
+    fontSize: 13,
   },
   errorBox: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
-    backgroundColor: '#FCECE8',
-    borderRadius: 10,
+    gap: 12,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: 'rgba(200, 75, 49, 0.20)',
-    paddingHorizontal: 11,
-    paddingVertical: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
   },
   errorText: {
     flex: 1,
     minWidth: 0,
     fontSize: 12,
-    color: '#9F3721',
-    lineHeight: 17,
+    lineHeight: 18,
   },
   retryBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
     borderRadius: 999,
-    backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: 'rgba(25, 94, 71, 0.24)',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingHorizontal: 12,
+    minHeight: 36,
     flexShrink: 0,
   },
   retryBtnText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '700',
-    color: INK_GREEN,
   },
   emptyBox: {
-    paddingVertical: 14,
+    paddingVertical: 12,
+    gap: 8,
   },
   emptyText: {
     fontSize: 12,
-    color: DAWN_SUBTLE,
     lineHeight: 18,
   },
   grid: {
@@ -414,58 +472,41 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   pill: {
-    minWidth: 90,
+    minWidth: 96,
     maxWidth: '48%',
     flexGrow: 1,
     flexBasis: '29%',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 10,
+    minHeight: 44,
+    justifyContent: 'center',
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: 'rgba(25, 74, 59, 0.11)',
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     paddingVertical: 8,
     gap: 2,
   },
-  pillActive: {
-    backgroundColor: COMIC_SLATE,
-    borderColor: COMIC_SLATE,
-  },
-  pillPressed: {
-    opacity: 0.78,
-    backgroundColor: INK_GREEN_SOFT,
-  },
   pillTitle: {
-    fontSize: 12.5,
+    fontSize: 13,
+    lineHeight: 18,
     fontWeight: '600',
-    color: DAWN_INK,
-  },
-  pillTitleActive: {
-    color: '#FFFFFF',
   },
   pillSub: {
-    fontSize: 10,
-    color: DAWN_SUBTLE,
-  },
-  pillSubActive: {
-    color: 'rgba(255, 255, 255, 0.72)',
+    fontSize: 12,
+    lineHeight: 16,
   },
   expandBtn: {
     alignSelf: 'center',
     borderRadius: 999,
     borderWidth: 1,
-    borderColor: 'rgba(25, 94, 71, 0.20)',
-    backgroundColor: '#FFFFFF',
-    paddingHorizontal: 14,
-    paddingVertical: 6,
+    paddingHorizontal: 16,
+    minHeight: 36,
+    justifyContent: 'center',
   },
   expandBtnText: {
     fontSize: 12,
     fontWeight: '600',
-    color: INK_GREEN,
   },
   noteText: {
-    fontSize: 11,
-    color: DAWN_MUTED,
-    lineHeight: 16,
+    fontSize: 12,
+    lineHeight: 18,
   },
 });

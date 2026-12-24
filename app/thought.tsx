@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter, type Href } from 'expo-router';
 import {
@@ -7,16 +7,19 @@ import {
   ScreenShell,
   SubpageBar,
 } from '../src/components';
+import { useAppTheme } from '../src/components/useAppTheme';
 import {
   THOUGHT_FIELD_MAX_LENGTH,
   useAppStore,
   validateThoughtRecordInput,
   type ThoughtFieldKey,
 } from '../src/state/useAppStore';
-import { colors, typography } from '../src/theme/tokens';
+import { colors, typography, type AppSurfacePalette } from '../src/theme/tokens';
 
 export default function ThoughtScreen(): React.JSX.Element {
   const router = useRouter();
+  const { palette, isDark } = useAppTheme();
+  const styles = useMemo(() => createStyles(palette, isDark), [palette, isDark]);
 
   const recentThoughts = useAppStore((s) => s.recentThoughts);
   const submitThoughtRecord = useAppStore((s) => s.submitThoughtRecord);
@@ -157,7 +160,7 @@ export default function ThoughtScreen(): React.JSX.Element {
             clearFieldError('fact');
           }}
           placeholder="例如：发出去的消息两小时还没收到回复"
-          placeholderTextColor={colors.text.muted}
+          placeholderTextColor={palette.subtle}
           multiline
           textAlignVertical="top"
           style={[
@@ -203,7 +206,7 @@ export default function ThoughtScreen(): React.JSX.Element {
             clearFieldError('feeling');
           }}
           placeholder="例如：有点焦虑、隐约觉得被冷落"
-          placeholderTextColor={colors.text.muted}
+          placeholderTextColor={palette.subtle}
           style={[
             styles.inputBase,
             Boolean(feelingErrorText) && styles.inputError,
@@ -246,7 +249,7 @@ export default function ThoughtScreen(): React.JSX.Element {
             clearFieldError('assumption');
           }}
           placeholder="例如：我猜是不是刚才哪句话说得不太好"
-          placeholderTextColor={colors.text.muted}
+          placeholderTextColor={palette.subtle}
           style={[
             styles.inputBase,
             Boolean(assumptionErrorText) && styles.inputError,
@@ -289,7 +292,7 @@ export default function ThoughtScreen(): React.JSX.Element {
             clearFieldError('actionableStep');
           }}
           placeholder="例如：先放下手机去洗个澡，不追发消息"
-          placeholderTextColor={colors.text.muted}
+          placeholderTextColor={palette.subtle}
           style={[
             styles.inputBase,
             Boolean(actionableStepErrorText) && styles.inputError,
@@ -350,138 +353,149 @@ export default function ThoughtScreen(): React.JSX.Element {
   );
 }
 
-const styles = StyleSheet.create({
-  intro: { backgroundColor: '#E3F1E8', padding: 16, borderRadius: 21, marginBottom: 14, gap: 5 },
-  leadText: { color: '#144636', fontSize: 17, lineHeight: 24, fontWeight: '700' },
-  hint: { color: '#366455', fontSize: 13, lineHeight: 20 },
-  progress: { flexDirection: 'row', gap: 6, marginTop: 7 },
-  step: { height: 4, flex: 1, borderRadius: 3, backgroundColor: '#C0DED1' },
-  filled: { backgroundColor: '#12644D' },
-  stepCard: {
-    marginBottom: 12,
-    gap: 10,
-  },
-  stepHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  stepIndex: {
-    width: 26,
-    height: 26,
-    borderRadius: 8,
-    backgroundColor: colors.brand.primarySoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  stepIndexText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: colors.brand.primaryDeep,
-  },
-  stepCopy: {
-    flex: 1,
-    gap: 2,
-  },
-  stepTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  stepTitle: {
-    fontSize: 14.5,
-    fontWeight: '600',
-    color: colors.text.primary,
-  },
-  charCounter: {
-    fontSize: 11.5,
-    color: colors.text.muted,
-    fontVariant: ['tabular-nums'],
-  },
-  charCounterOver: {
-    color: colors.status.danger,
-    fontWeight: '700',
-  },
-  stepHint: {
-    fontSize: 12,
-    color: colors.text.secondary,
-  },
-  inputBase: {
-    minHeight: 44,
-    backgroundColor: colors.bg.canvas,
-    borderWidth: 1,
-    borderColor: colors.border.subtle,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 14,
-    lineHeight: 21,
-    color: colors.text.primary,
-  },
-  inputError: {
-    borderColor: colors.status.danger,
-    backgroundColor: '#FFF7F5',
-  },
-  fieldErrorText: {
-    fontSize: 12,
-    lineHeight: 18,
-    color: colors.status.danger,
-  },
-  textArea: {
-    minHeight: 78,
-  },
-  submitBtn: {
-    marginTop: 6,
-    backgroundColor: '#16654E',
-  },
-  sectionHead: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
-    marginTop: 26,
-    marginBottom: 12,
-    paddingHorizontal: 2,
-  },
-  sectionTitle: {
-    fontFamily: typography.fontFamily.serif,
-    fontSize: 17,
-    fontWeight: '600',
-    color: colors.text.primary,
-  },
-  sectionMeta: {
-    fontSize: 12.5,
-    color: colors.text.secondary,
-    fontVariant: ['tabular-nums'],
-  },
-  emptyText: {
-    fontSize: 13.5,
-    lineHeight: 21,
-    color: colors.text.secondary,
-  },
-  timelineList: {
-    gap: 10,
-  },
-  timelineCard: {
-    gap: 6,
-  },
-  timelineDate: {
-    fontSize: 12,
-    fontWeight: '500',
-    color: colors.text.secondary,
-    fontVariant: ['tabular-nums'],
-    marginBottom: 2,
-  },
-  timelineRow: {
-    fontSize: 13.5,
-    lineHeight: 21,
-    color: colors.text.primary,
-  },
-  timelineKey: {
-    color: colors.text.secondary,
-    fontWeight: '500',
-  },
-  timelineActionRow: {
-    color: '#2D7050',
-  },
-});
+function createStyles(palette: AppSurfacePalette, isDark: boolean) {
+  const dangerColor = isDark ? '#FF7B66' : colors.status.danger;
+  return StyleSheet.create({
+    intro: {
+      backgroundColor: isDark ? palette.pineSoft : '#E3F1E8',
+      borderWidth: 1,
+      borderColor: isDark ? palette.pineBorder : 'transparent',
+      padding: 16,
+      borderRadius: 20,
+      marginBottom: 16,
+      gap: 6,
+    },
+    leadText: { color: isDark ? palette.ink : '#144636', fontSize: 17, lineHeight: 24, fontWeight: '700' },
+    hint: { color: isDark ? palette.muted : '#366455', fontSize: 13, lineHeight: 20 },
+    progress: { flexDirection: 'row', gap: 6, marginTop: 8 },
+    step: { height: 4, flex: 1, borderRadius: 3, backgroundColor: isDark ? 'rgba(255, 255, 255, 0.14)' : '#C0DED1' },
+    filled: { backgroundColor: isDark ? palette.pine : '#12644D' },
+    stepCard: {
+      marginBottom: 12,
+      gap: 10,
+    },
+    stepHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+    },
+    stepIndex: {
+      width: 28,
+      height: 28,
+      borderRadius: 8,
+      backgroundColor: palette.warmSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    stepIndexText: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: isDark ? palette.warm : palette.warmDeep,
+    },
+    stepCopy: {
+      flex: 1,
+      gap: 2,
+    },
+    stepTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    stepTitle: {
+      fontSize: 14.5,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    charCounter: {
+      fontSize: 12,
+      color: palette.subtle,
+      fontVariant: ['tabular-nums'],
+    },
+    charCounterOver: {
+      color: dangerColor,
+      fontWeight: '700',
+    },
+    stepHint: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    inputBase: {
+      minHeight: 44,
+      backgroundColor: isDark ? palette.surfaceSubtle : palette.canvas,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+      borderRadius: 12,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      fontSize: 14,
+      lineHeight: 21,
+      color: palette.ink,
+    },
+    inputError: {
+      borderColor: dangerColor,
+      backgroundColor: isDark ? 'rgba(255, 123, 102, 0.10)' : '#FFF7F5',
+    },
+    fieldErrorText: {
+      fontSize: 12,
+      lineHeight: 18,
+      color: dangerColor,
+    },
+    textArea: {
+      minHeight: 78,
+    },
+    submitBtn: {
+      marginTop: 8,
+      backgroundColor: isDark ? '#18755A' : '#16654E',
+    },
+    sectionHead: {
+      flexDirection: 'row',
+      alignItems: 'baseline',
+      justifyContent: 'space-between',
+      marginTop: 24,
+      marginBottom: 12,
+      paddingHorizontal: 2,
+    },
+    sectionTitle: {
+      fontFamily: typography.fontFamily.serif,
+      fontSize: 17,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    sectionMeta: {
+      fontSize: 12.5,
+      color: palette.muted,
+      fontVariant: ['tabular-nums'],
+    },
+    emptyText: {
+      fontSize: 13.5,
+      lineHeight: 21,
+      color: palette.muted,
+    },
+    timelineList: {
+      gap: 12,
+    },
+    timelineCard: {
+      gap: 6,
+    },
+    timelineDate: {
+      fontSize: 12,
+      fontWeight: '500',
+      color: palette.muted,
+      fontVariant: ['tabular-nums'],
+      marginBottom: 2,
+    },
+    timelineRow: {
+      fontSize: 13.5,
+      lineHeight: 21,
+      color: palette.ink,
+    },
+    timelineKey: {
+      color: palette.muted,
+      fontWeight: '500',
+    },
+    timelineActionRow: {
+      color: isDark ? palette.pine : '#2D7050',
+    },
+  });
+}

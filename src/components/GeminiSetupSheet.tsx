@@ -11,7 +11,9 @@ import { SheetModal } from './ScreenShell';
 import { getAppRuntime } from '../bootstrap';
 import { configureGoogle, GoogleSetupError } from '../application/googleSetup';
 import { isGoogleVoiceEndpoint } from '../domain/serviceAddress';
+import { getAppPalette, resolveTouchHitSlop } from '../theme/tokens';
 import { ChatIcon, LockIcon, MicIcon } from './Icons';
+import { useAppTheme } from './useAppTheme';
 
 const google = AI_PROVIDER_TEMPLATE_MAP['gemini-live']!;
 type Props = {
@@ -38,24 +40,34 @@ export async function checkLiveConnection(key: string, signal: AbortSignal, voic
   await handle.close();
 }
 
-export function GoogleServiceNotice({ night = false }: { night?: boolean }) {
-  const s = night ? nightStyles : dayStyles;
+export function GoogleServiceNotice({ night }: { night?: boolean }) {
+  const { isDark: globalDark } = useAppTheme();
+  const effectiveDark = night ?? globalDark;
+  const s = effectiveDark ? nightStyles : dayStyles;
   const [failed, setFailed] = useState(false);
   const url = 'https://ai.google.dev/gemini-api/terms';
   return <View style={s.terms}>
     <Text style={s.description}>Gemini API 限年满 18 岁的开发者用于专业或商业场景。请先确认所在地区和使用资格。</Text>
-    <Pressable accessibilityRole="link" hitSlop={5} onPress={() => {
-      setFailed(false);
-      void Linking.openURL(url).catch(() => setFailed(true));
-    }}>
+    <Pressable
+      accessibilityRole="link"
+      hitSlop={resolveTouchHitSlop(36)}
+      style={s.linkBtn}
+      onPress={() => {
+        setFailed(false);
+        void Linking.openURL(url).catch(() => setFailed(true));
+      }}
+    >
       <Text style={s.link}>查看 Google API 条款 ↗</Text>
     </Pressable>
     {failed && <Text selectable style={s.description}>{url}</Text>}
   </View>;
 }
 
-export function GeminiSetupSheet({ visible, onClose, onAdvanced, onSaved, needsText, night = false }: Props) {
-  const s = night ? nightStyles : dayStyles;
+export function GeminiSetupSheet({ visible, onClose, onAdvanced, onSaved, needsText, night }: Props) {
+  const { isDark: globalDark } = useAppTheme();
+  const effectiveDark = night ?? globalDark;
+  const palette = getAppPalette(effectiveDark ? 'obsidian' : 'dawn');
+  const s = effectiveDark ? nightStyles : dayStyles;
   const [key, setKey] = useState('');
   const [withText, setWithText] = useState(false);
   const [error, setError] = useState('');
@@ -156,7 +168,7 @@ export function GeminiSetupSheet({ visible, onClose, onAdvanced, onSaved, needsT
 
   if (!visible) return null;
   return (
-    <SheetModal nightMode={night} title={needsText ? '连接文字 AI' : '连接语音 AI'} visible={visible} onClose={dismiss} maxHeightRatio={0.94}>
+    <SheetModal nightMode={effectiveDark} title={needsText ? '连接文字 AI' : '连接语音 AI'} visible={visible} onClose={dismiss} maxHeightRatio={0.94}>
       <View style={s.body}>
         <View style={s.card}>
           <View style={s.badge}>{needsText ? <ChatIcon color="#fff" size={21} /> : <MicIcon color="#fff" size={21} />}</View>
@@ -167,7 +179,7 @@ export function GeminiSetupSheet({ visible, onClose, onAdvanced, onSaved, needsT
               : '直接开口，随时插话。通话音频和你允许使用的书摘会发给 Google。'}</Text>
           </View>
         </View>
-        <GoogleServiceNotice night={night} />
+        <GoogleServiceNotice night={effectiveDark} />
         {mayReuse && !key && <Pressable disabled={busy} onPress={() => void connect(true)}
           accessibilityRole="button" style={s.reuse}>
           <Text style={s.link}>用本机 Google 语音密钥验证并保存</Text>
@@ -175,7 +187,7 @@ export function GeminiSetupSheet({ visible, onClose, onAdvanced, onSaved, needsT
         <View>
           <View style={s.row}>
             <Text style={s.label}>Google API 密钥</Text>
-            <Pressable accessibilityRole="link" disabled={busy} hitSlop={8}
+            <Pressable accessibilityRole="link" disabled={busy} hitSlop={resolveTouchHitSlop(36)} style={s.linkBtn}
               onPress={() => void Linking.openURL('https://aistudio.google.com/apikey')
                 .catch(() => setError('请在浏览器打开 Google AI Studio 获取密钥。'))}>
               <Text style={s.link}>获取密钥 ↗</Text>
@@ -188,7 +200,7 @@ export function GeminiSetupSheet({ visible, onClose, onAdvanced, onSaved, needsT
             textContentType="none" importantForAutofill="noExcludeDescendants"
             secureTextEntry editable={!busy} maxLength={256}
             accessibilityLabel="Google API 密钥" placeholder="粘贴你的 API Key"
-            placeholderTextColor={night ? "#A9BBB1" : "#64736C"} returnKeyType="done" onSubmitEditing={() => void connect()}
+            placeholderTextColor={palette.subtle} returnKeyType="done" onSubmitEditing={() => void connect()}
           />
           {error ? <Text style={s.error} accessibilityRole="alert">{error}</Text> : null}
         </View>
@@ -199,14 +211,14 @@ export function GeminiSetupSheet({ visible, onClose, onAdvanced, onSaved, needsT
               ? '这会替换原来的文字服务和密钥。' : '可以单独在设置里更换文字服务。'}</Text>
           </View>
           <Switch value={withText} disabled={busy} onValueChange={setWithText}
-            trackColor={{ false: '#D8DFD8', true: '#147C63' }}
+            trackColor={{ false: effectiveDark ? 'rgba(255, 255, 255, 0.16)' : '#D8DFD8', true: effectiveDark ? '#18755A' : '#147C63' }}
             accessibilityLabel="同时用于文字问答和复盘" />
         </View>}
         {needsText && !!activeText && <Text style={s.description}>这会替换原来的文字服务和密钥。</Text>}
         {!needsText && savedVoice && !isGoogleVoiceEndpoint(savedVoice) &&
           <Text style={s.description}>保存后将切换到 Google，替换当前的语音连接。</Text>}
         <View style={s.note}>
-          <LockIcon size={15} color={night ? "#9EBFAF" : "#54716A"} />
+          <LockIcon size={15} color={palette.muted} />
           <Text style={[s.description, s.copy]}>
             {keyStorageHint}
             {needsText || withText ? '文字验证仅发送固定测试句。' : ''}验证不开麦，可能产生费用。
@@ -215,7 +227,7 @@ export function GeminiSetupSheet({ visible, onClose, onAdvanced, onSaved, needsT
         </View>
         <Pressable disabled={busy} onPress={() => void connect()}
           accessibilityRole="button" accessibilityLabel="验证并保存"
-          style={({pressed}) => [s.cta, (busy || pressed) && { opacity: 0.75 }]}>
+          style={({ pressed }) => [s.cta, (busy || pressed) && { opacity: 0.78 }]}>
           {busy ? <ActivityIndicator color="#FFF" size="small" /> : null}
           <Text style={s.ctaLabel}>{step === 'voice' ? '正在验证语音…' : step === 'text' ? '正在验证文字…' : step === 'saving' ? '正在保存…' : '验证并保存'}</Text>
         </Pressable>
@@ -228,26 +240,86 @@ export function GeminiSetupSheet({ visible, onClose, onAdvanced, onSaved, needsT
   );
 }
 
-const makeStyles = (night: boolean) => StyleSheet.create({
-  body: { gap: 15, paddingBottom: 4 },
-  terms: { gap: 4, alignItems: 'flex-start' },
-  card: { padding: 14, borderRadius: 20, backgroundColor: night ? '#293D33' : '#EBF4EF', flexDirection: 'row', gap: 12, alignItems: 'center' },
-  copy: { flex: 1, minWidth: 0, gap: 3 },
-  badge: { borderRadius: 24, width: 42, height: 42, backgroundColor: '#14745B', alignItems: 'center', justifyContent: 'center' },
-  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 },
-  heading: { fontSize: 17, fontWeight: '700', color: night ? '#B4E8CC' : '#123E35' },
-  label: { fontSize: 15, lineHeight: 22, color: night ? '#E8F0E7' : '#1A302A', fontWeight: '600' },
-  description: { fontSize: 13, lineHeight: 20, color: night ? '#C0D1C7' : '#546761' },
-  note: { flexDirection: 'row', gap: 7, alignItems: 'flex-start' },
-  link: { color: night ? '#98E5C5' : '#14674F', fontWeight: '600', fontSize: 14, lineHeight: 23 },
-  input: { fontSize: 16, marginTop: 10, height: 52, borderRadius: 15, borderWidth: 1, paddingHorizontal: 15, borderColor: night ? '#6B8478' : '#CBD9D1', color: night ? '#F1F4ED' : '#18332D', backgroundColor: night ? '#27372F' : '#FFF' },
-  invalid: { borderColor: '#C65235' },
-  error: { color: night ? '#FFAD9D' : '#AE3725', fontSize: 14, lineHeight: 21, marginTop: 8 },
-  cta: { minHeight: 52, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 7, backgroundColor: '#135E4C', borderRadius: 26 },
-  ctaLabel: { fontSize: 16, color: '#FFF', fontWeight: '700' },
-  reuse: { paddingVertical: 13, alignItems: 'center', borderRadius: 19, backgroundColor: night ? '#263B34' : '#EFF6F2' },
-  secondary: { alignItems: 'center', justifyContent: 'center', minHeight: 42, marginTop: -10 },
-});
+const makeStyles = (night: boolean) => {
+  const p = getAppPalette(night ? 'obsidian' : 'dawn');
+  return StyleSheet.create({
+    body: { gap: 16, paddingBottom: 4 },
+    terms: { gap: 4, alignItems: 'flex-start' },
+    card: {
+      padding: 16,
+      borderRadius: 20,
+      borderWidth: 1,
+      borderColor: p.pineBorder,
+      backgroundColor: p.pineSoft,
+      flexDirection: 'row',
+      gap: 12,
+      alignItems: 'center',
+      ...(Platform.OS === 'web'
+        ? ({
+            boxShadow: night
+              ? '0 10px 24px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+              : '0 4px 14px rgba(25, 74, 59, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.86)',
+          } as object)
+        : null),
+    },
+    copy: { flex: 1, minWidth: 0, gap: 4 },
+    badge: {
+      borderRadius: 22,
+      width: 44,
+      height: 44,
+      backgroundColor: night ? '#18755A' : p.pine,
+      borderWidth: night ? 1 : 0,
+      borderColor: p.pineBorder,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 },
+    heading: { fontSize: 17, fontWeight: '700', color: night ? p.pine : p.ink },
+    label: { fontSize: 15, lineHeight: 22, color: p.ink, fontWeight: '600' },
+    description: { fontSize: 13, lineHeight: 20, color: p.muted },
+    note: { flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
+    linkBtn: { minHeight: 36, justifyContent: 'center' },
+    link: { color: p.pine, fontWeight: '700', fontSize: 14, lineHeight: 22 },
+    input: {
+      fontSize: 16,
+      marginTop: 8,
+      height: 52,
+      borderRadius: 16,
+      borderWidth: 1,
+      paddingHorizontal: 16,
+      borderColor: p.hairlineStrong,
+      color: p.ink,
+      backgroundColor: night ? 'rgba(14, 18, 26, 0.86)' : p.surface,
+      ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null),
+    },
+    invalid: { borderColor: night ? '#FF9A85' : '#C65235' },
+    error: { color: night ? '#FF9A85' : '#AE3725', fontSize: 14, lineHeight: 20, marginTop: 8 },
+    cta: {
+      minHeight: 52,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexDirection: 'row',
+      gap: 8,
+      backgroundColor: night ? '#18755A' : p.pine,
+      borderWidth: night ? 1 : 0,
+      borderColor: p.pineBorder,
+      borderRadius: 26,
+    },
+    ctaLabel: { fontSize: 16, color: '#FFFFFF', fontWeight: '700' },
+    reuse: {
+      minHeight: 46,
+      paddingVertical: 12,
+      paddingHorizontal: 14,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: 18,
+      borderWidth: 1,
+      borderColor: p.pineBorder,
+      backgroundColor: p.pineSoft,
+    },
+    secondary: { alignItems: 'center', justifyContent: 'center', minHeight: 44, marginTop: -4 },
+  });
+};
 
 const dayStyles = makeStyles(false);
 const nightStyles = makeStyles(true);

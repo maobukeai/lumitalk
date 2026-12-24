@@ -1,4 +1,5 @@
 import React from 'react';
+import { useAppTheme } from '../useAppTheme';
 import type { KnowledgeItem } from '../../domain/types';
 import type {
   EnhancedBookChapterSummary,
@@ -124,5 +125,6 @@ export interface WeReadFoliateReaderProps {
 export function WeReadFoliateReader(
   _props: WeReadFoliateReaderProps
 ): React.JSX.Element | null {
+  useAppTheme();
   return null;
 }

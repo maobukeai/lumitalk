@@ -15,6 +15,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useAppTheme } from '../useAppTheme';
 import { resolveMangaDexChapterPages } from '../../infrastructure/bookSource/comicSourceParser';
 import {
   getComicAssetUrl,
@@ -282,8 +283,8 @@ const COMIC_READER_CSS = `
   left: 0;
   right: 0;
   z-index: 40;
-  height: 56px;
-  padding: 0 16px;
+  min-height: 60px;
+  padding: 6px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -317,8 +318,8 @@ const COMIC_READER_CSS = `
   border: 0;
   background: transparent;
   color: inherit;
-  width: 36px;
-  height: 36px;
+  min-width: 44px;
+  min-height: 44px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
@@ -352,7 +353,7 @@ const COMIC_READER_CSS = `
   border: 0;
   background: transparent;
   color: inherit;
-  height: 32px;
+  min-height: 38px;
   padding: 0 12px;
   border-radius: 9px;
   font-size: 12.5px;
@@ -393,11 +394,16 @@ const COMIC_READER_CSS = `
   right: 14px;
   bottom: 14px;
   z-index: 30;
-  padding: 5px 12px;
+  min-height: 44px;
+  padding: 8px 14px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 12px;
+  line-height: 1.3;
   font-weight: 600;
   letter-spacing: 0.2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -1413,7 +1419,15 @@ export function ComicReader({
     };
   }, [activeSpread, effectiveMode, prefs.fit]);
 
-  const glass = theme.glass;
+  const { isDark: appIsDark, palette: appPalette } = useAppTheme();
+  const canvasGlass = theme.glass;
+  const chromeDark = appIsDark || canvasGlass.isDark;
+  const glass = chromeDark && !canvasGlass.isDark ? FROSTED_GLASS_THEMES.dark : canvasGlass;
+  const chromeRim = chromeDark ? appPalette.specularRim : appPalette.hairlineStrong;
+  const webGlassBlur: React.CSSProperties = {
+    backdropFilter: 'blur(20px) saturate(160%)',
+    WebkitBackdropFilter: 'blur(20px) saturate(160%)',
+  };
   const dimmerOpacity = computeComicDimmerOpacity(visualState.brightness);
   const eyeCareOpacity = computeComicEyeCareOpacity(visualState.eyeCare);
   const pageProgressPct =
@@ -1426,7 +1440,7 @@ export function ComicReader({
   return (
     <div
       className="lt-comic-root"
-      style={{ backgroundColor: glass.canvas, color: glass.ink }}
+      style={{ backgroundColor: canvasGlass.canvas, color: canvasGlass.ink }}
       data-testid="comic-reader-root"
       data-reader-theme={prefs.canvasTheme}
     >
@@ -1460,7 +1474,9 @@ export function ComicReader({
         className={`lt-comic-topbar lt-frosted-grain${chromeVisible ? '' : ' hidden'}`}
         style={{
           ...getWebFrostedSurfaceCss(glass, 'bar'),
-          borderBottom: `1px solid ${glass.border}`,
+          ...webGlassBlur,
+          color: glass.ink,
+          borderBottom: `1px solid ${chromeRim}`,
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
@@ -1488,7 +1504,8 @@ export function ComicReader({
             </div>
             <div
               style={{
-                fontSize: 11.5,
+                fontSize: 12,
+                lineHeight: 1.35,
                 color: glass.muted,
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -1579,7 +1596,7 @@ export function ComicReader({
             onClick={onToggleBookmark}
             aria-label={isBookmarked ? '取消书签' : '添加书签'}
             title={isBookmarked ? '已加书签' : '加入书签'}
-            style={{ color: isBookmarked ? theme.accent : theme.ink }}
+            style={{ color: isBookmarked ? glass.accentBright : glass.ink }}
           >
             <IconBookmark size={18} filled={isBookmarked} />
           </button>
@@ -1593,6 +1610,7 @@ export function ComicReader({
             }}
             aria-label="章节目录"
             title="章节目录"
+            style={{ color: glass.ink }}
           >
             <IconToc size={18} />
           </button>
@@ -1606,7 +1624,7 @@ export function ComicReader({
             }}
             aria-label="看漫设置"
             title="看漫设置"
-            style={{ color: settingsOpen ? theme.accent : theme.ink }}
+            style={{ color: settingsOpen ? glass.accentBright : glass.ink }}
           >
             <IconSliders size={18} />
           </button>
@@ -1622,14 +1640,29 @@ export function ComicReader({
             flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: 12,
-            color: theme.muted,
+            padding: 24,
           }}
         >
-          <div style={{ fontSize: 15, fontWeight: 600, color: theme.ink }}>
-            正在连接漫画图源节点…
+          <div
+            className="lt-frosted-grain"
+            style={{
+              ...getWebFrostedSurfaceCss(glass, 'pill'),
+              ...webGlassBlur,
+              border: `1px solid ${chromeRim}`,
+              borderRadius: 20,
+              padding: '20px 28px',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 10,
+              color: glass.muted,
+            }}
+          >
+            <div style={{ fontSize: 15, fontWeight: 600, color: glass.ink }}>
+              正在连接漫画图源节点…
+            </div>
+            <div style={{ fontSize: 12.5 }}>{chapterDisplayTitle}</div>
           </div>
-          <div style={{ fontSize: 12.5 }}>{chapterDisplayTitle}</div>
         </div>
       ) : loadError ? (
         <div
@@ -1639,33 +1672,49 @@ export function ComicReader({
             flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: 14,
             padding: 24,
             textAlign: 'center',
           }}
         >
-          <div style={{ fontSize: 15, fontWeight: 600, color: '#F87171' }}>
-            {loadError}
-          </div>
-          <button
-            type="button"
-            onClick={() => setReloadNonce((n) => n + 1)}
+          <div
+            className="lt-frosted-grain"
             style={{
-              border: 'none',
-              backgroundColor: theme.accent,
-              color: '#FFFFFF',
-              padding: '9px 20px',
-              borderRadius: 999,
-              fontSize: 13.5,
-              fontWeight: 600,
-              cursor: 'pointer',
-              display: 'inline-flex',
+              ...getWebFrostedSurfaceCss(glass, 'pill'),
+              ...webGlassBlur,
+              border: `1px solid ${chromeRim}`,
+              borderRadius: 20,
+              padding: '22px 28px',
+              display: 'flex',
+              flexDirection: 'column',
               alignItems: 'center',
-              gap: 6,
+              gap: 14,
+              maxWidth: 420,
             }}
           >
-            <IconRefresh size={15} /> 重新拉取本话
-          </button>
+            <div style={{ fontSize: 15, fontWeight: 600, color: '#F87171' }}>
+              {loadError}
+            </div>
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              style={{
+                border: 'none',
+                backgroundColor: glass.accent,
+                color: '#FFFFFF',
+                minHeight: 44,
+                padding: '10px 22px',
+                borderRadius: 999,
+                fontSize: 13.5,
+                fontWeight: 600,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              <IconRefresh size={15} /> 重新拉取本话
+            </button>
+          </div>
         </div>
       ) : effectiveMode === 'webtoon' ? (
         /* 模式 1：无间隙竖向条漫模式（国漫 / 韩漫） */
@@ -1717,11 +1766,13 @@ export function ComicReader({
               data-testid="comic-webtoon-end-bar"
               style={{
                 ...getWebFrostedSurfaceCss(glass, 'pill'),
-                border: `1px solid ${glass.border}`,
+                ...webGlassBlur,
+                border: `1px solid ${chromeRim}`,
+                color: glass.ink,
               }}
               onClick={(e) => e.stopPropagation()}
             >
-              <div style={{ fontSize: 13, color: theme.muted }}>
+              <div style={{ fontSize: 13, color: glass.muted }}>
                 本话已读完 · {chapterDisplayTitle}
               </div>
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
@@ -1730,9 +1781,10 @@ export function ComicReader({
                     type="button"
                     onClick={() => onNavigateSection(prevSection)}
                     style={{
-                      border: `1px solid ${theme.border}`,
-                      background: 'transparent',
-                      color: theme.ink,
+                      border: `1px solid ${appPalette.hairline}`,
+                      background: glass.cardBg,
+                      color: glass.ink,
+                      minHeight: 44,
                       padding: '8px 16px',
                       borderRadius: 999,
                       fontSize: 13,
@@ -1752,9 +1804,10 @@ export function ComicReader({
                     type="button"
                     onClick={onMarkSectionRead}
                     style={{
-                      border: `1px solid ${theme.border}`,
-                      background: 'transparent',
-                      color: theme.ink,
+                      border: `1px solid ${appPalette.hairline}`,
+                      background: glass.cardBg,
+                      color: glass.ink,
+                      minHeight: 44,
                       padding: '8px 16px',
                       borderRadius: 999,
                       fontSize: 13,
@@ -1779,8 +1832,9 @@ export function ComicReader({
                     }}
                     style={{
                       border: 'none',
-                      backgroundColor: theme.accent,
+                      backgroundColor: glass.accent,
                       color: '#FFFFFF',
+                      minHeight: 44,
                       padding: '9px 22px',
                       borderRadius: 999,
                       fontSize: 13.5,
@@ -1804,7 +1858,7 @@ export function ComicReader({
                     <IconChevronRight size={15} />
                   </button>
                 ) : (
-                  <span style={{ fontSize: 12.5, color: theme.muted }}>
+                  <span style={{ fontSize: 12.5, color: glass.muted }}>
                     已是最新收录章节
                   </span>
                 )}
@@ -1867,9 +1921,10 @@ export function ComicReader({
           className="lt-comic-paged-end-bar lt-frosted-grain"
           data-testid="comic-paged-end-bar"
           style={{
-            bottom: chromeVisible ? 116 : 24,
+            bottom: chromeVisible ? 124 : 24,
             ...getWebFrostedSurfaceCss(glass, 'pill'),
-            border: `1px solid ${glass.border}`,
+            ...webGlassBlur,
+            border: `1px solid ${chromeRim}`,
             color: glass.ink,
           }}
           onClick={(e) => e.stopPropagation()}
@@ -1879,9 +1934,10 @@ export function ComicReader({
               type="button"
               onClick={() => onNavigateSection(prevSection)}
               style={{
-                border: `1px solid ${theme.border}`,
-                background: 'transparent',
-                color: theme.ink,
+                border: `1px solid ${appPalette.hairline}`,
+                background: glass.cardBg,
+                color: glass.ink,
+                minHeight: 44,
                 padding: '7px 14px',
                 borderRadius: 999,
                 fontSize: 12.5,
@@ -1902,9 +1958,10 @@ export function ComicReader({
               type="button"
               onClick={onMarkSectionRead}
               style={{
-                border: `1px solid ${theme.border}`,
-                background: 'transparent',
-                color: theme.ink,
+                border: `1px solid ${appPalette.hairline}`,
+                background: glass.cardBg,
+                color: glass.ink,
+                minHeight: 44,
                 padding: '7px 14px',
                 borderRadius: 999,
                 fontSize: 12.5,
@@ -1929,8 +1986,9 @@ export function ComicReader({
               }}
               style={{
                 border: 'none',
-                backgroundColor: theme.accent,
+                backgroundColor: glass.accent,
                 color: '#FFFFFF',
+                minHeight: 44,
                 padding: '8px 18px',
                 borderRadius: 999,
                 fontSize: 13,
@@ -1954,7 +2012,7 @@ export function ComicReader({
               <IconChevronRight size={15} />
             </button>
           ) : (
-            <span style={{ fontSize: 12.5, color: theme.muted }}>
+            <span style={{ fontSize: 12.5, color: glass.muted }}>
               本话已读完 · 已是最新收录章节
             </span>
           )}
@@ -1969,8 +2027,9 @@ export function ComicReader({
           onClick={() => setChromeVisible(true)}
           style={{
             ...getWebFrostedSurfaceCss(glass, 'corner'),
+            ...webGlassBlur,
             color: glass.cornerInk,
-            border: `1px solid ${glass.cornerBorder}`,
+            border: `1px solid ${chromeRim}`,
           }}
         >
           {pageLabel}
@@ -1987,13 +2046,15 @@ export function ComicReader({
         className={`lt-comic-bottombar lt-frosted-grain${chromeVisible ? '' : ' hidden'}`}
         style={{
           ...getWebFrostedSurfaceCss(glass, 'bottom'),
-          borderTop: `1px solid ${glass.border}`,
+          ...webGlassBlur,
+          color: glass.ink,
+          borderTop: `1px solid ${chromeRim}`,
         }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="lt-comic-bottombar-inner">
         {/* 进度滑块行（RTL 日漫翻页时翻转滑块视觉方向，符合右→左阅读直觉） */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
           <button
             type="button"
             disabled={!hasPrevChapter}
@@ -2005,6 +2066,9 @@ export function ComicReader({
               background: 'transparent',
               color: hasPrevChapter ? glass.ink2 : glass.muted,
               opacity: hasPrevChapter ? 1 : 0.4,
+              minHeight: 44,
+              minWidth: 44,
+              padding: '0 6px',
               fontSize: 12,
               fontWeight: 600,
               cursor: hasPrevChapter ? 'pointer' : 'default',
@@ -2039,15 +2103,16 @@ export function ComicReader({
 
           <span
             style={{
-              fontSize: 11.5,
+              fontSize: 12,
+              lineHeight: 1.35,
               fontWeight: 700,
               fontVariantNumeric: 'tabular-nums',
-              minWidth: 52,
-              padding: '2px 8px',
+              minWidth: 56,
+              padding: '4px 10px',
               borderRadius: 999,
               textAlign: 'center',
               background: glass.cardBg,
-              border: `1px solid ${glass.border}`,
+              border: `1px solid ${appPalette.hairline}`,
               color: glass.ink,
             }}
           >
@@ -2068,6 +2133,9 @@ export function ComicReader({
               background: 'transparent',
               color: hasNextChapter ? glass.ink2 : glass.muted,
               opacity: hasNextChapter ? 1 : 0.4,
+              minHeight: 44,
+              minWidth: 44,
+              padding: '0 6px',
               fontSize: 12,
               fontWeight: 600,
               cursor: hasNextChapter ? 'pointer' : 'default',
@@ -2146,9 +2214,9 @@ export function ComicReader({
               </button>
               <span
                 style={{
-                  fontSize: 11.5,
+                  fontSize: 12,
                   color: glass.muted,
-                  minWidth: 40,
+                  minWidth: 44,
                   textAlign: 'center',
                   fontVariantNumeric: 'tabular-nums',
                 }}
@@ -2176,7 +2244,9 @@ export function ComicReader({
           className="lt-comic-popover lt-frosted-grain"
           style={{
             ...getWebFrostedSurfaceCss(glass, 'popover'),
-            border: `1px solid ${glass.border}`,
+            ...webGlassBlur,
+            color: glass.ink,
+            border: `1px solid ${chromeRim}`,
           }}
           onClick={(e) => e.stopPropagation()}
         >
@@ -2192,7 +2262,7 @@ export function ComicReader({
               <div style={{ fontSize: 14.5, fontWeight: 700, color: glass.ink }}>
                 漫画排版与磨砂画布
               </div>
-              <div style={{ fontSize: 11.5, color: glass.muted, marginTop: 2 }}>
+              <div style={{ fontSize: 12, lineHeight: 1.4, color: glass.muted, marginTop: 2 }}>
                 默认朝霞浅色磨砂，随时切换护眼与阅读模式
               </div>
             </div>
@@ -2203,12 +2273,11 @@ export function ComicReader({
               aria-label="关闭设置"
               style={{
                 background: glass.cardBg,
-                border: `1px solid ${glass.border}`,
-                width: 32,
-                height: 32,
+                border: `1px solid ${appPalette.hairline}`,
+                color: glass.ink,
               }}
             >
-              <IconClose size={15} />
+              <IconClose size={16} />
             </button>
           </div>
 
@@ -2616,14 +2685,16 @@ export function ComicReader({
             className="lt-comic-drawer lt-frosted-grain"
             style={{
               ...getWebFrostedSurfaceCss(glass, 'sideDrawer'),
-              borderRight: `1px solid ${glass.border}`,
+              ...webGlassBlur,
+              color: glass.ink,
+              borderRight: `1px solid ${chromeRim}`,
             }}
             onClick={(e) => e.stopPropagation()}
           >
             <div
               style={{
                 padding: '16px 16px 12px',
-                borderBottom: `1px solid ${glass.border}`,
+                borderBottom: `1px solid ${appPalette.hairline}`,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
@@ -2642,12 +2713,11 @@ export function ComicReader({
                 aria-label="关闭目录"
                 style={{
                   background: glass.cardBg,
-                  border: `1px solid ${glass.border}`,
-                  width: 32,
-                  height: 32,
+                  border: `1px solid ${appPalette.hairline}`,
+                  color: glass.ink,
                 }}
               >
-                <IconClose size={15} />
+                <IconClose size={16} />
               </button>
             </div>
 
@@ -2666,10 +2736,11 @@ export function ComicReader({
                     }}
                     style={{
                       width: '100%',
+                      minHeight: 44,
                       textAlign: 'left',
                       border: isActive
                         ? `1.5px solid ${glass.accentBorder}`
-                        : `1px solid ${glass.border}`,
+                        : `1px solid ${appPalette.hairline}`,
                       background: isActive ? glass.accentSoft : glass.cardBg,
                       color: isActive ? glass.accentBright : glass.ink,
                       borderRadius: 12,
@@ -2699,7 +2770,7 @@ export function ComicReader({
                         gap: 6,
                         flexShrink: 0,
                         color: isActive ? glass.accentBright : glass.muted,
-                        fontSize: 11.5,
+                        fontSize: 12,
                       }}
                     >
                       {mark ? <IconBookmark size={13} filled /> : null}

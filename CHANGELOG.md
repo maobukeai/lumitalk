@@ -1,5 +1,19 @@
 # 晴语版本记录
 
+## 5.15.0
+
+2026-12-24 发布。Android 包名为 `com.lumitalk.app`，版本码为 `51500`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。
+
+### 免限流更新检查与加速镜像下载（桌面端与 Android 同步）
+
+- **静态 `latest.json` 更新清单**：新增 `scripts/generate-release-manifest.mjs`，随 Release 发布包含完整更新日志、精确包体积与 SHA-256 摘要的 `latest.json`；客户端优先直读 `releases/latest/download/latest.json`，彻底绕开 GitHub API 每小时 60 次匿名限流。
+- **加速镜像下载与严格防篡改校验**：仅在拿到权威 SHA-256 摘要（源自 `latest.json` 或 4s 超时预取的 `SHA256SUMS.txt`）时才启用 HTTPS 加速线路（`gh-proxy.com`、`ghfast.top`）；桌面端并发测速（4s HEAD 探测）优选最快节点，下载后严格核对 SHA-256，任意失败或校验不符自动丢弃并回退至 GitHub 官方直连。
+- **更新体验优化**：更新弹窗实时展示下载速率（`MB/s`）与线路标签；发布页兜底支持从 HTML 提取更新说明正文并优化提示文案。
+
+### 全端主题与页面视觉统一打磨
+
+- 优化 `useAppTheme.ts` 与 `ScreenShell.tsx` 主题一致性，同步打磨对话、书城、书架、漫画/电子书阅读器、影视推荐、语音/模型设置、反馈、复习与个人页面等多处弹窗与卡片视觉细节。
+
 ## 5.14.0
 
 2026-12-24 发布。Android 包名为 `com.lumitalk.app`，版本码为 `51400`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。

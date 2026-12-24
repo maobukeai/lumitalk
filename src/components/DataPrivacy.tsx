@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Platform, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Switch, Text, TextInput, View, type ViewStyle } from 'react-native';
 import { useAppStore } from '../state/useAppStore';
 import { getAppRuntime } from '../bootstrap';
 import { credentialStorageNotice } from '../platform/credentialStorage';
+import { resolveTouchHitSlop } from '../theme/tokens';
 import {
   ChatIcon,
   ChevronIcon,
@@ -22,6 +23,7 @@ import { isTauriDesktop } from '../platform/desktopRuntime';
 import { runtimeLicenses } from '../content/runtimeLicenses';
 import { privacyUrl, releasesUrl } from '../platform/contentReport';
 import { SheetModal } from './ScreenShell';
+import { useAppTheme } from './useAppTheme';
 
 const practices = (credentialDescription: string) => [
   ['谁提供晴语', `晴语 LumiTalk 由 ${APP_AUTHOR} 创作，并在 GitHub 项目 maobukeai/lumitalk 开源维护。晴语没有云端账号，不接入广告或行为分析。可在项目 Issues 询问隐私问题，请勿公开个人资料。`],
@@ -49,6 +51,25 @@ function formatShortCheckedTime(iso: string | null): string | null {
 }
 
 export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
+  const { palette, isDark } = useAppTheme();
+  const webCardLiftAttr =
+    Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>) : {};
+  const glassCardStyle: ViewStyle = {
+    backgroundColor: isDark ? palette.surfaceTranslucent : '#FFFFFFEC',
+    borderWidth: 1,
+    borderColor: isDark ? palette.hairline : 'rgba(25, 74, 59, 0.08)',
+    ...(isDark && Platform.OS === 'web'
+      ? ({
+          backdropFilter: 'blur(22px) saturate(160%)',
+          WebkitBackdropFilter: 'blur(22px) saturate(160%)',
+          boxShadow:
+            '0 12px 30px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.14)',
+        } as unknown as ViewStyle)
+      : {}),
+  };
+  const pineColor = isDark ? palette.pine : '#16614F';
+  const warmColor = isDark ? palette.warm : '#C05A2B';
+  const dangerColor = isDark ? '#FF7B66' : '#A13D29';
   const reset = useAppStore(s => s.resetLearningData);
   const appRuntimeVersion = useAppStore(s => s.appRuntimeVersion);
   const autoCheckUpdates = useAppStore(s => s.autoCheckUpdates);
@@ -126,7 +147,7 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
   };
   return (
     <>
-      <View style={s.card}>
+      <View {...webCardLiftAttr} style={[s.card, glassCardStyle]}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={hasNewUpdate ? `发现新版本 v${updateRelease.version}，点击更新` : '检查 GitHub 更新'}
@@ -139,21 +160,28 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
           }}
           style={({ pressed }) => [s.row, pressed && s.pressed]}
         >
-          <View style={[s.badge, hasNewUpdate && s.warm]}>
-            <DownloadIcon size={19} color={hasNewUpdate ? '#B85426' : '#15604C'} />
+          <View
+            style={[
+              s.badge,
+              { backgroundColor: hasNewUpdate ? palette.warmSoft : palette.pineSoft },
+            ]}
+          >
+            <DownloadIcon size={19} color={hasNewUpdate ? warmColor : pineColor} />
           </View>
           <View style={s.copy}>
             <View style={s.titleRow}>
-              <Text style={s.title}>{hasNewUpdate ? '发现新版本' : '检查更新'}</Text>
+              <Text style={[s.title, { color: palette.ink }]}>
+                {hasNewUpdate ? '发现新版本' : '检查更新'}
+              </Text>
               {hasNewUpdate ? (
-                <View style={s.newPill}>
-                  <Text style={s.newPillText}>v{updateRelease.version}</Text>
+                <View style={[s.newPill, { backgroundColor: palette.warmSoft }]}>
+                  <Text style={[s.newPillText, { color: warmColor }]}>v{updateRelease.version}</Text>
                 </View>
               ) : null}
             </View>
-            <Text style={s.detail} numberOfLines={2}>{updateSubtitle}</Text>
+            <Text style={[s.detail, { color: palette.muted }]} numberOfLines={2}>{updateSubtitle}</Text>
           </View>
-          <Text style={[s.actionTag, hasNewUpdate && s.actionTagWarm]}>
+          <Text style={[s.actionTag, { color: hasNewUpdate ? warmColor : pineColor }]}>
             {isCheckingUpdate ? '检查中' : hasNewUpdate ? '立即更新' : '检查'}
           </Text>
         </Pressable>
@@ -162,84 +190,85 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="重新检查更新"
+              hitSlop={resolveTouchHitSlop(28)}
               onPress={() => void checkForAppUpdate({ manual: true })}
               style={({ pressed }) => [s.recheckBtn, pressed && s.pressed]}
             >
-              <Text style={s.recheckText}>重新检查</Text>
+              <Text style={[s.recheckText, { color: palette.muted }]}>重新检查</Text>
             </Pressable>
           </View>
         ) : null}
-        <View style={[s.row, s.divider]}>
+        <View style={[s.row, s.divider, { borderColor: palette.hairline }]}>
           <View style={s.copy}>
-            <Text style={s.title}>启动时自动检查更新</Text>
-            <Text style={s.detail}>仅请求 GitHub 公开版本信息，不上传个人数据</Text>
+            <Text style={[s.title, { color: palette.ink }]}>启动时自动检查更新</Text>
+            <Text style={[s.detail, { color: palette.muted }]}>仅请求 GitHub 公开版本信息，不上传个人数据</Text>
           </View>
           <Switch
             accessibilityLabel="启动时自动检查更新"
             value={autoCheckUpdates}
             onValueChange={(next) => void setAutoCheckUpdates(next)}
-            trackColor={{ false: '#D5DDD8', true: '#7EB9A1' }}
-            thumbColor={autoCheckUpdates ? '#15604C' : '#F4F6F5'}
+            trackColor={{ false: isDark ? '#2E3645' : '#D5DDD8', true: isDark ? '#277C5D' : '#7EB9A1' }}
+            thumbColor={autoCheckUpdates ? pineColor : isDark ? '#9BA6B6' : '#F4F6F5'}
           />
         </View>
         <Pressable
           accessibilityRole="link"
           accessibilityLabel={`前往作者 ${APP_AUTHOR} 的 GitHub 项目主页`}
           onPress={() => visitGitHub(GITHUB_REPO_URL)}
-          style={({ pressed }) => [s.row, s.divider, pressed && s.pressed]}
+          style={({ pressed }) => [s.row, s.divider, { borderColor: palette.hairline }, pressed && s.pressed]}
         >
-          <View style={[s.badge, s.githubBadge]}>
-            <GitHubIcon size={19} color="#1F2925" />
+          <View style={[s.badge, { backgroundColor: palette.surfaceSubtle }]}>
+            <GitHubIcon size={19} color={palette.ink} />
           </View>
           <View style={s.copy}>
-            <Text style={s.title}>晴语 LumiTalk · 作者 {APP_AUTHOR}</Text>
-            <Text style={s.detail} numberOfLines={1}>github.com/maobukeai/lumitalk</Text>
+            <Text style={[s.title, { color: palette.ink }]}>晴语 LumiTalk · 作者 {APP_AUTHOR}</Text>
+            <Text style={[s.detail, { color: palette.muted }]} numberOfLines={1}>github.com/maobukeai/lumitalk</Text>
           </View>
           <View style={s.extWrap}>
-            <Text style={s.linkText}>GitHub</Text>
-            <ExternalLinkIcon size={14} color="#16614F" />
+            <Text style={[s.linkText, { color: pineColor }]}>GitHub</Text>
+            <ExternalLinkIcon size={14} color={pineColor} />
           </View>
         </Pressable>
       </View>
-      <View style={s.card}>
+      <View {...webCardLiftAttr} style={[s.card, glassCardStyle]}>
         <Pressable accessibilityRole="button" accessibilityLabel="查看隐私政策" onPress={() => setPanel('details')}
           style={({pressed}) => [s.row, pressed && s.pressed]}>
-          <View style={s.badge}><LockIcon size={19} color="#15604C" /></View>
+          <View style={[s.badge, { backgroundColor: palette.pineSoft }]}><LockIcon size={19} color={pineColor} /></View>
           <View style={s.copy}>
-            <Text style={s.title}>隐私政策</Text>
-            <Text style={s.detail}>语音、书籍和密钥如何使用</Text>
+            <Text style={[s.title, { color: palette.ink }]}>隐私政策</Text>
+            <Text style={[s.detail, { color: palette.muted }]}>语音、书籍和密钥如何使用</Text>
           </View>
-          <ChevronIcon size={16} color="#6A756E"/>
+          <ChevronIcon size={16} color={palette.subtle}/>
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="反馈 AI 内容" onPress={() => setPanel('report')}
-          style={({pressed}) => [s.row, s.erase, pressed && s.pressed]}>
-          <View style={[s.badge, s.warm]}><ChatIcon size={19} color="#9B4523"/></View>
+          style={({pressed}) => [s.row, s.erase, { borderColor: palette.hairline }, pressed && s.pressed]}>
+          <View style={[s.badge, { backgroundColor: palette.warmSoft }]}><ChatIcon size={19} color={warmColor}/></View>
           <View style={s.copy}>
-            <Text style={s.title}>反馈 AI 内容</Text>
-            <Text style={s.detail}>标记不当、危险或失实的回复</Text>
+            <Text style={[s.title, { color: palette.ink }]}>反馈 AI 内容</Text>
+            <Text style={[s.detail, { color: palette.muted }]}>标记不当、危险或失实的回复</Text>
           </View>
-          <ChevronIcon size={16} color="#6A756E"/>
+          <ChevronIcon size={16} color={palette.subtle}/>
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="清除本机学习记录" onPress={() => setPanel('erase')}
-          style={({pressed}) => [s.row, s.erase, pressed && s.pressed]}>
-          <Text style={s.destructive}>清除本机学习记录</Text>
-          <ChevronIcon size={15} color="#AD4730"/>
+          style={({pressed}) => [s.row, s.erase, { borderColor: palette.hairline }, pressed && s.pressed]}>
+          <Text style={[s.destructive, { color: dangerColor }]}>清除本机学习记录</Text>
+          <ChevronIcon size={15} color={dangerColor}/>
         </Pressable>
       </View>
       <View style={s.footer}>
-        <Text selectable style={s.detail}>晴语 {currentVersionLabel ? 'v' + currentVersionLabel : ''} · 作者 {APP_AUTHOR}</Text>
+        <Text selectable style={[s.detail, { color: palette.muted }]}>晴语 {currentVersionLabel ? 'v' + currentVersionLabel : ''} · 作者 {APP_AUTHOR}</Text>
         <View style={s.footerLinks}>
           <Pressable accessibilityRole="button" accessibilityLabel="查看第三方许可" onPress={() => setPanel('licenses')} style={s.link}>
-            <Text style={s.linkText}>第三方许可</Text>
+            <Text style={[s.linkText, { color: pineColor }]}>第三方许可</Text>
           </Pressable>
           <Pressable accessibilityRole="link" accessibilityLabel="前往 GitHub 仓库主页" onPress={() => visitGitHub(GITHUB_REPO_URL)} style={s.link}>
-            <Text style={s.linkText}>GitHub 主页</Text>
+            <Text style={[s.linkText, { color: pineColor }]}>GitHub 主页</Text>
           </Pressable>
           <Pressable accessibilityRole="link" accessibilityLabel="在 GitHub 查看版本更新" onPress={() => visitGitHub(releasesUrl)} style={s.link}>
-            <Text style={s.linkText}>发布页</Text><ChevronIcon size={14} color="#16614F"/>
+            <Text style={[s.linkText, { color: pineColor }]}>发布页</Text><ChevronIcon size={14} color={pineColor}/>
           </Pressable>
         </View>
-        {panel === null && !!message && <Text accessibilityRole="alert" style={s.destructive}>{message}</Text>}
+        {panel === null && !!message && <Text accessibilityRole="alert" style={[s.destructive, { color: dangerColor }]}>{message}</Text>}
       </View>
       <SheetModal visible={panel === 'licenses'} title="第三方许可" onClose={close}
         subtitle="感谢这些开源项目。点开条目查看包名、版本和许可原文。">
@@ -247,15 +276,15 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
           const open = license === i;
           const first = names[0]?.replace(/@[^@]+$/, '');
           const label = names.length > 1 ? first + ' 等 ' + names.length + ' 项' : first;
-          return <View key={names.join('-')} style={s.license}>
+          return <View key={names.join('-')} style={[s.license, { borderBottomColor: palette.hairline }]}>
             <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }}
               onPress={() => setLicense(open ? null : i)} style={s.row}>
-              <Text style={[s.title, s.copy]}>{label}</Text>
-              <Text style={s.linkText}>{open ? '收起' : '查看'}</Text>
+              <Text style={[s.title, s.copy, { color: palette.ink }]}>{label}</Text>
+              <Text style={[s.linkText, { color: pineColor }]}>{open ? '收起' : '查看'}</Text>
             </Pressable>
             {open && <View style={s.section}>
-              <Text selectable style={s.detail}>{names.join('  ·  ')}</Text>
-              <Text selectable style={s.body}>{text}</Text>
+              <Text selectable style={[s.detail, { color: palette.muted }]}>{names.join('  ·  ')}</Text>
+              <Text selectable style={[s.body, { color: palette.muted }]}>{text}</Text>
             </View>}
           </View>;
         })}
@@ -266,26 +295,41 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
       <SheetModal visible={panel === 'details'} title="晴语隐私政策" onClose={close}>
         {practices(credentialStorageNotice(getAppRuntime().secretStore).description).map(([heading, body]) => (
           <View key={heading} style={s.section}>
-            <Text accessibilityRole="header" style={s.title}>{heading}</Text>
-            <Text style={s.body}>{body}</Text>
+            <Text accessibilityRole="header" style={[s.title, { color: palette.ink }]}>{heading}</Text>
+            <Text style={[s.body, { color: palette.muted }]}>{body}</Text>
           </View>
         ))}
         <Pressable accessibilityRole="link" style={s.link} onPress={() => visit(privacyUrl)}>
-          <Text style={s.linkText}>在 GitHub 查看完整隐私政策</Text><ChevronIcon color="#16614F" size={16}/>
+          <Text style={[s.linkText, { color: pineColor }]}>在 GitHub 查看完整隐私政策</Text><ChevronIcon color={pineColor} size={16}/>
         </Pressable>
-        {!!message && <Text accessibilityRole="alert" style={s.destructive}>{message}</Text>}
+        {!!message && <Text accessibilityRole="alert" style={[s.destructive, { color: dangerColor }]}>{message}</Text>}
       </SheetModal>
       <SheetModal visible={panel === 'erase'} title="清除本机学习记录？" onClose={close}>
         <View style={s.section}>
-          <Text style={s.body}>将删除导入的书、自选封面、阅读进度、笔记、收藏、兴趣、对话与录音、练习记录、人物档案、打卡和手账。此操作无法撤销。</Text>
-          <Text style={s.body}>保留个人设置、AI 密钥、书源连接和目录。原始文档、已导出的备份和其他设备不受影响。</Text>
-          <Text style={s.title}>输入「清除」确认</Text>
-          <TextInput accessibilityLabel="确认清除学习记录" placeholder="清除" placeholderTextColor="#7E817E"
+          <Text style={[s.body, { color: palette.muted }]}>将删除导入的书、自选封面、阅读进度、笔记、收藏、兴趣、对话与录音、练习记录、人物档案、打卡和手账。此操作无法撤销。</Text>
+          <Text style={[s.body, { color: palette.muted }]}>保留个人设置、AI 密钥、书源连接和目录。原始文档、已导出的备份和其他设备不受影响。</Text>
+          <Text style={[s.title, { color: palette.ink }]}>输入「清除」确认</Text>
+          <TextInput accessibilityLabel="确认清除学习记录" placeholder="清除" placeholderTextColor={palette.subtle}
             autoComplete="off" autoCorrect={false} editable={!busy} value={confirmation}
-            onChangeText={setConfirmation} style={s.input}/>
-          {!!message && <Text accessibilityRole="alert" style={s.destructive}>{message}</Text>}
+            onChangeText={setConfirmation}
+            style={[
+              s.input,
+              {
+                color: palette.ink,
+                borderColor: palette.hairlineStrong,
+                backgroundColor: isDark ? palette.surfaceSubtle : palette.surface,
+              },
+            ]}/>
+          {!!message && <Text accessibilityRole="alert" style={[s.destructive, { color: dangerColor }]}>{message}</Text>}
           <View style={s.buttons}>
-            <Pressable accessibilityRole="button" onPress={close} disabled={busy} style={s.cancel}><Text style={s.title}>取消</Text></Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={close}
+              disabled={busy}
+              style={[s.cancel, { backgroundColor: palette.surfaceSubtle }]}
+            >
+              <Text style={[s.title, { color: palette.ink }]}>取消</Text>
+            </Pressable>
             <Pressable accessibilityRole="button" accessibilityLabel="永久清除" disabled={!ready}
               onPress={() => void erase()} style={[s.confirm, !ready && s.disabled]}>
               <Text style={s.confirmText}>{busy ? '正在清除…' : '永久清除'}</Text>
@@ -298,37 +342,34 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
 }
 
 const s = StyleSheet.create({
-  card: { borderRadius: 21, backgroundColor: '#FFFFFFEC', paddingHorizontal: 17 },
-  row: { minHeight: 56, flexDirection:'row', alignItems:'center', paddingVertical: 13, gap: 12 },
-  badge: { borderRadius: 14, width: 38, height: 38, backgroundColor: '#E0F1E8', justifyContent:'center', alignItems:'center' },
-  githubBadge: { backgroundColor: '#EEF2F0' },
-  copy: { flex:1, gap:3 },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' },
-  newPill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: '#FCEEE4' },
-  newPillText: { fontSize: 11, fontWeight: '700', color: '#BF5B2B', fontVariant: ['tabular-nums'] },
-  actionTag: { fontSize: 13, fontWeight: '700', color: '#16614F' },
-  actionTagWarm: { color: '#C05A2B' },
+  card: { borderRadius: 20, paddingHorizontal: 16 },
+  row: { minHeight: 56, flexDirection:'row', alignItems:'center', paddingVertical: 12, gap: 12 },
+  badge: { borderRadius: 12, width: 40, height: 40, justifyContent:'center', alignItems:'center' },
+  copy: { flex:1, gap:4 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  newPill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 },
+  newPillText: { fontSize: 12, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  actionTag: { fontSize: 13, fontWeight: '700' },
   recheckRow: { alignItems: 'flex-end', marginTop: -8, paddingBottom: 8 },
-  recheckBtn: { paddingHorizontal: 8, paddingVertical: 3 },
-  recheckText: { fontSize: 12, fontWeight: '600', color: '#586B63' },
-  divider: { borderTopWidth: 1, borderColor: '#E7ECE7' },
+  recheckBtn: { paddingHorizontal: 8, paddingVertical: 4 },
+  recheckText: { fontSize: 12, fontWeight: '600' },
+  divider: { borderTopWidth: 1 },
   extWrap: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  license: { borderBottomWidth: 1, borderBottomColor:'#E7ECE7' },
-  warm: { backgroundColor: '#FFEAD9' },
-  footer: { flexDirection:'row', flexWrap:'wrap', gap:6, alignItems:'center', justifyContent:'space-between', paddingHorizontal:8 },
+  license: { borderBottomWidth: 1 },
+  footer: { flexDirection:'row', flexWrap:'wrap', gap:8, alignItems:'center', justifyContent:'space-between', paddingHorizontal:8 },
   footerLinks: { flexDirection:'row', flexWrap:'wrap', gap:12, alignItems:'center' },
   link: { flexDirection:'row', alignItems:'center', minHeight:44, gap:4 },
-  linkText: { color:'#16614F', fontSize:14, fontWeight:'600' },
-  title: { fontSize:15, fontWeight:'600', color:'#1A352D' },
-  detail: { color: '#54655D', fontSize:13 },
-  erase: { borderTopWidth:1, borderColor:'#E7ECE7', justifyContent:'space-between' },
-  destructive: { color: '#A13D29', fontSize:14, fontWeight:'600', lineHeight:21 },
-  section: { gap:9, marginBottom:18 },
-  body: { fontSize:14, lineHeight:23, color:'#465850' },
-  input: { fontSize:16, color:'#192F28', borderWidth:1, borderColor:'#E2DED7', borderRadius:14, minHeight:50, paddingHorizontal:14, marginBottom:6 },
-  buttons: { flexDirection:'row', gap:10 },
-  cancel: { minHeight:48, borderRadius:15, flex:1, alignItems:'center', justifyContent:'center', backgroundColor:'#F3F3EF' },
-  confirm: { minHeight:48, borderRadius:15, flex:1, alignItems:'center', justifyContent:'center', backgroundColor:'#AC422D' },
+  linkText: { fontSize:14, fontWeight:'600' },
+  title: { fontSize:15, fontWeight:'600' },
+  detail: { fontSize:13, lineHeight: 19 },
+  erase: { borderTopWidth:1, justifyContent:'space-between' },
+  destructive: { fontSize:14, fontWeight:'600', lineHeight:21 },
+  section: { gap:10, marginBottom:18 },
+  body: { fontSize:14, lineHeight:23 },
+  input: { fontSize:16, borderWidth:1, borderRadius:14, minHeight:50, paddingHorizontal:14, marginBottom:6 },
+  buttons: { flexDirection:'row', gap:12 },
+  cancel: { minHeight:48, borderRadius:16, flex:1, alignItems:'center', justifyContent:'center' },
+  confirm: { minHeight:48, borderRadius:16, flex:1, alignItems:'center', justifyContent:'center', backgroundColor:'#AC422D' },
   confirmText: { fontWeight:'600', color:'white', fontSize:15 },
   pressed: { opacity:.7 },
   disabled: { opacity:.5 },

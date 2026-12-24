@@ -63,21 +63,11 @@ import {
   useAppStore,
   validateGoodThingsInput,
 } from '../../src/state/useAppStore';
-import { colors, dawnPalette, radius, resolveTouchHitSlop, typography } from '../../src/theme/tokens';
+import { colors, dawnPalette, radius, resolveTouchHitSlop, typography, type AppSurfacePalette } from '../../src/theme/tokens';
 import { useAppTheme } from '../../src/components/useAppTheme';
 
-// 4B 晴窗个人馆（Personal Atelier）视觉常量（引用统一 dawnPalette）
-const PAPER_CANVAS = dawnPalette.canvas;
-const PAPER_SURFACE = Platform.OS === 'android' ? dawnPalette.surfaceAndroid : dawnPalette.surfaceTranslucent;
-const PAPER_SURFACE_SOLID = dawnPalette.surface;
+// 4B 晴窗个人馆（Personal Atelier）字体与兼容引用
 const INK_GREEN = dawnPalette.pine;
-const INK_GREEN_SOFT = dawnPalette.pineSoft;
-const WARM_ORANGE = dawnPalette.warm;
-const WARM_ORANGE_SOFT = dawnPalette.warmSoft;
-const CARD_BORDER = dawnPalette.hairline;
-const DAWN_INK = dawnPalette.ink;
-const DAWN_MUTED = dawnPalette.muted;
-const DAWN_SUBTLE = dawnPalette.subtle;
 const DAWN_SERIF = Platform.OS === 'web' ? 'serif' : typography.fontFamily.serif;
 
 const DAWN_SERIF_WEB_ATTR =
@@ -158,6 +148,10 @@ export default function PersonalCenterScreen(): React.JSX.Element {
   const reduceMotion = useReduceMotion();
   const { isWide } = useResponsiveLayout();
   const { theme: uiTheme, isDark: isObsidianTheme, density: uiDensity, palette: activePalette, setTheme: setUiTheme, setDensity: setUiDensity } = useAppTheme();
+  const styles = useMemo(() => createStyles(activePalette, isObsidianTheme), [activePalette, isObsidianTheme]);
+  const webCardLiftAttr =
+    Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>) : {};
+  const swapActionColor = isObsidianTheme ? activePalette.warm : '#B54A18';
   const surfaceDepthAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -612,7 +606,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                 pressed && styles.tactilePressed,
               ]}
             >
-              <SettingsIcon size={19} color="#3A433E" />
+              <SettingsIcon size={19} color={activePalette.ink} />
               {hasNewAppUpdate ? <View style={styles.settingsUpdateDot} /> : null}
             </Pressable>}
           </View>
@@ -625,7 +619,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
             bookmarks={readingOverview.bookmarksCount}
           />
 
-          <View style={styles.interestCard}>
+          <View {...webCardLiftAttr} style={styles.interestCard}>
             <View style={styles.interestHead}>
               <View style={styles.interestHeadCopy}>
                 <Text {...DAWN_SERIF_WEB_ATTR} style={styles.interestTitle}>
@@ -637,13 +631,13 @@ export default function PersonalCenterScreen(): React.JSX.Element {
               </View>
               <Pressable
                 onPress={() => router.navigate('/(tabs)/store' as Href)}
-                hitSlop={resolveTouchHitSlop(36)}
+                hitSlop={resolveTouchHitSlop(40)}
                 accessibilityRole="button"
                 accessibilityLabel="按兴趣去书城挑书"
                 style={({ pressed }) => [styles.pickByInterestBtn, pressed && styles.tactilePressed]}
               >
                 <Text style={styles.pickByInterestText}>去挑书</Text>
-                <ChevronIcon size={13} color={INK_GREEN} />
+                <ChevronIcon size={13} color={activePalette.pine} />
               </Pressable>
             </View>
 
@@ -684,6 +678,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
 
           {/* 外观主题（朝霞宣纸 ↔ 暗夜琉璃）与空间密度（space.100 ↔ space.200）快捷控制卡 */}
           <View
+            {...webCardLiftAttr}
             style={[
               styles.appearanceCard,
               isObsidianTheme && {
@@ -697,7 +692,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                 <Text style={[styles.appearanceLabel, { color: activePalette.ink }]}>
                   视觉主题
                 </Text>
-                <Text style={[styles.appearanceHint, { color: activePalette.subtle }]}>
+                <Text style={[styles.appearanceHint, { color: activePalette.muted }]}>
                   朝霞宣纸护眼阅读 · 暗夜琉璃深空磨砂
                 </Text>
               </View>
@@ -710,6 +705,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                 <Pressable
                   testID="care-theme-dawn"
                   onPress={() => void setUiTheme('dawn')}
+                  hitSlop={resolveTouchHitSlop(40)}
                   accessibilityRole="button"
                   accessibilityState={{ selected: uiTheme === 'dawn' }}
                   style={[
@@ -720,7 +716,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   <Text
                     style={[
                       styles.appearanceSegText,
-                      { color: uiTheme === 'dawn' ? '#FFFFFF' : activePalette.muted },
+                      { color: uiTheme === 'dawn' ? '#FFFFFF' : activePalette.ink },
                     ]}
                   >
                     朝霞
@@ -729,6 +725,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                 <Pressable
                   testID="care-theme-obsidian"
                   onPress={() => void setUiTheme('obsidian')}
+                  hitSlop={resolveTouchHitSlop(40)}
                   accessibilityRole="button"
                   accessibilityState={{ selected: uiTheme === 'obsidian' }}
                   style={[
@@ -739,7 +736,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   <Text
                     style={[
                       styles.appearanceSegText,
-                      { color: uiTheme === 'obsidian' ? '#0A0B0E' : activePalette.muted },
+                      { color: uiTheme === 'obsidian' ? '#0A0B0E' : activePalette.ink },
                     ]}
                   >
                     暗夜琉璃
@@ -755,7 +752,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                 <Text style={[styles.appearanceLabel, { color: activePalette.ink }]}>
                   空间密度
                 </Text>
-                <Text style={[styles.appearanceHint, { color: activePalette.subtle }]}>
+                <Text style={[styles.appearanceHint, { color: activePalette.muted }]}>
                   {uiDensity === 'compact' ? '紧凑节奏 · space.100' : '舒展留白 · space.200'}
                 </Text>
               </View>
@@ -768,6 +765,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                 <Pressable
                   testID="care-density-compact"
                   onPress={() => void setUiDensity('compact')}
+                  hitSlop={resolveTouchHitSlop(40)}
                   accessibilityRole="button"
                   accessibilityState={{ selected: uiDensity === 'compact' }}
                   style={[
@@ -784,7 +782,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                             ? isObsidianTheme
                               ? '#0A0B0E'
                               : '#FFFFFF'
-                            : activePalette.muted,
+                            : activePalette.ink,
                       },
                     ]}
                   >
@@ -794,6 +792,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                 <Pressable
                   testID="care-density-comfortable"
                   onPress={() => void setUiDensity('comfortable')}
+                  hitSlop={resolveTouchHitSlop(40)}
                   accessibilityRole="button"
                   accessibilityState={{ selected: uiDensity === 'comfortable' }}
                   style={[
@@ -810,7 +809,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                             ? isObsidianTheme
                               ? '#0A0B0E'
                               : '#FFFFFF'
-                            : activePalette.muted,
+                            : activePalette.ink,
                       },
                     ]}
                   >
@@ -837,8 +836,8 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                 onValueChange={(next) => void setShowGrowthWidgets(next)}
                 accessibilityLabel="展开或收起更多成长工具"
                 trackColor={{
-                  false: 'rgba(25,40,34,0.16)',
-                  true: INK_GREEN,
+                  false: isObsidianTheme ? 'rgba(255,255,255,0.16)' : 'rgba(25,40,34,0.16)',
+                  true: isObsidianTheme ? activePalette.pineDark : INK_GREEN,
                 }}
                 thumbColor="#FFFFFF"
               />
@@ -849,6 +848,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
           {showGrowthWidgets ? (
           <View style={styles.growthSectionStack}>
             {/* 1. 今日微行动打卡（4B 统一右侧圆形勾选槽 + +5 XP，支持自定义与撤销） */}
+            <View {...webCardLiftAttr}>
             <PaperCard style={styles.checkinCard}>
               <View style={styles.panelHeader}>
                 <Text {...DAWN_SERIF_WEB_ATTR} style={styles.panelTitle}>
@@ -863,6 +863,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   />
                   <Pressable
                     onPress={openNewCustomCheckinEditor}
+                    hitSlop={resolveTouchHitSlop(36)}
                     accessibilityRole="button"
                     accessibilityLabel="新建自定义打卡"
                     style={({ pressed }) => [
@@ -870,7 +871,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                       pressed && styles.pressed,
                     ]}
                   >
-                    <PlusIcon size={12} color={INK_GREEN} strokeWidth={2.4} />
+                    <PlusIcon size={12} color={activePalette.pine} strokeWidth={2.4} />
                     <Text style={styles.customAddPillText}>自定义</Text>
                   </Pressable>
                 </View>
@@ -954,10 +955,11 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                     {!actionDone ? (
                       <Pressable
                         onPress={() => void swapDailyMicroAction()}
+                        hitSlop={resolveTouchHitSlop(28)}
                         style={styles.swapActionBtn}
                       >
-                        <RefreshIcon size={11} color={WARM_ORANGE} />
-                        <Text style={styles.swapActionText}>换一条</Text>
+                        <RefreshIcon size={12} color={swapActionColor} />
+                        <Text style={[styles.swapActionText, { color: swapActionColor }]}>换一条</Text>
                       </Pressable>
                     ) : null}
                   </View>
@@ -1049,7 +1051,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                       }}
                       maxLength={GOOD_THING_MAX_LENGTH + 20}
                       placeholder={`第 ${idx + 1} 件小确幸${idx === 0 ? '' : '（选填）'}`}
-                      placeholderTextColor={colors.text.muted}
+                      placeholderTextColor={activePalette.subtle}
                       style={styles.gratitudeInput}
                     />
                   ))}
@@ -1155,13 +1157,15 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                     管理全部自定义打卡（共 {customCheckinTasks.length} 项
                     {restCustomCount > 0 ? ` · ${restCustomCount} 项今日休` : ''}）
                   </Text>
-                  <ChevronIcon size={13} color={INK_GREEN} />
+                  <ChevronIcon size={13} color={activePalette.pine} />
                 </Pressable>
               ) : null}
             </PaperCard>
+            </View>
 
             {/* 2. 思维手账（4B 暖橙渐变柔光条 + 暖橙细边框 + 右箭头） */}
             <Pressable
+              {...webCardLiftAttr}
               onPress={() => router.push('/thought' as Href)}
               accessibilityRole="button"
               accessibilityLabel="进入思维手账"
@@ -1169,8 +1173,9 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                 styles.thoughtBannerCard,
                 Platform.OS === 'web'
                   ? ({
-                      backgroundImage:
-                        'linear-gradient(135deg, #FFF7EE 0%, #FFFDF9 100%)',
+                      backgroundImage: isObsidianTheme
+                        ? 'linear-gradient(135deg, rgba(255, 138, 76, 0.14) 0%, rgba(20, 24, 33, 0.86) 100%)'
+                        : 'linear-gradient(135deg, #FFF7EE 0%, #FFFDF9 100%)',
                     } as unknown as ViewStyle)
                   : null,
                 pressed && styles.pressed,
@@ -1178,7 +1183,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
             >
               <View style={styles.thoughtBannerLeft}>
                 <View style={styles.thoughtIconWrap}>
-                  <SparkIcon size={16} color={WARM_ORANGE} />
+                  <SparkIcon size={16} color={activePalette.warm} />
                 </View>
                 <View style={styles.thoughtBannerCopy}>
                   <Text
@@ -1192,7 +1197,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   </Text>
                 </View>
               </View>
-              <ChevronIcon size={15} color={WARM_ORANGE} />
+              <ChevronIcon size={15} color={activePalette.warm} />
             </Pressable>
 
             {/* 3. 六维能力雷达（4B：上图下三指标） */}
@@ -1217,7 +1222,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
               </Text>
               <GhostButton
                 label="新建档案"
-                icon={<PlusIcon size={14} color={INK_GREEN} />}
+                icon={<PlusIcon size={14} color={activePalette.pine} />}
                 onPress={() => setCreateOpen(true)}
               />
             </View>
@@ -1413,7 +1418,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                       <GhostButton
                         label="语音练弱项"
                         tone="sage"
-                        icon={<MicIcon size={13} color={INK_GREEN} />}
+                        icon={<MicIcon size={13} color={activePalette.pine} />}
                         onPress={handleStrengthenWeakVoice}
                       />
                     </View>
@@ -1434,7 +1439,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   >
                     <View style={styles.reminderLeft}>
                       <View style={styles.reminderIconWrap}>
-                        <CalendarIcon size={17} color={WARM_ORANGE} />
+                        <CalendarIcon size={17} color={activePalette.warm} />
                       </View>
                       <View style={styles.reminderCopy}>
                         <Text style={styles.reminderTitle}>
@@ -1463,7 +1468,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
           </View>
         ) : null}
 
-        <View style={styles.aboutCard}>
+        <View {...webCardLiftAttr} style={styles.aboutCard}>
           {hasNewAppUpdate ? (
             <Pressable
               accessibilityRole="button"
@@ -1474,11 +1479,11 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                 pressed && styles.pressed,
               ]}
             >
-              <DownloadIcon size={15} color="#B85426" strokeWidth={2} />
+              <DownloadIcon size={15} color={swapActionColor} strokeWidth={2} />
               <Text style={styles.aboutUpdateBannerText}>
                 发现新版本 v{updateRelease.version}，点击查看并下载
               </Text>
-              <ChevronIcon size={14} color="#B85426" />
+              <ChevronIcon size={14} color={swapActionColor} />
             </Pressable>
           ) : null}
           <View style={styles.aboutTopRow}>
@@ -1509,9 +1514,9 @@ export default function PersonalCenterScreen(): React.JSX.Element {
               ]}
             >
               {hasNewAppUpdate ? (
-                <DownloadIcon size={14} color={INK_GREEN} strokeWidth={2.1} />
+                <DownloadIcon size={14} color={activePalette.pine} strokeWidth={2.1} />
               ) : (
-                <RefreshIcon size={14} color={INK_GREEN} />
+                <RefreshIcon size={14} color={activePalette.pine} />
               )}
               <Text style={styles.aboutBtnPrimaryText}>
                 {isCheckingAppUpdate
@@ -1535,9 +1540,9 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                 pressed && styles.pressed,
               ]}
             >
-              <GitHubIcon size={15} color={DAWN_INK} />
+              <GitHubIcon size={15} color={activePalette.ink} />
               <Text style={styles.aboutBtnNeutralText}>GitHub 仓库</Text>
-              <ExternalLinkIcon size={13} color={DAWN_MUTED} />
+              <ExternalLinkIcon size={13} color={activePalette.muted} />
             </Pressable>
           </View>
         </View>
@@ -1577,7 +1582,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
             value={nickname}
             onChangeText={setNickname}
             placeholder="例如：林微 / 小陈 / 妈妈"
-            placeholderTextColor={colors.text.muted}
+            placeholderTextColor={activePalette.subtle}
             style={styles.textInput}
           />
         </View>
@@ -1608,7 +1613,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
             value={relationship}
             onChangeText={setRelationship}
             placeholder="或自定义关系标签"
-            placeholderTextColor={colors.text.muted}
+            placeholderTextColor={activePalette.subtle}
             style={[styles.textInput, styles.mt8]}
           />
         </View>
@@ -1621,7 +1626,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
             value={likes}
             onChangeText={setLikes}
             placeholder="例如：喜欢热乌龙茶、安静的独立书店"
-            placeholderTextColor={colors.text.muted}
+            placeholderTextColor={activePalette.subtle}
             style={styles.textInput}
           />
         </View>
@@ -1634,7 +1639,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
             value={dislikesTaboos}
             onChangeText={setDislikesTaboos}
             placeholder="例如：不吃香菜；不喜欢突然的语音轰炸"
-            placeholderTextColor={colors.text.muted}
+            placeholderTextColor={activePalette.subtle}
             style={styles.textInput}
           />
         </View>
@@ -1647,7 +1652,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
             value={careDetails}
             onChangeText={setCareDetails}
             placeholder="例如：空调房容易手脚冰凉，喝咖啡偏爱温热少糖"
-            placeholderTextColor={colors.text.muted}
+            placeholderTextColor={activePalette.subtle}
             style={styles.textInput}
           />
         </View>
@@ -1660,7 +1665,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
             value={recentEvents}
             onChangeText={setRecentEvents}
             placeholder="例如：下周有重要提案，最近在赶进度"
-            placeholderTextColor={colors.text.muted}
+            placeholderTextColor={activePalette.subtle}
             style={styles.textInput}
           />
         </View>
@@ -1719,7 +1724,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
             value={customTitleDraft}
             onChangeText={setCustomTitleDraft}
             placeholder="例如：每天大声朗读 5 分钟"
-            placeholderTextColor={colors.text.muted}
+            placeholderTextColor={activePalette.subtle}
             returnKeyType="done"
             onSubmitEditing={() => void handleSaveCustomCheckinTask()}
             style={styles.textInput}
@@ -1871,933 +1876,964 @@ export default function PersonalCenterScreen(): React.JSX.Element {
   );
 }
 
-const SILK_GLASS_SHADOW: ViewStyle =
-  Platform.OS === 'web'
-    ? ({
-        backdropFilter: 'blur(22px)',
-        WebkitBackdropFilter: 'blur(22px)',
-        boxShadow:
-          '0 8px 26px rgba(24,36,30,0.045), 0 1px 2px rgba(24,36,30,0.02)',
-      } as unknown as ViewStyle)
-    : {
-        shadowColor: '#18241E',
-        shadowOpacity: 0.06,
-        shadowRadius: 12,
-        shadowOffset: { width: 0, height: 4 },
-        elevation: 2,
-      };
+function createStyles(palette: AppSurfacePalette, isDark: boolean) {
+  const cardSurface = isDark
+    ? palette.surfaceTranslucent
+    : Platform.OS === 'android'
+      ? palette.surfaceAndroid
+      : palette.surfaceTranslucent;
+  const glassShadow: ViewStyle =
+    Platform.OS === 'web'
+      ? ({
+          backdropFilter: 'blur(22px) saturate(160%)',
+          WebkitBackdropFilter: 'blur(22px) saturate(160%)',
+          boxShadow: isDark
+            ? '0 12px 32px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+            : '0 8px 26px rgba(24,36,30,0.045), 0 1px 2px rgba(24,36,30,0.02)',
+        } as unknown as ViewStyle)
+      : {
+          shadowColor: '#18241E',
+          shadowOpacity: isDark ? 0.28 : 0.06,
+          shadowRadius: 12,
+          shadowOffset: { width: 0, height: 4 },
+          elevation: 2,
+        };
+  const pillShadow: ViewStyle =
+    Platform.OS === 'web'
+      ? ({
+          backdropFilter: 'blur(18px) saturate(150%)',
+          WebkitBackdropFilter: 'blur(18px) saturate(150%)',
+          boxShadow: isDark
+            ? '0 6px 18px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.16)'
+            : '0 4px 12px rgba(24,36,30,0.038)',
+        } as unknown as ViewStyle)
+      : {
+          shadowColor: '#18241E',
+          shadowOpacity: isDark ? 0.24 : 0.05,
+          shadowRadius: 8,
+          shadowOffset: { width: 0, height: 2 },
+          elevation: 1,
+        };
+  const pineSolid = isDark ? '#18755A' : palette.pine;
+  const warmText = isDark ? palette.warm : '#B54A18';
+  const dangerColor = isDark ? '#FF7B66' : colors.status.danger;
 
-const SILK_PILL_SHADOW: ViewStyle =
-  Platform.OS === 'web'
-    ? ({
-        backdropFilter: 'blur(18px)',
-        WebkitBackdropFilter: 'blur(18px)',
-        boxShadow: '0 4px 12px rgba(24,36,30,0.038)',
-      } as unknown as ViewStyle)
-    : {
-        shadowColor: '#18241E',
-        shadowOpacity: 0.05,
-        shadowRadius: 8,
-        shadowOffset: { width: 0, height: 2 },
-        elevation: 1,
-      };
+  return StyleSheet.create({
+    root: {
+      flex: 1,
+      backgroundColor: palette.canvas,
+      position: 'relative',
+      overflow: 'hidden',
+    },
+    surfaceDepthWrap: {
+      flex: 1,
+      minHeight: 0,
+    },
+    surfaceDepthWrapOpen: {
+      borderRadius: 26,
+      overflow: 'hidden',
+    },
+    shellBg: {
+      backgroundColor: 'transparent',
+    },
+    shellContent: {
+      paddingTop: 4,
+      paddingBottom: 96,
+    },
+    pressed: {
+      opacity: 0.8,
+    },
+    tactilePressed: {
+      opacity: 0.9,
+      transform: [{ scale: 0.96 }],
+    },
+    topBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 12,
+      paddingHorizontal: 0,
+      marginTop: 0,
+      marginBottom: 12,
+    },
+    topBarWide: {
+      marginTop: 4,
+      marginBottom: 16,
+    },
+    pageTitle: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 22,
+      fontWeight: '700',
+      color: palette.ink,
+      letterSpacing: -0.2,
+    },
+    pageTitleWide: {
+      fontSize: 26,
+    },
+    settingsGearBtn: {
+      width: 44,
+      height: 44,
+      borderRadius: 22,
+      backgroundColor: palette.glassPillBg,
+      borderWidth: 1,
+      borderColor: isDark ? palette.hairlineStrong : palette.hairline,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+      ...pillShadow,
+    },
+    settingsUpdateDot: {
+      position: 'absolute',
+      top: 7,
+      right: 7,
+      width: 8,
+      height: 8,
+      borderRadius: 4,
+      backgroundColor: palette.warm,
+      borderWidth: 1.5,
+      borderColor: palette.surface,
+    },
+    aboutCard: {
+      marginTop: 16,
+      marginBottom: 8,
+      borderRadius: 20,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      backgroundColor: cardSurface,
+      padding: 16,
+      gap: 12,
+      ...glassShadow,
+    },
+    aboutUpdateBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      borderRadius: 12,
+      backgroundColor: palette.warmSoft,
+      borderWidth: 1,
+      borderColor: palette.warmBorder,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+    },
+    aboutUpdateBannerText: {
+      flex: 1,
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: warmText,
+    },
+    aboutTopRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+    },
+    aboutMeta: {
+      flex: 1,
+      gap: 4,
+    },
+    aboutTitle: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 16,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    aboutAuthor: {
+      fontSize: 12.5,
+      color: palette.muted,
+    },
+    aboutActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+    },
+    aboutBtn: {
+      flex: 1,
+      minHeight: 44,
+      borderRadius: 14,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      paddingHorizontal: 12,
+    },
+    aboutBtnPrimary: {
+      backgroundColor: palette.pineSoft,
+      borderWidth: isDark ? 1 : 0,
+      borderColor: palette.pineBorder,
+    },
+    aboutBtnPrimaryText: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: palette.pine,
+    },
+    aboutBtnNeutral: {
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: isDark ? 1 : 0,
+      borderColor: palette.hairline,
+    },
+    aboutBtnNeutralText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: palette.ink,
+    },
 
-const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: PAPER_CANVAS,
-    position: 'relative',
-    overflow: 'hidden',
-  },
-  surfaceDepthWrap: {
-    flex: 1,
-    minHeight: 0,
-  },
-  surfaceDepthWrapOpen: {
-    borderRadius: 26,
-    overflow: 'hidden',
-  },
-  shellBg: {
-    backgroundColor: 'transparent',
-  },
-  shellContent: {
-    paddingTop: 4,
-    paddingBottom: 96,
-  },
-  pressed: {
-    opacity: 0.8,
-  },
-  tactilePressed: {
-    opacity: 0.9,
-    transform: [{ scale: 0.96 }],
-  },
-  topBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    paddingHorizontal: 0,
-    marginTop: 0,
-    marginBottom: 12,
-  },
-  topBarWide: {
-    marginTop: 4,
-    marginBottom: 16,
-  },
-  pageTitle: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 22,
-    fontWeight: '700',
-    color: DAWN_INK,
-    letterSpacing: -0.2,
-  },
-  pageTitleWide: {
-    fontSize: 26,
-  },
-  settingsGearBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: 'rgba(255,255,255,0.85)',
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-    ...SILK_PILL_SHADOW,
-  },
-  settingsUpdateDot: {
-    position: 'absolute',
-    top: 7,
-    right: 7,
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: WARM_ORANGE,
-    borderWidth: 1.5,
-    borderColor: '#FFFFFF',
-  },
-  aboutCard: {
-    marginTop: 14,
-    marginBottom: 8,
-    borderRadius: 20,
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    backgroundColor: PAPER_SURFACE,
-    padding: 15,
-    gap: 12,
-    ...SILK_GLASS_SHADOW,
-  },
-  aboutUpdateBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    borderRadius: 12,
-    backgroundColor: '#FBF0E8',
-    borderWidth: 1,
-    borderColor: '#F1D4C2',
-    paddingHorizontal: 11,
-    paddingVertical: 9,
-  },
-  aboutUpdateBannerText: {
-    flex: 1,
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: '#B85426',
-  },
-  aboutTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  aboutMeta: {
-    flex: 1,
-    gap: 3,
-  },
-  aboutTitle: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 16,
-    fontWeight: '700',
-    color: DAWN_INK,
-  },
-  aboutAuthor: {
-    fontSize: 12.5,
-    color: DAWN_MUTED,
-  },
-  aboutActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-  },
-  aboutBtn: {
-    flex: 1,
-    minHeight: 40,
-    borderRadius: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-  },
-  aboutBtnPrimary: {
-    backgroundColor: INK_GREEN_SOFT,
-  },
-  aboutBtnPrimaryText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: INK_GREEN,
-  },
-  aboutBtnNeutral: {
-    backgroundColor: '#F3F4F1',
-  },
-  aboutBtnNeutralText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: DAWN_INK,
-  },
+    interestCard: {
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      backgroundColor: cardSurface,
+      borderRadius: 20,
+      paddingVertical: 14,
+      paddingHorizontal: 16,
+      marginBottom: 12,
+      gap: 10,
+      minWidth: 0,
+      ...glassShadow,
+    },
+    interestHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    interestHeadCopy: {
+      flex: 1,
+      minWidth: 0,
+      gap: 2,
+    },
+    interestTitle: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 15,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    interestSub: {
+      fontSize: 12,
+      color: palette.muted,
+      lineHeight: 17,
+    },
+    interestChipsScroll: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingVertical: 4,
+      paddingRight: 4,
+    },
+    interestChip: {
+      minHeight: 40,
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: radius.pill,
+      backgroundColor: isDark ? palette.surfaceSubtle : 'rgba(255,255,255,0.9)',
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+    },
+    interestChipActive: {
+      backgroundColor: pineSolid,
+      borderColor: isDark ? palette.pineBorder : pineSolid,
+      ...(Platform.OS === 'web'
+        ? ({ boxShadow: isDark ? '0 4px 12px rgba(76, 224, 168, 0.24)' : '0 3px 10px rgba(25,94,71,0.20)' } as unknown as ViewStyle)
+        : {}),
+    },
+    interestChipText: {
+      fontSize: 13,
+      fontWeight: '500',
+      color: palette.ink,
+    },
+    interestChipTextActive: {
+      color: '#FFFFFF',
+      fontWeight: '600',
+    },
+    pickByInterestBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      minHeight: 40,
+      gap: 4,
+      paddingHorizontal: 14,
+      borderRadius: radius.pill,
+      backgroundColor: palette.pineSoft,
+      borderWidth: isDark ? 1 : 0,
+      borderColor: palette.pineBorder,
+    },
+    pickByInterestText: { fontSize: 12.5, fontWeight: '600', color: palette.pine },
 
-  interestCard: {
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    backgroundColor: PAPER_SURFACE,
-    borderRadius: 20,
-    paddingVertical: 12,
-    paddingHorizontal: 13,
-    marginBottom: 10,
-    gap: 8,
-    minWidth: 0,
-    ...SILK_GLASS_SHADOW,
-  },
-  interestHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  interestHeadCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 1,
-  },
-  interestTitle: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 15,
-    fontWeight: '700',
-    color: DAWN_INK,
-  },
-  interestSub: {
-    fontSize: 11.5,
-    color: DAWN_SUBTLE,
-    lineHeight: 16,
-  },
-  interestChipsScroll: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingVertical: 4,
-    paddingRight: 4,
-  },
-  interestChip: {
-    minHeight: 36,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
-    backgroundColor: 'rgba(255,255,255,0.9)',
-    borderWidth: 0.75,
-    borderColor: 'rgba(25,74,59,0.10)',
-  },
-  interestChipActive: {
-    backgroundColor: INK_GREEN,
-    borderColor: INK_GREEN,
-    ...(Platform.OS === 'web'
-      ? ({ boxShadow: '0 3px 10px rgba(25,94,71,0.20)' } as unknown as ViewStyle)
-      : {}),
-  },
-  interestChipText: {
-    fontSize: 12.5,
-    fontWeight: '500',
-    color: '#4A544F',
-  },
-  interestChipTextActive: {
-    color: '#FFFFFF',
-    fontWeight: '600',
-  },
-  pickByInterestBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    minHeight: 36,
-    gap: 4,
-    paddingHorizontal: 12,
-    borderRadius: radius.pill,
-    backgroundColor: INK_GREEN_SOFT,
-  },
-  pickByInterestText: { fontSize: 12.5, fontWeight: '600', color: INK_GREEN },
+    appearanceCard: {
+      borderRadius: 20,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      backgroundColor: cardSurface,
+      padding: 16,
+      gap: 12,
+      marginBottom: 12,
+      ...glassShadow,
+    },
+    appearanceRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 12,
+      flexWrap: 'wrap',
+    },
+    appearanceCopy: {
+      flex: 1,
+      minWidth: 140,
+      gap: 2,
+    },
+    appearanceLabel: {
+      fontSize: 14,
+      fontWeight: '700',
+    },
+    appearanceHint: {
+      fontSize: 12,
+      lineHeight: 17,
+    },
+    appearanceDivider: {
+      height: 1,
+      width: '100%',
+    },
+    appearanceSegTrack: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      borderRadius: radius.pill,
+      borderWidth: 1,
+      padding: 4,
+      gap: 4,
+    },
+    appearanceSegBtn: {
+      minHeight: 40,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: radius.pill,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    appearanceSegText: {
+      fontSize: 12.5,
+      fontWeight: '700',
+    },
 
-  appearanceCard: {
-    borderRadius: 20,
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    backgroundColor: PAPER_SURFACE,
-    padding: 16,
-    gap: 12,
-    marginBottom: 12,
-    ...SILK_GLASS_SHADOW,
-  },
-  appearanceRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    flexWrap: 'wrap',
-  },
-  appearanceCopy: {
-    flex: 1,
-    minWidth: 140,
-    gap: 2,
-  },
-  appearanceLabel: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  appearanceHint: {
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  appearanceDivider: {
-    height: 1,
-    width: '100%',
-  },
-  appearanceSegTrack: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderRadius: radius.pill,
-    borderWidth: 0.75,
-    padding: 4,
-    gap: 4,
-  },
-  appearanceSegBtn: {
-    minHeight: 34,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  appearanceSegText: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
+    growthToggleCard: {
+      backgroundColor: 'transparent',
+      paddingHorizontal: 6,
+      paddingVertical: 6,
+      marginTop: 4,
+      marginBottom: 8,
+    },
+    growthToggleHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 12,
+    },
+    growthToggleCopy: {
+      flex: 1,
+      minWidth: 0,
+      gap: 2,
+    },
+    growthToggleMainLabel: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    growthToggleSub: {
+      fontSize: 12,
+      color: palette.muted,
+      lineHeight: 17,
+    },
+    moreTrendsCard: {
+      backgroundColor: cardSurface,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      borderRadius: 18,
+      paddingHorizontal: 16,
+      paddingVertical: 14,
+      minHeight: 48,
+      justifyContent: 'center',
+      ...glassShadow,
+    },
 
-  // 成长工具轻量分组行（无白底边框，避免白卡堆砌）
-  growthToggleCard: {
-    backgroundColor: 'transparent',
-    paddingHorizontal: 6,
-    paddingVertical: 4,
-    marginTop: 2,
-    marginBottom: 8,
-  },
-  growthToggleHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  growthToggleCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 1,
-  },
-  growthToggleMainLabel: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: DAWN_MUTED,
-  },
-  growthToggleSub: {
-    fontSize: 11.5,
-    color: DAWN_SUBTLE,
-    lineHeight: 16,
-  },
-  moreTrendsCard: {
-    backgroundColor: PAPER_SURFACE,
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    borderRadius: 18,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    ...SILK_GLASS_SHADOW,
-  },
+    growthSectionStack: {
+      gap: 12,
+      paddingBottom: 16,
+    },
+    colStack: {
+      gap: 12,
+    },
+    thoughtBannerCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+      backgroundColor: isDark ? palette.warmSoft : '#FFF9F2',
+      borderWidth: 1,
+      borderColor: palette.warmBorder,
+      borderRadius: 18,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+      minHeight: 56,
+    },
+    thoughtBannerLeft: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      minWidth: 0,
+    },
+    thoughtIconWrap: {
+      width: 36,
+      height: 36,
+      borderRadius: 18,
+      backgroundColor: isDark ? 'rgba(255, 138, 76, 0.22)' : '#FFF0E2',
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    thoughtBannerCopy: {
+      flex: 1,
+      minWidth: 0,
+      gap: 2,
+    },
+    thoughtBannerTitle: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 14.5,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    thoughtBannerSub: {
+      fontSize: 12,
+      color: palette.muted,
+      lineHeight: 17,
+    },
 
-  // 成长工具区
-  growthSectionStack: {
-    gap: 12,
-    paddingBottom: 16,
-  },
-  colStack: {
-    gap: 10,
-  },
-  thoughtBannerCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    backgroundColor: '#FFF9F2',
-    borderWidth: 0.75,
-    borderColor: 'rgba(238,120,66,0.22)',
-    borderRadius: 18,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
-  },
-  thoughtBannerLeft: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    minWidth: 0,
-  },
-  thoughtIconWrap: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: '#FFF0E2',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  thoughtBannerCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
-  },
-  thoughtBannerTitle: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 14,
-    fontWeight: '700',
-    color: DAWN_INK,
-  },
-  thoughtBannerSub: {
-    fontSize: 11,
-    color: DAWN_SUBTLE,
-    lineHeight: 16,
-  },
+    checkinCard: {
+      backgroundColor: cardSurface,
+      borderColor: palette.hairline,
+      borderRadius: 20,
+      gap: 4,
+      ...glassShadow,
+    },
+    panelHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+      marginBottom: 8,
+    },
+    panelTitle: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 15.5,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    taskRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      paddingVertical: 10,
+      minHeight: 48,
+    },
+    taskRowBorder: {
+      borderTopWidth: 1,
+      borderTopColor: palette.hairline,
+    },
+    taskCopy: {
+      flex: 1,
+      minWidth: 0,
+      gap: 4,
+    },
+    taskTitle: {
+      fontSize: 14,
+      lineHeight: 20,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    taskTitleDone: {
+      textDecorationLine: 'line-through',
+      color: palette.subtle,
+    },
+    taskMetaRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      flexWrap: 'wrap',
+    },
+    taskMeta: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    swapActionBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      minHeight: 28,
+      paddingHorizontal: 6,
+      borderRadius: radius.pill,
+    },
+    swapActionText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: warmText,
+    },
+    checkCircle: {
+      width: 26,
+      height: 26,
+      borderRadius: 13,
+      borderWidth: 1.5,
+      borderColor: palette.pineBorder,
+      backgroundColor: isDark ? palette.surfaceSubtle : '#FFFFFF',
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    checkCircleDone: {
+      backgroundColor: pineSolid,
+      borderColor: pineSolid,
+    },
+    expandToggleText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: palette.pine,
+    },
+    gratitudeBox: {
+      marginTop: 8,
+      gap: 8,
+      backgroundColor: palette.surfaceSubtle,
+      borderRadius: 14,
+      padding: 12,
+    },
+    gratitudeInput: {
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+      backgroundColor: isDark ? palette.surface : '#FFFFFF',
+      borderRadius: 12,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      fontSize: 13,
+      color: palette.ink,
+    },
+    gratitudeActionRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: 10,
+    },
+    gratitudeSaveBtn: {
+      minHeight: 40,
+      justifyContent: 'center',
+      paddingHorizontal: 16,
+      paddingVertical: 8,
+      borderRadius: radius.pill,
+      backgroundColor: pineSolid,
+    },
+    gratitudeSaveText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: '#FFFFFF',
+    },
+    gratitudeErrText: {
+      fontSize: 12,
+      color: dangerColor,
+    },
+    gratitudeOkText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.pine,
+    },
 
-  // 每日微行动打卡卡
-  checkinCard: {
-    backgroundColor: PAPER_SURFACE,
-    borderColor: CARD_BORDER,
-    borderRadius: 20,
-    gap: 4,
-    ...SILK_GLASS_SHADOW,
-  },
-  panelHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    marginBottom: 6,
-  },
-  panelTitle: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 15,
-    fontWeight: '700',
-    color: DAWN_INK,
-  },
-  taskRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingVertical: 9,
-  },
-  taskRowBorder: {
-    borderTopWidth: 0.75,
-    borderTopColor: 'rgba(25,40,34,0.055)',
-  },
-  taskCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
-  },
-  taskTitle: {
-    fontSize: 13.5,
-    lineHeight: 19,
-    fontWeight: '600',
-    color: DAWN_INK,
-  },
-  taskTitleDone: {
-    textDecorationLine: 'line-through',
-    color: '#8A928E',
-  },
-  taskMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    flexWrap: 'wrap',
-  },
-  taskMeta: {
-    fontSize: 11,
-    color: DAWN_SUBTLE,
-  },
-  swapActionBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-  },
-  swapActionText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: WARM_ORANGE,
-  },
-  checkCircle: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    borderColor: 'rgba(25,74,59,0.28)',
-    backgroundColor: '#FFFFFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  checkCircleDone: {
-    backgroundColor: INK_GREEN,
-    borderColor: INK_GREEN,
-  },
-  expandToggleText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: INK_GREEN,
-  },
-  gratitudeBox: {
-    marginTop: 6,
-    gap: 7,
-    backgroundColor: 'rgba(25,40,34,0.03)',
-    borderRadius: 14,
-    padding: 10,
-  },
-  gratitudeInput: {
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    fontSize: 12.5,
-    color: DAWN_INK,
-  },
-  gratitudeActionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 10,
-  },
-  gratitudeSaveBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: radius.pill,
-    backgroundColor: INK_GREEN,
-  },
-  gratitudeSaveText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#FFFFFF',
-  },
-  gratitudeErrText: {
-    fontSize: 11.5,
-    color: colors.status.danger,
-  },
-  gratitudeOkText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: INK_GREEN,
-  },
+    weeklyCard: {
+      backgroundColor: cardSurface,
+      borderColor: palette.hairline,
+      borderRadius: 20,
+      gap: 10,
+      ...glassShadow,
+    },
+    weeklyStatsRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: palette.surfaceSubtle,
+      borderRadius: 14,
+      paddingVertical: 10,
+    },
+    weeklyStatItem: {
+      flex: 1,
+      alignItems: 'center',
+      gap: 4,
+    },
+    weeklyStatDivider: {
+      width: 1,
+      height: 24,
+      backgroundColor: palette.hairline,
+    },
+    weeklyStatVal: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 17,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    weeklyStatLbl: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    weeklyActions: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
 
-  // 每周成长摘要
-  weeklyCard: {
-    backgroundColor: PAPER_SURFACE,
-    borderColor: CARD_BORDER,
-    borderRadius: 20,
-    gap: 10,
-    ...SILK_GLASS_SHADOW,
-  },
-  weeklyStatsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(25,40,34,0.03)',
-    borderRadius: 14,
-    paddingVertical: 9,
-  },
-  weeklyStatItem: {
-    flex: 1,
-    alignItems: 'center',
-    gap: 2,
-  },
-  weeklyStatDivider: {
-    width: 1,
-    height: 24,
-    backgroundColor: CARD_BORDER,
-  },
-  weeklyStatVal: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 17,
-    fontWeight: '700',
-    color: DAWN_INK,
-  },
-  weeklyStatLbl: {
-    fontSize: 10.5,
-    color: DAWN_SUBTLE,
-  },
-  weeklyActions: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
+    reminderBar: {
+      backgroundColor: palette.warmSoft,
+      borderWidth: 1,
+      borderColor: palette.warmBorder,
+      borderRadius: 18,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+    },
+    reminderLeft: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      minWidth: 0,
+    },
+    reminderIconWrap: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      backgroundColor: isDark ? 'rgba(255, 138, 76, 0.22)' : 'rgba(255,255,255,0.82)',
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    reminderCopy: {
+      flex: 1,
+      minWidth: 0,
+    },
+    reminderTitle: {
+      fontSize: 13,
+      color: palette.ink,
+      lineHeight: 19,
+    },
+    reminderBold: {
+      fontWeight: '700',
+    },
+    reminderSub: {
+      fontSize: 12,
+      color: palette.muted,
+      marginTop: 2,
+    },
+    sectionHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: 2,
+    },
+    sectionTitle: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 16,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    peopleGrid: {
+      gap: 10,
+    },
+    peopleGridWide: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 12,
+    },
+    peopleCellFull: {
+      width: '100%',
+    },
+    peopleCellWide: {
+      width: '48.8%',
+    },
+    profileCard: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 12,
+      backgroundColor: cardSurface,
+      borderColor: palette.hairline,
+      borderRadius: 18,
+      ...glassShadow,
+    },
+    avatarBox: {
+      width: 40,
+      height: 40,
+      borderRadius: 20,
+      backgroundColor: palette.warmSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    avatarBoxSage: {
+      backgroundColor: palette.pineSoft,
+    },
+    avatarText: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 16,
+      fontWeight: '700',
+      color: warmText,
+    },
+    avatarTextSage: {
+      color: palette.pine,
+    },
+    profileBody: {
+      flex: 1,
+      minWidth: 0,
+    },
+    profileTopRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      marginBottom: 4,
+    },
+    profileName: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 15,
+      fontWeight: '700',
+      color: palette.ink,
+      flexShrink: 1,
+    },
+    profileDesc: {
+      fontSize: 12.5,
+      color: palette.muted,
+      lineHeight: 19,
+    },
+    profileTags: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+      marginTop: 8,
+    },
+    emptyCard: {
+      alignItems: 'center',
+      backgroundColor: cardSurface,
+      borderColor: palette.hairline,
+      borderRadius: 20,
+      paddingVertical: 24,
+      gap: 6,
+      ...glassShadow,
+    },
+    emptyTitle: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 15,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    emptySub: {
+      fontSize: 12.5,
+      color: palette.muted,
+      textAlign: 'center',
+    },
+    emptyBtn: {
+      marginTop: 8,
+      paddingHorizontal: 20,
+    },
 
-  // 提醒条与用心人物档案
-  reminderBar: {
-    backgroundColor: WARM_ORANGE_SOFT,
-    borderWidth: 0.75,
-    borderColor: 'rgba(238, 120, 66, 0.24)',
-    borderRadius: 18,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  reminderLeft: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    minWidth: 0,
-  },
-  reminderIconWrap: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: 'rgba(255,255,255,0.82)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  reminderCopy: {
-    flex: 1,
-    minWidth: 0,
-  },
-  reminderTitle: {
-    fontSize: 12.5,
-    color: DAWN_INK,
-    lineHeight: 18,
-  },
-  reminderBold: {
-    fontWeight: '700',
-  },
-  reminderSub: {
-    fontSize: 11,
-    color: DAWN_MUTED,
-    marginTop: 1,
-  },
-  sectionHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 2,
-  },
-  sectionTitle: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 15,
-    fontWeight: '700',
-    color: DAWN_INK,
-  },
-  peopleGrid: {
-    gap: 10,
-  },
-  peopleGridWide: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 12,
-  },
-  peopleCellFull: {
-    width: '100%',
-  },
-  peopleCellWide: {
-    width: '48.8%',
-  },
-  profileCard: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 11,
-    backgroundColor: PAPER_SURFACE,
-    borderColor: CARD_BORDER,
-    borderRadius: 18,
-    ...SILK_GLASS_SHADOW,
-  },
-  avatarBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: WARM_ORANGE_SOFT,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  avatarBoxSage: {
-    backgroundColor: INK_GREEN_SOFT,
-  },
-  avatarText: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 16,
-    fontWeight: '700',
-    color: WARM_ORANGE,
-  },
-  avatarTextSage: {
-    color: INK_GREEN,
-  },
-  profileBody: {
-    flex: 1,
-    minWidth: 0,
-  },
-  profileTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    marginBottom: 3,
-  },
-  profileName: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 14.5,
-    fontWeight: '700',
-    color: DAWN_INK,
-    flexShrink: 1,
-  },
-  profileDesc: {
-    fontSize: 12,
-    color: DAWN_MUTED,
-    lineHeight: 18,
-  },
-  profileTags: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 5,
-    marginTop: 7,
-  },
-  emptyCard: {
-    alignItems: 'center',
-    backgroundColor: PAPER_SURFACE,
-    borderColor: CARD_BORDER,
-    borderRadius: 20,
-    paddingVertical: 24,
-    gap: 6,
-    ...SILK_GLASS_SHADOW,
-  },
-  emptyTitle: {
-    fontFamily: DAWN_SERIF,
-    fontSize: 15,
-    fontWeight: '700',
-    color: DAWN_INK,
-  },
-  emptySub: {
-    fontSize: 12,
-    color: DAWN_MUTED,
-    textAlign: 'center',
-  },
-  emptyBtn: {
-    marginTop: 8,
-    paddingHorizontal: 20,
-  },
-
-  // 弹窗表单
-  formField: {
-    marginBottom: 12,
-  },
-  formLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: DAWN_MUTED,
-    marginBottom: 5,
-  },
-  textInput: {
-    borderWidth: 0.75,
-    borderColor: 'rgba(25,74,59,0.12)',
-    backgroundColor: PAPER_SURFACE_SOLID,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    fontSize: 13,
-    color: DAWN_INK,
-    ...(Platform.OS === 'web'
-      ? ({ outlineStyle: 'none' } as unknown as TextStyle)
-      : {}),
-  },
-  mt8: {
-    marginTop: 8,
-  },
-  chipWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  chip: {
-    paddingHorizontal: 11,
-    paddingVertical: 5.5,
-    borderRadius: radius.pill,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 0.75,
-    borderColor: CARD_BORDER,
-  },
-  chipActive: {
-    backgroundColor: INK_GREEN,
-    borderColor: INK_GREEN,
-  },
-  chipText: {
-    fontSize: 12,
-    color: DAWN_MUTED,
-    fontWeight: '500',
-  },
-  chipTextActive: {
-    color: '#FFFFFF',
-    fontWeight: '600',
-  },
-  modalFooterRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  modalCancelBtn: {
-    flex: 1,
-  },
-  modalConfirmBtn: {
-    flex: 1.4,
-  },
-  checkinHeaderRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-  },
-  customAddPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 999,
-    backgroundColor: INK_GREEN_SOFT,
-  },
-  customAddPillText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: INK_GREEN,
-  },
-  customEditLink: {
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: 6,
-    backgroundColor: '#F3F5F2',
-  },
-  customEditLinkText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: '#4F635B',
-  },
-  customFooterBtn: {
-    marginTop: 6,
-    paddingTop: 11,
-    paddingBottom: 2,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(25, 74, 59, 0.08)',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-  },
-  customFooterText: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: INK_GREEN,
-  },
-  customDeleteBtn: {
-    flex: 0.9,
-    minHeight: 46,
-    borderRadius: 15,
-    borderWidth: 1,
-    borderColor: '#EBC8BE',
-    backgroundColor: '#FDF2EE',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  customDeleteBtnText: {
-    fontSize: 14.5,
-    fontWeight: '700',
-    color: '#AD4730',
-  },
-  suggestionWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 7,
-    marginTop: 8,
-  },
-  suggestionChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    backgroundColor: '#F4F6F3',
-    borderWidth: 1,
-    borderColor: '#E2E9E4',
-  },
-  suggestionChipText: {
-    fontSize: 12,
-    color: '#3B5248',
-    fontWeight: '500',
-  },
-  managerEmptyText: {
-    fontSize: 13.5,
-    color: DAWN_MUTED,
-    textAlign: 'center',
-    paddingVertical: 20,
-  },
-  managerList: {
-    gap: 10,
-  },
-  managerItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    padding: 12,
-    borderRadius: 14,
-    backgroundColor: '#F8FAF7',
-    borderWidth: 1,
-    borderColor: '#E6EDE8',
-  },
-  managerItemCopy: {
-    flex: 1,
-    gap: 3,
-  },
-  managerItemActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  managerActionBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-    backgroundColor: INK_GREEN_SOFT,
-  },
-  managerActionText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: INK_GREEN,
-  },
-  managerDeleteBtn: {
-    backgroundColor: '#FDF0EC',
-  },
-  managerDeleteText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#AD4730',
-  },
-});
+    formField: {
+      marginBottom: 12,
+    },
+    formLabel: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: palette.muted,
+      marginBottom: 6,
+    },
+    textInput: {
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+      backgroundColor: isDark ? palette.surfaceSubtle : palette.surface,
+      borderRadius: 14,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      fontSize: 13.5,
+      color: palette.ink,
+      ...(Platform.OS === 'web'
+        ? ({ outlineStyle: 'none' } as unknown as TextStyle)
+        : {}),
+    },
+    mt8: {
+      marginTop: 8,
+    },
+    chipWrap: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    chip: {
+      minHeight: 36,
+      justifyContent: 'center',
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      backgroundColor: isDark ? palette.surfaceSubtle : '#FFFFFF',
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+    },
+    chipActive: {
+      backgroundColor: pineSolid,
+      borderColor: isDark ? palette.pineBorder : pineSolid,
+    },
+    chipText: {
+      fontSize: 12.5,
+      color: palette.muted,
+      fontWeight: '500',
+    },
+    chipTextActive: {
+      color: '#FFFFFF',
+      fontWeight: '600',
+    },
+    modalFooterRow: {
+      flexDirection: 'row',
+      gap: 8,
+    },
+    modalCancelBtn: {
+      flex: 1,
+    },
+    modalConfirmBtn: {
+      flex: 1.4,
+    },
+    checkinHeaderRight: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    customAddPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      minHeight: 36,
+      gap: 4,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 999,
+      backgroundColor: palette.pineSoft,
+      borderWidth: isDark ? 1 : 0,
+      borderColor: palette.pineBorder,
+    },
+    customAddPillText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: palette.pine,
+    },
+    customEditLink: {
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+      borderRadius: 6,
+      backgroundColor: palette.surfaceSubtle,
+    },
+    customEditLinkText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    customFooterBtn: {
+      marginTop: 8,
+      paddingTop: 12,
+      paddingBottom: 4,
+      borderTopWidth: 1,
+      borderTopColor: palette.hairline,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      minHeight: 40,
+    },
+    customFooterText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: palette.pine,
+    },
+    customDeleteBtn: {
+      flex: 0.9,
+      minHeight: 46,
+      borderRadius: 15,
+      borderWidth: 1,
+      borderColor: isDark ? 'rgba(255, 123, 102, 0.35)' : '#EBC8BE',
+      backgroundColor: isDark ? 'rgba(255, 123, 102, 0.14)' : '#FDF2EE',
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    customDeleteBtnText: {
+      fontSize: 14.5,
+      fontWeight: '700',
+      color: dangerColor,
+    },
+    suggestionWrap: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+      marginTop: 8,
+    },
+    suggestionChip: {
+      minHeight: 34,
+      justifyContent: 'center',
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 999,
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+    },
+    suggestionChipText: {
+      fontSize: 12,
+      color: palette.ink,
+      fontWeight: '500',
+    },
+    managerEmptyText: {
+      fontSize: 13.5,
+      color: palette.muted,
+      textAlign: 'center',
+      paddingVertical: 20,
+    },
+    managerList: {
+      gap: 10,
+    },
+    managerItem: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+      padding: 12,
+      borderRadius: 14,
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+    },
+    managerItemCopy: {
+      flex: 1,
+      gap: 4,
+    },
+    managerItemActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    managerActionBtn: {
+      minHeight: 36,
+      justifyContent: 'center',
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 10,
+      backgroundColor: palette.pineSoft,
+    },
+    managerActionText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: palette.pine,
+    },
+    managerDeleteBtn: {
+      backgroundColor: isDark ? 'rgba(255, 123, 102, 0.14)' : '#FDF0EC',
+    },
+    managerDeleteText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: dangerColor,
+    },
+  });
+}
