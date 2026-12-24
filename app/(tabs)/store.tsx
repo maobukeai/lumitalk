@@ -193,22 +193,22 @@ import {
   type DialogueScenarioTemplate,
   type EnhancedBookShelfItem,
 } from '../../src/state/useAppStore';
-import { colors, radius, typography } from '../../src/theme/tokens';
+import { colors, dawnPalette, radius, resolveTouchHitSlop, typography } from '../../src/theme/tokens';
 
-// 2A1 朝霞画廊（Dawn Gallery Pro）局部视觉常量（不改动全局 src/theme/tokens.ts）
-const PAPER_CANVAS = '#FAF8F4';
-const PAPER_SURFACE = Platform.OS === 'android' ? '#FFFEFC' : 'rgba(255, 255, 255, 0.86)';
-const PAPER_SURFACE_SOLID = '#FFFFFF';
-const INK_GREEN = '#195E47';
-const INK_GREEN_DARK = '#144B38';
-const INK_GREEN_SOFT = 'rgba(25, 94, 71, 0.08)';
-const INK_GREEN_SOFT_SOLID = '#E8F4EF';
-const WARM_ORANGE = '#EE7842';
-const WARM_ORANGE_SOFT = '#FFF2E6';
-const CARD_BORDER = 'rgba(25, 74, 59, 0.085)';
-const DAWN_INK = '#1B211E';
-const DAWN_MUTED = '#5C6661';
-const DAWN_SUBTLE = '#66706A';
+// 2A1 朝霞画廊（Dawn Gallery Pro）视觉常量（引用统一 dawnPalette）
+const PAPER_CANVAS = dawnPalette.canvas;
+const PAPER_SURFACE = Platform.OS === 'android' ? dawnPalette.surfaceAndroid : dawnPalette.surfaceTranslucent;
+const PAPER_SURFACE_SOLID = dawnPalette.surface;
+const INK_GREEN = dawnPalette.pine;
+const INK_GREEN_DARK = dawnPalette.pineDark;
+const INK_GREEN_SOFT = dawnPalette.pineSoftTint;
+const INK_GREEN_SOFT_SOLID = dawnPalette.pineSoft;
+const WARM_ORANGE = dawnPalette.warm;
+const WARM_ORANGE_SOFT = dawnPalette.warmSoft;
+const CARD_BORDER = dawnPalette.hairline;
+const DAWN_INK = dawnPalette.ink;
+const DAWN_MUTED = dawnPalette.muted;
+const DAWN_SUBTLE = dawnPalette.subtle;
 const DAWN_SERIF = Platform.OS === 'web' ? 'serif' : typography.fontFamily.serif;
 
 const DAWN_SERIF_WEB_ATTR =
@@ -5943,7 +5943,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                 onPress={() => openHistorySheet(activeChannel)}
                 accessibilityRole="button"
                 accessibilityLabel="阅读与观看历史"
-                hitSlop={4}
+                hitSlop={resolveTouchHitSlop(36)}
                 style={({ pressed }) => [
                   styles.searchCircleBtn,
                   styles.historyCircleBtn,
@@ -5965,6 +5965,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                     setSearchScope(totalSources > 1 ? 'all' : 'current');
                     setSearchOpen(true);
                   }}
+                  hitSlop={resolveTouchHitSlop(36)}
                   accessibilityRole="button"
                   accessibilityLabel={
                     isStreamVideoChannel ? videoSearchLabel : isComicChannel ? '搜索漫画' : '搜索书城'
@@ -6152,6 +6153,7 @@ export default function BookstoreScreen(): React.JSX.Element {
               <Pressable
                 onPress={() => void handleContinueLastChat()}
                 disabled={resumingLastChat}
+                hitSlop={resolveTouchHitSlop(32)}
                 accessibilityRole="button"
                 accessibilityLabel={`${lastResumeInfo.origin === 'active' ? '回到通话' : lastResumeInfo.origin === 'reading' ? '聊这节' : '继续聊'}《${lastResumeInfo.book.title}》`}
                 style={({ pressed }) => [
@@ -9014,7 +9016,7 @@ const styles = StyleSheet.create({
   },
   shellContent: {
     paddingTop: 4,
-    paddingBottom: 92,
+    paddingBottom: 96,
   },
   tactilePressed: {
     opacity: 0.9,
@@ -9116,17 +9118,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
-    paddingHorizontal: 2,
+    gap: 12,
+    paddingHorizontal: 0,
     marginTop: 0,
-    marginBottom: 8,
+    marginBottom: 12,
   },
   topBarWide: {
-    marginTop: 6,
-    marginBottom: 14,
+    marginTop: 4,
+    marginBottom: 16,
   },
   topBarCompact: {
-    gap: 6,
+    gap: 8,
   },
   topBarTitleGroup: {
     flexDirection: 'row',
@@ -9145,19 +9147,19 @@ const styles = StyleSheet.create({
   },
   bookCountPill: {
     paddingHorizontal: 8,
-    paddingVertical: 2.5,
+    paddingVertical: 4,
     borderRadius: radius.pill,
     backgroundColor: INK_GREEN_SOFT,
   },
   bookCountPillText: {
-    fontSize: 10.5,
+    fontSize: 12,
     fontWeight: '600',
     color: INK_GREEN,
   },
   topBarRightActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
   },
   topBarRightActionsCompact: {
     gap: 5,
@@ -9166,19 +9168,20 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   topBackFeaturedBtn: {
-    minHeight: 34,
-    paddingHorizontal: 10,
-    borderRadius: 16,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 18,
     backgroundColor: 'rgba(255,255,255,0.86)',
     borderWidth: 0.75,
     borderColor: CARD_BORDER,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
+    gap: 4,
     ...SILK_PILL_SHADOW_WEB,
   },
   topBackFeaturedBtnCompact: {
-    minHeight: 32,
+    minHeight: 36,
     paddingHorizontal: 8,
   },
   topBackFeaturedText: {
@@ -9187,7 +9190,7 @@ const styles = StyleSheet.create({
     color: INK_GREEN,
   },
   topBackFeaturedTextCompact: {
-    fontSize: 11.5,
+    fontSize: 12,
   },
   sourceSwitchPillBtn: {
     maxWidth: 165,
@@ -9260,9 +9263,9 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   searchCircleBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: 'rgba(255,255,255,0.86)',
     borderWidth: 0.75,
     borderColor: CARD_BORDER,
@@ -9326,20 +9329,21 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   resumeKickerText: {
-    fontSize: 10.5,
+    fontSize: 12,
     fontWeight: '600',
     color: INK_GREEN,
     flexShrink: 1,
   },
   resumeBookTitle: {
     fontFamily: DAWN_SERIF,
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '700',
     color: DAWN_INK,
   },
   resumePrimaryBtn: {
-    height: 28,
-    paddingHorizontal: 11,
+    minHeight: 32,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: radius.pill,
     backgroundColor: INK_GREEN,
     alignItems: 'center',
@@ -9355,7 +9359,7 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   resumePrimaryBtnText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
     color: '#FFFFFF',
   },

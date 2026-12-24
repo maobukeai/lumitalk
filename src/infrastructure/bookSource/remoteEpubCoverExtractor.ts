@@ -1,3 +1,4 @@
+import { buildLocalProxyUrl } from '../../platform/desktopRuntime';
 import { inflateRawBytes } from '../documents/documentParser';
 import { isGitHubRawEpubUrl } from './githubEpubTreeParser';
 
@@ -277,13 +278,9 @@ function parseContentRange(header: string | null): { start: number; end: number;
 }
 
 function resolveRangeFetchUrl(rawUrl: string): string {
-  if (
-    typeof window !== 'undefined' &&
-    window.location?.origin &&
-    /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(:\d+)?$/i.test(window.location.origin) &&
-    /^https:\/\//i.test(rawUrl)
-  ) {
-    return `${window.location.origin}/__dev_opds_proxy?url=${encodeURIComponent(rawUrl)}&redirect=error`;
+  if (/^https:\/\//i.test(rawUrl)) {
+    const proxied = buildLocalProxyUrl(rawUrl, { redirect: 'error' });
+    if (proxied) return proxied;
   }
   return rawUrl;
 }

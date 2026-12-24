@@ -4,14 +4,17 @@
  * 混合架构（兼顾目录纯度、海量翻页与全集解密播放）：
  * - 目录浏览与翻页：优先抓取红果官网分类页 SSR（`hongguoduanju.com/category/{real-drama|comic-drama|ai-drama}?page=N`），
  *   Web 预览环境下经本地 `/__dev_opds_proxy` 转发；每页 24 部 × 34 页 = 800 部，零重复，分类纯净且自带真实题材标签与热度。
- *   若 SSR 不可用则自动回退到本地 `fqapi-server` 的频道推荐流（修复 19 位 `cell_id` 精度截断）。
+ *   若 SSR 不可用则自动回退到内置/本地红果引擎的频道推荐流（已修复 19 位 `cell_id` 精度截断）。
  * - 关键词搜索：`/api/v1/search?query={kw}&tab_type=11`（官方全库短剧/漫剧搜索）。
- * - 选集与播放：点开作品时按需调用 `/api/v1/manga/videos/{series_id}` 拿到全部真实集数（突破网页版 3 集限制），
- *   点击单集时调用 `/api/v1/videos/{item_id}` 由本地 Rust 服务下载解密后以 `/__fqapi/src/{id}.mp4`（Range 206）秒播。
+ * - 选集与播放：
+ *   - Android 安装包：通过内置 Expo 原生模块 `QingyuFqapi`（Rust `libfqapi_embedded.so`，无 HTTP 端口、无明文回环流量）
+ *     直接 JNI 内存调用并流式解密 MP4 到 App 私有缓存（280MB LRU 自动清理），返回 `file://` 给 `expo-video` 秒播；
+ *   - Web 本地预览：继续通过 `metro.config.js` 的 `/__fqapi` 代理转发至本地 `fqapi-server`（127.0.0.1:18921）。
  */
 
 import type { MacCmsCatalogPage, MacCmsCatalogParams, MacCmsEpisode, MacCmsVideo } from './macCmsClient';
 import { buildDevProxyUrl, cleanVideoText, getWebDevProxyOrigin } from './macCmsClient';
+import { tryLoadNativeFqapi } from '../../platform/nativeFqapi';
 
 export const FANQIE_OFFICIAL_MANJU_CATALOG_URL = 'https://hongguoduanju.com/category/comic-drama';
 export const FANQIE_OFFICIAL_DRAMA_CATALOG_URL = 'https://hongguoduanju.com/category/real-drama';
@@ -40,7 +43,12 @@ interface TargetChannelConfig {
 
 const feedCursorCache = new Map<string, { cellId: string; sessionId: string; nextOffset: number; seenIds: Set<string> }>();
 const seriesEpisodesCache = new Map<string, { episodes: MacCmsEpisode[]; expiresAt: number }>();
+const inflightSeriesEpisodes = new Map<string, Promise<MacCmsEpisode[]>>();
+const resolvedPlaybackCache = new Map<string, { url: string; expiresAt: number }>();
+const inflightPlaybackMap = new Map<string, Promise<string>>();
 const EPISODES_CACHE_TTL_MS = 10 * 60 * 1000;
+const PLAYBACK_CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_PLAYBACK_CACHE_ENTRIES = 16;
 
 export function isFanqieOfficialManjuCatalogUrl(rawUrl: string): boolean {
   try {
@@ -255,13 +263,49 @@ export function parseFanqiePlaceholder(rawUrl: string):
 function getFqApiBase(): string {
   const origin = getWebDevProxyOrigin();
   if (origin) return `${origin}${FQAPI_PROXY_PATH}`;
-  throw new Error('番茄/红果官方漫剧需要本地 fqapi-server 服务（通过 http://localhost:8081 访问）。');
+  throw new Error('当前环境未内置红果播放引擎（请安装新版 Android APK，或在电脑通过 localhost:8081 预览）。');
+}
+
+function splitPathAndQuery(pathWithQuery: string): { path: string; query: string } {
+  const idx = pathWithQuery.indexOf('?');
+  if (idx < 0) return { path: pathWithQuery, query: '' };
+  return {
+    path: pathWithQuery.slice(0, idx),
+    query: pathWithQuery.slice(idx + 1),
+  };
 }
 
 async function fetchFqJson(
   path: string,
   options: { signal?: AbortSignal; fetchImpl?: (url: string, init?: RequestInit) => Promise<Response> } = {}
 ): Promise<Record<string, unknown>> {
+  if (!options.fetchImpl) {
+    const native = tryLoadNativeFqapi();
+    if (native) {
+      if (options.signal?.aborted) {
+        const abortErr = new Error('Aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      const { path: cleanPath, query } = splitPathAndQuery(path);
+      const envelopeRaw = await native.dispatchJson(cleanPath, query);
+      if (options.signal?.aborted) {
+        const abortErr = new Error('Aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      const envelope = asRecord(parseJsonWithBigInts(envelopeRaw));
+      const status = Number(envelope?.status ?? 500);
+      if (status >= 400) {
+        const detail = cleanVideoText(envelope?.error, 160);
+        throw new Error(detail || `红果内置引擎请求异常（HTTP ${status}）。`);
+      }
+      const bodyStr = typeof envelope?.body === 'string' ? envelope.body : '';
+      if (!bodyStr) return {};
+      return asRecord(parseJsonWithBigInts(bodyStr)) ?? {};
+    }
+  }
+
   const fetchFn = options.fetchImpl ?? fetch;
   const base = options.fetchImpl ? 'http://127.0.0.1:18921' : getFqApiBase();
   const controller = new AbortController();
@@ -580,30 +624,73 @@ async function resolveSeriesEpisodes(
   seriesId: string,
   options?: { signal?: AbortSignal; fetchImpl?: (url: string, init?: RequestInit) => Promise<Response> }
 ): Promise<MacCmsEpisode[]> {
-  const cached = seriesEpisodesCache.get(seriesId);
-  if (cached && cached.expiresAt > Date.now()) return cached.episodes;
+  const useCache = !options?.fetchImpl;
+  if (useCache) {
+    const cached = seriesEpisodesCache.get(seriesId);
+    if (cached && cached.expiresAt > Date.now()) return cached.episodes;
+    const inflight = inflightSeriesEpisodes.get(seriesId);
+    if (inflight) return inflight;
+  }
 
-  const payload = await fetchFqJson(`/api/v1/manga/videos/${seriesId}`, options);
-  const data = asRecord(payload.data);
-  const list = Array.isArray(data?.item_data_list) ? data!.item_data_list : [];
-  const episodes: MacCmsEpisode[] = [];
-  for (let i = 0; i < list.length; i += 1) {
-    const entry = asRecord(list[i]);
-    const itemId = cleanVideoText(entry?.item_id, 40);
-    if (!itemId || !/^\d{6,24}$/.test(itemId)) continue;
-    const title = cleanVideoText(entry?.title, 60) ?? `第${i + 1}集`;
-    episodes.push({
-      id: `fq-${seriesId}-ep-${i + 1}`,
-      title,
-      url: `${FANQIE_EPISODE_PLACEHOLDER_PREFIX}${itemId}.mp4`,
-      contentType: 'progressive',
+  const task = (async () => {
+    const payload = await fetchFqJson(`/api/v1/manga/videos/${seriesId}`, options);
+    const data = asRecord(payload.data);
+    const list = Array.isArray(data?.item_data_list) ? data!.item_data_list : [];
+    const episodes: MacCmsEpisode[] = [];
+    for (let i = 0; i < list.length; i += 1) {
+      const entry = asRecord(list[i]);
+      const itemId = cleanVideoText(entry?.item_id, 40);
+      if (!itemId || !/^\d{6,24}$/.test(itemId)) continue;
+      const title = cleanVideoText(entry?.title, 60) ?? `第${i + 1}集`;
+      episodes.push({
+        id: `fq-${seriesId}-ep-${i + 1}`,
+        title,
+        url: `${FANQIE_EPISODE_PLACEHOLDER_PREFIX}${itemId}.mp4`,
+        contentType: 'progressive',
+      });
+    }
+    if (episodes.length === 0) {
+      throw new Error('番茄/红果官方未返回该剧集的分集列表。');
+    }
+    seriesEpisodesCache.set(seriesId, { episodes, expiresAt: Date.now() + EPISODES_CACHE_TTL_MS });
+    return episodes;
+  })();
+
+  if (useCache) {
+    inflightSeriesEpisodes.set(seriesId, task);
+    void task.finally(() => {
+      if (inflightSeriesEpisodes.get(seriesId) === task) {
+        inflightSeriesEpisodes.delete(seriesId);
+      }
     });
   }
-  if (episodes.length === 0) {
-    throw new Error('番茄/红果官方未返回该剧集的分集列表。');
+  return task;
+}
+
+function getFanqieCacheKey(parsed: ReturnType<typeof parseFanqiePlaceholder>): string | null {
+  if (!parsed) return null;
+  return parsed.kind === 'item' ? `item:${parsed.itemId}` : `series:${parsed.seriesId}:${parsed.epIndex}`;
+}
+
+function rememberResolvedPlayback(cacheKey: string, url: string): void {
+  if (resolvedPlaybackCache.size >= MAX_PLAYBACK_CACHE_ENTRIES && !resolvedPlaybackCache.has(cacheKey)) {
+    const oldest = resolvedPlaybackCache.keys().next().value;
+    if (oldest) resolvedPlaybackCache.delete(oldest);
   }
-  seriesEpisodesCache.set(seriesId, { episodes, expiresAt: Date.now() + EPISODES_CACHE_TTL_MS });
-  return episodes;
+  resolvedPlaybackCache.set(cacheKey, { url, expiresAt: Date.now() + PLAYBACK_CACHE_TTL_MS });
+}
+
+/**
+ * 同步查询已完成解析/预热的播放地址（0ms 命中，切集不闪加载圈）。
+ */
+export function peekResolvedFanqiePlaybackUrl(placeholderUrl: string): string | null {
+  const parsed = parseFanqiePlaceholder(placeholderUrl);
+  const key = getFanqieCacheKey(parsed);
+  if (!key) return null;
+  const cached = resolvedPlaybackCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.url;
+  if (cached) resolvedPlaybackCache.delete(key);
+  return null;
 }
 
 export async function resolveFanqiePlaybackUrl(
@@ -613,29 +700,71 @@ export async function resolveFanqiePlaybackUrl(
   const parsed = parseFanqiePlaceholder(placeholderUrl);
   if (!parsed) return placeholderUrl;
 
-  let itemId: string;
-  if (parsed.kind === 'item') {
-    itemId = parsed.itemId;
-  } else {
-    const episodes = await resolveSeriesEpisodes(parsed.seriesId, options);
-    const target = episodes[parsed.epIndex - 1] ?? episodes[0];
-    const resolvedItem = target ? parseFanqiePlaceholder(target.url) : null;
-    if (!resolvedItem || resolvedItem.kind !== 'item') {
-      throw new Error(`未找到第 ${parsed.epIndex} 集的官方视频 ID。`);
-    }
-    itemId = resolvedItem.itemId;
+  const useCache = !options?.fetchImpl;
+  const cacheKey = getFanqieCacheKey(parsed);
+  if (useCache && cacheKey) {
+    const cached = resolvedPlaybackCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) return cached.url;
+    const inflight = inflightPlaybackMap.get(cacheKey);
+    if (inflight) return inflight;
   }
 
-  const payload = await fetchFqJson(`/api/v1/videos/${itemId}`, options);
-  const srcPath = cleanVideoText(payload.video_url, 256);
-  if (!srcPath || !srcPath.startsWith('/src/')) {
-    throw new Error('番茄/红果官方未返回可播放的解密视频流。');
+  const task = (async () => {
+    let itemId: string;
+    if (parsed.kind === 'item') {
+      itemId = parsed.itemId;
+    } else {
+      const episodes = await resolveSeriesEpisodes(parsed.seriesId, options);
+      const target = episodes[parsed.epIndex - 1] ?? episodes[0];
+      const resolvedItem = target ? parseFanqiePlaceholder(target.url) : null;
+      if (!resolvedItem || resolvedItem.kind !== 'item') {
+        throw new Error(`未找到第 ${parsed.epIndex} 集的官方视频 ID。`);
+      }
+      itemId = resolvedItem.itemId;
+    }
+
+    const payload = await fetchFqJson(`/api/v1/videos/${itemId}`, options);
+    const srcPath = cleanVideoText(payload.video_url, 256);
+    if (!srcPath || !srcPath.startsWith('/src/')) {
+      throw new Error('番茄/红果官方未返回可播放的解密视频流。');
+    }
+    let resolved: string;
+    if (!options?.fetchImpl) {
+      const native = tryLoadNativeFqapi();
+      resolved = native
+        ? await native.resolveMp4FileUri(itemId, srcPath)
+        : `${getFqApiBase()}${srcPath}`;
+    } else {
+      resolved = `http://127.0.0.1:18921${srcPath}`;
+    }
+    if (useCache && cacheKey) {
+      rememberResolvedPlayback(cacheKey, resolved);
+      rememberResolvedPlayback(`item:${itemId}`, resolved);
+    }
+    return resolved;
+  })();
+
+  if (useCache && cacheKey) {
+    inflightPlaybackMap.set(cacheKey, task);
+    void task.finally(() => {
+      if (inflightPlaybackMap.get(cacheKey) === task) {
+        inflightPlaybackMap.delete(cacheKey);
+      }
+    });
   }
-  const base = options?.fetchImpl ? 'http://127.0.0.1:18921' : getFqApiBase();
-  return `${base}${srcPath}`;
+  return task;
+}
+
+export function invalidateFanqiePlaybackUrl(placeholderUrl: string): void {
+  const parsed = parseFanqiePlaceholder(placeholderUrl);
+  const key = getFanqieCacheKey(parsed);
+  if (key) resolvedPlaybackCache.delete(key);
 }
 
 export function clearFanqieManjuCache(): void {
   feedCursorCache.clear();
   seriesEpisodesCache.clear();
+  inflightSeriesEpisodes.clear();
+  resolvedPlaybackCache.clear();
+  inflightPlaybackMap.clear();
 }

@@ -283,15 +283,11 @@ import {
   VoiceConnectAbortedError,
 } from '../infrastructure/voice/geminiLiveVoiceProvider';
 import {
-  base64ToBytes,
   buildPcmWavDataUri,
-  concatPcm16Base64Chunks,
   MAX_PCM_CONCAT_BYTES,
-  pcm16ToBase64,
   PCM_INPUT_SAMPLE_RATE,
   PCM_OUTPUT_SAMPLE_RATE,
   type AudioCaptureHandle,
-  type PcmWavDataUriResult,
 } from '../infrastructure/voice/webAudioBridge';
 import { liveMeter, rememberPcm } from '../infrastructure/voice/liveMeter';
 import { pickDocument } from '../platform/filePicker';
@@ -313,6 +309,59 @@ import type {
 } from '../ports/coach';
 import type { KnowledgeListFilter } from '../ports/repository';
 import type { VoiceSessionHandle } from '../ports/voiceProvider';
+import {
+  GOOD_THING_MAX_LENGTH,
+  ROLEPLAY_MESSAGE_MAX_LENGTH,
+  THOUGHT_FIELD_LABELS,
+  THOUGHT_FIELD_MAX_LENGTH,
+  toChineseGoodThingsErrorMessage,
+  toChineseThoughtErrorMessage,
+  validateGoodThingsInput,
+  validateRoleplayMessageInput,
+  validateThoughtRecordInput,
+  type GoodThingsValidationFailure,
+  type GoodThingsValidationResult,
+  type GoodThingsValidationSuccess,
+  type RoleplayMessageValidationFailure,
+  type RoleplayMessageValidationResult,
+  type RoleplayMessageValidationSuccess,
+  type ThoughtFieldKey,
+  type ThoughtRecordValidationFailure,
+  type ThoughtRecordValidationResult,
+  type ThoughtRecordValidationSuccess,
+} from './storeInputValidation';
+import {
+  buildTrimmedUserPcmWavDataUri,
+  trimLeadingTrailingSilencePcm16,
+  type SilenceTrimOptions,
+  type TrimPcmSilenceResult,
+} from './pcmSilenceTrim';
+
+// 拆分出去的纯函数模块，保持原有公开导出不变
+export {
+  GOOD_THING_MAX_LENGTH,
+  ROLEPLAY_MESSAGE_MAX_LENGTH,
+  THOUGHT_FIELD_LABELS,
+  THOUGHT_FIELD_MAX_LENGTH,
+  trimLeadingTrailingSilencePcm16,
+  validateGoodThingsInput,
+  validateRoleplayMessageInput,
+  validateThoughtRecordInput,
+};
+export type {
+  GoodThingsValidationFailure,
+  GoodThingsValidationResult,
+  GoodThingsValidationSuccess,
+  RoleplayMessageValidationFailure,
+  RoleplayMessageValidationResult,
+  RoleplayMessageValidationSuccess,
+  SilenceTrimOptions,
+  ThoughtFieldKey,
+  ThoughtRecordValidationFailure,
+  ThoughtRecordValidationResult,
+  ThoughtRecordValidationSuccess,
+  TrimPcmSilenceResult,
+};
 
 export type ToastType = 'info' | 'success' | 'warning' | 'error';
 
@@ -568,103 +617,6 @@ export type ToggleFavoriteReplyInput = Omit<
   savedAt?: string;
 };
 
-export const GOOD_THING_MAX_LENGTH = 300;
-export const ROLEPLAY_MESSAGE_MAX_LENGTH = 2000;
-
-export interface GoodThingsValidationSuccess {
-  ok: true;
-  cleaned: string[];
-}
-
-export interface GoodThingsValidationFailure {
-  ok: false;
-  error: string;
-  itemIndex?: number;
-  excessChars?: number;
-}
-
-export type GoodThingsValidationResult =
-  | GoodThingsValidationSuccess
-  | GoodThingsValidationFailure;
-
-export function validateGoodThingsInput(
-  goodThings: readonly string[]
-): GoodThingsValidationResult {
-  const cleaned: string[] = [];
-  for (let i = 0; i < goodThings.length; i += 1) {
-    const raw = goodThings[i];
-    if (typeof raw !== 'string') continue;
-    const trimmed = raw.trim();
-    if (!trimmed) continue;
-    if (trimmed.length > GOOD_THING_MAX_LENGTH) {
-      const excessChars = trimmed.length - GOOD_THING_MAX_LENGTH;
-      return {
-        ok: false,
-        itemIndex: i,
-        excessChars,
-        error: `第 ${i + 1} 条小确幸最多 ${GOOD_THING_MAX_LENGTH} 字，当前 ${trimmed.length} 字（超出 ${excessChars} 字），请精简后再保存`,
-      };
-    }
-    cleaned.push(trimmed);
-  }
-  if (cleaned.length === 0) {
-    return {
-      ok: false,
-      error: '请先写下至少一件今天的小确幸',
-    };
-  }
-  return { ok: true, cleaned: cleaned.slice(0, 3) };
-}
-
-export interface RoleplayMessageValidationSuccess {
-  ok: true;
-  cleaned: string;
-}
-
-export interface RoleplayMessageValidationFailure {
-  ok: false;
-  error: string;
-  excessChars?: number;
-}
-
-export type RoleplayMessageValidationResult =
-  | RoleplayMessageValidationSuccess
-  | RoleplayMessageValidationFailure;
-
-export function validateRoleplayMessageInput(
-  content: string
-): RoleplayMessageValidationResult {
-  const cleaned = typeof content === 'string' ? content.trim() : '';
-  if (!cleaned) {
-    return {
-      ok: false,
-      error: '请先输入你想说的话再发送',
-    };
-  }
-  if (cleaned.length > ROLEPLAY_MESSAGE_MAX_LENGTH) {
-    const excessChars = cleaned.length - ROLEPLAY_MESSAGE_MAX_LENGTH;
-    return {
-      ok: false,
-      excessChars,
-      error: `单条陪练消息最多 ${ROLEPLAY_MESSAGE_MAX_LENGTH} 字，当前 ${cleaned.length} 字（超出 ${excessChars} 字），请精简后再发送`,
-    };
-  }
-  return { ok: true, cleaned };
-}
-
-function toChineseGoodThingsErrorMessage(err: unknown): string {
-  const raw = extractErrorMessage(err).trim();
-  if (
-    !raw ||
-    /\b(ZodError|String must contain|too_big|too_small|invalid_type|Expected string|Invalid input)\b/i.test(
-      raw
-    )
-  ) {
-    return `保存失败：每条小确幸请保持在 1~${GOOD_THING_MAX_LENGTH} 字以内`;
-  }
-  return raw;
-}
-
 export interface PersistedBookReadingProgress {
   bookId: string;
   cardId: string;
@@ -840,251 +792,6 @@ export type {
   VoiceOrbStyle,
   WeeklyGrowthReport,
 };
-
-export const THOUGHT_FIELD_MAX_LENGTH = 1000;
-
-export type ThoughtFieldKey =
-  | 'fact'
-  | 'feeling'
-  | 'assumption'
-  | 'actionableStep';
-
-export const THOUGHT_FIELD_LABELS: Record<ThoughtFieldKey, string> = {
-  fact: '客观事实',
-  feeling: '此刻感受',
-  assumption: '我的猜测',
-  actionableStep: '可控下一步',
-};
-
-export interface ThoughtRecordValidationSuccess {
-  ok: true;
-  cleaned: {
-    fact: string;
-    feeling: string;
-    assumption: string;
-    actionableStep: string;
-  };
-}
-
-export interface ThoughtRecordValidationFailure {
-  ok: false;
-  field: ThoughtFieldKey;
-  message: string;
-  fieldErrors: Partial<Record<ThoughtFieldKey, string>>;
-}
-
-export type ThoughtRecordValidationResult =
-  | ThoughtRecordValidationSuccess
-  | ThoughtRecordValidationFailure;
-
-export function validateThoughtRecordInput(input: {
-  fact: string;
-  feeling: string;
-  assumption: string;
-  actionableStep: string;
-}): ThoughtRecordValidationResult {
-  const cleaned = {
-    fact: input.fact.trim(),
-    feeling: input.feeling.trim(),
-    assumption: input.assumption.trim(),
-    actionableStep: input.actionableStep.trim(),
-  };
-
-  const fields: readonly ThoughtFieldKey[] = [
-    'fact',
-    'feeling',
-    'assumption',
-    'actionableStep',
-  ];
-  const fieldErrors: Partial<Record<ThoughtFieldKey, string>> = {};
-  let firstField: ThoughtFieldKey | null = null;
-
-  for (const key of fields) {
-    const value = cleaned[key];
-    const label = THOUGHT_FIELD_LABELS[key];
-    if (value.length === 0) {
-      fieldErrors[key] = `请先填写「${label}」`;
-      if (!firstField) firstField = key;
-    } else if (value.length > THOUGHT_FIELD_MAX_LENGTH) {
-      fieldErrors[key] =
-        `「${label}」最多 ${THOUGHT_FIELD_MAX_LENGTH} 字，当前 ${value.length} 字，请精简后再保存`;
-      if (!firstField) firstField = key;
-    }
-  }
-
-  if (firstField) {
-    return {
-      ok: false,
-      field: firstField,
-      message: fieldErrors[firstField]!,
-      fieldErrors,
-    };
-  }
-
-  return { ok: true, cleaned };
-}
-
-function toChineseThoughtErrorMessage(err: unknown): string {
-  const raw = extractErrorMessage(err).trim();
-  if (
-    !raw ||
-    /\b(ZodError|String must contain|too_big|too_small|invalid_type|Expected string|Invalid input)\b/i.test(
-      raw
-    )
-  ) {
-    return `保存失败：请检查 4 项内容是否完整且每项不超过 ${THOUGHT_FIELD_MAX_LENGTH} 字`;
-  }
-  return raw;
-}
-
-export interface SilenceTrimOptions {
-  /** 每帧分析窗口时长（毫秒），默认 20ms */
-  frameMs?: number;
-  /** 有效语音前后保留缓冲时长（毫秒），默认 150ms */
-  padMs?: number;
-  /** 归一化 Int16 RMS 能量阈值（0..1），默认 0.012 */
-  rmsThreshold?: number;
-}
-
-export interface TrimPcmSilenceResult {
-  trimmedChunks: string[];
-  originalDurationSec: number;
-  effectiveDurationSec: number;
-  wasTrimmed: boolean;
-}
-
-/**
- * 对 16kHz PCM16 Base64 语音分片执行首尾静音帧裁剪（按 20ms/帧 RMS 能量判定有效发声边界，保留前后 150ms 缓冲）：
- * - 防止「5 秒说话 + 10 秒静音」被误算为 15 秒并拉低语速；
- * - 全静音或极短音频保持原始分片兜底，不返回空音频。
- */
-export function trimLeadingTrailingSilencePcm16(
-  chunks: readonly string[],
-  sampleRate = PCM_INPUT_SAMPLE_RATE,
-  options?: SilenceTrimOptions
-): TrimPcmSilenceResult | null {
-  if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
-    return null;
-  }
-  const mergedBase64 = concatPcm16Base64Chunks(chunks);
-  if (!mergedBase64) {
-    return null;
-  }
-  const mergedBytes = base64ToBytes(mergedBase64);
-  if (mergedBytes.byteLength < 2) {
-    return null;
-  }
-
-  const hasRiffHeader =
-    mergedBytes.byteLength >= 44 &&
-    mergedBytes[0] === 0x52 &&
-    mergedBytes[1] === 0x49 &&
-    mergedBytes[2] === 0x46 &&
-    mergedBytes[3] === 0x46;
-
-  const pcmOffset = hasRiffHeader ? 44 : 0;
-  const pcmByteLen = Math.floor((mergedBytes.byteLength - pcmOffset) / 2) * 2;
-  if (pcmByteLen < 2) {
-    return null;
-  }
-
-  const totalSamples = pcmByteLen / 2;
-  const originalDurationSec = totalSamples / sampleRate;
-  const frameMs = options?.frameMs ?? 20;
-  const padMs = options?.padMs ?? 150;
-  const rmsThreshold = options?.rmsThreshold ?? 0.012;
-
-  const frameSamples = Math.max(1, Math.round((sampleRate * frameMs) / 1000));
-  const padFrames = Math.max(0, Math.ceil(padMs / frameMs));
-
-  // 极短音频直接兜底保留
-  if (totalSamples <= frameSamples * (padFrames * 2 + 1)) {
-    return {
-      trimmedChunks: [mergedBase64],
-      originalDurationSec,
-      effectiveDurationSec: originalDurationSec,
-      wasTrimmed: false,
-    };
-  }
-
-  const view = new DataView(
-    mergedBytes.buffer,
-    mergedBytes.byteOffset + pcmOffset,
-    pcmByteLen
-  );
-  const samples = new Int16Array(totalSamples);
-  for (let i = 0; i < totalSamples; i += 1) {
-    samples[i] = view.getInt16(i * 2, true);
-  }
-
-  const numFrames = Math.ceil(totalSamples / frameSamples);
-  let firstActiveFrame = -1;
-  let lastActiveFrame = -1;
-
-  for (let f = 0; f < numFrames; f += 1) {
-    const start = f * frameSamples;
-    const end = Math.min(totalSamples, start + frameSamples);
-    const count = end - start;
-    if (count <= 0) continue;
-    let sumSq = 0;
-    for (let i = start; i < end; i += 1) {
-      const s = samples[i]!;
-      sumSq += s * s;
-    }
-    const rms = Math.sqrt(sumSq / count) / 32768;
-    if (rms >= rmsThreshold) {
-      if (firstActiveFrame === -1) {
-        firstActiveFrame = f;
-      }
-      lastActiveFrame = f;
-    }
-  }
-
-  // 全静音兜底：不截断为空
-  if (firstActiveFrame === -1 || lastActiveFrame === -1) {
-    return {
-      trimmedChunks: [mergedBase64],
-      originalDurationSec,
-      effectiveDurationSec: originalDurationSec,
-      wasTrimmed: false,
-    };
-  }
-
-  const startSample = Math.max(0, (firstActiveFrame - padFrames) * frameSamples);
-  const endSample = Math.min(
-    totalSamples,
-    (lastActiveFrame + 1 + padFrames) * frameSamples
-  );
-
-  if (startSample === 0 && endSample === totalSamples) {
-    return {
-      trimmedChunks: [mergedBase64],
-      originalDurationSec,
-      effectiveDurationSec: originalDurationSec,
-      wasTrimmed: false,
-    };
-  }
-
-  const trimmedSamples = samples.subarray(startSample, endSample);
-  const trimmedBase64 = pcm16ToBase64(trimmedSamples);
-  return {
-    trimmedChunks: [trimmedBase64],
-    originalDurationSec,
-    effectiveDurationSec: trimmedSamples.length / sampleRate,
-    wasTrimmed: true,
-  };
-}
-
-function buildTrimmedUserPcmWavDataUri(
-  chunks: readonly string[],
-  sampleRate = PCM_INPUT_SAMPLE_RATE
-): PcmWavDataUriResult | null {
-  const trimmed = trimLeadingTrailingSilencePcm16(chunks, sampleRate);
-  if (!trimmed) {
-    return null;
-  }
-  return buildPcmWavDataUri(trimmed.trimmedChunks, sampleRate);
-}
 
 export interface PickedParsedDocument {
   fileName: string;
@@ -1838,7 +1545,7 @@ export const CUSTOM_CHECKIN_TASKS_STORAGE_KEY = 'lumitalk.v5.custom_checkin_task
 export const MAX_CUSTOM_CHECKIN_TASKS = 12;
 export const CUSTOM_CHECKIN_TITLE_MAX_LENGTH = 60;
 const AUTO_UPDATE_CHECK_COOLDOWN_MS = 30 * 60 * 1000;
-const FALLBACK_APP_VERSION = '5.11.0';
+const FALLBACK_APP_VERSION = '5.12.0';
 const VALID_USER_INTEREST_SET = new Set<string>(USER_INTEREST_IDS);
 
 const DEFAULT_READER_FONT_SIZE = 18;

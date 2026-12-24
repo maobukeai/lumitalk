@@ -6,6 +6,12 @@
  * - 删除书籍时调用 `deleteComicAssetsForBook(bookId)` 彻底回收磁盘与内存 ObjectURL，不留孤儿缓存。
  */
 
+import {
+  invokeDesktop,
+  isTauriDesktop,
+  toDesktopMediaUrl,
+} from '../../platform/desktopRuntime';
+
 export interface ComicBinaryAssetInput {
   assetKey: string;
   mimeType: string;
@@ -206,6 +212,26 @@ export async function saveComicAssets(
     createdAt: now,
   }));
 
+  if (isTauriDesktop()) {
+    try {
+      for (const rec of records) {
+        const dataBase64 = bytesToBase64DataUri(new Uint8Array(rec.bytes), rec.mimeType)
+          .replace(/^data:[^;]+;base64,/, '');
+        const absPath = await invokeDesktop<string>('comic_asset_save', {
+          bookId: cleanBookId,
+          assetKey: rec.assetKey,
+          mimeType: rec.mimeType,
+          dataBase64,
+        });
+        objectUrlCache.set(rec.id, toDesktopMediaUrl(absPath));
+      }
+      // 桌面端成功落盘后不再常驻整本图片 ArrayBuffer，后续读取走 qingyu-media 零拷贝协议
+      return records.length;
+    } catch {
+      // 桌面写盘失败时回退 IndexedDB/内存路径
+    }
+  }
+
   const nativeFs = tryLoadExpoFs();
   if (nativeFs) {
     try {
@@ -322,6 +348,22 @@ export async function getComicAssetUrl(
   const cachedUrl = objectUrlCache.get(id);
   if (cachedUrl) return cachedUrl;
 
+  if (isTauriDesktop()) {
+    try {
+      const absPath = await invokeDesktop<string | null>('comic_asset_get_path', {
+        bookId: cleanBookId,
+        assetKey: cleanAssetKey,
+      });
+      if (absPath) {
+        const mediaUrl = toDesktopMediaUrl(absPath);
+        objectUrlCache.set(id, mediaUrl);
+        return mediaUrl;
+      }
+    } catch {
+      // 忽略桌面查询失败，继续回退缓存/IndexedDB
+    }
+  }
+
   const nativeFs = tryLoadExpoFs();
   if (nativeFs) {
     const found = findNativeComicAssetFile(nativeFs, cleanBookId, cleanAssetKey);
@@ -392,6 +434,14 @@ export async function deleteComicAssetsForBook(bookId: string): Promise<void> {
     }
   }
 
+  if (isTauriDesktop()) {
+    try {
+      await invokeDesktop<void>('comic_asset_delete_book', { bookId: cleanBookId });
+    } catch {
+      // ignore desktop cleanup error
+    }
+  }
+
   const nativeFs = tryLoadExpoFs();
   if (nativeFs) {
     try {
@@ -451,6 +501,14 @@ export async function clearAllComicAssets(): Promise<void> {
   }
   objectUrlCache.clear();
   memoryStore.clear();
+
+  if (isTauriDesktop()) {
+    try {
+      await invokeDesktop<void>('comic_asset_clear_all');
+    } catch {
+      // ignore desktop cleanup error
+    }
+  }
 
   const nativeFs = tryLoadExpoFs();
   if (nativeFs) {

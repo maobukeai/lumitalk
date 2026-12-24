@@ -24,6 +24,9 @@ import {
   useResponsiveLayout,
 } from '../src/components';
 import { useAppStore } from '../src/state/useAppStore';
+import { DesktopFloatingTitlebar } from '../src/components/DesktopWindowControls';
+import { isRealtimeVoiceTransport } from '../src/domain/types';
+import { isTauriDesktop } from '../src/platform/desktopRuntime';
 
 interface BrowserDocumentLike {
   visibilityState?: string;
@@ -64,6 +67,31 @@ function useDarkReadingSurface(): boolean {
 
 function AppStatusBar() {
   return <StatusBar style={useDarkReadingSurface() ? 'light' : 'dark'} />;
+}
+
+function DesktopTitlebarOverlay(): React.JSX.Element | null {
+  const pathname = usePathname();
+  const { isWide } = useResponsiveLayout();
+  const isDarkReading = useDarkReadingSurface();
+  const inCall = useAppStore(
+    (s) =>
+      !!s.activeVoiceSessionId &&
+      isRealtimeVoiceTransport(s.voiceTransport) &&
+      !s.voiceQuietTextMode &&
+      s.voiceScreenFocused
+  );
+  if (Platform.OS !== 'web' || !isTauriDesktop()) return null;
+
+  const isMainTabRoute =
+    pathname === '/' ||
+    pathname === '/store' ||
+    pathname === '/knowledge' ||
+    pathname === '/care' ||
+    pathname === '/speak' ||
+    pathname.startsWith('/(tabs)');
+  // 主 Tab 宽屏态已把窗口按钮融进顶部导航栏 WideTopHeader，无需重复叠层
+  if (isMainTabRoute && isWide && !inCall) return null;
+  return <DesktopFloatingTitlebar dark={isDarkReading} />;
 }
 
 function WebPhoneStatusBar(): React.JSX.Element {
@@ -260,6 +288,7 @@ export default function RootLayout(): React.JSX.Element {
         <Stack.Screen name="speech-settings" />
       </Stack>
       {useFramedWebMobile ? <WebPhoneStatusBar /> : null}
+      <DesktopTitlebarOverlay />
       <GlobalToastHost />
       <AppUpdateModal />
     </View>

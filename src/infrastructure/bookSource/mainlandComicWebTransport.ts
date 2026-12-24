@@ -1,3 +1,4 @@
+import { buildLocalProxyUrl, getLocalProxyOrigin } from '../../platform/desktopRuntime';
 import { isManhuakuPublicPageUrl } from './manhuakuComicSource';
 import { isManhuazhijiaPublicPageUrl } from './manhuazhijiaComicSource';
 import { isManwaPublicPageUrl } from './manwaComicSource';
@@ -58,10 +59,8 @@ function isPublicMainlandComicUrl(url: URL): boolean {
 
 /** The app's local Web preview relays public catalog and chapter HTML through Expo. */
 export function resolveMainlandComicDevUrl(input: string, request?: RequestInit): string | undefined {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
-  if (typeof __DEV__ === 'undefined' || !__DEV__) return undefined;
-  const location = window.location;
-  if (!location || !/^(?:localhost|127\.0\.0\.1|\[::1\])$/i.test(location.hostname)) return undefined;
+  const proxyOrigin = getLocalProxyOrigin({ strictDev: true });
+  if (!proxyOrigin) return undefined;
   let target: URL;
   try {
     target = new URL(input);
@@ -79,5 +78,5 @@ export function resolveMainlandComicDevUrl(input: string, request?: RequestInit)
   if (headers.has('authorization') || headers.has('cookie')) return undefined;
 
   if (!isPublicMainlandComicUrl(target)) return undefined;
-  return `${location.origin}/__dev_opds_proxy?url=${encodeURIComponent(target.href)}`;
+  return buildLocalProxyUrl(target.href, { strictDev: true }) ?? `${proxyOrigin}/__dev_opds_proxy?url=${encodeURIComponent(target.href)}`;
 }

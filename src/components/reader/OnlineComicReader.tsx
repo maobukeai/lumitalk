@@ -49,6 +49,7 @@ import {
   buildComicSpreads,
   clampComicPageIndex,
   findSpreadIndexForPage,
+  getComicImageHeaders,
   resolveComicImageUrlForWeb,
   resolveRecommendedComicPrefs,
   shouldPreloadNextChapter,
@@ -508,18 +509,30 @@ function formatChapterName(chapter: ComicPreviewChapter | null): string {
   return `第 ${chapter.index + 1} 话`;
 }
 
-function warmWebImages(urls: readonly string[]): void {
-  if (Platform.OS !== 'web') return;
-  const ImgCtor = (globalThis as { Image?: new () => HTMLImageElement }).Image;
-  if (!ImgCtor) return;
+function warmNextChapterImages(urls: readonly string[]): void {
+  if (Platform.OS === 'web') {
+    const ImgCtor = (globalThis as { Image?: new () => HTMLImageElement }).Image;
+    if (!ImgCtor) return;
+    for (const raw of urls) {
+      const resolved = resolveComicImageUrlForWeb(raw);
+      if (!resolved) continue;
+      try {
+        const img = new ImgCtor();
+        img.fetchPriority = 'low';
+        img.decoding = 'async';
+        img.src = resolved;
+      } catch {
+        // ignore prefetch errors
+      }
+    }
+    return;
+  }
+  // 原生 Android / iOS：静默预拉前几页进图片缓存（避免切话白屏）
   for (const raw of urls) {
-    const resolved = resolveComicImageUrlForWeb(raw);
-    if (!resolved) continue;
+    const trimmed = raw.trim();
+    if (!/^https?:\/\//i.test(trimmed)) continue;
     try {
-      const img = new ImgCtor();
-      img.fetchPriority = 'low';
-      img.decoding = 'async';
-      img.src = resolved;
+      void Image.prefetch(trimmed).catch(() => {});
     } catch {
       // ignore prefetch errors
     }
@@ -593,9 +606,13 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
     setStatus('loading');
     setDecodedImageUri('');
     const deadline = setTimeout(() => controller.abort(), VISIBLE_IMAGE_TIMEOUT_MS);
+    const nativeHeaders = Platform.OS === 'web' ? undefined : getComicImageHeaders(activeRawSrc);
     void fetch(requestUrl, {
       method: 'GET',
-      headers: { Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8' },
+      headers: {
+        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+        ...(nativeHeaders ?? {}),
+      },
       credentials: 'omit',
       signal: controller.signal,
     }).then(async (response) => {
@@ -771,7 +788,10 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
         ) : null}
         <Image
           key={resolvedUri}
-          source={{ uri: resolvedUri }}
+          source={(() => {
+            const headers = getComicImageHeaders(activeRawSrc);
+            return headers ? { uri: resolvedUri, headers } : { uri: resolvedUri };
+          })()}
           resizeMode="contain"
           onLoad={handleLoad}
           onError={handleError}
@@ -832,7 +852,10 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
       ) : null}
       <Image
         key={resolvedUri}
-        source={{ uri: resolvedUri }}
+        source={(() => {
+          const headers = getComicImageHeaders(activeRawSrc);
+          return headers ? { uri: resolvedUri, headers } : { uri: resolvedUri };
+        })()}
         resizeMode="contain"
         onLoad={handleLoad}
         onError={handleError}
@@ -1228,11 +1251,10 @@ export function OnlineComicReader({
   useEffect(() => {
     if (!visible || pages.length === 0) return;
 
-    // Pre-resolve next chapter silently when near the end
+    // Pre-resolve next chapter silently when near the end (regardless of autoNextChapter, so manual swipes are instant too)
     if (
       book &&
       source &&
-      prefs.autoNextChapter &&
       hasNextChapter &&
       shouldPreloadNextChapter(currentPageIndex, pages.length)
     ) {
@@ -1257,15 +1279,16 @@ export function OnlineComicReader({
         signal: controller.signal,
       })
         .then((nextPages) => {
+          if (controller.signal.aborted || nextPages.length === 0) return;
           prefetchedPagesRef.current.set(nextKey, {
             pages: nextPages,
             fetchedAt: Date.now(),
           });
-          const warmFirstTwo = nextPages
-            .slice(0, 2)
+          const warmFirstThree = nextPages
+            .slice(0, 3)
             .map((p) => p.src)
             .filter((s): s is string => Boolean(s));
-          warmWebImages(warmFirstTwo);
+          warmNextChapterImages(warmFirstThree);
         })
         .catch(() => {
           // silent background prefetch never interrupts reading
@@ -2617,11 +2640,13 @@ export function OnlineComicReader({
                       >
                         {book.coverUrl ? (
                           <Image
-                            source={{
-                              uri: isWeb
+                            source={(() => {
+                              const uri = isWeb
                                 ? resolveComicImageUrlForWeb(book.coverUrl) || book.coverUrl
-                                : book.coverUrl,
-                            }}
+                                : book.coverUrl;
+                              const headers = isWeb ? undefined : getComicImageHeaders(book.coverUrl);
+                              return headers ? { uri, headers } : { uri };
+                            })()}
                             resizeMode="cover"
                             style={StyleSheet.absoluteFill}
                           />

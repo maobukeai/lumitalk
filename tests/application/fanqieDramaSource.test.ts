@@ -10,10 +10,12 @@ import {
   parseFanqiePlaceholder,
   parseHongguoSsrCategoryHtml,
   parseJsonWithBigInts,
+  peekResolvedFanqiePlaybackUrl,
   resolveFanqiePlaybackUrl,
 } from '../../src/infrastructure/video/fanqieDramaSource';
 import { fetchVideoSourceCatalog } from '../../src/infrastructure/video/m3uPlaylistClient';
 import { getVideoSourceAccess } from '../../src/application/videoSourceAccess';
+import * as nativeFqapiMod from '../../src/platform/nativeFqapi';
 
 function buildSsrHtml(items: Record<string, unknown>[], pagination: Record<string, unknown>): string {
   const payload = {
@@ -227,5 +229,50 @@ describe('fanqieDramaSource 番茄/红果官方短剧与漫剧适配器', () => 
     const ph = buildFanqieSeriesPlaceholder('7617687367452724249', 2);
     const resolved = await resolveFanqiePlaybackUrl(ph, { fetchImpl: fetchMock });
     expect(resolved).toBe('http://127.0.0.1:18921/src/7617694487933897752.mp4');
+  });
+
+  it('Android 内置引擎可用时直走 JNI 内存调用并返回 file:// 本地解密 MP4', async () => {
+    const dispatchJson = vi
+      .fn()
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          status: 200,
+          body: '{"data":{"item_data_list":[{"item_id":7617694489640963096,"title":"第1集"}]}}',
+        })
+      )
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          status: 200,
+          body: JSON.stringify({ video_url: '/src/7617694489640963096.mp4' }),
+        })
+      );
+    const resolveMp4FileUri = vi
+      .fn()
+      .mockResolvedValueOnce('file:///data/user/0/com.lumitalk.app/cache/fqapi_plain/7617694489640963096.mp4');
+
+    const spy = vi.spyOn(nativeFqapiMod, 'tryLoadNativeFqapi').mockReturnValue({
+      isAvailable: () => true,
+      initEngine: async () => true,
+      dispatchJson,
+      resolveMp4FileUri,
+      decryptHuangguoCover: async (u) => u,
+    });
+    try {
+      const ph = buildFanqieSeriesPlaceholder('7617687367452724248', 1);
+      const [localUri, dedupedUri] = await Promise.all([
+        resolveFanqiePlaybackUrl(ph),
+        resolveFanqiePlaybackUrl(ph),
+      ]);
+      expect(localUri).toBe('file:///data/user/0/com.lumitalk.app/cache/fqapi_plain/7617694489640963096.mp4');
+      expect(dedupedUri).toBe(localUri);
+      expect(peekResolvedFanqiePlaybackUrl(ph)).toBe(localUri);
+      expect(dispatchJson).toHaveBeenCalledTimes(2);
+      expect(dispatchJson).toHaveBeenNthCalledWith(1, '/api/v1/manga/videos/7617687367452724248', '');
+      expect(dispatchJson).toHaveBeenNthCalledWith(2, '/api/v1/videos/7617694489640963096', '');
+      expect(resolveMp4FileUri).toHaveBeenCalledTimes(1);
+      expect(resolveMp4FileUri).toHaveBeenCalledWith('7617694489640963096', '/src/7617694489640963096.mp4');
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

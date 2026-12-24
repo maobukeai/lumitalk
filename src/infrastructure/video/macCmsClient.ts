@@ -1,4 +1,5 @@
 import { hasSensitiveCredentialsInUrl } from '../../domain/serviceAddress';
+import { getLocalProxyOrigin } from '../../platform/desktopRuntime';
 import { decodeXmlEntities } from '../bookSource/opdsParser';
 import type { VideoSourceResolution } from './videoResolution';
 
@@ -77,7 +78,6 @@ const TRANSIENT_CATALOG_STATUSES = new Set([408, 502, 503, 504]);
 const MAC_CMS_VOD_PATH = /(?:^|\/)(?:(?:api\.php|api)\/provide\/vod|inc\/apijson\.php)\/?$/i;
 const UNSAFE_URL_CHARACTERS = /[\s\\<>\u0000-\u001f\u007f]|%(?:00|0a|0d|5c)/i;
 const EXTRA_CREDENTIAL_KEYS = new Set(['pass', 'passwd', 'pwd', 'username', 'apitoken', 'api_token', '_token', 'cookie']);
-const LOCAL_WEB_ORIGIN = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i;
 
 // Rating comes from category names rather than titles or description keywords.
 const ADULT_CATEGORY = /^(?:18\s*(?:\+|禁).*|r-?18\+?|adult(?:\s+movies?)?|nsfw|xxx|porn(?:ography)?|成人.*|色情.*|情色.*|倫理(?:片|電影)?|伦理(?:片|电影)?|理論片|理论片|福利片|写真|寫真|三級片|三级片)$/iu;
@@ -155,11 +155,7 @@ export function parsePublicVideoHttpUrl(value: unknown, base?: URL): URL | null 
 }
 
 export function getWebDevProxyOrigin(): string | null {
-  if (typeof window === 'undefined') return null;
-  if (typeof __DEV__ === 'boolean' && !__DEV__) return null;
-  const origin = window.location?.origin;
-  if (typeof origin !== 'string' || !LOCAL_WEB_ORIGIN.test(origin)) return null;
-  return origin;
+  return getLocalProxyOrigin();
 }
 
 export function buildDevProxyUrl(proxyOrigin: string, targetUrl: string): string {

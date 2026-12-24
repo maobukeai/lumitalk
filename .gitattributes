@@ -7,3 +7,5 @@
 *.epub binary
 *.apk binary
 *.aab binary
+*.so binary
+*.mp4 binary

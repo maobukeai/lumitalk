@@ -27,14 +27,32 @@ import {
 } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import type { MasteryLevel } from '../domain/types';
-import { colors, elevation, radius, spacing } from '../theme/tokens';
+import {
+  breakpoints,
+  colors,
+  dawnPalette,
+  elevation,
+  radius,
+  resolveLayoutBreakpoint,
+  resolveTouchHitSlop,
+  spacing,
+  type LayoutBreakpoint,
+} from '../theme/tokens';
 import { FrostedGlassBackdrop } from './FrostedGlassBackdrop';
 import { BackIcon } from './Icons';
+import { isTauriDesktop } from '../platform/desktopRuntime';
 
-export const WIDE_BREAKPOINT = 900;
-export const WIDE_MAX_WIDTH = 1140;
-export const NARROW_DETAIL_MAX_WIDTH = 760;
-export const MOBILE_MAX_WIDTH = 590;
+export const MEDIUM_BREAKPOINT = breakpoints.medium;
+export const WIDE_BREAKPOINT = breakpoints.expanded;
+export const LARGE_BREAKPOINT = breakpoints.large;
+export const XLARGE_BREAKPOINT = breakpoints.xlarge;
+export const WIDE_MAX_WIDTH = 1200;
+export const MEDIUM_MAX_WIDTH = 768;
+export const NARROW_DETAIL_MAX_WIDTH = 768;
+export const MOBILE_MAX_WIDTH = 592;
+/** 移动端悬浮底栏安全留白基准（供 4 个主 Tab 统一引用，叠加 insets.bottom） */
+export const MOBILE_TAB_BAR_HEIGHT = 64;
+export const MOBILE_TAB_BAR_CLEARANCE = 96;
 export const MOBILE_WEB_FRAME_WIDTH = 400;
 export const MOBILE_WEB_FRAME_MAX_HEIGHT = 852;
 /** Desktop browsers use the real responsive layout. A framed phone is opt-in for design QA. */
@@ -45,8 +63,17 @@ export const MOBILE_WEB_FRAME_BREAKPOINT = previewPhone ? 460 : Number.POSITIVE_
 export interface ResponsiveLayoutInfo {
   width: number;
   height: number;
+  /** Material Design 3 五档官方断点 */
+  breakpoint: LayoutBreakpoint;
+  /** Medium 平板/折叠屏竖屏（600–839px） */
+  isMedium: boolean;
+  /** Expanded 及以上（>=840px），启用桌面顶栏与双栏/多栏骨架 */
   isWide: boolean;
+  /** Large 及以上（>=1200px），桌面常规/宽屏 */
+  isLarge: boolean;
+  /** 极窄手机屏（<=375px） */
   isCompact: boolean;
+  /** 严格落在 4px/8px 阶梯的水平安全边距 */
   horizontalPadding: number;
 }
 
@@ -63,24 +90,36 @@ export function useResponsiveLayout(): ResponsiveLayoutInfo {
     return {
       width: effectiveWidth,
       height: effectiveHeight,
+      breakpoint: 'compact',
+      isMedium: false,
       isWide: false,
+      isLarge: false,
       isCompact,
-      horizontalPadding: isCompact ? 14 : 16,
+      horizontalPadding: 16,
     };
   }
 
+  const breakpoint = resolveLayoutBreakpoint(windowWidth);
+  const isMedium = breakpoint === 'medium';
   const isWide = windowWidth >= WIDE_BREAKPOINT;
+  const isLarge = windowWidth >= LARGE_BREAKPOINT;
   const isCompact = windowWidth <= 375;
-  const horizontalPadding = isWide
-    ? Math.min(76, Math.max(24, Math.round(windowWidth * 0.05)))
-    : isCompact
-      ? 14
-      : spacing.page;
+  const horizontalPadding =
+    breakpoint === 'xlarge'
+      ? 48
+      : breakpoint === 'large'
+        ? 32
+        : breakpoint === 'expanded' || breakpoint === 'medium'
+          ? 24
+          : 16;
 
   return {
     width: windowWidth,
     height: windowHeight,
+    breakpoint,
+    isMedium,
     isWide,
+    isLarge,
     isCompact,
     horizontalPadding,
   };
@@ -228,14 +267,16 @@ export function ScreenShell({
   testID,
 }: ScreenShellProps): React.JSX.Element {
   const { width: windowWidth } = useWindowDimensions();
-  const { isWide, horizontalPadding } = useResponsiveLayout();
+  const { isWide, isMedium, horizontalPadding } = useResponsiveLayout();
   const webStatusTopPad =
-    Platform.OS === 'web' && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT ? 36 : 0;
+    Platform.OS === 'web' && !isTauriDesktop() && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT ? 36 : 0;
   const maxWidth = isWide
     ? maxWidthVariant === 'reading'
       ? NARROW_DETAIL_MAX_WIDTH
       : WIDE_MAX_WIDTH
-    : MOBILE_MAX_WIDTH;
+    : isMedium
+      ? MEDIUM_MAX_WIDTH
+      : MOBILE_MAX_WIDTH;
 
   const innerStyle: ViewStyle = {
     width: '100%',
@@ -261,7 +302,7 @@ export function ScreenShell({
             styles.scrollContent,
             {
               paddingHorizontal: horizontalPadding,
-              paddingTop: isWide ? 28 : 10,
+              paddingTop: isWide ? 24 : 12,
               paddingBottom: isWide ? 48 : 32,
             },
             contentContainerStyle,
@@ -280,7 +321,7 @@ export function ScreenShell({
             styles.scrollFlex,
             {
               paddingHorizontal: horizontalPadding,
-              paddingTop: isWide ? 28 : 10,
+              paddingTop: isWide ? 24 : 12,
               paddingBottom: isWide ? 24 : 16,
             },
             contentContainerStyle,
@@ -315,7 +356,7 @@ export function TwoColLayout({
   rightStyle,
 }: TwoColLayoutProps): React.JSX.Element {
   const { isWide } = useResponsiveLayout();
-  const resolvedGap = gap ?? (isWide ? 22 : 16);
+  const resolvedGap = gap ?? (isWide ? 24 : 16);
 
   if (!isWide) {
     return (
@@ -476,8 +517,8 @@ export function PaperCard({
   style,
   testID,
 }: PaperCardProps): React.JSX.Element {
-  const { isWide, isCompact } = useResponsiveLayout();
-  const cardPadding = padded ? (isWide ? 22 : isCompact ? 14 : 18) : 0;
+  const { isWide } = useResponsiveLayout();
+  const cardPadding = padded ? (isWide ? 24 : 16) : 0;
 
   const baseStyle: StyleProp<ViewStyle> = [
     styles.cardBase,
@@ -804,7 +845,6 @@ export interface ToastBannerProps {
   style?: StyleProp<ViewStyle>;
 }
 
-const MOBILE_TAB_BAR_HEIGHT = 64;
 const TOAST_GAP_ABOVE_TAB_BAR = 12;
 
 export function ToastBanner({
@@ -1085,7 +1125,7 @@ function SheetModalContent({
             </View>
             <Pressable
               onPress={onClose}
-              hitSlop={6}
+              hitSlop={resolveTouchHitSlop(32)}
               accessibilityRole="button"
               accessibilityLabel="关闭弹窗"
               style={({ pressed }) => [
@@ -1184,7 +1224,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 12,
     marginTop: 4,
-    marginBottom: 18,
+    marginBottom: 16,
   },
   pageHeaderWide: {
     alignItems: 'center',
@@ -1242,7 +1282,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
     paddingTop: 4,
-    paddingBottom: 14,
+    paddingBottom: 12,
   },
   subpageBarWide: {
     marginBottom: 8,
@@ -1301,14 +1341,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 12,
     borderRadius: radius.control,
-    backgroundColor: '#10634F',
+    backgroundColor: dawnPalette.pine,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
   },
   btnPrimaryPressed: {
-    backgroundColor: '#0B503E',
+    backgroundColor: dawnPalette.pineDark,
     transform: [{ scale: 0.985 }],
   },
   btnPrimaryText: {
@@ -1319,9 +1359,9 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   btnSecondary: {
-    minHeight: 46,
+    minHeight: 48,
     paddingHorizontal: 16,
-    paddingVertical: 11,
+    paddingVertical: 12,
     borderRadius: radius.control,
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
@@ -1352,17 +1392,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
+    gap: 4,
     borderRadius: 12,
   },
   btnGhostSm: {
-    minHeight: 34,
+    minHeight: 36,
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 8,
   },
   btnGhostMd: {
-    minHeight: 40,
-    paddingHorizontal: 14,
+    minHeight: 44,
+    paddingHorizontal: 16,
     paddingVertical: 8,
   },
   btnGhostPressed: {
@@ -1381,12 +1421,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     alignSelf: 'flex-start',
     gap: 4,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
     borderRadius: radius.pill,
   },
   badgeText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '500',
     lineHeight: 16,
   },
@@ -1394,9 +1434,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',
-    gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
     borderRadius: radius.pill,
   },
   masteryDot: {
@@ -1405,9 +1445,9 @@ const styles = StyleSheet.create({
     borderRadius: 3,
   },
   masteryText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '500',
-    lineHeight: 15,
+    lineHeight: 16,
   },
   toastAnchor: {
     position: 'absolute',
@@ -1496,29 +1536,29 @@ const styles = StyleSheet.create({
     backgroundColor: Platform.OS === 'android' ? '#FCFBF8' : 'rgba(252, 251, 248, 0.98)',
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
-    paddingHorizontal: 18,
-    paddingTop: 10,
+    paddingHorizontal: 20,
+    paddingTop: 12,
     paddingBottom: 24,
   },
   sheetPanelWide: {
     width: '100%',
     maxWidth: 520,
     borderRadius: 24,
-    padding: 28,
+    padding: 24,
   },
   sheetHandle: {
-    width: 38,
+    width: 36,
     height: 4,
     borderRadius: radius.pill,
     backgroundColor: colors.border.subtle,
     alignSelf: 'center',
-    marginBottom: 14,
+    marginBottom: 12,
   },
   sheetHeaderRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     justifyContent: 'space-between',
-    gap: 10,
+    gap: 12,
     marginBottom: 12,
   },
   sheetHeaderCopy: {
@@ -1526,34 +1566,34 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   sheetCloseCircle: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: 'rgba(0, 0, 0, 0.045)',
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: 'rgba(0, 0, 0, 0.05)',
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
   },
   sheetTitle: {
     fontFamily: Platform.OS === 'web' ? 'serif' : undefined,
-    fontSize: 16.5,
+    fontSize: 17,
     fontWeight: '700',
-    color: '#1B211E',
-    lineHeight: 22,
+    color: dawnPalette.ink,
+    lineHeight: 24,
   },
   sheetSubtitle: {
     fontSize: 12,
-    color: '#66706A',
-    marginTop: 3,
-    lineHeight: 17,
+    color: dawnPalette.subtle,
+    marginTop: 4,
+    lineHeight: 18,
   },
   sheetScrollContent: {
     paddingBottom: 4,
   },
   sheetToolbar: {
-    marginBottom: 10,
+    marginBottom: 12,
   },
   sheetFooter: {
-    marginTop: 14,
+    marginTop: 16,
   },
 });

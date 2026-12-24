@@ -59,6 +59,7 @@ import {
   SoundWaveIcon,
   VoiceOrb,
   useReduceMotion,
+  useResponsiveLayout,
 } from '../src/components';
 import {
   AI_PROVIDER_TEMPLATES,
@@ -111,7 +112,7 @@ import {
   type BackupReadingCounts,
   type BookSourceSummary,
 } from '../src/state/useAppStore';
-import { colors, typography } from '../src/theme/tokens';
+import { colors, dawnPalette, resolveTouchHitSlop, typography } from '../src/theme/tokens';
 
 const GEMINI_LIVE_TEMPLATE: AIProviderTemplate =
   AI_PROVIDER_TEMPLATES.find((p) => p.id === 'gemini-live') ??
@@ -123,13 +124,13 @@ const REALTIME_VOICE_PROVIDERS = [
 ] as const;
 type RealtimeVoiceProvider = (typeof REALTIME_VOICE_PROVIDERS)[number]['id'];
 
-const PINE_GREEN = '#1E5A43';
-const PINE_DARK = '#164634';
-const PINE_SOFT = '#E8F2ED';
-const DAWN_ORANGE = '#E27A47';
-const DAWN_DEEP = '#C9602E';
-const DAWN_SOFT = '#FBF0E8';
-const DAWN_INK = '#1F2622';
+const PINE_GREEN = dawnPalette.pine;
+const PINE_DARK = dawnPalette.pineDark;
+const PINE_SOFT = dawnPalette.pineSoft;
+const DAWN_ORANGE = dawnPalette.warm;
+const DAWN_DEEP = dawnPalette.warmDeep;
+const DAWN_SOFT = dawnPalette.warmSoft;
+const DAWN_INK = dawnPalette.ink;
 const DAWN_SERIF_STACK =
   '"Songti SC", "STSong", "Source Han Serif SC", "Noto Serif SC", "NSimSun", "SimSun", Georgia, serif';
 const DAWN_TITLE_FONT =
@@ -142,10 +143,10 @@ const DAWN_MONO_FONT =
       : 'monospace';
 
 const SETTINGS_CABINS = [
-  { key: 0 as const, label: '语音' },
-  { key: 1 as const, label: '文字' },
-  { key: 2 as const, label: '书源' },
-  { key: 3 as const, label: '数据' },
+  { key: 0 as const, label: '语音', hint: '实时语音通话与朗读音色' },
+  { key: 1 as const, label: '文字', hint: '对话与查书模型服务配置' },
+  { key: 2 as const, label: '书源', hint: '在线书源、漫源与片源管理' },
+  { key: 3 as const, label: '数据', hint: '本机备份、隐私与版本更新' },
 ] as const;
 
 const BOOK_SOURCE_AUTH_OPTIONS: readonly {
@@ -476,6 +477,7 @@ function buildEndpointTestSignature(fields: {
 
 export default function SettingsScreen(): React.JSX.Element {
   const router = useRouter();
+  const { isWide, horizontalPadding } = useResponsiveLayout();
   const { section, sourceTab, market } = useLocalSearchParams<{
     section?: string;
     sourceTab?: string;
@@ -4412,14 +4414,16 @@ export default function SettingsScreen(): React.JSX.Element {
           edges={useFramedWebMobile ? ['bottom'] : ['top', 'bottom']}
           style={[
             styles.safeRoot,
+            isWide && styles.safeRootWide,
             useFramedWebMobile && styles.framedWebTopInset,
           ]}
         >
           {/* 顶部丝绸导航栏 */}
-          <View style={styles.topBar}>
+          <View style={[styles.topBar, isWide && { paddingHorizontal: horizontalPadding }]}>
             <View style={styles.topBarLeft}>
               <Pressable
                 onPress={handleBack}
+                hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
                 accessibilityLabel="返回上一页"
                 style={({ pressed }) => [
@@ -4463,89 +4467,153 @@ export default function SettingsScreen(): React.JSX.Element {
             </View> : null}
           </View>
 
-          {/* 8B 四舱弹性分段控制器（模型 / 语音 / 书源 / 备份） */}
-          <View style={styles.segWrap}>
-            <View
-              style={styles.segBar}
-              onLayout={(e) => {
-                const w = e.nativeEvent.layout.width;
-                if (Math.abs(w - segTrackWidth) > 0.5) {
-                  setSegTrackWidth(w);
-                }
-              }}
-            >
-              {segThumbWidth > 0 ? (
-                <Animated.View
-                  pointerEvents="none"
-                  style={[
-                    styles.segThumb,
-                    {
-                      width: segThumbWidth,
-                      transform: [{ translateX: segThumbTranslateX }],
-                    },
-                  ]}
-                />
-              ) : null}
-              {SETTINGS_CABINS.map((tab) => {
-                const active = activeCabin === tab.key;
-                const showUpdateDot = tab.key === 3 && hasAppUpdateAvailable;
-                return (
-                  <Pressable
-                    key={tab.key}
-                    onPress={() => handleSelectCabin(tab.key)}
-                    accessibilityRole="tab"
-                    accessibilityLabel={
-                      showUpdateDot ? `${tab.label}，有新版本可更新` : tab.label
-                    }
-                    accessibilityState={{ selected: active }}
-                    style={styles.segBtn}
-                  >
-                    <View style={styles.segLabelWrap}>
+          {/* 窄屏：顶部 4 舱弹性分段控制器；宽屏（>=840px）：AntD / M3 左侧分类导航 + 右侧内容面板 */}
+          {!isWide ? (
+            <View style={styles.segWrap}>
+              <View
+                style={styles.segBar}
+                onLayout={(e) => {
+                  const w = e.nativeEvent.layout.width;
+                  if (Math.abs(w - segTrackWidth) > 0.5) {
+                    setSegTrackWidth(w);
+                  }
+                }}
+              >
+                {segThumbWidth > 0 ? (
+                  <Animated.View
+                    pointerEvents="none"
+                    style={[
+                      styles.segThumb,
+                      {
+                        width: segThumbWidth,
+                        transform: [{ translateX: segThumbTranslateX }],
+                      },
+                    ]}
+                  />
+                ) : null}
+                {SETTINGS_CABINS.map((tab) => {
+                  const active = activeCabin === tab.key;
+                  const showUpdateDot = tab.key === 3 && hasAppUpdateAvailable;
+                  return (
+                    <Pressable
+                      key={tab.key}
+                      onPress={() => handleSelectCabin(tab.key)}
+                      accessibilityRole="tab"
+                      accessibilityLabel={
+                        showUpdateDot ? `${tab.label}，有新版本可更新` : tab.label
+                      }
+                      accessibilityState={{ selected: active }}
+                      style={styles.segBtn}
+                    >
+                      <View style={styles.segLabelWrap}>
+                        <Text
+                          style={[
+                            styles.segBtnText,
+                            active && styles.segBtnTextActive,
+                          ]}
+                        >
+                          {tab.label}
+                        </Text>
+                        {showUpdateDot ? <View style={styles.segUpdateDot} /> : null}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
+
+          <View
+            style={[
+              styles.settingsBodyWrap,
+              isWide && [
+                styles.settingsBodyWide,
+                { paddingHorizontal: horizontalPadding },
+              ],
+            ]}
+          >
+            {isWide ? (
+              <View style={styles.wideSidebar} accessibilityRole="tablist">
+                <Text style={styles.wideSidebarKicker}>配置分类</Text>
+                {SETTINGS_CABINS.map((tab) => {
+                  const active = activeCabin === tab.key;
+                  const showUpdateDot = tab.key === 3 && hasAppUpdateAvailable;
+                  return (
+                    <Pressable
+                      key={tab.key}
+                      onPress={() => handleSelectCabin(tab.key)}
+                      accessibilityRole="tab"
+                      accessibilityLabel={
+                        showUpdateDot ? `${tab.label}，有新版本可更新` : tab.label
+                      }
+                      accessibilityState={{ selected: active }}
+                      style={({ pressed }) => [
+                        styles.wideSidebarItem,
+                        active && styles.wideSidebarItemActive,
+                        pressed && { opacity: 0.85 },
+                      ]}
+                    >
+                      <View style={styles.wideSidebarItemHead}>
+                        <Text
+                          style={[
+                            styles.wideSidebarItemLabel,
+                            active && styles.wideSidebarItemLabelActive,
+                          ]}
+                        >
+                          {tab.label}
+                        </Text>
+                        {showUpdateDot ? (
+                          <View style={styles.wideSidebarUpdateDot} />
+                        ) : null}
+                      </View>
                       <Text
                         style={[
-                          styles.segBtnText,
-                          active && styles.segBtnTextActive,
+                          styles.wideSidebarItemHint,
+                          active && styles.wideSidebarItemHintActive,
                         ]}
+                        numberOfLines={1}
                       >
-                        {tab.label}
+                        {tab.hint}
                       </Text>
-                      {showUpdateDot ? <View style={styles.segUpdateDot} /> : null}
-                    </View>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
 
-          {/* 当前激活舱位滚动区 */}
-          <ScrollView
-            ref={cabinScrollRef}
-            style={styles.cabinScroll}
-            contentContainerStyle={styles.cabinScrollContent}
-            showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            {...(Platform.OS === 'web'
-              ? ({ dataSet: { 'settings-scroll': '1' } } as Record<
-                  string,
-                  unknown
-                >)
-              : {})}
-          >
-            <Animated.View
-              style={{
-                opacity: cabinOpacity,
-                transform: [{ translateY: cabinTranslateY }],
-              }}
+            {/* 当前激活舱位滚动区 */}
+            <ScrollView
+              ref={cabinScrollRef}
+              style={styles.cabinScroll}
+              contentContainerStyle={[
+                styles.cabinScrollContent,
+                isWide && styles.cabinScrollContentWide,
+              ]}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              {...(Platform.OS === 'web'
+                ? ({ dataSet: { 'settings-scroll': '1' } } as Record<
+                    string,
+                    unknown
+                  >)
+                : {})}
             >
-              {activeCabin === 0
-                ? renderVoiceCabin()
-                : activeCabin === 1
-                  ? renderModelCabin()
-                  : activeCabin === 2
-                    ? renderBookSourceCabin()
-                    : renderBackupCabin()}
-            </Animated.View>
-          </ScrollView>
+              <Animated.View
+                style={{
+                  opacity: cabinOpacity,
+                  transform: [{ translateY: cabinTranslateY }],
+                }}
+              >
+                {activeCabin === 0
+                  ? renderVoiceCabin()
+                  : activeCabin === 1
+                    ? renderModelCabin()
+                    : activeCabin === 2
+                      ? renderBookSourceCabin()
+                      : renderBackupCabin()}
+              </Animated.View>
+            </ScrollView>
+          </View>
         </SafeAreaView>
       </Animated.View>
 
@@ -5307,32 +5375,104 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   safeRoot: {
-    flex: 1, width: '100%', maxWidth: 750, alignSelf: 'center',
+    flex: 1,
+    width: '100%',
+    maxWidth: 768,
+    alignSelf: 'center',
   },
-  framedWebTopInset: {
-    paddingTop: 38,
+  safeRootWide: {
+    maxWidth: 1200,
   },
-  actionLink: { flex:1, minHeight:40, justifyContent:'center', alignItems:'center' },
-  actionText: { color: PINE_GREEN, fontSize:13, fontWeight:'700' },
-  topBar: {
-    height: 48,
-    paddingHorizontal: 14,
+  settingsBodyWrap: {
+    flex: 1,
+    minHeight: 0,
+  },
+  settingsBodyWide: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 24,
+    paddingTop: 8,
+  },
+  wideSidebar: {
+    width: 232,
+    flexShrink: 0,
+    backgroundColor: 'rgba(255, 255, 255, 0.76)',
+    borderRadius: 20,
+    borderWidth: 0.75,
+    borderColor: dawnPalette.hairline,
+    padding: 12,
+    gap: 6,
+  },
+  wideSidebarKicker: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: dawnPalette.subtle,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+  },
+  wideSidebarItem: {
+    minHeight: 48,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 14,
+    gap: 2,
+  },
+  wideSidebarItemActive: {
+    backgroundColor: PINE_SOFT,
+  },
+  wideSidebarItemHead: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
   },
+  wideSidebarItemLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: DAWN_INK,
+  },
+  wideSidebarItemLabelActive: {
+    color: PINE_GREEN,
+    fontWeight: '700',
+  },
+  wideSidebarItemHint: {
+    fontSize: 12,
+    color: dawnPalette.subtle,
+  },
+  wideSidebarItemHintActive: {
+    color: PINE_DARK,
+  },
+  wideSidebarUpdateDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: DAWN_ORANGE,
+  },
+  framedWebTopInset: {
+    paddingTop: 36,
+  },
+  actionLink: { flex:1, minHeight:44, justifyContent:'center', alignItems:'center' },
+  actionText: { color: PINE_GREEN, fontSize:13, fontWeight:'700' },
+  topBar: {
+    minHeight: 56,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
   topBarLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 9,
+    gap: 12,
     minWidth: 0,
     flex: 1,
   },
   circleBackBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: Platform.OS === 'android' ? '#FFFEFC' : 'rgba(255, 255, 255, 0.88)',
     borderWidth: 1,
     borderColor: 'rgba(31, 38, 34, 0.08)',
@@ -5354,15 +5494,15 @@ const styles = StyleSheet.create({
   topStatusPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 9,
+    gap: 6,
+    paddingHorizontal: 12,
     paddingVertical: 4,
     borderRadius: 999,
     borderWidth: 1,
   },
   topStatusPillPine: {
     backgroundColor: PINE_SOFT,
-    borderColor: 'rgba(30, 90, 67, 0.18)',
+    borderColor: 'rgba(25, 94, 71, 0.18)',
   },
   topStatusPillMuted: {
     backgroundColor: 'rgba(31, 38, 34, 0.06)',
@@ -5374,7 +5514,7 @@ const styles = StyleSheet.create({
     borderRadius: 3,
   },
   topStatusText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
   },
   topStatusTextPine: {
@@ -5386,8 +5526,8 @@ const styles = StyleSheet.create({
 
   /* 8B 四舱弹性分段滑块 */
   segWrap: {
-    paddingHorizontal: 14,
-    paddingTop: 2,
+    paddingHorizontal: 16,
+    paddingTop: 4,
     paddingBottom: 8,
   },
   segBar: {
@@ -5395,14 +5535,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     backgroundColor: 'rgba(31, 38, 34, 0.06)',
     borderRadius: 14,
-    padding: 3,
+    padding: 4,
   },
   segThumb: {
     position: 'absolute',
-    top: 3,
-    bottom: 3,
-    left: 3,
-    borderRadius: 11,
+    top: 4,
+    bottom: 4,
+    left: 4,
+    borderRadius: 10,
     backgroundColor: '#FFFFFF',
     shadowColor: '#1F2622',
     shadowOpacity: 0.1,
@@ -5412,7 +5552,8 @@ const styles = StyleSheet.create({
   },
   segBtn: {
     flex: 1,
-    paddingVertical: 7,
+    minHeight: 36,
+    paddingVertical: 8,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -5420,7 +5561,7 @@ const styles = StyleSheet.create({
     zIndex: 1,
   },
   segBtnText: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
     color: '#838C86',
   },
@@ -5435,7 +5576,7 @@ const styles = StyleSheet.create({
   segUpdateDot: {
     position: 'absolute',
     top: -2,
-    right: -7,
+    right: -8,
     width: 6,
     height: 6,
     borderRadius: 3,
@@ -5446,24 +5587,29 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   cabinScrollContent: {
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
     paddingTop: 4,
-    paddingBottom: 30,
+    paddingBottom: 32,
+  },
+  cabinScrollContentWide: {
+    paddingHorizontal: 0,
+    paddingTop: 0,
+    paddingBottom: 40,
   },
   cabinStack: {
-    gap: 14,
+    gap: 16,
   },
 
   /* 丝绸卡片 */
   silkCard: {
     backgroundColor: Platform.OS === 'android' ? '#FFFEFC' : 'rgba(255, 255, 255, 0.88)',
-    borderWidth: 1,
-    borderColor: 'rgba(31, 38, 34, 0.07)',
-    borderRadius: 22,
+    borderWidth: 0.75,
+    borderColor: 'rgba(31, 38, 34, 0.06)',
+    borderRadius: 20,
     padding: 16,
-    gap: 14,
+    gap: 16,
     shadowColor: '#262E28',
-    shadowOpacity: 0.05,
+    shadowOpacity: 0.045,
     shadowRadius: 18,
     shadowOffset: { width: 0, height: 6 },
     elevation: 2,
@@ -5568,46 +5714,46 @@ const styles = StyleSheet.create({
   },
   /* 表单控件 */
   formField: {
-    gap: 5,
+    gap: 8,
   },
   fieldLabelRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 6,
+    gap: 8,
   },
   keyLabelRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 6,
+    gap: 8,
     flexWrap: 'wrap',
   },
   formLabel: {
-    fontSize: 11.5,
+    fontSize: 12.5,
     fontWeight: '700',
     color: '#4E5852',
   },
   fieldHintPine: {
-    fontSize: 10.5,
+    fontSize: 12,
     fontWeight: '600',
     color: PINE_GREEN,
   },
   fieldHintMuted: {
-    fontSize: 10.5,
-    color: '#838C86',
+    fontSize: 12,
+    color: '#6E7771',
   },
   modelBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
+    gap: 12,
     backgroundColor: '#F7F4EE',
     borderWidth: 1,
     borderColor: 'rgba(31, 38, 34, 0.08)',
     borderRadius: 12,
-    paddingHorizontal: 11,
-    paddingVertical: 9,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
   },
   modelBarCopy: {
     flex: 1,
@@ -5615,29 +5761,30 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   modelBarLabel: {
-    fontSize: 10.5,
+    fontSize: 12,
     fontWeight: '600',
-    color: '#737D77',
+    color: '#636D67',
   },
   modelBarValue: {
     fontFamily: DAWN_MONO_FONT,
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '700',
     color: DAWN_INK,
   },
   modelFetchChip: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 32,
     gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: 999,
     backgroundColor: PINE_SOFT,
     borderWidth: 1,
-    borderColor: 'rgba(30, 90, 67, 0.16)',
+    borderColor: 'rgba(25, 94, 71, 0.16)',
   },
   modelFetchChipText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '700',
     color: PINE_GREEN,
   },
@@ -5646,33 +5793,35 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(31, 38, 34, 0.11)',
     backgroundColor: '#FAF8F4',
     borderRadius: 12,
-    paddingHorizontal: 11,
-    paddingVertical: 9,
-    fontSize: 12.5,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13.5,
     color: DAWN_INK,
   },
   monoInput: {
     fontFamily: DAWN_MONO_FONT,
-    fontSize: 11.5,
+    fontSize: 12.5,
   },
   keyInputRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
   },
   keyInputFlex: {
     flex: 1,
   },
   toggleKeyBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 9,
-    borderRadius: 11,
+    minHeight: 40,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    justifyContent: 'center',
+    borderRadius: 12,
     backgroundColor: 'rgba(31, 38, 34, 0.06)',
     borderWidth: 1,
     borderColor: 'rgba(31, 38, 34, 0.08)',
   },
   toggleKeyText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
     color: '#46504A',
   },
@@ -5692,9 +5841,10 @@ const styles = StyleSheet.create({
   },
   pineBtn: {
     backgroundColor: PINE_GREEN,
-    borderRadius: 13,
-    paddingVertical: 10,
-    paddingHorizontal: 13,
+    minHeight: 44,
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: PINE_DARK,
@@ -5705,14 +5855,15 @@ const styles = StyleSheet.create({
   },
   pineBtnText: {
     color: '#FFFFFF',
-    fontSize: 12.5,
+    fontSize: 13.5,
     fontWeight: '700',
   },
   dawnBtn: {
     backgroundColor: DAWN_ORANGE,
-    borderRadius: 13,
-    paddingVertical: 10,
-    paddingHorizontal: 13,
+    minHeight: 44,
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: DAWN_DEEP,
@@ -5723,31 +5874,33 @@ const styles = StyleSheet.create({
   },
   dawnBtnText: {
     color: '#FFFFFF',
-    fontSize: 12.5,
+    fontSize: 13.5,
     fontWeight: '700',
   },
   silkBtn: {
     backgroundColor: '#F5F1E9',
+    minHeight: 44,
     borderWidth: 1,
     borderColor: 'rgba(31, 38, 34, 0.09)',
-    borderRadius: 13,
-    paddingVertical: 10,
-    paddingHorizontal: 13,
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },
   silkBtnText: {
     color: DAWN_INK,
-    fontSize: 12.5,
+    fontSize: 13.5,
     fontWeight: '700',
   },
   dangerBtn: {
     backgroundColor: '#FCECEB',
+    minHeight: 44,
     borderWidth: 1,
     borderColor: 'rgba(194, 65, 59, 0.22)',
-    borderRadius: 13,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },

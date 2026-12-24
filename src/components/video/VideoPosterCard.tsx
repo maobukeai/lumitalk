@@ -13,6 +13,10 @@ import {
 import Svg, { Circle, Line, Path, Rect } from 'react-native-svg';
 import { resolveComicImageUrlForWeb } from '../reader/comicManifest';
 import { useCoverTransition } from '../useCoverTransition';
+import { tryLoadNativeFqapi } from '../../platform/nativeFqapi';
+import { isTauriDesktop } from '../../platform/desktopRuntime';
+
+const HUANGGUO_COVER_HOST_RE = /^https:\/\/(?:[^/]+\.)?hfdqcn\.cn\//i;
 
 const INK_GREEN = '#195E47';
 const INK_GREEN_SOFT = '#E8F4EF';
@@ -241,15 +245,36 @@ function VideoPosterCoverImpl({
   const resolvedHeight = height ?? Math.round(width * 1.5);
   const rawUri = posterUrl?.trim() ?? '';
   const [proxyFallback, setProxyFallback] = useState(false);
+  const [decryptedNativeUri, setDecryptedNativeUri] = useState<string | null>(null);
+  const needsNativeHuangguoDecrypt =
+    (Platform.OS === 'android' || isTauriDesktop()) && HUANGGUO_COVER_HOST_RE.test(rawUri);
 
   useEffect(() => {
     setProxyFallback(false);
-  }, [rawUri]);
+    setDecryptedNativeUri(null);
+    if (!needsNativeHuangguoDecrypt) return;
+    const native = tryLoadNativeFqapi();
+    if (!native || typeof native.decryptHuangguoCover !== 'function') return;
+    let cancelled = false;
+    void native
+      .decryptHuangguoCover(rawUri)
+      .then((localUri) => {
+        if (!cancelled && localUri) setDecryptedNativeUri(localUri);
+      })
+      .catch(() => {
+        // 失败保持占位海报，不崩溃
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [rawUri, needsNativeHuangguoDecrypt]);
 
   const normalizedUri =
     Platform.OS === 'web'
       ? resolveComicImageUrlForWeb(rawUri, { forceProxy: proxyFallback })
-      : rawUri;
+      : needsNativeHuangguoDecrypt
+        ? (decryptedNativeUri ?? '')
+        : rawUri;
 
   const { imageLoaded, imageFailed, imageOpacity, onLoad, onError } =
     useCoverTransition(normalizedUri);

@@ -1,5 +1,27 @@
 # 晴语版本记录
 
+## 5.12.0
+
+2026-12-24 发布。Android 包名为 `com.lumitalk.app`，版本码为 `51200`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。
+
+### 新增 Windows 桌面端（Tauri 2.0）
+
+- **独立 Windows 安装包（NSIS `x64`）**：基于 Tauri 2.0 + WebView2 构建，无边框自绘窗口控制栏（`DesktopWindowControls`：拖拽/最小化/最大化/关闭），最小化或失焦 15 秒自动降低内存占用。
+- **内置跨源代理与安全存储**：注册 `qingyu-proxy://` 与 `qingyu-media://` 自定义协议解决桌面端封面/书源/媒体跨域问题；密钥与凭据接入 Windows 系统凭据库（`keyring`）；启用严格内容安全策略（CSP），禁止外部脚本与内联脚本。
+- **内嵌短剧引擎**：桌面端与 Android 同步内嵌 `fqapi_core` 只读公开目录与媒体流能力（禁用账号路由），支持本地缓存上限自动清理与封面解密。
+- **桌面端交互与排版适配**：补充 `desktopRuntime` 平台检测、宽屏 `ScreenShell` 布局适配与 `expo-router` Web 异步分包（`asyncRoutes: { web: true }`）。
+
+### Android App 与多端同步更新
+
+- **Android 内嵌短剧引擎模块**：新增原生模块 `modules/qingyu-fqapi`（包含 `arm64-v8a`、`armeabi-v7a`、`x86`、`x86_64` 四架构 `libfqapi_embedded.so`，全部通过 16 KiB ELF 对齐校验），与桌面端一致支持短剧目录、流解密与封面缓存。
+- **播放器、漫画与书城体验优化**：
+  - 优化视频预加载与代理转发、短剧播放页与详情页交互、漫画/视频海报卡片及布局规范（附 `designLayoutStandards` 与 `videoPrefetchAndProxy` 单测）；
+  - 完善书源客户端、远程 EPUB 封面提取、漫画预览/阅读器与 `macCmsClient` 兼容性。
+- **工程体检与安全加固**：
+  - `crypto-js` 升至 `4.2.0`，通过 `overrides` 将 `domutils` 升至 `4.1.2`（`npm audit` **0 漏洞**）；
+  - Expo SDK 58 补丁对齐（`expo-doctor` **20/20** 通过）；
+  - 将开发代理拆分为 `scripts/metro-dev-proxy.js`，输入校验与 PCM 静音裁剪从 `useAppStore.ts` 拆分为独立模块。
+
 ## 5.11.0
 
 2026-12-24 发布。Android 包名为 `com.lumitalk.app`，版本码为 `51100`。
@@ -21,6 +43,13 @@
   - 新增 OpenAI 语音接入设置、发音跟读反馈与 Android 实时语音连通性检查能力（可选配置，默认保留既有隐私与本机隔离边界）。
 - **源市场质量标注与稳定性**：
   - 调整部分书源「优质」标识并修正 `ESJ Zone` 描述避免误命中 `18+` 搜索；同步更新源市场全套校验单测。
+- **工程体检与安全加固**：
+  - `crypto-js` 升级到 4.2.0（修复 4.1.x 严重漏洞），`@types/crypto-js` 移入 devDependencies；
+  - 通过 `overrides` 把 `react-native-svg → css-select` 内部的 `domutils` 升至 4.1.2，`npm audit` 归零，并新增依赖覆盖守护单测；
+  - Expo SDK 58 补丁版本对齐（`expo-doctor` 20/20 通过）；
+  - 桌面端 Tauri 启用内容安全策略（CSP），禁止加载外部脚本与内联脚本；
+  - 开发代理中间件从 `metro.config.js` 拆到 `scripts/metro-dev-proxy.js`，输入校验与 PCM 静音裁剪从 `useAppStore.ts` 拆为独立模块；
+  - `.gitignore` 补充 Tauri `target/`、`gen/schemas/` 与 `.workbuddy/`。
 
 ## 5.10.1
 

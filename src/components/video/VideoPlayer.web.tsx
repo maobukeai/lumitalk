@@ -6,11 +6,17 @@ import { classifyVideoDimensions, HD_QUALITY_ERROR, selectHdHlsLevels } from '..
 import type { VideoFrameResolution, VideoPlayerProps } from './videoPlayerTypes';
 import {
   buildHlsTuningConfig,
+  buildLocalStreamProxyUrl,
+  canProxyStreamOnLocalWeb,
+  forgetProxyPreferredHost,
   MAX_HLS_MEDIA_RECOVERIES,
   MAX_HLS_NETWORK_RECOVERIES,
   NEXT_EPISODE_PREFETCH_RATIO,
   preconnectStreamOrigin,
   prefetchNextEpisodeManifest,
+  rememberProxyPreferredHost,
+  resolveWebPrefetchUrl,
+  shouldPreferProxyForUrl,
   shouldShowAmbientPoster,
 } from './videoPlaybackTuning';
 
@@ -33,64 +39,6 @@ const OUTRO_COUNTDOWN_START_SEC = 3;
 
 function isHlsStream(url: string, type: 'hls' | 'progressive'): boolean {
   return type === 'hls' || /\.m3u8(?:\?|$)/i.test(url);
-}
-
-function isLocalhostWeb(): boolean {
-  if (typeof window === 'undefined' || !window.location?.origin) return false;
-  if (typeof __DEV__ === 'boolean' && !__DEV__) return false;
-  return /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(window.location.origin);
-}
-
-function canProxyOnLocalhost(rawUrl: string): boolean {
-  if (!isLocalhostWeb()) return false;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:') return false;
-    if (parsed.pathname === '/__dev_opds_proxy') return false;
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// 记忆本会话内确认「直连被 CORS / ORB / 防盗链拦截、经本地代理可播」的域名，
-// 同一剧源后续剧集直接走代理秒开，避免重复等待失败重试。
-const proxyPreferredHosts = new Set<string>();
-const MAX_PROXY_PREFERRED_HOSTS = 100;
-
-function getStreamHostname(rawUrl: string): string | null {
-  try {
-    return new URL(rawUrl).hostname.toLowerCase() || null;
-  } catch {
-    return null;
-  }
-}
-
-function shouldPreferProxyForUrl(rawUrl: string): boolean {
-  const host = getStreamHostname(rawUrl);
-  return host !== null && proxyPreferredHosts.has(host);
-}
-
-function rememberProxyPreferredHost(rawUrl: string): void {
-  const host = getStreamHostname(rawUrl);
-  if (!host) return;
-  if (proxyPreferredHosts.size >= MAX_PROXY_PREFERRED_HOSTS && !proxyPreferredHosts.has(host)) {
-    const oldest = proxyPreferredHosts.values().next().value;
-    if (oldest) proxyPreferredHosts.delete(oldest);
-  }
-  proxyPreferredHosts.add(host);
-}
-
-function forgetProxyPreferredHost(rawUrl: string): void {
-  const host = getStreamHostname(rawUrl);
-  if (host) proxyPreferredHosts.delete(host);
-}
-
-function buildLocalProxyUrl(rawUrl: string, rewriteHls: boolean): string {
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  return `${origin}/__dev_opds_proxy?url=${encodeURIComponent(rawUrl)}${
-    rewriteHls ? '&rewrite=hls' : ''
-  }`;
 }
 
 function normalizeRate(rate?: number): number {
@@ -166,7 +114,7 @@ function WebPlaybackSession({
   hasAlternateLines = false,
 }: VideoPlayerProps) {
   const isHls = isHlsStream(mediaUrl, type);
-  const canProxy = canProxyOnLocalhost(mediaUrl);
+  const canProxy = canProxyStreamOnLocalWeb(mediaUrl);
   const videoRef = useRef<VideoElement | null>(null);
   const stageRef = useRef<HTMLElement | null>(null);
 
@@ -352,7 +300,7 @@ function WebPlaybackSession({
     onProgressRef.current?.(rawPos, safeDur);
   }, []);
 
-  const activeUrl = useProxy && canProxy ? buildLocalProxyUrl(mediaUrl, isHls) : mediaUrl;
+  const activeUrl = useProxy && canProxy ? buildLocalStreamProxyUrl(mediaUrl, isHls) : mediaUrl;
   const useAnonymousCors = useProxy || usingHlsJs;
   const ready = status === 'ready';
   const showAmbientPoster = shouldShowAmbientPoster({ posterUrl, ready, resolution });
@@ -563,7 +511,8 @@ function WebPlaybackSession({
         current / duration >= NEXT_EPISODE_PREFETCH_RATIO
       ) {
         hasPrefetchedNextRef.current = true;
-        prefetchNextEpisodeManifest(nextEpisodeUrlRef.current);
+        const nextForPrefetch = resolveWebPrefetchUrl(nextEpisodeUrlRef.current, useProxy);
+        prefetchNextEpisodeManifest(nextForPrefetch);
       }
 
       if (

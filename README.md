@@ -4,9 +4,11 @@
 
 读完一段书，试试把它讲给别人听。晴语把阅读、逐句跟读和实时语音对话放在一起，适合准备自我介绍、工作汇报、面试和日常沟通。作者：**猫步可爱**。
 
-[GitHub 仓库](https://github.com/maobukeai/lumitalk) · [下载 Android 安装包](https://github.com/maobukeai/lumitalk/releases/latest) · [导入自己的书源](tools/book-source/README.md) · [隐私政策](PRIVACY.md) · [构建与验签](RELEASE.md)
+[GitHub 仓库](https://github.com/maobukeai/lumitalk) · [下载安装包（Android / Windows）](https://github.com/maobukeai/lumitalk/releases/latest) · [导入自己的书源](tools/book-source/README.md) · [隐私政策](PRIVACY.md) · [构建与验签](RELEASE.md)
 
-**Android 下载**　支持 64 位 ARM 的手机推荐选文件名带 `arm64-v8a` 的标准版，下载更小。不确定处理器架构、使用 32 位系统或在 x86 模拟器上安装时，选 `universal` 兼容版。两个版本功能相同。应用内更新默认使用兼容版。
+**安装包下载**
+- **Android**：64 位 ARM 手机推荐选文件名带 `arm64-v8a` 的标准版（体积更小，应用内更新优先匹配）；不确定架构、32 位系统或 x86 模拟器选 `universal` 兼容版。两个版本功能相同。
+- **Windows 桌面端**：下载 `LumiTalk-*-windows-x64-setup.exe` 安装运行（基于 Tauri 2.0 + WebView2，支持系统凭据库安全存储与跨源媒体代理）。
 
 <p>
   <img src="docs/screenshots/home.png" width="23%" alt="对话首页，可选书、练习方式和音色">

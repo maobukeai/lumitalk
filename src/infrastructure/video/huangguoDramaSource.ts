@@ -31,6 +31,7 @@ const HUANGGUO_CATEGORIES: readonly MacCmsCategory[] = [
 const DEFAULT_PAGE_SIZE = 20;
 const REQUEST_TIMEOUT_MS = 12_000;
 const playbackUrlCache = new Map<string, { url: string; expiresAt: number }>();
+const inflightPlaybackMap = new Map<string, Promise<string>>();
 const PLAYBACK_CACHE_TTL_MS = 10 * 60 * 1000;
 
 export function isHuangguoCatalogUrl(rawUrl: string): boolean {
@@ -228,6 +229,16 @@ export async function fetchHuangguoCatalog(params: MacCmsCatalogParams): Promise
   };
 }
 
+export function peekResolvedHuangguoPlaybackUrl(placeholderUrl: string): string | null {
+  const parsed = parseHuangguoPlaybackPlaceholder(placeholderUrl);
+  if (!parsed) return null;
+  const cacheKey = `${parsed.videoId}:${parsed.epNum}`;
+  const cached = playbackUrlCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.url;
+  if (cached) playbackUrlCache.delete(cacheKey);
+  return null;
+}
+
 export async function resolveHuangguoPlaybackUrl(
   placeholderUrl: string,
   options?: {
@@ -238,34 +249,52 @@ export async function resolveHuangguoPlaybackUrl(
   const parsed = parseHuangguoPlaybackPlaceholder(placeholderUrl);
   if (!parsed) return placeholderUrl;
 
+  const useCache = !options?.fetchImpl;
   const cacheKey = `${parsed.videoId}:${parsed.epNum}`;
   const cached = playbackUrlCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.url;
   }
-
-  const targetUrl = `${HUANGGUO_ORIGIN}/api/videos/${parsed.videoId}/episodes/${parsed.epNum}/playback`;
-  const payload = await fetchHuangguoJson(targetUrl, {
-    method: 'POST',
-    body: '{}',
-    signal: options?.signal,
-    fetchImpl: options?.fetchImpl,
-  });
-  const data = asRecord(payload.data);
-  const streams = asRecord(data?.streams);
-  const mainUrl = typeof streams?.main === 'string' && streams.main.trim().startsWith('https://')
-    ? streams.main.trim()
-    : '';
-  if (!mainUrl) {
-    throw new Error('黄果短剧未返回有效的播放地址，请稍后重试。');
+  if (useCache) {
+    const inflight = inflightPlaybackMap.get(cacheKey);
+    if (inflight) return inflight;
   }
-  playbackUrlCache.set(cacheKey, {
-    url: mainUrl,
-    expiresAt: Date.now() + PLAYBACK_CACHE_TTL_MS,
-  });
-  return mainUrl;
+
+  const task = (async () => {
+    const targetUrl = `${HUANGGUO_ORIGIN}/api/videos/${parsed.videoId}/episodes/${parsed.epNum}/playback`;
+    const payload = await fetchHuangguoJson(targetUrl, {
+      method: 'POST',
+      body: '{}',
+      signal: options?.signal,
+      fetchImpl: options?.fetchImpl,
+    });
+    const data = asRecord(payload.data);
+    const streams = asRecord(data?.streams);
+    const mainUrl = typeof streams?.main === 'string' && streams.main.trim().startsWith('https://')
+      ? streams.main.trim()
+      : '';
+    if (!mainUrl) {
+      throw new Error('黄果短剧未返回有效的播放地址，请稍后重试。');
+    }
+    playbackUrlCache.set(cacheKey, {
+      url: mainUrl,
+      expiresAt: Date.now() + PLAYBACK_CACHE_TTL_MS,
+    });
+    return mainUrl;
+  })();
+
+  if (useCache) {
+    inflightPlaybackMap.set(cacheKey, task);
+    void task.finally(() => {
+      if (inflightPlaybackMap.get(cacheKey) === task) {
+        inflightPlaybackMap.delete(cacheKey);
+      }
+    });
+  }
+  return task;
 }
 
 export function clearHuangguoPlaybackCache(): void {
   playbackUrlCache.clear();
+  inflightPlaybackMap.clear();
 }

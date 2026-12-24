@@ -24,6 +24,7 @@ import type {
   EndpointConfigStore,
   SecretStore,
 } from '../../ports/secretStore';
+import { invokeDesktop, isTauriDesktop } from '../../platform/desktopRuntime';
 
 // ---------------------------------------------------------------------------
 // 1. expo-secure-store 结构化适配与安全键名编码
@@ -325,7 +326,47 @@ export class WebSessionSecretStore implements SecretStore {
   }
 }
 
+/**
+ * Tauri 2.0 桌面端安全凭证存储：通过 Rust 主进程接入 Windows 凭据管理器（keyring），
+ * API Key 绝不写入 localStorage / sessionStorage / IndexedDB / 日志。
+ */
+export class TauriKeyringSecretStore implements SecretStore {
+  async getApiKey(endpointId: string): Promise<string | null> {
+    const cleanId = assertValidEndpointId(endpointId);
+    const val = await invokeDesktop<string | null>('secret_get', {
+      endpointId: cleanId,
+    });
+    return typeof val === 'string' && val.length > 0 ? val : null;
+  }
+
+  async setApiKey(endpointId: string, apiKey: string): Promise<void> {
+    const cleanId = assertValidEndpointId(endpointId);
+    const cleanKey = assertValidApiKey(apiKey);
+    await invokeDesktop<void>('secret_set', {
+      endpointId: cleanId,
+      apiKey: cleanKey,
+    });
+  }
+
+  async deleteApiKey(endpointId: string): Promise<void> {
+    const cleanId = assertValidEndpointId(endpointId);
+    await invokeDesktop<void>('secret_delete', { endpointId: cleanId });
+  }
+
+  async hasApiKey(endpointId: string): Promise<boolean> {
+    const cleanId = assertValidEndpointId(endpointId);
+    return invokeDesktop<boolean>('secret_has', { endpointId: cleanId });
+  }
+
+  async clearAll(): Promise<void> {
+    await invokeDesktop<void>('secret_clear_all');
+  }
+}
+
 export function createWebDefaultSecretStore(): SecretStore {
+  if (isTauriDesktop()) {
+    return new TauriKeyringSecretStore();
+  }
   const backend = getWebSecretBackend();
   return backend ? new WebSessionSecretStore({ storage: backend }) : new MemorySecretStore();
 }

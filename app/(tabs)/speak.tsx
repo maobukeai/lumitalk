@@ -123,7 +123,7 @@ import {
   type TurnGroundingCitation,
   type VoiceBookScope,
 } from '../../src/state/useAppStore';
-import { colors, radius, typography } from '../../src/theme/tokens';
+import { colors, dawnPalette, radius, resolveTouchHitSlop, typography } from '../../src/theme/tokens';
 
 type SpeakChannel = 'voice' | 'text';
 type QuietCoachTab = 'roleplay' | 'advisor';
@@ -131,16 +131,16 @@ type OnlineReviewPreviewData = Awaited<
   ReturnType<AppStoreState['getVoiceOnlineReviewPreview']>
 >;
 
-// 1A 朝霞书语 · Dawn Mist 局部视觉常量（不改动全局 src/theme/tokens.ts）
-const DAWN_BG = '#FAF8F4';
-const DAWN_INK = '#1B211E';
-const DAWN_MUTED = '#5C6661';
+// 1A 朝霞书语 · Dawn Mist 视觉常量（引用统一 dawnPalette）
+const DAWN_BG = dawnPalette.canvas;
+const DAWN_INK = dawnPalette.ink;
+const DAWN_MUTED = dawnPalette.muted;
 const DAWN_SERIF =
   Platform.OS === 'web' ? 'serif' : typography.fontFamily.serif;
-const SILK_GLASS_BG = Platform.OS === 'android' ? '#FFFEFC' : 'rgba(255, 255, 255, 0.85)';
+const SILK_GLASS_BG = Platform.OS === 'android' ? dawnPalette.surfaceAndroid : dawnPalette.surfaceTranslucent;
 const SILK_GLASS_STRONG = 'rgba(255, 255, 255, 0.92)';
-const SILK_BORDER = 'rgba(25, 74, 59, 0.08)';
-const SILK_PILL_BORDER = 'rgba(25, 74, 59, 0.09)';
+const SILK_BORDER = dawnPalette.hairline;
+const SILK_PILL_BORDER = dawnPalette.hairline;
 
 const DAWN_WEB_STYLE_ID = 'lumitalk-dawn-serif-css';
 function ensureWebDawnTypographyCss(): void {
@@ -175,13 +175,13 @@ function hexToRgba(hex: string, alpha: number): string {
 }
 
 const PAPER_BG = DAWN_BG;
-const PINE_GREEN = '#195E47';
-const PINE_GREEN_SOFT = '#EAF4EE';
-const PINE_GREEN_BORDER = 'rgba(25, 94, 71, 0.22)';
-const WARM_ORANGE = '#EE7842';
-const WARM_ORANGE_SOFT = '#FFF2E6';
-const WARM_ORANGE_BORDER = 'rgba(238, 120, 66, 0.28)';
-const CARD_BORDER = 'rgba(25, 74, 59, 0.09)';
+const PINE_GREEN = dawnPalette.pine;
+const PINE_GREEN_SOFT = dawnPalette.pineSoft;
+const PINE_GREEN_BORDER = dawnPalette.pineBorder;
+const WARM_ORANGE = dawnPalette.warm;
+const WARM_ORANGE_SOFT = dawnPalette.warmSoft;
+const WARM_ORANGE_BORDER = dawnPalette.warmBorder;
+const CARD_BORDER = dawnPalette.hairline;
 
 interface SourceQuoteTarget {
   cardId: string;
@@ -695,6 +695,7 @@ function CoachFavoriteHeartButton({
   return (
     <Pressable
       onPress={onPress}
+      hitSlop={resolveTouchHitSlop(28)}
       accessibilityRole="button"
       accessibilityLabel={active ? '取消收藏该句' : '收藏该句'}
       style={({ pressed }) => [
@@ -3815,6 +3816,7 @@ export default function SpeakScreen(): React.JSX.Element {
               setBookPickerSelectedBookId(activeBook.id);
               setBookPickerOpen(true);
             }}
+            hitSlop={resolveTouchHitSlop(36)}
             accessibilityRole="button"
             accessibilityLabel={`选择《${activeBook.title}》章节`}
             style={({ pressed }) => [
@@ -3830,6 +3832,7 @@ export default function SpeakScreen(): React.JSX.Element {
             setBookPickerSelectedBookId(null);
             setBookPickerOpen(true);
           }}
+          hitSlop={resolveTouchHitSlop(36)}
           accessibilityRole="button"
           accessibilityLabel="换一本书"
           style={({ pressed }) => [
@@ -4468,6 +4471,7 @@ export default function SpeakScreen(): React.JSX.Element {
                       {replayAvailable && !hasRealAudio && msg.text.trim().length > 0 ? (
                         <Pressable
                           onPress={() => toggleSpeakCoachReply(audioKey, msg.text)}
+                          hitSlop={resolveTouchHitSlop(28)}
                           accessibilityRole="button"
                           accessibilityLabel={
                             isPlayingThis ? '停止朗读' : '本机朗读'
@@ -4864,6 +4868,7 @@ export default function SpeakScreen(): React.JSX.Element {
           <Pressable
             onPress={() => void handleSendVoiceText()}
             disabled={!canSendTextTurn}
+            hitSlop={resolveTouchHitSlop(32)}
             accessibilityRole="button"
             accessibilityLabel={askBookQuestionMode ? '查原文' : '发送'}
             style={({ pressed }) => [
@@ -7511,8 +7516,9 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   switchChapterBtn: {
-    height: 32,
-    paddingHorizontal: 10,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: radius.pill,
     backgroundColor: PINE_GREEN_SOFT,
     borderWidth: 1,
@@ -7529,8 +7535,9 @@ const styles = StyleSheet.create({
   switchBookBtn: {
     flexDirection: 'row',
     gap: 4,
-    height: 32,
-    paddingHorizontal: 10,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: radius.pill,
     backgroundColor: PINE_GREEN,
     alignItems: 'center',
@@ -8095,8 +8102,9 @@ const styles = StyleSheet.create({
     color: '#FAF8F4',
   },
   dlgPlayPill: {
-    height: 24,
-    paddingHorizontal: 8,
+    minHeight: 28,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
     borderRadius: radius.pill,
     backgroundColor: 'rgba(25, 40, 34, 0.06)',
     flexDirection: 'row',
@@ -8107,7 +8115,7 @@ const styles = StyleSheet.create({
     backgroundColor: PINE_GREEN,
   },
   dlgPlayPillText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '500',
     color: '#3B4540',
   },
@@ -8115,9 +8123,9 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   heartCircleBtn: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     backgroundColor: 'rgba(25, 40, 34, 0.06)',
     alignItems: 'center',
     justifyContent: 'center',
@@ -8618,9 +8626,10 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
   },
   dlgSendBtn: {
-    minWidth: 38,
-    height: 26,
-    paddingHorizontal: 11,
+    minWidth: 44,
+    minHeight: 32,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
     borderRadius: radius.pill,
     backgroundColor: '#EE743A',
     alignItems: 'center',
@@ -8884,19 +8893,19 @@ const styles = StyleSheet.create({
   },
   reviewPrimaryActions: {
     flexDirection: 'row',
-    gap: 10,
-    marginTop: 2,
+    gap: 12,
+    marginTop: 4,
   },
   reviewBtnPrimary: {
     flex: 1,
-    minHeight: 38,
+    minHeight: 44,
     borderRadius: radius.pill,
     backgroundColor: PINE_GREEN,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 14,
+    gap: 8,
+    paddingHorizontal: 16,
   },
   reviewBtnPrimaryText: {
     fontSize: 13,
@@ -8905,13 +8914,13 @@ const styles = StyleSheet.create({
   },
   reviewBtnSecondary: {
     flex: 1,
-    minHeight: 38,
+    minHeight: 44,
     borderRadius: radius.pill,
     backgroundColor: 'rgba(0, 0, 0, 0.05)',
     borderWidth: 0,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
   },
   reviewBtnSecondaryText: {
     fontSize: 13,

@@ -72,22 +72,22 @@ import {
   type BookPrivacyScope,
   type EnhancedBookShelfItem,
 } from '../../src/state/useAppStore';
-import { colors, radius, typography } from '../../src/theme/tokens';
+import { colors, dawnPalette, radius, resolveTouchHitSlop, typography } from '../../src/theme/tokens';
 
-// 3B1 墨韵书房 Pro（Study Gallery Pro）局部视觉常量（不改动全局 src/theme/tokens.ts）
-const PAPER_CANVAS = '#FAF8F4';
-const PAPER_SURFACE = Platform.OS === 'android' ? '#FFFEFC' : 'rgba(255, 255, 255, 0.86)';
-const PAPER_SURFACE_SOLID = '#FFFFFF';
-const INK_GREEN = '#195E47';
-const INK_GREEN_DARK = '#144B38';
-const INK_GREEN_SOFT = 'rgba(25, 94, 71, 0.08)';
-const INK_GREEN_SOFT_SOLID = '#E8F4EF';
-const WARM_ORANGE = '#EE7842';
-const WARM_ORANGE_SOFT = '#FFF2E6';
-const CARD_BORDER = 'rgba(25, 74, 59, 0.085)';
-const DAWN_INK = '#1B211E';
-const DAWN_MUTED = '#5C6661';
-const DAWN_SUBTLE = '#66706A';
+// 3B1 墨韵书房 Pro（Study Gallery Pro）视觉常量（引用统一 dawnPalette）
+const PAPER_CANVAS = dawnPalette.canvas;
+const PAPER_SURFACE = Platform.OS === 'android' ? dawnPalette.surfaceAndroid : dawnPalette.surfaceTranslucent;
+const PAPER_SURFACE_SOLID = dawnPalette.surface;
+const INK_GREEN = dawnPalette.pine;
+const INK_GREEN_DARK = dawnPalette.pineDark;
+const INK_GREEN_SOFT = dawnPalette.pineSoftTint;
+const INK_GREEN_SOFT_SOLID = dawnPalette.pineSoft;
+const WARM_ORANGE = dawnPalette.warm;
+const WARM_ORANGE_SOFT = dawnPalette.warmSoft;
+const CARD_BORDER = dawnPalette.hairline;
+const DAWN_INK = dawnPalette.ink;
+const DAWN_MUTED = dawnPalette.muted;
+const DAWN_SUBTLE = dawnPalette.subtle;
 const DAWN_SERIF = Platform.OS === 'web' ? 'serif' : typography.fontFamily.serif;
 
 const DAWN_SERIF_WEB_ATTR =
@@ -2674,6 +2674,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                       return !prev;
                     });
                   }}
+                  hitSlop={resolveTouchHitSlop(36)}
                   accessibilityRole="button"
                   accessibilityState={{ selected: shelfManageMode }}
                   accessibilityLabel={
@@ -2701,6 +2702,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
               {!(mainTab === 'shelf' && isCompletelyEmptyShelf) ? (
                 <Pressable
                   onPress={handleOpenImportModal}
+                  hitSlop={resolveTouchHitSlop(36)}
                   accessibilityRole="button"
                   accessibilityLabel="导入图书，支持 TXT、Markdown、DOCX、PDF、EPUB"
                   style={({ pressed }) => [
@@ -3771,7 +3773,7 @@ const styles = StyleSheet.create({
   },
   shellContent: {
     paddingTop: 4,
-    paddingBottom: 92,
+    paddingBottom: 96,
   },
   pressed: {
     opacity: 0.8,
@@ -3946,20 +3948,21 @@ const styles = StyleSheet.create({
     backgroundColor: INK_GREEN_SOFT,
   },
   bookCountPillText: {
-    fontSize: 10.5,
+    fontSize: 12,
     fontWeight: '600',
     color: INK_GREEN,
   },
   topBarActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
     flexShrink: 0,
   },
   headerManageBtn: {
-    height: 32,
-    paddingHorizontal: 10,
-    borderRadius: 16,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 18,
     backgroundColor: 'rgba(255,255,255,0.85)',
     borderWidth: 0.75,
     borderColor: CARD_BORDER,
@@ -3972,7 +3975,7 @@ const styles = StyleSheet.create({
     borderColor: WARM_ORANGE,
   },
   headerManageText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
     color: '#4A544F',
   },
@@ -3980,13 +3983,14 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   headerImportPrimaryBtn: {
-    height: 32,
+    minHeight: 36,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
     paddingHorizontal: 12,
-    borderRadius: 16,
+    paddingVertical: 6,
+    borderRadius: 18,
     backgroundColor: INK_GREEN,
     flexShrink: 0,
     ...(Platform.OS === 'web'
@@ -3994,7 +3998,7 @@ const styles = StyleSheet.create({
       : {}),
   },
   headerImportPrimaryText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '600',
     color: '#FFFFFF',
   },

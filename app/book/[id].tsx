@@ -125,7 +125,7 @@ import {
   type ReaderLineHeightPreset,
   type ReadingNoteItem,
 } from '../../src/state/useAppStore';
-import { radius, typography } from '../../src/theme/tokens';
+import { radius, resolveTouchHitSlop, typography } from '../../src/theme/tokens';
 
 interface FlatBookSection {
   card: KnowledgeItem;
@@ -973,15 +973,25 @@ export default function BookDetailScreen(): React.JSX.Element {
   const activeChapter = activeSection?.chapter ?? null;
   const activeGlobalIndex = activeSection?.globalIndex ?? 0;
 
-  // 在线网文阅读当前章时，后台静默预取下一章到内存缓存（不改 store，避免中途闪烁重载）
+  // 在线网文阅读当前章时，后台错峰静默预取后 2 章到内存缓存（不改 store，避免中途闪烁重载）
   useEffect(() => {
     if (!book || !webnovelDirectory || !activeChapter) return;
-    const nextIdx = activeChapter.chapterIndex + 1;
-    if (nextIdx > webnovelDirectory.totalChapters) return;
-    const timer = setTimeout(() => {
-      prefetchWebnovelChapter(book.id, nextIdx);
-    }, 350);
-    return () => clearTimeout(timer);
+    const next1 = activeChapter.chapterIndex + 1;
+    const next2 = activeChapter.chapterIndex + 2;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    if (next1 <= webnovelDirectory.totalChapters) {
+      timers.push(setTimeout(() => {
+        prefetchWebnovelChapter(book.id, next1);
+      }, 350));
+    }
+    if (next2 <= webnovelDirectory.totalChapters) {
+      timers.push(setTimeout(() => {
+        prefetchWebnovelChapter(book.id, next2);
+      }, 1100));
+    }
+    return () => {
+      timers.forEach((t) => clearTimeout(t));
+    };
   }, [book, webnovelDirectory, activeChapter, prefetchWebnovelChapter]);
 
   const nextUnloadedWebnovelChapter = useMemo(() => {
@@ -5498,6 +5508,7 @@ export default function BookDetailScreen(): React.JSX.Element {
               <Pressable
                 onPress={() => stepSearchHit(-1)}
                 disabled={activeBookSearch.hits.length <= 1}
+                hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
                 accessibilityLabel="上一处搜索结果"
                 style={({ pressed }) => [
@@ -5518,6 +5529,7 @@ export default function BookDetailScreen(): React.JSX.Element {
               <Pressable
                 onPress={() => stepSearchHit(1)}
                 disabled={activeBookSearch.hits.length <= 1}
+                hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
                 accessibilityLabel="下一处搜索结果"
                 style={({ pressed }) => [
@@ -5537,6 +5549,7 @@ export default function BookDetailScreen(): React.JSX.Element {
               </Pressable>
               <Pressable
                 onPress={() => setSearchHit(null)}
+                hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
                 accessibilityLabel="关闭查找条"
                 style={({ pressed }) => [
@@ -5584,6 +5597,7 @@ export default function BookDetailScreen(): React.JSX.Element {
                   setTypographyOpen(false);
                   setTocOpen(true);
                 }}
+                hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
                 accessibilityLabel="打开章节目录"
                 style={({ pressed }) => [
@@ -5609,6 +5623,7 @@ export default function BookDetailScreen(): React.JSX.Element {
                   setTypographyOpen(false);
                   handleToggleAudiobook();
                 }}
+                hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
                 accessibilityLabel={
                   audiobookOpen ? '关闭听书' : '朗读与跟读'
@@ -5650,6 +5665,7 @@ export default function BookDetailScreen(): React.JSX.Element {
                   }
                   setTypographyOpen((prev) => !prev);
                 }}
+                hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
                 accessibilityLabel="排版与纸色切换"
                 accessibilityState={{ expanded: typographyOpen }}
@@ -6953,10 +6969,11 @@ const styles = StyleSheet.create({
     position: 'relative',
     overflow: 'hidden',
     flex: 1,
-    height: 46,
+    minHeight: 48,
     borderRadius: radius.pill,
     borderWidth: 1,
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -6967,13 +6984,14 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
   dockToolBtn: {
-    height: 34,
-    paddingHorizontal: 11,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: radius.pill,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
+    gap: 6,
     zIndex: 1,
   },
   zAbove: {

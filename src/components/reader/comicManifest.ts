@@ -734,6 +734,36 @@ export function resolveMangaDexChapterPagesCached(params: {
   return raceWithAbortSignal(requestPromise, params.signal);
 }
 
+import { getLocalProxyOrigin } from '../../platform/desktopRuntime';
+
+/**
+ * 为易受防盗链 Referer 限制的第三方漫画 / 封面图床返回原生端 `<Image>` / `fetch` 请求头。
+ * 保持与 `scripts/metro-dev-proxy.js` 开发代理里的 `CDN_REFERER_OVERRIDES` 一致，防止打包到 Android/iOS 后裂图。
+ */
+export function getComicImageHeaders(rawUrl: string | undefined): Record<string, string> | undefined {
+  if (!rawUrl) return undefined;
+  const trimmed = rawUrl.trim();
+  if (!/^https:\/\//i.test(trimmed)) return undefined;
+  try {
+    const host = new URL(trimmed).hostname.toLowerCase();
+    if (host === 'img.guazicdn.com' || host.endsWith('.guazicdn.com')) {
+      return { Referer: 'https://www.guazimanhua.com/' };
+    }
+    if (host === 'pic.hfdqcn.cn' || host.endsWith('.hfdqcn.cn')) {
+      return { Referer: 'https://huangguoai.com/' };
+    }
+    if (host === 'mhpic.yqmh.com' || host === 'image.yqmh.com' || host.endsWith('.yqmh.com')) {
+      return { Referer: 'https://www.kanman.com/' };
+    }
+    if (host === '6wm.top' || host.endsWith('.6wm.top')) {
+      return { Referer: 'https://baozimh.org/' };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 /**
  * Web 本地预览环境下，对易受 Referer / CORS 限制的第三方漫画图床自动走 `/__dev_opds_proxy` 代理。
  */
@@ -747,19 +777,13 @@ export function resolveComicImageUrlForWeb(
   if (
     trimmed.startsWith('data:') ||
     trimmed.startsWith('blob:') ||
-    trimmed.startsWith('/')
+    trimmed.startsWith('/') ||
+    /^https?:\/\/qingyu-(?:media|proxy)\.localhost\//i.test(trimmed)
   ) {
     return trimmed;
   }
-  if (typeof window === 'undefined' || !window.location) {
-    return trimmed;
-  }
-  if (typeof __DEV__ === 'boolean' && !__DEV__) {
-    return trimmed;
-  }
-  const host = window.location.hostname.toLowerCase();
-  const isLocalDev = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
-  if (!isLocalDev || !/^https:\/\//i.test(trimmed)) {
+  const proxyOrigin = getLocalProxyOrigin();
+  if (!proxyOrigin || !/^https:\/\//i.test(trimmed)) {
     return trimmed;
   }
   try {
@@ -767,8 +791,8 @@ export function resolveComicImageUrlForWeb(
     const needsProxy =
       options?.forceProxy === true ||
       /(?:^|\.)(?:mangadex\.(?:org|network)|wol\.moe|unglue\.it|17k\.com|deqixs\.com|deqitxt\.com|sjks88\.com|fanqianxs\.com|ranwena\.com|linovel\.net|qingrenyouxi\.com|yuwangshe\.one|haitangwx\.com|litmemo\.com|yuanqinovel\.com|kxgxs\.com|zaobook\.com|dsltools\.net|bqquge\.org|shuhaige\.net|jiuxiaozw\.com|miaodong\.cc|177picyy\.com|imh99\.top|rehanman\.com|jjmhw\.cc|hentaiclap\.com|woimh\.com|tu\.petatt\.cn|baozimh\.org|v2\.apikk\.top|6wm\.top|manhuauo\.com|wmh1234\.wszwhg\.net|image4\.wmanhua\.com|manhuaku\.com\.cn|guazicdn\.com|yqmh\.com|kgbook\.com|txt80\.cc|txt80\.com|luoxia123\.com|gushiwen\.cn|libgen\.gl|libgen\.bz|archive\.org|shencou\.net|wowenku\.com|trxs\.cc|qbtr\.cc|esjzone\.cc|p\.sda1\.dev|blxsw\.cc|dmxs\.org|cool18\.com|quanben\.io|img\.c0m\.io|wanwx\.com|bixiange\.top|dawenxue\.net|dephui\.com|alicesw\.homes|diyibanzhu\.me|roushuwu\.com|xbookcn\.net|sanjiusw\.com|rucedu\.net|bxetv\.com|ssdzgj\.com|bqg6\.com|txt808\.cc|txt8080\.com|8080txt\.com|txt8080\.cc|xuges\.com|bookstack\.cn)$/i.test(target.hostname);
-    if (needsProxy && target.origin !== window.location.origin) {
-      return `${window.location.origin}/__dev_opds_proxy?url=${encodeURIComponent(trimmed)}`;
+    if (needsProxy && (typeof window === 'undefined' || target.origin !== window.location?.origin)) {
+      return `${proxyOrigin}/__dev_opds_proxy?url=${encodeURIComponent(trimmed)}`;
     }
   } catch {
     // 忽略 URL 解析错误

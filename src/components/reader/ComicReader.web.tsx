@@ -596,6 +596,114 @@ function ComicSmartImage({
   );
 }
 
+interface WebtoonWindowedPageProps {
+  page: ComicPageRef;
+  index: number;
+  forceMounted: boolean;
+  scrollRootRef: React.RefObject<HTMLDivElement | null>;
+  registerNode: (index: number, el: HTMLDivElement | null) => void;
+  assetUrl?: string;
+  alt: string;
+  caption?: string;
+  captionStyle: React.CSSProperties;
+  onMeasure?: (index: number, width: number, height: number) => void;
+}
+
+/**
+ * 条漫视口窗口回收容器：前后各保留约 2.5 屏高清预解码窗口，
+ * 滑出窗口的旧页面保留测量宽高占位并卸载 `<img>`，释放 GPU 解码纹理（肉眼零闪白）。
+ */
+function WebtoonWindowedPage({
+  page,
+  index,
+  forceMounted,
+  scrollRootRef,
+  registerNode,
+  assetUrl,
+  alt,
+  caption,
+  captionStyle,
+  onMeasure,
+}: WebtoonWindowedPageProps) {
+  const localRef = useRef<HTMLDivElement | null>(null);
+  const [nearViewport, setNearViewport] = useState<boolean>(forceMounted || index < 6);
+  const [measuredHeight, setMeasuredHeight] = useState<number>(0);
+
+  useEffect(() => {
+    if (forceMounted) {
+      setNearViewport(true);
+    }
+  }, [forceMounted]);
+
+  useEffect(() => {
+    const el = localRef.current;
+    if (!el || typeof IntersectionObserver !== 'function') {
+      setNearViewport(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        if (!entry.isIntersecting && el.offsetHeight > 0) {
+          setMeasuredHeight(el.offsetHeight);
+        }
+        setNearViewport(entry.isIntersecting);
+      },
+      {
+        root: scrollRootRef.current ?? null,
+        rootMargin: '250% 0px 250% 0px',
+        threshold: 0,
+      }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [scrollRootRef, index]);
+
+  const shouldRenderImg = nearViewport || forceMounted;
+  const placeholderStyle: React.CSSProperties = page.width && page.height
+    ? { aspectRatio: `${page.width} / ${page.height}`, width: '100%' }
+    : { minHeight: measuredHeight > 0 ? measuredHeight : 560, width: '100%' };
+
+  return (
+    <div
+      ref={(el) => {
+        localRef.current = el;
+        registerNode(index, el);
+      }}
+      className="lt-comic-webtoon-page"
+    >
+      {shouldRenderImg ? (
+        <ComicSmartImage
+          page={page}
+          assetUrl={assetUrl}
+          className="lt-comic-webtoon-img"
+          style={
+            page.width && page.height
+              ? { aspectRatio: `${page.width} / ${page.height}` }
+              : undefined
+          }
+          alt={alt}
+          onMeasure={onMeasure}
+        />
+      ) : (
+        <div
+          aria-hidden="true"
+          style={{
+            ...placeholderStyle,
+            background: 'rgba(128,128,128,0.06)',
+          }}
+        />
+      )}
+      {caption ? (
+        <div className="lt-comic-alt-caption" style={captionStyle}>
+          {caption}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function ComicReader({
   book,
   flatSections,
@@ -1581,39 +1689,26 @@ export function ComicReader({
             }}
           >
             {enrichedPages.map((page, idx) => (
-              <div
+              <WebtoonWindowedPage
                 key={`${activeCard.id}-p-${idx}`}
-                ref={(el) => {
-                  if (el) pageNodeRefs.current.set(idx, el);
-                  else pageNodeRefs.current.delete(idx);
+                page={page}
+                index={idx}
+                forceMounted={Math.abs(idx - currentPageIdx) <= 4}
+                scrollRootRef={scrollContainerRef}
+                registerNode={(pageIdx, el) => {
+                  if (el) pageNodeRefs.current.set(pageIdx, el);
+                  else pageNodeRefs.current.delete(pageIdx);
                 }}
-                className="lt-comic-webtoon-page"
-              >
-                <ComicSmartImage
-                  page={page}
-                  assetUrl={assetUrls[idx]}
-                  className="lt-comic-webtoon-img"
-                  style={
-                    page.width && page.height
-                      ? { aspectRatio: `${page.width} / ${page.height}` }
-                      : undefined
-                  }
-                  alt={page.alt || `${chapterDisplayTitle} 第 ${idx + 1} 页`}
-                  onMeasure={handleMeasurePage}
-                />
-                {page.alt ? (
-                  <div
-                    className="lt-comic-alt-caption"
-                    style={{
-                      backgroundColor: theme.surface,
-                      border: `1px solid ${theme.border}`,
-                      color: theme.muted,
-                    }}
-                  >
-                    {page.alt}
-                  </div>
-                ) : null}
-              </div>
+                assetUrl={assetUrls[idx]}
+                alt={page.alt || `${chapterDisplayTitle} 第 ${idx + 1} 页`}
+                caption={page.alt}
+                captionStyle={{
+                  backgroundColor: theme.surface,
+                  border: `1px solid ${theme.border}`,
+                  color: theme.muted,
+                }}
+                onMeasure={handleMeasurePage}
+              />
             ))}
 
             {/* 话末无缝切换下一话磨砂卡片 */}

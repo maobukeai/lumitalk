@@ -13,7 +13,7 @@ import {
 import Svg, { Line, Path, Rect } from 'react-native-svg';
 import type { BookSourceBookItem, ComicReadingHint } from '../../domain/types';
 import { CheckIcon } from '../Icons';
-import { resolveComicImageUrlForWeb } from '../reader/comicManifest';
+import { getComicImageHeaders, resolveComicImageUrlForWeb } from '../reader/comicManifest';
 import { useCoverTransition } from '../useCoverTransition';
 
 const INK_GREEN = '#195E47';
@@ -347,7 +347,10 @@ function ComicPosterCoverImpl({
           />
         ) : showRealImage ? (
           <Animated.Image
-            source={{ uri: normalizedUri }}
+            source={(() => {
+              const headers = getComicImageHeaders(rawCoverUri);
+              return headers ? { uri: normalizedUri, headers } : { uri: normalizedUri };
+            })()}
             resizeMode="cover"
             fadeDuration={0}
             onLoad={onLoad}

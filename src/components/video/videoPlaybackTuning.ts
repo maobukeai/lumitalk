@@ -4,6 +4,7 @@
 
 import type { HlsConfig } from 'hls.js';
 import type { BufferOptions, SeekTolerance } from 'expo-video';
+import { getLocalProxyOrigin, isTauriDesktop } from '../../platform/desktopRuntime';
 
 /** 长按画面触发临时倍速的按住阈值（ms），对标腾讯视频 / 爱奇艺 / B 站手感 */
 export const LONG_PRESS_BOOST_DELAY_MS = 260;
@@ -125,6 +126,107 @@ export function resolveVideoLayoutMode(width: number, height: number): {
 
 const preconnectedOrigins = new Set<string>();
 const prefetchedManifestUrls = new Set<string>();
+const prefetchedSegmentUrls = new Set<string>();
+const proxyPreferredHosts = new Set<string>();
+const MAX_PREFETCH_CACHE = 48;
+const MAX_PROXY_PREFERRED_HOSTS = 100;
+const MP4_PREFETCH_RANGE_BYTES = 524_287; // 前 512KB（覆盖 MP4 moov + 首帧）
+const HLS_PREFETCH_SEGMENTS = 2;
+
+function getStreamHostname(rawUrl: string): string | null {
+  try {
+    return new URL(rawUrl).hostname.toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
+
+export function shouldPreferProxyForUrl(rawUrl: string): boolean {
+  const host = getStreamHostname(rawUrl);
+  return host !== null && proxyPreferredHosts.has(host);
+}
+
+export function rememberProxyPreferredHost(rawUrl: string): void {
+  const host = getStreamHostname(rawUrl);
+  if (!host) return;
+  if (proxyPreferredHosts.size >= MAX_PROXY_PREFERRED_HOSTS && !proxyPreferredHosts.has(host)) {
+    const oldest = proxyPreferredHosts.values().next().value;
+    if (oldest) proxyPreferredHosts.delete(oldest);
+  }
+  proxyPreferredHosts.add(host);
+}
+
+export function forgetProxyPreferredHost(rawUrl: string): void {
+  const host = getStreamHostname(rawUrl);
+  if (host) proxyPreferredHosts.delete(host);
+}
+
+export function isLocalDevProxyWeb(): boolean {
+  if (isTauriDesktop()) return true;
+  if (typeof window === 'undefined' || !window.location?.origin) return false;
+  if (typeof __DEV__ === 'boolean' && !__DEV__) return false;
+  return /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(window.location.origin);
+}
+
+export function canProxyStreamOnLocalWeb(rawUrl: string): boolean {
+  if (!isLocalDevProxyWeb()) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.pathname === '/__dev_opds_proxy') return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function buildLocalStreamProxyUrl(rawUrl: string, rewriteHls: boolean): string {
+  const origin = getLocalProxyOrigin() ?? (typeof window !== 'undefined' ? window.location.origin : '');
+  return `${origin}/__dev_opds_proxy?url=${encodeURIComponent(rawUrl)}${
+    rewriteHls ? '&rewrite=hls' : ''
+  }`;
+}
+
+export function isHlsStreamLikeUrl(rawUrl: string): boolean {
+  if (/\.m3u8(?:\?|$)/i.test(rawUrl)) return true;
+  try {
+    const parsed = new URL(rawUrl, 'http://localhost');
+    if (parsed.pathname === '/__dev_opds_proxy') {
+      if (parsed.searchParams.get('rewrite') === 'hls') return true;
+      const inner = parsed.searchParams.get('url') ?? '';
+      return /\.m3u8(?:\?|$)/i.test(inner);
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return false;
+}
+
+export function isMp4StreamLikeUrl(rawUrl: string): boolean {
+  if (/\.mp4(?:\?|$)/i.test(rawUrl)) return true;
+  try {
+    const parsed = new URL(rawUrl, 'http://localhost');
+    if (parsed.pathname === '/__dev_opds_proxy') {
+      const inner = parsed.searchParams.get('url') ?? '';
+      return /\.mp4(?:\?|$)/i.test(inner);
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return false;
+}
+
+/**
+ * 统一解析预热请求应使用的 URL，保证与 `VideoPlayer.web.tsx` 实际播放的 `activeUrl` 字节级一致，
+ * 让浏览器 HTTP 缓存 100% 命中（不再因为代理前缀/rewrite=hls 差异白白预热）。
+ */
+export function resolveWebPrefetchUrl(rawUrl: string, forceProxy = false): string {
+  if (!rawUrl || !canProxyStreamOnLocalWeb(rawUrl)) return rawUrl;
+  if (forceProxy || shouldPreferProxyForUrl(rawUrl)) {
+    return buildLocalStreamProxyUrl(rawUrl, isHlsStreamLikeUrl(rawUrl));
+  }
+  return rawUrl;
+}
 
 /**
  * Web 端预建视频源 CDN 的 DNS + TLS 连接，缩短首片握手耗时。
@@ -153,28 +255,172 @@ export function preconnectStreamOrigin(rawUrl?: string | null): void {
   }
 }
 
-/**
- * 在当前集播放过半后，静默预热下一集的 m3u8 清单与 CDN 边缘节点连接，加速切集秒开。
- */
-export function prefetchNextEpisodeManifest(rawUrl?: string | null): void {
-  if (!rawUrl || typeof fetch !== 'function') return;
-  if (prefetchedManifestUrls.has(rawUrl)) return;
-  if (prefetchedManifestUrls.size >= 24) {
-    prefetchedManifestUrls.clear();
+function rememberPrefetchUrl(set: Set<string>, url: string): boolean {
+  if (set.has(url)) return false;
+  if (set.size >= MAX_PREFETCH_CACHE) {
+    const oldest = set.values().next().value;
+    if (oldest) set.delete(oldest);
   }
-  prefetchedManifestUrls.add(rawUrl);
+  set.add(url);
+  return true;
+}
+
+function extractFirstHlsVariantUrl(manifestText: string, baseUrl: string): string | null {
+  const lines = manifestText.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i]!.trim().startsWith('#EXT-X-STREAM-INF')) {
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const next = lines[j]!.trim();
+        if (next && !next.startsWith('#')) {
+          try {
+            return new URL(next, baseUrl).href;
+          } catch {
+            return null;
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function extractFirstHlsKeyUrl(manifestText: string, baseUrl: string): string | null {
+  for (const rawLine of manifestText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith('#EXT-X-KEY') || /METHOD=NONE/i.test(line)) continue;
+    const match = line.match(/URI="([^"]+)"/i);
+    if (!match?.[1]) continue;
+    try {
+      return new URL(match[1], baseUrl).href;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function extractFirstHlsSegmentUrls(manifestText: string, baseUrl: string, limit = HLS_PREFETCH_SEGMENTS): string[] {
+  const out: string[] = [];
+  for (const rawLine of manifestText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    try {
+      out.push(new URL(line, baseUrl).href);
+      if (out.length >= limit) break;
+    } catch {
+      // skip invalid URI
+    }
+  }
+  return out;
+}
+
+/**
+ * 静默预热下一集的播放清单、AES-128 密钥与首分片 / 首段 MP4 Range（进入浏览器缓存或 CDN 边缘节点），
+ * 兼容裸 URL 与 `/__dev_opds_proxy?url=...&rewrite=hls` 代理 URL。
+ * 中断或失败时自动回滚去重记录，避免未完成项被永久跳过。
+ */
+export function prefetchNextEpisodeManifest(
+  rawUrl?: string | null,
+  options?: { signal?: AbortSignal; warmSegments?: boolean }
+): void {
+  if (!rawUrl || typeof fetch !== 'function') return;
+  if (rawUrl.startsWith('file://')) return;
+  const signal = options?.signal;
+  if (signal?.aborted) return;
+  if (!rememberPrefetchUrl(prefetchedManifestUrls, rawUrl)) return;
   preconnectStreamOrigin(rawUrl);
+
+  const warmSegments = options?.warmSegments !== false;
+  const rollback = () => {
+    prefetchedManifestUrls.delete(rawUrl);
+  };
+
   try {
-    if (/\.m3u8(?:\?|$)/i.test(rawUrl)) {
+    if (isHlsStreamLikeUrl(rawUrl)) {
+      void (async () => {
+        let completed = false;
+        try {
+          const resp = await fetch(rawUrl, { method: 'GET', mode: 'cors', credentials: 'omit', signal });
+          if (!resp.ok || signal?.aborted) {
+            rollback();
+            return;
+          }
+          if (!warmSegments) {
+            completed = true;
+            return;
+          }
+          const manifest = await resp.text();
+          if (!manifest.trimStart().startsWith('#EXTM3U') || signal?.aborted) {
+            rollback();
+            return;
+          }
+          let mediaUrl = rawUrl;
+          let mediaText = manifest;
+          const variantUrl = extractFirstHlsVariantUrl(manifest, rawUrl);
+          if (variantUrl && rememberPrefetchUrl(prefetchedManifestUrls, variantUrl)) {
+            const vResp = await fetch(variantUrl, { method: 'GET', mode: 'cors', credentials: 'omit', signal });
+            if (!vResp.ok || signal?.aborted) {
+              prefetchedManifestUrls.delete(variantUrl);
+              rollback();
+              return;
+            }
+            mediaUrl = variantUrl;
+            mediaText = await vResp.text();
+          }
+          const keyUrl = extractFirstHlsKeyUrl(mediaText, mediaUrl);
+          if (keyUrl && !signal?.aborted && rememberPrefetchUrl(prefetchedSegmentUrls, keyUrl)) {
+            try {
+              const kResp = await fetch(keyUrl, { method: 'GET', mode: 'cors', credentials: 'omit', signal });
+              if (kResp.ok) await kResp.arrayBuffer();
+              else prefetchedSegmentUrls.delete(keyUrl);
+            } catch {
+              prefetchedSegmentUrls.delete(keyUrl);
+            }
+          }
+          const segments = extractFirstHlsSegmentUrls(mediaText, mediaUrl, HLS_PREFETCH_SEGMENTS);
+          for (const segUrl of segments) {
+            if (signal?.aborted) break;
+            if (!rememberPrefetchUrl(prefetchedSegmentUrls, segUrl)) continue;
+            try {
+              const sResp = await fetch(segUrl, { method: 'GET', mode: 'cors', credentials: 'omit', signal });
+              if (sResp.ok) await sResp.arrayBuffer();
+              else prefetchedSegmentUrls.delete(segUrl);
+            } catch {
+              prefetchedSegmentUrls.delete(segUrl);
+            }
+          }
+          completed = !signal?.aborted;
+        } finally {
+          if (!completed) rollback();
+        }
+      })().catch(rollback);
+      return;
+    }
+
+    if (isMp4StreamLikeUrl(rawUrl)) {
       void fetch(rawUrl, {
         method: 'GET',
-        mode: 'cors',
+        headers: { Range: `bytes=0-${MP4_PREFETCH_RANGE_BYTES}` },
         credentials: 'omit',
-      }).catch(() => {});
+        signal,
+      })
+        .then(async (resp) => {
+          if (resp.ok && !signal?.aborted) await resp.arrayBuffer();
+          else rollback();
+        })
+        .catch(rollback);
+      return;
     }
+    rollback();
   } catch {
-    // Ignore restricted environments.
+    rollback();
   }
+}
+
+export function clearPrefetchCacheForTest(): void {
+  prefetchedManifestUrls.clear();
+  prefetchedSegmentUrls.clear();
+  proxyPreferredHosts.clear();
 }
 
 export interface VideoSuggestionLayoutMetrics {

@@ -20,6 +20,7 @@ import {
   resolveMangaDexChapterPagesCached as resolveSharedMangaDexPages,
   type ComicPageRef,
 } from '../../components/reader/comicManifest';
+import { buildLocalProxyUrl, isLocalProxyEndpointUrl } from '../../platform/desktopRuntime';
 import { hasSensitiveCredentialsInUrl } from '../../domain/serviceAddress';
 import { resolveMangaDexDevApiUrl } from './mangaDexWebTransport';
 import { resolveMainlandComicDevUrl } from './mainlandComicWebTransport';
@@ -377,15 +378,7 @@ export function validatePublicHttpsPreviewUrl(rawUrl: string): URL | null {
 }
 
 function resolvePreviewRelayUrl(targetUrl: string): string | null {
-  if (typeof __DEV__ === 'boolean' && !__DEV__) return null;
-  if (
-    typeof window !== 'undefined' &&
-    window.location &&
-    /^(?:localhost|127\.0\.0\.1|\[::1\])$/i.test(window.location.hostname)
-  ) {
-    return `${window.location.origin}/__dev_opds_proxy?url=${encodeURIComponent(targetUrl)}`;
-  }
-  return null;
+  return buildLocalProxyUrl(targetUrl);
 }
 
 function createAbortError(message = '章节预览请求已取消。'): Error {
@@ -434,7 +427,7 @@ async function fetchTextWithTimeout(params: {
       ? resolveMangaDexDevApiUrl(requestUrl, options)
       : resolveMainlandComicDevUrl(requestUrl, options) ?? (params.publicOnly ? null : resolvePreviewRelayUrl(requestUrl));
     const response = await fetchFn(relay ?? requestUrl, relay ? { ...options, credentials: 'omit' } : options);
-    if (!relay && params.validateFinalUrl && response.url && !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/__dev_opds_proxy/i.test(response.url)) {
+    if (!relay && params.validateFinalUrl && response.url && !isLocalProxyEndpointUrl(response.url)) {
       let finalParsed: URL | null = null;
       try {
         finalParsed = new URL(response.url);

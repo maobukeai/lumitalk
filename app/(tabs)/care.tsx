@@ -63,20 +63,20 @@ import {
   useAppStore,
   validateGoodThingsInput,
 } from '../../src/state/useAppStore';
-import { colors, radius, typography } from '../../src/theme/tokens';
+import { colors, dawnPalette, radius, resolveTouchHitSlop, typography } from '../../src/theme/tokens';
 
-// 4B 晴窗个人馆（Personal Atelier）局部视觉常量（不改动全局 src/theme/tokens.ts）
-const PAPER_CANVAS = '#FAF8F4';
-const PAPER_SURFACE = Platform.OS === 'android' ? '#FFFEFC' : 'rgba(255, 255, 255, 0.86)';
-const PAPER_SURFACE_SOLID = '#FFFFFF';
-const INK_GREEN = '#195E47';
-const INK_GREEN_SOFT = '#E8F4EF';
-const WARM_ORANGE = '#EE7842';
-const WARM_ORANGE_SOFT = '#FFF2E6';
-const CARD_BORDER = 'rgba(25, 74, 59, 0.085)';
-const DAWN_INK = '#1B211E';
-const DAWN_MUTED = '#5C6661';
-const DAWN_SUBTLE = '#66706A';
+// 4B 晴窗个人馆（Personal Atelier）视觉常量（引用统一 dawnPalette）
+const PAPER_CANVAS = dawnPalette.canvas;
+const PAPER_SURFACE = Platform.OS === 'android' ? dawnPalette.surfaceAndroid : dawnPalette.surfaceTranslucent;
+const PAPER_SURFACE_SOLID = dawnPalette.surface;
+const INK_GREEN = dawnPalette.pine;
+const INK_GREEN_SOFT = dawnPalette.pineSoft;
+const WARM_ORANGE = dawnPalette.warm;
+const WARM_ORANGE_SOFT = dawnPalette.warmSoft;
+const CARD_BORDER = dawnPalette.hairline;
+const DAWN_INK = dawnPalette.ink;
+const DAWN_MUTED = dawnPalette.muted;
+const DAWN_SUBTLE = dawnPalette.subtle;
 const DAWN_SERIF = Platform.OS === 'web' ? 'serif' : typography.fontFamily.serif;
 
 const DAWN_SERIF_WEB_ATTR =
@@ -633,6 +633,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
               </View>
               <Pressable
                 onPress={() => router.navigate('/(tabs)/store' as Href)}
+                hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
                 accessibilityLabel="按兴趣去书城挑书"
                 style={({ pressed }) => [styles.pickByInterestBtn, pressed && styles.tactilePressed]}
@@ -653,6 +654,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   <Pressable
                     key={opt.id}
                     onPress={() => void toggleUserInterest(opt.id)}
+                    hitSlop={resolveTouchHitSlop(36)}
                     accessibilityRole="button"
                     accessibilityState={{ selected }}
                     accessibilityLabel={`${opt.label}，${selected ? '已选择' : '未选择'}`}
@@ -1776,7 +1778,7 @@ const styles = StyleSheet.create({
   },
   shellContent: {
     paddingTop: 4,
-    paddingBottom: 108,
+    paddingBottom: 96,
   },
   pressed: {
     opacity: 0.8,
@@ -1790,12 +1792,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
-    paddingHorizontal: 2,
+    paddingHorizontal: 0,
     marginTop: 0,
-    marginBottom: 10,
+    marginBottom: 12,
   },
   topBarWide: {
-    marginTop: 6,
+    marginTop: 4,
     marginBottom: 16,
   },
   pageTitle: {
@@ -1809,9 +1811,9 @@ const styles = StyleSheet.create({
     fontSize: 26,
   },
   settingsGearBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: 'rgba(255,255,255,0.85)',
     borderWidth: 0.75,
     borderColor: CARD_BORDER,
@@ -1948,16 +1950,16 @@ const styles = StyleSheet.create({
   interestChipsScroll: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
-    paddingVertical: 2,
+    gap: 8,
+    paddingVertical: 4,
     paddingRight: 4,
   },
   interestChip: {
-    minHeight: 34,
+    minHeight: 36,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 11,
-    paddingVertical: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: radius.pill,
     backgroundColor: 'rgba(255,255,255,0.9)',
     borderWidth: 0.75,
@@ -1982,9 +1984,9 @@ const styles = StyleSheet.create({
   pickByInterestBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 34,
-    gap: 2,
-    paddingHorizontal: 10,
+    minHeight: 36,
+    gap: 4,
+    paddingHorizontal: 12,
     borderRadius: radius.pill,
     backgroundColor: INK_GREEN_SOFT,
   },

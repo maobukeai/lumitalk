@@ -8,6 +8,7 @@ import type { VideoFrameResolution, VideoPlayerProps } from './videoPlayerTypes'
 import {
   buildNativeBufferOptions,
   buildNativeSeekTolerance,
+  prefetchNextEpisodeManifest,
   shouldShowAmbientPoster,
 } from './videoPlaybackTuning';
 
@@ -85,6 +86,7 @@ function PlaybackAttempt({
   aspectMode = 'contain',
   integratedControls = false,
   hasNextEpisode = false,
+  nextEpisodeUrl = null,
   onNextEpisode,
   onPlaybackRateChange,
   onDisplayControlsChange,
@@ -138,6 +140,15 @@ function PlaybackAttempt({
   skipOutroSecRef.current = skipOutroSec;
   hasNextEpisodeRef.current = hasNextEpisode;
   outroCancelledRef.current = outroCancelled;
+
+  useEffect(() => {
+    if (!nextEpisodeUrl || isLive || nextEpisodeUrl.startsWith('file://')) return;
+    const controller = new AbortController();
+    prefetchNextEpisodeManifest(nextEpisodeUrl, { signal: controller.signal });
+    return () => {
+      controller.abort();
+    };
+  }, [nextEpisodeUrl, isLive]);
 
   const player = useVideoPlayer(
     {

@@ -20,9 +20,11 @@ import {
 } from '../FrostedGlassBackdrop';
 import { useAppStore } from '../../state/useAppStore';
 import { useResponsiveLayout } from '../ScreenShell';
+import { resolveTouchHitSlop } from '../../theme/tokens';
 import { VideoPlayer, type VideoPlayerDisplayControls } from './VideoPlayer';
 import {
   isHuangguoPlaybackPlaceholder,
+  peekResolvedHuangguoPlaybackUrl,
   resolveHuangguoPlaybackUrl,
 } from '../../infrastructure/video/huangguoDramaSource';
 import {
@@ -33,7 +35,9 @@ import {
 } from './VideoPlayerOverlay';
 import {
   computeLongPressBoostRate,
+  prefetchNextEpisodeManifest,
   resolveVideoLayoutMode,
+  resolveWebPrefetchUrl,
 } from './videoPlaybackTuning';
 import { VideoPlaybackOptions } from './VideoPlaybackOptions';
 import {
@@ -58,6 +62,7 @@ import {
 type SleepTimerOption = 'off' | 'end_of_episode' | '30m' | '60m';
 
 const MOBILE_SPEED_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+const PREFETCH_AHEAD_COUNT = 2;
 
 export interface VideoSeriesPrefsPatch {
   skipIntroSec?: number;
@@ -299,10 +304,21 @@ function ViewingSession({
     url: null,
     error: null,
   });
+  const [resolveAttempt, setResolveAttempt] = useState(0);
+  const syncCachedUrl = activeEpisode && needsDynamicResolve
+    ? peekResolvedHuangguoPlaybackUrl(activeEpisode.url)
+    : null;
   useEffect(() => {
     if (!activeEpisode || !needsDynamicResolve) return;
-    let cancelled = false;
     const reqKey = activeEpisode.url;
+    if (resolveAttempt === 0) {
+      const cachedUrl = peekResolvedHuangguoPlaybackUrl(reqKey);
+      if (cachedUrl) {
+        setResolvedPlayState({ key: reqKey, url: cachedUrl, error: null });
+        return;
+      }
+    }
+    let cancelled = false;
     setResolvedPlayState({ key: reqKey, url: null, error: null });
     void resolveHuangguoPlaybackUrl(reqKey)
       .then((realUrl) => {
@@ -320,13 +336,46 @@ function ViewingSession({
     return () => {
       cancelled = true;
     };
-  }, [activeEpisode, needsDynamicResolve]);
+  }, [activeEpisode, needsDynamicResolve, resolveAttempt]);
   const effectiveMediaUrl = needsDynamicResolve
-    ? (resolvedPlayState.key === activeEpisode?.url ? resolvedPlayState.url : null)
+    ? (syncCachedUrl ?? (resolvedPlayState.key === activeEpisode?.url ? resolvedPlayState.url : null))
     : (activeEpisode?.url ?? null);
-  const resolveError = needsDynamicResolve && resolvedPlayState.key === activeEpisode?.url
+  const resolveError = needsDynamicResolve && !syncCachedUrl && resolvedPlayState.key === activeEpisode?.url
     ? resolvedPlayState.error
     : null;
+
+  useEffect(() => {
+    if (!effectiveMediaUrl || isLive || activeEpisodeIndex < 0 || episodes.length <= 1) return;
+    const upcoming = episodes.slice(
+      activeEpisodeIndex + 1,
+      activeEpisodeIndex + 1 + PREFETCH_AHEAD_COUNT
+    );
+    if (upcoming.length === 0) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void (async () => {
+        for (const nextEp of upcoming) {
+          if (cancelled || controller.signal.aborted) break;
+          if (!nextEp?.url) continue;
+          try {
+            const resolvedUrl = isHuangguoPlaybackPlaceholder(nextEp.url)
+              ? await resolveHuangguoPlaybackUrl(nextEp.url, { signal: controller.signal })
+              : nextEp.url;
+            if (cancelled || controller.signal.aborted) break;
+            prefetchNextEpisodeManifest(resolveWebPrefetchUrl(resolvedUrl), { signal: controller.signal });
+          } catch {
+            // 静默跳过预热失败
+          }
+        }
+      })();
+    }, 1000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [effectiveMediaUrl, isLive, activeEpisodeIndex, episodes]);
   const playbackKey = JSON.stringify([selectedLineId, selectedEpisodeId]);
   playbackKeyRef.current = playbackKey;
   const hasEpisodes = !isLive && episodes.length > 1;
@@ -420,7 +469,12 @@ function ViewingSession({
   );
 
   const effectivePlaybackRate = boostPlaybackRate ?? playbackRate;
-  const nextEpisodeUrl = hasNextEpisode ? (episodes[activeEpisodeIndex + 1]?.url ?? null) : null;
+  const nextEpisodeRawUrl = hasNextEpisode ? (episodes[activeEpisodeIndex + 1]?.url ?? '') : '';
+  const nextEpisodeUrl = nextEpisodeRawUrl
+    ? isHuangguoPlaybackPlaceholder(nextEpisodeRawUrl)
+      ? peekResolvedHuangguoPlaybackUrl(nextEpisodeRawUrl)
+      : nextEpisodeRawUrl
+    : null;
 
   const applySkipIntro = useCallback(
     (sec: number) => {
@@ -980,6 +1034,7 @@ function ViewingSession({
                       accessibilityRole="button"
                       accessibilityLabel="返回影视频道"
                       onPress={onClose}
+                      hitSlop={resolveTouchHitSlop(36)}
                       style={({ pressed }) => [
                         styles.topbarBackBtn,
                         { backgroundColor: glass.cardBg, borderColor: glass.border },
@@ -1013,6 +1068,7 @@ function ViewingSession({
                       accessibilityRole="button"
                       accessibilityLabel={glass.isDark ? '切换朝霞浅白磨砂' : '切换暗夜影院磨砂'}
                       onPress={toggleGlassTheme}
+                      hitSlop={resolveTouchHitSlop(36)}
                       testID="video-theme-toggle"
                       style={({ pressed }) => [
                         styles.topbarPillBtn,
@@ -1188,10 +1244,19 @@ function ViewingSession({
                             </FrostedBlurTargetContext.Provider>
                           </>
                           ) : (
-                            <View style={styles.emptyStage}>
-                              <Text style={styles.emptyStageText}>
+                            <View style={[styles.emptyStage, { flexDirection: 'column', justifyContent: 'center', paddingHorizontal: 28 }]}>
+                              <Text style={[styles.emptyStageText, { textAlign: 'center', lineHeight: 20 }]}>
                                 {resolveError ?? '正在加载剧集…'}
                               </Text>
+                              {resolveError ? (
+                                <Pressable
+                                  accessibilityRole="button"
+                                  onPress={() => setResolveAttempt((n) => n + 1)}
+                                  style={{ marginTop: 10, paddingHorizontal: 18, paddingVertical: 7, borderRadius: 999, backgroundColor: '#FFFFFF' }}
+                                >
+                                  <Text style={{ color: '#111111', fontSize: 13, fontWeight: '600' }}>重试加载</Text>
+                                </Pressable>
+                              ) : null}
                             </View>
                           )
                         ) : (
@@ -1342,6 +1407,7 @@ function ViewingSession({
                                     glass.isDark ? '切换朝霞浅白模式' : '切换暗夜影院模式'
                                   }
                                   onPress={toggleGlassTheme}
+                                  hitSlop={resolveTouchHitSlop(36)}
                                   testID="video-mobile-theme-toggle"
                                   style={({ pressed }) => [
                                     styles.heroThemeIconBtn,
@@ -1355,6 +1421,7 @@ function ViewingSession({
                                   accessibilityRole="button"
                                   accessibilityLabel="查看影片完整简介与演职员"
                                   onPress={() => setPane('detail')}
+                                  hitSlop={resolveTouchHitSlop(36)}
                                   style={({ pressed }) => [
                                     styles.heroDetailPill,
                                     { backgroundColor: glass.cardBg, borderColor: glass.border },
@@ -1460,6 +1527,7 @@ function ViewingSession({
                         accessibilityRole="button"
                         accessibilityLabel="关闭抽屉"
                         onPress={() => setPane(null)}
+                        hitSlop={resolveTouchHitSlop(36)}
                         style={({ pressed }) => [
                           styles.sheetCloseBtn,
                           { backgroundColor: glass.cardBg, borderColor: glass.border },
@@ -1554,29 +1622,30 @@ const styles = StyleSheet.create({
     gap: 12,
     zIndex: 20,
   },
-  topbarLeft: { flexDirection: 'row', alignItems: 'center', gap: 9, flex: 1, minWidth: 0, zIndex: 1 },
+  topbarLeft: { flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1, minWidth: 0, zIndex: 1 },
   topbarBackBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
   },
-  topbarTitle: { fontSize: 14.5, fontWeight: '800', flexShrink: 1 },
-  topbarEpPill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, flexShrink: 0 },
-  topbarEpText: { fontSize: 11, fontWeight: '700' },
-  topbarSub: { fontSize: 11.5, flexShrink: 1 },
+  topbarTitle: { fontSize: 15, fontWeight: '800', flexShrink: 1 },
+  topbarEpPill: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, flexShrink: 0 },
+  topbarEpText: { fontSize: 12, fontWeight: '700' },
+  topbarSub: { fontSize: 12, flexShrink: 1 },
   topbarRight: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0, zIndex: 1 },
   topbarPillBtn: {
-    height: 30,
-    paddingHorizontal: 11,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: 999,
     borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 6,
   },
   topbarPillText: { fontSize: 12, fontWeight: '600' },
   desktopScroll: { flex: 1, minHeight: 0 },
@@ -1710,23 +1779,24 @@ const styles = StyleSheet.create({
   mobileHeroTitle: { fontSize: 16, fontWeight: '800', lineHeight: 22 },
   mobileHeroFacts: { fontSize: 11.5 },
   mobileSynopsis: { fontSize: 12, lineHeight: 18.5, zIndex: 1 },
-  heroTopActions: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
+  heroTopActions: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 },
   heroThemeIconBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   heroDetailPill: {
-    height: 30,
-    paddingHorizontal: 10,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: 999,
     borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
+    gap: 4,
     flexShrink: 0,
   },
   actionBtnText: { fontSize: 12, fontWeight: '600' },
@@ -1782,11 +1852,11 @@ const styles = StyleSheet.create({
   },
   sheetHeaderCopy: { flex: 1, minWidth: 0, gap: 2 },
   sheetTitle: { fontSize: 15, fontWeight: '800' },
-  sheetSub: { fontSize: 11.5 },
+  sheetSub: { fontSize: 12 },
   sheetCloseBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',

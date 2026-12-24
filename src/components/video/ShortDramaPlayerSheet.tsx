@@ -27,15 +27,20 @@ import {
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { BackIcon, CheckIcon, ChevronIcon } from '../Icons';
+import { resolveTouchHitSlop } from '../../theme/tokens';
 import { VideoPlayer, type VideoPlayerDisplayControls } from './VideoPlayer';
 import {
   isHuangguoPlaybackPlaceholder,
+  peekResolvedHuangguoPlaybackUrl,
   resolveHuangguoPlaybackUrl,
 } from '../../infrastructure/video/huangguoDramaSource';
 import {
+  invalidateFanqiePlaybackUrl,
   isFanqiePlaybackPlaceholder,
+  peekResolvedFanqiePlaybackUrl,
   resolveFanqiePlaybackUrl,
 } from '../../infrastructure/video/fanqieDramaSource';
+import { prefetchNextEpisodeManifest, resolveWebPrefetchUrl } from './videoPlaybackTuning';
 import { formatVideoTime } from './VideoPlayerOverlay';
 import { VideoPosterCover, type VideoItemLike } from './VideoPosterCard';
 import { formatVideoRemarks, hasMeaningfulVideoText } from './VideoEpisodePanel';
@@ -60,6 +65,7 @@ const ACCENT_SOFT = 'rgba(255, 107, 61, 0.22)';
 const ACCENT_BORDER = 'rgba(255, 107, 61, 0.65)';
 const LONG_PRESS_DELAY_MS = 320;
 const LONG_PRESS_MOVE_LIMIT = 10;
+const PREFETCH_AHEAD_COUNT = 2;
 
 type DramaDrawerMode = null | 'episodes' | 'info';
 
@@ -451,10 +457,28 @@ function ShortDramaSession({
     error: string | null;
   }>({ key: '', url: null, error: null });
   const [resolveAttempt, setResolveAttempt] = useState(0);
+  const syncCachedUrl = activeEpisode
+    ? needsFanqieResolve
+      ? peekResolvedFanqiePlaybackUrl(activeEpisode.url)
+      : needsHuangguoResolve
+        ? peekResolvedHuangguoPlaybackUrl(activeEpisode.url)
+        : null
+    : null;
   useEffect(() => {
     if (!activeEpisode || !needsDynamicResolve) return;
-    let cancelled = false;
     const reqKey = activeEpisode.url;
+    if (resolveAttempt > 0) {
+      if (needsFanqieResolve) invalidateFanqiePlaybackUrl(reqKey);
+    } else {
+      const cachedUrl = needsFanqieResolve
+        ? peekResolvedFanqiePlaybackUrl(reqKey)
+        : peekResolvedHuangguoPlaybackUrl(reqKey);
+      if (cachedUrl) {
+        setResolvedPlayState({ key: reqKey, url: cachedUrl, error: null });
+        return;
+      }
+    }
+    let cancelled = false;
     setResolvedPlayState({ key: reqKey, url: null, error: null });
     const resolver = needsFanqieResolve ? resolveFanqiePlaybackUrl : resolveHuangguoPlaybackUrl;
     void resolver(reqKey)
@@ -475,9 +499,9 @@ function ShortDramaSession({
     };
   }, [activeEpisode, needsDynamicResolve, needsFanqieResolve, resolveAttempt]);
   const effectiveMediaUrl = needsDynamicResolve
-    ? (resolvedPlayState.key === activeEpisode?.url ? resolvedPlayState.url : null)
+    ? (syncCachedUrl ?? (resolvedPlayState.key === activeEpisode?.url ? resolvedPlayState.url : null))
     : (activeEpisode?.url ?? null);
-  const resolveError = needsDynamicResolve && resolvedPlayState.key === activeEpisode?.url
+  const resolveError = needsDynamicResolve && !syncCachedUrl && resolvedPlayState.key === activeEpisode?.url
     ? resolvedPlayState.error
     : null;
   const effectiveEnforceHd = needsHuangguoResolve ? false : enforceHd;
@@ -489,11 +513,62 @@ function ShortDramaSession({
   const hasPrevEpisode = episodeCount > 1 && activeEpisodeIndex > 0;
   const hasNextEpisode = episodeCount > 1 && activeEpisodeIndex < episodeCount - 1;
   const nextEpisodeRawUrl = hasNextEpisode ? (episodes[activeEpisodeIndex + 1]?.url ?? '') : '';
-  const nextEpisodeUrl = nextEpisodeRawUrl &&
-    !isHuangguoPlaybackPlaceholder(nextEpisodeRawUrl) &&
-    !isFanqiePlaybackPlaceholder(nextEpisodeRawUrl)
-    ? nextEpisodeRawUrl
+  const nextEpisodeUrl = nextEpisodeRawUrl
+    ? isHuangguoPlaybackPlaceholder(nextEpisodeRawUrl)
+      ? peekResolvedHuangguoPlaybackUrl(nextEpisodeRawUrl)
+      : isFanqiePlaybackPlaceholder(nextEpisodeRawUrl)
+        ? peekResolvedFanqiePlaybackUrl(nextEpisodeRawUrl)
+        : nextEpisodeRawUrl
     : null;
+
+  // 当前集就绪后在后台串行预加载后 2 集：
+  // - 红果/黄果：立刻开始后台解析地址（红果同步提前下载解密 MP4 落盘），抢出最高收益；
+  // - 普通 HLS/MP4 源：延后 1.2s 等当前集起播握手与代理域名识别完成，不抢当前集首帧带宽，且保证预热 URL 与播放 URL 100% 一致。
+  const currentEpisodeReady = Boolean(displayControls?.ready);
+  useEffect(() => {
+    if (!effectiveMediaUrl || episodes.length <= 1) return;
+    const upcoming = episodes.slice(
+      activeEpisodeIndex + 1,
+      activeEpisodeIndex + 1 + PREFETCH_AHEAD_COUNT
+    );
+    if (upcoming.length === 0) return;
+
+    let cancelled = false;
+    const controller = new AbortController();
+    const needsEarlyResolve = upcoming.some(
+      (ep) => isFanqiePlaybackPlaceholder(ep.url) || isHuangguoPlaybackPlaceholder(ep.url)
+    );
+    const delayMs = needsEarlyResolve || currentEpisodeReady ? 0 : 1200;
+
+    const timer = setTimeout(() => {
+      void (async () => {
+        for (const ep of upcoming) {
+          if (cancelled || controller.signal.aborted) break;
+          const rawUrl = ep?.url ?? '';
+          if (!rawUrl) continue;
+          try {
+            let resolvedUrl = rawUrl;
+            if (isFanqiePlaybackPlaceholder(rawUrl)) {
+              resolvedUrl = await resolveFanqiePlaybackUrl(rawUrl, { signal: controller.signal });
+            } else if (isHuangguoPlaybackPlaceholder(rawUrl)) {
+              resolvedUrl = await resolveHuangguoPlaybackUrl(rawUrl, { signal: controller.signal });
+            }
+            if (cancelled || controller.signal.aborted) break;
+            const targetPrefetchUrl = resolveWebPrefetchUrl(resolvedUrl);
+            prefetchNextEpisodeManifest(targetPrefetchUrl, { signal: controller.signal });
+          } catch {
+            // 后台预热失败静默跳过，不影响当前集播放，用户真正切到该集时会正常重试
+          }
+        }
+      })();
+    }, delayMs);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [effectiveMediaUrl, activeEpisodeIndex, episodes, currentEpisodeReady]);
   const episodeBadge = formatDramaEpisodeBadge(activeEpisode?.title, activeEpisodeIndex, episodeCount);
   const playbackKey = `${selectedLineId}::${selectedEpisodeId}`;
   playbackKeyRef.current = playbackKey;
@@ -1047,6 +1122,7 @@ function ShortDramaSession({
 
               <Pressable
                 onPress={() => setDrawer('episodes')}
+                hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
                 accessibilityLabel={`打开选集，当前 ${episodeBadge}`}
                 style={({ pressed }) => [styles.topTitlePill, pressed && styles.pressed]}
@@ -1535,11 +1611,14 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 24,
+    paddingVertical: 24,
+    paddingHorizontal: 72,
   },
   emptyStageText: {
-    color: 'rgba(255,255,255,0.78)',
+    color: 'rgba(255,255,255,0.82)',
     fontSize: 14,
+    lineHeight: 20,
+    textAlign: 'center',
   },
   pressed: {
     opacity: 0.72,
@@ -1627,9 +1706,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
   },
   topCircleBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: 'rgba(0,0,0,0.34)',
     borderWidth: 0.75,
     borderColor: 'rgba(255,255,255,0.14)',
@@ -1640,12 +1719,13 @@ const styles = StyleSheet.create({
   topTitlePill: {
     flex: 1,
     minWidth: 0,
-    height: 34,
+    minHeight: 36,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 11,
-    borderRadius: 17,
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 18,
     backgroundColor: 'rgba(0,0,0,0.3)',
     borderWidth: 0.75,
     borderColor: 'rgba(255,255,255,0.12)',
@@ -1674,9 +1754,10 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   topLinePill: {
-    height: 32,
-    paddingHorizontal: 10,
-    borderRadius: 16,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 18,
     backgroundColor: 'rgba(0,0,0,0.34)',
     borderWidth: 0.75,
     borderColor: 'rgba(255,255,255,0.16)',

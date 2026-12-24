@@ -33,22 +33,113 @@ export const colors = {
   },
 } as const;
 
+/**
+ * 朝霞书语（Dawn Mist）统一语义色板
+ * 收敛全站 18 处局部松绿 / 暖橙 / 宣纸常量为单一权威来源，
+ * 同时保持下方 v2.0 `colors` 字段向后兼容。
+ */
+export const dawnPalette = {
+  canvas: '#FAF8F4',
+  surface: '#FFFFFF',
+  surfaceAndroid: '#FFFEFC',
+  surfaceTranslucent: 'rgba(255, 255, 255, 0.86)',
+  surfaceSubtle: '#F3EFE8',
+  ink: '#1B211E',
+  muted: '#5C6661',
+  subtle: '#66706A',
+  navInactive: '#626B66',
+  pine: '#195E47',
+  pineDark: '#144B38',
+  pineSoft: '#E8F4EF',
+  pineSoftTint: 'rgba(25, 94, 71, 0.08)',
+  pineIndicator: 'rgba(25, 94, 71, 0.09)',
+  pineBorder: 'rgba(25, 94, 71, 0.22)',
+  warm: '#EE7842',
+  warmDeep: '#C9602E',
+  warmSoft: '#FFF2E6',
+  warmBorder: 'rgba(238, 120, 66, 0.28)',
+  hairline: 'rgba(25, 74, 59, 0.085)',
+  hairlineStrong: 'rgba(25, 74, 59, 0.14)',
+} as const;
+
 export const radius = {
+  xs: 8,
+  sm: 12,
   card: 20,
   cardLarge: 22,
   control: 16,
   pill: 999,
 } as const;
 
+/**
+ * 统一 4px/8px 空间阶梯（整合 Fluent 2 / IBM Carbon / Atlassian Design）
+ * 保留原有语义别名（xs/sm/md/lg/page/cardGap/sectionGap）向后兼容。
+ */
 export const spacing = {
+  0: 0,
+  0.5: 2,
+  1: 4,
+  1.5: 6,
+  2: 8,
+  2.5: 10,
+  3: 12,
+  4: 16,
+  5: 20,
+  6: 24,
+  8: 32,
+  10: 40,
+  12: 48,
+  16: 64,
+  20: 80,
   xs: 4,
   sm: 8,
   md: 12,
   lg: 16,
+  xl: 24,
+  xxl: 32,
   page: 20,
   cardGap: 16,
   sectionGap: 24,
 } as const;
+
+/**
+ * Material Design 3 五档官方响应式断点（dp/px）
+ * compact: <600 | medium: 600–839 | expanded: 840–1199 | large: 1200–1599 | xlarge: >=1600
+ */
+export const breakpoints = {
+  compact: 0,
+  medium: 600,
+  expanded: 840,
+  large: 1200,
+  xlarge: 1600,
+} as const;
+
+export type LayoutBreakpoint = keyof typeof breakpoints;
+
+export function resolveLayoutBreakpoint(width: number): LayoutBreakpoint {
+  if (width >= breakpoints.xlarge) return 'xlarge';
+  if (width >= breakpoints.large) return 'large';
+  if (width >= breakpoints.expanded) return 'expanded';
+  if (width >= breakpoints.medium) return 'medium';
+  return 'compact';
+}
+
+/** Apple HIG (44×44) & Material / Fluent (48×48) 触控热区标准 */
+export const touchTargets = {
+  minIosWeb: 44,
+  minAndroid: 48,
+  minGap: 8,
+} as const;
+
+/** 根据视觉控件尺寸自动计算满足 44×44 触控热区的最小 hitSlop */
+export function resolveTouchHitSlop(
+  visualSize: number,
+  minTarget: number = touchTargets.minIosWeb,
+): { top: number; bottom: number; left: number; right: number } | undefined {
+  const pad = Math.ceil(Math.max(0, minTarget - visualSize) / 2);
+  if (pad <= 0) return undefined;
+  return { top: pad, bottom: pad, left: pad, right: pad };
+}
 
 export const typography = {
   fontFamily: {
@@ -88,6 +179,7 @@ export const iconTokens = {
 
 export const tokens = {
   colors,
+  dawn: dawnPalette,
   bg: colors.bg,
   brand: colors.brand,
   text: colors.text,
@@ -95,6 +187,8 @@ export const tokens = {
   status: colors.status,
   radius,
   spacing,
+  breakpoints,
+  touchTargets,
   typography,
   elevation,
   icon: iconTokens,

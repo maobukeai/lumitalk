@@ -14,6 +14,11 @@ import {
   bytesToBase64,
 } from '../infrastructure/voice/webAudioBridge';
 import {
+  invokeDesktop,
+  isTauriDesktop,
+  toDesktopMediaUrl,
+} from './desktopRuntime';
+import {
   getRuntimeSpeechPreferences,
   speakCleanChunkedText,
   stopCleanSpeech,
@@ -754,7 +759,19 @@ export function createWebVoiceClipRecorder(
     const audioBase64 = bytesToBase64(bytes);
     let audioUri: string;
 
-    if (bytes.byteLength < MAX_INLINE_AUDIO_BYTES) {
+    if (isTauriDesktop()) {
+      const clipId = clipIdGenerator();
+      try {
+        const absPath = await invokeDesktop<string>('audio_clip_save', {
+          id: clipId,
+          mimeType: normalizedMime,
+          dataBase64: audioBase64,
+        });
+        audioUri = toDesktopMediaUrl(absPath);
+      } catch {
+        audioUri = `data:${normalizedMime};base64,${audioBase64}`;
+      }
+    } else if (bytes.byteLength < MAX_INLINE_AUDIO_BYTES) {
       audioUri = `data:${normalizedMime};base64,${audioBase64}`;
     } else {
       // 长录音（>= 512 KiB）严禁再使用刷新即失效的临时 blob: URL，统一写入独立 IndexedDB 音频库并返回持久化 idb-clip://<id>

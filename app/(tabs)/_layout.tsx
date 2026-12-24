@@ -25,9 +25,14 @@ import {
 } from '../../src/components';
 import { useSoftKeyboardVisible } from '../../src/components/useSoftKeyboardVisible';
 import { FrostedGlassBackdrop } from '../../src/components/FrostedGlassBackdrop';
+import {
+  DesktopDragSpacer,
+  DesktopWindowButtons,
+} from '../../src/components/DesktopWindowControls';
+import { isTauriDesktop } from '../../src/platform/desktopRuntime';
 import { isRealtimeVoiceTransport } from '../../src/domain/types';
 import { useAppStore } from '../../src/state/useAppStore';
-import { typography } from '../../src/theme/tokens';
+import { dawnPalette, resolveTouchHitSlop, typography } from '../../src/theme/tokens';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const BRAND_ICON: ImageSourcePropType = require('../../assets/brand/signature.png');
@@ -42,13 +47,13 @@ interface TabNavItem {
   readonly Icon: React.ComponentType<IconProps>;
 }
 
-// 1A 朝霞书语 · Dawn Mist 局部导航色板（不改动全局 src/theme/tokens.ts）
-const DAWN_BG = '#FAF8F4';
-const DAWN_INK = '#1B211E';
-const DAWN_PINE = '#195E47';
-const DAWN_INDICATOR_DESKTOP = 'rgba(25, 94, 71, 0.09)';
-const DAWN_HAIRLINE = 'rgba(25, 74, 59, 0.09)';
-const NAV_INACTIVE_COLOR = '#626B66';
+// 1A 朝霞书语 · Dawn Mist 统一色板（引用 src/theme/tokens.ts）
+const DAWN_BG = dawnPalette.canvas;
+const DAWN_INK = dawnPalette.ink;
+const DAWN_PINE = dawnPalette.pine;
+const DAWN_INDICATOR_DESKTOP = dawnPalette.pineIndicator;
+const DAWN_HAIRLINE = dawnPalette.hairline;
+const NAV_INACTIVE_COLOR = dawnPalette.navInactive;
 
 const TAB_ITEMS: readonly TabNavItem[] = [
   {
@@ -107,6 +112,7 @@ function WideTopHeader(): React.JSX.Element {
   const compactWide = width < 1040;
   const slotWidth = compactWide ? 76 : 86;
   const useNativeDriver = Platform.OS !== 'web';
+  const isDesktopShell = Platform.OS === 'web' && isTauriDesktop();
 
   const indicatorX = useRef(new Animated.Value(activeIndex * slotWidth)).current;
 
@@ -134,6 +140,7 @@ function WideTopHeader(): React.JSX.Element {
     <View
       style={[
         styles.topHeader,
+        isDesktopShell && styles.topHeaderDesktop,
         Platform.OS === 'web'
           ? ({ backdropFilter: 'blur(18px)' } as Record<string, unknown>)
           : null,
@@ -142,17 +149,22 @@ function WideTopHeader(): React.JSX.Element {
       <View
         style={[
           styles.topHeaderInner,
-          {
-            maxWidth: WIDE_MAX_WIDTH + horizontalPadding * 2,
-            paddingHorizontal: horizontalPadding,
-          },
+          isDesktopShell
+            ? {
+                paddingLeft: Math.min(28, horizontalPadding),
+                paddingRight: 12,
+              }
+            : {
+                maxWidth: WIDE_MAX_WIDTH + horizontalPadding * 2,
+                paddingHorizontal: horizontalPadding,
+              },
         ]}
       >
         <Pressable
           onPress={() => router.navigate('/(tabs)' as Href)}
           accessibilityRole="button"
           accessibilityLabel="晴语 LumiTalk 对话首页"
-          style={styles.brandBlock}
+          style={[styles.brandBlock, isDesktopShell && { minWidth: 172 }]}
         >
           <Image
             source={BRAND_ICON}
@@ -162,6 +174,8 @@ function WideTopHeader(): React.JSX.Element {
           <Text style={styles.brandName}>晴语</Text>
           <Text style={styles.brandEn}>LumiTalk</Text>
         </Pressable>
+
+        {isDesktopShell ? <DesktopDragSpacer testID="desktop-drag-left" /> : null}
 
         <View
           style={[
@@ -218,22 +232,32 @@ function WideTopHeader(): React.JSX.Element {
           })}
         </View>
 
-        <View style={styles.topRightTools}>
+        {isDesktopShell ? <DesktopDragSpacer testID="desktop-drag-right" /> : null}
+
+        <View style={[styles.topRightTools, isDesktopShell && styles.topRightToolsDesktop]}>
           <Pressable
             onPress={() => router.push('/settings' as Href)}
+            hitSlop={isDesktopShell ? resolveTouchHitSlop(40) : undefined}
             accessibilityRole="button"
             accessibilityLabel={hasUpdate ? '打开设置，有新版本可更新' : '打开设置'}
             style={({ pressed }) => [
               styles.avatarBtn,
+              isDesktopShell && styles.avatarBtnDesktop,
               pressed &&
                 (reduceMotion
                   ? styles.avatarBtnPressedStatic
                   : styles.avatarBtnPressed),
             ]}
           >
-            <SettingsIcon color={DAWN_PINE} size={21} />
+            <SettingsIcon color={DAWN_PINE} size={isDesktopShell ? 18 : 21} />
             {hasUpdate ? <View style={styles.settingsUpdateDot} /> : null}
           </Pressable>
+          {isDesktopShell ? (
+            <>
+              <View style={styles.desktopDivider} />
+              <DesktopWindowButtons />
+            </>
+          ) : null}
         </View>
       </View>
     </View>
@@ -422,11 +446,15 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   topHeader: {
-    height: 74,
+    height: 72,
     backgroundColor: 'rgba(250, 248, 244, 0.92)',
     borderBottomWidth: 0.75,
     borderBottomColor: 'rgba(25, 74, 59, 0.08)',
     justifyContent: 'center',
+  },
+  topHeaderDesktop: {
+    height: 64,
+    backgroundColor: DAWN_BG,
   },
   topHeaderInner: {
     width: '100%',
@@ -439,8 +467,8 @@ const styles = StyleSheet.create({
   brandBlock: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    minWidth: 150,
+    gap: 8,
+    minWidth: 152,
   },
   brandIcon: {
     width: 36,
@@ -462,7 +490,7 @@ const styles = StyleSheet.create({
   topNavCapsule: {
     flexDirection: 'row',
     alignItems: 'center',
-    height: 42,
+    height: 44,
     paddingHorizontal: 4,
     borderRadius: 999,
     backgroundColor: 'rgba(255, 255, 255, 0.78)',
@@ -484,7 +512,7 @@ const styles = StyleSheet.create({
     backgroundColor: DAWN_INDICATOR_DESKTOP,
   },
   topNavBtn: {
-    height: 34,
+    height: 36,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -505,9 +533,27 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   topRightTools: {
-    minWidth: 150,
+    minWidth: 152,
     alignItems: 'flex-end',
     justifyContent: 'center',
+  },
+  topRightToolsDesktop: {
+    minWidth: 172,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 8,
+  },
+  avatarBtnDesktop: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+  },
+  desktopDivider: {
+    width: 1,
+    height: 16,
+    backgroundColor: 'rgba(25, 74, 59, 0.12)',
+    marginHorizontal: 4,
   },
   avatarBtn: {
     width: 44,
@@ -529,18 +575,18 @@ const styles = StyleSheet.create({
   },
   settingsUpdateDot: {
     position: 'absolute',
-    top: 7,
-    right: 7,
+    top: 8,
+    right: 8,
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: '#E27A47',
+    backgroundColor: dawnPalette.warm,
     borderWidth: 1.5,
     borderColor: '#FFFFFF',
   },
   bottomOuter: {
     backgroundColor: DAWN_BG,
-    paddingTop: 2,
+    paddingTop: 4,
     paddingHorizontal: 16,
   },
   bottomOuterCompact: {
@@ -556,7 +602,7 @@ const styles = StyleSheet.create({
     backgroundColor: Platform.OS === 'android' ? 'rgba(255, 254, 252, 0.95)' : 'rgba(255, 255, 255, 0.82)',
     borderWidth: 0.5,
     borderColor: 'rgba(25, 74, 59, 0.08)',
-    padding: 5,
+    padding: 4,
     ...(Platform.OS !== 'web'
       ? {
           shadowColor: '#18241E',
@@ -584,8 +630,8 @@ const styles = StyleSheet.create({
   bottomTabBtn: {
     flex: 1,
     minWidth: 0,
-    minHeight: 40,
-    paddingVertical: 5,
+    minHeight: 44,
+    paddingVertical: 6,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 2,

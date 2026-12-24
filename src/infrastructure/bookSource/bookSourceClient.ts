@@ -9,6 +9,7 @@
  * - 全链路报错脱敏，绝不泄漏明文 secret 或 Authorization 头。
  */
 
+import { buildLocalProxyUrl, getLocalProxyOrigin } from '../../platform/desktopRuntime';
 import { isOfficialComicReaderUrl, isUnavailableCuratedSource } from '../../content/curatedBookSources';
 import { isHuangguoCatalogUrl } from '../video/huangguoDramaSource';
 import { isFanqieOfficialManjuCatalogUrl } from '../video/fanqieDramaSource';
@@ -891,14 +892,7 @@ export function buildBookSourceAuthHeaders(params: {
 // ---------------------------------------------------------------------------
 
 function isLocalhostWebPreview(): boolean {
-  if (!isBrowserRuntime()) return false;
-  if (typeof __DEV__ === 'boolean' && !__DEV__) return false;
-  try {
-    const host = window.location?.hostname?.toLowerCase() ?? '';
-    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
-  } catch {
-    return false;
-  }
+  return getLocalProxyOrigin() !== null;
 }
 
 export function getDefaultBookSourceFetch(): BookSourceFetchLike {
@@ -979,7 +973,7 @@ function getLocalGitHubBookProxyUrl(target: URL): string | undefined {
   ) {
     return;
   }
-  return `${window.location.origin}/__dev_opds_proxy?url=${encodeURIComponent(target.href)}&redirect=error`;
+  return buildLocalProxyUrl(target.href, { redirect: 'error' }) ?? undefined;
 }
 
 function hasUnexpectedGitHubResponseUrl(response: Response, target: URL): boolean {
@@ -1022,10 +1016,12 @@ function getDefaultFetch(): BookSourceFetchLike {
       ) {
         try {
           const target = new URL(input);
-          if (target.origin !== window.location.origin) {
+          if (typeof window === 'undefined' || target.origin !== window.location?.origin) {
             const strict = init?.redirect === 'error' ? getLocalGitHubBookProxyUrl(target) : undefined;
-            const proxyUrl = strict ?? `${window.location.origin}/__dev_opds_proxy?url=${encodeURIComponent(input)}`;
-            return await globalThis.fetch.call(globalThis, proxyUrl, init);
+            const proxyUrl = strict ?? buildLocalProxyUrl(input);
+            if (proxyUrl) {
+              return await globalThis.fetch.call(globalThis, proxyUrl, init);
+            }
           }
         } catch {
           // 忽略代理地址构造失败，回抛原始错误
