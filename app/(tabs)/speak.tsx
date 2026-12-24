@@ -3843,13 +3843,18 @@ export default function SpeakScreen(): React.JSX.Element {
             coverColor={activeBook?.coverColor ?? '#195E47'}
             title={activeBook?.title ?? '晴语'}
             localOnly={hasLocalOnlyTarget}
+            compact={isCompact}
           />
         </Animated.View>
         <View style={styles.sourceBoxCopy}>
           <View style={styles.sourceBoxTitleRow}>
             <Text
               {...DAWN_SERIF_WEB_ATTR}
-              style={[styles.sourceBoxTitle, { color: activePalette.ink }]}
+              style={[
+                styles.sourceBoxTitle,
+                isCompact && styles.sourceBoxTitleCompact,
+                { color: activePalette.ink },
+              ]}
               numberOfLines={1}
             >
               {activeBook ? activeBook.title : '选择一本书开始对话'}
@@ -3879,6 +3884,7 @@ export default function SpeakScreen(): React.JSX.Element {
             accessibilityLabel={`选择《${activeBook.title}》章节`}
             style={({ pressed }) => [
               styles.switchChapterBtn,
+              isCompact && styles.switchChapterBtnCompact,
               {
                 backgroundColor: activePalette.pineSoft,
                 borderColor: activePalette.pineBorder,
@@ -3899,6 +3905,7 @@ export default function SpeakScreen(): React.JSX.Element {
           accessibilityLabel="换一本书"
           style={({ pressed }) => [
             styles.switchBookBtn,
+            isCompact && styles.switchBookBtnCompact,
             { backgroundColor: activePalette.pine },
             pressed && styles.btnPressed,
           ]}
@@ -3957,7 +3964,7 @@ export default function SpeakScreen(): React.JSX.Element {
                 pressed && styles.btnPressed,
               ]}
             >
-              <Text style={styles.passageClearText}>清除选段</Text>
+              <Text style={styles.passageClearText}>{isCompact ? '清除' : '清除选段'}</Text>
             </Pressable>
           </View>
         </View>
@@ -5850,8 +5857,19 @@ export default function SpeakScreen(): React.JSX.Element {
           {COACH_PRESETS.map((preset) => (
             <PaperCard key={preset.id} style={[styles.presetCard, isWide && styles.presetCardWide]}>
               <View style={styles.presetMetaRow}>
-                <Badge label={preset.tag} tone="sage" />
-                <Text style={{ color: activePalette.muted, fontSize: 12 }} numberOfLines={1}>
+                <View style={{ flexShrink: 0 }}>
+                  <Badge label={preset.tag} tone="sage" />
+                </View>
+                <Text
+                  style={{
+                    color: activePalette.muted,
+                    fontSize: 12,
+                    flex: 1,
+                    minWidth: 0,
+                    textAlign: 'right',
+                  }}
+                  numberOfLines={1}
+                >
                   {activeBook?.title ?? '情景表达'}
                 </Text>
               </View>
@@ -6134,10 +6152,16 @@ export default function SpeakScreen(): React.JSX.Element {
           >
             <View style={[styles.topLeft, isCompact && styles.topLeftCompact]}>
               {!isWide && <Image source={require('../../assets/brand/signature.png')}
-                accessible={false} style={{ width: 32, height: 32 }} />}
+                accessible={false} style={{ width: isCompact ? 28 : 32, height: isCompact ? 28 : 32 }} />}
               <Text
                 {...DAWN_SERIF_WEB_ATTR}
-                style={[styles.brandWordmark, { color: activePalette.ink }]}
+                maxFontSizeMultiplier={1.15}
+                numberOfLines={1}
+                style={[
+                  styles.brandWordmark,
+                  isCompact && styles.brandWordmarkCompact,
+                  { color: activePalette.ink },
+                ]}
                 accessibilityRole="header"
               >
                 {isWide ? (channel === 'text' ? '文字练习' : '语音对话') : '晴语'}
@@ -6153,7 +6177,7 @@ export default function SpeakScreen(): React.JSX.Element {
                   else if (!isLiveSessionActive && !isRealtimeVoiceReady) openVoiceSetup();
                   else setChannelInfoSheetOpen(true);
                 }}
-                hitSlop={resolveTouchHitSlop(36)}
+                hitSlop={resolveTouchHitSlop(isCompact ? 32 : 36)}
                 accessibilityRole="button"
                 accessibilityLabel={`当前对话通道：${topModeStatusText}，点击查看完整说明`}
                 style={({ pressed }) => [
@@ -6193,6 +6217,8 @@ export default function SpeakScreen(): React.JSX.Element {
                   />
                 )}
                 <Text
+                  maxFontSizeMultiplier={1.15}
+                  ellipsizeMode="tail"
                   style={[
                     styles.statusPillText,
                     {
@@ -6217,6 +6243,7 @@ export default function SpeakScreen(): React.JSX.Element {
                 onPress={() => router.push('/speech-settings' as Href)}
                 style={({pressed}) => [
                   styles.topIconBtn,
+                  isCompact && styles.topIconBtnCompact,
                   styles.voiceBadge,
                   {
                     backgroundColor: isObsidianTheme ? activePalette.warmSoft : tint,
@@ -6224,10 +6251,11 @@ export default function SpeakScreen(): React.JSX.Element {
                     borderColor: isObsidianTheme ? activePalette.warmBorder : 'transparent',
                   },
                   showToneName && styles.voiceBadgeNamed,
+                  showToneName && isCompact && styles.voiceBadgeNamedCompact,
                   pressed && styles.btnPressed,
                 ]}>
-                <SoundWaveIcon size={17} color={isObsidianTheme ? activePalette.warm : ink} />
-                {showToneName && <Text style={[styles.toneName, { color: isObsidianTheme ? activePalette.warm : ink }]} numberOfLines={1}>
+                <SoundWaveIcon size={isCompact ? 15 : 17} color={isObsidianTheme ? activePalette.warm : ink} />
+                {showToneName && <Text maxFontSizeMultiplier={1.15} style={[styles.toneName, { color: isObsidianTheme ? activePalette.warm : ink }]} numberOfLines={1}>
                   {toneLabel}
                 </Text>}
               </Pressable>}
@@ -6243,6 +6271,7 @@ export default function SpeakScreen(): React.JSX.Element {
                   }
                   style={({ pressed }) => [
                     styles.topIconBtn,
+                    isCompact && styles.topIconBtnCompact,
                     silkPillWeb,
                     {
                       backgroundColor: activePalette.surfaceTranslucent,
@@ -6257,7 +6286,7 @@ export default function SpeakScreen(): React.JSX.Element {
                 >
                   <AutoSpeakIcon
                     enabled={autoSpeakReplies}
-                    size={18}
+                    size={isCompact ? 16 : 18}
                     color={autoSpeakReplies ? activePalette.pine : activePalette.muted}
                   />
                 </Pressable>
@@ -6270,6 +6299,7 @@ export default function SpeakScreen(): React.JSX.Element {
                 accessibilityLabel="打开对话记录与收藏"
                 style={({ pressed }) => [
                   styles.topIconBtn,
+                  isCompact && styles.topIconBtnCompact,
                   silkPillWeb,
                   {
                     backgroundColor: activePalette.surfaceTranslucent,
@@ -6278,7 +6308,7 @@ export default function SpeakScreen(): React.JSX.Element {
                   pressed && styles.btnPressed,
                 ]}
               >
-                <ClockIcon size={18} color={activePalette.pine} strokeWidth={1.95} />
+                <ClockIcon size={isCompact ? 16 : 18} color={activePalette.pine} strokeWidth={1.95} />
               </Pressable>
             </View>
           </View>
@@ -7490,6 +7520,7 @@ function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
   },
   topBarCompact: {
     gap: 6,
+    paddingHorizontal: 0,
   },
   topBarWide: {
     marginBottom: 20,
@@ -7502,7 +7533,7 @@ function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
     gap: 8,
   },
   topLeftCompact: {
-    gap: 6,
+    gap: 5,
   },
   idleShellContainer: {
     flexGrow: 1,
@@ -7521,6 +7552,9 @@ function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
     letterSpacing: -0.3,
     flexShrink: 0,
   },
+  brandWordmarkCompact: {
+    fontSize: 19,
+  },
   statusPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -7532,13 +7566,14 @@ function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
     backgroundColor: palette.pineSoft,
     borderWidth: isDark ? 1 : 0,
     borderColor: palette.pineBorder,
-    flexShrink: 0,
+    flexShrink: 1,
+    minWidth: 0,
   },
   statusPillCompact: {
-    gap: 5,
-    minHeight: 36,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    gap: 4,
+    minHeight: 32,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
   },
   statusPillOnline: {
     backgroundColor: palette.pineSoft,
@@ -7567,7 +7602,7 @@ function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
     fontSize: 12,
     fontWeight: '700',
     color: palette.pine,
-    flexShrink: 0,
+    flexShrink: 1,
   },
   topRight: {
     flexDirection: 'row',
@@ -7576,10 +7611,11 @@ function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
     flexShrink: 0,
   },
   topRightCompact: {
-    gap: 6,
+    gap: 5,
   },
   voiceBadge: { flexDirection: 'row', gap: 5, borderColor: 'transparent' },
   voiceBadgeNamed: { width: 'auto', minWidth: 74, paddingHorizontal: 12 },
+  voiceBadgeNamedCompact: { width: 'auto', minWidth: 62, paddingHorizontal: 10, gap: 4 },
   toneName: { fontSize: 12, fontWeight: '700' },
   topIconBtn: {
     minWidth: 44,
@@ -7592,6 +7628,13 @@ function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
     alignItems: 'center',
     justifyContent: 'center',
     ...glassShadow,
+  },
+  topIconBtnCompact: {
+    minWidth: 36,
+    width: 36,
+    minHeight: 36,
+    height: 36,
+    borderRadius: 18,
   },
 
   // ---- Source Box (1A 轻透书带) ----
@@ -7641,6 +7684,9 @@ function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
     fontWeight: '700',
     color: palette.ink,
     flexShrink: 1,
+  },
+  sourceBoxTitleCompact: {
+    fontSize: 14.5,
   },
   localTag: {
     flexDirection: 'row',
@@ -7697,6 +7743,11 @@ function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
     justifyContent: 'center',
     flexShrink: 0,
   },
+  switchChapterBtnCompact: {
+    minHeight: 34,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+  },
   switchChapterBtnText: {
     fontSize: 12,
     fontWeight: '700',
@@ -7713,6 +7764,11 @@ function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
+  },
+  switchBookBtnCompact: {
+    minHeight: 34,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
   },
   switchBookBtnText: {
     fontSize: 12,

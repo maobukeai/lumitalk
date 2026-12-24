@@ -689,11 +689,11 @@ export default function PersonalCenterScreen(): React.JSX.Element {
           >
             <View style={styles.appearanceRow}>
               <View style={styles.appearanceCopy}>
-                <Text style={[styles.appearanceLabel, { color: activePalette.ink }]}>
+                <Text style={[styles.appearanceLabel, { color: activePalette.ink }]} numberOfLines={1}>
                   视觉主题
                 </Text>
-                <Text style={[styles.appearanceHint, { color: activePalette.muted }]}>
-                  朝霞宣纸护眼阅读 · 暗夜琉璃深空磨砂
+                <Text style={[styles.appearanceHint, { color: activePalette.muted }]} numberOfLines={1}>
+                  {isObsidianTheme ? '暗夜琉璃 · 深空磨砂' : '朝霞宣纸 · 护眼阅读'}
                 </Text>
               </View>
               <View
@@ -714,6 +714,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   ]}
                 >
                   <Text
+                    numberOfLines={1}
                     style={[
                       styles.appearanceSegText,
                       { color: uiTheme === 'dawn' ? '#FFFFFF' : activePalette.ink },
@@ -734,6 +735,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   ]}
                 >
                   <Text
+                    numberOfLines={1}
                     style={[
                       styles.appearanceSegText,
                       { color: uiTheme === 'obsidian' ? '#0A0B0E' : activePalette.ink },
@@ -749,10 +751,10 @@ export default function PersonalCenterScreen(): React.JSX.Element {
 
             <View style={styles.appearanceRow}>
               <View style={styles.appearanceCopy}>
-                <Text style={[styles.appearanceLabel, { color: activePalette.ink }]}>
+                <Text style={[styles.appearanceLabel, { color: activePalette.ink }]} numberOfLines={1}>
                   空间密度
                 </Text>
-                <Text style={[styles.appearanceHint, { color: activePalette.muted }]}>
+                <Text style={[styles.appearanceHint, { color: activePalette.muted }]} numberOfLines={1}>
                   {uiDensity === 'compact' ? '紧凑节奏 · space.100' : '舒展留白 · space.200'}
                 </Text>
               </View>
@@ -774,6 +776,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   ]}
                 >
                   <Text
+                    numberOfLines={1}
                     style={[
                       styles.appearanceSegText,
                       {
@@ -801,6 +804,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   ]}
                 >
                   <Text
+                    numberOfLines={1}
                     style={[
                       styles.appearanceSegText,
                       {
@@ -1348,7 +1352,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
               ]}
             >
               <View style={styles.growthToggleHead}>
-                <Text style={styles.growthToggleMainLabel}>
+                <Text style={[styles.growthToggleMainLabel, { flex: 1, minWidth: 0 }]}>
                   心情日历 · 近 7 天通话趋势 · 每周成长摘要
                 </Text>
                 <Text style={styles.expandToggleText}>
@@ -2172,12 +2176,13 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      gap: 12,
-      flexWrap: 'wrap',
+      gap: 10,
+      flexWrap: 'nowrap',
     },
     appearanceCopy: {
       flex: 1,
-      minWidth: 140,
+      minWidth: 0,
+      flexShrink: 1,
       gap: 2,
     },
     appearanceLabel: {
@@ -2195,6 +2200,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     appearanceSegTrack: {
       flexDirection: 'row',
       alignItems: 'center',
+      flexShrink: 0,
       borderRadius: radius.pill,
       borderWidth: 1,
       padding: 4,
@@ -2202,7 +2208,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     appearanceSegBtn: {
       minHeight: 40,
-      paddingHorizontal: 14,
+      paddingHorizontal: 12,
       paddingVertical: 8,
       borderRadius: radius.pill,
       alignItems: 'center',
@@ -2394,6 +2400,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       fontSize: 12.5,
       fontWeight: '600',
       color: palette.pine,
+      flexShrink: 0,
     },
     gratitudeBox: {
       marginTop: 8,

@@ -2878,7 +2878,7 @@ export default function SettingsScreen(): React.JSX.Element {
             )}
             {voiceEndpoint && <Pressable accessibilityRole="button" disabled={voiceBusy}
               onPress={() => setConfirmVoice(true)} style={styles.actionLink}>
-              <Text style={[styles.actionText, { color: '#AB3827' }]}>移除当前语音服务</Text>
+              <Text style={[styles.actionText, { color: '#AB3827' }]} numberOfLines={1}>移除语音</Text>
             </Pressable>}
           </View>
         )}
@@ -5775,12 +5775,14 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     cardHeadRow: {
       flexDirection: 'row',
+      flexWrap: 'wrap',
       alignItems: 'flex-start',
       justifyContent: 'space-between',
       gap: 8,
     },
     cardTitleGroup: {
       flex: 1,
+      minWidth: 160,
       gap: 2,
     },
     voiceTitleRow: {
@@ -5896,6 +5898,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     fieldHintMuted: {
       fontSize: 12,
       color: palette.muted,
+      flexShrink: 1,
     },
     modelBar: {
       flexDirection: 'row',
@@ -6273,6 +6276,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     bookSourceTitleRow: {
       flexDirection: 'row',
+      flexWrap: 'wrap',
       alignItems: 'center',
       justifyContent: 'space-between',
       gap: 6,
@@ -6282,9 +6286,11 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       fontWeight: '700',
       color: palette.ink,
       flex: 1,
+      minWidth: 120,
     },
     bookSourceStatusRow: {
       flexDirection: 'row',
+      flexWrap: 'wrap',
       alignItems: 'center',
       gap: 4,
     },
@@ -6364,15 +6370,17 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     bookSourceFormHead: {
       flexDirection: 'row',
+      flexWrap: 'wrap',
       alignItems: 'center',
       justifyContent: 'space-between',
-      gap: 8,
+      gap: 6,
     },
     bookSourceFormTitle: {
       fontSize: 13.5,
       fontWeight: '700',
       color: palette.ink,
-      flex: 1,
+      flexShrink: 1,
+      minWidth: 0,
     },
     authChipWrap: {
       flexDirection: 'row',
@@ -6502,7 +6510,9 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       gap: 8,
     },
     breakdownCell: {
-      width: '48.5%',
+      flexBasis: '46%',
+      flexGrow: 1,
+      minWidth: 0,
       backgroundColor: solidSurface,
       borderWidth: 1,
       borderColor: palette.hairline,
@@ -7014,6 +7024,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     marketRowTitleLine: {
       flexDirection: 'row',
+      flexWrap: 'wrap',
       alignItems: 'center',
       gap: 6,
       minWidth: 0,

@@ -58,6 +58,12 @@ export interface MacCmsCatalogParams {
   query?: string;
   categoryId?: string;
   adultSource?: boolean;
+  /**
+   * 跳过串行补拉 `ac=list` 分类清单（如固定单分类国漫源，或调用方已并行拉取分类时），
+   * 拿到 `ac=detail` 后立刻返回影片，将冷启动耗时缩短近一半。
+   * 注意：若触发父分类展开（`needsParentFanoutCheck`），仍会自动按需拉取分类确保子分类聚合正常。
+   */
+  skipCategoryHydrate?: boolean;
   signal?: AbortSignal;
   fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
 }
@@ -715,11 +721,24 @@ export async function fetchMacCmsCatalog(params: MacCmsCatalogParams): Promise<M
       parsed.items.length <= PARENT_FANOUT_DIRECT_THRESHOLD
     );
 
+    // 优先命中本地分类缓存（0ms）；翻页/搜索或调用方明确跳过时不再串行等待 `ac=list` 拖慢首屏
+    const cachedCategories = categoryCache.get(getCategoryCacheKey(source));
+    if (!hasPayloadClasses && cachedCategories && cachedCategories.expiresAt > Date.now()) {
+      parsed.categories = adultSource
+        ? cachedCategories.categories.map((cat) => ({ ...cat, adult: true }))
+        : cachedCategories.categories;
+    }
+
+    const shouldHydrateCategories =
+      !hasPayloadClasses &&
+      !(cachedCategories && cachedCategories.expiresAt > Date.now()) &&
+      (needsParentFanoutCheck || (!params.skipCategoryHydrate && page === 1 && !query));
+
     // A working detail page is still usable if optional category metadata is slow.
     const categoryTimeout = needsParentFanoutCheck
       ? CATEGORY_HYDRATE_TIMEOUT_MS
       : Math.min(CATEGORY_HYDRATE_TIMEOUT_MS, deadline - Date.now() - OPTIONAL_CATEGORY_DEADLINE_MARGIN_MS);
-    if (!hasPayloadClasses && categoryTimeout > 0 && (!params.fetchImpl || needsParentFanoutCheck)) {
+    if (shouldHydrateCategories && categoryTimeout > 0 && (!params.fetchImpl || needsParentFanoutCheck)) {
       const hydrated = await hydrateMacCmsCategories(
         source,
         adultSource,

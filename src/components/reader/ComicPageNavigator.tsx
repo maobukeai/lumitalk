@@ -343,7 +343,7 @@ const styles = StyleSheet.create({
   iconButton: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 999, borderWidth: 1 },
   closeGlyph: { fontSize: 20, lineHeight: 22 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  tile: { width: '23.5%', minHeight: 44, padding: 4, borderWidth: 1, borderRadius: 12, gap: 4 },
+  tile: { width: '23%', minHeight: 44, padding: 4, borderWidth: 1, borderRadius: 12, gap: 4 },
   thumbnail: { width: '100%', aspectRatio: 0.72, alignItems: 'center', justifyContent: 'center', borderRadius: 8, overflow: 'hidden' },
   placeholder: { fontSize: 12, lineHeight: 16 },
   pageNumber: { fontSize: 12, lineHeight: 16, fontWeight: '700', fontVariant: ['tabular-nums'], textAlign: 'center', paddingBottom: 1 },

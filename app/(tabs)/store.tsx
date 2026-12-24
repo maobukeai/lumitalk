@@ -163,11 +163,17 @@ import {
   toggleComicFollow,
   type ComicWatchRecord,
 } from '../../src/infrastructure/bookSource/comicWatchHistory';
-import type {
-  MacCmsCategory,
-  MacCmsVideo,
+import {
+  fetchMacCmsCategories,
+  isMacCmsCatalogUrl,
+  type MacCmsCategory,
+  type MacCmsVideo,
 } from '../../src/infrastructure/video/macCmsClient';
 import { fetchVideoSourceCatalog } from '../../src/infrastructure/video/m3uPlaylistClient';
+import {
+  loadVideoCatalogSnapshot,
+  saveVideoCatalogSnapshot,
+} from '../../src/infrastructure/video/videoCatalogCache';
 import {
   clearVideoWatchHistory,
   loadVideoWatchHistory,
@@ -904,6 +910,8 @@ export default function BookstoreScreen(): React.JSX.Element {
     : routeParams.sourceId;
   const reduceMotion = useReduceMotion();
   const { isWide, isMedium, isCompact, width, horizontalPadding } = useResponsiveLayout();
+  const isCompactTopBar = width > 0 && width < 560;
+  const isNarrowTopBar = width > 0 && width < 440;
   const { isDark: isObsidianTheme, palette: activePalette } = useAppTheme();
   const gridColumns =
     width >= 1240 ? 6 : width >= 1020 ? 5 : width >= 630 ? 4 : width < 349 ? 2 : 3;
@@ -1376,7 +1384,7 @@ export default function BookstoreScreen(): React.JSX.Element {
     measureWebChannelThumb(activeChannel);
     const raf = requestAnimationFrame(() => measureWebChannelThumb(activeChannel));
     return () => cancelAnimationFrame(raf);
-  }, [activeChannel, isCompact, channelTabWidths, measureWebChannelThumb]);
+  }, [activeChannel, isCompact, isCompactTopBar, isNarrowTopBar, channelTabWidths, measureWebChannelThumb]);
 
   const activeChannelTabRect = useMemo(() => {
     if (Platform.OS === 'web') {
@@ -1787,7 +1795,9 @@ export default function BookstoreScreen(): React.JSX.Element {
     };
   }, [isStreamVideoChannel, activeVideoCacheKey, selectedVideo]);
 
-  // 进入影视或短剧频道且当前源/分类尚无缓存时拉取第 1 页片单
+  // 进入影视或短剧频道且当前源/分类尚无缓存时拉取第 1 页片单：
+  // 1. 优先 0ms 命中本地 SWR 持久化快照先渲染片单，超过 2 分钟在后台静默刷新；
+  // 2. MacCMS 源跳过串行 `ac=list` 阻塞，拿到 `ac=detail` 立刻展示影片，需要分类栏时并行补齐分类。
   useEffect(() => {
     if (!isStreamVideoChannel || !activeVideoCatalogUrl || !activeVideoCacheKey) {
       return;
@@ -1799,18 +1809,56 @@ export default function BookstoreScreen(): React.JSX.Element {
       setVideoError(null);
       return;
     }
+
+    let silentRevalidate = false;
+    if (!activeVideoHasCatalog && !refreshRequested) {
+      const snapshot = loadVideoCatalogSnapshot(activeVideoCacheKey);
+      if (snapshot && snapshot.items.length > 0) {
+        setVideoCatalogCache((prev) => {
+          if (prev[activeVideoCacheKey]) return prev;
+          return {
+            ...prev,
+            [activeVideoCacheKey]: {
+              items: snapshot.items,
+              categories: snapshot.categories,
+              page: snapshot.page,
+              nextPage: snapshot.nextPage,
+              loadedAt: snapshot.loadedAt,
+              unavailableSections: snapshot.unavailableSections,
+            },
+          };
+        });
+        setVideoLoading(false);
+        setVideoError(null);
+        // 2 分钟内的新鲜快照直接复用，超过 2 分钟后台静默刷新最新剧集
+        if (Date.now() - snapshot.loadedAt < 2 * 60 * 1000) {
+          return;
+        }
+        silentRevalidate = true;
+      }
+    }
+
     const controller = new AbortController();
-    setVideoLoading(true);
-    setVideoError(null);
+    if (!silentRevalidate) {
+      setVideoLoading(true);
+      setVideoError(null);
+    }
+    const shouldParallelFetchCategories =
+      !activeVideoIsChineseAnimation &&
+      !videoCategoryId &&
+      isMacCmsCatalogUrl(activeVideoCatalogUrl);
+
     void fetchVideoSourceCatalog({
       catalogUrl: activeVideoCatalogUrl,
       page: 1,
       categoryId: videoCategoryId ?? undefined,
       adultSource: activeVideoIsAdult,
+      skipCategoryHydrate: true,
       signal: controller.signal,
     })
       .then((res) => {
         if (controller.signal.aborted) return;
+        const loadedAt = Date.now();
         setVideoCatalogCache((prev) => {
           const next = { ...prev };
           if (refreshRequested && videoBrowseMode === 'live') {
@@ -1820,29 +1868,60 @@ export default function BookstoreScreen(): React.JSX.Element {
               if (key !== activeVideoCacheKey && key.startsWith(sourcePrefix)) delete next[key];
             }
           }
-          next[activeVideoCacheKey] = {
+          const existingCats = prev[activeVideoCacheKey]?.categories ?? [];
+          const resolvedCats =
+            res.categories && res.categories.length > 0 ? res.categories : existingCats;
+          const entry = {
             items: res.items,
-            categories: res.categories ?? [],
+            categories: resolvedCats,
             page: res.page,
             nextPage: res.nextPage,
-            loadedAt: Date.now(),
+            loadedAt,
             unavailableSections: res.unavailableSections,
           };
+          next[activeVideoCacheKey] = entry;
+          saveVideoCatalogSnapshot({ cacheKey: activeVideoCacheKey, ...entry });
           return next;
         });
         setVideoLoading(false);
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
-        setVideoError(
-          err instanceof Error && err.message.trim()
-            ? err.message
-            : isDramaChannel
-              ? '暂时无法连接该短剧源，请重试或切换其他剧源。'
-              : '暂时无法连接该影视源，请重试或切换其他片源。'
-        );
-        setVideoLoading(false);
+        if (!silentRevalidate) {
+          setVideoError(
+            err instanceof Error && err.message.trim()
+              ? err.message
+              : isDramaChannel
+                ? '暂时无法连接该短剧源，请重试或切换其他剧源。'
+                : '暂时无法连接该影视源，请重试或切换其他片源。'
+          );
+          setVideoLoading(false);
+        }
       });
+
+    if (shouldParallelFetchCategories) {
+      void fetchMacCmsCategories({
+        catalogUrl: activeVideoCatalogUrl,
+        signal: controller.signal,
+      })
+        .then((cats) => {
+          if (controller.signal.aborted || !cats || cats.length === 0) return;
+          const normalizedCats = activeVideoIsAdult
+            ? cats.map((cat) => ({ ...cat, adult: true }))
+            : cats;
+          setVideoCatalogCache((prev) => {
+            const current = prev[activeVideoCacheKey];
+            if (!current) return prev;
+            const updated = { ...current, categories: normalizedCats };
+            saveVideoCatalogSnapshot({ cacheKey: activeVideoCacheKey, ...updated });
+            return { ...prev, [activeVideoCacheKey]: updated };
+          });
+        })
+        .catch(() => {
+          // 分类元数据补拉失败不影响主片单浏览
+        });
+    }
+
     return () => {
       controller.abort();
     };
@@ -1851,6 +1930,7 @@ export default function BookstoreScreen(): React.JSX.Element {
     isDramaChannel,
     activeVideoCatalogUrl,
     activeVideoIsAdult,
+    activeVideoIsChineseAnimation,
     activeVideoHasCatalog,
     activeVideoCacheKey,
     activeVideoSourceId,
@@ -3811,6 +3891,7 @@ export default function BookstoreScreen(): React.JSX.Element {
           page: 1,
           categoryId: videoTargetCategory,
           adultSource: preset.adult,
+          skipCategoryHydrate: preset.categoryId === 'video_cn_animation',
         })
         : null;
       if (page && !hasPlayableVideoItems(page.items)) {
@@ -5796,7 +5877,6 @@ export default function BookstoreScreen(): React.JSX.Element {
     outputRange: [0, 8],
   });
 
-  const isNarrowTopBar = width > 0 && width < 430;
   const darkSourceControls = isComicChannel;
   const sourceNoun = isDramaChannel ? '剧源' : isVideoChannel ? '片源' : isComicChannel ? '漫源' : '书源';
   const currentSource = isStreamVideoChannel ? resolvedActiveVideoSource : resolvedActiveSource;
@@ -5967,6 +6047,14 @@ export default function BookstoreScreen(): React.JSX.Element {
           {/* 1. Store 2.0 四频道顶部栏：「图书」｜「漫画」｜「影视」｜「短剧」分段切换 + 数量胶囊 + 管理源/历史/搜索 */}
           <View style={[styles.topBar, isWide && styles.topBarWide, isNarrowTopBar && styles.topBarCompact]}>
             <View style={styles.topBarTitleGroup}>
+              <ScrollView
+                horizontal
+                scrollEnabled={isNarrowTopBar}
+                showsHorizontalScrollIndicator={false}
+                bounces={false}
+                style={styles.channelSegmentScroll}
+                contentContainerStyle={styles.channelSegmentScrollContent}
+              >
               <View
                 style={[
                   styles.channelSegmentTrack,
@@ -6027,7 +6115,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   }}
                   onLayout={(ev) => handleChannelTabLayout('book', ev)}
                   onPress={() => handleSwitchChannel('book')}
-                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 36 : 38)}
+                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 34 : 38)}
                   accessibilityRole="tab"
                   accessibilityState={{ selected: activeChannel === 'book' }}
                   accessibilityLabel="切换到图书频道"
@@ -6041,6 +6129,8 @@ export default function BookstoreScreen(): React.JSX.Element {
                   ]}
                 >
                   <Text
+                    maxFontSizeMultiplier={1.15}
+                    numberOfLines={1}
                     style={[
                       styles.channelSegmentText,
                       isNarrowTopBar && styles.channelSegmentTextCompact,
@@ -6056,7 +6146,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   >
                     图书
                   </Text>
-                  {!isNarrowTopBar && bookChannelSources.length > 0 ? (
+                  {!isCompactTopBar && bookChannelSources.length > 0 ? (
                     <View
                       style={[
                         styles.channelCountBadge,
@@ -6095,7 +6185,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   }}
                   onLayout={(ev) => handleChannelTabLayout('comic', ev)}
                   onPress={() => handleSwitchChannel('comic')}
-                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 36 : 38)}
+                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 34 : 38)}
                   accessibilityRole="tab"
                   accessibilityState={{ selected: isComicChannel }}
                   accessibilityLabel="切换到漫画频道"
@@ -6109,6 +6199,8 @@ export default function BookstoreScreen(): React.JSX.Element {
                   ]}
                 >
                   <Text
+                    maxFontSizeMultiplier={1.15}
+                    numberOfLines={1}
                     style={[
                       styles.channelSegmentText,
                       isNarrowTopBar && styles.channelSegmentTextCompact,
@@ -6131,7 +6223,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   }}
                   onLayout={(ev) => handleChannelTabLayout('video', ev)}
                   onPress={() => handleSwitchChannel('video')}
-                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 36 : 38)}
+                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 34 : 38)}
                   accessibilityRole="tab"
                   accessibilityState={{ selected: isVideoChannel }}
                   accessibilityLabel="切换到影视频道"
@@ -6145,6 +6237,8 @@ export default function BookstoreScreen(): React.JSX.Element {
                   ]}
                 >
                   <Text
+                    maxFontSizeMultiplier={1.15}
+                    numberOfLines={1}
                     style={[
                       styles.channelSegmentText,
                       isNarrowTopBar && styles.channelSegmentTextCompact,
@@ -6159,7 +6253,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   >
                     影视
                   </Text>
-                  {!isNarrowTopBar && videoChannelSources.length > 0 ? (
+                  {!isCompactTopBar && videoChannelSources.length > 0 ? (
                     <View
                       style={[
                         styles.channelCountBadge,
@@ -6194,7 +6288,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   }}
                   onLayout={(ev) => handleChannelTabLayout('drama', ev)}
                   onPress={() => handleSwitchChannel('drama')}
-                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 36 : 38)}
+                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 34 : 38)}
                   accessibilityRole="tab"
                   accessibilityState={{ selected: isDramaChannel }}
                   accessibilityLabel="切换到短剧频道"
@@ -6208,6 +6302,8 @@ export default function BookstoreScreen(): React.JSX.Element {
                   ]}
                 >
                   <Text
+                    maxFontSizeMultiplier={1.15}
+                    numberOfLines={1}
                     style={[
                       styles.channelSegmentText,
                       isNarrowTopBar && styles.channelSegmentTextCompact,
@@ -6222,7 +6318,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   >
                     短剧
                   </Text>
-                  {!isNarrowTopBar && dramaChannelSources.length > 0 ? (
+                  {!isCompactTopBar && dramaChannelSources.length > 0 ? (
                     <View
                       style={[
                         styles.channelCountBadge,
@@ -6251,6 +6347,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   ) : null}
                 </Pressable>
               </View>
+              </ScrollView>
 
               {!isCompact && !isComicChannel && !isStreamVideoChannel && activeCatalog ? (
                 <View style={[styles.bookCountPill, { backgroundColor: activePalette.pineSoft }]}>
@@ -6277,7 +6374,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                         ? '管理漫源'
                         : '管理书源'
                 }
-                hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 38 : 40)}
+                hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 36 : 40)}
                 {...webLiquidPillAttr}
                 style={({ pressed }) => [
                   styles.topBackFeaturedBtn,
@@ -6302,6 +6399,8 @@ export default function BookstoreScreen(): React.JSX.Element {
                 }
               >
                 <Text
+                  maxFontSizeMultiplier={1.15}
+                  numberOfLines={1}
                   style={[
                     styles.topBackFeaturedText,
                     isNarrowTopBar && styles.topBackFeaturedTextCompact,
@@ -6309,7 +6408,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                     WEB_NOWRAP_STYLE,
                   ]}
                 >
-                  {width < 430
+                  {isCompactTopBar
                     ? '管理'
                     : isDramaChannel
                       ? '管理剧源'
@@ -6326,10 +6425,11 @@ export default function BookstoreScreen(): React.JSX.Element {
                 onPress={() => openHistorySheet(activeChannel)}
                 accessibilityRole="button"
                 accessibilityLabel="阅读与观看历史"
-                hitSlop={resolveTouchHitSlop(40)}
+                hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 36 : 40)}
                 {...webLiquidPillAttr}
                 style={({ pressed }) => [
                   styles.searchCircleBtn,
+                  isNarrowTopBar && styles.searchCircleBtnCompact,
                   styles.historyCircleBtn,
                   {
                     backgroundColor: activePalette.surfaceTranslucent,
@@ -6339,11 +6439,12 @@ export default function BookstoreScreen(): React.JSX.Element {
                   pressed && styles.tactilePressed,
                 ]}
               >
-                <ClockIcon size={16} color={activePalette.ink} strokeWidth={2} />
+                <ClockIcon size={isNarrowTopBar ? 15 : 16} color={activePalette.ink} strokeWidth={2} />
                 {unifiedHistoryItems.length > 0 ? (
                   <View
                     style={[
                       styles.historyActiveDot,
+                      isNarrowTopBar && styles.historyActiveDotCompact,
                       {
                         backgroundColor: activePalette.warm,
                         borderColor: activePalette.surface,
@@ -6362,7 +6463,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                     setSearchScope(totalSources > 1 ? 'all' : 'current');
                     setSearchOpen(true);
                   }}
-                  hitSlop={resolveTouchHitSlop(40)}
+                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 36 : 40)}
                   accessibilityRole="button"
                   accessibilityLabel={
                     isStreamVideoChannel ? videoSearchLabel : isComicChannel ? '搜索漫画' : '搜索书城'
@@ -6370,6 +6471,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   {...webLiquidPillAttr}
                   style={({ pressed }) => [
                     styles.searchCircleBtn,
+                    isNarrowTopBar && styles.searchCircleBtnCompact,
                     {
                       backgroundColor: activePalette.surfaceTranslucent,
                       borderColor: isObsidianTheme ? activePalette.hairlineStrong : activePalette.hairline,
@@ -6378,7 +6480,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                     pressed && styles.tactilePressed,
                   ]}
                 >
-                  <SearchIcon size={16} color={activePalette.ink} />
+                  <SearchIcon size={isNarrowTopBar ? 15 : 16} color={activePalette.ink} />
                 </Pressable>
               ) : null}
             </View>
@@ -9939,12 +10041,22 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   topBarCompact: {
-    gap: 8,
+    gap: 6,
   },
   topBarTitleGroup: {
+    flex: 1,
+    minWidth: 0,
+    flexShrink: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  channelSegmentScroll: {
+    flexGrow: 0,
+    flexShrink: 1,
+  },
+  channelSegmentScrollContent: {
+    alignItems: 'center',
   },
   pageTitle: {
     fontFamily: DAWN_SERIF,
@@ -9970,6 +10082,7 @@ const styles = StyleSheet.create({
   topBarRightActions: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexShrink: 0,
     gap: 8,
   },
   topBarRightActionsCompact: {
@@ -9992,8 +10105,8 @@ const styles = StyleSheet.create({
     ...SILK_PILL_SHADOW_WEB,
   },
   topBackFeaturedBtnCompact: {
-    minHeight: 38,
-    paddingHorizontal: 10,
+    minHeight: 36,
+    paddingHorizontal: 9,
   },
   topBackFeaturedText: {
     fontSize: 13,
@@ -10084,6 +10197,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     ...SILK_PILL_SHADOW_WEB,
   },
+  searchCircleBtnCompact: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+  },
   historyCircleBtn: {
     position: 'relative',
   },
@@ -10097,6 +10215,10 @@ const styles = StyleSheet.create({
     backgroundColor: WARM_ORANGE,
     borderWidth: 1,
     borderColor: '#FFFFFF',
+  },
+  historyActiveDotCompact: {
+    top: 4,
+    right: 4,
   },
 
   // 1B. 「继续上次聊」轻薄丝绒带
@@ -10848,7 +10970,9 @@ const styles = StyleSheet.create({
   },
   detailPrimaryPillBtn: {
     flex: 1.16,
+    minWidth: 0,
     minHeight: 48,
+    paddingHorizontal: 10,
     borderRadius: radius.pill,
     backgroundColor: INK_GREEN,
     flexDirection: 'row',
@@ -10863,11 +10987,13 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
     color: '#FFFFFF',
+    flexShrink: 1,
   },
   detailSecondaryPillBtn: {
     flex: 1,
+    minWidth: 0,
     minHeight: 48,
-    paddingHorizontal: 6,
+    paddingHorizontal: 8,
     borderRadius: radius.pill,
     backgroundColor: 'rgba(0,0,0,0.055)',
     flexDirection: 'row',
@@ -11673,12 +11799,12 @@ const styles = StyleSheet.create({
 
   // 四频道窄屏分段紧凑间距 & 影视频道续播条 / 筛选条样式
   channelSegmentBtnCompact: {
-    paddingHorizontal: 10,
-    minHeight: 36,
-    gap: 4,
+    paddingHorizontal: 7,
+    minHeight: 34,
+    gap: 3,
   },
   channelSegmentTextCompact: {
-    fontSize: 13,
+    fontSize: 12.5,
   },
   videoResumeCard: {
     flexDirection: 'row',

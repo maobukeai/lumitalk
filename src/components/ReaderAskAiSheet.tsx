@@ -63,7 +63,7 @@ export function ReaderAskAiSheet(p: ReaderAskAiSheetProps) {
   const answerOffset = useRef(0);
   const reduceMotion = useReduceMotion();
   const { width, height } = useResponsiveLayout();
-  const tiny = width < 365;
+  const tiny = width < 410;
   const { passage, localOnly, loading, answer, destination } = p;
   const canSend = !!destination && !localOnly;
   const color = palette.ink;

@@ -881,4 +881,28 @@ describe('videoWatchHistory persistence and LRU', () => {
     });
     expect(updateVideoSeriesPrefs('src-drama', 'missing-id', { skipIntroSec: 30 })).toBeNull();
   });
+
+  it('skips serial ac=list category hydration when skipCategoryHydrate is enabled', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      const resp = Response.json({
+        code: 1,
+        page: 1,
+        pagecount: 10,
+        total: 200,
+        list: [{ vod_id: 101, vod_name: '魔都国漫样片', type_id: 1, type_name: '国产动漫' }],
+      });
+      Object.defineProperty(resp, 'url', { value: url });
+      return resp;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const fast = await fetchMacCmsCatalog({
+      catalogUrl: 'https://caiji.moduapi.cc/api.php/provide/vod/?ac=detail&t=1',
+      skipCategoryHydrate: true,
+    });
+    expect(fast.items[0]?.title).toBe('魔都国漫样片');
+    // 只发了 1 次 ac=detail，不再串行等 ac=list
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('ac=detail');
+  });
 });

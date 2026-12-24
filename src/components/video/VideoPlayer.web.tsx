@@ -8,6 +8,7 @@ import {
   buildHlsTuningConfig,
   buildLocalStreamProxyUrl,
   canProxyStreamOnLocalWeb,
+  createPrefetchAwareHlsLoader,
   forgetProxyPreferredHost,
   getCachedHlsConstructor,
   MAX_HLS_MEDIA_RECOVERIES,
@@ -662,7 +663,10 @@ function WebPlaybackSession({
         }
 
         setUsingHlsJs(true);
-        const hls = new Hls(buildHlsTuningConfig(Boolean(isLive)));
+        const hls = new Hls({
+          ...buildHlsTuningConfig(Boolean(isLive)),
+          loader: createPrefetchAwareHlsLoader(Hls.DefaultConfig.loader),
+        });
         hlsInstance = hls;
 
         hls.on(Hls.Events.MANIFEST_PARSED, () => {

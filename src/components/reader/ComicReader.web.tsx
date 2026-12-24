@@ -206,6 +206,12 @@ function saveComicPrefsForBook(bookId: string, prefs: ComicReaderPrefs): void {
 }
 
 const COMIC_READER_CSS = `
+.lt-comic-root,
+.lt-comic-root *,
+.lt-comic-root *::before,
+.lt-comic-root *::after {
+  box-sizing: border-box;
+}
 .lt-comic-root {
   position: relative;
   width: 100%;
@@ -380,11 +386,11 @@ const COMIC_READER_CSS = `
 }
 .lt-comic-popover {
   position: fixed;
-  right: 16px;
-  bottom: 108px;
+  right: 12px;
+  bottom: 130px;
   z-index: 55;
   width: min(376px, calc(100vw - 24px));
-  max-height: calc(100vh - 140px);
+  max-height: calc(100vh - 150px);
   overflow-y: auto;
   border-radius: 22px;
   padding: 16px;
@@ -417,7 +423,7 @@ const COMIC_READER_CSS = `
   text-align: center;
 }
 .lt-comic-end-card {
-  width: 100%;
+  width: calc(100% - 24px);
   max-width: 560px;
   margin: 28px auto 12px;
   padding: 20px;
@@ -1477,6 +1483,8 @@ export function ComicReader({
           ...webGlassBlur,
           color: glass.ink,
           borderBottom: `1px solid ${chromeRim}`,
+          padding: isWideScreen ? '6px 16px' : '6px 8px',
+          gap: isWideScreen ? 12 : 6,
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
@@ -1558,8 +1566,8 @@ export function ComicReader({
           </div>
         ) : null}
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          {effectiveMode !== 'webtoon' ? (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+          {isWideScreen && effectiveMode !== 'webtoon' ? (
             <button
               type="button"
               className="lt-comic-icon-btn"
@@ -1574,7 +1582,14 @@ export function ComicReader({
                   : '当前：左→右翻页（点击切换日漫右→左）'
               }
               aria-label="切换阅读方向"
-              style={{ width: 'auto', padding: '0 10px', gap: 5, fontSize: 12, fontWeight: 600 }}
+              style={{
+                width: 'auto',
+                padding: '0 10px',
+                gap: 5,
+                fontSize: 12,
+                fontWeight: 600,
+                whiteSpace: 'nowrap',
+              }}
             >
               {prefs.direction === 'rtl' ? (
                 <>
@@ -2054,7 +2069,7 @@ export function ComicReader({
       >
         <div className="lt-comic-bottombar-inner">
         {/* 进度滑块行（RTL 日漫翻页时翻转滑块视觉方向，符合右→左阅读直觉） */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: isWideScreen ? 10 : 6, marginBottom: 8 }}>
           <button
             type="button"
             disabled={!hasPrevChapter}
@@ -2089,6 +2104,8 @@ export function ComicReader({
             style={
               {
                 flex: 1,
+                minWidth: 0,
+                width: '100%',
                 direction:
                   effectiveMode !== 'webtoon' && prefs.direction === 'rtl'
                     ? 'rtl'
@@ -2107,10 +2124,12 @@ export function ComicReader({
               lineHeight: 1.35,
               fontWeight: 700,
               fontVariantNumeric: 'tabular-nums',
-              minWidth: 56,
-              padding: '4px 10px',
+              minWidth: 50,
+              padding: '4px 8px',
               borderRadius: 999,
               textAlign: 'center',
+              flexShrink: 0,
+              whiteSpace: 'nowrap',
               background: glass.cardBg,
               border: `1px solid ${appPalette.hairline}`,
               color: glass.ink,

@@ -1,6 +1,6 @@
 [package]
 name = "lumitalk-desktop"
-version = "5.15.0"
+version = "5.16.0"
 edition = "2021"
 publish = false
 description = "晴语 (LumiTalk) Tauri 2.0 Windows Desktop Shell with embedded fqapi_core"
@@ -16,7 +16,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 fqapi_core = { git = "https://github.com/Maicy0609/fanqie-api-collection.git", rev = "692fea56f1b687b2cefee2abedf572f41cae7c0b" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs", "io-util"] }
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "stream", "socks"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "stream", "socks", "gzip", "deflate", "brotli", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-roots = "1"
 serde = { version = "1", features = ["derive"] }

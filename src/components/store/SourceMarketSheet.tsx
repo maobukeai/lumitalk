@@ -669,24 +669,36 @@ function SourceMarketSheetContent({
                   onSelectSource(src.id, target?.categoryId);
                   onClose();
                 };
+                const hasExistingBadges =
+                  isAdult ||
+                  isPremium ||
+                  Boolean(quality && !resolutions?.length) ||
+                  Boolean(resolutions?.length);
                 const titleRow = (
-                  <View style={styles.existingTitleRow}>
-                    <Text style={[styles.existingName, { color: palette.ink }]} numberOfLines={isSwitchMode ? 2 : 1}>
+                  <View style={styles.existingHeaderBlock}>
+                    <Text
+                      style={[styles.existingName, { color: palette.ink }]}
+                      numberOfLines={2}
+                    >
                       {sourceName}
                     </Text>
-                    {isAdult ? (
-                      <View style={styles.adultPill}>
-                        <Text style={styles.adultPillText}>18+</Text>
+                    {hasExistingBadges ? (
+                      <View style={styles.existingBadgesRow}>
+                        {isAdult ? (
+                          <View style={styles.adultPill}>
+                            <Text style={styles.adultPillText}>18+</Text>
+                          </View>
+                        ) : null}
+                        {isPremium ? (
+                          <PremiumSourceBadge />
+                        ) : quality && !resolutions?.length ? (
+                          <View style={[styles.tagPill, { backgroundColor: palette.surfaceSubtle }]}>
+                            <Text style={[styles.tagPillText, { color: palette.muted }]}>高清</Text>
+                          </View>
+                        ) : null}
+                        {resolutions?.length ? <ResolutionBadge resolutions={resolutions} /> : null}
                       </View>
                     ) : null}
-                    {isPremium ? (
-                      <PremiumSourceBadge />
-                    ) : quality && !resolutions?.length ? (
-                      <View style={[styles.tagPill, { backgroundColor: palette.surfaceSubtle }]}>
-                        <Text style={[styles.tagPillText, { color: palette.muted }]}>高清</Text>
-                      </View>
-                    ) : null}
-                    {resolutions?.length ? <ResolutionBadge resolutions={resolutions} /> : null}
                   </View>
                 );
                 if (isSwitchMode) {
@@ -828,6 +840,38 @@ function SourceMarketSheetContent({
                   const addBtnBg = isDark ? palette.pine : isDarkAccent ? COMIC_SLATE : palette.pine;
                   const addBtnTextColor = isDark ? '#081611' : '#FFFFFF';
 
+                  const dedupedTags = (() => {
+                    if (isVideo) return [];
+                    const resolutionSet = new Set(
+                      (preset.videoResolutions ?? []).map((r) => r.trim().toLowerCase())
+                    );
+                    const protocolNorm = (preset.protocolLabel ?? '').trim().toLowerCase();
+                    const seen = new Set<string>();
+                    const hasPremium =
+                      preset.officialBadge ||
+                      preset.bookQuality === 'premium' ||
+                      preset.videoQuality === 'premium';
+                    const out: string[] = [];
+                    for (const rawTag of preset.tags) {
+                      const tag = rawTag.trim();
+                      if (!tag) continue;
+                      const norm = tag.toLowerCase();
+                      if (seen.has(norm)) continue;
+                      if (preset.officialBadge && tag === '优质官方') continue;
+                      if (hasPremium && tag === '优质') continue;
+                      if (isAdult && (tag === '18+' || norm === 'adult')) continue;
+                      if (resolutionSet.has(norm)) continue;
+                      if (protocolNorm && norm === protocolNorm) continue;
+                      seen.add(norm);
+                      out.push(tag);
+                      if (out.length >= 2) break;
+                    }
+                    return out;
+                  })();
+                  const scaleSummary = [preset.scaleLabel, preset.dailyUpdateLabel]
+                    .filter(Boolean)
+                    .join(' · ');
+
                   return (
                     <View
                       key={preset.id}
@@ -843,51 +887,12 @@ function SourceMarketSheetContent({
                     >
                       <View style={styles.presetTopRow}>
                         <View style={styles.presetCopy}>
-                          <View style={styles.presetTitleLine}>
-                            <Text style={[styles.presetName, { color: palette.ink }]} numberOfLines={1}>
-                              {preset.name}
-                            </Text>
-                            {(preset.scaleLabel || preset.dailyUpdateLabel) ? (
-                              <Text style={[styles.presetScaleText, { color: palette.pine }]} numberOfLines={1}>
-                                {[preset.scaleLabel, preset.dailyUpdateLabel].filter(Boolean).join(' · ')}
-                              </Text>
-                            ) : null}
-                          </View>
-                          <View style={styles.presetMetaRow}>
-                            {preset.officialBadge ? (
-                              <PremiumSourceBadge variant="official" label="优质官方" />
-                            ) : preset.bookQuality === 'premium' || preset.videoQuality === 'premium' ? (
-                              <PremiumSourceBadge sparkle={sparkleId &&
-                                (preset.id === sparkleId || filterTab === 'book_adult' || filterTab === 'zh_book_sources') ? sparkle : undefined} />
-                            ) : preset.videoQuality && !preset.videoResolutions?.length ? (
-                              <View style={[styles.tagPill, { backgroundColor: palette.surfaceSubtle }]}>
-                                <Text style={[styles.tagPillText, { color: palette.muted }]}>高清</Text>
-                              </View>
-                            ) : null}
-                            {preset.videoResolutions?.length ? (
-                              <ResolutionBadge resolutions={preset.videoResolutions} />
-                            ) : null}
-                            {isAdult ? (
-                              <View style={styles.adultPill}>
-                                <Text style={styles.adultPillText}>18+</Text>
-                              </View>
-                            ) : null}
-                            <View style={[styles.protocolPill, { backgroundColor: palette.pineSoft }]}>
-                              <Text style={[styles.protocolPillText, { color: palette.pine }]} numberOfLines={1}>
-                                {preset.protocolLabel}
-                              </Text>
-                            </View>
-                            {!isVideo && preset.tags
-                              .filter((tag) => !(preset.officialBadge && tag === '优质官方'))
-                              .slice(0, 2)
-                              .map((tag) => (
-                              <View key={tag} style={[styles.tagPill, { backgroundColor: palette.surfaceSubtle }]}>
-                                <Text style={[styles.tagPillText, { color: palette.muted }]} numberOfLines={1}>
-                                  {tag}
-                                </Text>
-                              </View>
-                            ))}
-                          </View>
+                          <Text
+                            style={[styles.presetName, { color: palette.ink }]}
+                            numberOfLines={2}
+                          >
+                            {preset.name}
+                          </Text>
                         </View>
 
                         {matchedExisting ? (
@@ -960,6 +965,46 @@ function SourceMarketSheetContent({
                           </Pressable>
                         )}
                       </View>
+                      {scaleSummary ? (
+                        <Text
+                          style={[styles.presetScaleText, { color: palette.pine }]}
+                          numberOfLines={2}
+                        >
+                          {scaleSummary}
+                        </Text>
+                      ) : null}
+                      <View style={styles.presetMetaRow}>
+                        {preset.officialBadge ? (
+                          <PremiumSourceBadge variant="official" label="优质官方" />
+                        ) : preset.bookQuality === 'premium' || preset.videoQuality === 'premium' ? (
+                          <PremiumSourceBadge sparkle={sparkleId &&
+                            (preset.id === sparkleId || filterTab === 'book_adult' || filterTab === 'zh_book_sources') ? sparkle : undefined} />
+                        ) : preset.videoQuality && !preset.videoResolutions?.length ? (
+                          <View style={[styles.tagPill, { backgroundColor: palette.surfaceSubtle }]}>
+                            <Text style={[styles.tagPillText, { color: palette.muted }]}>高清</Text>
+                          </View>
+                        ) : null}
+                        {preset.videoResolutions?.length ? (
+                          <ResolutionBadge resolutions={preset.videoResolutions} />
+                        ) : null}
+                        {isAdult ? (
+                          <View style={styles.adultPill}>
+                            <Text style={styles.adultPillText}>18+</Text>
+                          </View>
+                        ) : null}
+                        <View style={[styles.protocolPill, { backgroundColor: palette.pineSoft }]}>
+                          <Text style={[styles.protocolPillText, { color: palette.pine }]} numberOfLines={1}>
+                            {preset.protocolLabel}
+                          </Text>
+                        </View>
+                        {dedupedTags.map((tag) => (
+                          <View key={tag} style={[styles.tagPill, { backgroundColor: palette.surfaceSubtle }]}>
+                            <Text style={[styles.tagPillText, { color: palette.muted }]} numberOfLines={1}>
+                              {tag}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
                       <Text style={[styles.presetDesc, { color: palette.muted }]} numberOfLines={2}>
                         {preset.description}
                       </Text>
@@ -993,8 +1038,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 4,
     borderRadius: 999,
-    minHeight: 36,
-    paddingHorizontal: 12,
+    minHeight: 34,
+    paddingHorizontal: 10,
     backgroundColor: INK_GREEN_SOFT,
     borderWidth: 1,
     borderColor: 'rgba(25, 94, 71, 0.28)',
@@ -1025,7 +1070,9 @@ const styles = StyleSheet.create({
   videoTabs: { flexDirection: 'row', gap: 6 },
   videoTab: {
     flex: 1,
+    minWidth: 0,
     minHeight: 38,
+    paddingHorizontal: 4,
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     justifyContent: 'center',
@@ -1097,7 +1144,11 @@ const styles = StyleSheet.create({
     minWidth: 0,
     gap: 4,
   },
-  existingTitleRow: {
+  existingHeaderBlock: {
+    gap: 4,
+    minWidth: 0,
+  },
+  existingBadgesRow: {
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
@@ -1106,8 +1157,8 @@ const styles = StyleSheet.create({
   existingName: {
     fontSize: 14,
     fontWeight: '700',
+    lineHeight: 20,
     color: DAWN_INK,
-    flexShrink: 1,
   },
   existingMeta: {
     fontSize: 12,
@@ -1140,33 +1191,27 @@ const styles = StyleSheet.create({
   },
   presetTopRow: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 12,
+    gap: 10,
   },
   presetCopy: {
     flex: 1,
     minWidth: 0,
-    gap: 6,
-  },
-  presetTitleLine: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    flexWrap: 'wrap',
-    gap: 6,
-    minWidth: 0,
+    gap: 3,
   },
   presetName: {
     fontSize: 14.5,
+    lineHeight: 20,
     fontWeight: '700',
     color: DAWN_INK,
-    flexShrink: 1,
   },
   presetScaleText: {
-    fontSize: 12,
+    fontSize: 11.5,
+    lineHeight: 16,
     fontWeight: '600',
     color: '#2F6F58',
-    flexShrink: 0,
+    flexShrink: 1,
   },
   presetMetaRow: {
     flexDirection: 'row',

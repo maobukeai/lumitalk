@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { credentialStorageNotice } from '../src/platform/credentialStorage';
 import {
@@ -130,5 +132,27 @@ describe('desktopRuntime & Tauri bridges', () => {
     expect(credentialStorageNotice(createWebDefaultSecretStore()).description).toContain('sessionStorage');
     vi.stubGlobal('sessionStorage', undefined);
     expect(credentialStorageNotice(createWebDefaultSecretStore()).label).toBe('临时内存');
+  });
+
+  it('prevents Tauri CSP nonce injection from disabling react-native-web runtime styles', () => {
+    const confPath = resolve(process.cwd(), 'desktop/src-tauri/tauri.conf.json');
+    const conf = JSON.parse(readFileSync(confPath, 'utf8')) as {
+      app?: {
+        security?: {
+          csp?: Record<string, string> | string | null;
+          dangerousDisableAssetCspModification?: boolean | string[];
+        };
+      };
+    };
+    const security = conf.app?.security;
+    if (security?.csp) {
+      const disabled = security.dangerousDisableAssetCspModification;
+      const skipsStyleSrc =
+        disabled === true || (Array.isArray(disabled) && disabled.includes('style-src'));
+      expect(skipsStyleSrc).toBe(true);
+      if (typeof security.csp === 'object') {
+        expect(security.csp['style-src']).toContain("'unsafe-inline'");
+      }
+    }
   });
 });

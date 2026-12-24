@@ -206,6 +206,9 @@ export function StoreRecentHistoryStrip({
           >
             <HistoryItemCover item={latest} width={28} height={38} />
             <View style={styles.mobileBarCopy}>
+              <Text style={[styles.mobileBarTitle, { color: palette.ink }]} numberOfLines={1}>
+                {latest.title}
+              </Text>
               <View style={styles.mobileBarTitleRow}>
                 <View
                   style={[
@@ -224,13 +227,10 @@ export function StoreRecentHistoryStrip({
                     {STRIP_TITLES[channel]}
                   </Text>
                 </View>
-                <Text style={[styles.mobileBarTitle, { color: palette.ink }]} numberOfLines={1}>
-                  《{latest.title}》
+                <Text style={[styles.mobileBarMeta, { color: palette.subtle, flex: 1, minWidth: 0 }]} numberOfLines={1}>
+                  {metaLine}
                 </Text>
               </View>
-              <Text style={[styles.mobileBarMeta, { color: palette.subtle }]} numberOfLines={1}>
-                {metaLine}
-              </Text>
             </View>
           </Pressable>
 
@@ -704,10 +704,10 @@ function StoreHistorySheetContent({
                       >
                         <HistoryItemCover item={item} width={40} height={54} />
                         <View style={styles.historyCopy}>
+                          <Text style={[styles.historyTitle, { color: palette.ink }]} numberOfLines={1}>
+                            {item.title}
+                          </Text>
                           <View style={styles.historyTitleLine}>
-                            <Text style={[styles.historyTitle, { color: palette.ink }]} numberOfLines={1}>
-                              《{item.title}》
-                            </Text>
                             {activeFilter === 'all' ? (
                               <View
                                 style={[
@@ -720,14 +720,13 @@ function StoreHistorySheetContent({
                                 </Text>
                               </View>
                             ) : null}
+                            <Text style={[styles.historyMeta, { color: palette.muted, flex: 1, minWidth: 0 }]} numberOfLines={1}>
+                              {item.progressText} · {item.sourceName}
+                            </Text>
                             <Text style={[styles.historyTime, { color: palette.subtle }]}>
                               {formatRelativeHistoryTime(item.updatedAtMs)}
                             </Text>
                           </View>
-
-                          <Text style={[styles.historyMeta, { color: palette.muted }]} numberOfLines={1}>
-                            {item.progressText} · {item.sourceName}
-                          </Text>
 
                           {item.progressPercent > 0 ? (
                             <View style={[styles.progressTrack, { backgroundColor: palette.hairline }]}>

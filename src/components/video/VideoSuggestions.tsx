@@ -214,7 +214,7 @@ const styles = StyleSheet.create({
     minWidth: 0,
     borderRadius: 16,
     borderWidth: 1,
-    padding: 8,
+    padding: 6,
     overflow: 'hidden',
   },
   itemSpacer: {

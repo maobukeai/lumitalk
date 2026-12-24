@@ -1,5 +1,24 @@
 # 晴语版本记录
 
+## 5.16.0
+
+2026-12-25 发布。Android 包名为 `com.lumitalk.app`，版本码为 `51600`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。
+
+### 统一离线阅读器内核（Android / iOS / 桌面端一致）
+
+- **离线 WebView 阅读器打包脚本**：新增 `scripts/build-reader-webview.mjs`（`npm run reader:build-webview`），将网页/桌面端同一套 `WeReadFoliateReader.web.tsx` + `foliate-js` 引擎编译为完全离线的单文件 HTML（`src/components/reader/generated/readerWebViewHtml.ts`），零外部网络请求与本地端口，三端 UI 与排版引擎 100% 统一；同步补充主题/存储桥接垫片与 `unifiedReaderWebView` 单测。
+- **漫画与电子书阅读器优化**：同步升级 `ComicReader`、`ComicReader.web`、`OnlineComicReader`、`ComicPageNavigator`、`ReaderAskAiSheet` 与 `WeReadFoliateReader`；更新桌面端 Tauri CSP `style-src` 支持 `blob:`/`data:`。
+
+### 影视片单 SWR 秒开缓存与代理压缩加速（双端同步）
+
+- **SWR 持久化片单快照**：新增 `src/infrastructure/video/videoCatalogCache.ts`（附单测），重启或切回近期看过的影视/短剧源时 10ms 内秒出上次片单与封面并后台静默刷新；有界 LRU（最多 8 个快照、单源 24 部、30 分钟有效期），隐私清空时一并清除。
+- **桌面代理压缩与系统代理支持**：桌面端 `Cargo.toml` 为 `reqwest` 启用 `gzip` / `deflate` / `brotli` / `system-proxy`，同步优化 `proxy_protocol.rs`、`macCmsClient.ts`、`videoPlaybackTuning.ts` 与 `VideoPlayer.web.tsx`。
+
+### 品牌图标重绘与多页面细节打磨
+
+- 更新 `scripts/render-brand.mjs` 并重新生成全套应用与桌面端图标（`assets/brand/*`、`desktop/src-tauri/icons/*`）。
+- 同步优化设置、语音设置、有声播放栏、书城筛选、历史弹窗、影视推荐、短剧播放器及多标签页界面细节。
+
 ## 5.15.0
 
 2026-12-24 发布。Android 包名为 `com.lumitalk.app`，版本码为 `51500`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。

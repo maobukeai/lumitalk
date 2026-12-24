@@ -485,7 +485,7 @@ export default function ScenarioScreen(): React.JSX.Element {
                           size={13}
                           color={accentWarmColor}
                         />
-                        <Text style={styles.recPillText}>《{kb.title}》</Text>
+                        <Text style={styles.recPillText} numberOfLines={1}>《{kb.title}》</Text>
                       </Pressable>
                     ))}
                   </View>
@@ -700,7 +700,7 @@ export default function ScenarioScreen(): React.JSX.Element {
                                 size={13}
                                 color={accentWarmColor}
                               />
-                              <Text style={styles.recPillText}>
+                              <Text style={styles.recPillText} numberOfLines={1}>
                                 《{kb.title}》
                               </Text>
                             </Pressable>
@@ -1083,6 +1083,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     recPill: {
       flexDirection: 'row',
       alignItems: 'center',
+      maxWidth: '100%',
       gap: 6,
       minHeight: 36,
       paddingHorizontal: 12,
@@ -1096,6 +1097,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       fontSize: 13,
       color: warmAccentText,
       fontWeight: '600',
+      flexShrink: 1,
     },
     completeActions: {
       width: '100%',

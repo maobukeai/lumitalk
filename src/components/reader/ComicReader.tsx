@@ -649,6 +649,13 @@ export function ComicReader({
               ]}
             >
               <FrostedGlassBackdrop variant={glass.key} kind="bottom" />
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                bounces={false}
+                style={[styles.bottomBarScroll, styles.zAbove]}
+                contentContainerStyle={styles.bottomBarScrollContent}
+              >
               <Pressable
                 onPress={() =>
                   setPrefs((p) => ({
@@ -657,7 +664,7 @@ export function ComicReader({
                   }))
                 }
                 hitSlop={resolveTouchHitSlop(44)}
-                style={[styles.pill, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
+                style={[styles.pill, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
               >
                 <Text style={[styles.pillText, { color: glass.ink }]}>
                   {prefs.mode === 'webtoon' ? '条漫竖滑' : '单页翻页'}
@@ -672,7 +679,7 @@ export function ComicReader({
                     }))
                   }
                   hitSlop={resolveTouchHitSlop(44)}
-                  style={[styles.pill, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
+                  style={[styles.pill, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
                 >
                   <Text style={[styles.pillText, { color: glass.ink }]}>
                     {prefs.direction === 'rtl' ? '右→左' : '左→右'}
@@ -688,7 +695,7 @@ export function ComicReader({
                     }))
                   }
                   hitSlop={resolveTouchHitSlop(44)}
-                  style={[styles.pill, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
+                  style={[styles.pill, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
                 >
                   <Text style={[styles.pillText, { color: glass.ink }]}>
                     {prefs.dataSaver ? '省流' : '原图'}
@@ -708,19 +715,20 @@ export function ComicReader({
                   }))
                 }
                 hitSlop={resolveTouchHitSlop(44)}
-                style={[styles.pill, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
+                style={[styles.pill, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
               >
                 <Text style={[styles.pillText, { color: glass.ink }]}>{canvasGlass.label}</Text>
               </Pressable>
               <Pressable
                 onPress={() => setTocOpen((v) => !v)}
                 hitSlop={resolveTouchHitSlop(44)}
-                style={[styles.pill, styles.zAbove, { backgroundColor: glass.accentSoft, borderColor: glass.accentBorder, borderWidth: 1 }]}
+                style={[styles.pill, { backgroundColor: glass.accentSoft, borderColor: glass.accentBorder, borderWidth: 1 }]}
               >
                 <Text style={[styles.pillText, { color: glass.accentBright }]}>
                   目录 ({flatSections.length})
                 </Text>
               </Pressable>
+              </ScrollView>
             </View>
           </>
         ) : null}
@@ -861,12 +869,17 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     paddingVertical: 10,
-    paddingHorizontal: 12,
     backgroundColor: 'rgba(14,16,18,0.9)',
+  },
+  bottomBarScroll: {
+    width: '100%',
+  },
+  bottomBarScrollContent: {
+    flexGrow: 1,
     flexDirection: 'row',
-    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-around',
+    paddingHorizontal: 10,
     gap: 6,
   },
   titleWrap: { flex: 1, minWidth: 0 },

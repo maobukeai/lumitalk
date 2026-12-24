@@ -783,6 +783,7 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
                 }
                 style={({ pressed }) => [
                   styles.dockBtn,
+                  styles.dockBtnWide,
                   !unread && styles.dockBtnDone,
                   pressed && unread && styles.tactilePressed,
                 ]}
@@ -808,6 +809,7 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
                 accessibilityLabel="写批注与隐私设置"
                 style={({ pressed }) => [
                   styles.dockBtn,
+                  styles.dockBtnCompact,
                   pressed && styles.tactilePressed,
                 ]}
               >
@@ -1355,16 +1357,17 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     dockCapsule: {
       flex: 1,
+      minWidth: 0,
       height: 48,
       borderRadius: radius.pill,
       backgroundColor: palette.surfaceElevated,
       borderWidth: 1,
       borderColor: palette.hairlineStrong,
-      paddingHorizontal: 6,
+      paddingHorizontal: 4,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      gap: 4,
+      gap: 2,
       shadowColor: '#18211E',
       shadowOffset: { width: 0, height: 10 },
       shadowOpacity: isDark ? 0.36 : 0.09,
@@ -1373,13 +1376,20 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     dockBtn: {
       flex: 1,
+      minWidth: 0,
       height: 36,
       borderRadius: radius.pill,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
-      gap: 4,
-      paddingHorizontal: 6,
+      gap: 3,
+      paddingHorizontal: 4,
+    },
+    dockBtnWide: {
+      flex: 1.2,
+    },
+    dockBtnCompact: {
+      flex: 0.85,
     },
     dockBtnDone: {
       backgroundColor: palette.pineSoft,
@@ -1388,6 +1398,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       fontSize: 12,
       fontWeight: '700',
       color: palette.ink,
+      flexShrink: 1,
     },
     dockBtnTextDone: {
       color: pineColor,
@@ -1399,6 +1410,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       fontSize: 12,
       fontWeight: '700',
       color: '#FFFFFF',
+      flexShrink: 1,
     },
     privSwitchRow: {
       flexDirection: 'row',

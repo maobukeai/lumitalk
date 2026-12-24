@@ -103,6 +103,7 @@ import type { KnowledgeItem } from '../../src/domain/types';
 import { ReadingNoteEditor } from '../../src/components/ReadingNoteEditor';
 import {
   WeReadFoliateReader,
+  isDomWebViewAvailable,
   type WeReadFlatSection,
 } from '../../src/components/reader/WeReadFoliateReader';
 import { buildWebnovelTocEntries } from '../../src/domain/webnovelDirectory';
@@ -3445,6 +3446,7 @@ export default function BookDetailScreen(): React.JSX.Element {
   };
 
   const isWebPlatform = Platform.OS === 'web';
+  const useUnifiedFoliateReader = isWebPlatform || isDomWebViewAvailable();
   const useFramedWebMobile =
     isWebPlatform && rawWindowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
   const webTopSafePad = useFramedWebMobile ? 38 : 0;
@@ -3719,7 +3721,7 @@ export default function BookDetailScreen(): React.JSX.Element {
             onShowToast={(msg, type) => showToast(msg, type ?? 'info')}
           />
         </View>
-      ) : isWebPlatform ? (
+      ) : useUnifiedFoliateReader ? (
         <View style={{ flex: 1, minHeight: 0, width: '100%' }}>
           <WeReadFoliateReader
             book={book}

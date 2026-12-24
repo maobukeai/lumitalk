@@ -433,9 +433,9 @@ async fn handle_proxy_async(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
     upstream_headers.insert(
         "user-agent".to_string(),
         if is_mangadex {
-            "LumiTalk/5.15.0".to_string()
+            "LumiTalk/5.16.0".to_string()
         } else {
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.15.0".to_string()
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.16.0".to_string()
         },
     );
     let default_referer = cdn_referer_override(&target_host)
@@ -499,8 +499,9 @@ async fn handle_proxy_async(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
         }
     }
 
-    let env_proxy = has_env_proxy();
-    let prefer_direct = env_proxy
+    // 环境变量代理或 Windows 系统代理开启时，允许主通道 4.5s 超时/失败后自动切换直连或回切代理并记忆主机
+    let can_switch_route = has_env_proxy() || cfg!(windows);
+    let prefer_direct = can_switch_route
         && direct_preferred_hosts()
             .lock()
             .map(|s| s.contains(&target_host))
@@ -521,9 +522,9 @@ async fn handle_proxy_async(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
         None
     };
 
-    let mut result = if env_proxy {
+    let mut result = if can_switch_route {
         match tokio::time::timeout(
-            Duration::from_secs(6),
+            Duration::from_millis(4500),
             fetch_with_safe_redirects(
                 primary_client,
                 &method,
@@ -550,7 +551,7 @@ async fn handle_proxy_async(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
         .await
     };
 
-    let should_fallback = env_proxy
+    let should_fallback = can_switch_route
         && match &result {
             Err((_, _, blocked)) => !blocked,
             Ok((resp, final_url)) => {
@@ -668,12 +669,15 @@ async fn handle_proxy_async(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
     }
     if !has_upstream_cache && status.is_success() {
         let lower_path = final_url.path().to_ascii_lowercase();
+        let lower_query = final_url.query().unwrap_or("").to_ascii_lowercase();
         if lower_path.ends_with(".ts")
             || lower_path.ends_with(".m4s")
             || lower_path.ends_with(".key")
             || lower_path.ends_with(".mp4")
         {
             out_builder = out_builder.header(header::CACHE_CONTROL, "public, max-age=300");
+        } else if lower_query.contains("ac=list") {
+            out_builder = out_builder.header(header::CACHE_CONTROL, "public, max-age=180");
         }
     }
 

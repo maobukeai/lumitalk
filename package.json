@@ -1,6 +1,6 @@
 {
   "name": "lumitalk",
-  "version": "5.15.0",
+  "version": "5.16.0",
   "private": true,
   "main": "expo-router/entry",
   "scripts": {
@@ -20,6 +20,7 @@
     "desktop:setup": "npm --prefix desktop ci --include=dev",
     "desktop:dev": "npm --prefix desktop run dev",
     "desktop:build": "npm --prefix desktop run build",
+    "reader:build-webview": "node scripts/build-reader-webview.mjs",
     "brand": "node scripts/render-brand.mjs"
   },
   "dependencies": {

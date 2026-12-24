@@ -121,6 +121,10 @@ const LINE_HEIGHT_MAP: Record<ReaderLineHeightPreset, number> = {
 
 let foliateLoaderPromise: Promise<{ Overlayer: FoliateOverlayerStatic }> | null = null;
 
+export function isDomWebViewAvailable(): boolean {
+  return true;
+}
+
 function dynamicImportUrl(url: string): Promise<Record<string, unknown>> {
   const importer = new Function('u', 'return import(u)') as (
     u: string
@@ -129,6 +133,15 @@ function dynamicImportUrl(url: string): Promise<Record<string, unknown>> {
 }
 
 function loadFoliateModules(): Promise<{ Overlayer: FoliateOverlayerStatic }> {
+  const preloaded = (
+    globalThis as {
+      __LUMITALK_FOLIATE_PRELOADED__?: { Overlayer?: FoliateOverlayerStatic };
+    }
+  ).__LUMITALK_FOLIATE_PRELOADED__;
+  if (preloaded?.Overlayer) {
+    foliateLoaderPromise = Promise.resolve({ Overlayer: preloaded.Overlayer });
+    return foliateLoaderPromise;
+  }
   if (!foliateLoaderPromise) {
     const origin =
       typeof window !== 'undefined' && window.location?.origin
@@ -254,6 +267,12 @@ function ensureReaderStyleTag(): void {
     document.head.appendChild(style);
   }
   style.textContent = `
+.lt-wr-shell,
+.lt-wr-shell *,
+.lt-wr-shell *::before,
+.lt-wr-shell *::after {
+  box-sizing: border-box;
+}
 .lt-wr-shell {
   position: relative;
   width: 100%;
@@ -395,6 +414,7 @@ function ensureReaderStyleTag(): void {
 .lt-wr-popover {
   position: fixed;
   z-index: 55;
+  max-width: calc(100vw - 20px);
   border-radius: 16px;
   padding: 8px 9px;
   backdrop-filter: blur(28px) saturate(195%);
@@ -1751,7 +1771,10 @@ export function WeReadFoliateReader(
   const handleCopySelection = () => {
     if (!selection) return;
     try {
-      navigator.clipboard?.writeText(selection.text);
+      const pending = navigator.clipboard?.writeText(selection.text);
+      if (pending && typeof pending.catch === 'function') {
+        pending.catch(() => {});
+      }
     } catch {
       // ignore
     }
@@ -1969,10 +1992,10 @@ export function WeReadFoliateReader(
       >
         {/* 亮度 */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span style={{ width: 34, fontSize: 12, fontWeight: 600, color: glass.ink2 }}>
+          <span style={{ width: 34, flexShrink: 0, whiteSpace: 'nowrap', fontSize: 12, fontWeight: 600, color: glass.ink2 }}>
             亮度
           </span>
-          <span style={{ color: glass.muted, display: 'inline-flex', alignItems: 'center' }}>
+          <span style={{ color: glass.muted, display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
             <IconSun size={15} />
           </span>
           <input
@@ -1986,6 +2009,8 @@ export function WeReadFoliateReader(
             style={
               {
                 flex: 1,
+                minWidth: 0,
+                width: '100%',
                 background: `linear-gradient(90deg, ${glass.accent} ${brightPct}%, ${glass.track} ${brightPct}%)`,
                 '--lt-thumb-color': glass.accent,
               } as React.CSSProperties
@@ -1994,6 +2019,8 @@ export function WeReadFoliateReader(
           <span
             style={{
               width: 40,
+              flexShrink: 0,
+              whiteSpace: 'nowrap',
               fontSize: 12,
               fontWeight: 700,
               fontVariantNumeric: 'tabular-nums',
@@ -2009,7 +2036,7 @@ export function WeReadFoliateReader(
 
         {/* 护眼色温暖光 */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span style={{ width: 34, fontSize: 12, fontWeight: 600, color: glass.ink2 }}>
+          <span style={{ width: 34, flexShrink: 0, whiteSpace: 'nowrap', fontSize: 12, fontWeight: 600, color: glass.ink2 }}>
             色温
           </span>
           <span
@@ -2033,6 +2060,8 @@ export function WeReadFoliateReader(
             style={
               {
                 flex: 1,
+                minWidth: 0,
+                width: '100%',
                 background: `linear-gradient(90deg, ${glass.amber} ${warmPct}%, ${glass.track} ${warmPct}%)`,
                 '--lt-thumb-color': glass.amber,
               } as React.CSSProperties
@@ -2041,6 +2070,8 @@ export function WeReadFoliateReader(
           <span
             style={{
               width: 40,
+              flexShrink: 0,
+              whiteSpace: 'nowrap',
               fontSize: 12,
               fontWeight: 700,
               fontVariantNumeric: 'tabular-nums',
@@ -2055,7 +2086,7 @@ export function WeReadFoliateReader(
 
       {/* 字号 */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span style={{ width: 34, fontSize: 12, fontWeight: 600, color: glass.muted }}>
+        <span style={{ width: 34, flexShrink: 0, whiteSpace: 'nowrap', fontSize: 12, fontWeight: 600, color: glass.muted }}>
           字号
         </span>
         <button
@@ -2064,6 +2095,7 @@ export function WeReadFoliateReader(
           style={{
             minWidth: 44,
             minHeight: 44,
+            flexShrink: 0,
             borderRadius: 10,
             border: `1px solid ${appPalette.hairline}`,
             background: glass.cardBg,
@@ -2086,6 +2118,8 @@ export function WeReadFoliateReader(
           style={
             {
               flex: 1,
+              minWidth: 0,
+              width: '100%',
               background: `linear-gradient(90deg, ${glass.accent} ${fontPct}%, ${glass.track} ${fontPct}%)`,
               '--lt-thumb-color': glass.accent,
             } as React.CSSProperties
@@ -2097,6 +2131,7 @@ export function WeReadFoliateReader(
           style={{
             minWidth: 44,
             minHeight: 44,
+            flexShrink: 0,
             borderRadius: 10,
             border: `1px solid ${appPalette.hairline}`,
             background: glass.cardBg,
@@ -2111,6 +2146,8 @@ export function WeReadFoliateReader(
         <span
           style={{
             width: 28,
+            flexShrink: 0,
+            whiteSpace: 'nowrap',
             fontSize: 12,
             fontWeight: 700,
             fontVariantNumeric: 'tabular-nums',
@@ -4119,6 +4156,8 @@ export function WeReadFoliateReader(
                       style={
                         {
                           flex: 1,
+                          minWidth: 0,
+                          width: '100%',
                           background: `linear-gradient(90deg, ${glass.accent} ${displayPct}%, ${glass.track} ${displayPct}%)`,
                           '--lt-thumb-color': glass.accent,
                         } as React.CSSProperties
@@ -4440,6 +4479,7 @@ export function WeReadFoliateReader(
                   bottom: isDesktop ? 62 : 46,
                   left: '50%',
                   transform: 'translateX(-50%)',
+                  maxWidth: 'calc(100% - 20px)',
                   zIndex: 28,
                   ...getWebFrostedSurfaceCss(glass, 'pill'),
                   ...webGlassBlur,
@@ -4454,7 +4494,14 @@ export function WeReadFoliateReader(
                   whiteSpace: 'nowrap',
                 }}
               >
-                <span style={{ fontWeight: 600 }}>
+                <span
+                  style={{
+                    fontWeight: 600,
+                    minWidth: 0,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
                   「{searchLocate.query}」{' '}
                   {searchLocate.totalHits > 0
                     ? `${searchLocate.hitIndex + 1}/${searchLocate.totalHits}`
@@ -4468,6 +4515,7 @@ export function WeReadFoliateReader(
                   style={{
                     width: 44,
                     height: 44,
+                    flexShrink: 0,
                     borderRadius: 22,
                     border: 'none',
                     background: 'transparent',
@@ -4489,6 +4537,7 @@ export function WeReadFoliateReader(
                   style={{
                     width: 44,
                     height: 44,
+                    flexShrink: 0,
                     borderRadius: 22,
                     border: 'none',
                     background: 'transparent',
@@ -4509,6 +4558,7 @@ export function WeReadFoliateReader(
                   style={{
                     width: 44,
                     height: 44,
+                    flexShrink: 0,
                     borderRadius: 22,
                     border: 'none',
                     background: 'transparent',
@@ -4831,7 +4881,7 @@ export function WeReadFoliateReader(
           style={popoverStyle}
           onMouseDown={(e) => e.preventDefault()}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 2, overflowX: 'auto', maxWidth: '100%' }}>
             <button
               type="button"
               onClick={handleCopySelection}
@@ -4844,11 +4894,12 @@ export function WeReadFoliateReader(
                 padding: '6px 8px',
                 borderRadius: 8,
                 cursor: 'pointer',
+                whiteSpace: 'nowrap',
               }}
             >
               复制
             </button>
-            <span style={{ width: 1, height: 13, background: 'rgba(255,255,255,0.16)' }} />
+            <span style={{ width: 1, height: 13, background: 'rgba(255,255,255,0.16)', flexShrink: 0 }} />
             <button
               type="button"
               onClick={() => void handleToggleHighlight()}
@@ -4861,11 +4912,12 @@ export function WeReadFoliateReader(
                 padding: '6px 8px',
                 borderRadius: 8,
                 cursor: 'pointer',
+                whiteSpace: 'nowrap',
               }}
             >
               {selection.existingNote ? '删除' : '划线'}
             </button>
-            <span style={{ width: 1, height: 13, background: 'rgba(255,255,255,0.16)' }} />
+            <span style={{ width: 1, height: 13, background: 'rgba(255,255,255,0.16)', flexShrink: 0 }} />
             <button
               type="button"
               onClick={handleOpenThoughtComposer}
@@ -4878,11 +4930,12 @@ export function WeReadFoliateReader(
                 padding: '6px 8px',
                 borderRadius: 8,
                 cursor: 'pointer',
+                whiteSpace: 'nowrap',
               }}
             >
               想法
             </button>
-            <span style={{ width: 1, height: 13, background: 'rgba(255,255,255,0.16)' }} />
+            <span style={{ width: 1, height: 13, background: 'rgba(255,255,255,0.16)', flexShrink: 0 }} />
             <button
               type="button"
               onClick={() => {
@@ -4902,6 +4955,7 @@ export function WeReadFoliateReader(
                 cursor: 'pointer',
                 display: 'inline-flex',
                 alignItems: 'center',
+                whiteSpace: 'nowrap',
                 gap: 4,
               }}
             >

@@ -173,6 +173,207 @@ const MAX_PROXY_PREFERRED_HOSTS = 100;
 const MP4_PREFETCH_RANGE_BYTES = 524_287; // 前 512KB（覆盖 MP4 moov + 首帧）
 const HLS_PREFETCH_SEGMENTS = 2;
 
+interface CachedHlsAsset {
+  finalUrl: string;
+  text?: string;
+  buffer?: ArrayBuffer;
+  bytes: number;
+  expiresAt: number;
+}
+
+const HLS_RAM_CACHE_TTL_MS = 3 * 60 * 1000;
+const HLS_RAM_CACHE_MAX_BYTES = 12 * 1024 * 1024;
+const HLS_RAM_CACHE_MAX_ENTRIES = 32;
+const hlsRamCache = new Map<string, CachedHlsAsset>();
+const hlsInflightFetches = new Map<string, Promise<CachedHlsAsset | null>>();
+let hlsRamCacheTotalBytes = 0;
+
+function evictHlsRamCacheIfNeeded(incomingBytes: number): void {
+  const now = Date.now();
+  for (const [k, entry] of hlsRamCache) {
+    if (entry.expiresAt <= now) {
+      hlsRamCacheTotalBytes = Math.max(0, hlsRamCacheTotalBytes - entry.bytes);
+      hlsRamCache.delete(k);
+    }
+  }
+  while (
+    hlsRamCache.size > 0 &&
+    (hlsRamCache.size >= HLS_RAM_CACHE_MAX_ENTRIES ||
+      hlsRamCacheTotalBytes + incomingBytes > HLS_RAM_CACHE_MAX_BYTES)
+  ) {
+    const oldestKey = hlsRamCache.keys().next().value;
+    if (!oldestKey) break;
+    const old = hlsRamCache.get(oldestKey);
+    if (old) hlsRamCacheTotalBytes = Math.max(0, hlsRamCacheTotalBytes - old.bytes);
+    hlsRamCache.delete(oldestKey);
+  }
+}
+
+function storeHlsRamAsset(url: string, asset: CachedHlsAsset): void {
+  if (asset.bytes <= 0 || asset.bytes > HLS_RAM_CACHE_MAX_BYTES / 2) return;
+  const existing = hlsRamCache.get(url);
+  if (existing) {
+    hlsRamCacheTotalBytes = Math.max(0, hlsRamCacheTotalBytes - existing.bytes);
+    hlsRamCache.delete(url);
+  }
+  evictHlsRamCacheIfNeeded(asset.bytes);
+  hlsRamCache.set(url, asset);
+  hlsRamCacheTotalBytes += asset.bytes;
+}
+
+function peekHlsRamAsset(url: string): CachedHlsAsset | null {
+  const hit = hlsRamCache.get(url);
+  if (!hit) return null;
+  if (hit.expiresAt <= Date.now()) {
+    hlsRamCacheTotalBytes = Math.max(0, hlsRamCacheTotalBytes - hit.bytes);
+    hlsRamCache.delete(url);
+    return null;
+  }
+  return hit;
+}
+
+async function fetchAndCacheHlsAsset(
+  url: string,
+  kind: 'text' | 'buffer',
+  signal?: AbortSignal
+): Promise<CachedHlsAsset | null> {
+  const cached = peekHlsRamAsset(url);
+  if (cached && ((kind === 'text' && cached.text !== undefined) || (kind === 'buffer' && cached.buffer !== undefined))) {
+    return cached;
+  }
+  const existing = hlsInflightFetches.get(url);
+  if (existing) return existing;
+
+  const task = (async (): Promise<CachedHlsAsset | null> => {
+    try {
+      const resp = await fetch(url, { method: 'GET', mode: 'cors', credentials: 'omit', signal });
+      if (!resp.ok || signal?.aborted) return null;
+      const finalUrl = resp.url || url;
+      const expiresAt = Date.now() + HLS_RAM_CACHE_TTL_MS;
+      if (kind === 'text') {
+        const text = await resp.text();
+        if (signal?.aborted) return null;
+        const asset: CachedHlsAsset = { finalUrl, text, bytes: text.length * 2, expiresAt };
+        storeHlsRamAsset(url, asset);
+        return asset;
+      }
+      const buffer = await resp.arrayBuffer();
+      if (signal?.aborted) return null;
+      const asset: CachedHlsAsset = { finalUrl, buffer, bytes: buffer.byteLength, expiresAt };
+      storeHlsRamAsset(url, asset);
+      return asset;
+    } catch {
+      return null;
+    }
+  })();
+
+  hlsInflightFetches.set(url, task);
+  void task.finally(() => {
+    if (hlsInflightFetches.get(url) === task) {
+      hlsInflightFetches.delete(url);
+    }
+  });
+  return task;
+}
+
+/**
+ * 供 hls.js 自定义 Loader 复用的预热结果查询（命中已缓存或正在进行中的同 URL 请求）：
+ * - 返回 Promise 时表示命中（RAM 秒返或复用在途请求，彻底消除重复请求慢源站）；
+ * - 返回 null 时交回 hls.js 默认 Loader 走正常网络请求。
+ */
+export function lookupPrefetchedHlsResource(
+  url: string,
+  responseType: string
+): Promise<{ url: string; data: string | ArrayBuffer; bytes: number } | null> | null {
+  const wantText = responseType === 'text' || responseType === '';
+  const wantBuffer = responseType === 'arraybuffer';
+  if (!wantText && !wantBuffer) return null;
+
+  const extract = (asset: CachedHlsAsset | null) => {
+    if (!asset) return null;
+    if (wantText && asset.text !== undefined) {
+      return { url: asset.finalUrl, data: asset.text, bytes: asset.bytes };
+    }
+    if (wantBuffer && asset.buffer !== undefined) {
+      // 复制一份独立 ArrayBuffer，避免 hls.js Worker postMessage 转移所有权后把缓存里的缓冲区置空
+      return { url: asset.finalUrl, data: asset.buffer.slice(0), bytes: asset.buffer.byteLength };
+    }
+    return null;
+  };
+
+  const cached = peekHlsRamAsset(url);
+  if (cached) {
+    const payload = extract(cached);
+    if (payload) return Promise.resolve(payload);
+  }
+  const inflight = hlsInflightFetches.get(url);
+  if (inflight) {
+    return inflight.then(extract);
+  }
+  return null;
+}
+
+/**
+ * 包装 hls.js 默认 Loader：优先 0ms 命中内存预热缓存或复用在途预热请求（无视源站 Cache-Control 缺失），
+ * 未命中或失败时无缝回退默认 Loader。
+ */
+export function createPrefetchAwareHlsLoader(
+  BaseLoader: HlsConfig['loader']
+): HlsConfig['loader'] {
+  return class PrefetchAwareHlsLoader extends BaseLoader {
+    private prefetchAborted = false;
+
+    override abort(): void {
+      this.prefetchAborted = true;
+      super.abort();
+    }
+
+    override destroy(): void {
+      this.prefetchAborted = true;
+      super.destroy();
+    }
+
+    override load(
+      context: Parameters<InstanceType<HlsConfig['loader']>['load']>[0],
+      config: Parameters<InstanceType<HlsConfig['loader']>['load']>[1],
+      callbacks: Parameters<InstanceType<HlsConfig['loader']>['load']>[2]
+    ): void {
+      this.prefetchAborted = false;
+      const isFullRequest = context.rangeStart === undefined && context.rangeEnd === undefined;
+      const hitPromise = isFullRequest
+        ? lookupPrefetchedHlsResource(context.url, context.responseType)
+        : null;
+      if (!hitPromise) {
+        super.load(context, config, callbacks);
+        return;
+      }
+
+      const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      this.context = context;
+      void hitPromise.then((hit) => {
+        if (this.prefetchAborted) return;
+        if (!hit) {
+          super.load(context, config, callbacks);
+          return;
+        }
+        const endMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const stats = this.stats;
+        stats.loading.start = startMs;
+        stats.loading.first = endMs;
+        stats.loading.end = endMs;
+        stats.loaded = hit.bytes;
+        stats.total = hit.bytes;
+        callbacks.onSuccess(
+          { url: hit.url, data: hit.data, code: 200 },
+          stats,
+          context,
+          null
+        );
+      });
+    }
+  };
+}
+
 function getStreamHostname(rawUrl: string): string | null {
   try {
     return new URL(rawUrl).hostname.toLowerCase() || null;
@@ -380,8 +581,8 @@ export function prefetchNextEpisodeManifest(
       void (async () => {
         let completed = false;
         try {
-          const resp = await fetch(rawUrl, { method: 'GET', mode: 'cors', credentials: 'omit', signal });
-          if (!resp.ok || signal?.aborted) {
+          const masterAsset = await fetchAndCacheHlsAsset(rawUrl, 'text', signal);
+          if (!masterAsset?.text || signal?.aborted) {
             rollback();
             return;
           }
@@ -389,52 +590,46 @@ export function prefetchNextEpisodeManifest(
             completed = true;
             return;
           }
-          const manifest = await resp.text();
+          const manifest = masterAsset.text;
           if (!manifest.trimStart().startsWith('#EXTM3U') || signal?.aborted) {
             rollback();
             return;
           }
-          let mediaUrl = rawUrl;
+          let mediaUrl = masterAsset.finalUrl || rawUrl;
           let mediaText = manifest;
-          const variantUrl = extractFirstHlsVariantUrl(manifest, rawUrl);
+          const variantUrl = extractFirstHlsVariantUrl(manifest, mediaUrl);
           if (variantUrl && rememberPrefetchUrl(prefetchedManifestUrls, variantUrl)) {
-            const vResp = await fetch(variantUrl, { method: 'GET', mode: 'cors', credentials: 'omit', signal });
-            if (!vResp.ok || signal?.aborted) {
+            preconnectStreamOrigin(variantUrl);
+            const variantAsset = await fetchAndCacheHlsAsset(variantUrl, 'text', signal);
+            if (!variantAsset?.text || signal?.aborted) {
               prefetchedManifestUrls.delete(variantUrl);
               rollback();
               return;
             }
-            mediaUrl = variantUrl;
-            mediaText = await vResp.text();
+            mediaUrl = variantAsset.finalUrl || variantUrl;
+            mediaText = variantAsset.text;
           }
           const keyUrl = extractFirstHlsKeyUrl(mediaText, mediaUrl);
           const segments = extractFirstHlsSegmentUrls(mediaText, mediaUrl, HLS_PREFETCH_SEGMENTS);
           const warmTargets: string[] = [];
           if (keyUrl && !signal?.aborted && rememberPrefetchUrl(prefetchedSegmentUrls, keyUrl)) {
+            preconnectStreamOrigin(keyUrl);
             warmTargets.push(keyUrl);
           }
           for (const segUrl of segments) {
             if (signal?.aborted) break;
+            // 魔都等源的切片在独立 CDN 域名（如 bf.modujx17.com），发现后立刻提前建连
+            preconnectStreamOrigin(segUrl);
             if (rememberPrefetchUrl(prefetchedSegmentUrls, segUrl)) {
               warmTargets.push(segUrl);
             }
           }
-          // 并发拉取 AES-128 密钥与首 2 个切片（按 [key, seg0, seg1] 顺序同步触发），预热耗时直接砍半
+          // 并发拉取 AES-128 密钥与首 2 个切片并写入 RAM 预热池，切集与起播 0ms 复用
           if (warmTargets.length > 0 && !signal?.aborted) {
             await Promise.allSettled(
               warmTargets.map(async (targetUrl) => {
-                try {
-                  const res = await fetch(targetUrl, {
-                    method: 'GET',
-                    mode: 'cors',
-                    credentials: 'omit',
-                    signal,
-                  });
-                  if (res.ok) await res.arrayBuffer();
-                  else prefetchedSegmentUrls.delete(targetUrl);
-                } catch {
-                  prefetchedSegmentUrls.delete(targetUrl);
-                }
+                const asset = await fetchAndCacheHlsAsset(targetUrl, 'buffer', signal);
+                if (!asset) prefetchedSegmentUrls.delete(targetUrl);
               })
             );
           }
@@ -470,6 +665,9 @@ export function clearPrefetchCacheForTest(): void {
   prefetchedManifestUrls.clear();
   prefetchedSegmentUrls.clear();
   proxyPreferredHosts.clear();
+  hlsRamCache.clear();
+  hlsInflightFetches.clear();
+  hlsRamCacheTotalBytes = 0;
 }
 
 export interface VideoSuggestionLayoutMetrics {

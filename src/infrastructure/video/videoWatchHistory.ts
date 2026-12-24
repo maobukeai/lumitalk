@@ -1,4 +1,5 @@
 import { getNativePrefsStorage } from '../storage/nativePrefsStorage';
+import { clearVideoCatalogSnapshots } from './videoCatalogCache';
 
 export type VideoWatchRecord = {
   key: string;
@@ -345,6 +346,7 @@ export function removeVideoWatchRecord(sourceId: string, videoId: string): void 
 
 export function clearVideoWatchHistory(): void {
   memoryStore.clear();
+  clearVideoCatalogSnapshots();
   const storage = getWatchStorage();
   if (storage) {
     try {

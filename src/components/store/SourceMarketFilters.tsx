@@ -111,42 +111,51 @@ export function SourceMarketFilters({
               </Pressable>
             );
           })}
-          {trailingAction}
         </View>
       ) : null}
-      {resolutionFilter && resolutionFilter.choices.length > 0 ? (
-        <View accessibilityLabel="抽测画质" style={[styles.choices, styles.resolutionChoices]}>
-          {(['all', ...resolutionFilter.choices] as const).map((value) => {
-            const selected = resolutionFilter.value === value;
-            return (
-              <Pressable
-                key={value}
-                accessibilityRole="button"
-                accessibilityState={{ selected }}
-                hitSlop={resolveTouchHitSlop(32)}
-                onPress={() => resolutionFilter.onChange(value)}
-                {...webPillAttr}
-                style={({ pressed }) => [
-                  styles.resolutionChoice,
-                  {
-                    backgroundColor: selected ? palette.pineSoft : 'transparent',
-                    borderColor: selected ? palette.pineBorder : palette.hairline,
-                  },
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.choiceText,
-                    { color: selected ? palette.pine : palette.muted },
-                    selected && styles.selectedTextWeight,
-                  ]}
-                >
-                  {value === 'all' ? '全部画质' : value}
-                </Text>
-              </Pressable>
-            );
-          })}
+      {(resolutionFilter && resolutionFilter.choices.length > 0) || trailingAction ? (
+        <View style={styles.subActionRow}>
+          {resolutionFilter && resolutionFilter.choices.length > 0 ? (
+            <View accessibilityLabel="抽测画质" style={[styles.choices, styles.resolutionChoices]}>
+              {(['all', ...resolutionFilter.choices] as const).map((value) => {
+                const selected = resolutionFilter.value === value;
+                return (
+                  <Pressable
+                    key={value}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    hitSlop={resolveTouchHitSlop(32)}
+                    onPress={() => resolutionFilter.onChange(value)}
+                    {...webPillAttr}
+                    style={({ pressed }) => [
+                      styles.resolutionChoice,
+                      {
+                        backgroundColor: selected ? palette.pineSoft : 'transparent',
+                        borderColor: selected ? palette.pineBorder : palette.hairline,
+                      },
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.choiceText,
+                        { color: selected ? palette.pine : palette.muted },
+                        selected && styles.selectedTextWeight,
+                      ]}
+                    >
+                      {value === 'all' ? '全部' : value}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : (
+            <View style={styles.subActionSpacer} />
+          )}
+          {trailingAction ? (
+            <View style={styles.trailingActionWrap}>{trailingAction}</View>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -177,12 +186,26 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.78 },
   choiceText: { fontSize: 12, fontWeight: '600' },
   selectedTextWeight: { fontWeight: '700' },
-  resolutionChoices: { gap: 6 },
+  resolutionChoices: { gap: 4, flexShrink: 1, flexWrap: 'wrap' },
   resolutionChoice: {
     borderRadius: 8,
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     minHeight: 32,
     justifyContent: 'center',
     borderWidth: 1,
+  },
+  subActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  subActionSpacer: {
+    flex: 1,
+  },
+  trailingActionWrap: {
+    marginLeft: 'auto',
+    flexShrink: 0,
   },
 });

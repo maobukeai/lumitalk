@@ -474,6 +474,7 @@ export default function CareDetailScreen(): React.JSX.Element {
                 {d.label} · {formatDateBadge(d)}
               </Text>
               <Pressable
+                style={{ flexShrink: 0 }}
                 onPress={() =>
                   setEditDates((prev) => prev.filter((item) => item.id !== d.id))
                 }
@@ -729,6 +730,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       marginBottom: 6,
     },
     textInput: {
+      minWidth: 0,
       borderWidth: 1,
       borderColor: palette.hairlineStrong,
       backgroundColor: isDark ? palette.surfaceSubtle : palette.canvas,
@@ -742,11 +744,14 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
+      gap: 10,
       paddingVertical: 8,
       borderBottomWidth: 1,
       borderBottomColor: palette.hairline,
     },
     editDateText: {
+      flex: 1,
+      minWidth: 0,
       fontSize: 13.5,
       color: palette.ink,
     },
@@ -768,6 +773,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     flex1: {
       flex: 1,
+      minWidth: 0,
     },
     modalFooterRow: {
       flexDirection: 'row',

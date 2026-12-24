@@ -3,6 +3,7 @@ import {
   clearPrefetchCacheForTest,
   isHlsStreamLikeUrl,
   isMp4StreamLikeUrl,
+  lookupPrefetchedHlsResource,
   prefetchNextEpisodeManifest,
   rememberProxyPreferredHost,
   resolveWebPrefetchUrl,
@@ -122,5 +123,42 @@ describe('videoPlaybackTuning 短剧预加载与代理缓存键一致性', () =>
     });
     expect(getComicImageHeaders('https://cdn.example.com/1.jpg')).toBeUndefined();
     expect(getComicImageHeaders('http://img.guazicdn.com/a/1.jpg')).toBeUndefined();
+  });
+
+  it('HLS 预热写入内存缓存并支持在途合并，hls.js 复用时返回独立副本且零重复请求', async () => {
+    const m3u8Url = 'https://play.modujx17.com/demo/index.m3u8';
+    const segUrl = 'https://bf.modujx17.com/demo/seg0.ts';
+    const segBytes = new Uint8Array([0x47, 0x40, 0x11, 0x22]).buffer;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === m3u8Url) {
+        return {
+          ok: true,
+          url,
+          text: async () => `#EXTM3U\n#EXTINF:4,\n${segUrl}\n`,
+        };
+      }
+      return {
+        ok: true,
+        url,
+        arrayBuffer: async () => segBytes.slice(0),
+      };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    prefetchNextEpisodeManifest(m3u8Url);
+    // 发起瞬间即可命中在途 Promise，无需重复 fetch
+    const inflightHit = lookupPrefetchedHlsResource(m3u8Url, 'text');
+    expect(inflightHit).not.toBeNull();
+    const manifestHit = await inflightHit;
+    expect(manifestHit?.data).toContain('#EXTM3U');
+
+    await new Promise((r) => setTimeout(r, 30));
+    const segHit1 = await lookupPrefetchedHlsResource(segUrl, 'arraybuffer');
+    const segHit2 = await lookupPrefetchedHlsResource(segUrl, 'arraybuffer');
+    expect(segHit1?.bytes).toBe(4);
+    expect(segHit2?.bytes).toBe(4);
+    // 两次取出的是独立 ArrayBuffer 副本，Worker 转移所有权不会污染缓存
+    expect(segHit1?.data).not.toBe(segHit2?.data);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

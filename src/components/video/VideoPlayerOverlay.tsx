@@ -132,6 +132,7 @@ interface TimelineTrackProps {
   rotated?: boolean;
   onPreview: (value: number | null) => void;
   onCommit: (value: number) => void;
+  onHoverChange?: (hover: { seconds: number; percent: number } | null) => void;
   onInteract?: () => void;
   introFraction?: number | null;
   outroFraction?: number | null;
@@ -143,6 +144,7 @@ function TimelineTrack({
   rotated = false,
   onPreview,
   onCommit,
+  onHoverChange,
   onInteract,
   introFraction,
   outroFraction,
@@ -151,7 +153,6 @@ function TimelineTrack({
   const draft = useRef<number | null>(null);
   const draggingWebRef = useRef(false);
   const grantRef = useRef<{ locationX: number; pageX: number; pageY: number } | null>(null);
-  const [hoverFrac, setHoverFrac] = useState<number | null>(null);
   const fraction = maximum > 0 ? Math.max(0, Math.min(1, value / maximum)) : 0;
   const percent = `${fraction * 100}%` as const;
 
@@ -220,9 +221,6 @@ function TimelineTrack({
   const webTrackProps = Platform.OS === 'web' ? ({ dataSet: { txTrack: '1' } } as object) : {};
   const webRailProps = Platform.OS === 'web' ? ({ dataSet: { txRail: '1' } } as object) : {};
   const webThumbProps = Platform.OS === 'web' ? ({ dataSet: { txThumb: '1' } } as object) : {};
-  const hoverSec = hoverFrac !== null && maximum > 0 ? hoverFrac * maximum : null;
-  const clampedTipPct =
-    hoverFrac !== null ? Math.max(7, Math.min(93, hoverFrac * 100)) : 50;
 
   return (
     <View
@@ -239,26 +237,18 @@ function TimelineTrack({
               const clientX = (event.nativeEvent as unknown as { clientX?: number }).clientX;
               if (typeof clientX === 'number' && maximum > 0) {
                 const ratio = computeWebRatioFromClientX(target, clientX);
-                if (ratio !== null) setHoverFrac(ratio);
+                if (ratio !== null) {
+                  onHoverChange?.({
+                    seconds: ratio * maximum,
+                    percent: Math.max(7, Math.min(93, ratio * 100)),
+                  });
+                }
               }
             }
           : undefined
       }
-      onPointerLeave={Platform.OS === 'web' ? () => setHoverFrac(null) : undefined}
+      onPointerLeave={Platform.OS === 'web' ? () => onHoverChange?.(null) : undefined}
     >
-      {hoverSec !== null ? (
-        <View
-          pointerEvents="none"
-          style={[
-            styles.hoverTip,
-            getCinemaGlassStyle('pill'),
-            { left: `${clampedTipPct}%` as unknown as number },
-          ]}
-        >
-          <Text style={styles.hoverTipText}>{formatVideoTime(hoverSec)}</Text>
-        </View>
-      ) : null}
-
       <View {...webRailProps} pointerEvents="none" style={styles.rail}>
         <View style={[styles.fill, { width: percent }]} />
         {introFraction !== null &&
@@ -313,7 +303,7 @@ function TimelineTrack({
             draggingWebRef.current = true;
             const ratio = computeWebRatioFromClientX(el, event.clientX);
             if (ratio !== null) {
-              setHoverFrac(ratio);
+              onHoverChange?.(null);
               preview(ratio * maximum);
             }
           }}
@@ -322,7 +312,7 @@ function TimelineTrack({
             event.stopPropagation();
             const ratio = computeWebRatioFromClientX(event.currentTarget, event.clientX);
             if (ratio !== null) {
-              setHoverFrac(ratio);
+              onHoverChange?.(null);
               preview(ratio * maximum);
             }
           }}
@@ -552,6 +542,7 @@ export function VideoPlayerOverlay({
   const [visible, setVisible] = useState(true);
   const [hudMounted, setHudMounted] = useState(true);
   const [scrub, setScrub] = useState<number | null>(null);
+  const [hoverTip, setHoverTip] = useState<{ seconds: number; percent: number } | null>(null);
   const [time, setTime] = useState({ currentSec: initialPosition, durationSec: 0 });
   const [screenLocked, setScreenLocked] = useState(false);
   const [clockText, setClockText] = useState(() => formatClockHHMM());
@@ -644,6 +635,12 @@ export function VideoPlayerOverlay({
   }, [reveal, fullScreen, internalPaneActive, playing]);
 
   const shouldShowHud = visible && !screenLocked && !isBoosting;
+
+  useEffect(() => {
+    if (!shouldShowHud || !ready || isLive || scrub !== null) {
+      setHoverTip(null);
+    }
+  }, [shouldShowHud, ready, isLive, scrub]);
 
   useEffect(() => {
     if (shouldShowHud) {
@@ -924,13 +921,14 @@ export function VideoPlayerOverlay({
             </View>
           </View>
 
-          {/* Floating Scrub Time Preview Bubble (outside bottomDock so never clipped by overflow:hidden) */}
+          {/* Floating Hover & Scrub Time Preview Bubbles (outside bottomDock so never clipped by overflow:hidden) */}
           {ready && controls && !isLive && scrub !== null ? (
             <View
               pointerEvents="none"
               style={[
                 styles.scrubBubble,
                 !small && styles.scrubBubbleWide,
+                fullScreen && { bottom: (small ? 94 : 104) + fsBottomPad },
                 cinemaPillStyle,
               ]}
             >
@@ -939,6 +937,32 @@ export function VideoPlayerOverlay({
                 {formatVideoTime(scrub)}
                 {duration > 0 ? ` / ${formatVideoTime(duration)}` : ''}
               </Text>
+            </View>
+          ) : ready && controls && !isLive && hoverTip !== null ? (
+            <View
+              pointerEvents="none"
+              style={[
+                styles.hoverTipAnchor,
+                !small && styles.hoverTipAnchorWide,
+                fullScreen && {
+                  bottom: (small ? 94 : 104) + fsBottomPad,
+                  left: (small ? 18 : 28) + fsSidePad,
+                  right: (small ? 18 : 28) + fsSidePad,
+                },
+              ]}
+            >
+              <View
+                style={[
+                  styles.hoverTip,
+                  cinemaPillStyle,
+                  { left: `${hoverTip.percent}%` as unknown as number },
+                ]}
+              >
+                <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={999} webStyleHandled />
+                <Text style={[styles.hoverTipText, styles.zAbove]}>
+                  {formatVideoTime(hoverTip.seconds)}
+                </Text>
+              </View>
             </View>
           ) : null}
 
@@ -978,6 +1002,7 @@ export function VideoPlayerOverlay({
                       outroFraction={outroFraction}
                       onInteract={reveal}
                       onPreview={setScrub}
+                      onHoverChange={setHoverTip}
                       onCommit={(seconds) => {
                         controls.seekTo(seconds);
                         setTime({ currentSec: seconds, durationSec: duration });
@@ -993,22 +1018,26 @@ export function VideoPlayerOverlay({
                   <View pointerEvents="box-none" style={styles.barLeft}>
                     <Pressable
                       {...webCtrlProps}
-                      hitSlop={resolveTouchHitSlop(36)}
+                      hitSlop={resolveTouchHitSlop(small ? 32 : 36)}
                       accessibilityRole="button"
                       accessibilityLabel={playing ? '暂停' : '播放'}
                       onPress={() => {
                         controls.togglePlayback();
                         reveal();
                       }}
-                      style={({ pressed }) => [styles.borderlessIconBtn, pressed && styles.pressed]}
+                      style={({ pressed }) => [
+                        styles.borderlessIconBtn,
+                        small && styles.borderlessIconBtnSmall,
+                        pressed && styles.pressed,
+                      ]}
                     >
-                      <SymbolIcon name={playing ? 'pause' : 'play'} size={small ? 17 : 18} />
+                      <SymbolIcon name={playing ? 'pause' : 'play'} size={small ? 16 : 18} />
                     </Pressable>
 
                     {hasEpisodes ? (
                       <Pressable
                         {...webCtrlProps}
-                        hitSlop={resolveTouchHitSlop(36)}
+                        hitSlop={resolveTouchHitSlop(small ? 32 : 36)}
                         accessibilityRole="button"
                         accessibilityLabel="下一集"
                         disabled={!onNext}
@@ -1018,11 +1047,12 @@ export function VideoPlayerOverlay({
                         }}
                         style={({ pressed }) => [
                           styles.borderlessIconBtn,
+                          small && styles.borderlessIconBtnSmall,
                           !onNext && styles.disabled,
                           pressed && styles.pressed,
                         ]}
                       >
-                        <SymbolIcon name="next" size={small ? 16 : 17} />
+                        <SymbolIcon name="next" size={small ? 15 : 17} />
                       </Pressable>
                     ) : null}
 
@@ -1069,7 +1099,11 @@ export function VideoPlayerOverlay({
                         accessibilityRole="button"
                         accessibilityLabel="清晰度与播放线路"
                         onPress={() => togglePane('lines')}
-                        style={({ pressed }) => [styles.txTextBtn, pressed && styles.pressed]}
+                        style={({ pressed }) => [
+                          styles.txTextBtn,
+                          small && styles.txTextBtnSmall,
+                          pressed && styles.pressed,
+                        ]}
                       >
                         <Text
                           numberOfLines={1}
@@ -1092,7 +1126,11 @@ export function VideoPlayerOverlay({
                         accessibilityLabel="播放倍速"
                         testID="video-bar-speed-btn"
                         onPress={() => togglePane('speed')}
-                        style={({ pressed }) => [styles.txTextBtn, pressed && styles.pressed]}
+                        style={({ pressed }) => [
+                          styles.txTextBtn,
+                          small && styles.txTextBtnSmall,
+                          pressed && styles.pressed,
+                        ]}
                       >
                         <Text
                           style={[
@@ -1368,12 +1406,13 @@ const styles = StyleSheet.create({
     position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
+    flexShrink: 1,
+    minWidth: 0,
     gap: 6,
     minHeight: 36,
     paddingLeft: 8,
     paddingRight: 12,
     borderRadius: 999,
-    maxWidth: '72%',
     overflow: 'hidden',
   },
   topTitleCapsuleWide: {
@@ -1526,19 +1565,33 @@ const styles = StyleSheet.create({
     top: -4.25,
     opacity: 0.94,
   },
+  hoverTipAnchor: {
+    position: 'absolute',
+    left: 18,
+    right: 18,
+    bottom: 94,
+    height: 24,
+    zIndex: 25,
+  },
+  hoverTipAnchorWide: {
+    left: 28,
+    right: 28,
+    bottom: 104,
+  },
   hoverTip: {
     position: 'absolute',
-    bottom: 24,
-    marginLeft: -24,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
+    bottom: 0,
+    marginLeft: -25,
+    paddingHorizontal: 10,
+    paddingVertical: 3.5,
     borderRadius: 999,
-    zIndex: 10,
+    overflow: 'hidden',
+    zIndex: 25,
   },
   scrubBubble: {
     position: 'absolute',
     alignSelf: 'center',
-    bottom: 78,
+    bottom: 94,
     paddingHorizontal: 12,
     paddingVertical: 5,
     borderRadius: 999,
@@ -1546,7 +1599,7 @@ const styles = StyleSheet.create({
     zIndex: 25,
   },
   scrubBubbleWide: {
-    bottom: 90,
+    bottom: 104,
   },
   hoverTipText: {
     color: '#FFFFFF',
@@ -1570,12 +1623,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  borderlessIconBtnSmall: {
+    width: 32,
+    height: 32,
+  },
   txTextBtn: {
     minHeight: 36,
     paddingHorizontal: 10,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  txTextBtnSmall: {
+    minHeight: 32,
+    paddingHorizontal: 6,
+    maxWidth: 68,
   },
   txText: {
     color: 'rgba(255, 255, 255, 0.94)',
@@ -1600,6 +1662,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
     marginLeft: 4,
+    flexShrink: 1,
   },
   timeTextWide: { fontSize: 12 },
   timeDim: { color: 'rgba(255, 255, 255, 0.56)' },

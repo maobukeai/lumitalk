@@ -418,9 +418,14 @@ export function AudiobookBar({
   const rateLabel = formatRateLabel(rate);
   const sleepLabel = formatSleepLabel(sleepOption, remainingSleepMinutes);
   const sleepActive = sleepOption !== null;
-  const paragraphLabel =
-    progressLabel?.trim() ||
-    (safeTotal > 0 ? `第 ${displayIndex} / ${safeTotal} 段` : '准备朗读');
+  const compactProgressText = progressLabel
+    ?.trim()
+    .replace(/^整章\s*·\s*/, '')
+    .replace(/^第\s*(\d+)\s*\/\s*(\d+)\s*段$/, '$1/$2段');
+  const paragraphLabel = isCompact
+    ? compactProgressText || (safeTotal > 0 ? `${displayIndex}/${safeTotal}段` : '准备中')
+    : progressLabel?.trim() ||
+      (safeTotal > 0 ? `第 ${displayIndex} / ${safeTotal} 段` : '准备朗读');
 
   const showExpandedWaveform = expanded || isWide;
   const activeBarCount = Math.max(
@@ -531,7 +536,13 @@ export function AudiobookBar({
                 style={[styles.nowPlayingKicker, { color: palette.accent }]}
                 numberOfLines={1}
               >
-                {isPlaying ? 'NOW PLAYING · 正在朗读' : 'AUDIOBOOK · 已暂停'}
+                {isCompact
+                  ? isPlaying
+                    ? '正在朗读'
+                    : '已暂停'
+                  : isPlaying
+                    ? 'NOW PLAYING · 正在朗读'
+                    : 'AUDIOBOOK · 已暂停'}
               </Text>
             ) : null}
             <Text

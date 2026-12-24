@@ -14,6 +14,11 @@ import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { BackIcon, CheckIcon, ChevronIcon } from '../Icons';
 import {
+  DesktopDragSpacer,
+  DesktopFloatingTitlebar,
+  DesktopWindowButtons,
+} from '../DesktopWindowControls';
+import {
   FrostedBlurTarget,
   FrostedBlurTargetContext,
   FrostedGlassBackdrop,
@@ -21,6 +26,7 @@ import {
 import { useAppStore } from '../../state/useAppStore';
 import { useResponsiveLayout } from '../ScreenShell';
 import { useAppTheme } from '../useAppTheme';
+import { isTauriDesktop } from '../../platform/desktopRuntime';
 import { resolveTouchHitSlop } from '../../theme/tokens';
 import { VideoPlayer, type VideoPlayerDisplayControls } from './VideoPlayer';
 import {
@@ -1081,6 +1087,8 @@ function ViewingSession({
                     ) : null}
                   </View>
 
+                  <DesktopDragSpacer flex={1} />
+
                   <View style={styles.topbarRight}>
                     <Pressable
                       accessibilityRole="button"
@@ -1099,6 +1107,15 @@ function ViewingSession({
                         {glass.isDark ? '朝霞浅白' : '暗夜影院'}
                       </Text>
                     </Pressable>
+                    {Platform.OS === 'web' && isTauriDesktop() ? (
+                      <View
+                        style={[
+                          styles.topbarWindowDivider,
+                          { backgroundColor: glass.border },
+                        ]}
+                      />
+                    ) : null}
+                    <DesktopWindowButtons dark={glass.isDark} />
                   </View>
                 </View>
               ) : null}
@@ -1580,6 +1597,9 @@ function ViewingSession({
               </FrostedBlurTargetContext.Provider>
             ) : null}
           </View>
+          {!showDesktopTopbar ? (
+            <DesktopFloatingTitlebar dark={effectiveFullScreen || glass.isDark} overlay />
+          ) : null}
         </View>
       </Modal>
     </VideoGlassThemeContext.Provider>
@@ -1660,6 +1680,7 @@ const styles = StyleSheet.create({
   topbarEpText: { fontSize: 12, fontWeight: '700' },
   topbarSub: { fontSize: 12, flexShrink: 1 },
   topbarRight: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0, zIndex: 1 },
+  topbarWindowDivider: { width: 1, height: 18, marginLeft: 2, marginRight: 2 },
   topbarPillBtn: {
     minHeight: 36,
     paddingHorizontal: 12,

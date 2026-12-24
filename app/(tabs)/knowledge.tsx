@@ -2604,7 +2604,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     inputRange: [0, 1],
     outputRange: [0, 8],
   });
-  const segItemWidth = segTrackWidth > 6 ? (segTrackWidth - 6) / 3 : 0;
+  const segItemWidth = segTrackWidth > 10 ? (segTrackWidth - 10) / 3 : 0;
   const segTranslateX = segIndexAnim.interpolate({
     inputRange: [0, 1, 2],
     outputRange: [0, segItemWidth, segItemWidth * 2],
@@ -2826,6 +2826,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
           <View style={{ flexDirection: 'row', gap: 10 }}>
             <SecondaryButton
               label="取消"
+              fullWidth={false}
               disabled={batchDeleting}
               style={{ flex: 1 }}
               onPress={() => setBatchDeleteOpen(false)}
@@ -2969,6 +2970,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <SecondaryButton
                 label="取消"
+                fullWidth={false}
                 disabled={deletingBook}
                 style={{ flex: 1 }}
                 onPress={() => setConfirmingDelete(false)}

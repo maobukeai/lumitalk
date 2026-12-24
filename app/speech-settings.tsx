@@ -698,9 +698,16 @@ export default function SpeechSettingsScreen() {
                       {selected && <CheckIcon size={12} color={onPineInk} strokeWidth={2.5} />}
                     </View>
                     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Text style={[s.rowTitle, { color: palette.ink }, selected && { color: palette.pine }]}>{label}</Text>
-                        <Text style={[s.sectionHint, { color: palette.subtle }]}>{tone}</Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        <Text
+                          style={[s.rowTitle, { color: palette.ink, flexShrink: 1 }, selected && { color: palette.pine }]}
+                          numberOfLines={1}
+                        >
+                          {label}
+                        </Text>
+                        <Text style={[s.sectionHint, { color: palette.subtle, flexShrink: 0 }]} numberOfLines={1}>
+                          {tone}
+                        </Text>
                       </View>
                       <Text style={[s.sectionHint, { color: palette.muted }]} numberOfLines={1}>{desc}</Text>
                     </View>
@@ -1332,7 +1339,7 @@ const s = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 6,
     paddingVertical: 10,
     marginHorizontal: -8,
     paddingHorizontal: 8,
@@ -1343,35 +1350,38 @@ const s = StyleSheet.create({
     minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
   },
   voiceTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
+    minWidth: 0,
   },
   genderPill: {
     backgroundColor: '#F1EEE8',
-    paddingHorizontal: 7,
+    paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 999,
+    flexShrink: 0,
   },
   genderPillText: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '700',
     color: '#5C6A63',
   },
   voiceRightActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
+    flexShrink: 0,
   },
   inlinePlayBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 4,
     minHeight: 36,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 999,
     backgroundColor: GREEN_SOFT,
@@ -1419,9 +1429,10 @@ const s = StyleSheet.create({
     gap: 2,
   },
   rowTitle: {
-    fontSize: 14.5,
+    fontSize: 13.5,
     color: '#223630',
     fontWeight: '700',
+    flexShrink: 1,
   },
   rowDesc: {
     fontSize: 12,

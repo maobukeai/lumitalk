@@ -27,6 +27,7 @@ import {
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { BackIcon, CheckIcon, ChevronIcon } from '../Icons';
+import { DesktopFloatingTitlebar } from '../DesktopWindowControls';
 import { resolveTouchHitSlop } from '../../theme/tokens';
 import { getCinemaGlassStyle } from './videoFrostedTheme';
 import { VideoPlayer, type VideoPlayerDisplayControls } from './VideoPlayer';
@@ -1266,14 +1267,20 @@ function ShortDramaSession({
                 hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
                 accessibilityLabel={`打开选集，当前 ${episodeBadge}`}
-                style={({ pressed }) => [styles.topTitlePill, pressed && styles.pressed]}
+                style={({ pressed }) => [
+                  styles.topTitlePill,
+                  stageWidth < 390 && !landscapeMode && styles.topTitlePillCompact,
+                  pressed && styles.pressed,
+                ]}
               >
                 <Text numberOfLines={1} style={styles.topTitleText}>
                   {video.title}
                 </Text>
                 <View style={styles.topTitleDivider} />
                 <Text numberOfLines={1} style={styles.topEpisodeText}>
-                  {episodeBadge}
+                  {stageWidth < 390 && !landscapeMode && episodeCount > 0
+                    ? `${activeEpisodeIndex + 1}/${episodeCount}集`
+                    : episodeBadge}
                 </Text>
                 <ChevronIcon size={12} color="rgba(255,255,255,0.82)" />
               </Pressable>
@@ -1290,7 +1297,7 @@ function ShortDramaSession({
                     <Text style={styles.topLineText}>{formatDramaRateLabel(playbackRate)}</Text>
                   </Pressable>
                 ) : null}
-                {availableLines.length > 1 ? (
+                {availableLines.length > 1 && (landscapeMode || stageWidth >= 390) ? (
                   <Pressable
                     onPress={handleCycleLine}
                     hitSlop={8}
@@ -1816,6 +1823,7 @@ function ShortDramaSession({
             </View>
           ) : null}
         </View>
+        <DesktopFloatingTitlebar dark overlay />
       </View>
     </Modal>
   );
@@ -1989,6 +1997,10 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 18,
     ...getCinemaGlassStyle('pill'),
+  },
+  topTitlePillCompact: {
+    gap: 5,
+    paddingHorizontal: 9,
   },
   topTitleText: {
     flexShrink: 1,

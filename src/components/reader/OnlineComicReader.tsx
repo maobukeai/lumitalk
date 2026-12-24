@@ -22,6 +22,10 @@ import type {
   BookSourceConfig,
 } from '../../domain/types';
 import { getNativePrefsStorage } from '../../infrastructure/storage/nativePrefsStorage';
+import {
+  DesktopFloatingTitlebar,
+  DesktopWindowButtons,
+} from '../DesktopWindowControls';
 import { decodeManwaImage } from '../../infrastructure/bookSource/manwaImageDecoder';
 import {
   detectComicPreviewProtocol,
@@ -2263,10 +2267,13 @@ function OnlineComicSession({
                         </Text>
                       </Pressable>
                     ) : null}
+                    <DesktopWindowButtons dark={glass.isDark} />
                   </View>
                 </View>
               </View>
-            ) : null}
+            ) : (
+              <DesktopFloatingTitlebar dark={glass.isDark} overlay />
+            )}
 
             {/* 2. Pure Immersive Frosted Corner HUD Pill */}
             {!chromeVisible && prefs.showCornerHud && !autoScrollActive ? (
@@ -3053,6 +3060,10 @@ function OnlineComicSession({
                   </View>
 
                   {/* 3 Atmosphere Preset Buttons */}
+                  <ScrollView
+                    showsVerticalScrollIndicator={false}
+                    contentContainerStyle={{ gap: 14 }}
+                  >
                   <View style={styles.presetGrid3}>
                     {(
                       [
@@ -3247,6 +3258,7 @@ function OnlineComicSession({
                       })}
                     </View>
                   </View>
+                  </ScrollView>
                 </View>
               </View>
             ) : null}
@@ -3871,8 +3883,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
-    paddingHorizontal: 12,
+    gap: 6,
+    paddingHorizontal: 8,
     paddingVertical: 9,
   },
   topBackCircle: {
@@ -3922,13 +3934,13 @@ const styles = StyleSheet.create({
   qualityPillBtn: {
     minHeight: 44,
     minWidth: 44,
-    paddingHorizontal: 12,
+    paddingHorizontal: 9,
     borderRadius: 999,
     borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
+    gap: 4,
   },
   qualityDot: {
     width: 6,
@@ -3942,7 +3954,7 @@ const styles = StyleSheet.create({
   followBtn: {
     minHeight: 44,
     minWidth: 44,
-    paddingHorizontal: 14,
+    paddingHorizontal: 10,
     borderRadius: 999,
     flexDirection: 'row',
     alignItems: 'center',
@@ -4001,12 +4013,12 @@ const styles = StyleSheet.create({
   autoScrollPill: {
     borderRadius: 999,
     borderWidth: 1,
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     paddingVertical: 6,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    maxWidth: '96%',
+    gap: 6,
+    maxWidth: '100%',
     overflow: 'hidden',
   },
   autoScrollLead: {
@@ -4035,7 +4047,7 @@ const styles = StyleSheet.create({
   },
   autoScrollSpeedBtn: {
     minHeight: 34,
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     paddingVertical: 6,
     borderRadius: 999,
     alignItems: 'center',
@@ -4616,7 +4628,7 @@ const styles = StyleSheet.create({
   },
   modeGrid4: {
     flexDirection: 'row',
-    gap: 8,
+    gap: 6,
   },
   modeCard: {
     flex: 1,
@@ -4624,7 +4636,7 @@ const styles = StyleSheet.create({
     minHeight: 48,
     borderRadius: 16,
     paddingVertical: 10,
-    paddingHorizontal: 6,
+    paddingHorizontal: 3,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
