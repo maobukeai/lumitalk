@@ -502,12 +502,7 @@ export class WebMicrophoneCapture {
     constraints: Record<string, unknown>
   ) => Promise<WebMediaStreamLike>;
 
-  private audioContext: WebAudioContextLike | null = null;
-  private mediaStream: WebMediaStreamLike | null = null;
-  private sourceNode: WebMediaStreamSourceLike | null = null;
-  private processorNode: WebScriptProcessorLike | null = null;
   private muted = false;
-  private active = false;
   private captureGeneration = 0;
   private activeCaptureId: number | null = null;
   private readonly captureInstances = new Map<
@@ -524,7 +519,7 @@ export class WebMicrophoneCapture {
   }
 
   get isActive(): boolean {
-    return this.active;
+    return this.activeCaptureId !== null;
   }
 
   get isMuted(): boolean {
@@ -540,6 +535,9 @@ export class WebMicrophoneCapture {
   ): Promise<void> {
     inst.stopped = true;
     this.captureInstances.delete(inst.captureId);
+    if (this.activeCaptureId === inst.captureId) {
+      this.activeCaptureId = null;
+    }
 
     if (inst.processor) {
       inst.processor.onaudioprocess = null;
@@ -589,16 +587,6 @@ export class WebMicrophoneCapture {
         // 忽略关闭异常
       }
     }
-
-    // 仅当该实例仍是当前活跃实例时才清理共享活跃引用，绝不误伤新会话采集
-    if (this.activeCaptureId === inst.captureId) {
-      this.activeCaptureId = null;
-      this.active = false;
-      this.processorNode = null;
-      this.sourceNode = null;
-      this.mediaStream = null;
-      this.audioContext = null;
-    }
   }
 
   private async stopInstance(captureId: number): Promise<void> {
@@ -612,7 +600,7 @@ export class WebMicrophoneCapture {
   ): Promise<AudioCaptureHandle> {
     // 显式重置静音标记，避免此前离页触发的 setMuted(true) 导致新一轮通话采集丢弃全部 PCM 帧
     this.muted = false;
-    if (this.active && this.activeCaptureId !== null) {
+    if (this.activeCaptureId !== null) {
       const currentId = this.activeCaptureId;
       return {
         captureId: currentId,
@@ -693,139 +681,84 @@ export class WebMicrophoneCapture {
       return handle;
     }
 
-    let ctx: WebAudioContextLike;
     try {
-      ctx = this.createAudioContext({ sampleRate: PCM_INPUT_SAMPLE_RATE });
+      const ctx = this.createAudioContext({ sampleRate: PCM_INPUT_SAMPLE_RATE });
       inst.ctx = ctx;
       if (ctx.state === 'suspended') {
         await ctx.resume();
       }
-    } catch (err) {
-      await this.teardownInstance(inst);
       if (inst.stopped || myGen !== this.captureGeneration) {
+        await this.teardownInstance(inst);
         return handle;
       }
-      if (err instanceof AudioBridgeError) {
-        throw err;
+
+      const source = ctx.createMediaStreamSource(stream);
+      inst.source = source;
+      const processor = ctx.createScriptProcessor(this.bufferSize, 1, 1);
+      inst.processor = processor;
+
+      processor.onaudioprocess = (event) => {
+        if (
+          this.muted ||
+          inst.stopped ||
+          this.activeCaptureId !== myGen ||
+          myGen !== this.captureGeneration
+        ) {
+          return;
+        }
+        const inputChannel = event.inputBuffer.getChannelData(0);
+        if (inputChannel.length === 0) return;
+
+        const resampled = downsampleTo16kHz(
+          inputChannel,
+          ctx.sampleRate,
+          PCM_INPUT_SAMPLE_RATE
+        );
+        const pcm16 = float32ToPcm16(resampled);
+        const base64 = pcm16ToBase64(pcm16);
+        if (base64) {
+          onPcm16Chunk(base64);
+        }
+      };
+
+      source.connect(processor);
+      // 通过静音 GainNode(0) 驱动采集图，防止麦克风直通输出引起音频驱动抢占或回声爆音
+      if (typeof ctx.createGain === 'function') {
+        const zeroGain = ctx.createGain();
+        inst.sinkGain = zeroGain;
+        zeroGain.gain.value = 0;
+        processor.connect(zeroGain);
+        zeroGain.connect(ctx.destination);
+      } else {
+        processor.connect(ctx.destination);
       }
+    } catch (err) {
+      // teardownInstance 会标记 stopped，必须先区分用户取消和真正的初始化失败。
+      const cancelled = inst.stopped || myGen !== this.captureGeneration;
+      await this.teardownInstance(inst);
+      if (cancelled || myGen !== this.captureGeneration) return handle;
+      if (err instanceof AudioBridgeError) throw err;
       const msg = err instanceof Error ? err.message : '';
       throw new AudioBridgeError(
-        'MIC_PERMISSION_DENIED',
+        'AUDIO_UNAVAILABLE',
         `无法初始化浏览器音频采集上下文${msg ? `（${msg}）` : ''}，请检查麦克风权限与设备状态。`
       );
     }
 
-    if (inst.stopped || myGen !== this.captureGeneration) {
-      await this.teardownInstance(inst);
-      return handle;
-    }
-
-    const source = ctx.createMediaStreamSource(stream);
-    const processor = ctx.createScriptProcessor(this.bufferSize, 1, 1);
-    inst.source = source;
-    inst.processor = processor;
-
-    processor.onaudioprocess = (event) => {
-      if (
-        !this.active ||
-        this.muted ||
-        inst.stopped ||
-        this.activeCaptureId !== myGen ||
-        myGen !== this.captureGeneration
-      ) {
-        return;
-      }
-      const inputChannel = event.inputBuffer.getChannelData(0);
-      if (inputChannel.length === 0) return;
-
-      const resampled = downsampleTo16kHz(
-        inputChannel,
-        ctx.sampleRate,
-        PCM_INPUT_SAMPLE_RATE
-      );
-      const pcm16 = float32ToPcm16(resampled);
-      const base64 = pcm16ToBase64(pcm16);
-      if (base64) {
-        onPcm16Chunk(base64);
-      }
-    };
-
-    source.connect(processor);
-    // 通过静音 GainNode(0) 驱动采集图，防止麦克风直通输出引起音频驱动抢占或回声爆音
-    if (typeof ctx.createGain === 'function') {
-      const zeroGain = ctx.createGain();
-      zeroGain.gain.value = 0;
-      processor.connect(zeroGain);
-      zeroGain.connect(ctx.destination);
-      inst.sinkGain = zeroGain;
-    } else {
-      processor.connect(ctx.destination);
-    }
-
     this.activeCaptureId = myGen;
-    this.mediaStream = stream;
-    this.audioContext = ctx;
-    this.sourceNode = source;
-    this.processorNode = processor;
-    this.active = true;
     return handle;
   }
 
   async stop(captureId?: number): Promise<void> {
-    // 指定 captureId 时仅停止该次捕获自身资源，绝不影响已被新会话占用的共享采集桥
     if (captureId !== undefined) {
       await this.stopInstance(captureId);
       return;
     }
 
     this.captureGeneration += 1;
-    this.active = false;
-    this.activeCaptureId = null;
-
-    const allIds = Array.from(this.captureInstances.keys());
-    for (const id of allIds) {
-      await this.stopInstance(id);
-    }
-
-    if (this.processorNode) {
-      this.processorNode.onaudioprocess = null;
-      try {
-        this.processorNode.disconnect();
-      } catch {
-        // 忽略重复断开
-      }
-      this.processorNode = null;
-    }
-
-    if (this.sourceNode) {
-      try {
-        this.sourceNode.disconnect();
-      } catch {
-        // 忽略重复断开
-      }
-      this.sourceNode = null;
-    }
-
-    if (this.mediaStream) {
-      for (const track of this.mediaStream.getTracks()) {
-        try {
-          track.stop();
-        } catch {
-          // 忽略已停止轨道
-        }
-      }
-      this.mediaStream = null;
-    }
-
-    if (this.audioContext) {
-      const ctx = this.audioContext;
-      this.audioContext = null;
-      try {
-        await ctx.close();
-      } catch {
-        // 忽略关闭异常
-      }
-    }
+    // 使用已有实例的快照，防止等待旧上下文关闭时误清理新会话，并避免重复停止轨道。
+    const instances = Array.from(this.captureInstances.values());
+    await Promise.all(instances.map(inst => this.teardownInstance(inst)));
   }
 }
 

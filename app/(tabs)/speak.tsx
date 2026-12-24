@@ -124,6 +124,7 @@ import {
   type VoiceBookScope,
 } from '../../src/state/useAppStore';
 import { colors, dawnPalette, radius, resolveTouchHitSlop, typography } from '../../src/theme/tokens';
+import { useAppTheme } from '../../src/components/useAppTheme';
 
 type SpeakChannel = 'voice' | 'text';
 type QuietCoachTab = 'roleplay' | 'advisor';
@@ -897,6 +898,7 @@ export default function SpeakScreen(): React.JSX.Element {
   const autoInitializedTargetRef = useRef(false);
 
   const { width, isWide, isCompact, horizontalPadding } = useResponsiveLayout();
+  const { isDark: isObsidianTheme, palette: activePalette } = useAppTheme();
   const reduceMotion = useReduceMotion();
   const isNarrowPhone = width < 460;
 
@@ -5954,12 +5956,14 @@ export default function SpeakScreen(): React.JSX.Element {
     <View
       style={[
         styles.dawnRoot,
+        { backgroundColor: activePalette.canvas },
         anySheetOpen && styles.dawnRootSheetBackdrop,
       ]}
     >
       <Animated.View
         style={[
           styles.dawnSurfaceLayer,
+          { backgroundColor: activePalette.canvas },
           anySheetOpen && styles.dawnSurfaceLayerScaled,
           {
             transform: [
@@ -5975,7 +5979,9 @@ export default function SpeakScreen(): React.JSX.Element {
             style={[
               StyleSheet.absoluteFill,
               {
-                backgroundImage: `radial-gradient(ellipse 88% 44% at 50% 48%, rgba(255,180,130,0.13) 0%, transparent 68%), radial-gradient(ellipse 92% 48% at 10% 4%, ${hexToRgba(bookAuraColor, 0.11)} 0%, transparent 66%)`,
+                backgroundImage: isObsidianTheme
+                  ? 'radial-gradient(ellipse 82% 44% at 50% 42%, rgba(255,138,76,0.14) 0%, transparent 64%), radial-gradient(ellipse 88% 48% at 15% 6%, rgba(76,224,168,0.14) 0%, transparent 66%)'
+                  : `radial-gradient(ellipse 88% 44% at 50% 48%, rgba(255,180,130,0.13) 0%, transparent 68%), radial-gradient(ellipse 92% 48% at 10% 4%, ${hexToRgba(bookAuraColor, 0.11)} 0%, transparent 66%)`,
               } as Record<string, unknown>,
             ]}
           />

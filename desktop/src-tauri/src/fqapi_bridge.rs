@@ -1,3 +1,4 @@
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +12,6 @@ use fqapi_core::server::ListenMode;
 use once_cell::sync::OnceCell;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 use url::Url;
 
@@ -22,7 +22,7 @@ type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
 const MAX_PLAIN_CACHE_BYTES: u64 = 280 * 1024 * 1024;
 const MAX_COVER_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_COVER_BYTES: usize = 10 * 1024 * 1024;
-const STREAM_CHUNK_BYTES: usize = 256 * 1024;
+const STREAM_CHUNK_BYTES: usize = 1024 * 1024;
 const REQUEST_TIMEOUT_SECS: u64 = 60;
 
 const HUANGGUO_COVER_KEY: &[u8; 16] = b"f5d965df75336270";
@@ -111,6 +111,11 @@ pub async fn ensure_initialized() -> Result<(), String> {
         None,
     )
     .await?;
+
+    let legacy_plain_dir = paths::legacy_fqapi_plain_cache_dir();
+    if legacy_plain_dir.exists() {
+        let _ = std::fs::remove_dir_all(&legacy_plain_dir);
+    }
 
     if let Some(server) = runtime::server().await {
         let pool = Arc::clone(&server.ctx.pool);
@@ -224,118 +229,127 @@ pub async fn fqapi_materialize_mp4(item_id: String, src_path: String) -> Result<
     }
 
     let tmp_path = out.with_extension("mp4.tmp");
-    let mut dst = tokio::fs::File::create(&tmp_path)
-        .await
-        .map_err(|e| format!("create tmp: {e}"))?;
+    let out_for_write = out.clone();
+    let tmp_for_write = tmp_path.clone();
+    let body = resp.body;
 
-    let write_res: Result<(), String> = match resp.body {
-        ResponseBody::Bytes(bytes) => dst
-            .write_all(&bytes)
-            .await
-            .map_err(|e| format!("write bytes: {e}")),
-        ResponseBody::File {
-            path,
-            offset,
-            length,
-            ..
-        } => {
-            let mut src = tokio::fs::File::open(&path)
-                .await
-                .map_err(|e| format!("open src: {e}"))?;
-            if offset > 0 {
-                src.seek(std::io::SeekFrom::Start(offset))
-                    .await
-                    .map_err(|e| format!("seek src: {e}"))?;
-            }
-            let mut remaining = length;
-            let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
-            let mut err: Option<String> = None;
-            while remaining > 0 {
-                let want = (remaining as usize).min(buf.len());
-                match src.read_exact(&mut buf[..want]).await {
-                    Ok(_) => {
-                        if let Err(e) = dst.write_all(&buf[..want]).await {
-                            err = Some(format!("write chunk: {e}"));
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let raw_dst = std::fs::File::create(&tmp_for_write)
+            .map_err(|e| format!("create tmp: {e}"))?;
+        let mut dst = BufWriter::with_capacity(STREAM_CHUNK_BYTES, raw_dst);
+
+        let write_res: Result<(), String> = match body {
+            ResponseBody::Bytes(bytes) => dst
+                .write_all(&bytes)
+                .map_err(|e| format!("write bytes: {e}")),
+            ResponseBody::File {
+                path,
+                offset,
+                length,
+                ..
+            } => {
+                let raw_src =
+                    std::fs::File::open(&path).map_err(|e| format!("open src: {e}"))?;
+                let mut src = BufReader::with_capacity(STREAM_CHUNK_BYTES, raw_src);
+                if offset > 0 {
+                    src.seek(SeekFrom::Start(offset))
+                        .map_err(|e| format!("seek src: {e}"))?;
+                }
+                let mut remaining = length;
+                let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
+                let mut err: Option<String> = None;
+                while remaining > 0 {
+                    let want = (remaining as usize).min(buf.len());
+                    match src.read_exact(&mut buf[..want]) {
+                        Ok(_) => {
+                            if let Err(e) = dst.write_all(&buf[..want]) {
+                                err = Some(format!("write chunk: {e}"));
+                                break;
+                            }
+                            remaining -= want as u64;
+                        }
+                        Err(e) => {
+                            err = Some(format!("read src: {e}"));
                             break;
                         }
-                        remaining -= want as u64;
-                    }
-                    Err(e) => {
-                        err = Some(format!("read src: {e}"));
-                        break;
                     }
                 }
-            }
-            match err {
-                Some(e) => Err(e),
-                None => Ok(()),
-            }
-        }
-        ResponseBody::FileDecrypted {
-            path,
-            offset,
-            length,
-            index,
-            key,
-            ..
-        } => {
-            let mut src = tokio::fs::File::open(&path)
-                .await
-                .map_err(|e| format!("open enc src: {e}"))?;
-            if offset > 0 {
-                src.seek(std::io::SeekFrom::Start(offset))
-                    .await
-                    .map_err(|e| format!("seek enc src: {e}"))?;
-            }
-            let mut cursor = offset;
-            let mut remaining = length;
-            let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
-            let mut err: Option<String> = None;
-            while remaining > 0 {
-                let want = (remaining as usize).min(buf.len());
-                match src.read_exact(&mut buf[..want]).await {
-                    Ok(_) => {
-                        if let Err(e) = apply_cenc_index(&mut buf[..want], cursor, &index, &key) {
-                            err = Some(format!("decrypt chunk: {e}"));
-                            break;
-                        }
-                        if let Err(e) = dst.write_all(&buf[..want]).await {
-                            err = Some(format!("write dec chunk: {e}"));
-                            break;
-                        }
-                        cursor += want as u64;
-                        remaining -= want as u64;
-                    }
-                    Err(e) => {
-                        err = Some(format!("read enc src: {e}"));
-                        break;
-                    }
+                match err {
+                    Some(e) => Err(e),
+                    None => Ok(()),
                 }
             }
-            match err {
-                Some(e) => Err(e),
-                None => Ok(()),
+            ResponseBody::FileDecrypted {
+                path,
+                offset,
+                length,
+                index,
+                key,
+                ..
+            } => {
+                let raw_src =
+                    std::fs::File::open(&path).map_err(|e| format!("open enc src: {e}"))?;
+                let mut src = BufReader::with_capacity(STREAM_CHUNK_BYTES, raw_src);
+                if offset > 0 {
+                    src.seek(SeekFrom::Start(offset))
+                        .map_err(|e| format!("seek enc src: {e}"))?;
+                }
+                let mut cursor = offset;
+                let mut remaining = length;
+                let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
+                let mut err: Option<String> = None;
+                while remaining > 0 {
+                    let want = (remaining as usize).min(buf.len());
+                    match src.read_exact(&mut buf[..want]) {
+                        Ok(_) => {
+                            if let Err(e) = apply_cenc_index(&mut buf[..want], cursor, &index, &key)
+                            {
+                                err = Some(format!("decrypt chunk: {e}"));
+                                break;
+                            }
+                            if let Err(e) = dst.write_all(&buf[..want]) {
+                                err = Some(format!("write dec chunk: {e}"));
+                                break;
+                            }
+                            cursor += want as u64;
+                            remaining -= want as u64;
+                        }
+                        Err(e) => {
+                            err = Some(format!("read enc src: {e}"));
+                            break;
+                        }
+                    }
+                }
+                match err {
+                    Some(e) => Err(e),
+                    None => Ok(()),
+                }
             }
-        }
-    };
+        };
 
-    if let Err(e) = write_res {
+        if let Err(e) = write_res {
+            drop(dst);
+            let _ = std::fs::remove_file(&tmp_for_write);
+            return Err(e);
+        }
+        dst.flush().map_err(|e| format!("flush tmp: {e}"))?;
         drop(dst);
-        let _ = tokio::fs::remove_file(&tmp_path).await;
-        return Err(e);
-    }
-    dst.flush().await.map_err(|e| format!("flush tmp: {e}"))?;
-    drop(dst);
+        std::fs::rename(&tmp_for_write, &out_for_write).map_err(|e| format!("rename mp4: {e}"))
+    })
+    .await
+    .map_err(|e| format!("materialize join: {e}"))??;
 
-    tokio::fs::rename(&tmp_path, &out)
-        .await
-        .map_err(|e| format!("rename mp4: {e}"))?;
-
-    paths::prune_cache_dir(&out_dir, MAX_PLAIN_CACHE_BYTES, &out).await;
-    if let Some(enc_dir) = runtime::media_cache_dir() {
-        let keep_enc = enc_dir.join(format!("{item_id}.mp4"));
-        paths::prune_cache_dir(&enc_dir, MAX_PLAIN_CACHE_BYTES, &keep_enc).await;
-    }
+    // 后台异步清理旧缓存，不阻塞返回播放地址
+    let out_dir_prune = out_dir.clone();
+    let out_prune = out.clone();
+    let item_id_prune = item_id.clone();
+    tokio::spawn(async move {
+        paths::prune_cache_dir(&out_dir_prune, MAX_PLAIN_CACHE_BYTES, &out_prune).await;
+        if let Some(enc_dir) = runtime::media_cache_dir() {
+            let keep_enc = enc_dir.join(format!("{item_id_prune}.mp4"));
+            paths::prune_cache_dir(&enc_dir, MAX_PLAIN_CACHE_BYTES, &keep_enc).await;
+        }
+    });
 
     Ok(out.to_string_lossy().into_owned())
 }

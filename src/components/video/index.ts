@@ -30,3 +30,9 @@ export {
   useVideoGlassTokens,
   type VideoGlassThemeKey,
 } from './videoFrostedTheme';
+
+export {
+  warmNextDramaCandidate,
+  warmVideoChannelCatalog,
+  warmVideoPlaybackTarget,
+} from './videoPlaybackWarmup';

@@ -1,6 +1,6 @@
 # Android 与 Windows 桌面端构建和发布
 
-5.12.0 的 Android 应用 ID 为 `com.lumitalk.app`，版本码为 `51200`（编译目标 API 37，运行目标 API 36，最低 API 24）；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。版本号见 [app.json](app.json)、[package.json](package.json) 与 [desktop/src-tauri/tauri.conf.json](desktop/src-tauri/tauri.conf.json)。
+5.13.0 的 Android 应用 ID 为 `com.lumitalk.app`，版本码为 `51300`（编译目标 API 37，运行目标 API 36，最低 API 24）；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。版本号见 [app.json](app.json)、[package.json](package.json) 与 [desktop/src-tauri/tauri.conf.json](desktop/src-tauri/tauri.conf.json)。
 
 ## 获取和校验发布包
 
@@ -8,10 +8,10 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| `LumiTalk-5.12.0-arm64-v8a.apk` | Android 标准版，适合运行 64 位 ARM 系统的手机（应用内更新优先匹配） |
-| `LumiTalk-5.12.0-universal.apk` | Android 兼容版，支持 arm64-v8a、armeabi-v7a、x86 和 x86_64，不确定架构时选此包 |
-| `LumiTalk-5.12.0.aab` | 用于商店测试和分发的 Android App Bundle，手机直接安装请选 APK |
-| `LumiTalk-5.12.0-windows-x64-setup.exe` | Windows 64 位桌面端安装程序（NSIS，基于 Tauri 2.0 + WebView2） |
+| `LumiTalk-5.13.0-arm64-v8a.apk` | Android 标准版，适合运行 64 位 ARM 系统的手机（应用内更新优先匹配） |
+| `LumiTalk-5.13.0-universal.apk` | Android 兼容版，支持 arm64-v8a、armeabi-v7a、x86 和 x86_64，不确定架构时选此包 |
+| `LumiTalk-5.13.0.aab` | 用于商店测试和分发的 Android App Bundle，手机直接安装请选 APK |
+| `LumiTalk-5.13.0-windows-x64-setup.exe` | Windows 64 位桌面端安装程序（NSIS，基于 Tauri 2.0 + WebView2） |
 | `SHA256SUMS.txt` | 以上全部发布文件的 SHA-256 摘要 |
 
 两个 APK 使用相同的应用 ID、版本和签名。发布时保留兼容版的 `universal` 文件名标记，供已安装的旧版客户端识别。在 GitHub 草稿中上传全部文件并核对摘要后再公开。
@@ -20,8 +20,8 @@
 
 ```powershell
 Get-Content .\SHA256SUMS.txt
-Get-FileHash -Algorithm SHA256 .\LumiTalk-5.12.0-*.apk, .\LumiTalk-5.12.0.aab, .\LumiTalk-5.12.0-windows-x64-setup.exe
-Get-ChildItem .\LumiTalk-5.12.0-*.apk | ForEach-Object {
+Get-FileHash -Algorithm SHA256 .\LumiTalk-5.13.0-*.apk, .\LumiTalk-5.13.0.aab, .\LumiTalk-5.13.0-windows-x64-setup.exe
+Get-ChildItem .\LumiTalk-5.13.0-*.apk | ForEach-Object {
     & "$env:ANDROID_HOME\build-tools\37.0.0\apksigner.bat" verify --verbose --print-certs $_.FullName
 }
 ```
@@ -36,6 +36,7 @@ Get-ChildItem .\LumiTalk-5.12.0-*.apk | ForEach-Object {
 
 ```powershell
 npm ci
+npm run check:release
 npm run typecheck
 npm test
 npm audit --registry=https://registry.npmjs.org
@@ -66,6 +67,23 @@ cp app/build/app-arm64-v8a-release-unsigned.apk app/build/outputs/apk/release/
 
 原生工程由 Expo 和[本地语音模块](modules/qingyu-voice)生成。[签名插件](scripts/with-unsigned-release.cjs)移除模板给发行版使用的调试签名，[备份插件](scripts/with-private-data.cjs)将应用学习资料排除在 Android 自动备份和设备迁移之外。如单独构建提交 Google Play 的 AAB，可在 `expo prebuild` 前设置 `EXPO_PLAY_STORE_BUILD=1` 以自动剔除 `REQUEST_INSTALL_PACKAGES` 权限。
 
+## 构建 Windows 桌面版
+
+在独立的源码目录下安装 Node.js 24、npm 11、Rust 稳定版（MSVC 工具链）、Visual Studio C++ 构建工具、Windows SDK 和 WebView2。首次构建需要连接 npm、GitHub 和 Cargo 软件源。可在项目根目录运行以下命令。
+
+```powershell
+$env:CI = 'true'
+npm ci
+npm run desktop:setup
+npm run check:release
+cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked --lib
+npm run desktop:build
+```
+
+桌面 CLI 由 `desktop/package-lock.json` 锁定。直接运行 `npm run desktop:dev` 或 `npm run desktop:build` 时，桌面脚本会在 CLI 缺失或版本不符时执行安装。自动构建时请给 `CI` 设置 `true`，Tauri CLI 会拒绝数值 `1`。Cargo 从 [fqapi_core v0.6.0](https://github.com/Maicy0609/fanqie-api-collection/tree/692fea56f1b687b2cefee2abedf572f41cae7c0b) 的固定提交取源码，无需在同级目录另建仓库。本地对同级仓库的修改不会进入发布包。
+
+打包会自动重建 Web 资源，禁用 dotenv、移除继承的 `EXPO_PUBLIC_*` 并使用独立的 Metro 临时缓存。打包前检查各平台版本与许可清单，打包时核对入口脚本内嵌的 Expo 版本。仅需 Web 产物时运行 `npm run build:web`，复查现有产物用 `npm run check:release -- dist`。每次发布前在没有同级源码仓库的目录完成一次桌面构建，检查 `desktop/src-tauri/target/release/bundle/nsis/` 下新生成的安装包。
+
 ## Windows 本机签名
 
 在可信、受保护的 Windows 账号下操作。发布多个版本时必须续用同一份签名材料。自行创建的密钥只能签署自己的分发版本。
@@ -92,5 +110,14 @@ pwsh -NoProfile -File .\scripts\sign-android.ps1
 
 - 使用 [bundletool](https://developer.android.com/tools/bundletool) 的 `validate` 检查 AAB，并在不同设备安装生成的 APK 或拆分包。核对证书、版本、权限、原生库对齐和实际内容。
 - 在干净设备验证首次启动、拒绝权限、重新授权、选段范围、导入、朗读、录音回放、通话、断网退出、数据清除和覆盖升级。对话联调仅使用测试者获准使用的服务和测试文本，避免在日志或截图中记录密钥。
-- 变更依赖后，可运行 `npx expo export --platform all --source-maps external --output-dir dist`，再运行 `node scripts/runtime-licenses.mjs dist` 重新生成应用内许可。源映射只用于本机核对。
+- 变更依赖后，使用临时目录导出三端源映射并更新许可清单。源映射只用于本地核对，发布包不包含这些文件。
+
+```powershell
+$maps = Join-Path $env:TEMP ("lumitalk-maps-" + [guid]::NewGuid())
+$env:EXPO_NO_DOTENV = '1'
+Get-ChildItem Env:EXPO_PUBLIC_* | ForEach-Object { [Environment]::SetEnvironmentVariable($_.Name, $null, 'Process') }
+npx expo export --platform all --source-maps external --output-dir $maps
+node scripts/runtime-licenses.mjs $maps
+npm run check:release
+```
 - [商店素材与送审清单](STORE_LISTING.md) 单列实际设备、隐私、内容反馈和开发者资料的待确认项。iOS 需独立的 macOS、Xcode、开发者签名和设备测试流程。

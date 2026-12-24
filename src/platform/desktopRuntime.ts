@@ -11,6 +11,11 @@ export const DESKTOP_MEDIA_ORIGIN = 'http://qingyu-media.localhost';
 
 interface TauriInternalsLike {
   invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+  transformCallback?: (
+    callback: (response: unknown) => void,
+    once?: boolean
+  ) => number;
+  unregisterCallback?: (id: number) => void;
 }
 
 interface GlobalWithTauriLike {
@@ -99,6 +104,48 @@ export async function invokeDesktop<T>(
     throw new Error(`当前不是 Tauri 桌面环境，无法调用 ${cmd}`);
   }
   return invoke<T>(cmd, args);
+}
+
+/** 订阅 Tauri 2.0 后端事件（零额外 npm 依赖；非桌面环境安全返回空卸载函数）。 */
+export async function listenDesktopEvent<T>(
+  event: string,
+  handler: (payload: T) => void
+): Promise<() => void> {
+  const internals = getGlobalWindow()?.__TAURI_INTERNALS__;
+  if (
+    !internals ||
+    typeof internals.invoke !== 'function' ||
+    typeof internals.transformCallback !== 'function'
+  ) {
+    return () => {};
+  }
+  const callbackId = internals.transformCallback((rawEvent: unknown) => {
+    const payload =
+      rawEvent && typeof rawEvent === 'object' && 'payload' in rawEvent
+        ? (rawEvent as { payload: T }).payload
+        : (rawEvent as T);
+    handler(payload);
+  });
+  let unlistenId: number | null = null;
+  try {
+    unlistenId = await internals.invoke<number>('plugin:event|listen', {
+      event,
+      target: { kind: 'Any' },
+      handler: callbackId,
+    });
+  } catch {
+    internals.unregisterCallback?.(callbackId);
+    return () => {};
+  }
+  return () => {
+    if (unlistenId !== null) {
+      void internals
+        .invoke?.('plugin:event|unlisten', { event, eventId: unlistenId })
+        .catch(() => {});
+      unlistenId = null;
+    }
+    internals.unregisterCallback?.(callbackId);
+  };
 }
 
 /**

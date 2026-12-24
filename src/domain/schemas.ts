@@ -22,6 +22,8 @@ import {
   CURRICULUM_ITEM_TYPES,
   CURRICULUM_STATUSES,
   CUSTOM_CHECKIN_SCHEDULES,
+  DEFAULT_UI_DENSITY,
+  DEFAULT_UI_THEME,
   DEFAULT_VOICE_ORB_STYLE,
   DIMENSIONS,
   DOCUMENT_IMPORT_SOURCE_MODES,
@@ -38,6 +40,8 @@ import {
   READER_LINE_HEIGHT_PRESETS,
   REWARD_SOURCE_TYPES,
   SCENARIO_OPTION_QUALITIES,
+  UI_DENSITIES,
+  UI_THEMES,
   USER_INTEREST_IDS,
   VOICE_AUDIO_MIME_TYPES,
   VOICE_CONVERSATION_TOPIC_IDS,
@@ -665,6 +669,8 @@ export const ReaderLineHeightPresetSchema = z.enum(READER_LINE_HEIGHT_PRESETS);
 export const ReaderFontFamilyPresetSchema = z.enum(READER_FONT_FAMILY_PRESETS);
 // 新版本备份中未识别的外观可安全回退，不阻止其余阅读记录恢复。
 export const VoiceOrbStylePreferenceSchema = z.enum(VOICE_ORB_STYLES).catch(DEFAULT_VOICE_ORB_STYLE);
+export const UiThemeModeSchema = z.enum(UI_THEMES).catch(DEFAULT_UI_THEME);
+export const UiDensityModeSchema = z.enum(UI_DENSITIES).catch(DEFAULT_UI_DENSITY);
 export const UserInterestIdSchema = z.enum(USER_INTEREST_IDS);
 
 const MAX_BOOK_COVER_HTTP_URL_LENGTH = 2048;
@@ -726,7 +732,7 @@ export const BackupReadingNoteItemSchema = z
     bookTitle: z.string().max(200),
     chapterIndex: z.number().int().min(0).max(100_000),
     chapterTitle: z.string().max(200),
-    cardId: z.string().trim().min(1).max(120),
+    cardId: z.literal('').or(z.string().trim().min(1).max(120)),
     passage: z.string().max(4000),
     note: z.string().trim().min(1).max(4000),
     createdAt: IsoUtcSchema,
@@ -736,7 +742,7 @@ export const BackupReadingNoteItemSchema = z
 export const BackupFavoriteReplyItemSchema = z
   .object({
     id: z.string().trim().min(1).max(120),
-    text: z.string().trim().min(1).max(4000),
+    text: CoachMessageSchema.shape.content.trim().min(1),
     source: z.string().trim().min(1).max(80),
     savedAt: IsoUtcSchema,
     topicLabel: z.string().max(200).optional(),
@@ -753,8 +759,41 @@ export const BackupReaderPreferencesSchema = z
     readerLineHeight: ReaderLineHeightPresetSchema.optional(),
     readerFontFamily: ReaderFontFamilyPresetSchema.optional(),
     voiceOrbStyle: VoiceOrbStylePreferenceSchema.optional(),
+    uiTheme: UiThemeModeSchema.optional(),
+    uiDensity: UiDensityModeSchema.optional(),
   })
   .strict();
+
+// 完整目录仅用于支持按章续读的公开作品。禁止将凭据、查询参数和跨站链接带到新设备。
+function directoryOrigin(value: string): string | null {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash
+      ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+export const BackupWebnovelDirectorySchema = z.object({
+  version: z.literal(1),
+  sourceUrl: z.string().trim().min(1).max(2048),
+  sourceLabel: z.string().max(80),
+  bookTitle: z.string().max(120),
+  bookAuthor: z.string().max(80),
+  totalChapters: z.number().int().min(1).max(100_000),
+  fetchedAt: IsoUtcSchema,
+  chapters: z.array(z.object({
+    index: z.number().int().min(1),
+    id: z.string().trim().min(1).max(120),
+    title: z.string().trim().min(1).max(200),
+    url: z.string().trim().min(1).max(2048),
+  }).strict()).min(1).max(100_000),
+}).strict().refine((directory) => {
+  const origin = directoryOrigin(directory.sourceUrl);
+  return !!origin && directory.totalChapters === directory.chapters.length &&
+    directory.chapters.every((ch, i) => ch.index === i + 1 && directoryOrigin(ch.url) === origin);
+}, '网文目录的章节序号、总数或来源地址无效');
 
 export const BackupReadingStateSchema = z
   .object({
@@ -763,6 +802,10 @@ export const BackupReadingStateSchema = z
       BackupBookReadingProgressSchema
     ),
     readingNotes: z.array(BackupReadingNoteItemSchema).max(50_000),
+    webnovelDirectoriesByBookId: z.record(
+      z.string().trim().min(1).max(120),
+      BackupWebnovelDirectorySchema
+    ).optional(),
     favoriteReplies: z.array(BackupFavoriteReplyItemSchema).max(10_000),
     readerPreferences: BackupReaderPreferencesSchema.optional(),
     userInterests: z
@@ -1007,7 +1050,7 @@ export const BackupSnapshotSchema = z
         }
         seenNoteIds.add(note.id);
 
-        if (!knowledgeIds.has(note.cardId)) {
+        if (note.cardId && !knowledgeIds.has(note.cardId)) {
           ctx.addIssue({
             code: 'custom',
             path: ['readingState', 'readingNotes', index, 'cardId'],
@@ -1015,6 +1058,16 @@ export const BackupSnapshotSchema = z
           });
         }
       });
+
+      for (const id of Object.keys(readingState.webnovelDirectoriesByBookId ?? {})) {
+        if (!validBookIds.has(id)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['readingState', 'webnovelDirectoriesByBookId', id],
+            message: `网文目录引用了不存在的书籍：${id}`,
+          });
+        }
+      }
 
       // 5.2 收藏回复 ID 唯一性校验
       const seenFavoriteIds = new Set<string>();

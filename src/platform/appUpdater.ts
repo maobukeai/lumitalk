@@ -1,4 +1,6 @@
 import { loadLivePcm } from './livePcm';
+import { isTauriDesktop } from './desktopRuntime';
+import { openDesktopExternalUrl } from './desktopUpdater';
 
 export const APP_AUTHOR = '猫步可爱';
 export const GITHUB_OWNER = 'maobukeai';
@@ -33,6 +35,7 @@ export interface GitHubReleaseInfo {
   htmlUrl: string;
   prerelease: boolean;
   apkAsset: ReleaseAssetInfo | null;
+  windowsAsset?: ReleaseAssetInfo | null;
   checksumAsset: ReleaseAssetInfo | null;
 }
 
@@ -71,6 +74,7 @@ export interface CheckForUpdateOptions {
   signal?: AbortSignal;
   now?: () => Date;
   supportedAbis?: readonly string[] | null;
+  desktopFallback?: () => Promise<unknown>;
 }
 
 export interface ApkDownloadProgress {
@@ -105,7 +109,18 @@ export interface DownloadApkOptions {
 }
 
 export type DownloadApkResult =
-  | { status: 'opened'; fileUri: string; fileName: string }
+  | {
+      status: 'opened';
+      fileUri: string;
+      fileName: string;
+      checksumVerified?: boolean;
+    }
+  | {
+      status: 'permission_required';
+      fileUri: string;
+      fileName: string;
+      message: string;
+    }
   | {
       status: 'downloaded_open_failed';
       fileUri: string;
@@ -391,6 +406,186 @@ export function pickApkAsset(
   return universalCandidates[0] ?? null;
 }
 
+/** 判断当前 APK 资产属于标准版（arm64-v8a）、兼容版（universal）还是其他架构分包 */
+export function getApkVariantInfo(assetName: string): {
+  kind: 'arm64-v8a' | 'armeabi-v7a' | 'x86_64' | 'x86' | 'riscv64' | 'universal';
+  label: string;
+  shortLabel: string;
+} {
+  const abi = detectApkAbi(assetName);
+  if (abi === 'arm64-v8a') {
+    return {
+      kind: 'arm64-v8a',
+      label: 'Android 标准版（arm64-v8a）',
+      shortLabel: '标准版 arm64',
+    };
+  }
+  if (abi === 'armeabi-v7a') {
+    return {
+      kind: 'armeabi-v7a',
+      label: 'Android 32位版（armeabi-v7a）',
+      shortLabel: '32位版',
+    };
+  }
+  if (abi === 'x86_64') {
+    return {
+      kind: 'x86_64',
+      label: 'Android 模拟器版（x86_64）',
+      shortLabel: 'x86_64',
+    };
+  }
+  if (abi === 'x86') {
+    return {
+      kind: 'x86',
+      label: 'Android 模拟器版（x86）',
+      shortLabel: 'x86',
+    };
+  }
+  if (abi === 'riscv64') {
+    return {
+      kind: 'riscv64',
+      label: 'Android RISC-V 版（riscv64）',
+      shortLabel: 'riscv64',
+    };
+  }
+  return {
+    kind: 'universal',
+    label: 'Android 兼容版（universal）',
+    shortLabel: '兼容版',
+  };
+}
+
+/** 获取 Windows 安装包的用户友好名称 */
+export function getWindowsVariantLabel(assetName: string): string {
+  const lower = assetName.toLowerCase();
+  if (lower.endsWith('.msi')) {
+    return 'Windows MSI 安装包（x64）';
+  }
+  if (lower.includes('arm64') || lower.includes('aarch64')) {
+    return 'Windows 安装包（ARM64）';
+  }
+  return 'Windows 安装包（x64）';
+}
+
+/** 匹配 Windows 桌面端正式安装包（优先 NSIS `*-setup.exe`，其次 `.exe` / `.msi`，忽略 unsigned / debug / blockmap） */
+export function pickWindowsInstallerAsset(assets: unknown[]): ReleaseAssetInfo | null {
+  if (!Array.isArray(assets)) return null;
+  const candidates = assets
+    .map(parseAssetRecord)
+    .filter((asset): asset is ReleaseAssetInfo => {
+      if (!asset) return false;
+      const lower = asset.name.toLowerCase();
+      if (lower.includes('unsigned') || lower.includes('blockmap')) return false;
+      if (!lower.endsWith('.exe') && !lower.endsWith('.msi')) return false;
+      return true;
+    });
+  if (candidates.length === 0) return null;
+
+  const score = (asset: ReleaseAssetInfo): number => {
+    const lower = asset.name.toLowerCase();
+    let value = 0;
+    if (!lower.includes('debug')) value += 100;
+    if (lower.includes('lumitalk')) value += 40;
+    if (lower.includes('windows') || lower.includes('win')) value += 20;
+    if (lower.includes('x64') || lower.includes('amd64') || lower.includes('x86_64')) value += 15;
+    if (lower.includes('setup') && lower.endsWith('.exe')) value += 12;
+    else if (lower.endsWith('.exe')) value += 6;
+    else if (lower.endsWith('.msi')) value += 4;
+    return value;
+  };
+
+  candidates.sort((a, b) => score(b) - score(a));
+  return candidates[0] ?? null;
+}
+
+/** 按目标运行端选出对应安装包资产与展示标签 */
+export function getReleaseAssetForPlatform(
+  release: GitHubReleaseInfo,
+  target: 'android' | 'desktop-windows' | 'web' | 'ios'
+): { asset: ReleaseAssetInfo | null; label: string; isWindows: boolean } {
+  if (target === 'desktop-windows') {
+    const win = release.windowsAsset ?? null;
+    if (win) {
+      return {
+        asset: win,
+        label: getWindowsVariantLabel(win.name),
+        isWindows: true,
+      };
+    }
+    return {
+      asset: null,
+      label: '未找到 Windows 安装包，请前往 GitHub 发布页查看',
+      isWindows: true,
+    };
+  }
+  if (target === 'android' && release.apkAsset) {
+    return {
+      asset: release.apkAsset,
+      label: getApkVariantInfo(release.apkAsset.name).label,
+      isWindows: false,
+    };
+  }
+  return {
+    asset: null,
+    label: '前往 GitHub 发布页选择安装包',
+    isWindows: false,
+  };
+}
+
+/** 从 GitHub releases/expanded_assets HTML 片段中提取可信的下载资产列表（用于 REST API 限流降级） */
+export function parseExpandedAssetsHtml(html: string): Array<{
+  name: string;
+  browser_download_url: string;
+  size: number;
+  content_type: string;
+}> {
+  if (typeof html !== 'string' || !html) return [];
+  const regex = new RegExp(
+    `href="(\\/${GITHUB_OWNER}\\/${GITHUB_REPO}\\/releases\\/download\\/[^"]+)"`,
+    'gi'
+  );
+  const seen = new Set<string>();
+  const assets: Array<{
+    name: string;
+    browser_download_url: string;
+    size: number;
+    content_type: string;
+  }> = [];
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(html)) !== null) {
+    const href = match[1];
+    if (!href) continue;
+    const fullUrl = `https://github.com${href}`;
+    if (!isTrustedGitHubUrl(fullUrl)) continue;
+    const rawName = href.split('/').pop()?.split(/[?#]/)[0] ?? '';
+    let name = rawName;
+    try {
+      name = decodeURIComponent(rawName);
+    } catch {
+      // keep raw
+    }
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const lower = name.toLowerCase();
+    const contentType = lower.endsWith('.apk')
+      ? 'application/vnd.android.package-archive'
+      : lower.endsWith('.exe')
+        ? 'application/vnd.microsoft.portable-executable'
+        : lower.endsWith('.msi')
+          ? 'application/x-msi'
+          : lower.endsWith('.txt')
+            ? 'text/plain'
+            : 'application/octet-stream';
+    assets.push({
+      name,
+      browser_download_url: fullUrl,
+      size: 0,
+      content_type: contentType,
+    });
+  }
+  return assets;
+}
+
 /** 解析 SHA256SUMS.txt 文本并匹配目标文件名的 64 位十六进制摘要 */
 export function parseSha256SumsForAsset(
   sumsText: string,
@@ -472,6 +667,7 @@ export function parseGitHubRelease(
     htmlUrl,
     prerelease: obj.prerelease === true,
     apkAsset: pickApkAsset(assets, options?.supportedAbis),
+    windowsAsset: pickWindowsInstallerAsset(assets),
     checksumAsset: pickChecksumAsset(assets),
   };
 }
@@ -548,7 +744,27 @@ export async function checkForGitHubUpdate(
     }
 
     if (response.status === 403 || response.status === 429) {
-      // GitHub API 匿名限流时，在原生/Node 环境回退探测 releases/latest 跳转页（网页端因 GitHub HTML 无 CORS 头跳过，避免控制台跨域报错）
+      // GitHub API 匿名限流时：桌面端优先走 Rust 发布页/expanded_assets 抓取（无 CORS 限制且能拿到 .exe / .apk / SHA256SUMS.txt）
+      if (typeof options.desktopFallback === 'function') {
+        try {
+          const fallbackPayload = await options.desktopFallback();
+          const resolvedAbis =
+            options.supportedAbis !== undefined
+              ? options.supportedAbis
+              : getAndroidSupportedAbis();
+          const release = parseGitHubRelease(fallbackPayload, {
+            supportedAbis: resolvedAbis,
+          });
+          if (release) {
+            return isNewerVersion(release.version, currentVersion)
+              ? { status: 'available', currentVersion, release, checkedAt }
+              : { status: 'up_to_date', currentVersion, release, checkedAt };
+          }
+        } catch {
+          // fallback failed, continue to generic rateLimited result
+        }
+      }
+      // 非桌面原生/Node 环境回退探测 releases/latest 跳转页（网页端因 GitHub HTML 无 CORS 头跳过，避免控制台跨域报错）
       const isBrowserDom =
         typeof window !== 'undefined' && typeof document !== 'undefined';
       if (apiUrl === GITHUB_LATEST_RELEASE_API_URL && !isBrowserDom) {
@@ -567,18 +783,41 @@ export async function checkForGitHubUpdate(
             const rawTag = decodeURIComponent(tagMatch[1]);
             const version = normalizeVersionText(rawTag);
             if (version) {
+              const resolvedAbis =
+                options.supportedAbis !== undefined
+                  ? options.supportedAbis
+                  : getAndroidSupportedAbis();
+              let fallbackAssets: unknown[] = [];
+              try {
+                const expandedUrl = `${GITHUB_RELEASES_URL}/expanded_assets/${encodeURIComponent(rawTag)}`;
+                const expandedRes = await fetchFn(expandedUrl, {
+                  method: 'GET',
+                  headers: { Accept: 'text/html' },
+                  signal: controller.signal,
+                });
+                if (expandedRes.ok && typeof expandedRes.text === 'function') {
+                  const html = await expandedRes.text();
+                  fallbackAssets = parseExpandedAssetsHtml(html);
+                }
+              } catch {
+                // ignore expanded_assets failure; still return version link
+              }
               const release: GitHubReleaseInfo = {
                 tagName: rawTag,
                 version,
                 name: `晴语 v${version}`,
-                body: '当前 GitHub API 限流，已通过发布页检测到最新版本，请点击前往发布页查看更新日志与下载安装包。',
+                body:
+                  fallbackAssets.length > 0
+                    ? '当前 GitHub API 限流，已通过发布页直连获取最新版本与安装包链接，可直接下载或前往发布页查看完整更新说明。'
+                    : '当前 GitHub API 限流，已通过发布页检测到最新版本，请点击前往发布页查看更新日志与下载安装包。',
                 publishedAt: null,
                 htmlUrl: isTrustedGitHubUrl(redirectedUrl)
                   ? redirectedUrl
                   : GITHUB_LATEST_RELEASE_URL,
                 prerelease: Boolean(parseSemver(rawTag)?.prerelease.length),
-                apkAsset: null,
-                checksumAsset: null,
+                apkAsset: pickApkAsset(fallbackAssets, resolvedAbis),
+                windowsAsset: pickWindowsInstallerAsset(fallbackAssets),
+                checksumAsset: pickChecksumAsset(fallbackAssets),
               };
               return isNewerVersion(release.version, currentVersion)
                 ? { status: 'available', currentVersion, release, checkedAt }
@@ -688,6 +927,15 @@ export async function openExternalGitHubUrl(url: string): Promise<void> {
     }
   } catch {
     // 非 React Native 环境按 web 降级
+  }
+
+  if (isTauriDesktop()) {
+    try {
+      await openDesktopExternalUrl(url);
+      return;
+    } catch {
+      // 回退 window.open
+    }
   }
 
   if (platformOs === 'web') {
@@ -821,6 +1069,64 @@ function createDefaultExpoFileSystemAdapter(): FileSystemDownloadAdapter {
   };
 }
 
+/** 打开 Android「允许安装未知应用」系统设置页 */
+export function openAndroidInstallPermissionSettings(): boolean {
+  try {
+    const mod = loadLivePcm();
+    return mod?.openInstallUnknownAppsSettings?.() === true;
+  } catch {
+    return false;
+  }
+}
+
+/** 再次拉起已下载缓存目录中的 Android APK 安装器（免重复下载） */
+export async function reopenCachedAndroidApk(
+  fileUri: string,
+  fileName: string
+): Promise<DownloadApkResult> {
+  const safeName = sanitizeApkFileName(fileName);
+  try {
+    const mod = loadLivePcm();
+    if (typeof mod?.installApk === 'function') {
+      const outcome = await mod.installApk(fileUri);
+      if (outcome === 'opened') {
+        return { status: 'opened', fileUri, fileName: safeName };
+      }
+      if (outcome === 'permission_required') {
+        return {
+          status: 'permission_required',
+          fileUri,
+          fileName: safeName,
+          message: '请先在系统设置中开启“允许晴语安装未知应用”，返回后点击直接安装即可。',
+        };
+      }
+    }
+  } catch {
+    // 回退 expo-file-system preview
+  }
+
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const fsMod = require('expo-file-system') as typeof import('expo-file-system');
+    const file = new fsMod.File(fileUri);
+    if (file.exists && typeof file.preview === 'function') {
+      await file.preview({
+        mimeType: 'application/vnd.android.package-archive',
+      });
+      return { status: 'opened', fileUri, fileName: safeName };
+    }
+  } catch {
+    // fall through
+  }
+
+  return {
+    status: 'downloaded_open_failed',
+    fileUri,
+    fileName: safeName,
+    message: '未能再次打开系统安装器，请重新下载安装包或改用浏览器下载。',
+  };
+}
+
 /** Android 端下载 APK 到缓存目录并通过系统安装器打开 */
 export async function downloadAndInstallAndroidApk(
   options: DownloadApkOptions
@@ -867,17 +1173,30 @@ export async function downloadAndInstallAndroidApk(
     };
   }
 
+  let checksumVerified = false;
   if (
     options.checksumAsset &&
-    isTrustedGitHubUrl(options.checksumAsset.downloadUrl) &&
-    downloaded.sha256 !== undefined
+    isTrustedGitHubUrl(options.checksumAsset.downloadUrl)
   ) {
     try {
-      const actualHashRaw =
-        typeof downloaded.sha256 === 'function'
-          ? await downloaded.sha256()
-          : downloaded.sha256;
-      const actualHash = typeof actualHashRaw === 'string' ? actualHashRaw.trim().toLowerCase() : '';
+      let actualHash = '';
+      const nativeMod = loadLivePcm();
+      if (typeof nativeMod?.sha256File === 'function') {
+        const nativeHash = await nativeMod.sha256File(downloaded.uri);
+        if (typeof nativeHash === 'string') {
+          actualHash = nativeHash.trim().toLowerCase();
+        }
+      }
+      if (!actualHash && downloaded.sha256 !== undefined) {
+        const actualHashRaw =
+          typeof downloaded.sha256 === 'function'
+            ? await downloaded.sha256()
+            : downloaded.sha256;
+        actualHash =
+          typeof actualHashRaw === 'string'
+            ? actualHashRaw.trim().toLowerCase()
+            : '';
+      }
       const fetchFn = options.fetchImpl ?? globalThis.fetch;
       if (actualHash && /^[0-9a-f]{64}$/.test(actualHash) && typeof fetchFn === 'function') {
         const res = await fetchFn(options.checksumAsset.downloadUrl, {
@@ -898,11 +1217,40 @@ export async function downloadAndInstallAndroidApk(
               message: '安装包完整性校验失败（SHA-256 不匹配），已取消安装，请前往 GitHub 页面重新下载。',
             };
           }
+          if (expectedHash && expectedHash === actualHash) {
+            checksumVerified = true;
+          }
         }
       }
     } catch {
       // 若校验文件拉取超时或网络抖动，继续交给 Android 系统签名完整性校验
     }
+  }
+
+  // 优先走原生安装桥：提前检查 Android 8.0+ 安装未知应用权限，并通过 FileProvider 精准拉起系统安装器
+  try {
+    const nativeMod = loadLivePcm();
+    if (typeof nativeMod?.installApk === 'function') {
+      const outcome = await nativeMod.installApk(downloaded.uri);
+      if (outcome === 'opened') {
+        return {
+          status: 'opened',
+          fileUri: downloaded.uri,
+          fileName,
+          checksumVerified,
+        };
+      }
+      if (outcome === 'permission_required') {
+        return {
+          status: 'permission_required',
+          fileUri: downloaded.uri,
+          fileName,
+          message: '请先在系统设置中开启“允许晴语安装未知应用”，返回后点击直接安装即可。',
+        };
+      }
+    }
+  } catch {
+    // 若原生模块调用异常，继续回退 expo-file-system preview
   }
 
   if (typeof downloaded.preview !== 'function') {
@@ -922,6 +1270,7 @@ export async function downloadAndInstallAndroidApk(
       status: 'opened',
       fileUri: downloaded.uri,
       fileName,
+      checksumVerified,
     };
   } catch {
     return {

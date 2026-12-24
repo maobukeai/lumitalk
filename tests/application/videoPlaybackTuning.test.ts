@@ -84,7 +84,9 @@ describe('videoPlaybackTuning', () => {
     const vod = buildHlsTuningConfig(false);
     expect(vod.enableWorker).toBe(true);
     expect(vod.lowLatencyMode).toBe(false);
+    expect(vod.progressive).toBe(true);
     expect(vod.startFragPrefetch).toBe(true);
+    expect(vod.abrEwmaDefaultEstimate).toBeGreaterThanOrEqual(2_500_000);
     expect(vod.maxBufferLength).toBeGreaterThanOrEqual(40);
     expect(vod.maxMaxBufferLength).toBeGreaterThanOrEqual(80);
     expect(vod.maxBufferHole).toBeGreaterThanOrEqual(0.5);
@@ -102,13 +104,18 @@ describe('videoPlaybackTuning', () => {
 
   it('builds fast-start native ExoPlayer / AVPlayer buffer and seek tolerance options', () => {
     const vodBuf = buildNativeBufferOptions(false);
-    expect(vodBuf.minBufferForPlayback).toBeLessThanOrEqual(1.5);
+    expect(vodBuf.minBufferForPlayback).toBeLessThanOrEqual(0.6);
     expect(vodBuf.preferredForwardBufferDuration).toBeGreaterThanOrEqual(30);
     expect(vodBuf.prioritizeTimeOverSizeThreshold).toBe(true);
     expect(vodBuf.maxBufferBytes).toBe(64 * 1024 * 1024);
 
+    // 本地已解密 file:// 短剧秒出首帧，无需等待长时间网络缓冲
+    const localFileBuf = buildNativeBufferOptions(false, 'file:///data/cache/fqapi_plain_v2/123.mp4');
+    expect(localFileBuf.minBufferForPlayback).toBeLessThanOrEqual(0.25);
+    expect(localFileBuf.waitsToMinimizeStalling).toBe(false);
+
     const liveBuf = buildNativeBufferOptions(true);
-    expect(liveBuf.minBufferForPlayback).toBeLessThanOrEqual(1.2);
+    expect(liveBuf.minBufferForPlayback).toBeLessThanOrEqual(0.8);
     expect(liveBuf.waitsToMinimizeStalling).toBe(false);
 
     const seek = buildNativeSeekTolerance();

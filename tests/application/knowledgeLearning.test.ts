@@ -1889,8 +1889,9 @@ describe('v2.5 retest regressions (blaming guard, 206-card deck, refresh isolati
     }
   });
 
-  it('2. covers 100% of 199, 200, 201, and 206 new cards without 200-item truncation or premature loops', async () => {
-    for (const totalCards of [199, 200, 201, 206] as const) {
+  it.each([199, 200, 201, 206] as const)(
+    '2. covers all %i new cards without 200-item truncation or premature loops',
+    async (totalCards) => {
       const { repository, endpointConfigStore, services } = await createHarness({
         clockIso: '2026-12-16T09:00:00.000Z',
       });
@@ -1975,7 +1976,7 @@ describe('v2.5 retest regressions (blaming guard, 206-card deck, refresh isolati
         await repository.close?.();
       }
     }
-  });
+  );
 
   it('3. keeps recommended card 100% stable across 5 consecutive loadTodayState() refreshes after manual shuffle', async () => {
     const { repository, services } = await createHarness({

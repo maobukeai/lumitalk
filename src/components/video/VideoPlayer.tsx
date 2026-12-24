@@ -19,7 +19,7 @@ const PROGRESS_THROTTLE_MS = 3000;
 const OUTRO_MIN_DURATION_SEC = 90;
 const OUTRO_COUNTDOWN_START_SEC = 3;
 const HD_TRACK_DISCOVERY_TIMEOUT_MS = 18_000;
-const HD_TRACK_POLL_INTERVAL_MS = 150;
+const HD_TRACK_POLL_INTERVAL_MS = 80;
 
 type HdGate = 'checking' | 'verified' | 'belowHd' | 'unknown';
 
@@ -163,7 +163,7 @@ function PlaybackAttempt({
       instance.timeUpdateEventInterval = 1;
       instance.preservesPitch = true;
       try {
-        instance.bufferOptions = buildNativeBufferOptions(isLive);
+        instance.bufferOptions = buildNativeBufferOptions(isLive, mediaUrl);
         instance.seekTolerance = buildNativeSeekTolerance();
       } catch {
         // Ignore unsupported native buffer options in older runtimes.

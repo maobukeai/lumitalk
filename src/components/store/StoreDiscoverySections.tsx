@@ -34,6 +34,8 @@ import {
 import { resolveComicImageUrlForWeb } from '../reader/comicManifest';
 import { useCoverTransition } from '../useCoverTransition';
 import { useResponsiveLayout } from '../ScreenShell';
+import { useAppTheme } from '../useAppTheme';
+import { resolveTouchHitSlop } from '../../theme/tokens';
 import { ComicPosterCover, type ComicBadgeMetaLike } from './ComicPosterCard';
 
 const PAPER_SURFACE = '#FFFFFF';
@@ -234,6 +236,54 @@ export interface StoreHeroCarouselProps {
   testID?: string;
 }
 
+const GRID24_THEMES_DARK = [
+  {
+    bg: '#1A1614',
+    webBg:
+      'radial-gradient(circle at 82% 20%, rgba(255, 138, 76, 0.34) 0%, rgba(227, 107, 44, 0.12) 42%, rgba(16, 19, 27, 0.96) 100%)',
+    border: 'rgba(255, 168, 118, 0.28)',
+    accent: '#FFB280',
+  },
+  {
+    bg: '#121826',
+    webBg:
+      'radial-gradient(circle at 82% 20%, rgba(90, 152, 255, 0.32) 0%, rgba(45, 92, 180, 0.14) 44%, rgba(15, 19, 28, 0.96) 100%)',
+    border: 'rgba(130, 178, 255, 0.28)',
+    accent: '#9EC5FF',
+  },
+  {
+    bg: '#111E1B',
+    webBg:
+      'radial-gradient(circle at 82% 20%, rgba(76, 224, 168, 0.30) 0%, rgba(25, 94, 71, 0.16) 44%, rgba(14, 20, 22, 0.96) 100%)',
+    border: 'rgba(76, 224, 168, 0.28)',
+    accent: '#7AF0C2',
+  },
+] as const;
+
+const GRID24_THEMES_LIGHT = [
+  {
+    bg: '#FDF7EE',
+    webBg:
+      'linear-gradient(135deg, #FFFDF9 0%, #FDF2E4 58%, #F8E7D2 100%)',
+    border: 'rgba(238, 120, 66, 0.20)',
+    accent: '#C9602E',
+  },
+  {
+    bg: '#F3F7FC',
+    webBg:
+      'linear-gradient(135deg, #FCFDFE 0%, #EDF3FA 58%, #E1ECF7 100%)',
+    border: 'rgba(65, 114, 180, 0.18)',
+    accent: '#2B5B8A',
+  },
+  {
+    bg: '#F1F8F4',
+    webBg:
+      'linear-gradient(135deg, #FCFEFD 0%, #EBF5F0 58%, #DFEFE7 100%)',
+    border: 'rgba(25, 94, 71, 0.18)',
+    accent: '#195E47',
+  },
+] as const;
+
 function StoreHeroCarouselImpl({
   items,
   variant,
@@ -246,12 +296,16 @@ function StoreHeroCarouselImpl({
   testID,
 }: StoreHeroCarouselProps): React.JSX.Element | null {
   const { isWide, width } = useResponsiveLayout();
+  const { isDark, palette } = useAppTheme();
   const isMobileCompact = !isWide && width > 0 && width < 600;
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [focusedColIdx, setFocusedColIdx] = useState(0);
+  const lastFocusChangeAtRef = useRef(0);
   const [containerWidth, setContainerWidth] = useState(0);
 
   const visibleItems = useMemo(() => items.slice(0, 5), [items]);
+  const grid24Items = useMemo(() => items.slice(0, 3), [items]);
   const isComic = variant === 'comic';
   const resolvedPrimaryLabel = primaryLabel ?? (isComic ? '开始追漫' : '聊这本');
 
@@ -262,7 +316,349 @@ function StoreHeroCarouselImpl({
     }
   }, [activeIndex, visibleItems.length]);
 
+  useEffect(() => {
+    if (focusedColIdx >= grid24Items.length) {
+      setFocusedColIdx(0);
+    }
+  }, [focusedColIdx, grid24Items.length]);
+
   if (visibleItems.length === 0) return null;
+
+  // 桌面端（>=840px）且精选 >= 3 本：呈现 Ant Design 24 栏焦点弹性三卡栅格（12 / 6 / 6）
+  if (isWide && grid24Items.length === 3) {
+    const useDarkCards = isComic || isDark;
+    const themeBank = useDarkCards ? GRID24_THEMES_DARK : GRID24_THEMES_LIGHT;
+
+    return (
+      <View style={[styles.heroWrap, style]} testID={testID}>
+        <View style={styles.grid24Row}>
+          {grid24Items.map((item, idx) => {
+            const isFocused = focusedColIdx === idx;
+            const colSpan = isFocused ? 12 : 6;
+            const cardTheme = themeBank[idx % themeBank.length]!;
+            const eyebrowText =
+              item.eyebrow ??
+              (isComic
+                ? [item.comicMeta?.modeLabel, item.badge].filter(Boolean).join(' · ') || '编辑精选'
+                : item.badge || '编辑精选');
+            const summary =
+              item.description?.trim() ||
+              (item.author ? `${item.author} · 点击立即探讨或阅读详情` : '点击进入详情或直接语音对话');
+
+            return (
+              <Pressable
+                key={item.id}
+                onPress={() => {
+                  if (isFocused && Date.now() - lastFocusChangeAtRef.current > 220) {
+                    onDetailPress(item);
+                  } else if (!isFocused) {
+                    lastFocusChangeAtRef.current = Date.now();
+                    setFocusedColIdx(idx);
+                  }
+                }}
+                onHoverIn={
+                  Platform.OS === 'web'
+                    ? () => {
+                        if (focusedColIdx !== idx) {
+                          lastFocusChangeAtRef.current = Date.now();
+                          setFocusedColIdx(idx);
+                        }
+                      }
+                    : undefined
+                }
+                accessibilityRole="button"
+                accessibilityLabel={
+                  isFocused ? `查看精选 ${item.title} 详情` : `聚焦精选卡片 ${item.title}`
+                }
+                {...(Platform.OS === 'web'
+                  ? ({ dataSet: { grid24Card: '1' } } as Record<string, unknown>)
+                  : null)}
+                style={[
+                  styles.grid24Card,
+                  {
+                    flex: colSpan,
+                    backgroundColor: cardTheme.bg,
+                    borderColor: isFocused ? cardTheme.border : palette.hairline,
+                  },
+                  Platform.OS === 'web'
+                    ? ({
+                        backgroundImage: cardTheme.webBg,
+                        boxShadow: useDarkCards
+                          ? isFocused
+                            ? '0 16px 38px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.22)'
+                            : '0 8px 22px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.12)'
+                          : isFocused
+                            ? '0 12px 28px rgba(25, 64, 50, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.90)'
+                            : '0 4px 14px rgba(25, 64, 50, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.85)',
+                      } as unknown as ViewStyle)
+                    : null,
+                ]}
+              >
+                <View
+                  pointerEvents="none"
+                  style={[
+                    styles.grid24TopRim,
+                    {
+                      backgroundColor: useDarkCards
+                        ? 'rgba(255, 255, 255, 0.22)'
+                        : 'rgba(255, 255, 255, 0.88)',
+                    },
+                  ]}
+                />
+
+                {isFocused ? (
+                  <View style={styles.grid24FocusedInner}>
+                    <View style={styles.grid24FocusedCopy}>
+                      <View style={styles.grid24MetaRow}>
+                        <View
+                          style={[
+                            styles.heroEyebrowPill,
+                            {
+                              backgroundColor: useDarkCards
+                                ? 'rgba(255, 255, 255, 0.10)'
+                                : 'rgba(25, 94, 71, 0.09)',
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.heroEyebrowText,
+                              { color: cardTheme.accent },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {eyebrowText}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <Text
+                        style={[
+                          styles.grid24TitleFocused,
+                          {
+                            color: useDarkCards ? '#F5F8FC' : DAWN_INK,
+                            fontFamily: isComic ? undefined : DAWN_SERIF,
+                          },
+                        ]}
+                        numberOfLines={2}
+                      >
+                        {item.title}
+                      </Text>
+
+                      {item.author ? (
+                        <Text
+                          style={[
+                            styles.grid24Author,
+                            { color: useDarkCards ? 'rgba(226, 234, 244, 0.72)' : DAWN_MUTED },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {item.author}
+                        </Text>
+                      ) : null}
+
+                      <Text
+                        style={[
+                          styles.grid24Desc,
+                          { color: useDarkCards ? 'rgba(218, 228, 240, 0.78)' : '#4F5A54' },
+                        ]}
+                        numberOfLines={2}
+                      >
+                        {summary}
+                      </Text>
+
+                      <View style={styles.grid24CtaRow}>
+                        <Pressable
+                          onPress={(e) => {
+                            e.stopPropagation?.();
+                            onPrimaryPress(item);
+                          }}
+                          accessibilityRole="button"
+                          accessibilityLabel={`${resolvedPrimaryLabel}：${item.title}`}
+                          style={({ pressed }) => [
+                            styles.heroPrimaryBtn,
+                            useDarkCards ? styles.heroPrimaryBtnComic : styles.heroPrimaryBtnBook,
+                            pressed && styles.btnPressed,
+                          ]}
+                        >
+                          {isComic ? (
+                            <SparkIcon size={14} color={COMIC_SLATE} strokeWidth={2} />
+                          ) : (
+                            <ChatIcon
+                              size={14}
+                              color={useDarkCards ? COMIC_SLATE : '#FFFFFF'}
+                              strokeWidth={2}
+                            />
+                          )}
+                          <Text
+                            style={[
+                              styles.heroPrimaryBtnText,
+                              useDarkCards
+                                ? styles.heroPrimaryBtnTextComic
+                                : styles.heroPrimaryBtnTextBook,
+                            ]}
+                          >
+                            {resolvedPrimaryLabel}
+                          </Text>
+                        </Pressable>
+
+                        <Pressable
+                          onPress={(e) => {
+                            e.stopPropagation?.();
+                            onDetailPress(item);
+                          }}
+                          accessibilityRole="button"
+                          accessibilityLabel={`${detailLabel}：${item.title}`}
+                          style={({ pressed }) => [
+                            styles.heroSecondaryBtn,
+                            useDarkCards ? styles.heroSecondaryBtnComic : styles.heroSecondaryBtnBook,
+                            pressed && styles.btnPressed,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.heroSecondaryBtnText,
+                              useDarkCards
+                                ? styles.heroSecondaryBtnTextComic
+                                : styles.heroSecondaryBtnTextBook,
+                            ]}
+                          >
+                            {detailLabel}
+                          </Text>
+                          <ChevronIcon
+                            size={14}
+                            color={useDarkCards ? '#DCE7E2' : INK_GREEN}
+                            strokeWidth={2}
+                          />
+                        </Pressable>
+                      </View>
+                    </View>
+
+                    <View style={styles.grid24FocusedCover}>
+                      {isComic ? (
+                        <ComicPosterCover
+                          width={108}
+                          height={156}
+                          coverUri={item.coverUri ?? item.book?.coverUrl ?? null}
+                          title={item.title}
+                          coverColor={item.coverColor ?? item.book?.coverColor}
+                          modeLabel={item.comicMeta?.modeLabel}
+                          languageLabel={item.comicMeta?.languageLabel}
+                          statusLabel={item.comicMeta?.statusLabel}
+                          readingHint={item.comicMeta?.readingHint ?? item.book?.comicReadingHint}
+                          shelved={item.shelved}
+                          showModeBadge={false}
+                          showStatusBadge={false}
+                          borderRadius={12}
+                        />
+                      ) : renderBookCover ? (
+                        renderBookCover(item, 102, 144)
+                      ) : (
+                        <SimpleBookCoverFallback
+                          uri={item.coverUri ?? item.book?.coverUrl ?? null}
+                          title={item.title}
+                          color={item.coverColor ?? item.book?.coverColor}
+                          width={102}
+                          height={144}
+                          borderRadius={10}
+                        />
+                      )}
+                    </View>
+                  </View>
+                ) : (
+                  <View style={styles.grid24CompactInner}>
+                    <View style={styles.grid24CompactCoverRow}>
+                      {isComic ? (
+                        <ComicPosterCover
+                          width={64}
+                          height={92}
+                          coverUri={item.coverUri ?? item.book?.coverUrl ?? null}
+                          title={item.title}
+                          coverColor={item.coverColor ?? item.book?.coverColor}
+                          shelved={item.shelved}
+                          compact
+                          showModeBadge={false}
+                          showStatusBadge={false}
+                          borderRadius={10}
+                        />
+                      ) : renderBookCover ? (
+                        renderBookCover(item, 62, 88)
+                      ) : (
+                        <SimpleBookCoverFallback
+                          uri={item.coverUri ?? item.book?.coverUrl ?? null}
+                          title={item.title}
+                          color={item.coverColor ?? item.book?.coverColor}
+                          width={62}
+                          height={88}
+                          borderRadius={8}
+                        />
+                      )}
+                    </View>
+
+                    <View style={styles.grid24CompactBottom}>
+                      <View style={styles.grid24CompactCopy}>
+                        <Text
+                          style={[
+                            styles.grid24TitleCompact,
+                            {
+                              color: useDarkCards ? '#F3F6FA' : DAWN_INK,
+                              fontFamily: isComic ? undefined : DAWN_SERIF,
+                            },
+                          ]}
+                          numberOfLines={2}
+                        >
+                          {item.title}
+                        </Text>
+                        {item.author ? (
+                          <Text
+                            style={[
+                              styles.grid24AuthorCompact,
+                              { color: useDarkCards ? 'rgba(216, 226, 238, 0.68)' : DAWN_MUTED },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {item.author}
+                          </Text>
+                        ) : null}
+                      </View>
+
+                      <Pressable
+                        onPress={(e) => {
+                          e.stopPropagation?.();
+                          onPrimaryPress(item);
+                        }}
+                        hitSlop={resolveTouchHitSlop(36)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${resolvedPrimaryLabel}：${item.title}`}
+                        style={({ pressed }) => [
+                          styles.grid24ActionOrb,
+                          {
+                            backgroundColor: useDarkCards
+                              ? 'rgba(255, 255, 255, 0.14)'
+                              : 'rgba(255, 255, 255, 0.84)',
+                            borderColor: useDarkCards
+                              ? 'rgba(255, 255, 255, 0.22)'
+                              : cardTheme.border,
+                          },
+                          pressed && styles.btnPressed,
+                        ]}
+                      >
+                        <ChevronIcon
+                          size={15}
+                          color={useDarkCards ? '#FFFFFF' : cardTheme.accent}
+                          strokeWidth={2.2}
+                        />
+                      </Pressable>
+                    </View>
+                  </View>
+                )}
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+    );
+  }
 
   const handleLayout = (event: LayoutChangeEvent) => {
     const nextWidth = Math.round(event.nativeEvent.layout.width);
@@ -1433,6 +1829,106 @@ const styles = StyleSheet.create({
   heroFrameBook: {
     backgroundColor: '#F7F1E6',
     borderColor: 'rgba(25, 94, 71, 0.11)',
+  },
+  grid24Row: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 16,
+    minHeight: 224,
+  },
+  grid24Card: {
+    position: 'relative',
+    borderRadius: 24,
+    borderWidth: 1,
+    overflow: 'hidden',
+    padding: 20,
+    minWidth: 0,
+  },
+  grid24TopRim: {
+    position: 'absolute',
+    top: 0,
+    left: 20,
+    right: 20,
+    height: 1,
+    zIndex: 2,
+  },
+  grid24FocusedInner: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 20,
+  },
+  grid24FocusedCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 8,
+  },
+  grid24MetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  grid24TitleFocused: {
+    fontSize: 22,
+    lineHeight: 30,
+    fontWeight: '700',
+  },
+  grid24Author: {
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  grid24Desc: {
+    fontSize: 13,
+    lineHeight: 20,
+  },
+  grid24CtaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 6,
+  },
+  grid24FocusedCover: {
+    flexShrink: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  grid24CompactInner: {
+    flex: 1,
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  grid24CompactCoverRow: {
+    alignItems: 'flex-start',
+  },
+  grid24CompactBottom: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  grid24CompactCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 4,
+  },
+  grid24TitleCompact: {
+    fontSize: 16,
+    lineHeight: 22,
+    fontWeight: '700',
+  },
+  grid24AuthorCompact: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  grid24ActionOrb: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   heroFrameComic: {
     backgroundColor: COMIC_SLATE,

@@ -73,6 +73,7 @@ import {
   type EnhancedBookShelfItem,
 } from '../../src/state/useAppStore';
 import { colors, dawnPalette, radius, resolveTouchHitSlop, typography } from '../../src/theme/tokens';
+import { useAppTheme } from '../../src/components/useAppTheme';
 
 // 3B1 墨韵书房 Pro（Study Gallery Pro）视觉常量（引用统一 dawnPalette）
 const PAPER_CANVAS = dawnPalette.canvas;
@@ -641,6 +642,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     : params.openImport;
   const reduceMotion = useReduceMotion();
   const { isWide, isCompact, width } = useResponsiveLayout();
+  const { isDark: isObsidianTheme, palette: activePalette } = useAppTheme();
   const shelfColumns = width >= 1120 ? 5 : width >= 760 ? 4 : 3;
 
   // 3B1 动效：3 段滑块指示条 + 抽屉景深缩放
@@ -2601,15 +2603,17 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
   });
 
   return (
-    <View style={styles.root}>
-      {/* 3B1 随在读书变幻的朝霞氛围光晕 + 宣纸细点肌理 */}
+    <View style={[styles.root, { backgroundColor: activePalette.canvas }]}>
+      {/* 3B1 随在读书变幻的朝霞氛围光晕 / 暗夜琉璃氛围层 */}
       <View
         pointerEvents="none"
         style={[
           StyleSheet.absoluteFill,
           Platform.OS === 'web'
             ? ({
-                backgroundImage: `radial-gradient(ellipse 88% 44% at 50% 48%, rgba(255,176,120,0.11) 0%, transparent 68%), radial-gradient(ellipse 94% 50% at 10% 4%, ${heroAuraRgba} 0%, transparent 66%)`,
+                backgroundImage: isObsidianTheme
+                  ? 'radial-gradient(ellipse 84% 42% at 50% 6%, rgba(76,224,168,0.14) 0%, transparent 66%), radial-gradient(ellipse 74% 46% at 12% 16%, rgba(90,152,255,0.10) 0%, transparent 68%)'
+                  : `radial-gradient(ellipse 88% 44% at 50% 48%, rgba(255,176,120,0.11) 0%, transparent 68%), radial-gradient(ellipse 94% 50% at 10% 4%, ${heroAuraRgba} 0%, transparent 66%)`,
                 transition: 'background-image 0.65s ease',
               } as unknown as ViewStyle)
             : null,

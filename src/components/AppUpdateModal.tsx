@@ -4,9 +4,12 @@ import {
   APP_AUTHOR,
   formatByteSize,
   formatReleaseNotes,
+  getReleaseAssetForPlatform,
   GITHUB_LATEST_RELEASE_URL,
   openExternalGitHubUrl,
+  sanitizeApkFileName,
 } from '../platform/appUpdater';
+import { isTauriDesktop } from '../platform/desktopRuntime';
 import { useAppStore } from '../state/useAppStore';
 import { appVersion } from './ContentReport';
 import { DownloadIcon, ExternalLinkIcon, GitHubIcon } from './Icons';
@@ -28,12 +31,18 @@ export function AppUpdateModal(): React.JSX.Element | null {
   const visible = useAppStore((s) => s.updatePromptVisible);
   const status = useAppStore((s) => s.updateCheckStatus);
   const release = useAppStore((s) => s.updateRelease);
+  const appRuntimeVersion = useAppStore((s) => s.appRuntimeVersion);
   const downloadStatus = useAppStore((s) => s.updateDownloadStatus);
   const downloadProgress = useAppStore((s) => s.updateDownloadProgress);
   const downloadError = useAppStore((s) => s.updateDownloadError);
   const downloadedFileName = useAppStore((s) => s.updateDownloadedFileName);
+  const downloadedFilePath = useAppStore((s) => s.updateDownloadedFilePath);
+  const checksumVerified = useAppStore((s) => s.updateChecksumVerified);
   const dismissUpdatePrompt = useAppStore((s) => s.dismissUpdatePrompt);
   const startUpdateDownload = useAppStore((s) => s.startUpdateDownload);
+  const reopenDownloadedUpdate = useAppStore((s) => s.reopenDownloadedUpdate);
+  const openInstallPermissionSettings = useAppStore((s) => s.openInstallPermissionSettings);
+  const revealDownloadedUpdate = useAppStore((s) => s.revealDownloadedUpdate);
   const cancelUpdateDownload = useAppStore((s) => s.cancelUpdateDownload);
   const showToast = useAppStore((s) => s.showToast);
 
@@ -43,9 +52,26 @@ export function AppUpdateModal(): React.JSX.Element | null {
     return null;
   }
 
+  const isDesktop = isTauriDesktop();
+  const targetPlatform: 'android' | 'desktop-windows' | 'web' | 'ios' = isDesktop
+    ? 'desktop-windows'
+    : Platform.OS === 'android'
+      ? 'android'
+      : Platform.OS === 'ios'
+        ? 'ios'
+        : 'web';
+  const targetInfo = getReleaseAssetForPlatform(release, targetPlatform);
+  const targetAsset = targetInfo.asset;
   const isNewAvailable = status === 'available';
   const isDownloading = downloadStatus === 'downloading';
-  const isAndroidDirectApk = Platform.OS === 'android' && release.apkAsset !== null;
+  const isInstalling = downloadStatus === 'installing';
+  const isBusy = isDownloading || isInstalling;
+  const isInAppDownload = targetAsset !== null;
+  const hasCachedPackage =
+    isInAppDownload &&
+    downloadedFileName === (isDesktop ? targetAsset.name : sanitizeApkFileName(targetAsset.name)) &&
+    (isDesktop || Boolean(downloadedFilePath));
+  const currentVersionText = appRuntimeVersion || appVersion || '';
   const publishedDate = formatPublishedDate(release.publishedAt);
   const releaseNotes = formatReleaseNotes(release.body);
   const percentValue = downloadProgress?.percent ?? null;
@@ -62,33 +88,101 @@ export function AppUpdateModal(): React.JSX.Element | null {
     }
   };
 
-  const primaryLabel = isAndroidDirectApk
-    ? isDownloading
-      ? '正在下载…'
-      : downloadStatus === 'downloaded'
-        ? '重新下载 / 再次安装'
-        : '立即下载安装包'
-    : release.apkAsset
-      ? '下载安装包'
-      : '前往 GitHub 下载';
+  const primaryLabel = (() => {
+    if (isDownloading) return '正在下载…';
+    if (isInstalling) return '正在启动安装程序…';
+    if (isDesktop && hasCachedPackage && downloadStatus === 'downloaded') {
+      return '立即安装并重启';
+    }
+    if (
+      targetPlatform === 'android' &&
+      hasCachedPackage &&
+      downloadStatus === 'permission_required'
+    ) {
+      return '去开启安装权限';
+    }
+    if (
+      targetPlatform === 'android' &&
+      hasCachedPackage &&
+      downloadStatus === 'downloaded'
+    ) {
+      return '直接安装已下载包';
+    }
+    if (isInAppDownload) {
+      return downloadStatus === 'error' ? '重新下载安装包' : '立即下载安装包';
+    }
+    return '前往 GitHub 发布页';
+  })();
+
+  const handlePrimaryPress = () => {
+    if (isBusy) return;
+    if (
+      targetPlatform === 'android' &&
+      hasCachedPackage &&
+      downloadStatus === 'permission_required'
+    ) {
+      openInstallPermissionSettings();
+      return;
+    }
+    if (hasCachedPackage && downloadStatus === 'downloaded') {
+      void reopenDownloadedUpdate();
+      return;
+    }
+    void startUpdateDownload();
+  };
 
   const footer = (
     <View style={s.footer}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={primaryLabel}
-        accessibilityState={{ disabled: isDownloading }}
-        disabled={isDownloading}
-        onPress={() => void startUpdateDownload()}
+        accessibilityState={{ disabled: isBusy }}
+        disabled={isBusy}
+        onPress={handlePrimaryPress}
         style={({ pressed }) => [
           s.primaryBtn,
-          isDownloading && s.btnDisabled,
-          pressed && !isDownloading && s.pressed,
+          isBusy && s.btnDisabled,
+          pressed && !isBusy && s.pressed,
         ]}
       >
         <DownloadIcon size={17} color="#FFFFFF" strokeWidth={2} />
         <Text style={s.primaryBtnText}>{primaryLabel}</Text>
       </Pressable>
+
+      {hasCachedPackage &&
+      (downloadStatus === 'downloaded' || downloadStatus === 'permission_required') ? (
+        <View style={s.quickRow}>
+          {targetPlatform === 'android' &&
+          downloadStatus === 'permission_required' ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="已开启权限，直接安装"
+              onPress={() => void reopenDownloadedUpdate()}
+              style={({ pressed }) => [s.quickChip, pressed && s.pressed]}
+            >
+              <Text style={s.quickChipText}>已开启，直接安装</Text>
+            </Pressable>
+          ) : null}
+          {isDesktop ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="打开安装包所在文件夹"
+              onPress={() => void revealDownloadedUpdate()}
+              style={({ pressed }) => [s.quickChip, pressed && s.pressed]}
+            >
+              <Text style={s.quickChipText}>打开所在文件夹</Text>
+            </Pressable>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="重新下载安装包"
+            onPress={() => void startUpdateDownload()}
+            style={({ pressed }) => [s.quickChip, pressed && s.pressed]}
+          >
+            <Text style={s.quickChipText}>重新下载</Text>
+          </Pressable>
+        </View>
+      ) : null}
 
       <View style={s.secondaryRow}>
         <Pressable
@@ -103,7 +197,7 @@ export function AppUpdateModal(): React.JSX.Element | null {
         </Pressable>
 
         <View style={s.dismissGroup}>
-          {isNewAvailable && !isDownloading ? (
+          {isNewAvailable && !isBusy ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`忽略版本 v${release.version}`}
@@ -136,12 +230,14 @@ export function AppUpdateModal(): React.JSX.Element | null {
     >
       <View style={s.body}>
         <View style={s.versionRow}>
-          <View style={s.currentPill}>
-            <Text style={s.currentPillText}>
-              当前 v{appVersion || '5.12.0'}
-            </Text>
-          </View>
-          <Text style={s.arrowText}>→</Text>
+          {currentVersionText ? (
+            <>
+              <View style={s.currentPill}>
+                <Text style={s.currentPillText}>当前 v{currentVersionText}</Text>
+              </View>
+              <Text style={s.arrowText}>→</Text>
+            </>
+          ) : null}
           <View style={[s.targetPill, !isNewAvailable && s.targetPillNeutral]}>
             <Text
               style={[
@@ -161,24 +257,28 @@ export function AppUpdateModal(): React.JSX.Element | null {
           <Text style={s.releaseTitle}>{release.name}</Text>
         ) : null}
 
-        {release.apkAsset ? (
+        {targetAsset ? (
           <View style={s.assetCard}>
             <View style={s.assetMeta}>
               <Text style={s.assetName} numberOfLines={1}>
-                {release.apkAsset.name}
+                {targetAsset.name}
               </Text>
               <Text style={s.assetSub}>
-                Android 通用安装包
-                {release.apkAsset.sizeBytes > 0
-                  ? ` · ${formatByteSize(release.apkAsset.sizeBytes)}`
+                {targetInfo.label}
+                {targetAsset.sizeBytes > 0
+                  ? ` · ${formatByteSize(targetAsset.sizeBytes)}`
                   : ''}
               </Text>
             </View>
-            {isAndroidDirectApk ? (
-              <Text style={s.assetBadge}>应用内下载</Text>
-            ) : (
-              <Text style={s.assetBadgeMuted}>浏览器下载</Text>
-            )}
+            <Text style={s.assetBadge}>应用内下载</Text>
+          </View>
+        ) : isDesktop ? (
+          <View style={s.assetCard}>
+            <View style={s.assetMeta}>
+              <Text style={s.assetName}>未检测到 Windows 安装包</Text>
+              <Text style={s.assetSub}>请点击下方按钮前往 GitHub 发布页查看</Text>
+            </View>
+            <Text style={s.assetBadgeMuted}>发布页</Text>
           </View>
         ) : null}
 
@@ -227,7 +327,17 @@ export function AppUpdateModal(): React.JSX.Element | null {
         {downloadStatus === 'downloaded' && downloadedFileName ? (
           <View style={s.successCard}>
             <Text style={s.successText}>
-              已下载 {downloadedFileName}。若系统未弹出安装界面，请点击下方按钮重试或前往 GitHub 发布页。
+              {isDesktop
+                ? `已下载 ${downloadedFileName}${checksumVerified ? '（已通过 SHA-256 校验）' : ''}。点击「立即安装并重启」将自动退出当前应用并启动安装向导。`
+                : `已下载 ${downloadedFileName}${checksumVerified ? '（已通过 SHA-256 校验）' : ''}。若系统未弹出安装界面，点击下方「直接安装已下载包」即可免重复下载。`}
+            </Text>
+          </View>
+        ) : null}
+
+        {downloadStatus === 'permission_required' && downloadError ? (
+          <View style={s.warnCard}>
+            <Text accessibilityRole="alert" style={s.warnText}>
+              {downloadError}
             </Text>
           </View>
         ) : null}
@@ -242,7 +352,7 @@ export function AppUpdateModal(): React.JSX.Element | null {
               accessibilityLabel="改用浏览器下载"
               onPress={() =>
                 void openBrowserUrl(
-                  release.apkAsset?.downloadUrl ?? release.htmlUrl
+                  targetAsset?.downloadUrl ?? release.htmlUrl
                 )
               }
               style={({ pressed }) => [s.errorLink, pressed && s.pressed]}
@@ -436,6 +546,37 @@ const s = StyleSheet.create({
     fontSize: 13,
     lineHeight: 20,
     color: '#185340',
+  },
+  warnCard: {
+    borderRadius: 14,
+    backgroundColor: '#FDF4E6',
+    padding: 12,
+  },
+  warnText: {
+    fontSize: 13,
+    lineHeight: 20,
+    color: '#8D5518',
+  },
+  quickRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  quickChip: {
+    flex: 1,
+    minHeight: 38,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#D6E2DC',
+    backgroundColor: '#F6FAF8',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+  },
+  quickChipText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#195E47',
   },
   errorCard: {
     borderRadius: 14,

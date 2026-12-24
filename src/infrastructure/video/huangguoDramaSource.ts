@@ -17,6 +17,7 @@
 
 import type { MacCmsCatalogPage, MacCmsCatalogParams, MacCmsCategory, MacCmsEpisode, MacCmsVideo } from './macCmsClient';
 import { buildDevProxyUrl, cleanVideoText, getWebDevProxyOrigin } from './macCmsClient';
+import { checkDramaAbort, runDramaRequest } from './dramaRequest';
 
 export const HUANGGUO_ORIGIN = 'https://huangguoai.com';
 export const HUANGGUO_CATALOG_URL = `${HUANGGUO_ORIGIN}/api/videos/category/ai-duanju`;
@@ -249,18 +250,14 @@ export async function resolveHuangguoPlaybackUrl(
   const parsed = parseHuangguoPlaybackPlaceholder(placeholderUrl);
   if (!parsed) return placeholderUrl;
 
-  const useCache = !options?.fetchImpl;
+  checkDramaAbort(options?.signal);
   const cacheKey = `${parsed.videoId}:${parsed.epNum}`;
   const cached = playbackUrlCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.url;
   }
-  if (useCache) {
-    const inflight = inflightPlaybackMap.get(cacheKey);
-    if (inflight) return inflight;
-  }
 
-  const task = (async () => {
+  return runDramaRequest(inflightPlaybackMap, cacheKey, options, async () => {
     const targetUrl = `${HUANGGUO_ORIGIN}/api/videos/${parsed.videoId}/episodes/${parsed.epNum}/playback`;
     const payload = await fetchHuangguoJson(targetUrl, {
       method: 'POST',
@@ -268,6 +265,7 @@ export async function resolveHuangguoPlaybackUrl(
       signal: options?.signal,
       fetchImpl: options?.fetchImpl,
     });
+    checkDramaAbort(options?.signal);
     const data = asRecord(payload.data);
     const streams = asRecord(data?.streams);
     const mainUrl = typeof streams?.main === 'string' && streams.main.trim().startsWith('https://')
@@ -281,17 +279,7 @@ export async function resolveHuangguoPlaybackUrl(
       expiresAt: Date.now() + PLAYBACK_CACHE_TTL_MS,
     });
     return mainUrl;
-  })();
-
-  if (useCache) {
-    inflightPlaybackMap.set(cacheKey, task);
-    void task.finally(() => {
-      if (inflightPlaybackMap.get(cacheKey) === task) {
-        inflightPlaybackMap.delete(cacheKey);
-      }
-    });
-  }
-  return task;
+  });
 }
 
 export function clearHuangguoPlaybackCache(): void {

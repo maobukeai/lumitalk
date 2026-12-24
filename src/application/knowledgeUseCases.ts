@@ -84,6 +84,7 @@ import {
   type ParsedDocumentChapter,
 } from '../infrastructure/documents/documentParser';
 import {
+  deleteComicAssetsForBook,
   saveComicAssets,
   type ComicBinaryAssetInput,
 } from '../infrastructure/storage/comicAssetStore';
@@ -1529,6 +1530,7 @@ export function createKnowledgeUseCases(
   };
 
   const stagedComicAssets = new Map<string, ComicBinaryAssetInput[]>();
+  const importingComicNamespaces = new Set<string>();
   const MAX_STAGED_COMIC_NAMESPACES = 3;
   const stageComicAssets = (namespaceId: string, assets: ComicBinaryAssetInput[]) => {
     if (!namespaceId || assets.length === 0) return;
@@ -1578,7 +1580,7 @@ export function createKnowledgeUseCases(
               ? `book-user-${idGenerator('book')}`
               : null);
 
-      const commitResult = await deps.repository.runInTransaction(async (tx) => {
+    const commitCards = () => deps.repository.runInTransaction(async (tx) => {
       const existingHashes = new Set<string>();
       if (input.skipDuplicates) {
         const existing = await tx.knowledgeRepo.listItems();
@@ -1687,24 +1689,40 @@ export function createKnowledgeUseCases(
       };
     });
 
-    if (commitResult.createdItems.length > 0 && stagedComicAssets.size > 0) {
-      const committedNamespaces = new Set<string>();
-      for (const item of commitResult.createdItems) {
-        const manifest = parseComicChapterManifest(item.rawSourceText);
-        if (manifest?.assetBookId) {
-          committedNamespaces.add(manifest.assetBookId);
+    if (!stagedComicAssets.size && !importingComicNamespaces.size) return commitCards();
+
+    // 每次解析 CBZ 都有独立的图片目录。在开启数据库事务前写完，避免写盘失败留下空书。
+    const pending = new Map<string, ComicBinaryAssetInput[]>();
+    for (const card of cards) {
+      const id = parseComicChapterManifest(card.rawSourceText)?.assetBookId;
+      if (!id) continue;
+      if (importingComicNamespaces.has(id)) throw new Error('这本漫画正在导入，请稍候。');
+      const staged = stagedComicAssets.get(id);
+      if (staged) pending.set(id, staged);
+    }
+    if (!pending.size) return commitCards();
+
+    for (const id of pending.keys()) importingComicNamespaces.add(id);
+    try {
+      for (const [id, assets] of pending) {
+        await saveComicAssets(id, assets);
+      }
+      const result = await commitCards();
+      for (const item of result.createdItems) {
+        const id = parseComicChapterManifest(item.rawSourceText)?.assetBookId;
+        if (id && pending.delete(id)) {
+          stagedComicAssets.delete(id);
+          importingComicNamespaces.delete(id);
         }
       }
-      for (const nsId of committedNamespaces) {
-        const staged = stagedComicAssets.get(nsId);
-        if (staged && staged.length > 0) {
-          await saveComicAssets(nsId, staged);
-          stagedComicAssets.delete(nsId);
-        }
+      return result;
+    } finally {
+      // 失败或全部跳过的临时图片不再占用磁盘。保留暂存数据以便重试。
+      for (const id of pending.keys()) {
+        await deleteComicAssetsForBook(id);
+        importingComicNamespaces.delete(id);
       }
     }
-
-    return commitResult;
   };
 
   return {

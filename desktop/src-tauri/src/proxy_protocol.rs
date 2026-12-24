@@ -45,6 +45,9 @@ fn has_env_proxy() -> bool {
 pub fn build_http_client(use_system_proxy: bool) -> Result<Client, String> {
     let mut builder = Client::builder()
         .redirect(Policy::none())
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(16)
+        .pool_idle_timeout(Duration::from_secs(90))
         .connect_timeout(Duration::from_secs(12))
         .timeout(Duration::from_secs(180));
     if !use_system_proxy {
@@ -430,9 +433,9 @@ async fn handle_proxy_async(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
     upstream_headers.insert(
         "user-agent".to_string(),
         if is_mangadex {
-            "LumiTalk/5.12.0".to_string()
+            "LumiTalk/5.13.0".to_string()
         } else {
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.12.0".to_string()
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.13.0".to_string()
         },
     );
     let default_referer = cdn_referer_override(&target_host)
@@ -607,13 +610,25 @@ async fn handle_proxy_async(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
         }
         let text = String::from_utf8_lossy(&buf);
         let rewritten = rewrite_hls_manifest(&text, &final_url);
-        return cors_response(
-            StatusCode::OK,
-            "application/vnd.apple.mpegurl; charset=utf-8",
-            rewritten.into_bytes(),
-        );
+        // 点播清单（含 #EXT-X-ENDLIST 或主多码率清单 #EXT-X-STREAM-INF）补短时 Cache-Control，
+        // 让前端预热（prefetchNextEpisodeManifest）100% 命中 WebView2 HTTP 缓存；直播流不缓存。
+        let is_vod_playlist =
+            text.contains("#EXT-X-ENDLIST") || text.contains("#EXT-X-STREAM-INF");
+        let cache_ctl = if is_vod_playlist {
+            "public, max-age=30"
+        } else {
+            "no-store"
+        };
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl; charset=utf-8")
+            .header(header::CACHE_CONTROL, cache_ctl)
+            .body(rewritten.into_bytes())
+            .unwrap_or_else(|_| Response::new(Vec::new()));
     }
 
+    let has_upstream_cache = resp.headers().contains_key(header::CACHE_CONTROL);
     let mut out_builder = Response::builder()
         .status(status)
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
@@ -630,6 +645,16 @@ async fn handle_proxy_async(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
     ] {
         if let Some(val) = resp.headers().get(&copy_hdr) {
             out_builder = out_builder.header(copy_hdr, val.clone());
+        }
+    }
+    if !has_upstream_cache && status.is_success() {
+        let lower_path = final_url.path().to_ascii_lowercase();
+        if lower_path.ends_with(".ts")
+            || lower_path.ends_with(".m4s")
+            || lower_path.ends_with(".key")
+            || lower_path.ends_with(".mp4")
+        {
+            out_builder = out_builder.header(header::CACHE_CONTROL, "public, max-age=300");
         }
     }
 

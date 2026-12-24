@@ -641,6 +641,16 @@ export const VOICE_ORB_STYLES = ['sunset', 'tide', 'sunny'] as const;
 export type VoiceOrbStyle = (typeof VOICE_ORB_STYLES)[number];
 export const DEFAULT_VOICE_ORB_STYLE: VoiceOrbStyle = 'sunset';
 
+/** 全站双主题：朝霞宣纸（默认） / 暗夜琉璃（Obsidian Glass） */
+export const UI_THEMES = ['dawn', 'obsidian'] as const;
+export type UiThemeMode = (typeof UI_THEMES)[number];
+export const DEFAULT_UI_THEME: UiThemeMode = 'dawn';
+
+/** 全站空间密度：紧凑（space.100）/ 舒展（space.200，默认） */
+export const UI_DENSITIES = ['compact', 'comfortable'] as const;
+export type UiDensityMode = (typeof UI_DENSITIES)[number];
+export const DEFAULT_UI_DENSITY: UiDensityMode = 'comfortable';
+
 /** v5.0 用户 7 大沟通成长兴趣方向 */
 export const USER_INTEREST_IDS = [
   'empathy', // 高情商沟通
@@ -671,6 +681,7 @@ export interface BackupReadingNoteItem {
   bookTitle: string;
   chapterIndex: number;
   chapterTitle: string;
+  /** 删书后保留的笔记仍带书名、章节和摘录，cardId 为空表示已解除关联。 */
   cardId: string;
   passage: string;
   note: string;
@@ -694,10 +705,13 @@ export interface BackupReaderPreferences {
   readerLineHeight?: ReaderLineHeightPreset;
   readerFontFamily?: ReaderFontFamilyPreset;
   voiceOrbStyle?: VoiceOrbStyle;
+  uiTheme?: UiThemeMode;
+  uiDensity?: UiDensityMode;
 }
 
 export interface BackupReadingState {
   readingProgressByBook: Record<string, BackupBookReadingProgress>;
+  webnovelDirectoriesByBookId?: Record<string, import('./webnovelDirectory').WebnovelDirectory>;
   readingNotes: BackupReadingNoteItem[];
   favoriteReplies: BackupFavoriteReplyItem[];
   readerPreferences?: BackupReaderPreferences;

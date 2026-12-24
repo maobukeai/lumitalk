@@ -487,8 +487,8 @@ async function handleDevOpdsProxy(req, res) {
     const upstreamHeaders = {
       // MangaDex 对浏览器 UA 会返回 bot-challenge HTML，需使用标准非浏览器客户端标识。
       'User-Agent': isMangaDexHost
-        ? 'LumiTalk/5.12.0'
-        : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.12.0',
+        ? 'LumiTalk/5.13.0'
+        : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.13.0',
       Referer: CDN_REFERER_OVERRIDES[targetHost] || `${parsedTarget.origin}/`,
     };
     const rawProxyReferer = typeof req.headers['x-proxy-referer'] === 'string' ? req.headers['x-proxy-referer'].trim() : '';
@@ -771,12 +771,15 @@ async function handleDevOpdsProxy(req, res) {
           const finalBaseUrl = upstream.url || parsedTarget.toString();
           const rewrittenText = rewriteHlsManifest(manifestText, finalBaseUrl);
           const outBuf = Buffer.from(rewrittenText, 'utf8');
+          const isVodPlaylist =
+            manifestText.includes('#EXT-X-ENDLIST') || manifestText.includes('#EXT-X-STREAM-INF');
           const hlsHeaders = {
             ...respHeaders,
             'Content-Type': /mpegurl/i.test(contentType)
               ? contentType
               : 'application/vnd.apple.mpegurl; charset=utf-8',
             'Content-Length': String(outBuf.byteLength),
+            'Cache-Control': isVodPlaylist ? 'public, max-age=30' : 'no-store',
           };
           delete hlsHeaders['Content-Range'];
           res.writeHead(upstream.status, hlsHeaders);
@@ -793,6 +796,14 @@ async function handleDevOpdsProxy(req, res) {
         }
         if (!res.write(firstChunk)) await once(res, 'drain', { signal: controller.signal });
       } else {
+        if (
+          !respHeaders['Cache-Control'] &&
+          upstream.status >= 200 &&
+          upstream.status < 300 &&
+          /\.(?:ts|m4s|key|mp4)(?:\?|$)/i.test(upstream.url || parsedTarget.pathname)
+        ) {
+          respHeaders['Cache-Control'] = 'public, max-age=300';
+        }
         res.writeHead(upstream.status, respHeaders);
       }
 

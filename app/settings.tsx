@@ -35,6 +35,7 @@ import { OpenAISetupSheet, OpenAIServiceNotice } from '../src/components/OpenAIS
 import { ModelPickerSheet } from '../src/components/ModelPickerSheet';
 import { VoiceOrbStyleSheet, VOICE_ORB_STYLE_LABELS } from '../src/components/VoiceOrbStyleSheet';
 import { getAppRuntime, resolveEnvDefaultBookSource } from '../src/bootstrap';
+import { credentialStorageNotice } from '../src/platform/credentialStorage';
 import { isGoogleVoiceEndpoint } from '../src/infrastructure/voice/googleNarration';
 import { openAIAndroidCheckEnabled } from '../src/platform/openAIAndroidCheckEnabled';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
@@ -113,6 +114,7 @@ import {
   type BookSourceSummary,
 } from '../src/state/useAppStore';
 import { colors, dawnPalette, resolveTouchHitSlop, typography } from '../src/theme/tokens';
+import { useAppTheme } from '../src/components/useAppTheme';
 
 const GEMINI_LIVE_TEMPLATE: AIProviderTemplate =
   AI_PROVIDER_TEMPLATES.find((p) => p.id === 'gemini-live') ??
@@ -253,7 +255,6 @@ const LIGHT_BACKUP_NOTICE = '文件未加密。用轻量备份恢复会覆盖现
 const BACKUP_AUDIO_SCOPE_NOTICE =
   '可迁移的短录音会写入文件。仅存在原设备的录音无法在新设备回放。';
 
-const SECRET_LOCATION = Platform.OS === 'web' ? '本机浏览器存储' : '设备安全存储';
 
 const LARGE_JSON_PREVIEW_CHAR_LIMIT = 16_000;
 
@@ -476,8 +477,10 @@ function buildEndpointTestSignature(fields: {
 }
 
 export default function SettingsScreen(): React.JSX.Element {
+  const secretLocation = credentialStorageNotice(getAppRuntime().secretStore).label;
   const router = useRouter();
   const { isWide, horizontalPadding } = useResponsiveLayout();
+  const { theme: uiTheme, isDark: isObsidianTheme, density: uiDensity, palette: activePalette, setTheme: setUiTheme, setDensity: setUiDensity } = useAppTheme();
   const { section, sourceTab, market } = useLocalSearchParams<{
     section?: string;
     sourceTab?: string;
@@ -2530,7 +2533,7 @@ export default function SettingsScreen(): React.JSX.Element {
 
         <View style={styles.formField}>
           <View style={styles.keyLabelRow}>
-            <Text style={styles.formLabel}>API 密钥（{SECRET_LOCATION}）</Text>
+            <Text style={styles.formLabel}>API 密钥（{secretLocation}）</Text>
             {canReuseTextKey ? (
               <Badge
                 label="已保存密钥"
@@ -3965,7 +3968,7 @@ export default function SettingsScreen(): React.JSX.Element {
           <View style={styles.formField}>
             <View style={styles.keyLabelRow}>
               <Text style={styles.formLabel}>
-                {bookSourceAuthType === 'basic' ? '访问密码' : '访问 Token'}（{SECRET_LOCATION}）
+                {bookSourceAuthType === 'basic' ? '访问密码' : '访问 Token'}（{secretLocation}）
               </Text>
               {editingBookSource &&
               editingBookSource.hasSecret &&
@@ -4377,23 +4380,26 @@ export default function SettingsScreen(): React.JSX.Element {
     <View
       style={[
         styles.root,
+        { backgroundColor: activePalette.canvas },
         Platform.OS === 'web'
           ? ({
-              backgroundImage:
-                'linear-gradient(180deg, #FBF8F3 0%, #F7F3EC 48%, #FAF7F2 100%)',
+              backgroundImage: isObsidianTheme
+                ? 'linear-gradient(180deg, #0A0B0E 0%, #0D1017 52%, #090B0F 100%)'
+                : 'linear-gradient(180deg, #FBF8F3 0%, #F7F3EC 48%, #FAF7F2 100%)',
             } as unknown as ViewStyle)
           : null,
       ]}
     >
-      {/* 朝霞柔光氛围层 */}
+      {/* 朝霞柔光 / 暗夜琉璃氛围层 */}
       {Platform.OS === 'web' ? (
         <View
           pointerEvents="none"
           style={[
             StyleSheet.absoluteFill,
             {
-              backgroundImage:
-                'radial-gradient(240px 190px at 88% 6%, rgba(246, 178, 134, 0.24), transparent 72%), radial-gradient(220px 180px at 10% 18%, rgba(169, 211, 192, 0.22), transparent 74%), radial-gradient(260px 220px at 50% 96%, rgba(242, 198, 166, 0.14), transparent 76%)',
+              backgroundImage: isObsidianTheme
+                ? 'radial-gradient(280px 210px at 88% 8%, rgba(76, 224, 168, 0.14), transparent 72%), radial-gradient(260px 200px at 10% 18%, rgba(90, 152, 255, 0.12), transparent 74%)'
+                : 'radial-gradient(240px 190px at 88% 6%, rgba(246, 178, 134, 0.24), transparent 72%), radial-gradient(220px 180px at 10% 18%, rgba(169, 211, 192, 0.22), transparent 74%), radial-gradient(260px 220px at 50% 96%, rgba(242, 198, 166, 0.14), transparent 76%)',
             } as unknown as ViewStyle,
           ]}
         />
@@ -4578,6 +4584,84 @@ export default function SettingsScreen(): React.JSX.Element {
                     </Pressable>
                   );
                 })}
+                <View style={[styles.wideSidebarDivider, { backgroundColor: activePalette.hairline }]} />
+                <Text style={styles.wideSidebarKicker}>外观与空间</Text>
+                <View style={styles.wideSidebarToggleRow}>
+                  <Pressable
+                    onPress={() => void setUiTheme('dawn')}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: uiTheme === 'dawn' }}
+                    style={[
+                      styles.wideSidebarPill,
+                      uiTheme === 'dawn' && { backgroundColor: activePalette.pine },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.wideSidebarPillText,
+                        { color: uiTheme === 'dawn' ? '#FFFFFF' : activePalette.muted },
+                      ]}
+                    >
+                      朝霞
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => void setUiTheme('obsidian')}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: uiTheme === 'obsidian' }}
+                    style={[
+                      styles.wideSidebarPill,
+                      uiTheme === 'obsidian' && { backgroundColor: activePalette.pine },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.wideSidebarPillText,
+                        { color: uiTheme === 'obsidian' ? '#0A0B0E' : activePalette.muted },
+                      ]}
+                    >
+                      暗夜琉璃
+                    </Text>
+                  </Pressable>
+                </View>
+                <View style={styles.wideSidebarToggleRow}>
+                  <Pressable
+                    onPress={() => void setUiDensity('compact')}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: uiDensity === 'compact' }}
+                    style={[
+                      styles.wideSidebarPill,
+                      uiDensity === 'compact' && { backgroundColor: activePalette.pineSoft },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.wideSidebarPillText,
+                        { color: uiDensity === 'compact' ? activePalette.pine : activePalette.muted },
+                      ]}
+                    >
+                      紧凑 8px
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => void setUiDensity('comfortable')}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: uiDensity === 'comfortable' }}
+                    style={[
+                      styles.wideSidebarPill,
+                      uiDensity === 'comfortable' && { backgroundColor: activePalette.pineSoft },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.wideSidebarPillText,
+                        { color: uiDensity === 'comfortable' ? activePalette.pine : activePalette.muted },
+                      ]}
+                    >
+                      舒展 16px
+                    </Text>
+                  </Pressable>
+                </View>
               </View>
             ) : null}
 
@@ -5447,6 +5531,26 @@ const styles = StyleSheet.create({
     height: 8,
     borderRadius: 4,
     backgroundColor: DAWN_ORANGE,
+  },
+  wideSidebarDivider: {
+    height: 1,
+    marginVertical: 6,
+  },
+  wideSidebarToggleRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  wideSidebarPill: {
+    flex: 1,
+    minHeight: 36,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(128, 140, 134, 0.08)',
+  },
+  wideSidebarPillText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   framedWebTopInset: {
     paddingTop: 36,

@@ -932,6 +932,7 @@ dependencies = [
 [[package]]
 name = "fqapi_core"
 version = "0.6.0"
+source = "git+https://github.com/Maicy0609/fanqie-api-collection.git?rev=692fea56f1b687b2cefee2abedf572f41cae7c0b#692fea56f1b687b2cefee2abedf572f41cae7c0b"
 dependencies = [
  "aes",
  "axum",
@@ -1911,7 +1912,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lumitalk-desktop"
-version = "5.12.0"
+version = "5.13.0"
 dependencies = [
  "aes",
  "base64 0.22.1",

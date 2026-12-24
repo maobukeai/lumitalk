@@ -5,6 +5,7 @@ mod paths;
 mod proxy_protocol;
 mod secrets_cmd;
 mod storage_cmd;
+mod updater_cmd;
 mod window_cmd;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,6 +77,13 @@ pub fn run() {
             window_cmd::window_toggle_maximize,
             window_cmd::window_is_maximized,
             window_cmd::window_close,
+            updater_cmd::app_get_version,
+            updater_cmd::open_external_url,
+            updater_cmd::updater_check_latest_fallback,
+            updater_cmd::updater_download_windows_installer,
+            updater_cmd::updater_cancel_download,
+            updater_cmd::updater_launch_windows_installer,
+            updater_cmd::updater_reveal_downloaded_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LumiTalk desktop application");

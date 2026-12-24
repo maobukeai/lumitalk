@@ -2,6 +2,7 @@ package com.lumitalk.voice
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
@@ -12,13 +13,19 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.NoiseSuppressor
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.provider.Settings
 import android.util.Base64
+import androidx.core.content.FileProvider
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import java.io.File
+import java.io.FileInputStream
+import java.security.MessageDigest
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -58,6 +65,96 @@ class QingyuVoiceModule : Module() {
     }
     Function("stopLocalReading") { id: String -> reader.stop(id) }
     Function("supportedAbis") { Build.SUPPORTED_ABIS.toList() }
+    Function("canRequestPackageInstalls") {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) true
+      else runCatching {
+        appContext.reactContext?.packageManager?.canRequestPackageInstalls() ?: false
+      }.getOrDefault(false)
+    }
+    Function("openInstallUnknownAppsSettings") {
+      val ctx = appContext.reactContext ?: return@Function false
+      runCatching {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${ctx.packageName}")
+          )
+        } else {
+          Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${ctx.packageName}")
+          )
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(intent)
+        true
+      }.getOrElse {
+        runCatching {
+          val fallback = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${ctx.packageName}")
+          )
+          fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          ctx.startActivity(fallback)
+          true
+        }.getOrDefault(false)
+      }
+    }
+    AsyncFunction("sha256File") { fileUri: String, promise: expo.modules.kotlin.Promise ->
+      val ctx = appContext.reactContext
+      if (ctx == null) {
+        promise.resolve(null)
+        return@AsyncFunction
+      }
+      thread(name = "Qingyu-ApkHash", isDaemon = true) {
+        val digestHex = runCatching {
+          val file = resolveCachedApkFile(ctx, fileUri) ?: return@runCatching null
+          val digest = MessageDigest.getInstance("SHA-256")
+          val buffer = ByteArray(64 * 1024)
+          FileInputStream(file).use { stream ->
+            while (true) {
+              val read = stream.read(buffer)
+              if (read <= 0) break
+              digest.update(buffer, 0, read)
+            }
+          }
+          digest.digest().joinToString("") { "%02x".format(it) }
+        }.getOrNull()
+        promise.resolve(digestHex)
+      }
+    }
+    AsyncFunction("installApk") { fileUri: String, promise: expo.modules.kotlin.Promise ->
+      val ctx = appContext.reactContext
+      if (ctx == null) {
+        promise.resolve("error")
+        return@AsyncFunction
+      }
+      val file = resolveCachedApkFile(ctx, fileUri)
+      if (file == null) {
+        promise.resolve("error")
+        return@AsyncFunction
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val allowed = runCatching { ctx.packageManager.canRequestPackageInstalls() }
+          .getOrDefault(false)
+        if (!allowed) {
+          promise.resolve("permission_required")
+          return@AsyncFunction
+        }
+      }
+      val launched = runCatching {
+        val authority = "${ctx.packageName}.FileSystemFileProvider"
+        val contentUri = FileProvider.getUriForFile(ctx, authority, file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+          setDataAndType(contentUri, "application/vnd.android.package-archive")
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        ctx.startActivity(intent)
+        true
+      }.getOrDefault(false)
+      promise.resolve(if (launched) "opened" else "error")
+    }
 
     AsyncFunction("startInput") { id: Int ->
       reader.stop()
@@ -144,6 +241,29 @@ class QingyuVoiceModule : Module() {
     val data = runCatching { Base64.decode(base64, Base64.NO_WRAP) }.getOrNull() ?: return false
     if (data.isEmpty() || data.size % 2 != 0) return false
     return synchronized(lock) { outputForLocked(id)?.enqueue(data) == true }
+  }
+
+  private fun resolveCachedApkFile(ctx: Context, rawUri: String): File? {
+    val trimmed = rawUri.trim()
+    if (trimmed.isEmpty()) return null
+    val path = runCatching {
+      val parsed = Uri.parse(trimmed)
+      when (parsed.scheme?.lowercase()) {
+        "file" -> parsed.path
+        null, "" -> trimmed
+        else -> null
+      }
+    }.getOrNull() ?: return null
+    val file = runCatching { File(path).canonicalFile }.getOrNull() ?: return null
+    if (!file.isFile || !file.name.endsWith(".apk", ignoreCase = true)) return null
+    val allowedRoots = listOfNotNull(
+      runCatching { ctx.cacheDir.canonicalFile }.getOrNull(),
+      runCatching { ctx.filesDir.canonicalFile }.getOrNull()
+    )
+    if (allowedRoots.none { root -> file.path.startsWith(root.path + File.separator) }) {
+      return null
+    }
+    return file
   }
 
   private fun fail(id: Int, code: String) {

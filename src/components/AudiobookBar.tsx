@@ -10,7 +10,8 @@ import {
   View,
 } from 'react-native';
 import Svg, { Line, Path, Polygon, Rect } from 'react-native-svg';
-import { radius } from '../theme/tokens';
+import { radius, resolveTouchHitSlop } from '../theme/tokens';
+import { useAppTheme } from './useAppTheme';
 import { SoundWaveIcon } from './Icons';
 import { FrostedGlassBackdrop, useNativeGlassContainerBg } from './FrostedGlassBackdrop';
 import { useReduceMotion, useResponsiveLayout } from './ScreenShell';
@@ -50,6 +51,13 @@ export interface AudiobookBarProps {
 const ENTER_MS = 200;
 const EXIT_MS = 140;
 const ENTER_TRANSLATE_Y = 14;
+
+/** 28 柱自然声波轮廓高度比（对应视频 00:04-00:11 分色声波进度条） */
+const WAVEFORM_BARS: readonly number[] = [
+  0.34, 0.56, 0.42, 0.78, 0.94, 0.62, 0.48, 0.86, 0.72, 0.40, 0.66, 0.98, 0.82,
+  0.54, 0.74, 0.90, 0.60, 0.44, 0.84, 0.68, 0.52, 0.92, 0.76, 0.46, 0.64, 0.80,
+  0.50, 0.36,
+];
 
 interface BarPalette {
   readonly containerBg: string;
@@ -96,23 +104,23 @@ const DAY_PALETTE: BarPalette = {
 };
 
 const NIGHT_PALETTE: BarPalette = {
-  containerBg: 'rgba(20, 26, 32, 0.84)',
-  containerBorder: 'rgba(255, 255, 255, 0.13)',
-  textPrimary: '#F2F7F5',
-  textSecondary: '#C6D3CD',
-  textMuted: '#8FA098',
-  accent: '#5CE0AE',
-  accentSolid: '#2EA478',
-  accentSolidPressed: '#22835F',
-  accentSoft: 'rgba(46, 164, 120, 0.20)',
-  accentBorder: 'rgba(92, 224, 174, 0.42)',
-  orange: '#F09658',
+  containerBg: 'rgba(14, 17, 24, 0.86)',
+  containerBorder: 'rgba(255, 255, 255, 0.14)',
+  textPrimary: '#F3F6FA',
+  textSecondary: '#A6B2C0',
+  textMuted: '#7F8C9B',
+  accent: '#4CE0A8',
+  accentSolid: '#2CB683',
+  accentSolidPressed: '#1F966A',
+  accentSoft: 'rgba(76, 224, 168, 0.16)',
+  accentBorder: 'rgba(76, 224, 168, 0.40)',
+  orange: '#FF8A4C',
   trackBg: 'rgba(255, 255, 255, 0.14)',
   pillBg: 'rgba(255, 255, 255, 0.08)',
-  pillBorder: 'rgba(255, 255, 255, 0.12)',
+  pillBorder: 'rgba(255, 255, 255, 0.14)',
   pillPressed: 'rgba(255, 255, 255, 0.16)',
-  transportBg: 'rgba(255, 255, 255, 0.08)',
-  transportPressed: 'rgba(255, 255, 255, 0.16)',
+  transportBg: 'rgba(255, 255, 255, 0.09)',
+  transportPressed: 'rgba(255, 255, 255, 0.18)',
   closeBg: 'rgba(255, 255, 255, 0.08)',
   closePressed: 'rgba(255, 255, 255, 0.16)',
 };
@@ -292,15 +300,27 @@ export function AudiobookBar({
   onClose,
 }: AudiobookBarProps): React.JSX.Element | null {
   const { isWide, isCompact } = useResponsiveLayout();
+  const { isDark: globalDark } = useAppTheme();
+  const effectiveNight = nightMode || globalDark;
   const reduceMotion = useReduceMotion();
   const useNativeDriver = Platform.OS !== 'web';
-  const palette = nightMode ? NIGHT_PALETTE : DAY_PALETTE;
-  const frostedTokens = nightMode ? FROSTED_GLASS_THEMES.dark : FROSTED_GLASS_THEMES.paper;
+  const palette = effectiveNight ? NIGHT_PALETTE : DAY_PALETTE;
+  const frostedTokens = effectiveNight ? FROSTED_GLASS_THEMES.dark : FROSTED_GLASS_THEMES.paper;
   const nativeCapsuleBg = useNativeGlassContainerBg(frostedTokens.glassPillFallback);
 
   const [mounted, setMounted] = useState<boolean>(visible);
+  const [expanded, setExpanded] = useState<boolean>(false);
+  const [waveTick, setWaveTick] = useState<number>(0);
   const visibleRef = useRef<boolean>(visible);
   visibleRef.current = visible;
+
+  useEffect(() => {
+    if (!visible || playbackState !== 'playing' || reduceMotion) return;
+    const timer = setInterval(() => {
+      setWaveTick((t) => (t + 1) % 8);
+    }, 340);
+    return () => clearInterval(timer);
+  }, [visible, playbackState, reduceMotion]);
 
   const opacity = useRef(new Animated.Value(visible ? 1 : 0)).current;
   const translateY = useRef(
@@ -402,6 +422,12 @@ export function AudiobookBar({
     progressLabel?.trim() ||
     (safeTotal > 0 ? `第 ${displayIndex} / ${safeTotal} 段` : '准备朗读');
 
+  const showExpandedWaveform = expanded || isWide;
+  const activeBarCount = Math.max(
+    1,
+    Math.round(progressRatio * WAVEFORM_BARS.length),
+  );
+
   return (
     <Animated.View
       accessibilityRole="toolbar"
@@ -409,6 +435,7 @@ export function AudiobookBar({
       style={[
         styles.capsule,
         isWide && styles.capsuleWide,
+        showExpandedWaveform && styles.capsuleExpanded,
         isCompact && styles.capsuleCompact,
         getFrostedSurfaceStyle(
           frostedTokens,
@@ -420,15 +447,33 @@ export function AudiobookBar({
           borderColor: palette.containerBorder,
           opacity,
           transform: [{ translateY }],
-          ...(Platform.OS === 'web' ? ({ userSelect: 'none' } as object) : null),
+          ...(Platform.OS === 'web'
+            ? ({
+                userSelect: 'none',
+                boxShadow: effectiveNight
+                  ? '0 16px 40px rgba(0, 0, 0, 0.52), 0 0 28px rgba(76, 224, 168, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.22)'
+                  : '0 12px 32px rgba(24, 36, 30, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.90)',
+              } as object)
+            : null),
         },
       ]}
     >
       <FrostedGlassBackdrop
-        variant={nightMode ? 'dark' : 'paper'}
+        variant={effectiveNight ? 'dark' : 'paper'}
         kind="pill"
-        borderRadius={22}
+        borderRadius={24}
         webStyleHandled
+      />
+      <View
+        pointerEvents="none"
+        style={[
+          styles.specularTopRim,
+          {
+            backgroundColor: effectiveNight
+              ? 'rgba(255, 255, 255, 0.24)'
+              : 'rgba(255, 255, 255, 0.88)',
+          },
+        ]}
       />
       {/* 顶部细进度条 */}
       <View
@@ -451,7 +496,7 @@ export function AudiobookBar({
         />
       </View>
 
-      {/* 上行：章节名 + 段落进度 + 关闭按钮 */}
+      {/* 上行：NOW PLAYING 眉标 + 章节名 + 波形展开切换 + 关闭按钮 */}
       <View style={[styles.infoRow, styles.zAbove]}>
         <Pressable
           style={styles.chapterWrap}
@@ -468,6 +513,8 @@ export function AudiobookBar({
                 backgroundColor: isPlaying
                   ? palette.accentSoft
                   : palette.pillBg,
+                borderWidth: 1,
+                borderColor: isPlaying ? palette.accentBorder : palette.pillBorder,
               },
             ]}
           >
@@ -477,22 +524,33 @@ export function AudiobookBar({
               strokeWidth={2.4}
             />
           </View>
-          <Text
-            selectable={false}
-            style={[
-              styles.chapterTitle,
-              isCompact && styles.chapterTitleCompact,
-              { color: freeScroll ? palette.accent : palette.textPrimary },
-            ]}
-            numberOfLines={1}
-            ellipsizeMode="tail"
-          >
-            {freeScroll && onLocate
-              ? '回到朗读处'
-              : sectionCompleted && !isPlaying
-                ? `本节已读完 · ${chapterTitle.trim() || '当前章节'}`
-                : chapterTitle.trim() || '当前章节'}
-          </Text>
+          <View style={styles.chapterTitleCol}>
+            {showExpandedWaveform ? (
+              <Text
+                selectable={false}
+                style={[styles.nowPlayingKicker, { color: palette.accent }]}
+                numberOfLines={1}
+              >
+                {isPlaying ? 'NOW PLAYING · 正在朗读' : 'AUDIOBOOK · 已暂停'}
+              </Text>
+            ) : null}
+            <Text
+              selectable={false}
+              style={[
+                styles.chapterTitle,
+                isCompact && styles.chapterTitleCompact,
+                { color: freeScroll ? palette.accent : palette.textPrimary },
+              ]}
+              numberOfLines={1}
+              ellipsizeMode="tail"
+            >
+              {freeScroll && onLocate
+                ? '回到朗读处'
+                : sectionCompleted && !isPlaying
+                  ? `本节已读完 · ${chapterTitle.trim() || '当前章节'}`
+                  : chapterTitle.trim() || '当前章节'}
+            </Text>
+          </View>
         </Pressable>
 
         <View style={styles.metaRight}>
@@ -530,11 +588,33 @@ export function AudiobookBar({
               {paragraphLabel}
             </Text>
           )}
+          {!isWide ? (
+            <Pressable
+              onPress={() => setExpanded((prev) => !prev)}
+              hitSlop={resolveTouchHitSlop(28)}
+              accessibilityRole="button"
+              accessibilityLabel={expanded ? '收起声波视图' : '展开声波视图'}
+              style={({ pressed }) => [
+                styles.closeBtn,
+                {
+                  backgroundColor: pressed
+                    ? palette.closePressed
+                    : expanded
+                      ? palette.accentSoft
+                      : palette.closeBg,
+                },
+              ]}
+            >
+              <Text style={[styles.morphGlyph, { color: expanded ? palette.accent : palette.textSecondary }]}>
+                {expanded ? '▾' : '▴'}
+              </Text>
+            </Pressable>
+          ) : null}
           <Pressable
             onPress={onClose}
             accessibilityRole="button"
             accessibilityLabel="关闭听书控制条"
-            hitSlop={8}
+            hitSlop={resolveTouchHitSlop(28)}
             style={({ pressed }) => [
               styles.closeBtn,
               {
@@ -548,6 +628,37 @@ export function AudiobookBar({
           </Pressable>
         </View>
       </View>
+
+      {/* 分色音频声波进度条（展开态 / 宽屏态常驻） */}
+      {showExpandedWaveform ? (
+        <View style={[styles.waveformRow, styles.zAbove]} pointerEvents="none">
+          {WAVEFORM_BARS.map((ratio, idx) => {
+            const isPlayed = idx < activeBarCount;
+            const pulse =
+              isPlaying && !reduceMotion && isPlayed
+                ? 0.78 + (((idx + waveTick) % 4) * 0.08)
+                : 1;
+            const barHeight = Math.max(5, Math.round(22 * ratio * pulse));
+            return (
+              <View
+                key={idx}
+                style={[
+                  styles.waveformBar,
+                  {
+                    height: barHeight,
+                    backgroundColor: isPlayed
+                      ? idx === activeBarCount - 1
+                        ? palette.accent
+                        : palette.orange
+                      : palette.trackBg,
+                    opacity: isPlayed ? 0.95 : 0.7,
+                  },
+                ]}
+              />
+            );
+          })}
+        </View>
+      ) : null}
 
       {/* 下行：倍速 + 上一段/播放暂停/下一段 + 定时关闭 */}
       <View style={[styles.controlsRow, isCompact && styles.controlsRowCompact, styles.zAbove]}>
@@ -691,30 +802,71 @@ const styles = StyleSheet.create({
   capsule: {
     position: 'relative',
     width: '100%',
-    borderRadius: 22,
+    borderRadius: 24,
     borderWidth: 1,
     overflow: 'hidden',
-    paddingHorizontal: 14,
-    paddingTop: 11,
-    paddingBottom: 11,
-    gap: 9,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 12,
+    gap: 10,
     shadowColor: '#1E1A16',
     shadowOpacity: 0.12,
     shadowRadius: 18,
     shadowOffset: { width: 0, height: 6 },
     elevation: 8,
   },
+  capsuleExpanded: {
+    paddingTop: 14,
+    paddingBottom: 14,
+    gap: 12,
+  },
+  specularTopRim: {
+    position: 'absolute',
+    top: 0,
+    left: 24,
+    right: 24,
+    height: 1,
+    zIndex: 2,
+  },
   zAbove: { zIndex: 1 },
   capsuleWide: {
-    maxWidth: 680,
+    maxWidth: 720,
     alignSelf: 'center',
-    paddingHorizontal: 18,
+    paddingHorizontal: 20,
   },
   capsuleCompact: {
-    paddingHorizontal: 11,
-    paddingTop: 10,
-    paddingBottom: 10,
+    paddingHorizontal: 12,
+    paddingTop: 12,
+    paddingBottom: 12,
     gap: 8,
+  },
+  chapterTitleCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  nowPlayingKicker: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    letterSpacing: 1.1,
+    lineHeight: 14,
+  },
+  morphGlyph: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  waveformRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    height: 26,
+    gap: 4,
+    paddingHorizontal: 2,
+  },
+  waveformBar: {
+    flex: 1,
+    borderRadius: 999,
+    maxWidth: 6,
   },
   progressTrack: {
     position: 'absolute',
@@ -788,9 +940,9 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   closeBtn: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -801,26 +953,26 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   controlsRowCompact: {
-    gap: 5,
+    gap: 6,
   },
   pillBtn: {
-    minHeight: 34,
-    minWidth: 54,
+    minHeight: 36,
+    minWidth: 56,
     borderWidth: 1,
     borderRadius: radius.pill,
-    paddingHorizontal: 11,
+    paddingHorizontal: 12,
     paddingVertical: 6,
     alignItems: 'center',
     justifyContent: 'center',
   },
   sleepPillBtn: {
-    minWidth: 74,
+    minWidth: 76,
   },
   pillBtnCompact: {
-    minHeight: 32,
-    minWidth: 46,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
+    minHeight: 36,
+    minWidth: 48,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
   },
   pillBtnText: {
     fontSize: 12.5,
@@ -828,36 +980,36 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   pillBtnTextCompact: {
-    fontSize: 11.5,
+    fontSize: 12,
   },
   transportGroup: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 10,
+    gap: 12,
   },
   stepBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
   },
   stepBtnCompact: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
   },
   playBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
   },
   playBtnCompact: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
   },
 });

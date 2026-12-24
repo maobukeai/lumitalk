@@ -42,6 +42,8 @@ for (const modulePath of [...packages].sort()) {
     // Monorepo packages that refer to their parent project's MIT license.
     if (name.startsWith('@react-native/')) files.push(path.join(root, 'node_modules/react-native/LICENSE'));
     if (name === 'expo-router') files.push(path.join(root, 'node_modules/expo/LICENSE'));
+    // https://github.com/react/metro/blob/v0.88.2/LICENSE
+    if (name === 'metro-runtime' && version === '0.88.2') files.push(path.join(root, 'assets/licenses/metro.txt'));
     // https://github.com/react-navigation/standard-navigation/blob/main/LICENSE
     if (name === 'standard-navigation' && version === '0.0.5') files.push(path.join(root, 'assets/licenses/standard-navigation.txt'));
   }

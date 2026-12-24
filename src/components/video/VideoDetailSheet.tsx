@@ -344,6 +344,8 @@ function ViewingSession({
     ? resolvedPlayState.error
     : null;
 
+  const currentVideoReady = Boolean(displayControls?.ready);
+  const currentVideoViaProxy = Boolean(displayControls?.viaProxy);
   useEffect(() => {
     if (!effectiveMediaUrl || isLive || activeEpisodeIndex < 0 || episodes.length <= 1) return;
     const upcoming = episodes.slice(
@@ -353,6 +355,8 @@ function ViewingSession({
     if (upcoming.length === 0) return;
     let cancelled = false;
     const controller = new AbortController();
+    // 等当前集首帧就绪并确认是否走代理后再预热（最长兜底 1.5s），避免与首帧争抢带宽或代理前缀失配
+    const delayMs = currentVideoReady ? 350 : 1500;
     const timer = setTimeout(() => {
       void (async () => {
         for (const nextEp of upcoming) {
@@ -363,19 +367,21 @@ function ViewingSession({
               ? await resolveHuangguoPlaybackUrl(nextEp.url, { signal: controller.signal })
               : nextEp.url;
             if (cancelled || controller.signal.aborted) break;
-            prefetchNextEpisodeManifest(resolveWebPrefetchUrl(resolvedUrl), { signal: controller.signal });
+            prefetchNextEpisodeManifest(resolveWebPrefetchUrl(resolvedUrl, currentVideoViaProxy), {
+              signal: controller.signal,
+            });
           } catch {
             // 静默跳过预热失败
           }
         }
       })();
-    }, 1000);
+    }, delayMs);
     return () => {
       cancelled = true;
       clearTimeout(timer);
       controller.abort();
     };
-  }, [effectiveMediaUrl, isLive, activeEpisodeIndex, episodes]);
+  }, [effectiveMediaUrl, isLive, activeEpisodeIndex, episodes, currentVideoReady, currentVideoViaProxy]);
   const playbackKey = JSON.stringify([selectedLineId, selectedEpisodeId]);
   playbackKeyRef.current = playbackKey;
   const hasEpisodes = !isLive && episodes.length > 1;

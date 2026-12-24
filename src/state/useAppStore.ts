@@ -7,13 +7,15 @@
  */
 
 import { create } from 'zustand';
+import appConfig from '../../app.json';
 import { isUnavailableCuratedSource } from '../content/curatedBookSources';
 import {
   clearAllComicAssets,
   deleteComicAssetsForBook,
 } from '../infrastructure/storage/comicAssetStore';
 import { getNativePrefsStorage } from '../infrastructure/storage/nativePrefsStorage';
-import { clearComicWatchHistory } from '../infrastructure/bookSource/comicWatchHistory';
+import { clearAllComicWatchData } from '../infrastructure/bookSource/comicWatchHistory';
+import { clearDramaFavorites } from '../infrastructure/video/dramaFavorites';
 import { clearVideoWatchHistory } from '../infrastructure/video/videoWatchHistory';
 import { resetBookHistoryHiddenMap } from '../application/storeMediaHistory';
 import {
@@ -25,12 +27,24 @@ import { bumpVoiceEndpointCacheEpoch } from '../infrastructure/voice/geminiVoice
 import {
   checkForGitHubUpdate,
   downloadAndInstallAndroidApk,
+  getReleaseAssetForPlatform,
+  openAndroidInstallPermissionSettings,
   openExternalGitHubUrl,
+  reopenCachedAndroidApk,
   type ApkDownloadProgress,
   type FileSystemDownloadAdapter,
   type GitHubReleaseInfo,
   type UpdateCheckResult,
 } from '../platform/appUpdater';
+import { isTauriDesktop } from '../platform/desktopRuntime';
+import {
+  cancelDesktopWindowsDownload,
+  checkDesktopUpdateFallback,
+  downloadDesktopWindowsInstaller,
+  getDesktopAppVersion,
+  launchDesktopWindowsInstaller,
+  revealDesktopDownloadedFile,
+} from '../platform/desktopUpdater';
 import { clearCaption, displayCaption } from './liveCaption';
 import { practiceHistory, sessionOverview, textOnlyCall, type ConversationRecord } from '../domain/practiceHistory';
 import { DIALOGUE_RESUME_KEY, readDialogue, rememberDialogue, resolveDialogue } from './dialogueResume';
@@ -161,7 +175,11 @@ import {
 import {
   isRealtimeVoiceTransport,
   OPENAI_REALTIME_TRANSPORT,
+  DEFAULT_UI_DENSITY,
+  DEFAULT_UI_THEME,
   DEFAULT_VOICE_ORB_STYLE,
+  type UiDensityMode,
+  type UiThemeMode,
   DIMENSION_META,
   READER_FONT_FAMILY_PRESETS,
   READER_LINE_HEIGHT_PRESETS,
@@ -214,10 +232,14 @@ import {
   type VoiceTransport,
 } from '../domain/types';
 import {
+  BackupFavoriteReplyItemSchema,
+  BackupWebnovelDirectorySchema,
   CustomCheckinTaskSchema,
   isPersonalCoverUri,
   isSafeBookCoverUri,
   KnowledgeItemSchema,
+  UiDensityModeSchema,
+  UiThemeModeSchema,
   VoiceOrbStylePreferenceSchema,
 } from '../domain/schemas';
 import { DEFAULT_FEATURED_LIVE_VOICE } from '../content/voicePalette';
@@ -901,6 +923,8 @@ export interface AppStoreState {
   readerNightMode: boolean;
   showGrowthWidgets: boolean;
   voiceOrbStyle: VoiceOrbStyle;
+  uiTheme: UiThemeMode;
+  uiDensity: UiDensityMode;
   /** v4.1 持久化阅读器行距与字体预设 */
   readerLineHeight: ReaderLineHeightPreset;
   readerFontFamily: ReaderFontFamilyPreset;
@@ -925,6 +949,7 @@ export interface AppStoreState {
   privateBookCoverDataUris: Record<string, string>;
 
   // ---- GitHub 自动更新与版本提醒 ----
+  appRuntimeVersion: string | null;
   autoCheckUpdates: boolean;
   ignoredUpdateVersion: string | null;
   lastUpdateCheckedAt: string | null;
@@ -932,10 +957,18 @@ export interface AppStoreState {
   updateRelease: GitHubReleaseInfo | null;
   updateErrorMessage: string | null;
   updatePromptVisible: boolean;
-  updateDownloadStatus: 'idle' | 'downloading' | 'downloaded' | 'error';
+  updateDownloadStatus:
+    | 'idle'
+    | 'downloading'
+    | 'downloaded'
+    | 'permission_required'
+    | 'installing'
+    | 'error';
   updateDownloadProgress: ApkDownloadProgress | null;
   updateDownloadError: string | null;
   updateDownloadedFileName: string | null;
+  updateDownloadedFilePath: string | null;
+  updateChecksumVerified: boolean;
   knowledgeFilter: KnowledgeListFilter;
   knowledgeQuery: string;
   selectedKnowledgeId: string | null;
@@ -1105,6 +1138,9 @@ export interface AppStoreState {
   toggleReaderNightMode(): Promise<void>;
   setShowGrowthWidgets(visible: boolean): Promise<void>;
   setVoiceOrbStyle(style: VoiceOrbStyle): Promise<void>;
+  setUiTheme(theme: UiThemeMode): Promise<void>;
+  toggleUiTheme(): Promise<void>;
+  setUiDensity(density: UiDensityMode): Promise<void>;
   setReaderLineHeight(preset: ReaderLineHeightPreset): Promise<void>;
   setReaderFontFamily(preset: ReaderFontFamilyPreset): Promise<void>;
   setPendingPracticePassage(
@@ -1390,8 +1426,11 @@ export interface AppStoreState {
   dismissUpdatePrompt(ignoreVersion?: boolean): Promise<void>;
   startUpdateDownload(options?: {
     fileSystemAdapter?: FileSystemDownloadAdapter;
-    platformOverride?: 'web' | 'ios' | 'android';
+    platformOverride?: 'web' | 'ios' | 'android' | 'desktop-windows';
   }): Promise<void>;
+  reopenDownloadedUpdate(): Promise<void>;
+  openInstallPermissionSettings(): void;
+  revealDownloadedUpdate(): Promise<void>;
   cancelUpdateDownload(): void;
 
   // ---- Actions：私有在线书源 ----
@@ -1545,7 +1584,8 @@ export const CUSTOM_CHECKIN_TASKS_STORAGE_KEY = 'lumitalk.v5.custom_checkin_task
 export const MAX_CUSTOM_CHECKIN_TASKS = 12;
 export const CUSTOM_CHECKIN_TITLE_MAX_LENGTH = 60;
 const AUTO_UPDATE_CHECK_COOLDOWN_MS = 30 * 60 * 1000;
-const FALLBACK_APP_VERSION = '5.12.0';
+const AUTO_UPDATE_ERROR_COOLDOWN_MS = 5 * 60 * 1000;
+const FALLBACK_APP_VERSION = appConfig.expo.version;
 const VALID_USER_INTEREST_SET = new Set<string>(USER_INTEREST_IDS);
 
 const DEFAULT_READER_FONT_SIZE = 18;
@@ -1750,11 +1790,29 @@ async function readStoredCustomCheckinTasks(): Promise<CustomCheckinTask[] | nul
   }
 }
 
+// 同一键按变更顺序落盘，恢复时等待旧数据集的异步写入（包括无需等待的收藏、目录）完成。
+const pendingReadingWrites = new Map<string, Promise<void>>();
+function writeReadingPreference(key: string, value: string | null): Promise<void> {
+  const storage = getPreferencesStorage();
+  const save = async () => {
+    if (value === null) await storage.removeItem(key);
+    else await storage.setItem(key, value);
+  };
+  const previous = pendingReadingWrites.get(key);
+  const write = previous ? previous.then(save) : save();
+  const finish = () => {
+    if (pendingReadingWrites.get(key) === settled) pendingReadingWrites.delete(key);
+  };
+  const settled = write.then(finish, finish);
+  pendingReadingWrites.set(key, settled);
+  return write;
+}
+
 async function writeStoredCustomCheckinTasks(
   tasks: CustomCheckinTask[]
 ): Promise<void> {
   try {
-    await getPreferencesStorage().setItem(
+    await writeReadingPreference(
       CUSTOM_CHECKIN_TASKS_STORAGE_KEY,
       JSON.stringify(tasks)
     );
@@ -1766,6 +1824,7 @@ async function writeStoredCustomCheckinTasks(
 let inFlightAppUpdateCheck: Promise<UpdateCheckResult> | null = null;
 let activeUpdateDownloadController: AbortController | null = null;
 let lastSessionAutoCheckMs = 0;
+let lastSessionAutoErrorMs = 0;
 let updateDownloadRunSeq = 0;
 
 async function readStoredReadingProgress(): Promise<Record<
@@ -1840,7 +1899,7 @@ async function writeStoredReadingProgress(
   options?: { throwOnError?: boolean }
 ): Promise<void> {
   try {
-    await getPreferencesStorage().setItem(
+    await writeReadingPreference(
       READING_PROGRESS_STORAGE_KEY,
       JSON.stringify(map)
     );
@@ -1910,17 +1969,12 @@ async function readStoredWebnovelDirectories(): Promise<Record<string, WebnovelD
   }
 }
 
-async function writeStoredWebnovelDirectories(
+function writeStoredWebnovelDirectories(
   map: Record<string, WebnovelDirectory>
 ): Promise<void> {
-  try {
-    await getPreferencesStorage().setItem(
-      WEBNOVEL_DIRECTORIES_STORAGE_KEY,
-      JSON.stringify(map)
-    );
-  } catch {
-    // 目录缓存仅用于展示与定位；写入失败不阻断阅读与续抓
-  }
+  return writeReadingPreference(
+    WEBNOVEL_DIRECTORIES_STORAGE_KEY, Object.keys(map).length ? JSON.stringify(map) : null
+  ).catch(() => undefined);
 }
 
 function toStoredWebnovelDirectory(directory: MainlandNovelFullDirectory): WebnovelDirectory {
@@ -2008,6 +2062,8 @@ function readerPrefsSnapshot(
     readerLineHeight: normalizeReaderLineHeight(prefs.readerLineHeight),
     readerFontFamily: normalizeReaderFontFamily(prefs.readerFontFamily),
     voiceOrbStyle: VoiceOrbStylePreferenceSchema.parse(prefs.voiceOrbStyle),
+    uiTheme: UiThemeModeSchema.parse(prefs.uiTheme),
+    uiDensity: UiDensityModeSchema.parse(prefs.uiDensity),
   };
 }
 
@@ -2153,16 +2209,7 @@ async function readStoredFavoriteReplies(): Promise<FavoriteReplyItem[] | null> 
 function writeStoredFavoriteReplies(
   items: readonly FavoriteReplyItem[]
 ): Promise<void> {
-  try {
-    return Promise.resolve(
-      getPreferencesStorage().setItem(
-        FAVORITE_REPLIES_STORAGE_KEY,
-        JSON.stringify(items)
-      )
-    ).catch(() => undefined);
-  } catch {
-    return Promise.resolve();
-  }
+  return writeReadingPreference(FAVORITE_REPLIES_STORAGE_KEY, JSON.stringify(items)).catch(() => undefined);
 }
 
 function buildChapterScenarioCacheKey(
@@ -2290,7 +2337,7 @@ function writeStoredChapterScenarios(
     const trimmedEntries = Object.entries(map).slice(-MAX_CACHED_CHAPTER_SCENARIO_KEYS);
     const payload = Object.fromEntries(trimmedEntries);
     return Promise.resolve(
-      getPreferencesStorage().setItem(
+      writeReadingPreference(
         CHAPTER_SCENARIOS_CACHE_KEY,
         JSON.stringify(payload)
       )
@@ -2300,35 +2347,90 @@ function writeStoredChapterScenarios(
   }
 }
 
-async function clearDatasetScopedPreferencesStorage(): Promise<void> {
+function prepareReadingRestore(reading: BackupReadingState | undefined, current: AppStoreState) {
+  const readingProgressByBook = normalizeRestoredReadingProgress(reading?.readingProgressByBook ?? {});
+  const readingNotes = normalizeRestoredReadingNotes(reading?.readingNotes ?? []);
+  const favoriteReplies = normalizeRestoredFavoriteReplies(reading?.favoriteReplies ?? []);
+  const webnovelDirectoriesByBookId = reading?.webnovelDirectoriesByBookId ?? {};
+  const bookCoversByBookId = normalizeBookCoversMap(reading?.bookCoversByBookId ?? {});
+  const personalCoversByBookId = normalizeBookCoversMap(reading?.personalCoversByBookId ?? {}, true);
+  const customCheckinTasks = reading?.customCheckinTasks?.slice(0, MAX_CUSTOM_CHECKIN_TASKS) ?? [];
+  const userInterests = normalizeUserInterests(reading?.userInterests ?? []);
+  const completed = userInterests.length > 0 || current.hasCompletedInterestOnboarding;
+  const readerPrefs = reading?.readerPreferences
+    ? readerPrefsSnapshot({ ...readerPrefsSnapshot(current), ...reading.readerPreferences })
+    : undefined;
+
+  // null 表示移除旧数据集的记录。旧备份中缺少的设备偏好则沿用当前设置。
+  const values: Record<string, unknown> = {
+    [READING_PROGRESS_STORAGE_KEY]: reading ? readingProgressByBook : null,
+    [WEBNOVEL_DIRECTORIES_STORAGE_KEY]: Object.keys(webnovelDirectoriesByBookId).length
+      ? webnovelDirectoriesByBookId : null,
+    [READING_NOTES_STORAGE_KEY]: reading ? readingNotes : null,
+    [FAVORITE_REPLIES_STORAGE_KEY]: reading ? favoriteReplies : null,
+    [PERSONAL_COVERS_KEY]: reading ? personalCoversByBookId : null,
+    [BOOK_COVERS_STORAGE_KEY]: reading ? bookCoversByBookId : null,
+    [BOOK_CATEGORIES_STORAGE_KEY]: null,
+    [CUSTOM_CHECKIN_TASKS_STORAGE_KEY]: customCheckinTasks.length ? customCheckinTasks : null,
+    [CHAPTER_SCENARIOS_CACHE_KEY]: null,
+  };
+  if (reading) values[USER_INTERESTS_STORAGE_KEY] = { interests: userInterests, completed };
+  if (readerPrefs) values[READER_PREFS_STORAGE_KEY] = readerPrefs;
+
+  return {
+    values,
+    patch: {
+      readingProgressByBook, readingNotes, favoriteReplies, webnovelDirectoriesByBookId,
+      bookCoversByBookId, personalCoversByBookId, customCheckinTasks,
+      bookCategoriesByBookId: {}, chapterScenariosCache: {}, generatingChapterScenarios: false,
+      ...(reading ? { userInterests, hasCompletedInterestOnboarding: completed } : {}),
+      ...readerPrefs,
+    },
+  };
+}
+
+// 偏好存储不支持事务。先逐项写入并回读，再提交 SQLite 事务，任一步失败按相反顺序还原原值。
+async function importWithReadingPreferences(
+  snapshot: BackupSnapshot,
+  values: Record<string, unknown>
+): Promise<ImportBackupResult> {
   const storage = getPreferencesStorage();
-  await Promise.all([
-    Promise.resolve(storage.removeItem(READING_PROGRESS_STORAGE_KEY)).catch(
-      () => undefined
-    ),
-    Promise.resolve(storage.removeItem(WEBNOVEL_DIRECTORIES_STORAGE_KEY)).catch(
-      () => undefined
-    ),
-    Promise.resolve(storage.removeItem(READING_NOTES_STORAGE_KEY)).catch(
-      () => undefined
-    ),
-    Promise.resolve(storage.removeItem(FAVORITE_REPLIES_STORAGE_KEY)).catch(
-      () => undefined
-    ),
-    Promise.resolve(storage.removeItem(PERSONAL_COVERS_KEY)).catch(() => undefined),
-    Promise.resolve(storage.removeItem(BOOK_COVERS_STORAGE_KEY)).catch(
-      () => undefined
-    ),
-    Promise.resolve(storage.removeItem(BOOK_CATEGORIES_STORAGE_KEY)).catch(
-      () => undefined
-    ),
-    Promise.resolve(storage.removeItem(CUSTOM_CHECKIN_TASKS_STORAGE_KEY)).catch(
-      () => undefined
-    ),
-    Promise.resolve(storage.removeItem(CHAPTER_SCENARIOS_CACHE_KEY)).catch(
-      () => undefined
-    ),
-  ]);
+  const undo: [string, string | null][] = [];
+  const write = async (key: string, value: string | null) => {
+    if (value === null) await storage.removeItem(key);
+    else await storage.setItem(key, value);
+    if ((await storage.getItem(key)) !== value) throw new Error('阅读数据写入后校验失败。');
+  };
+
+  let committed = false;
+  try {
+    try {
+      for (const [key, value] of Object.entries(values)) {
+        const before = await storage.getItem(key);
+        const after = value === null ? null : JSON.stringify(value);
+        if (before === after) continue;
+        undo.push([key, before]);
+        await write(key, after);
+      }
+    } catch {
+      throw new Error('无法写入本机阅读数据，请检查存储空间后重试。');
+    }
+    const result = await getServices().settings.importAppBackup(snapshot);
+    committed = result.ok;
+    return result;
+  } finally {
+    if (!committed) {
+      let failed = false;
+      for (const [key, before] of undo.reverse()) {
+        try {
+          if ((await storage.getItem(key)) !== before) await write(key, before);
+        } catch {
+          failed = true;
+        }
+      }
+      if (failed) throw new Error('原有阅读数据未能完整还原，请保留备份并检查存储空间。');
+    }
+  }
 }
 
 function normalizeUserInterests(raw: unknown): UserInterestId[] {
@@ -2389,7 +2491,7 @@ async function writeStoredUserInterests(
   completed: boolean
 ): Promise<void> {
   try {
-    await getPreferencesStorage().setItem(
+    await writeReadingPreference(
       USER_INTERESTS_STORAGE_KEY,
       JSON.stringify({ interests: [...interests], completed })
     );
@@ -2413,7 +2515,7 @@ async function writeStoredBookCovers(
   covers: Record<string, string>
 ): Promise<void> {
   try {
-    await getPreferencesStorage().setItem(
+    await writeReadingPreference(
       BOOK_COVERS_STORAGE_KEY,
       JSON.stringify(covers)
     );
@@ -2454,7 +2556,7 @@ async function writeStoredBookCategories(
   categories: Record<string, string>
 ): Promise<void> {
   try {
-    await getPreferencesStorage().setItem(
+    await writeReadingPreference(
       BOOK_CATEGORIES_STORAGE_KEY,
       JSON.stringify(categories)
     );
@@ -2987,11 +3089,29 @@ function isCurrentBookSourceCatalogScope(
 
 let bookDownloadRunSeq = 0;
 let activeBookDownloadAbortController: AbortController | null = null;
-const webnovelContinuationsInFlight = new Set<string>();
+const webnovelContinuationsInFlight = new Map<string, AbortController>();
 const webnovelDirectoryLoadsInFlight = new Map<string, Promise<WebnovelDirectory | null>>();
 /** 阅读中静默预取下一章的内存缓存（不触碰 store 状态，避免阅读引擎中途重载闪烁） */
 const MAX_WEBNOVEL_PREFETCH_CACHE = 8;
 const webnovelPrefetchedChapters = new Map<string, Promise<MainlandNovelChapterBatchResult | null>>();
+
+function invalidateWebnovelRequests(bookId?: string) {
+  for (const [id, controller] of webnovelContinuationsInFlight) {
+    if (bookId && bookId !== id) continue;
+    webnovelContinuationsInFlight.delete(id);
+    controller.abort();
+  }
+  if (!bookId) {
+    webnovelDirectoryLoadsInFlight.clear();
+    webnovelPrefetchedChapters.clear();
+  } else {
+    webnovelDirectoryLoadsInFlight.delete(bookId);
+    for (const key of webnovelPrefetchedChapters.keys()) {
+      if (key.slice(0, key.lastIndexOf('#')) === bookId) webnovelPrefetchedChapters.delete(key);
+    }
+  }
+}
+
 let allKnowledgeItemsSnapshot: KnowledgeItem[] = [];
 let lastObservedWallDate: LocalDateString = resolveTodayLocalDate();
 let datePinnedByExplicitArg = false;
@@ -3385,6 +3505,8 @@ function createInitialDataState() {
     readerNightMode: false,
     showGrowthWidgets: true,
     voiceOrbStyle: DEFAULT_VOICE_ORB_STYLE,
+    uiTheme: DEFAULT_UI_THEME,
+    uiDensity: DEFAULT_UI_DENSITY,
     readerLineHeight: DEFAULT_READER_LINE_HEIGHT,
     readerFontFamily: DEFAULT_READER_FONT_FAMILY,
     readingNotes: [] as ReadingNoteItem[],
@@ -3400,6 +3522,7 @@ function createInitialDataState() {
       BookSourceCoversIndex | null
     >,
     privateBookCoverDataUris: {} as Record<string, string>,
+    appRuntimeVersion: null as string | null,
     autoCheckUpdates: true,
     ignoredUpdateVersion: null as string | null,
     lastUpdateCheckedAt: null as string | null,
@@ -3417,10 +3540,14 @@ function createInitialDataState() {
       | 'idle'
       | 'downloading'
       | 'downloaded'
+      | 'permission_required'
+      | 'installing'
       | 'error',
     updateDownloadProgress: null as ApkDownloadProgress | null,
     updateDownloadError: null as string | null,
     updateDownloadedFileName: null as string | null,
+    updateDownloadedFilePath: null as string | null,
+    updateChecksumVerified: false,
     knowledgeFilter: {} as KnowledgeListFilter,
     knowledgeQuery: '',
     selectedKnowledgeId: null as string | null,
@@ -3576,6 +3703,20 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       noteLocks++;
       try { return await run(...args); }
       finally { noteLocks--; }
+    };
+
+  // 从读取待删卡片开始，到刷新书架结束，不允许同一本书再发起续抓。
+  const deletingBooks = new Set<string>();
+  const withBookRemoval = (remove: AppStoreState['deleteBooksFromShelf']): AppStoreState['deleteBooksFromShelf'] =>
+    async (bookIds, options) => {
+      const ids = [...new Set(bookIds.map(id => id.trim()).filter(Boolean))];
+      if (noteLocks || ids.some(id => deletingBooks.has(id))) throw new Error('正在更新书库，请稍后重试。');
+      for (const id of ids) {
+        deletingBooks.add(id);
+        invalidateWebnovelRequests(id);
+      }
+      try { return await remove(ids, options); }
+      finally { for (const id of ids) deletingBooks.delete(id); }
     };
 
   const changeNotes = (edit: (notes: ReadingNoteItem[]) => ReadingNoteItem[]) => {
@@ -8580,6 +8721,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     toggleFavoriteReply(item) {
+      if (noteLocks) {
+        pushToast('正在更新书库，请稍后重试。', 'warning');
+        return false;
+      }
       const cleanedText = item.text.trim();
       if (!cleanedText) {
         return false;
@@ -8627,6 +8772,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         ...(item.cardId ? { cardId: item.cardId } : {}),
         ...(item.rawExcerpt ? { rawExcerpt: item.rawExcerpt } : {}),
       };
+      if (!BackupFavoriteReplyItemSchema.safeParse(nextItem).success) {
+        pushToast('这条回复的长度或格式超出收藏范围，未能收藏。', 'warning');
+        return false;
+      }
       let nextFavoritesToPersist: FavoriteReplyItem[] = [];
       set((state) => {
         const nextFavoriteReplies = [nextItem, ...state.favoriteReplies];
@@ -8653,6 +8802,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     removeFavoriteReply(id) {
+      if (noteLocks) return;
       const cleanId = id.trim();
       if (!cleanId) return;
       let nextFavoritesToPersist: FavoriteReplyItem[] = [];
@@ -8781,7 +8931,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     async saveBookReadingPosition(input) {
       const cleanBookId = input.bookId.trim();
       const cleanCardId = input.cardId.trim();
-      if (!cleanBookId || !cleanCardId) return;
+      if (!cleanBookId || !cleanCardId || noteLocks || deletingBooks.has(cleanBookId)) return;
 
       const cleanChapterTitle = input.chapterTitle.trim();
       const safeChapterIndex =
@@ -8868,7 +9018,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     async toggleBookCardBookmark(bookId, cardId) {
       const cleanBookId = bookId.trim();
       const cleanCardId = cardId.trim();
-      if (!cleanBookId || !cleanCardId) return false;
+      if (!cleanBookId || !cleanCardId || noteLocks || deletingBooks.has(cleanBookId)) return false;
 
       let nextBookmarked = false;
       let nextMapToPersist: Record<string, PersistedBookReadingProgress> = {};
@@ -8910,7 +9060,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     async markBookCardRead(bookId, cardId) {
       const cleanBookId = bookId.trim();
       const cleanCardId = cardId.trim();
-      if (!cleanBookId || !cleanCardId) return;
+      if (!cleanBookId || !cleanCardId || noteLocks || deletingBooks.has(cleanBookId)) return;
 
       let nextMapToPersist: Record<string, PersistedBookReadingProgress> = {};
       set((state) => {
@@ -8975,6 +9125,19 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     setVoiceOrbStyle(style) {
       return updateReaderPrefs({ voiceOrbStyle: VoiceOrbStylePreferenceSchema.parse(style) });
+    },
+
+    setUiTheme(theme) {
+      return updateReaderPrefs({ uiTheme: UiThemeModeSchema.parse(theme) });
+    },
+
+    toggleUiTheme() {
+      const next: UiThemeMode = get().uiTheme === 'obsidian' ? 'dawn' : 'obsidian';
+      return updateReaderPrefs({ uiTheme: next });
+    },
+
+    setUiDensity(density) {
+      return updateReaderPrefs({ uiDensity: UiDensityModeSchema.parse(density) });
     },
 
     setReaderLineHeight(preset) {
@@ -9207,7 +9370,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       else next[bookId] = coverUri;
       if (Object.keys(next).length > 2000) throw new Error('自选封面已达上限。');
       // Save before publishing the preview. A quota error must leave the old cover visible.
-      await getPreferencesStorage().setItem(PERSONAL_COVERS_KEY, JSON.stringify(next));
+      await writeReadingPreference(PERSONAL_COVERS_KEY, JSON.stringify(next));
       if (epoch !== datasetEpoch) throw new Error('书架已更新，请重新选择。');
       set(state => ({
         personalCoversByBookId: next,
@@ -9544,10 +9707,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       pushToast(updated.bookmarked ? '已加入收藏' : '已取消收藏', 'info');
     },
 
-    async deleteBooksFromShelf(bookIds, options) {
-      const cleanBookIds = Array.from(
-        new Set(bookIds.map((id) => id.trim()).filter((id) => id.length > 0))
-      );
+    deleteBooksFromShelf: withBookRemoval(async (cleanBookIds, options) => {
       if (cleanBookIds.length === 0) {
         return {
           bookIds: [],
@@ -9630,6 +9790,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       // 2. 一次性清理本机偏好存储中的阅读进度、封面映射与书源分类映射
       const curState = get();
       const nextProgress = { ...curState.readingProgressByBook };
+      const nextDirectories = { ...curState.webnovelDirectoriesByBookId };
+      let hadDirectory = false;
       let hadProgress = false;
       const nextBookCovers = { ...curState.bookCoversByBookId };
       let hadBookCover = false;
@@ -9639,6 +9801,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       let hadBookCategory = false;
 
       for (const id of cleanBookIds) {
+        if (Object.prototype.hasOwnProperty.call(nextDirectories, id)) {
+          delete nextDirectories[id];
+          hadDirectory = true;
+        }
         if (Object.prototype.hasOwnProperty.call(nextProgress, id)) {
           delete nextProgress[id];
           hadProgress = true;
@@ -9700,6 +9866,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
       set({
         readingProgressByBook: nextProgress,
+        webnovelDirectoriesByBookId: nextDirectories,
         bookCoversByBookId: nextBookCovers,
         personalCoversByBookId: nextPersonalCovers,
         bookCategoriesByBookId: nextBookCategories,
@@ -9723,12 +9890,13 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       });
 
       const persistTasks: Promise<unknown>[] = [];
+      if (hadDirectory) persistTasks.push(writeStoredWebnovelDirectories(nextDirectories));
       if (hadProgress) persistTasks.push(writeStoredReadingProgress(nextProgress));
       if (hadBookCover) persistTasks.push(writeStoredBookCovers(nextBookCovers));
       if (hadPersonalCover) {
         persistTasks.push(
           Promise.resolve(
-            getPreferencesStorage().setItem(
+            writeReadingPreference(
               PERSONAL_COVERS_KEY,
               JSON.stringify(nextPersonalCovers)
             )
@@ -9778,12 +9946,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
 
       return {
-        bookIds: cleanBookIds,
+        bookIds: [...cleanBookIds],
         deletedBookCount,
         deletedCardCount: deletedCardIds.length,
         deletedNoteCount,
       };
-    },
+    }),
 
     async deleteBookFromShelf(bookId, options) {
       const res = await get().deleteBooksFromShelf([bookId], options);
@@ -9961,6 +10129,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     async generateChapterScenarios(options) {
+      const generationEpoch = datasetEpoch;
       const state = get();
       const targetBookId =
         options?.bookId?.trim() ||
@@ -10043,6 +10212,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           signal: options?.signal,
         });
 
+        if (generationEpoch !== datasetEpoch) {
+          return { ok: false, scenarios: [], fromCache: false, message: '书库已更新，已忽略旧场景。' };
+        }
         if (res.scenarios.length > 0) {
           const picked = res.scenarios[0]!;
           const previousBatchIds = new Set(
@@ -10096,7 +10268,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         pushToast(`生成本章场景失败：${msg}`, 'warning');
         return { ok: false, scenarios: [], fromCache: false, message: msg };
       } finally {
-        set({ generatingChapterScenarios: false });
+        if (generationEpoch === datasetEpoch) set({ generatingChapterScenarios: false });
       }
     },
 
@@ -15604,9 +15776,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           (note) =>
             note.id.trim().length > 0 &&
             note.bookId.trim().length > 0 &&
-            note.cardId.trim().length > 0 &&
-            note.note.trim().length > 0 &&
-            validKnowledgeIds.has(note.cardId.trim())
+            note.note.trim().length > 0
         )
         .map((note) => ({
           id: note.id.trim(),
@@ -15614,7 +15784,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           bookTitle: note.bookTitle,
           chapterIndex: Math.max(0, Math.floor(note.chapterIndex)),
           chapterTitle: note.chapterTitle,
-          cardId: note.cardId.trim(),
+          cardId: validKnowledgeIds.has(note.cardId.trim()) ? note.cardId.trim() : '',
           passage: note.passage,
           note: note.note.trim(),
           createdAt: note.createdAt || new Date().toISOString(),
@@ -15638,6 +15808,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         state.readerNightMode !== false ||
         state.showGrowthWidgets !== true ||
         state.voiceOrbStyle !== DEFAULT_VOICE_ORB_STYLE ||
+        state.uiTheme !== DEFAULT_UI_THEME ||
+        state.uiDensity !== DEFAULT_UI_DENSITY ||
         state.readerLineHeight !== DEFAULT_READER_LINE_HEIGHT ||
         state.readerFontFamily !== DEFAULT_READER_FONT_FAMILY;
 
@@ -15649,8 +15821,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         state.userInterests
       );
 
+      const directories: Record<string, WebnovelDirectory> = {};
+      for (const [bookId, raw] of Object.entries(state.webnovelDirectoriesByBookId)) {
+        if (!validBookIds.has(bookId) || !supportsMainlandNovelContinuation(raw.sourceUrl)) continue;
+        const parsed = BackupWebnovelDirectorySchema.safeParse(sanitizeStoredWebnovelDirectory(raw));
+        if (parsed.success) directories[bookId] = parsed.data;
+      }
       const readingState: BackupReadingState = {
         readingProgressByBook,
+        ...(Object.keys(directories).length ? { webnovelDirectoriesByBookId: directories } : {}),
         readingNotes,
         favoriteReplies,
         ...(hasCustomizedReaderPrefs ? { readerPreferences: readerPrefsSnapshot(state) } : {}),
@@ -15685,7 +15864,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         clearLearningCache(getRuntime().platform),
         clearAllComicAssets(),
         Promise.resolve(clearVideoWatchHistory()),
-        Promise.resolve(clearComicWatchHistory()),
+        Promise.resolve().then(clearAllComicWatchData),
+        Promise.resolve().then(clearDramaFavorites),
         Promise.resolve(resetBookHistoryHiddenMap()),
         Promise.resolve(clearComicPageProgress()),
         Promise.resolve(clearNoteHighlightStyles()),
@@ -15737,8 +15917,20 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     async checkForAppUpdate(options) {
       const manual = options?.manual === true;
-      const currentVersion =
-        options?.currentVersionOverride?.trim() || getCurrentAppVersionSafe();
+      const isDesktop = isTauriDesktop();
+      let currentVersion =
+        options?.currentVersionOverride?.trim() ||
+        get().appRuntimeVersion ||
+        getCurrentAppVersionSafe();
+      if (!options?.currentVersionOverride?.trim() && isDesktop) {
+        const nativeVersion = await getDesktopAppVersion();
+        if (nativeVersion) {
+          currentVersion = nativeVersion;
+          if (get().appRuntimeVersion !== nativeVersion) {
+            set({ appRuntimeVersion: nativeVersion });
+          }
+        }
+      }
       const state = get();
 
       if (!manual && !state.autoCheckUpdates) {
@@ -15780,6 +15972,22 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         };
       }
 
+      // 若上次自动检查失败（如断网或 GitHub API 限流），5 分钟内切换窗口不重复请求以免加重限流
+      if (
+        !manual &&
+        lastSessionAutoErrorMs > 0 &&
+        Date.now() - lastSessionAutoErrorMs < AUTO_UPDATE_ERROR_COOLDOWN_MS &&
+        (state.updateCheckStatus === 'error' ||
+          state.updateCheckStatus === 'no_release')
+      ) {
+        return {
+          status: state.updateCheckStatus,
+          currentVersion,
+          checkedAt: state.lastUpdateCheckedAt ?? new Date().toISOString(),
+          message: state.updateErrorMessage ?? '请稍后重试。',
+        } as UpdateCheckResult;
+      }
+
       if (inFlightAppUpdateCheck) {
         return inFlightAppUpdateCheck;
       }
@@ -15794,10 +16002,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           const result = await checkForGitHubUpdate({
             currentVersion,
             fetchImpl: options?.fetchImpl,
+            desktopFallback: isDesktop ? checkDesktopUpdateFallback : undefined,
           });
           const latest = get();
           if (result.status === 'available') {
             lastSessionAutoCheckMs = Date.now();
+            lastSessionAutoErrorMs = 0;
             const shouldPrompt =
               manual ||
               (result.release.version !== latest.ignoredUpdateVersion &&
@@ -15819,6 +16029,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
           if (result.status === 'up_to_date') {
             lastSessionAutoCheckMs = Date.now();
+            lastSessionAutoErrorMs = 0;
             set({
               updateCheckStatus: 'up_to_date',
               updateRelease: result.release,
@@ -15837,6 +16048,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           }
 
           if (result.status === 'no_release') {
+            lastSessionAutoErrorMs = Date.now();
             set({
               updateCheckStatus: 'no_release',
               updateErrorMessage: result.message,
@@ -15853,6 +16065,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             return result;
           }
 
+          lastSessionAutoErrorMs = Date.now();
           set({
             updateCheckStatus: 'error',
             updateErrorMessage: result.message,
@@ -15918,12 +16131,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     async startUpdateDownload(options) {
       const release = get().updateRelease;
       if (!release) return;
-      const platform = options?.platformOverride ?? getRuntime().platform;
-      const apkAsset = release.apkAsset;
+      const targetPlatform: 'android' | 'desktop-windows' | 'web' | 'ios' =
+        options?.platformOverride ??
+        (isTauriDesktop() ? 'desktop-windows' : getRuntime().platform);
 
-      if (platform !== 'android' || !apkAsset) {
+      const { asset, isWindows } = getReleaseAssetForPlatform(release, targetPlatform);
+      if (!asset) {
         try {
-          await openExternalGitHubUrl(apkAsset?.downloadUrl ?? release.htmlUrl);
+          await openExternalGitHubUrl(release.htmlUrl);
         } catch {
           set({
             updateDownloadStatus: 'error',
@@ -15933,6 +16148,80 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         }
         return;
       }
+
+      if (isWindows) {
+        const winAsset = asset;
+        if (activeUpdateDownloadController) {
+          return;
+        }
+        const controller = new AbortController();
+        const runSeq = ++updateDownloadRunSeq;
+        activeUpdateDownloadController = controller;
+        set({
+          updateDownloadStatus: 'downloading',
+          updateDownloadProgress: {
+            bytesWritten: 0,
+            totalBytes: winAsset.sizeBytes > 0 ? winAsset.sizeBytes : -1,
+            percent: 0,
+          },
+          updateDownloadError: null,
+          updateDownloadedFileName: null,
+          updateDownloadedFilePath: null,
+          updateChecksumVerified: false,
+        });
+        try {
+          const result = await downloadDesktopWindowsInstaller({
+            asset: winAsset,
+            checksumAsset: release.checksumAsset,
+            onProgress: (progress) => {
+              if (runSeq !== updateDownloadRunSeq) return;
+              set({ updateDownloadProgress: progress });
+            },
+          });
+          if (runSeq !== updateDownloadRunSeq) return;
+          if (result.status === 'downloaded') {
+            set({
+              updateDownloadStatus: 'downloaded',
+              updateDownloadProgress: {
+                bytesWritten: result.installer.sizeBytes,
+                totalBytes: result.installer.sizeBytes,
+                percent: 100,
+              },
+              updateDownloadError: null,
+              updateDownloadedFileName: result.installer.fileName,
+              updateDownloadedFilePath: result.installer.filePath,
+              updateChecksumVerified: result.installer.checksumVerified,
+            });
+            pushToast(
+              result.installer.checksumVerified
+                ? '安装包已下载并通过 SHA-256 校验，点击即可安装升级'
+                : '安装包已下载完成，点击即可安装升级',
+              'success'
+            );
+            return;
+          }
+          if (result.status === 'cancelled') {
+            set({
+              updateDownloadStatus: 'idle',
+              updateDownloadProgress: null,
+              updateDownloadError: null,
+            });
+            return;
+          }
+          set({
+            updateDownloadStatus: 'error',
+            updateDownloadError: result.message,
+          });
+          pushToast(result.message, 'warning');
+        } finally {
+          if (activeUpdateDownloadController === controller) {
+            activeUpdateDownloadController = null;
+          }
+        }
+        return;
+      }
+
+      const apkAsset = asset;
 
       if (activeUpdateDownloadController) {
         return;
@@ -15950,6 +16239,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         },
         updateDownloadError: null,
         updateDownloadedFileName: null,
+        updateDownloadedFilePath: null,
+        updateChecksumVerified: false,
       });
 
       try {
@@ -15976,8 +16267,26 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             },
             updateDownloadError: null,
             updateDownloadedFileName: result.fileName,
+            updateDownloadedFilePath: result.fileUri,
+            updateChecksumVerified: result.checksumVerified === true,
           });
           pushToast('安装包已下载，正在打开系统安装器', 'success');
+          return;
+        }
+
+        if (result.status === 'permission_required') {
+          set({
+            updateDownloadStatus: 'permission_required',
+            updateDownloadProgress: {
+              bytesWritten: apkAsset.sizeBytes,
+              totalBytes: apkAsset.sizeBytes,
+              percent: 100,
+            },
+            updateDownloadError: result.message,
+            updateDownloadedFileName: result.fileName,
+            updateDownloadedFilePath: result.fileUri,
+          });
+          pushToast('请先允许晴语安装未知应用，返回后点“直接安装”', 'warning');
           return;
         }
 
@@ -15986,6 +16295,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             updateDownloadStatus: 'error',
             updateDownloadError: result.message,
             updateDownloadedFileName: result.fileName,
+            updateDownloadedFilePath: result.fileUri,
           });
           pushToast('安装包已下载，请改用浏览器下载或允许安装未知应用', 'warning');
           return;
@@ -16012,12 +16322,82 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
     },
 
+    async reopenDownloadedUpdate() {
+      const { updateDownloadedFileName, updateDownloadedFilePath } = get();
+      if (!updateDownloadedFileName) return;
+
+      if (isTauriDesktop()) {
+        set({ updateDownloadStatus: 'installing', updateDownloadError: null });
+        try {
+          await launchDesktopWindowsInstaller(updateDownloadedFileName, true);
+        } catch (error) {
+          const msg =
+            error instanceof Error
+              ? error.message
+              : '启动安装程序失败，请点击打开文件夹手动运行。';
+          set({
+            updateDownloadStatus: 'downloaded',
+            updateDownloadError: msg,
+          });
+          pushToast(msg, 'warning');
+        }
+        return;
+      }
+
+      if (!updateDownloadedFilePath) return;
+      const result = await reopenCachedAndroidApk(
+        updateDownloadedFilePath,
+        updateDownloadedFileName
+      );
+      if (result.status === 'opened') {
+        set({
+          updateDownloadStatus: 'downloaded',
+          updateDownloadError: null,
+        });
+        pushToast('正在打开系统安装器', 'success');
+      } else if (result.status === 'permission_required') {
+        set({
+          updateDownloadStatus: 'permission_required',
+          updateDownloadError: result.message,
+        });
+        pushToast('请先允许晴语安装未知应用', 'warning');
+      } else {
+        set({
+          updateDownloadStatus: 'error',
+          updateDownloadError:
+            result.status === 'downloaded_open_failed' || result.status === 'error'
+              ? result.message
+              : '未能打开系统安装器。',
+        });
+      }
+    },
+
+    openInstallPermissionSettings() {
+      const opened = openAndroidInstallPermissionSettings();
+      if (!opened) {
+        pushToast('未能自动打开系统设置，请手动到应用详情中开启“安装未知应用”', 'warning');
+      }
+    },
+
+    async revealDownloadedUpdate() {
+      const { updateDownloadedFileName } = get();
+      if (!updateDownloadedFileName || !isTauriDesktop()) return;
+      try {
+        await revealDesktopDownloadedFile(updateDownloadedFileName);
+      } catch {
+        pushToast('未能打开安装包所在文件夹', 'warning');
+      }
+    },
+
     cancelUpdateDownload() {
       updateDownloadRunSeq += 1;
       if (activeUpdateDownloadController) {
         const ctrl = activeUpdateDownloadController;
         activeUpdateDownloadController = null;
         ctrl.abort();
+      }
+      if (isTauriDesktop()) {
+        void cancelDesktopWindowsDownload();
       }
       set({
         updateDownloadStatus: 'idle',
@@ -16027,6 +16407,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     importBackup: withoutNoteEdits(async (rawJsonOrSnapshot: string | BackupSnapshot): Promise<ImportBackupResult> => {
+      if (noteLocks > 1 || deletingBooks.size) {
+        const message = '正在更新书库，请稍后重试。';
+        pushToast(message, 'error');
+        return { ok: false, message, issues: [message] };
+      }
       // 1. 预览与正式恢复统一调用 `validateBackupPayload`（`parseAndValidateBackup`）执行 1:1 事件-流水强校验
       const validation = validateBackupPayload(rawJsonOrSnapshot);
 
@@ -16043,6 +16428,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       // 2. 校验通过、执行恢复写入之前：立刻递增数据集纪元、失效全部迟到档案读取与模式切换、中止所有在途军师/陪练/语音建连请求
       const runtime = getRuntime();
       datasetEpoch += 1;
+      invalidateWebnovelRequests();
       runtime.services.coach.clearTextConsent?.();
       careLoadSeq += 1;
       careNotesLoadSeq += 1;
@@ -16113,7 +16499,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         // ignore
       }
       voicePersistQueue = Promise.resolve();
-      await noteWrites;
+      await Promise.all([noteWrites, readerPrefsWrites, ...pendingReadingWrites.values()]);
       allKnowledgeItemsSnapshot = [];
 
       set({
@@ -16128,15 +16514,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         continueLearning: null,
         libraryStats: { ...EMPTY_LIBRARY_STATS },
         lastStudiedCardId: null,
-        readingProgressByBook: {},
-        webnovelDirectoriesByBookId: {},
-        readingNotes: [],
-        favoriteReplies: [],
-        customCheckinTasks: [],
+        generatingChapterScenarios: false,
         pendingPracticePassage: null,
         activePracticePassage: null,
-        bookCoversByBookId: {},
-        personalCoversByBookId: {},
         privateBookCoverDataUris: {},
         activeVoiceSessionId: null,
         interruptedVoiceSession: null,
@@ -16203,149 +16583,24 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         bookSourceCatalogStatusById: {},
       });
 
-      // 3. 执行原子备份写入；无论成功或失败均确保内存态与当前数据库 100% 一致，绝不混用两套状态
+      // 3. 阅读数据与数据库共同恢复，失败后从保留的数据集重新加载。
       try {
-        const res = await getServices().settings.importAppBackup(
-          validation.snapshot
-        );
+        const { values, patch } = prepareReadingRestore(validation.snapshot.readingState, get());
+        const res = await importWithReadingPreferences(validation.snapshot, values);
         if (!res.ok) {
-          await get()
-            .refreshAll()
-            .catch(() => undefined);
-          set({ careNotesByProfile: {}, selectedCareProfileId: null });
+          await get().refreshAll().catch(() => undefined);
           pushToast(res.message, 'error');
           return res;
         }
+        set(patch);
         await rememberDialogue(getPreferencesStorage(), null, '', []);
-        if (res.hasReadingState && res.readingState) {
-          const restoredProgress = normalizeRestoredReadingProgress(
-            res.readingState.readingProgressByBook
-          );
-          const restoredNotes = normalizeRestoredReadingNotes(
-            res.readingState.readingNotes
-          );
-          const restoredFavorites = normalizeRestoredFavoriteReplies(
-            res.readingState.favoriteReplies
-          );
-          const restoredUserInterests = normalizeUserInterests(
-            res.readingState.userInterests ?? []
-          );
-          const restoredBookCovers = normalizeBookCoversMap(
-            res.readingState.bookCoversByBookId ?? {}
-          );
-          const restoredPersonal = normalizeBookCoversMap(res.readingState.personalCoversByBookId ?? {}, true);
-          let coversSaved = true;
-          try {
-            await getPreferencesStorage().setItem(PERSONAL_COVERS_KEY, JSON.stringify(restoredPersonal));
-          } catch {
-            coversSaved = false;
-            await Promise.resolve().then(() => getPreferencesStorage().removeItem(PERSONAL_COVERS_KEY)).catch(() => undefined);
-          }
-          const restoredCustomTasks = Array.isArray(res.readingState.customCheckinTasks)
-            ? res.readingState.customCheckinTasks.slice(0, MAX_CUSTOM_CHECKIN_TASKS)
-            : [];
-          const restoredCompletedOnboarding =
-            restoredUserInterests.length > 0 ||
-            get().hasCompletedInterestOnboarding;
-
-          await Promise.all([
-            writeStoredReadingProgress(restoredProgress),
-            writeStoredReadingNotes(restoredNotes),
-            writeStoredFavoriteReplies(restoredFavorites),
-            writeStoredUserInterests(
-              restoredUserInterests,
-              restoredCompletedOnboarding
-            ),
-            writeStoredBookCovers(restoredBookCovers),
-            writeStoredBookCategories({}),
-            restoredCustomTasks.length > 0
-              ? writeStoredCustomCheckinTasks(restoredCustomTasks)
-              : Promise.resolve(
-                  getPreferencesStorage().removeItem(CUSTOM_CHECKIN_TASKS_STORAGE_KEY)
-                ).catch(() => undefined),
-          ]);
-
-          const restoredPrefs = res.readingState.readerPreferences;
-          let restoredPrefsPatch: Partial<StoredReaderPreferences> = {};
-          if (restoredPrefs) {
-            await readerPrefsWrites;
-            const curPrefs = get();
-            const fullPrefs: StoredReaderPreferences = {
-              readerFontSize: clampReaderFontSize(restoredPrefs.readerFontSize),
-              readerNightMode: restoredPrefs.readerNightMode === true,
-              showGrowthWidgets: restoredPrefs.showGrowthWidgets !== false,
-              voiceOrbStyle: restoredPrefs.voiceOrbStyle ?? curPrefs.voiceOrbStyle,
-              readerLineHeight:
-                restoredPrefs.readerLineHeight !== undefined
-                  ? normalizeReaderLineHeight(restoredPrefs.readerLineHeight)
-                  : curPrefs.readerLineHeight,
-              readerFontFamily:
-                restoredPrefs.readerFontFamily !== undefined
-                  ? normalizeReaderFontFamily(restoredPrefs.readerFontFamily)
-                  : curPrefs.readerFontFamily,
-            };
-            await writeStoredReaderPrefs(fullPrefs);
-            restoredPrefsPatch = fullPrefs;
-          }
-
-          set({
-            readingProgressByBook: restoredProgress,
-            readingNotes: restoredNotes,
-            favoriteReplies: restoredFavorites,
-            userInterests: restoredUserInterests,
-            hasCompletedInterestOnboarding: restoredCompletedOnboarding,
-            bookCoversByBookId: restoredBookCovers,
-            personalCoversByBookId: restoredPersonal,
-            bookCategoriesByBookId: {},
-            customCheckinTasks: restoredCustomTasks,
-            ...restoredPrefsPatch,
-            pendingPracticePassage: null,
-            activePracticePassage: null,
-            viewingHistoryVoiceSession: null,
-            lastFinishedVoiceSession: null,
-            lastStudiedCardId: null,
-          });
-          await get().refreshAll();
-          set({
-            careNotesByProfile: {},
-            selectedCareProfileId: null,
-            viewingHistoryVoiceSession: null,
-          });
-          pushToast(
-            coversSaved ? '已恢复备份中的学习和阅读记录' : '学习记录已恢复，自选书封未能写入。请保留备份并检查空间。',
-            coversSaved ? 'success' : 'warning'
-          );
-          return res;
-        }
-
-        // 旧版 v1/v2/v3 备份不含 readingState：彻底清空旧数据集在 KeyValueStorage 里的阅读进度、读书笔记与收藏夹残留，杜绝跨数据集幽灵串台
-        await clearDatasetScopedPreferencesStorage();
-        set({
-          readingProgressByBook: {},
-          webnovelDirectoriesByBookId: {},
-          readingNotes: [],
-          favoriteReplies: [],
-          bookCoversByBookId: {},
-          personalCoversByBookId: {},
-        privateBookCoverDataUris: {},
-          pendingPracticePassage: null,
-          activePracticePassage: null,
-          viewingHistoryVoiceSession: null,
-          lastFinishedVoiceSession: null,
-          lastStudiedCardId: null,
-          chapterScenariosCache: {},
-          generatingChapterScenarios: false,
-        });
         await get().refreshAll();
-        set({
-          careNotesByProfile: {},
-          selectedCareProfileId: null,
-          viewingHistoryVoiceSession: null,
-        });
-        pushToast(
-          '旧版备份不含阅读进度/书签/笔记/收藏，11 项成长记录已恢复',
-          'warning'
-        );
+        set({ careNotesByProfile: {}, selectedCareProfileId: null, viewingHistoryVoiceSession: null });
+        if (res.hasReadingState) {
+          pushToast('已恢复备份中的学习和阅读记录', 'success');
+        } else {
+          pushToast('旧版备份不含阅读进度/书签/笔记/收藏，11 项成长记录已恢复', 'warning');
+        }
         return res;
       } catch (err) {
         const msg = extractErrorMessage(err);
@@ -17146,6 +17401,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     async importBookFromBookSource(input) {
+      const importEpoch = datasetEpoch;
       const cleanSourceId = input.sourceId.trim();
       const { book } = input;
 
@@ -17397,6 +17653,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           resolvedCoverUri = null;
         }
 
+        if (importEpoch !== datasetEpoch || deletingBooks.has(canonicalBookId)) {
+          return { ok: false, message: '书库已更新，已取消本次导入。' };
+        }
         const committed = await get().commitDocumentImport({
           sourceGroupId: preview.sourceGroupId,
           bookId: canonicalBookId,
@@ -17436,7 +17695,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           await writeStoredBookCategories(nextCategories);
         }
         const persistPrefetchedDirectory = async (fetched: MainlandNovelFullDirectory | null) => {
-          if (!fetched) return;
+          if (!fetched || importEpoch !== datasetEpoch || deletingBooks.has(finalBookId)) return;
+          const firstCardId = committed.createdItems[0]?.id;
+          const current = get().getBookById(finalBookId);
+          if (!firstCardId || !current?.chapters.some(ch => ch.cards.some(c => c.id === firstCardId))) return;
           const storedDirectory = toStoredWebnovelDirectory(fetched);
           const nextDirectories = {
             ...get().webnovelDirectoriesByBookId,
@@ -17517,7 +17779,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     async loadWebnovelDirectoryForBook(bookId) {
       const cleanId = bookId.trim();
-      if (!cleanId) return null;
+      if (!cleanId || deletingBooks.has(cleanId) || noteLocks) return null;
       const existing = get().webnovelDirectoriesByBookId[cleanId];
       if (existing) return existing;
       const inFlight = webnovelDirectoryLoadsInFlight.get(cleanId);
@@ -17540,9 +17802,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
       if (!sourceUrl) return null;
 
-      const task = (async () => {
-        const fetched = await prefetchMainlandNovelDirectory(sourceUrl);
-        if (!fetched) return null;
+      const task: Promise<WebnovelDirectory | null> = prefetchMainlandNovelDirectory(sourceUrl).then(async (fetched) => {
+        if (!fetched || webnovelDirectoryLoadsInFlight.get(cleanId) !== task) return null;
         const stored = toStoredWebnovelDirectory(fetched);
         const nextDirectories = {
           ...get().webnovelDirectoriesByBookId,
@@ -17551,10 +17812,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         set({ webnovelDirectoriesByBookId: nextDirectories });
         await writeStoredWebnovelDirectories(nextDirectories);
         return stored;
-      })()
+      })
         .catch(() => null)
         .finally(() => {
-          webnovelDirectoryLoadsInFlight.delete(cleanId);
+          if (webnovelDirectoryLoadsInFlight.get(cleanId) === task) webnovelDirectoryLoadsInFlight.delete(cleanId);
         });
       webnovelDirectoryLoadsInFlight.set(cleanId, task);
       return task;
@@ -17563,7 +17824,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     prefetchWebnovelChapter(bookId, targetChapterIndex) {
       const cleanId = bookId.trim();
       const target = Math.floor(targetChapterIndex);
-      if (!cleanId || !Number.isFinite(target) || target < 1) return;
+      if (!cleanId || deletingBooks.has(cleanId) || noteLocks || !Number.isFinite(target) || target < 1) return;
       const book = get().getBookById(cleanId);
       const directory = get().webnovelDirectoriesByBookId[cleanId] ?? null;
       if (!book || !directory || target > directory.totalChapters) return;
@@ -17586,7 +17847,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         knownDirectory: directory,
         fetchImpl: getDefaultBookSourceFetch(),
       }).catch(() => {
-        webnovelPrefetchedChapters.delete(cacheKey);
+        if (webnovelPrefetchedChapters.get(cacheKey) === task) webnovelPrefetchedChapters.delete(cacheKey);
         return null;
       });
       webnovelPrefetchedChapters.set(cacheKey, task);
@@ -17594,7 +17855,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     async loadMoreWebnovelChapters(bookId, options) {
       const book = get().getBookById(bookId);
-      if (!book || book.chapters.length === 0) {
+      if (!book || book.chapters.length === 0 || deletingBooks.has(book.id) || noteLocks) {
         return {
           ok: false,
           addedChapters: 0,
@@ -17733,7 +17994,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         chapterCount = blockSize;
       }
 
-      webnovelContinuationsInFlight.add(book.id);
+      const controller = new AbortController();
+      const epoch = datasetEpoch;
+      webnovelContinuationsInFlight.set(book.id, controller);
+      const ensureCurrent = () => {
+        if (epoch !== datasetEpoch || controller.signal.aborted ||
+            webnovelContinuationsInFlight.get(book.id) !== controller) {
+          throw new Error('书库已更新，已取消本次加载。');
+        }
+      };
       try {
         const prefetchKey = directory && chapterCount === 1 ? `${book.id}#${startChapterIndex + 1}` : null;
         let batch: MainlandNovelChapterBatchResult | null = null;
@@ -17741,31 +18010,45 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           const cachedPromise = webnovelPrefetchedChapters.get(prefetchKey)!;
           webnovelPrefetchedChapters.delete(prefetchKey);
           batch = await cachedPromise;
+          ensureCurrent();
         }
         if (!batch) {
           batch = await downloadMainlandNovelChapterBatch({
             url: sourceUrl,
             startChapterIndex,
             chapterCount,
+            signal: controller.signal,
             ...(directory ? { knownDirectory: directory } : {}),
             fetchImpl: getDefaultBookSourceFetch(),
           });
         }
 
+        ensureCurrent();
         const nowIso = new Date().toISOString();
-        const cleanedPrevLastCard: KnowledgeItem = prevLastCard.rawSourceText
-          ? KnowledgeItemSchema.parse({
-              ...prevLastCard,
-              rawSourceText: stripMainlandNovelTrailer(prevLastCard.rawSourceText),
-              updatedAt: nowIso,
-            })
-          : prevLastCard;
+        const persistChapters = async (items: KnowledgeItem[]) => {
+          await getRuntime().repository.runInTransaction(async (tx) => {
+            const current = await tx.knowledgeRepo.getItem(prevLastCard.id);
+            ensureCurrent();
+            if (!current || current.bookId !== prevLastCard.bookId ||
+                current.rawSourceText !== prevLastCard.rawSourceText) {
+              throw new Error('书籍内容已更新，请重新打开后再加载。');
+            }
+            // 等待下载期间可能已有收藏、批注等更新，仅从最新卡片中移除续读尾注。
+            const cleaned = current.rawSourceText && stripMainlandNovelTrailer(current.rawSourceText);
+            const changes = items.map(item => ({ ...item, localOnly: current.localOnly }));
+            if (cleaned !== current.rawSourceText) {
+              changes.unshift(KnowledgeItemSchema.parse({ ...current, rawSourceText: cleaned, updatedAt: nowIso }));
+            }
+            if (changes.length) await tx.knowledgeRepo.upsertItems(changes);
+            ensureCurrent();
+          });
+          ensureCurrent();
+          await refreshKnowledge();
+          ensureCurrent();
+        };
 
         if (batch.chapters.length === 0) {
-          if (cleanedPrevLastCard !== prevLastCard) {
-            await getRuntime().repository.knowledgeRepo.upsertItem(cleanedPrevLastCard);
-            await refreshKnowledge();
-          }
+          await persistChapters([]);
           const hasMore = directory
             ? directoryLoadedBefore < directory.totalChapters
             : false;
@@ -17940,11 +18223,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           };
         }
 
-        await getRuntime().repository.knowledgeRepo.upsertItems([
-          cleanedPrevLastCard,
-          ...newItems,
-        ]);
-        await refreshKnowledge();
+        await persistChapters(newItems);
 
         if (directory) {
           const addedChapters = addedChapterIndexes.size;
@@ -17976,7 +18255,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           message: sanitizeBookSourceErrorMessage(extractErrorMessage(err)),
         };
       } finally {
-        webnovelContinuationsInFlight.delete(book.id);
+        if (webnovelContinuationsInFlight.get(book.id) === controller) webnovelContinuationsInFlight.delete(book.id);
       }
     },
 
@@ -19528,9 +19807,8 @@ export function resetAppStoreForTests(): void {
   bookSourceCatalogLoadSeq += 1;
   bookSourceCatalogRequests.clear();
   bookDownloadRunSeq += 1;
-  webnovelContinuationsInFlight.clear();
-  webnovelDirectoryLoadsInFlight.clear();
-  webnovelPrefetchedChapters.clear();
+  invalidateWebnovelRequests();
+  pendingReadingWrites.clear();
   allKnowledgeItemsSnapshot = [];
   lastObservedWallDate = resolveTodayLocalDate();
   datePinnedByExplicitArg = false;
@@ -19576,6 +19854,7 @@ export function resetAppStoreForTests(): void {
   voiceCaptureEnabledForSession = false;
   inFlightAppUpdateCheck = null;
   lastSessionAutoCheckMs = 0;
+  lastSessionAutoErrorMs = 0;
   updateDownloadRunSeq += 1;
   if (activeUpdateDownloadController) {
     activeUpdateDownloadController.abort();

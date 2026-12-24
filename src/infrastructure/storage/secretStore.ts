@@ -95,6 +95,7 @@ export interface NativeSecureSecretStoreOptions {
  * 所有异常提示均脱敏，绝不将 API Key 明文输出到错误或日志中。
  */
 export class NativeSecureSecretStore implements SecretStore {
+  readonly storageKind = 'device';
   private readonly driver: ExpoSecureStoreLike;
   private readonly keychainService: string;
   private readonly trackedEndpointIds = new Set<string>();
@@ -174,6 +175,7 @@ export class NativeSecureSecretStore implements SecretStore {
 // ---------------------------------------------------------------------------
 
 export class MemorySecretStore implements SecretStore {
+  readonly storageKind = 'memory';
   private readonly secrets = new Map<string, string>();
 
   async getApiKey(endpointId: string): Promise<string | null> {
@@ -214,7 +216,10 @@ function isLocalhostBrowserOrigin(): boolean {
   }
 }
 
-function getWebSecretBackend(): Storage | null {
+function getWebSecretBackend(): {
+  storage: Storage;
+  storageKind: 'localStorage' | 'sessionStorage';
+} | null {
   try {
     if (typeof globalThis === 'undefined' || typeof (globalThis as { window?: unknown }).window === 'undefined') {
       return null;
@@ -223,10 +228,10 @@ function getWebSecretBackend(): Storage | null {
     // 本机开发预览（localhost）写入 localStorage，刷新或重开标签页均无需重复粘贴；
     // 非本机 Web 站点仅写入 sessionStorage（刷新保留，关闭标签页自动清除）。
     if (isLocalhostBrowserOrigin() && g.localStorage) {
-      return g.localStorage;
+      return { storage: g.localStorage, storageKind: 'localStorage' };
     }
     if (g.sessionStorage) {
-      return g.sessionStorage;
+      return { storage: g.sessionStorage, storageKind: 'sessionStorage' };
     }
     return null;
   } catch {
@@ -241,13 +246,19 @@ function getWebSecretBackend(): Storage | null {
  * - 隐私模式或受限环境自动降级为内存 Map。
  */
 export class WebSessionSecretStore implements SecretStore {
+  readonly storageKind: 'localStorage' | 'sessionStorage' | 'memory';
   private readonly fallback = new Map<string, string>();
   private readonly storage: Storage | null;
   private readonly storageKey: string;
 
-  constructor(options?: { storage?: Storage | null; storageKey?: string }) {
-    this.storage =
-      options?.storage !== undefined ? options.storage : getWebSecretBackend();
+  constructor(options?: {
+    storage?: Storage | null;
+    storageKey?: string;
+    storageKind?: 'localStorage' | 'sessionStorage';
+  }) {
+    const backend = options?.storage !== undefined ? options : getWebSecretBackend();
+    this.storage = backend?.storage ?? null;
+    this.storageKind = this.storage ? backend?.storageKind ?? 'sessionStorage' : 'memory';
     this.storageKey = options?.storageKey ?? WEB_SECRETS_STORAGE_KEY;
   }
 
@@ -331,6 +342,7 @@ export class WebSessionSecretStore implements SecretStore {
  * API Key 绝不写入 localStorage / sessionStorage / IndexedDB / 日志。
  */
 export class TauriKeyringSecretStore implements SecretStore {
+  readonly storageKind = 'windows';
   async getApiKey(endpointId: string): Promise<string | null> {
     const cleanId = assertValidEndpointId(endpointId);
     const val = await invokeDesktop<string | null>('secret_get', {
@@ -368,7 +380,7 @@ export function createWebDefaultSecretStore(): SecretStore {
     return new TauriKeyringSecretStore();
   }
   const backend = getWebSecretBackend();
-  return backend ? new WebSessionSecretStore({ storage: backend }) : new MemorySecretStore();
+  return backend ? new WebSessionSecretStore(backend) : new MemorySecretStore();
 }
 
 // ---------------------------------------------------------------------------

@@ -24,6 +24,7 @@ import {
   useResponsiveLayout,
 } from '../src/components';
 import { useAppStore } from '../src/state/useAppStore';
+import { useAppTheme } from '../src/components/useAppTheme';
 import { DesktopFloatingTitlebar } from '../src/components/DesktopWindowControls';
 import { isRealtimeVoiceTransport } from '../src/domain/types';
 import { isTauriDesktop } from '../src/platform/desktopRuntime';
@@ -62,14 +63,15 @@ function formatStatusClock(date: Date = new Date()): string {
 function useDarkReadingSurface(): boolean {
   const pathname = usePathname();
   const night = useAppStore(s => s.readerNightMode);
-  return night && pathname.startsWith('/book/');
+  const uiTheme = useAppStore(s => s.uiTheme);
+  return uiTheme === 'obsidian' || (night && pathname.startsWith('/book/'));
 }
 
 function AppStatusBar() {
   return <StatusBar style={useDarkReadingSurface() ? 'light' : 'dark'} />;
 }
 
-function DesktopTitlebarOverlay(): React.JSX.Element | null {
+function DesktopTitlebar(): React.JSX.Element | null {
   const pathname = usePathname();
   const { isWide } = useResponsiveLayout();
   const isDarkReading = useDarkReadingSurface();
@@ -91,7 +93,8 @@ function DesktopTitlebarOverlay(): React.JSX.Element | null {
     pathname.startsWith('/(tabs)');
   // 主 Tab 宽屏态已把窗口按钮融进顶部导航栏 WideTopHeader，无需重复叠层
   if (isMainTabRoute && isWide && !inCall) return null;
-  return <DesktopFloatingTitlebar dark={isDarkReading} />;
+  // 阅读器和通话使用全屏布局。其它二级页面的内容从窗口按钮下方开始。
+  return <DesktopFloatingTitlebar dark={isDarkReading} overlay={inCall || pathname.startsWith('/book/')} />;
 }
 
 function WebPhoneStatusBar(): React.JSX.Element {
@@ -175,6 +178,7 @@ function GlobalToastHost(): React.JSX.Element {
 }
 
 export default function RootLayout(): React.JSX.Element {
+  const { palette } = useAppTheme();
   const bootstrap = useAppStore((s) => s.bootstrap);
   const initialized = useAppStore((s) => s.initialized);
   const refreshDateIfNeeded = useAppStore((s) => s.refreshDateIfNeeded);
@@ -211,10 +215,16 @@ export default function RootLayout(): React.JSX.Element {
           g.document.visibilityState === 'visible'
         ) {
           void refreshDateIfNeeded();
+          if (initialized && !(typeof process !== 'undefined' && process.env?.VITEST)) {
+            void useAppStore.getState().checkForAppUpdate({ manual: false });
+          }
         }
       };
       const handleFocus = () => {
         void refreshDateIfNeeded();
+        if (initialized && !(typeof process !== 'undefined' && process.env?.VITEST)) {
+          void useAppStore.getState().checkForAppUpdate({ manual: false });
+        }
       };
 
       g.document?.addEventListener('visibilitychange', handleVisibilityChange);
@@ -232,13 +242,16 @@ export default function RootLayout(): React.JSX.Element {
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
         void refreshDateIfNeeded();
+        if (initialized && !(typeof process !== 'undefined' && process.env?.VITEST)) {
+          void useAppStore.getState().checkForAppUpdate({ manual: false });
+        }
       }
     });
 
     return () => {
       subscription.remove();
     };
-  }, [refreshDateIfNeeded]);
+  }, [initialized, refreshDateIfNeeded]);
 
   // 自动对齐下一个本地午夜（00:00:01 缓冲），即使用户始终停留在前台也能跨日刷新今日打卡与连续记录
   useEffect(() => {
@@ -266,12 +279,19 @@ export default function RootLayout(): React.JSX.Element {
   }, [refreshDateIfNeeded]);
 
   const appContent = (
-    <View style={[styles.root, useFramedWebMobile && styles.webPhoneScreen]}>
+    <View
+      style={[
+        styles.root,
+        { backgroundColor: palette.canvas },
+        useFramedWebMobile && styles.webPhoneScreen,
+      ]}
+    >
       <AppStatusBar />
+      <DesktopTitlebar />
       <Stack
         screenOptions={{
           headerShown: false,
-          contentStyle: { backgroundColor: '#FAF8F4' },
+          contentStyle: { backgroundColor: palette.canvas },
         }}
       >
         <Stack.Screen name="index" />
@@ -288,7 +308,6 @@ export default function RootLayout(): React.JSX.Element {
         <Stack.Screen name="speech-settings" />
       </Stack>
       {useFramedWebMobile ? <WebPhoneStatusBar /> : null}
-      <DesktopTitlebarOverlay />
       <GlobalToastHost />
       <AppUpdateModal />
     </View>

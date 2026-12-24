@@ -36,7 +36,7 @@ export interface ToggleComicFollowInput {
 }
 
 const STORAGE_KEY = 'lumitalk.comic.watchHistory.v1';
-const MAX_WATCH_RECORDS = 80;
+const MAX_UNFOLLOWED_WATCH_RECORDS = 80;
 
 const VALID_PROTOCOLS = new Set<BookSourceProtocol>(BOOK_SOURCE_PROTOCOLS);
 
@@ -131,9 +131,17 @@ function sortAndTrim(records: ComicWatchRecord[]): ComicWatchRecord[] {
       deduped.set(record.key, record);
     }
   }
+  // 继续兼容 v1 的合并记录，只有未追漫的阅读历史参与淘汰。
+  let historyCount = 0;
   return Array.from(deduped.values())
     .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, MAX_WATCH_RECORDS);
+    .filter((record) => {
+      if (record.followed) return true;
+      if (!record.chapterId && !record.chapterTitle && !record.chapterIndex &&
+          !record.pageIndex && !record.totalPages) return false;
+      historyCount += 1;
+      return historyCount <= MAX_UNFOLLOWED_WATCH_RECORDS;
+    });
 }
 
 function readRecords(): ComicWatchRecord[] {
@@ -281,20 +289,30 @@ export function isComicFollowed(sourceId: string, bookId: string): boolean {
   return rec?.followed === true;
 }
 
+function clearProgress(key?: string): void {
+  const retained: ComicWatchRecord[] = [];
+  for (const record of readRecords()) {
+    if (key !== undefined && record.key !== key) {
+      retained.push(record);
+    } else if (record.followed) {
+      retained.push({
+        ...record, chapterId: '', chapterTitle: '', chapterIndex: 0, pageIndex: 0, totalPages: 0,
+      });
+    }
+  }
+  persistRecords(retained);
+}
+
 export function removeComicWatchRecord(sourceId: string, bookId: string): void {
-  const key = makeWatchKey(sourceId, bookId);
-  const next = readRecords().filter((item) => item.key !== key);
-  persistRecords(next);
+  clearProgress(makeWatchKey(sourceId, bookId));
 }
 
 export function clearComicWatchHistory(): void {
+  clearProgress();
+}
+
+/** 仅用于清除学习数据，同时移除阅读历史和追漫。 */
+export function clearAllComicWatchData(): void {
   memoryStore.clear();
-  const storage = getWatchStorage();
-  if (storage) {
-    try {
-      storage.removeItem(STORAGE_KEY);
-    } catch {
-      // Ignore storage errors.
-    }
-  }
+  getWatchStorage()?.removeItem(STORAGE_KEY);
 }

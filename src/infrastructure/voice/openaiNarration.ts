@@ -6,7 +6,7 @@ import {
 } from '../../domain/serviceAddress';
 import { OPENAI_REALTIME_PROVIDER_ID, OPENAI_REALTIME_TRANSPORT, resolveOpenAIRealtimeVoiceId } from '../../domain/types';
 import type { EndpointConfigStore, SecretStore } from '../../ports/secretStore';
-import { NarrationError, NARRATION_PRIVATE } from './googleNarration';
+import { NarrationError, NARRATION_PRIVATE, STREAM_COLLECT_MAX_BYTES } from './googleNarration';
 import {
   connectOpenAIRealtime,
   type OpenAIRealtimeConnection,
@@ -16,7 +16,6 @@ import {
 import {
   bytesToBase64,
   concatPcm16Base64Chunks,
-  MAX_PCM_CONCAT_BYTES,
 } from './webAudioBridge';
 
 export const OPENAI_TTS_STREAM_MODEL = 'gpt-4o-mini-tts';
@@ -421,7 +420,7 @@ async function streamOpenAIRealtimeFallback(
           if (!responseId || event.responseId !== responseId) return;
           if (event.type === 'responseDone') {
             responseEnded = true;
-            if (event.status !== 'completed' || audioBytes <= 0) {
+            if (event.status !== 'completed' || audioBytes <= 0 || audioBytes % 2 !== 0) {
               finish(new NarrationError(INCOMPLETE));
               return;
             }
@@ -430,16 +429,22 @@ async function streamOpenAIRealtimeFallback(
               return;
             }
             try {
-              finish(concatPcm16Base64Chunks(collected, MAX_AUDIO_BYTES));
+              const merged = concatPcm16Base64Chunks(collected, STREAM_COLLECT_MAX_BYTES);
+              finish(merged || new NarrationError(INCOMPLETE));
             } catch {
-              finish('');
+              finish(new NarrationError(INCOMPLETE));
             }
             return;
           }
           if (event.type === 'audio' && event.delta) {
-            const bytes = Math.floor((event.delta.length * 3) / 4);
+            const padding = event.delta.endsWith('==') ? 2 : event.delta.endsWith('=') ? 1 : 0;
+            const bytes = Math.floor((event.delta.length * 3) / 4) - padding;
             audioBytes += bytes;
-            if (shouldCollect && audioBytes <= MAX_PCM_CONCAT_BYTES) {
+            if (shouldCollect) {
+              if (audioBytes > STREAM_COLLECT_MAX_BYTES) {
+                finish(new NarrationError('单次朗读音频过长，请分段重试。'));
+                return;
+              }
               collected.push(event.delta);
             }
             onChunk(event.delta);
@@ -555,14 +560,14 @@ export async function streamOpenAISpeechNarration(
   const collectedChunks: string[] = [];
   let totalBytes = 0;
   const emitAlignedBytes = (raw: Uint8Array) => {
-    if (raw.byteLength < 2) return;
-    const alignedLen = raw.byteLength - (raw.byteLength % 2);
-    const view = alignedLen === raw.byteLength ? raw : raw.subarray(0, alignedLen);
-    const b64 = bytesToBase64(view);
-    totalBytes += view.byteLength;
-    if (shouldCollect && totalBytes <= MAX_PCM_CONCAT_BYTES) {
-      collectedChunks.push(b64);
+    if (raw.byteLength % 2) throw new NarrationError(INCOMPLETE);
+    if (!raw.byteLength) return;
+    totalBytes += raw.byteLength;
+    if (shouldCollect && totalBytes > STREAM_COLLECT_MAX_BYTES) {
+      throw new NarrationError('单次朗读音频过长，请分段重试。');
     }
+    const b64 = bytesToBase64(raw);
+    if (shouldCollect) collectedChunks.push(b64);
     onChunk(b64);
   };
 
@@ -588,10 +593,7 @@ export async function streamOpenAISpeechNarration(
         }
         if (done) break;
       }
-      if (pending.byteLength >= 2) {
-        const flushLen = pending.byteLength - (pending.byteLength % 2);
-        emitAlignedBytes(pending.subarray(0, flushLen));
-      }
+      emitAlignedBytes(pending);
     } catch (error) {
       await reader.cancel().catch(() => undefined);
       if (input.signal.aborted) throw cancelled;
@@ -606,10 +608,8 @@ export async function streamOpenAISpeechNarration(
   if (totalBytes <= 0) {
     throw new NarrationError(INCOMPLETE);
   }
-  if (!shouldCollect || collectedChunks.length === 0) return '';
-  try {
-    return concatPcm16Base64Chunks(collectedChunks, MAX_PCM_CONCAT_BYTES);
-  } catch {
-    return '';
-  }
+  if (!shouldCollect) return '';
+  const merged = concatPcm16Base64Chunks(collectedChunks, STREAM_COLLECT_MAX_BYTES);
+  if (!merged) throw new NarrationError(INCOMPLETE);
+  return merged;
 }

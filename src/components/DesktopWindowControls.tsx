@@ -209,12 +209,14 @@ export function DesktopDragSpacer({
 }
 
 /**
- * 二级页/无 WideTopHeader 路由的极简悬浮拖拽层 + 融合控制按钮。
+ * 无 WideTopHeader 的路由默认独占一行，仅全屏模式悬浮。
  */
 export function DesktopFloatingTitlebar({
   dark = false,
+  overlay = false,
 }: {
   dark?: boolean;
+  overlay?: boolean;
 }): React.JSX.Element | null {
   if (Platform.OS !== 'web' || !isTauriDesktop()) return null;
   const webHandlers = {
@@ -229,8 +231,8 @@ export function DesktopFloatingTitlebar({
   } as Record<string, unknown>;
 
   return (
-    <View pointerEvents="box-none" style={styles.floatingOverlay}>
-      <View style={styles.floatingDragStrip} {...webHandlers} />
+    <View pointerEvents="box-none" style={[styles.titlebar, overlay && styles.floatingOverlay]}>
+      <View style={[styles.dragStrip, overlay && styles.floatingDragStrip]} {...webHandlers} />
       <View pointerEvents="box-none" style={styles.floatingButtonsWrap}>
         <DesktopWindowButtons dark={dark} pill />
       </View>
@@ -267,22 +269,28 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  floatingOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
+  titlebar: {
     height: 44,
+    flexShrink: 0,
     zIndex: 999,
     flexDirection: 'row',
     alignItems: 'flex-start',
     justifyContent: 'flex-end',
   },
-  floatingDragStrip: {
+  floatingOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+  },
+  dragStrip: {
     position: 'absolute',
     top: 0,
     left: 0,
     right: 118,
+    height: 44,
+  },
+  floatingDragStrip: {
     height: 16,
   },
   floatingButtonsWrap: {

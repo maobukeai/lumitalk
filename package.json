@@ -1,6 +1,6 @@
 {
   "name": "lumitalk",
-  "version": "5.12.0",
+  "version": "5.13.0",
   "private": true,
   "main": "expo-router/entry",
   "scripts": {
@@ -8,6 +8,8 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
+    "build:web": "node desktop/scripts/export-web.mjs",
+    "check:release": "node scripts/check-release.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --pool=threads --maxWorkers=3",
     "test:watch": "vitest",
@@ -15,6 +17,7 @@
     "book-source:serve": "node scripts/serve-book-source.mjs",
     "book-source:upload-r2": "node scripts/upload-r2.mjs",
     "build:android": "pwsh -NoProfile -NonInteractive -File scripts/build-android.ps1",
+    "desktop:setup": "npm --prefix desktop ci --include=dev",
     "desktop:dev": "npm --prefix desktop run dev",
     "desktop:build": "npm --prefix desktop run build",
     "brand": "node scripts/render-brand.mjs"

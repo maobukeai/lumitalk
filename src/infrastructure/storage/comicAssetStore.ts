@@ -40,25 +40,7 @@ const memoryStore = new Map<string, StoredComicAssetRecord>();
 const objectUrlCache = new Map<string, string>();
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 
-interface ExpoFsLike {
-  File: new (...uris: Array<string | { uri: string }>) => {
-    uri: string;
-    exists: boolean;
-    write(content: Uint8Array | string): void;
-    bytes(): Promise<Uint8Array>;
-    delete(): void;
-  };
-  Directory: new (...uris: Array<string | { uri: string }>) => {
-    uri: string;
-    exists: boolean;
-    create(options?: { intermediates?: boolean; idempotent?: boolean }): void;
-    delete(): void;
-    list(): Array<{ name?: string; uri?: string }>;
-  };
-  Paths: {
-    document: { uri: string };
-  };
-}
+type ExpoFsLike = Pick<typeof import('expo-file-system'), 'File' | 'Directory' | 'Paths'>;
 
 function tryLoadExpoFs(): ExpoFsLike | null {
   if (hasIndexedDb()) return null;
@@ -113,9 +95,10 @@ function findNativeComicAssetFile(
     if (!dir.exists) return null;
     const base = sanitizeFsSegment(assetKey);
     for (const ext of ['jpg', 'png', 'webp', 'gif', 'avif']) {
-      const candidate = new fsMod.File(dir, `${base}.${ext}`);
+      const name = `${base}.${ext}`;
+      const candidate = new fsMod.File(dir, name);
       if (candidate.exists) {
-        return { file: candidate, mimeType: extToMime(ext) };
+        return { file: candidate, mimeType: extToMime(name) };
       }
     }
   } catch {
@@ -234,24 +217,19 @@ export async function saveComicAssets(
 
   const nativeFs = tryLoadExpoFs();
   if (nativeFs) {
-    try {
-      const bookDir = new nativeFs.Directory(
-        nativeFs.Paths.document,
-        NATIVE_COMIC_ROOT_DIR,
-        sanitizeFsSegment(cleanBookId)
-      );
-      bookDir.create({ intermediates: true, idempotent: true });
-      for (const rec of records) {
-        const ext = mimeToExt(rec.mimeType);
-        const file = new nativeFs.File(bookDir, `${sanitizeFsSegment(rec.assetKey)}.${ext}`);
-        file.write(new Uint8Array(rec.bytes));
-        objectUrlCache.set(rec.id, file.uri);
-      }
-      // 原生端成功落盘后不再常驻整本图片 ArrayBuffer，避免大包 CBZ 内存爆涨
-      return records.length;
-    } catch {
-      // 写盘失败时回退内存副本，不阻断本次阅读
+    const bookDir = new nativeFs.Directory(
+      nativeFs.Paths.document,
+      NATIVE_COMIC_ROOT_DIR,
+      sanitizeFsSegment(cleanBookId)
+    );
+    bookDir.create({ intermediates: true, idempotent: true });
+    for (const rec of records) {
+      const ext = mimeToExt(rec.mimeType);
+      const file = new nativeFs.File(bookDir, `${sanitizeFsSegment(rec.assetKey)}.${ext}`);
+      await file.write(new Uint8Array(rec.bytes));
+      objectUrlCache.set(rec.id, file.uri);
     }
+    return records.length;
   }
 
   for (const rec of records) {

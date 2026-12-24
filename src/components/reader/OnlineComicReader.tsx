@@ -865,7 +865,14 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
   );
 });
 
-export function OnlineComicReader({
+export function OnlineComicReader(props: OnlineComicReaderProps): React.JSX.Element | null {
+  if (!props.visible || !props.book || !props.source) return null;
+  // 切书或切换同名书的来源时，先丢弃上次会话的章节与页码，再创建新会话。
+  const key = JSON.stringify([props.source.id, props.book.id]);
+  return <OnlineComicSession key={key} {...props} />;
+}
+
+function OnlineComicSession({
   visible,
   book,
   source,
@@ -947,7 +954,7 @@ export function OnlineComicReader({
 
   // Active chapter & page state
   const [activeChapterIdx, setActiveChapterIdx] = useState(0);
-  const [pages, setPages] = useState<ComicPageRef[]>([]);
+  const [loadedPages, setLoadedPages] = useState<{ chapterId: string; pages: ComicPageRef[] } | null>(null);
   const [pagesLoading, setPagesLoading] = useState(false);
   const [pagesError, setPagesError] = useState<string | null>(null);
   const [pagesReloadTick, setPagesReloadTick] = useState(0);
@@ -967,7 +974,7 @@ export function OnlineComicReader({
   const pagePositionsRef = useRef<number[]>([]);
   const restoreWebtoonPageRef = useRef<number | null>(null);
   const webtoonScrollTargetRef = useRef<{ pageIndex: number; offset: number; previousOffset?: number } | null>(null);
-  const readingPageRef = useRef(0);
+  const readingPageRef = useRef(Math.max(0, initialPageIndex));
   const webtoonColumnWidthRef = useRef(0);
   const lastSavedKeyRef = useRef<string>('');
   const onSaveProgressRef = useRef(onSaveProgress);
@@ -1007,39 +1014,10 @@ export function OnlineComicReader({
     setPrefs(next);
   }, [prefs]);
 
-  // Reset reader session when opened for a book
-  useEffect(() => {
-    if (!visible || !book || !source) return;
-    setPrefs(loadSavedOnlineComicPrefs(book.comicReadingHint, isWide));
-    setChromeVisible(true);
-    setActivePanel(null);
-    setTocSearch('');
-    setTocRangeKey('all');
-    setAutoScrollActive(false);
-    setAutoScrollPaused(false);
-    setScrubbing(false);
-    scrollOffsetRef.current = 0;
-    setChapters([]);
-    setHasMoreChapters(false);
-    setNextChapterOffset(undefined);
-    setLoadingMoreChapters(false);
-    setLoadMoreChaptersError(null);
-    setChaptersError(null);
-    setPages([]);
-    setPagesError(null);
-    prefetchedPagesRef.current.clear();
-    preloadingChapterKeysRef.current.clear();
-    pagePositionsRef.current = [];
-    restoreWebtoonPageRef.current = null;
-    webtoonScrollTargetRef.current = null;
-    readingPageRef.current = Math.max(0, initialPageIndex);
-    webtoonColumnWidthRef.current = 0;
-    lastSavedKeyRef.current = '';
-    return () => {
-      chapterPageRequest.current?.abort();
-      chapterPageRequest.current = null;
-    };
-  }, [visible, book?.id, source?.id]);
+  useEffect(() => () => {
+    chapterPageRequest.current?.abort();
+    chapterPageRequest.current = null;
+  }, []);
 
   // 1. Fetch online chapter list lazily
   useEffect(() => {
@@ -1157,6 +1135,10 @@ export function OnlineComicReader({
   }, [visible, book, source, catalog, hasMoreChapters, nextChapterOffset, loadMoreChaptersError]);
 
   const activeChapter = chapters[activeChapterIdx] ?? null;
+  const pages = useMemo(
+    () => loadedPages && loadedPages.chapterId === activeChapter?.id ? loadedPages.pages : [],
+    [loadedPages, activeChapter?.id]
+  );
   const mangaDexCredit = previewProtocol === 'mangadex_v5'
     ? activeChapter?.scanlationCredit
       ? `MangaDex · 译制组 ${activeChapter.scanlationCredit}`
@@ -1188,7 +1170,7 @@ export function OnlineComicReader({
         }
       }
       setReadingPage(startPage);
-      setPages(chapterPages);
+      setLoadedPages({ chapterId: activeChapter.id, pages: chapterPages });
       setPagesLoading(false);
     };
     const cachedEntry = prefetchedPagesRef.current.get(cacheKey);
@@ -1211,7 +1193,7 @@ export function OnlineComicReader({
     let cancelled = false;
     setPagesLoading(true);
     setPagesError(null);
-    setPages([]);
+    setLoadedPages(null);
     pagePositionsRef.current = [];
 
     resolveOnlineComicChapterPages({
@@ -1512,14 +1494,15 @@ export function OnlineComicReader({
 
   const handlePageMeasured = useCallback((pageIdx: number, ratio: number) => {
     // Update width/height hint for wide spread detection in paged/spread modes
-    setPages((prev) => {
-      const existing = prev[pageIdx];
+    setLoadedPages((prev) => {
+      if (!prev || prev.chapterId !== activeChapter?.id) return prev;
+      const existing = prev.pages[pageIdx];
       if (!existing || (existing.width && existing.height)) return prev;
-      const next = [...prev];
+      const next = [...prev.pages];
       next[pageIdx] = { ...existing, width: Math.round(ratio * 1000), height: 1000 };
-      return next;
+      return { ...prev, pages: next };
     });
-  }, []);
+  }, [activeChapter?.id]);
 
   // Smooth Auto-Scroll loop for Webtoon mode
   useEffect(() => {

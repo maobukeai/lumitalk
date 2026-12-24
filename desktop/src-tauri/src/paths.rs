@@ -26,6 +26,10 @@ pub fn fqapi_data_dir() -> PathBuf {
 }
 
 pub fn fqapi_plain_cache_dir() -> PathBuf {
+    app_data_root().join("cache").join("fqapi_plain_v2")
+}
+
+pub fn legacy_fqapi_plain_cache_dir() -> PathBuf {
     app_data_root().join("cache").join("fqapi_plain")
 }
 
@@ -39,6 +43,10 @@ pub fn comic_assets_dir() -> PathBuf {
 
 pub fn audio_clips_dir() -> PathBuf {
     app_data_root().join("audio-clips")
+}
+
+pub fn updates_dir() -> PathBuf {
+    app_data_root().join("updates")
 }
 
 /// 允许 `qingyu-media` 自定义协议读取的受控根目录白名单。

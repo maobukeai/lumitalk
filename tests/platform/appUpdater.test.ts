@@ -18,6 +18,8 @@ import {
   downloadAndInstallAndroidApk,
   formatByteSize,
   formatReleaseNotes,
+  getApkVariantInfo,
+  getReleaseAssetForPlatform,
   GITHUB_LATEST_RELEASE_API_URL,
   GITHUB_REPO_URL,
   isNewerVersion,
@@ -26,6 +28,7 @@ import {
   parseSemver,
   pickApkAsset,
   pickChecksumAsset,
+  pickWindowsInstallerAsset,
   sanitizeApkFileName,
   type FileSystemDownloadAdapter,
   type ReleaseAssetInfo,
@@ -37,6 +40,7 @@ import {
 } from '../../src/state/useAppStore';
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   setAppPreferencesStorageForTests(null);
   resetAppStoreForTests();
   await resetAppRuntimeForTests();
@@ -303,6 +307,7 @@ describe('downloadAndInstallAndroidApk', () => {
       status: 'opened',
       fileUri: 'file:///cache/LumiTalk-5.8.0.apk',
       fileName: 'LumiTalk-5.8.0.apk',
+      checksumVerified: false,
     });
     expect(progressEvents).toEqual([50, 100]);
     expect(preview).toHaveBeenCalledWith({
@@ -449,6 +454,29 @@ describe('useAppStore update workflow & persistence', () => {
     expect(useAppStore.getState().updatePromptVisible).toBe(false);
   });
 
+  it.each(['web', 'ios'] as const)('opens the release page on %s even with both installers', async platform => {
+    await setupStore();
+    const payload = makeReleasePayload();
+    const release = parseGitHubRelease({
+      ...payload,
+      assets: [...payload.assets, {
+        name: 'LumiTalk-5.8.0-windows-x64-setup.exe',
+        browser_download_url: GITHUB_REPO_URL + '/releases/download/v5.8.0/LumiTalk-5.8.0-windows-x64-setup.exe',
+        size: 15_000_000,
+      }],
+    })!;
+    expect(release.windowsAsset).toBeTruthy();
+    expect(release.apkAsset).toBeTruthy();
+    expect(getReleaseAssetForPlatform(release, platform).asset).toBeNull();
+    expect(getReleaseAssetForPlatform({ ...release, apkAsset: null }, platform).asset).toBeNull();
+    const open = vi.fn();
+    vi.stubGlobal('window', { open });
+    useAppStore.setState({ updateCheckStatus: 'available', updateRelease: release });
+    await useAppStore.getState().startUpdateDownload({ platformOverride: platform });
+    expect(open).toHaveBeenCalledOnce();
+    expect(open.mock.calls[0]?.[0]).toBe(payload.html_url);
+  });
+
   it('downloads and opens Android APK through startUpdateDownload with progress updates', async () => {
     await setupStore();
     useAppStore.setState({
@@ -471,5 +499,256 @@ describe('useAppStore update workflow & persistence', () => {
       'LumiTalk-5.8.0.apk'
     );
     expect(preview).toHaveBeenCalledTimes(1);
+  });
+
+  it('distinguishes arm64-v8a standard vs universal compatible APKs and picks Windows x64 installer', () => {
+    expect(getApkVariantInfo('LumiTalk-5.12.0-arm64-v8a.apk').label).toBe(
+      'Android 标准版（arm64-v8a）'
+    );
+    expect(getApkVariantInfo('LumiTalk-5.12.0-universal.apk').label).toBe(
+      'Android 兼容版（universal）'
+    );
+    expect(getApkVariantInfo('LumiTalk-5.12.0-armeabi-v7a.apk').label).toBe(
+      'Android 32位版（armeabi-v7a）'
+    );
+
+    const payload = makeReleasePayload({
+      tag_name: 'v5.12.0',
+      assets: [
+        {
+          name: 'LumiTalk-5.12.0-arm64-v8a.apk',
+          browser_download_url:
+            'https://github.com/maobukeai/lumitalk/releases/download/v5.12.0/LumiTalk-5.12.0-arm64-v8a.apk',
+          size: 42_300_000,
+        },
+        {
+          name: 'LumiTalk-5.12.0-universal.apk',
+          browser_download_url:
+            'https://github.com/maobukeai/lumitalk/releases/download/v5.12.0/LumiTalk-5.12.0-universal.apk',
+          size: 129_200_000,
+        },
+        {
+          name: 'LumiTalk-5.12.0-windows-x64-setup.exe',
+          browser_download_url:
+            'https://github.com/maobukeai/lumitalk/releases/download/v5.12.0/LumiTalk-5.12.0-windows-x64-setup.exe',
+          size: 5_350_000,
+        },
+        {
+          name: 'LumiTalk-5.12.0-windows-x64-setup.exe.blockmap',
+          browser_download_url:
+            'https://github.com/maobukeai/lumitalk/releases/download/v5.12.0/LumiTalk-5.12.0-windows-x64-setup.exe.blockmap',
+          size: 50_000,
+        },
+      ],
+    });
+    expect(pickWindowsInstallerAsset(payload.assets)?.name).toBe(
+      'LumiTalk-5.12.0-windows-x64-setup.exe'
+    );
+
+    const release = parseGitHubRelease(payload, { supportedAbis: ['arm64-v8a'] })!;
+    expect(getReleaseAssetForPlatform(release, 'android').label).toBe(
+      'Android 标准版（arm64-v8a）'
+    );
+    expect(getReleaseAssetForPlatform(release, 'desktop-windows')).toMatchObject({
+      isWindows: true,
+      label: 'Windows 安装包（x64）',
+      asset: { name: 'LumiTalk-5.12.0-windows-x64-setup.exe' },
+    });
+  });
+
+  it('uses desktopFallback when GitHub REST API is rate limited (403/429)', async () => {
+    const fallbackMock = vi.fn(async () =>
+      makeReleasePayload({
+        tag_name: 'v5.13.0',
+        name: '晴语 v5.13.0',
+        assets: [
+          {
+            name: 'LumiTalk-5.13.0-windows-x64-setup.exe',
+            browser_download_url:
+              'https://github.com/maobukeai/lumitalk/releases/download/v5.13.0/LumiTalk-5.13.0-windows-x64-setup.exe',
+            size: 0,
+          },
+          {
+            name: 'SHA256SUMS.txt',
+            browser_download_url:
+              'https://github.com/maobukeai/lumitalk/releases/download/v5.13.0/SHA256SUMS.txt',
+            size: 0,
+          },
+        ],
+      })
+    );
+    const result = await checkForGitHubUpdate({
+      currentVersion: '5.12.0',
+      fetchImpl: (async () => makeMockResponse(403, {})) as unknown as typeof fetch,
+      desktopFallback: fallbackMock,
+    });
+    expect(fallbackMock).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe('available');
+    if (result.status === 'available') {
+      expect(result.release.version).toBe('5.13.0');
+      expect(result.release.windowsAsset?.name).toBe(
+        'LumiTalk-5.13.0-windows-x64-setup.exe'
+      );
+      expect(result.release.checksumAsset?.name).toBe('SHA256SUMS.txt');
+    }
+  });
+
+  it('downloads and launches Windows installer via Tauri IPC with progress events', async () => {
+    await setupStore();
+    const g = globalThis as unknown as { window?: Record<string, unknown> };
+    const prevWindow = g.window;
+    let listenerCb: ((evt: unknown) => void) | null = null;
+    const invokeCalls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    g.window = {
+      ...(prevWindow ?? {}),
+      __TAURI_INTERNALS__: {
+        transformCallback(cb: (evt: unknown) => void) {
+          listenerCb = cb;
+          return 42;
+        },
+        unregisterCallback() {
+          listenerCb = null;
+        },
+        async invoke(cmd: string, args?: Record<string, unknown>) {
+          invokeCalls.push({ cmd, args });
+          if (cmd === 'plugin:event|listen') return 7;
+          if (cmd === 'plugin:event|unlisten') return undefined;
+          if (cmd === 'updater_download_windows_installer') {
+            listenerCb?.({
+              payload: {
+                bytesWritten: 2_600_000,
+                totalBytes: 5_200_000,
+                percent: 50,
+                fileName: 'LumiTalk-5.12.0-windows-x64-setup.exe',
+              },
+            });
+            return {
+              filePath: 'C:/Users/test/AppData/Local/LumiTalk/updates/LumiTalk-5.12.0-windows-x64-setup.exe',
+              fileName: 'LumiTalk-5.12.0-windows-x64-setup.exe',
+              sizeBytes: 5_200_000,
+              sha256: 'a'.repeat(64),
+              checksumVerified: true,
+            };
+          }
+          if (cmd === 'updater_launch_windows_installer') return undefined;
+          return undefined;
+        },
+      },
+    };
+
+    try {
+      const release = parseGitHubRelease(
+        makeReleasePayload({
+          tag_name: 'v5.12.0',
+          assets: [
+            {
+              name: 'LumiTalk-5.12.0-windows-x64-setup.exe',
+              browser_download_url:
+                'https://github.com/maobukeai/lumitalk/releases/download/v5.12.0/LumiTalk-5.12.0-windows-x64-setup.exe',
+              size: 5_200_000,
+            },
+            {
+              name: 'SHA256SUMS.txt',
+              browser_download_url:
+                'https://github.com/maobukeai/lumitalk/releases/download/v5.12.0/SHA256SUMS.txt',
+              size: 256,
+            },
+          ],
+        })
+      );
+      useAppStore.setState({
+        updateCheckStatus: 'available',
+        updateRelease: release,
+      });
+
+      await useAppStore.getState().startUpdateDownload({
+        platformOverride: 'desktop-windows',
+      });
+      expect(useAppStore.getState().updateDownloadStatus).toBe('downloaded');
+      expect(useAppStore.getState().updateChecksumVerified).toBe(true);
+      expect(useAppStore.getState().updateDownloadedFileName).toBe(
+        'LumiTalk-5.12.0-windows-x64-setup.exe'
+      );
+
+      await useAppStore.getState().reopenDownloadedUpdate();
+      expect(
+        invokeCalls.some(
+          (c) =>
+            c.cmd === 'updater_launch_windows_installer' &&
+            c.args?.fileName === 'LumiTalk-5.12.0-windows-x64-setup.exe' &&
+            c.args?.exitAfterLaunch === true
+        )
+      ).toBe(true);
+    } finally {
+      g.window = prevWindow;
+    }
+  });
+
+  it('backs off automatic update retries for 5 minutes after an error while allowing manual checks', async () => {
+    await setupStore();
+    const failFetch = vi.fn(async () => makeMockResponse(503, {}));
+
+    await useAppStore.getState().checkForAppUpdate({
+      manual: false,
+      currentVersionOverride: '5.12.0',
+      fetchImpl: failFetch as unknown as typeof fetch,
+    });
+    expect(failFetch).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().updateCheckStatus).toBe('error');
+
+    // 紧接着再次自动触发（如切回窗口 focus）应走冷却跳过
+    await useAppStore.getState().checkForAppUpdate({
+      manual: false,
+      currentVersionOverride: '5.12.0',
+      fetchImpl: failFetch as unknown as typeof fetch,
+    });
+    expect(failFetch).toHaveBeenCalledTimes(1);
+
+    // 手动触发应立即发起请求
+    await useAppStore.getState().checkForAppUpdate({
+      manual: true,
+      currentVersionOverride: '5.12.0',
+      fetchImpl: failFetch as unknown as typeof fetch,
+    });
+    expect(failFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('recovers arm64-v8a APK and SHA256SUMS.txt via releases/expanded_assets when GitHub REST API returns 403 on mobile', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('api.github.com')) {
+        return makeMockResponse(403, {});
+      }
+      if (url.endsWith('/releases/latest')) {
+        return {
+          ok: true,
+          status: 200,
+          url: 'https://github.com/maobukeai/lumitalk/releases/tag/v5.13.0',
+          headers: { get: () => null },
+        } as unknown as Response;
+      }
+      if (url.includes('/releases/expanded_assets/v5.13.0')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            '<a href="/maobukeai/lumitalk/releases/download/v5.13.0/LumiTalk-5.13.0-arm64-v8a.apk">arm</a>' +
+            '<a href="/maobukeai/lumitalk/releases/download/v5.13.0/LumiTalk-5.13.0-universal.apk">uni</a>' +
+            '<a href="/maobukeai/lumitalk/releases/download/v5.13.0/SHA256SUMS.txt">sum</a>',
+        } as unknown as Response;
+      }
+      return makeMockResponse(404, {});
+    });
+
+    const result = await checkForGitHubUpdate({
+      currentVersion: '5.12.0',
+      supportedAbis: ['arm64-v8a', 'armeabi-v7a'],
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    expect(result.status).toBe('available');
+    if (result.status === 'available') {
+      expect(result.release.version).toBe('5.13.0');
+      expect(result.release.apkAsset?.name).toBe('LumiTalk-5.13.0-arm64-v8a.apk');
+      expect(result.release.checksumAsset?.name).toBe('SHA256SUMS.txt');
+    }
   });
 });

@@ -26,17 +26,13 @@ import {
   type OpenAIRealtimeConnection,
   type OpenAIRealtimeEvent,
 } from '../infrastructure/voice/openaiRealtimeTransport';
-import {
-  concatPcm16Base64Chunks,
-  MAX_PCM_CONCAT_BYTES,
-} from '../infrastructure/voice/webAudioBridge';
 import type { BookReaderTtsBackend } from './bookReaderTts';
 import {
   createStreamingPcm24Player,
   playNarration,
   type NativeClipPlayback,
-  type StreamingPcm24Player,
 } from './clipPlayer';
+import { LiveNarrationBuffer, NarrationPlayback } from './narrationPlayback';
 import { createGoogleReader } from './googleReader';
 
 interface OpenAIReaderDeps extends OpenAINarrationOptions {
@@ -196,13 +192,10 @@ export function createOpenAILiveBookReader(
   deps: OpenAIBookReaderDeps
 ): BookReaderTtsBackend {
   let activeAbort: AbortController | undefined;
-  let activePlayer: StreamingPcm24Player | null = null;
-  let activePlayerHasAudio = false;
-  let paused = false;
+  const playback = new NarrationPlayback(deps.play);
   let speakEpoch = 0;
   let connEpoch = 0;
   let turnSeq = 0;
-  let liveRate = 1;
   let connection: OpenAIRealtimeConnection | null = null;
   let connectAbort: AbortController | null = null;
   let connectionDead = true;
@@ -240,12 +233,9 @@ export function createOpenAILiveBookReader(
 
   const stop = () => {
     speakEpoch += 1;
-    paused = false;
-    activePlayerHasAudio = false;
     activeAbort?.abort();
     activeAbort = undefined;
-    activePlayer?.stop();
-    activePlayer = null;
+    playback.stop();
     deps.onBuffering?.(false);
     if (turnInFlight || (connectAbort && !connection)) {
       closeConnection();
@@ -364,20 +354,18 @@ export function createOpenAILiveBookReader(
     if (signal.aborted || myEpoch !== speakEpoch) return;
 
     const streamPlayer = !deps.play
-      ? await (deps.createStreamPlayer ?? createStreamingPcm24Player)(liveRate, signal)
+      ? await (deps.createStreamPlayer ?? createStreamingPcm24Player)(playback.rate, signal)
       : null;
     if (signal.aborted || myEpoch !== speakEpoch) {
       streamPlayer?.stop();
       return;
     }
     if (streamPlayer) {
-      activePlayer = streamPlayer;
-      activePlayerHasAudio = false;
+      playback.startStream(streamPlayer);
     }
 
     const reqId = `live_read_${++turnSeq}`;
-    const collectedChunks: string[] = [];
-    let approxBytes = 0;
+    const buffer = new LiveNarrationBuffer(OPENAI_LIVE_MAX_DURATION_MS);
     let receivedAnyAudio = false;
     let streamDone = false;
     let activeResponseId: string | undefined;
@@ -386,7 +374,7 @@ export function createOpenAILiveBookReader(
     let progressTimer: ReturnType<typeof setInterval> | null = null;
     const emitProgress = () => {
       if (
-        paused ||
+        playback.paused ||
         signal.aborted ||
         myEpoch !== speakEpoch ||
         !streamPlayer ||
@@ -496,14 +484,13 @@ export function createOpenAILiveBookReader(
             }
             resetIdle();
             if (streamPlayer) {
-              if (streamPlayer.enqueue(event.delta)) {
-                activePlayerHasAudio = true;
-              }
+              playback.enqueue(event.delta);
             } else {
-              const estBytes = Math.floor((event.delta.length * 3) / 4);
-              if (approxBytes + estBytes <= MAX_PCM_CONCAT_BYTES) {
-                collectedChunks.push(event.delta);
-                approxBytes += estBytes;
+              try {
+                buffer.append(event.delta);
+              } catch (error) {
+                closeConnection();
+                finishErr(error instanceof NarrationError ? error : new NarrationError('实时语音音频无效，请重试。'));
               }
             }
             return;
@@ -526,21 +513,15 @@ export function createOpenAILiveBookReader(
 
       if (streamPlayer) {
         await streamPlayer.waitUntilDrained();
-      } else if (collectedChunks.length > 0) {
-        const merged = concatPcm16Base64Chunks(collectedChunks, MAX_PCM_CONCAT_BYTES);
-        await (deps.play ?? playNarration)(merged, liveRate, signal);
+      } else {
+        await buffer.playAll(playback, signal);
       }
     } finally {
       if (progressTimer !== null) {
         clearInterval(progressTimer);
         progressTimer = null;
       }
-      if (activePlayer === streamPlayer) {
-        activePlayer = null;
-        activePlayerHasAudio = false;
-      }
-      paused = false;
-      streamPlayer?.stop();
+      if (streamPlayer) playback.finishStream(streamPlayer);
       setBufferingIfActive(myEpoch, false);
     }
   };
@@ -551,24 +532,9 @@ export function createOpenAILiveBookReader(
   return {
     isAvailable: () => !disposed,
     stop,
-    pause() {
-      if (!activePlayer || !activePlayerHasAudio || paused) return false;
-      if (activePlayer.pause?.()) {
-        paused = true;
-        return true;
-      }
-      return false;
-    },
-    resume() {
-      if (!paused) return;
-      paused = false;
-      activePlayer?.resume?.();
-    },
-    setPlaybackRate(nextRate) {
-      if (!Number.isFinite(nextRate) || nextRate <= 0) return;
-      liveRate = nextRate;
-      activePlayer?.setRate(nextRate);
-    },
+    pause: () => playback.pause(),
+    resume: () => playback.resume(),
+    setPlaybackRate: rate => playback.setRate(rate),
     dispose() {
       disposed = true;
       stop();
@@ -583,7 +549,7 @@ export function createOpenAILiveBookReader(
       }
 
       const myEpoch = speakEpoch;
-      liveRate = callbacks.rate;
+      playback.rate = callbacks.rate;
       const { signal } = (activeAbort = new AbortController());
       const pieces = narrationPieces(text, pieceMaxChars);
 

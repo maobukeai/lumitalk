@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { Platform, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useAppStore } from '../state/useAppStore';
+import { getAppRuntime } from '../bootstrap';
+import { credentialStorageNotice } from '../platform/credentialStorage';
 import {
   ChatIcon,
   ChevronIcon,
@@ -12,14 +14,16 @@ import {
 import { appVersion, ContentReport, openProjectPage } from './ContentReport';
 import {
   APP_AUTHOR,
+  getReleaseAssetForPlatform,
   GITHUB_REPO_URL,
   openExternalGitHubUrl,
 } from '../platform/appUpdater';
+import { isTauriDesktop } from '../platform/desktopRuntime';
 import { runtimeLicenses } from '../content/runtimeLicenses';
 import { privacyUrl, releasesUrl } from '../platform/contentReport';
 import { SheetModal } from './ScreenShell';
 
-const practices = [
+const practices = (credentialDescription: string) => [
   ['谁提供晴语', `晴语 LumiTalk 由 ${APP_AUTHOR} 创作，并在 GitHub 项目 maobukeai/lumitalk 开源维护。晴语没有云端账号，不接入广告或行为分析。可在项目 Issues 询问隐私问题，请勿公开个人资料。`],
   ['版本更新', '开启自动检查更新或手动检查更新时，应用会向 GitHub 公开 Releases 接口请求最新版本号和安装包链接，不上传任何学习记录、对话、书摘或密钥。'],
   ['通话和麦克风', '接通后，实时音频、场景和获准使用的书摘会发给语音服务，默认是 Google Gemini Live。自定义中转也会收到音频、文字和凭证，请只连接可信地址。静音暂停发送麦克风音频，挂断会关闭连接。'],
@@ -27,9 +31,7 @@ const practices = [
   ['图书、漫画、影视与朗读', '连接在线书源、漫源、影视点播或 IPTV 直播源时，相应第三方服务器会收到目录、页图、媒体流和必要的访问凭证请求；18+ 来源默认隐藏，需主动开启筛选。导入本地电子书与 CBZ 漫画默认仅在本机解析与缓存。自选封面生成本机缩略图并随备份导出。选择在线朗读时，获准使用的朗读文字会发给所选语音服务；仅本机材料需安装离线音色。'],
   ['跟读与发音反馈', '跟读录音可在本机回听。选择 OpenAI 后，主动点「分析这次跟读」会将参考短句和本次最长 15 秒的录音经你配置的语音服务发送给 OpenAI。'],
   ['批注与记录', '语音检索是否使用个人批注，可在语音设置中选择。手账、阅读进度、漫画与影视观看历史、通话记录和录音存在本机。在「声音与朗读」中关闭「保存通话原声」，之后的通话只保留文字。自行导出的文件可能包含私密内容。'],
-  ['连接凭证', Platform.OS === 'web'
-    ? '网页端的密钥和书源凭证在非本机站点仅存于浏览器标签页会话（sessionStorage），关闭标签页即清除；在本机 localhost 预览时存于 localStorage 便于调试。请在共用设备上手动断开并清除网站数据。'
-    : 'AI 密钥和书源凭证存入设备安全存储。要移除这些凭证，请分别在语音、文字和书源设置里断开或清除。'],
+  ['连接凭证', credentialDescription],
   ['保存与删除', '学习数据留在本机，直到你清除、覆盖或移除应用数据。未加密的导出文件由你保管。清除本机记录不会删除已导出文件、服务商记录、密钥和书源连接。'],
   ['第三方服务', '连接会向所选服务发送网络请求，包括 IP 地址和必要的验证信息。请只使用可信的加密连接。服务商按各自政策处理和保存数据。请勿使用不宜外传的材料。'],
   ['内容反馈', '反馈由你主动发起。打开 GitHub 时仅预填功能、问题类别和版本。提交的反馈与 GitHub 账号会公开显示。'],
@@ -48,6 +50,7 @@ function formatShortCheckedTime(iso: string | null): string | null {
 
 export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
   const reset = useAppStore(s => s.resetLearningData);
+  const appRuntimeVersion = useAppStore(s => s.appRuntimeVersion);
   const autoCheckUpdates = useAppStore(s => s.autoCheckUpdates);
   const setAutoCheckUpdates = useAppStore(s => s.setAutoCheckUpdates);
   const updateCheckStatus = useAppStore(s => s.updateCheckStatus);
@@ -71,16 +74,29 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
   };
   const hasNewUpdate = updateCheckStatus === 'available' && updateRelease !== null;
   const isCheckingUpdate = updateCheckStatus === 'checking';
+  const currentVersionLabel = appRuntimeVersion || appVersion;
+  const targetUpdateLabel = hasNewUpdate
+    ? getReleaseAssetForPlatform(
+        updateRelease,
+        isTauriDesktop()
+          ? 'desktop-windows'
+          : Platform.OS === 'android'
+            ? 'android'
+            : Platform.OS === 'ios'
+              ? 'ios'
+              : 'web'
+      ).label
+    : '';
   const checkedTimeLabel = formatShortCheckedTime(lastUpdateCheckedAt);
   const updateSubtitle = isCheckingUpdate
     ? '正在连接 GitHub 检查最新版本…'
     : hasNewUpdate
-      ? `发现新版本 v${updateRelease.version}，点击下载安装`
+      ? `发现新版本 v${updateRelease.version}${targetUpdateLabel ? ` · ${targetUpdateLabel}` : ''}`
       : updateCheckStatus === 'up_to_date'
-        ? `当前已是最新版 v${appVersion || '5.12.0'}${checkedTimeLabel ? ` · ${checkedTimeLabel} 检查` : ''}`
+        ? `当前已是最新版${currentVersionLabel ? ` v${currentVersionLabel}` : ''}${checkedTimeLabel ? ` · ${checkedTimeLabel} 检查` : ''}`
         : updateCheckStatus === 'error' || updateCheckStatus === 'no_release'
           ? updateErrorMessage || '检查未完成，请稍后重试'
-          : `当前版本 v${appVersion || '5.12.0'}${checkedTimeLabel ? ` · 上次 ${checkedTimeLabel}` : ' · 点击检查 GitHub 更新'}`;
+          : `${currentVersionLabel ? `当前版本 v${currentVersionLabel}` : '点击检查 GitHub 更新'}${checkedTimeLabel ? ` · 上次 ${checkedTimeLabel}` : ' · 点击检查 GitHub 更新'}`;
   const ready = confirmation.trim() === '清除' && !busy;
   const close = () => {
     if (busy) return;
@@ -211,7 +227,7 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
         </Pressable>
       </View>
       <View style={s.footer}>
-        <Text selectable style={s.detail}>晴语 {appVersion ? 'v' + appVersion : ''} · 作者 {APP_AUTHOR}</Text>
+        <Text selectable style={s.detail}>晴语 {currentVersionLabel ? 'v' + currentVersionLabel : ''} · 作者 {APP_AUTHOR}</Text>
         <View style={s.footerLinks}>
           <Pressable accessibilityRole="button" accessibilityLabel="查看第三方许可" onPress={() => setPanel('licenses')} style={s.link}>
             <Text style={s.linkText}>第三方许可</Text>
@@ -248,7 +264,7 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
         {panel === 'report' && <ContentReport expanded/>}
       </SheetModal>
       <SheetModal visible={panel === 'details'} title="晴语隐私政策" onClose={close}>
-        {practices.map(([heading, body]) => (
+        {practices(credentialStorageNotice(getAppRuntime().secretStore).description).map(([heading, body]) => (
           <View key={heading} style={s.section}>
             <Text accessibilityRole="header" style={s.title}>{heading}</Text>
             <Text style={s.body}>{body}</Text>

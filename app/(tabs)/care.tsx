@@ -64,6 +64,7 @@ import {
   validateGoodThingsInput,
 } from '../../src/state/useAppStore';
 import { colors, dawnPalette, radius, resolveTouchHitSlop, typography } from '../../src/theme/tokens';
+import { useAppTheme } from '../../src/components/useAppTheme';
 
 // 4B 晴窗个人馆（Personal Atelier）视觉常量（引用统一 dawnPalette）
 const PAPER_CANVAS = dawnPalette.canvas;
@@ -156,6 +157,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
   const router = useRouter();
   const reduceMotion = useReduceMotion();
   const { isWide } = useResponsiveLayout();
+  const { theme: uiTheme, isDark: isObsidianTheme, density: uiDensity, palette: activePalette, setTheme: setUiTheme, setDensity: setUiDensity } = useAppTheme();
   const surfaceDepthAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -205,6 +207,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
   const createCareProfile = useAppStore((s) => s.createCareProfile);
   const selectKnowledge = useAppStore((s) => s.selectKnowledge);
   const showToast = useAppStore((s) => s.showToast);
+  const appRuntimeVersion = useAppStore((s) => s.appRuntimeVersion);
   const updateCheckStatus = useAppStore((s) => s.updateCheckStatus);
   const updateRelease = useAppStore((s) => s.updateRelease);
   const checkForAppUpdate = useAppStore((s) => s.checkForAppUpdate);
@@ -539,16 +542,17 @@ export default function PersonalCenterScreen(): React.JSX.Element {
     weeklyGrowthReport?.speakingMinutes ?? speakingTrend.totalMinutes ?? 0;
 
   return (
-    <View style={styles.root}>
-      {/* 4B 朝霞微光与宣纸细点肌理 */}
+    <View style={[styles.root, { backgroundColor: activePalette.canvas }]}>
+      {/* 4B 朝霞微光 / 暗夜琉璃氛围层 */}
       <View
         pointerEvents="none"
         style={[
           StyleSheet.absoluteFill,
           Platform.OS === 'web'
             ? ({
-                backgroundImage:
-                  'radial-gradient(ellipse 88% 44% at 50% 48%, rgba(255,176,120,0.11) 0%, transparent 68%), radial-gradient(ellipse 94% 50% at 10% 4%, rgba(25,94,71,0.11) 0%, transparent 66%)',
+                backgroundImage: isObsidianTheme
+                  ? 'radial-gradient(ellipse 84% 42% at 50% 8%, rgba(76,224,168,0.14) 0%, transparent 66%), radial-gradient(ellipse 74% 46% at 88% 72%, rgba(90,152,255,0.10) 0%, transparent 68%)'
+                  : 'radial-gradient(ellipse 88% 44% at 50% 48%, rgba(255,176,120,0.11) 0%, transparent 68%), radial-gradient(ellipse 94% 50% at 10% 4%, rgba(25,94,71,0.11) 0%, transparent 66%)',
               } as unknown as ViewStyle)
             : null,
         ]}
@@ -676,6 +680,145 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                 );
               })}
             </ScrollView>
+          </View>
+
+          {/* 外观主题（朝霞宣纸 ↔ 暗夜琉璃）与空间密度（space.100 ↔ space.200）快捷控制卡 */}
+          <View
+            style={[
+              styles.appearanceCard,
+              isObsidianTheme && {
+                backgroundColor: activePalette.surfaceTranslucent,
+                borderColor: activePalette.hairline,
+              },
+            ]}
+          >
+            <View style={styles.appearanceRow}>
+              <View style={styles.appearanceCopy}>
+                <Text style={[styles.appearanceLabel, { color: activePalette.ink }]}>
+                  视觉主题
+                </Text>
+                <Text style={[styles.appearanceHint, { color: activePalette.subtle }]}>
+                  朝霞宣纸护眼阅读 · 暗夜琉璃深空磨砂
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.appearanceSegTrack,
+                  { backgroundColor: activePalette.pineSoftTint, borderColor: activePalette.hairline },
+                ]}
+              >
+                <Pressable
+                  testID="care-theme-dawn"
+                  onPress={() => void setUiTheme('dawn')}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: uiTheme === 'dawn' }}
+                  style={[
+                    styles.appearanceSegBtn,
+                    uiTheme === 'dawn' && { backgroundColor: activePalette.pine },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.appearanceSegText,
+                      { color: uiTheme === 'dawn' ? '#FFFFFF' : activePalette.muted },
+                    ]}
+                  >
+                    朝霞
+                  </Text>
+                </Pressable>
+                <Pressable
+                  testID="care-theme-obsidian"
+                  onPress={() => void setUiTheme('obsidian')}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: uiTheme === 'obsidian' }}
+                  style={[
+                    styles.appearanceSegBtn,
+                    uiTheme === 'obsidian' && { backgroundColor: activePalette.pine },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.appearanceSegText,
+                      { color: uiTheme === 'obsidian' ? '#0A0B0E' : activePalette.muted },
+                    ]}
+                  >
+                    暗夜琉璃
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+
+            <View style={[styles.appearanceDivider, { backgroundColor: activePalette.hairline }]} />
+
+            <View style={styles.appearanceRow}>
+              <View style={styles.appearanceCopy}>
+                <Text style={[styles.appearanceLabel, { color: activePalette.ink }]}>
+                  空间密度
+                </Text>
+                <Text style={[styles.appearanceHint, { color: activePalette.subtle }]}>
+                  {uiDensity === 'compact' ? '紧凑节奏 · space.100' : '舒展留白 · space.200'}
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.appearanceSegTrack,
+                  { backgroundColor: activePalette.pineSoftTint, borderColor: activePalette.hairline },
+                ]}
+              >
+                <Pressable
+                  testID="care-density-compact"
+                  onPress={() => void setUiDensity('compact')}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: uiDensity === 'compact' }}
+                  style={[
+                    styles.appearanceSegBtn,
+                    uiDensity === 'compact' && { backgroundColor: activePalette.pine },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.appearanceSegText,
+                      {
+                        color:
+                          uiDensity === 'compact'
+                            ? isObsidianTheme
+                              ? '#0A0B0E'
+                              : '#FFFFFF'
+                            : activePalette.muted,
+                      },
+                    ]}
+                  >
+                    紧凑
+                  </Text>
+                </Pressable>
+                <Pressable
+                  testID="care-density-comfortable"
+                  onPress={() => void setUiDensity('comfortable')}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: uiDensity === 'comfortable' }}
+                  style={[
+                    styles.appearanceSegBtn,
+                    uiDensity === 'comfortable' && { backgroundColor: activePalette.pine },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.appearanceSegText,
+                      {
+                        color:
+                          uiDensity === 'comfortable'
+                            ? isObsidianTheme
+                              ? '#0A0B0E'
+                              : '#FFFFFF'
+                            : activePalette.muted,
+                      },
+                    ]}
+                  >
+                    舒展
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
           </View>
 
           {/* 4B 可折叠成长舱开关（打卡 · 六维雷达 · 用心档案） */}
@@ -1250,7 +1393,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                         <Text style={styles.weeklyStatVal}>
                           {weeklyGrowthReport.speakingMinutes}
                         </Text>
-                        <Text style={styles.weeklyStatLbl}>有效开口(分)</Text>
+                        <Text style={styles.weeklyStatLbl}>语音练习(分)</Text>
                       </View>
                       <View style={styles.weeklyStatDivider} />
                       <View style={styles.weeklyStatItem}>
@@ -1260,6 +1403,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                         <Text style={styles.weeklyStatLbl}>活跃天数</Text>
                       </View>
                     </View>
+                    <Text style={styles.weeklyStatLbl}>语音练习按你有发言的整场通话计时，纯文字对话不计入。</Text>
                     <View style={styles.weeklyActions}>
                       <GhostButton
                         label={`强化薄弱点 · ${weeklyGrowthReport.weakestDimension.label}`}
@@ -1340,7 +1484,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
           <View style={styles.aboutTopRow}>
             <View style={styles.aboutMeta}>
               <Text {...DAWN_SERIF_WEB_ATTR} style={styles.aboutTitle}>
-                晴语 LumiTalk {appVersion ? `v${appVersion}` : ''}
+                晴语 LumiTalk {(appRuntimeVersion || appVersion) ? `v${appRuntimeVersion || appVersion}` : ''}
               </Text>
               <Text style={styles.aboutAuthor}>
                 作者：{APP_AUTHOR} · 开源于 GitHub
@@ -1991,6 +2135,61 @@ const styles = StyleSheet.create({
     backgroundColor: INK_GREEN_SOFT,
   },
   pickByInterestText: { fontSize: 12.5, fontWeight: '600', color: INK_GREEN },
+
+  appearanceCard: {
+    borderRadius: 20,
+    borderWidth: 0.75,
+    borderColor: CARD_BORDER,
+    backgroundColor: PAPER_SURFACE,
+    padding: 16,
+    gap: 12,
+    marginBottom: 12,
+    ...SILK_GLASS_SHADOW,
+  },
+  appearanceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    flexWrap: 'wrap',
+  },
+  appearanceCopy: {
+    flex: 1,
+    minWidth: 140,
+    gap: 2,
+  },
+  appearanceLabel: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  appearanceHint: {
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  appearanceDivider: {
+    height: 1,
+    width: '100%',
+  },
+  appearanceSegTrack: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: radius.pill,
+    borderWidth: 0.75,
+    padding: 4,
+    gap: 4,
+  },
+  appearanceSegBtn: {
+    minHeight: 34,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  appearanceSegText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
 
   // 成长工具轻量分组行（无白底边框，避免白卡堆砌）
   growthToggleCard: {

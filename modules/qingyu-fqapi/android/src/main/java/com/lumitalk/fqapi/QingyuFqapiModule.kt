@@ -20,16 +20,21 @@ import javax.crypto.spec.SecretKeySpec
  * - 黄果封面解密后缓存至 cacheDir/huangguo_covers/，限制 64MB LRU。
  */
 class QingyuFqapiModule : Module() {
-  private val executor = Executors.newFixedThreadPool(2)
+  // 拆分独立线程池，避免后台预热 MP4 下载或黄果封面解密占满线程阻塞当前集接口请求与起播
+  private val apiExecutor = Executors.newFixedThreadPool(4)
+  private val mediaExecutor = Executors.newFixedThreadPool(4)
+  private val coverExecutor = Executors.newFixedThreadPool(3)
   @Volatile private var engineReady = false
   private val initLock = Any()
 
-  private external fun nativeInit(dataDir: String, poolKeyHex: String): String
-  private external fun nativeDispatchJson(path: String, query: String): String
-  private external fun nativeMaterializeMp4(itemId: String, srcPath: String, outPath: String): String
+  private external fun nativeInit(dataDir: ByteArray, poolKeyHex: ByteArray): ByteArray
+  private external fun nativeDispatchJson(path: ByteArray, query: ByteArray): ByteArray
+  private external fun nativeMaterializeMp4(itemId: ByteArray, srcPath: ByteArray, outPath: ByteArray): ByteArray
   private external fun nativeShutdown()
 
   companion object {
+    private const val PLAIN_MP4_CACHE_DIR = "fqapi_plain_v2"
+    private const val LEGACY_PLAIN_MP4_CACHE_DIR = "fqapi_plain"
     private const val MAX_COVER_BYTES = 10 * 1024 * 1024
     private const val MAX_COVER_CACHE_BYTES = 64L * 1024L * 1024L
     private val HUANGGUO_KEY = "f5d965df75336270".toByteArray(Charsets.UTF_8)
@@ -66,9 +71,19 @@ class QingyuFqapiModule : Module() {
     val dataDir = File(ctx.filesDir, "fqapi")
     dataDir.mkdirs()
     val poolKeyHex = getOrCreatePoolKeyHex(dataDir)
-    val res = nativeInit(dataDir.absolutePath, poolKeyHex)
+    val res = nativeInit(
+      dataDir.absolutePath.toByteArray(Charsets.UTF_8),
+      poolKeyHex.toByteArray(Charsets.UTF_8)
+    ).toString(Charsets.UTF_8)
     return if (res == "OK") {
       engineReady = true
+      // 清理旧版（含畸形 8 字节 sinf->free 头）明文 MP4 缓存目录，防止升级后复用坏文件
+      try {
+        val legacyDir = File(ctx.cacheDir, LEGACY_PLAIN_MP4_CACHE_DIR)
+        if (legacyDir.exists()) legacyDir.deleteRecursively()
+      } catch (_: Throwable) {
+        // ignore legacy cleanup errors
+      }
       null
     } else {
       res.removePrefix("ERR:").ifBlank { "内置红果引擎启动失败。" }
@@ -81,7 +96,7 @@ class QingyuFqapiModule : Module() {
     Function("isAvailable") { nativeLoaded }
 
     AsyncFunction("initEngine") { promise: Promise ->
-      executor.execute {
+      apiExecutor.execute {
         try {
           val err = synchronized(initLock) { ensureInitializedLocked() }
           if (err == null) promise.resolve(true)
@@ -93,14 +108,17 @@ class QingyuFqapiModule : Module() {
     }
 
     AsyncFunction("dispatchJson") { path: String, query: String, promise: Promise ->
-      executor.execute {
+      apiExecutor.execute {
         try {
           val err = synchronized(initLock) { ensureInitializedLocked() }
           if (err != null) {
             promise.reject("FQAPI_INIT_ERROR", err, null)
             return@execute
           }
-          val result = nativeDispatchJson(path, query)
+          val result = nativeDispatchJson(
+            path.toByteArray(Charsets.UTF_8),
+            query.toByteArray(Charsets.UTF_8)
+          ).toString(Charsets.UTF_8)
           promise.resolve(result)
         } catch (t: Throwable) {
           promise.reject("FQAPI_DISPATCH_ERROR", t.message ?: "红果接口调用失败。", t)
@@ -109,7 +127,7 @@ class QingyuFqapiModule : Module() {
     }
 
     AsyncFunction("resolveMp4FileUri") { itemId: String, srcPath: String, promise: Promise ->
-      executor.execute {
+      mediaExecutor.execute {
         try {
           val err = synchronized(initLock) { ensureInitializedLocked() }
           if (err != null) {
@@ -125,10 +143,14 @@ class QingyuFqapiModule : Module() {
             promise.reject("FQAPI_ARG_ERROR", "无效的视频 ID。", null)
             return@execute
           }
-          val outDir = File(ctx.cacheDir, "fqapi_plain")
+          val outDir = File(ctx.cacheDir, PLAIN_MP4_CACHE_DIR)
           outDir.mkdirs()
           val outFile = File(outDir, "$itemId.mp4")
-          val status = nativeMaterializeMp4(itemId, srcPath, outFile.absolutePath)
+          val status = nativeMaterializeMp4(
+            itemId.toByteArray(Charsets.UTF_8),
+            srcPath.toByteArray(Charsets.UTF_8),
+            outFile.absolutePath.toByteArray(Charsets.UTF_8)
+          ).toString(Charsets.UTF_8)
           if (status == "OK" && outFile.isFile && outFile.length() > 1024L) {
             outFile.setLastModified(System.currentTimeMillis())
             promise.resolve("file://${outFile.absolutePath}")
@@ -143,7 +165,7 @@ class QingyuFqapiModule : Module() {
     }
 
     AsyncFunction("decryptHuangguoCover") { coverUrl: String, promise: Promise ->
-      executor.execute {
+      coverExecutor.execute {
         try {
           val parsed = URL(coverUrl.trim())
           val host = parsed.host.lowercase()
@@ -173,7 +195,7 @@ class QingyuFqapiModule : Module() {
             connectTimeout = 10_000
             readTimeout = 12_000
             setRequestProperty("Referer", "https://huangguoai.com/")
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) LumiTalk/5.12.0")
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) LumiTalk/5.13.0")
           }
           val rawBytes = try {
             if (conn.responseCode !in 200..299) {
@@ -223,7 +245,9 @@ class QingyuFqapiModule : Module() {
           // ignore shutdown errors
         }
       }
-      executor.shutdownNow()
+      apiExecutor.shutdownNow()
+      mediaExecutor.shutdownNow()
+      coverExecutor.shutdownNow()
     }
   }
 

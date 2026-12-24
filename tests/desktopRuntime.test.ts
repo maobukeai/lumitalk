@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { credentialStorageNotice } from '../src/platform/credentialStorage';
 import {
   buildLocalProxyUrl,
   DESKTOP_MEDIA_ORIGIN,
@@ -41,6 +42,7 @@ function setMockWindow(win: unknown, devFlag?: boolean): void {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   Object.defineProperty(globalThis, 'window', {
     value: originalWindow,
     configurable: true,
@@ -110,9 +112,23 @@ describe('desktopRuntime & Tauri bridges', () => {
 
     const secretStore = createWebDefaultSecretStore();
     expect(secretStore).toBeInstanceOf(TauriKeyringSecretStore);
+    expect(credentialStorageNotice(secretStore).label).toBe('Windows 凭据管理器');
+    expect(credentialStorageNotice(secretStore).description).toContain('关闭窗口后仍会保留');
     expect(await secretStore.getApiKey('ep1')).toBe('sk-demo');
     expect(await secretStore.hasApiKey('ep1')).toBe(true);
     await secretStore.setApiKey('ep1', 'sk-new');
     expect(mockInvoke).toHaveBeenCalledWith('secret_set', { endpointId: 'ep1', apiKey: 'sk-new' });
+  });
+
+  it('describes the actual browser backend, including restricted storage', () => {
+    setMockWindow({});
+    vi.stubGlobal('location', { hostname: 'localhost' });
+    vi.stubGlobal('localStorage', {});
+    vi.stubGlobal('sessionStorage', {});
+    expect(credentialStorageNotice(createWebDefaultSecretStore()).description).toContain('localStorage');
+    vi.stubGlobal('location', { hostname: 'example.org' });
+    expect(credentialStorageNotice(createWebDefaultSecretStore()).description).toContain('sessionStorage');
+    vi.stubGlobal('sessionStorage', undefined);
+    expect(credentialStorageNotice(createWebDefaultSecretStore()).label).toBe('临时内存');
   });
 });

@@ -1,4 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { IDBFactory } from 'fake-indexeddb';
+import { createKnowledgeUseCases } from '../../src/application/knowledgeUseCases';
+import { IndexedDbRepository } from '../../src/infrastructure/database/indexedDbRepository';
+import * as assetStore from '../../src/infrastructure/storage/comicAssetStore';
+import {
+  LocalEndpointConfigStore, MemorySecretStore, createMemoryKeyValueStorage,
+} from '../../src/infrastructure/storage/secretStore';
 import {
   buildComicSpreads,
   clampComicPageIndex,
@@ -201,6 +208,38 @@ describe('comic manifest & dual-mode RTL/Webtoon spread layout', () => {
 });
 
 describe('CBZ archive parser & comicAssetStore persistence', () => {
+  it('漫画图片写入或入架失败时清理临时图片，重试后才显示在书架上', async () => {
+    const repository = new IndexedDbRepository({ indexedDB: new IDBFactory(), dbName: 'comic-import' });
+    const knowledge = createKnowledgeUseCases({
+      repository,
+      secretStore: new MemorySecretStore(),
+      endpointConfigStore: new LocalEndpointConfigStore({ storage: createMemoryKeyValueStorage() }),
+    });
+    await repository.initialize();
+    try {
+      const preview = await knowledge.previewDocumentImport({
+        fileName: 'test.cbz', localOnly: true,
+        bytes: buildStoredZipBytes([{ name: '1.png', bytes: makeMinimalPng(800, 1200) }]),
+      });
+      const manifest = parseComicChapterManifest(preview.cards[0]!.rawSourceText)!;
+      const readPage = () => getComicAssetRecord(manifest.assetBookId!, manifest.pages[0]!.assetKey!);
+      const commit = () => knowledge.commitDocumentImport({ cards: preview.cards, skipDuplicates: true });
+      vi.spyOn(assetStore, 'saveComicAssets').mockRejectedValueOnce(new Error('空间不足'));
+      await expect(commit()).rejects.toThrow('空间不足');
+      expect(await repository.knowledgeRepo.listItems()).toHaveLength(0);
+
+      vi.spyOn(repository, 'runInTransaction').mockRejectedValueOnce(new Error('数据库繁忙'));
+      await expect(commit()).rejects.toThrow('数据库繁忙');
+      expect(await readPage()).toBeNull();
+      expect((await commit()).createdItems).toHaveLength(1);
+      expect(await readPage()).toBeTruthy();
+      expect(await repository.knowledgeRepo.listItems()).toHaveLength(1);
+    } finally {
+      vi.restoreAllMocks();
+      await repository.close();
+    }
+  });
+
   it('previews the first valid CBZ page in natural order', async () => {
     const firstValid = makeMinimalPng(720, 1080);
     const bytes = buildStoredZipBytes([

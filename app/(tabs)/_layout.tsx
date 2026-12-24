@@ -16,7 +16,9 @@ import {
   BookIcon,
   CompassIcon,
   MicIcon,
+  MoonStarsIcon,
   SettingsIcon,
+  SunIcon,
   UserIcon,
   WIDE_MAX_WIDTH,
   useReduceMotion,
@@ -33,6 +35,7 @@ import { isTauriDesktop } from '../../src/platform/desktopRuntime';
 import { isRealtimeVoiceTransport } from '../../src/domain/types';
 import { useAppStore } from '../../src/state/useAppStore';
 import { dawnPalette, resolveTouchHitSlop, typography } from '../../src/theme/tokens';
+import { useAppTheme } from '../../src/components/useAppTheme';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const BRAND_ICON: ImageSourcePropType = require('../../assets/brand/signature.png');
@@ -103,6 +106,7 @@ function WideTopHeader(): React.JSX.Element {
   const pathname = usePathname();
   const router = useRouter();
   const { horizontalPadding, width } = useResponsiveLayout();
+  const { palette, isDark, toggleTheme } = useAppTheme();
   const reduceMotion = useReduceMotion();
   const hasUpdate = useAppStore(
     (s) => s.updateCheckStatus === 'available' && s.updateRelease !== null
@@ -140,9 +144,19 @@ function WideTopHeader(): React.JSX.Element {
     <View
       style={[
         styles.topHeader,
-        isDesktopShell && styles.topHeaderDesktop,
+        {
+          backgroundColor: palette.glassNavBg,
+          borderBottomColor: palette.hairline,
+        },
+        isDesktopShell && [styles.topHeaderDesktop, { backgroundColor: palette.canvas }],
         Platform.OS === 'web'
-          ? ({ backdropFilter: 'blur(18px)' } as Record<string, unknown>)
+          ? ({
+              backdropFilter: 'blur(22px) saturate(185%)',
+              WebkitBackdropFilter: 'blur(22px) saturate(185%)',
+              boxShadow: isDark
+                ? '0 10px 30px rgba(0, 0, 0, 0.35), inset 0 -1px 0 rgba(255, 255, 255, 0.08)'
+                : '0 4px 16px rgba(24, 36, 30, 0.03), inset 0 -1px 0 rgba(255, 255, 255, 0.75)',
+            } as Record<string, unknown>)
           : null,
       ]}
     >
@@ -171,8 +185,8 @@ function WideTopHeader(): React.JSX.Element {
             style={styles.brandIcon}
             resizeMode="cover"
           />
-          <Text style={styles.brandName}>晴语</Text>
-          <Text style={styles.brandEn}>LumiTalk</Text>
+          <Text style={[styles.brandName, { color: palette.ink }]}>晴语</Text>
+          <Text style={[styles.brandEn, { color: palette.subtle }]}>LumiTalk</Text>
         </Pressable>
 
         {isDesktopShell ? <DesktopDragSpacer testID="desktop-drag-left" /> : null}
@@ -180,21 +194,43 @@ function WideTopHeader(): React.JSX.Element {
         <View
           style={[
             styles.topNavCapsule,
-            { width: slotWidth * TAB_ITEMS.length + 8 },
+            {
+              width: slotWidth * TAB_ITEMS.length + 8,
+              backgroundColor: palette.glassPillBg,
+              borderColor: palette.hairline,
+            },
             Platform.OS === 'web'
-              ? ({ backdropFilter: 'blur(16px)' } as Record<string, unknown>)
+              ? ({
+                  backdropFilter: 'blur(24px) saturate(190%)',
+                  WebkitBackdropFilter: 'blur(24px) saturate(190%)',
+                  boxShadow: isDark
+                    ? '0 8px 28px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.18)'
+                    : '0 6px 20px rgba(24, 36, 30, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.92)',
+                } as Record<string, unknown>)
               : null,
           ]}
+          {...(Platform.OS === 'web' ? ({ dataSet: { liquidPill: '1' } } as Record<string, unknown>) : null)}
           accessibilityRole="tablist"
         >
+          <View
+            pointerEvents="none"
+            style={[styles.liquidSpecularRim, { backgroundColor: palette.specularRim }]}
+          />
           <Animated.View
             pointerEvents="none"
             style={[
               styles.topNavSlidingPill,
               {
                 width: slotWidth,
+                backgroundColor: palette.pineIndicator,
                 transform: [{ translateX: indicatorX }],
               },
+              isDark && Platform.OS === 'web'
+                ? ({
+                    boxShadow:
+                      '0 0 18px rgba(76, 224, 168, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.22)',
+                  } as Record<string, unknown>)
+                : null,
             ]}
           />
           {TAB_ITEMS.map((item) => {
@@ -215,12 +251,13 @@ function WideTopHeader(): React.JSX.Element {
               >
                 <IconComp
                   size={16}
-                  color={isActive ? DAWN_PINE : NAV_INACTIVE_COLOR}
+                  color={isActive ? palette.pine : palette.navInactive}
                   strokeWidth={isActive ? 2.1 : 1.75}
                 />
                 <Text
                   style={[
                     styles.topNavLabel,
+                    { color: isActive ? palette.pine : palette.navInactive },
                     isActive && styles.topNavLabelActive,
                   ]}
                   numberOfLines={1}
@@ -236,12 +273,17 @@ function WideTopHeader(): React.JSX.Element {
 
         <View style={[styles.topRightTools, isDesktopShell && styles.topRightToolsDesktop]}>
           <Pressable
-            onPress={() => router.push('/settings' as Href)}
+            testID="theme-mode-toggle"
+            onPress={() => void toggleTheme()}
             hitSlop={isDesktopShell ? resolveTouchHitSlop(40) : undefined}
             accessibilityRole="button"
-            accessibilityLabel={hasUpdate ? '打开设置，有新版本可更新' : '打开设置'}
+            accessibilityLabel={isDark ? '切换到朝霞宣纸浅色主题' : '切换到暗夜琉璃深色主题'}
             style={({ pressed }) => [
               styles.avatarBtn,
+              {
+                backgroundColor: palette.glassPillBg,
+                borderColor: palette.hairlineStrong,
+              },
               isDesktopShell && styles.avatarBtnDesktop,
               pressed &&
                 (reduceMotion
@@ -249,7 +291,31 @@ function WideTopHeader(): React.JSX.Element {
                   : styles.avatarBtnPressed),
             ]}
           >
-            <SettingsIcon color={DAWN_PINE} size={isDesktopShell ? 18 : 21} />
+            {isDark ? (
+              <SunIcon color={palette.warm} size={isDesktopShell ? 18 : 20} />
+            ) : (
+              <MoonStarsIcon color={palette.pine} size={isDesktopShell ? 18 : 20} />
+            )}
+          </Pressable>
+          <Pressable
+            onPress={() => router.push('/settings' as Href)}
+            hitSlop={isDesktopShell ? resolveTouchHitSlop(40) : undefined}
+            accessibilityRole="button"
+            accessibilityLabel={hasUpdate ? '打开设置，有新版本可更新' : '打开设置'}
+            style={({ pressed }) => [
+              styles.avatarBtn,
+              {
+                backgroundColor: palette.glassPillBg,
+                borderColor: palette.hairlineStrong,
+              },
+              isDesktopShell && styles.avatarBtnDesktop,
+              pressed &&
+                (reduceMotion
+                  ? styles.avatarBtnPressedStatic
+                  : styles.avatarBtnPressed),
+            ]}
+          >
+            <SettingsIcon color={palette.pine} size={isDesktopShell ? 18 : 21} />
             {hasUpdate ? <View style={styles.settingsUpdateDot} /> : null}
           </Pressable>
           {isDesktopShell ? (
@@ -275,6 +341,7 @@ function MobileBottomTabBar({
 }: CustomBottomTabBarProps): React.JSX.Element {
   const insets = useSafeAreaInsets();
   const { isCompact } = useResponsiveLayout();
+  const { palette, isDark } = useAppTheme();
   const reduceMotion = useReduceMotion();
   const activeIndex = getTabIndex(activeTab);
   const bottomPad = Math.max(insets.bottom, 12);
@@ -319,6 +386,7 @@ function MobileBottomTabBar({
     <View
       style={[
         styles.bottomOuter,
+        { backgroundColor: palette.canvas },
         isCompact && styles.bottomOuterCompact,
         { paddingBottom: bottomPad },
       ]}
@@ -326,19 +394,50 @@ function MobileBottomTabBar({
       <View
         style={[
           styles.bottomPill,
+          {
+            backgroundColor: isDark
+              ? 'rgba(20, 24, 34, 0.84)'
+              : Platform.OS === 'android'
+                ? 'rgba(255, 254, 252, 0.95)'
+                : 'rgba(255, 255, 255, 0.84)',
+            borderColor: isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(25, 74, 59, 0.08)',
+          },
           Platform.OS === 'ios' && { backgroundColor: 'transparent' },
           Platform.OS === 'web'
             ? ({
-                backdropFilter: 'blur(26px) saturate(195%)',
-                WebkitBackdropFilter: 'blur(26px) saturate(195%)',
-                boxShadow:
-                  '0 8px 26px rgba(24, 36, 30, 0.06), 0 1px 2px rgba(24, 36, 30, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.85)',
+                backdropFilter: 'blur(28px) saturate(200%)',
+                WebkitBackdropFilter: 'blur(28px) saturate(200%)',
+                boxShadow: isDark
+                  ? '0 12px 34px rgba(0, 0, 0, 0.55), 0 0 24px rgba(76, 224, 168, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.22)'
+                  : '0 8px 26px rgba(24, 36, 30, 0.07), 0 1px 2px rgba(24, 36, 30, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.92)',
               } as Record<string, unknown>)
             : null,
         ]}
+        {...(Platform.OS === 'web' ? ({ dataSet: { liquidPill: '1' } } as Record<string, unknown>) : null)}
         accessibilityRole="tablist"
       >
-        <FrostedGlassBackdrop variant="paper" kind="pill" borderRadius={999} webStyleHandled />
+        <FrostedGlassBackdrop
+          variant={isDark ? 'dark' : 'paper'}
+          kind="pill"
+          borderRadius={999}
+          webStyleHandled
+        />
+        {isDark && Platform.OS === 'web' ? (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.liquidRibbonGlow,
+              {
+                backgroundImage:
+                  'linear-gradient(90deg, rgba(76,224,168,0.16) 0%, rgba(90,152,255,0.14) 50%, rgba(255,138,76,0.16) 100%)',
+              } as unknown as Record<string, unknown>,
+            ]}
+          />
+        ) : null}
+        <View
+          pointerEvents="none"
+          style={[styles.liquidSpecularRim, { backgroundColor: palette.specularRim }]}
+        />
         <View style={styles.bottomTrack} onLayout={handleTrackLayout}>
           {slotWidth > 0 ? (
             <Animated.View
@@ -347,8 +446,15 @@ function MobileBottomTabBar({
                 styles.bottomSlidingPill,
                 {
                   width: slotWidth,
+                  backgroundColor: palette.pineIndicator,
                   transform: [{ translateX: indicatorX }],
                 },
+                isDark && Platform.OS === 'web'
+                  ? ({
+                      boxShadow:
+                        '0 0 20px rgba(76, 224, 168, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.22)',
+                    } as Record<string, unknown>)
+                  : null,
               ]}
             />
           ) : null}
@@ -369,12 +475,13 @@ function MobileBottomTabBar({
               >
                 <IconComp
                   size={16}
-                  color={isActive ? DAWN_PINE : NAV_INACTIVE_COLOR}
+                  color={isActive ? palette.pine : palette.navInactive}
                   strokeWidth={isActive ? 2.0 : 1.75}
                 />
                 <Text
                   style={[
                     styles.bottomTabLabel,
+                    { color: isActive ? palette.pine : palette.navInactive },
                     isActive && styles.bottomTabLabelActive,
                   ]}
                   numberOfLines={1}
@@ -392,6 +499,7 @@ function MobileBottomTabBar({
 
 export default function TabsLayout(): React.JSX.Element {
   const { isWide } = useResponsiveLayout();
+  const { palette } = useAppTheme();
   const keyboardVisible = useSoftKeyboardVisible();
   const datasetEpoch = useAppStore(s => s.datasetEpoch);
   const inCall = useAppStore(s => !!s.activeVoiceSessionId && isRealtimeVoiceTransport(s.voiceTransport)
@@ -399,7 +507,7 @@ export default function TabsLayout(): React.JSX.Element {
   const router = useRouter();
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { backgroundColor: palette.canvas }]}>
       {isWide && !inCall ? <WideTopHeader /> : null}
       <View style={styles.tabsFlex}>
         <Tabs
@@ -407,7 +515,7 @@ export default function TabsLayout(): React.JSX.Element {
           screenOptions={{
             headerShown: false,
             freezeOnBlur: true,
-            sceneStyle: { backgroundColor: DAWN_BG },
+            sceneStyle: { backgroundColor: palette.canvas },
           }}
           tabBar={(props) => {
             if (isWide || inCall || keyboardVisible) return null;
@@ -534,8 +642,29 @@ const styles = StyleSheet.create({
   },
   topRightTools: {
     minWidth: 152,
-    alignItems: 'flex-end',
-    justifyContent: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 8,
+  },
+  liquidSpecularRim: {
+    position: 'absolute',
+    top: 0,
+    left: 20,
+    right: 20,
+    height: 1,
+    opacity: 0.9,
+    zIndex: 2,
+  },
+  liquidRibbonGlow: {
+    position: 'absolute',
+    left: 12,
+    right: 12,
+    bottom: 0,
+    height: 18,
+    borderRadius: 999,
+    opacity: 0.75,
+    zIndex: 0,
   },
   topRightToolsDesktop: {
     minWidth: 172,

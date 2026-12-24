@@ -55,6 +55,7 @@ export function buildHlsTuningConfig(isLive: boolean): Partial<HlsConfig> {
   return {
     enableWorker: true,
     lowLatencyMode: Boolean(isLive),
+    progressive: true,
     startFragPrefetch: true,
     maxBufferLength: isLive ? 15 : 45,
     maxMaxBufferLength: isLive ? 30 : 90,
@@ -62,41 +63,80 @@ export function buildHlsTuningConfig(isLive: boolean): Partial<HlsConfig> {
     maxBufferHole: 0.8,
     nudgeOffset: 0.2,
     nudgeMaxRetry: 8,
-    abrEwmaDefaultEstimate: 1_500_000,
+    abrEwmaDefaultEstimate: 3_000_000,
     fragLoadingTimeOut: 12_000,
     fragLoadingMaxRetry: 4,
-    fragLoadingRetryDelay: 350,
+    fragLoadingRetryDelay: 250,
     manifestLoadingTimeOut: 8_000,
     manifestLoadingMaxRetry: 3,
-    manifestLoadingRetryDelay: 300,
+    manifestLoadingRetryDelay: 200,
     levelLoadingTimeOut: 8_000,
     levelLoadingMaxRetry: 3,
-    levelLoadingRetryDelay: 300,
+    levelLoadingRetryDelay: 200,
   };
 }
 
 /**
  * 为 Android (ExoPlayer) / iOS (AVPlayer) 生成快速起播 + 长缓冲抗抖动配置。
- * - 降低 minBufferForPlayback 至 1.2s（默认 2.0s–2.5s），显著缩短首帧起播等待；
- * - 点播前向缓冲拉高至 35s，并启用 prioritizeTimeOverSizeThreshold 与 64MB 缓冲上限，
- *   防止高码率 1080P/4K 视频因字节阈值过小被提前截断缓冲引发卡顿。
+ * - 本地已落盘文件（`file://`，如内置红果短剧解密 MP4）：只需 0.15s 起播缓冲即可瞬间吐首帧；
+ * - 在线点播（影视 / 短剧 HLS）：`minBufferForPlayback` 降至 0.5s（默认 2.0s），大幅缩短首帧等待，
+ *   同时保持 35s 前向缓冲与 64MB 上限防止高码率 1080p 卡顿；
+ * - 直播流：0.6s 快速拉起，关闭停顿等待。
  */
-export function buildNativeBufferOptions(isLive: boolean): BufferOptions {
+export function buildNativeBufferOptions(isLive: boolean, mediaUrl?: string | null): BufferOptions {
   if (isLive) {
     return {
-      minBufferForPlayback: 1.0,
+      minBufferForPlayback: 0.6,
       preferredForwardBufferDuration: 10,
       waitsToMinimizeStalling: false,
       prioritizeTimeOverSizeThreshold: true,
     };
   }
+  if (typeof mediaUrl === 'string' && mediaUrl.startsWith('file://')) {
+    return {
+      minBufferForPlayback: 0.15,
+      preferredForwardBufferDuration: 15,
+      waitsToMinimizeStalling: false,
+      prioritizeTimeOverSizeThreshold: true,
+      maxBufferBytes: 32 * 1024 * 1024,
+    };
+  }
   return {
-    minBufferForPlayback: 1.2,
+    minBufferForPlayback: 0.5,
     preferredForwardBufferDuration: 35,
     waitsToMinimizeStalling: true,
     prioritizeTimeOverSizeThreshold: true,
     maxBufferBytes: 64 * 1024 * 1024,
   };
+}
+
+type HlsConstructor = typeof import('hls.js').default;
+let cachedHlsCtor: HlsConstructor | null = null;
+let inflightHlsImport: Promise<HlsConstructor | null> | null = null;
+
+/** 同步获取已预热的 hls.js 构造函数（0ms 命中，避免切集或二次打开再走异步 import）。 */
+export function getCachedHlsConstructor(): HlsConstructor | null {
+  return cachedHlsCtor;
+}
+
+/**
+ * 在进入影视/短剧频道时静默预加载 hls.js chunk 至内存缓存，
+ * 让点击任意 HLS 视频时首帧启动跳过动态加载延迟。
+ */
+export function preloadHlsModule(): Promise<HlsConstructor | null> {
+  if (cachedHlsCtor) return Promise.resolve(cachedHlsCtor);
+  if (inflightHlsImport) return inflightHlsImport;
+  inflightHlsImport = import('hls.js')
+    .then((mod) => {
+      const ctor = mod.default ?? null;
+      cachedHlsCtor = ctor;
+      return ctor;
+    })
+    .catch(() => {
+      inflightHlsImport = null;
+      return null;
+    });
+  return inflightHlsImport;
 }
 
 /**
@@ -368,26 +408,35 @@ export function prefetchNextEpisodeManifest(
             mediaText = await vResp.text();
           }
           const keyUrl = extractFirstHlsKeyUrl(mediaText, mediaUrl);
-          if (keyUrl && !signal?.aborted && rememberPrefetchUrl(prefetchedSegmentUrls, keyUrl)) {
-            try {
-              const kResp = await fetch(keyUrl, { method: 'GET', mode: 'cors', credentials: 'omit', signal });
-              if (kResp.ok) await kResp.arrayBuffer();
-              else prefetchedSegmentUrls.delete(keyUrl);
-            } catch {
-              prefetchedSegmentUrls.delete(keyUrl);
-            }
-          }
           const segments = extractFirstHlsSegmentUrls(mediaText, mediaUrl, HLS_PREFETCH_SEGMENTS);
+          const warmTargets: string[] = [];
+          if (keyUrl && !signal?.aborted && rememberPrefetchUrl(prefetchedSegmentUrls, keyUrl)) {
+            warmTargets.push(keyUrl);
+          }
           for (const segUrl of segments) {
             if (signal?.aborted) break;
-            if (!rememberPrefetchUrl(prefetchedSegmentUrls, segUrl)) continue;
-            try {
-              const sResp = await fetch(segUrl, { method: 'GET', mode: 'cors', credentials: 'omit', signal });
-              if (sResp.ok) await sResp.arrayBuffer();
-              else prefetchedSegmentUrls.delete(segUrl);
-            } catch {
-              prefetchedSegmentUrls.delete(segUrl);
+            if (rememberPrefetchUrl(prefetchedSegmentUrls, segUrl)) {
+              warmTargets.push(segUrl);
             }
+          }
+          // 并发拉取 AES-128 密钥与首 2 个切片（按 [key, seg0, seg1] 顺序同步触发），预热耗时直接砍半
+          if (warmTargets.length > 0 && !signal?.aborted) {
+            await Promise.allSettled(
+              warmTargets.map(async (targetUrl) => {
+                try {
+                  const res = await fetch(targetUrl, {
+                    method: 'GET',
+                    mode: 'cors',
+                    credentials: 'omit',
+                    signal,
+                  });
+                  if (res.ok) await res.arrayBuffer();
+                  else prefetchedSegmentUrls.delete(targetUrl);
+                } catch {
+                  prefetchedSegmentUrls.delete(targetUrl);
+                }
+              })
+            );
           }
           completed = !signal?.aborted;
         } finally {

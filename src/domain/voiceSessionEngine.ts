@@ -329,7 +329,7 @@ export function isNonEmptyUserSpeechText(raw: string): boolean {
  * 判定一次语音会话是否包含真实有效用户发言（用于 7 天开口图、连胜与成长统计）：
  * - 演示会话（`isDemo === true`）一律返回 `false`；
  * - 0 有效用户发言的空会话一律返回 `false`；
- * - 至少存在 1 条 `role === 'user'` 且含非空有效文字转写或有效录音轮次（`audioUri` 非空且 `audioDurationSec > 0`）才返回 `true`。
+ * - 至少存在 1 条非键盘输入的用户转写或有效录音，兼容未记录输入来源的历史会话。
  */
 export function hasRealUserSpeech(
   session: Pick<VoiceSession, 'isDemo' | 'transcript'>
@@ -341,7 +341,7 @@ export function hasRealUserSpeech(
     return false;
   }
   return session.transcript.some((entry) => {
-    if (entry.role !== 'user') return false;
+    if (entry.role !== 'user' || entry.inputSource === 'typed') return false;
     if (isNonEmptyUserSpeechText(entry.text)) {
       return true;
     }
@@ -1681,8 +1681,8 @@ export function getVoiceToolDeclarations(): VoiceToolDeclarationSpec[] {
 
 /**
  * 聚合近 7 天（含 todayDate，共 7 个自然日）口语练习趋势：
- * - `dailyMinutes`: 长度 7 的每日开口分钟数组（保留 1 位小数，按日期升序，末项为 todayDate）；
- * - `totalMinutes`: 近 7 天累计开口分钟（保留 1 位小数）；
+ * - `dailyMinutes`: 每日有用户发言的语音会话时长（分钟，保留 1 位小数，按日期升序，末项为 todayDate）；
+ * - `totalMinutes`: 近 7 天上述会话的总时长（分钟，保留 1 位小数）；
  * - `sessionCount`: 近 7 天有效会话数；
  * - `avgWordsPerMin`: 平均语速（字/分，四舍五入取整，无韵律数据时为 null）；
  * - `avgRelaxationScore`: 平均松弛度（1-5，保留 1 位小数，无韵律数据时为 null）；
@@ -1808,7 +1808,7 @@ const NEXT_WEEK_DIMENSION_SUGGESTIONS: Readonly<Record<Dimension, string>> = {
 /**
  * 汇总近 7 天（含 today，共 7 个本地自然日）成长简报：
  * - 练习次数（有效打卡任务 + 有效语音会话 + 近 7 天复习/新学知识卡）；
- * - 有效开口分钟数（自动按本地自然日统计并剔除演示与 0 发言空会话）；
+ * - 语音练习分钟数（按本地自然日统计有用户发言的非演示会话总时长）；
  * - 进步最快维度、当前薄弱维度与下周重点训练建议。
  */
 export function buildWeeklyGrowthReport(
@@ -1977,18 +1977,18 @@ export function buildWeeklyGrowthReport(
 
   if (speakingTrend.totalMinutes < 5) {
     nextWeekSuggestions.push(
-      '增加开口频次：下周目标累计有效开口至少 5 分钟（拆成 2–3 次短对练更易坚持）。'
+      '下周试着安排 2–3 次短对练，累计完成至少 5 分钟语音练习。'
     );
   } else if (
     speakingTrend.avgRelaxationScore !== null &&
     speakingTrend.avgRelaxationScore < 4.0
   ) {
     nextWeekSuggestions.push(
-      '放慢语速留白：本周开口量已很扎实，下周重点在句尾刻意停顿半拍，进一步提升表达松弛感。'
+      '下周练习时，试着在句尾停顿半拍，让表达更从容。'
     );
   } else {
     nextWeekSuggestions.push(
-      `保持开口节奏：本周已累计有效开口 ${speakingTrend.totalMinutes} 分钟，下周可结合薄弱项「${weakestDimension.label}」挑战 1 次进阶情景对练。`
+      `本周语音练习共 ${speakingTrend.totalMinutes} 分钟，下周可针对「${weakestDimension.label}」挑战 1 次进阶情景对练。`
     );
   }
 
@@ -2005,7 +2005,7 @@ export function buildWeeklyGrowthReport(
   const headline =
     practiceCount === 0
       ? `本周（${windowStartDate} 至 ${today}）尚未产生有效练习记录，下周先从「${weakestDimension.label}」的一次小练习开始吧。`
-      : `本周共完成 ${practiceCount} 次有效练习、开口 ${speakingTrend.totalMinutes} 分钟，${
+      : `本周共完成 ${practiceCount} 次有效练习，有你发言的语音会话共 ${speakingTrend.totalMinutes} 分钟。${
           fastestGrowingDimension
             ? `「${fastestGrowingDimension.label}」进步最快`
             : '稳步积累中'

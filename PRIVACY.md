@@ -1,6 +1,6 @@
 # 晴语 LumiTalk 隐私政策
 
-适用版本为 5.12.0，自 2026 年 12 月 24 日起生效。晴语由 **猫步可爱** 创作，并在 [maobukeai/lumitalk](https://github.com/maobukeai/lumitalk) 项目开源维护。你可以在应用内查看隐私说明，通过[项目问题区](https://github.com/maobukeai/lumitalk/issues/new)联系维护者。这里是公开页面，请只说明问题类型，切勿提交录音、书摘、密钥或个人信息。
+适用版本为 5.13.0，自 2026 年 12 月 24 日起生效。晴语由 **猫步可爱** 创作，并在 [maobukeai/lumitalk](https://github.com/maobukeai/lumitalk) 项目开源维护。你可以在应用内查看隐私说明，通过[项目问题区](https://github.com/maobukeai/lumitalk/issues/new)联系维护者。这里是公开页面，请只说明问题类型，切勿提交录音、书摘、密钥或个人信息。
 
 ## 你可以选择怎样练习
 

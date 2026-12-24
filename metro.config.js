@@ -2,6 +2,8 @@ const { getDefaultConfig } = require('expo/metro-config');
 const { routeDevProxyRequest } = require('./scripts/metro-dev-proxy');
 
 const config = getDefaultConfig(__dirname);
+// Expo embeds the app manifest in transformed modules. A release bump must invalidate them.
+config.cacheVersion = JSON.stringify([config.cacheVersion, require('./app.json').expo]);
 const prevEnhance = config.server?.enhanceMiddleware;
 
 config.server = {

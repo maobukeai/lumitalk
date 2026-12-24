@@ -13,7 +13,8 @@ const MAX_CHARS = 200;
 export const CHAPTER_NARRATION_MAX_CHARS = 1400;
 const STREAM_MAX_CHARS = 1600;
 const MAX_ENCODED = 6_400_000;
-const STREAM_COLLECT_MAX_BYTES = 16_000_000;
+/** 仅限需要返回完整片段的听书请求，超限必须报错，禁止保存截断的录音。 */
+export const STREAM_COLLECT_MAX_BYTES = 16_000_000;
 const TIMEOUT_MS = 40_000;
 const STREAM_FIRST_CHUNK_TIMEOUT_MS = 35_000;
 const STREAM_IDLE_TIMEOUT_MS = 28_000;
@@ -449,9 +450,10 @@ export async function streamNarration(
         }
         if (collectPcm) {
           const maxCollectEncoded = Math.ceil((STREAM_COLLECT_MAX_BYTES * 4) / 3);
-          if (totalEncodedLen <= maxCollectEncoded) {
-            chunks.push(extracted.data);
+          if (totalEncodedLen > maxCollectEncoded) {
+            throw new NarrationError('单次朗读音频过长，请分段重试。');
           }
+          chunks.push(extracted.data);
         }
         onChunk(extracted.data);
       }

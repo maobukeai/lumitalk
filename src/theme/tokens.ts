@@ -38,12 +38,47 @@ export const colors = {
  * 收敛全站 18 处局部松绿 / 暖橙 / 宣纸常量为单一权威来源，
  * 同时保持下方 v2.0 `colors` 字段向后兼容。
  */
-export const dawnPalette = {
+export interface AppSurfacePalette {
+  readonly mode: 'dawn' | 'obsidian';
+  readonly isDark: boolean;
+  readonly canvas: string;
+  readonly surface: string;
+  readonly surfaceAndroid: string;
+  readonly surfaceTranslucent: string;
+  readonly surfaceSubtle: string;
+  readonly surfaceElevated: string;
+  readonly ink: string;
+  readonly muted: string;
+  readonly subtle: string;
+  readonly navInactive: string;
+  readonly pine: string;
+  readonly pineDark: string;
+  readonly pineSoft: string;
+  readonly pineSoftTint: string;
+  readonly pineIndicator: string;
+  readonly pineBorder: string;
+  readonly warm: string;
+  readonly warmDeep: string;
+  readonly warmSoft: string;
+  readonly warmBorder: string;
+  readonly hairline: string;
+  readonly hairlineStrong: string;
+  readonly specularRim: string;
+  readonly ambientGlowPrimary: string;
+  readonly ambientGlowSecondary: string;
+  readonly glassNavBg: string;
+  readonly glassPillBg: string;
+}
+
+export const dawnPalette: AppSurfacePalette = {
+  mode: 'dawn',
+  isDark: false,
   canvas: '#FAF8F4',
   surface: '#FFFFFF',
   surfaceAndroid: '#FFFEFC',
   surfaceTranslucent: 'rgba(255, 255, 255, 0.86)',
   surfaceSubtle: '#F3EFE8',
+  surfaceElevated: 'rgba(255, 255, 255, 0.94)',
   ink: '#1B211E',
   muted: '#5C6661',
   subtle: '#66706A',
@@ -60,7 +95,88 @@ export const dawnPalette = {
   warmBorder: 'rgba(238, 120, 66, 0.28)',
   hairline: 'rgba(25, 74, 59, 0.085)',
   hairlineStrong: 'rgba(25, 74, 59, 0.14)',
-} as const;
+  specularRim: 'rgba(255, 255, 255, 0.88)',
+  ambientGlowPrimary: 'rgba(25, 94, 71, 0.10)',
+  ambientGlowSecondary: 'rgba(238, 120, 66, 0.12)',
+  glassNavBg: 'rgba(250, 248, 244, 0.86)',
+  glassPillBg: 'rgba(255, 255, 255, 0.82)',
+};
+
+/**
+ * 暗夜琉璃（Obsidian Glass）深空磨砂色板
+ * 深黑曜石画布（#0A0B0E）+ 1px 镜面亮边 + 柔和翡翠松绿与暖琥珀流光背衬。
+ */
+export const obsidianPalette: AppSurfacePalette = {
+  mode: 'obsidian',
+  isDark: true,
+  canvas: '#0A0B0E',
+  surface: '#14171F',
+  surfaceAndroid: '#14171F',
+  surfaceTranslucent: 'rgba(20, 24, 33, 0.78)',
+  surfaceSubtle: '#1B202B',
+  surfaceElevated: 'rgba(26, 31, 42, 0.90)',
+  ink: '#F3F6FA',
+  muted: '#A6B2C0',
+  subtle: '#7F8C9B',
+  navInactive: '#8B96A6',
+  pine: '#4CE0A8',
+  pineDark: '#2CB683',
+  pineSoft: 'rgba(76, 224, 168, 0.14)',
+  pineSoftTint: 'rgba(76, 224, 168, 0.12)',
+  pineIndicator: 'rgba(76, 224, 168, 0.16)',
+  pineBorder: 'rgba(76, 224, 168, 0.34)',
+  warm: '#FF8A4C',
+  warmDeep: '#E36B2C',
+  warmSoft: 'rgba(255, 138, 76, 0.16)',
+  warmBorder: 'rgba(255, 138, 76, 0.36)',
+  hairline: 'rgba(255, 255, 255, 0.10)',
+  hairlineStrong: 'rgba(255, 255, 255, 0.18)',
+  specularRim: 'rgba(255, 255, 255, 0.24)',
+  ambientGlowPrimary: 'rgba(76, 224, 168, 0.20)',
+  ambientGlowSecondary: 'rgba(90, 152, 255, 0.20)',
+  glassNavBg: 'rgba(12, 14, 19, 0.80)',
+  glassPillBg: 'rgba(22, 26, 36, 0.76)',
+};
+
+export function getAppPalette(mode: 'dawn' | 'obsidian'): AppSurfacePalette {
+  return mode === 'obsidian' ? obsidianPalette : dawnPalette;
+}
+
+export interface DensitySpacingProfile {
+  readonly mode: 'compact' | 'comfortable';
+  /** Atlassian 对应 Token 名 */
+  readonly tokenLabel: 'space.100' | 'space.200';
+  readonly cardPadding: number;
+  readonly cardPaddingWide: number;
+  readonly cardGap: number;
+  readonly sectionGap: number;
+  readonly stackGap: number;
+}
+
+export function resolveDensitySpacing(
+  mode: 'compact' | 'comfortable',
+): DensitySpacingProfile {
+  if (mode === 'compact') {
+    return {
+      mode: 'compact',
+      tokenLabel: 'space.100',
+      cardPadding: 12,
+      cardPaddingWide: 16,
+      cardGap: 12,
+      sectionGap: 16,
+      stackGap: 8,
+    };
+  }
+  return {
+    mode: 'comfortable',
+    tokenLabel: 'space.200',
+    cardPadding: 16,
+    cardPaddingWide: 24,
+    cardGap: 16,
+    sectionGap: 24,
+    stackGap: 12,
+  };
+}
 
 export const radius = {
   xs: 8,
@@ -180,6 +296,7 @@ export const iconTokens = {
 export const tokens = {
   colors,
   dawn: dawnPalette,
+  obsidian: obsidianPalette,
   bg: colors.bg,
   brand: colors.brand,
   text: colors.text,

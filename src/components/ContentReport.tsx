@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Constants from 'expo-constants';
+import appConfig from '../../app.json';
 import * as WebBrowser from 'expo-web-browser';
 import {
   contentReportDraft, feedbackAreas, feedbackReasons, type FeedbackArea, type FeedbackReason,
@@ -8,7 +9,7 @@ import {
 import { useAppStore } from '../state/useAppStore';
 import { ChatIcon, ChevronIcon } from './Icons';
 
-export const appVersion = Constants.expoConfig?.version ?? '';
+export const appVersion = Constants.expoConfig?.version ?? appConfig.expo.version;
 
 export async function openProjectPage(url: string) {
   if (Platform.OS === 'web') {

@@ -10,8 +10,8 @@ import type { BookReaderTtsBackend } from './bookReaderTts';
 import {
   createStreamingPcm24Player,
   playNarration,
-  type StreamingPcm24Player,
 } from './clipPlayer';
+import { NarrationPlayback } from './narrationPlayback';
 
 type ReaderDeps = {
   voice: string;
@@ -40,15 +40,12 @@ type ReaderDeps = {
  * prefetch so paragraph 2+ starts instantaneously without re-billing on speed change. */
 export function createGoogleReader(deps: ReaderDeps): BookReaderTtsBackend {
   let active: AbortController | undefined;
-  let activePlayer: StreamingPcm24Player | null = null;
-  let activePlayerHasAudio = false;
-  let paused = false;
+  const playback = new NarrationPlayback(deps.play);
   let speakEpoch = 0;
   let prefetchAbort: AbortController | undefined;
   let prefetchedEntry: { text: string; promise: Promise<string> } | null = null;
   let queuedNextParagraphPiece: string | null = null;
   let current: { text: string; pcm: string } | null = null;
-  let liveRate = 1;
 
   const setBufferingIfActive = (epoch: number, busy: boolean) => {
     if (epoch === speakEpoch) {
@@ -65,12 +62,9 @@ export function createGoogleReader(deps: ReaderDeps): BookReaderTtsBackend {
 
   const stop = () => {
     speakEpoch += 1;
-    paused = false;
-    activePlayerHasAudio = false;
     active?.abort();
     active = undefined;
-    activePlayer?.stop();
-    activePlayer = null;
+    playback.stop();
     cancelPrefetch();
     deps.onBuffering?.(false);
   };
@@ -118,18 +112,11 @@ export function createGoogleReader(deps: ReaderDeps): BookReaderTtsBackend {
   const backend: BookReaderTtsBackend = {
     isAvailable: () => true,
     stop,
-    pause() {
-      if (!activePlayer || !activePlayerHasAudio || paused) return false;
-      if (activePlayer.pause?.()) {
-        paused = true;
-        return true;
-      }
-      return false;
-    },
-    resume() {
-      if (!paused) return;
-      paused = false;
-      activePlayer?.resume?.();
+    pause: () => playback.pause(),
+    resume: () => playback.resume(),
+    // 兼容未提供控制句柄的自定义播放器，此时控制器用缓存重播。
+    get setPlaybackRate() {
+      return playback.supportsRateChange ? (rate: number) => playback.setRate(rate) : undefined;
     },
     dispose() {
       stop();
@@ -169,7 +156,7 @@ export function createGoogleReader(deps: ReaderDeps): BookReaderTtsBackend {
       }
 
       const myEpoch = speakEpoch;
-      liveRate = callbacks.rate;
+      playback.rate = callbacks.rate;
       const { signal } = (active = new AbortController());
       const useStreaming = Boolean(deps.stream && !deps.play);
 
@@ -195,17 +182,19 @@ export function createGoogleReader(deps: ReaderDeps): BookReaderTtsBackend {
           if (useStreaming && deps.stream) {
             const streamPlayer = await (
               deps.createStreamPlayer ?? createStreamingPcm24Player
-            )(liveRate, signal);
-            if (signal.aborted || myEpoch !== speakEpoch) return;
+            )(playback.rate, signal);
+            if (signal.aborted || myEpoch !== speakEpoch) {
+              streamPlayer?.stop();
+              return;
+            }
 
             if (streamPlayer) {
-              activePlayer = streamPlayer;
-              activePlayerHasAudio = false;
+              playback.startStream(streamPlayer);
               let streamDone = false;
               let progressTimer: ReturnType<typeof setInterval> | null = null;
               const emitProgress = () => {
                 if (
-                  paused ||
+                  playback.paused ||
                   signal.aborted ||
                   myEpoch !== speakEpoch ||
                   !deps.onPlaybackProgress
@@ -225,7 +214,7 @@ export function createGoogleReader(deps: ReaderDeps): BookReaderTtsBackend {
                 if (hasCached && current) {
                   setBufferingIfActive(myEpoch, false);
                   maybePrefetchUpcoming(nextPiece);
-                  activePlayerHasAudio = streamPlayer.enqueue(current.pcm);
+                  playback.enqueue(current.pcm);
                   streamDone = true;
                   emitProgress();
                   await streamPlayer.waitUntilDrained();
@@ -236,7 +225,7 @@ export function createGoogleReader(deps: ReaderDeps): BookReaderTtsBackend {
                   current = { text: piece, pcm };
                   setBufferingIfActive(myEpoch, false);
                   maybePrefetchUpcoming(nextPiece);
-                  activePlayerHasAudio = streamPlayer.enqueue(pcm);
+                  playback.enqueue(pcm);
                   streamDone = true;
                   emitProgress();
                   await streamPlayer.waitUntilDrained();
@@ -251,9 +240,7 @@ export function createGoogleReader(deps: ReaderDeps): BookReaderTtsBackend {
                         gotFirstChunk = true;
                         setBufferingIfActive(myEpoch, false);
                       }
-                      if (streamPlayer.enqueue(chunk)) {
-                        activePlayerHasAudio = true;
-                      }
+                      playback.enqueue(chunk);
                     },
                     isChapterMode
                       ? { maxChars: pieceMaxChars + 200, collectPcm: false }
@@ -273,29 +260,33 @@ export function createGoogleReader(deps: ReaderDeps): BookReaderTtsBackend {
                   clearInterval(progressTimer);
                   progressTimer = null;
                 }
-                if (activePlayer === streamPlayer) {
-                  activePlayer = null;
-                  activePlayerHasAudio = false;
-                }
-                paused = false;
-                streamPlayer.stop();
+                playback.finishStream(streamPlayer);
                 setBufferingIfActive(myEpoch, false);
               }
               continue;
             }
           }
 
-          if (!current || current.text !== piece) {
-            setBufferingIfActive(myEpoch, true);
-            const pcm = await fetchPiece(piece, signal);
+          // 原生按短片顺序播放，外层章节进度只在所有短片播完后推进一次。
+          const clips = isChapterMode ? narrationPieces(piece) : [piece];
+          for (const text of clips) {
             if (signal.aborted || myEpoch !== speakEpoch) return;
-            current = { text: piece, pcm };
+            if (!current || current.text !== text) {
+              setBufferingIfActive(myEpoch, true);
+              const pcm = isChapterMode && useStreaming && deps.stream
+                ? await deps.stream(
+                    { text, voice: deps.voice, signal, localOnly: false },
+                    () => {},
+                    { collectPcm: true }
+                  )
+                : await fetchPiece(text, signal);
+              if (signal.aborted || myEpoch !== speakEpoch) return;
+              current = { text, pcm };
+            }
+            setBufferingIfActive(myEpoch, false);
+            maybePrefetchUpcoming(nextPiece);
+            await playback.playClip(current.pcm, signal);
           }
-          setBufferingIfActive(myEpoch, false);
-          if (nextPiece) {
-            startPrefetchPiece(nextPiece);
-          }
-          await (deps.play ?? playNarration)(current.pcm, liveRate, signal);
         }
         if (!signal.aborted && myEpoch === speakEpoch) callbacks.onDone();
       })().catch((e) => {
@@ -307,15 +298,6 @@ export function createGoogleReader(deps: ReaderDeps): BookReaderTtsBackend {
       });
     },
   };
-
-  // 当使用自定义流式通道时允许实时无缝改速（无需重播）；
-  // 若外部仅传入自定义 play（如旧版单测），保留控制器默认按新速度重放 current.pcm 行为
-  if (deps.stream && !deps.play) {
-    backend.setPlaybackRate = (nextRate: number) => {
-      liveRate = nextRate;
-      activePlayer?.setRate(nextRate);
-    };
-  }
 
   return backend;
 }

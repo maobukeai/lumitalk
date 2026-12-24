@@ -41,6 +41,7 @@ import {
   resolveFanqiePlaybackUrl,
 } from '../../infrastructure/video/fanqieDramaSource';
 import { prefetchNextEpisodeManifest, resolveWebPrefetchUrl } from './videoPlaybackTuning';
+import { warmNextDramaCandidate } from './videoPlaybackWarmup';
 import { formatVideoTime } from './VideoPlayerOverlay';
 import { VideoPosterCover, type VideoItemLike } from './VideoPosterCard';
 import { formatVideoRemarks, hasMeaningfulVideoText } from './VideoEpisodePanel';
@@ -521,24 +522,36 @@ function ShortDramaSession({
         : nextEpisodeRawUrl
     : null;
 
-  // 当前集就绪后在后台串行预加载后 2 集：
-  // - 红果/黄果：立刻开始后台解析地址（红果同步提前下载解密 MP4 落盘），抢出最高收益；
-  // - 普通 HLS/MP4 源：延后 1.2s 等当前集起播握手与代理域名识别完成，不抢当前集首帧带宽，且保证预热 URL 与播放 URL 100% 一致。
+  // 当前集就绪后在后台串行预加载后续剧集与下一部短剧元数据：
+  // - 黄果短剧：仅需轻量 JSON 拿签名 m3u8，立即预解析下 2 集并预热首片；
+  // - 红果短剧：单集 ~11MB MP4，等当前集真正出画就绪后再后台预热紧邻下 1 集（避免与首帧争抢带宽与 CPU）；
+  // - 普通 HLS/MP4 源：当前集就绪后 350ms（或兜底 1.2s）预热下 2 集，并对齐当前代理状态保证缓存 100% 命中；
+  // - 以上完成后空闲预拉列表中「下一部剧」第 1 集轻量元数据（不下载大文件），上滑切剧也提速。
   const currentEpisodeReady = Boolean(displayControls?.ready);
+  const currentViaProxy = Boolean(displayControls?.viaProxy);
+  const nextDramaCandidate =
+    currentDramaIndex >= 0 && currentDramaIndex + 1 < catalog.length
+      ? catalog[currentDramaIndex + 1]
+      : null;
   useEffect(() => {
-    if (!effectiveMediaUrl || episodes.length <= 1) return;
-    const upcoming = episodes.slice(
-      activeEpisodeIndex + 1,
-      activeEpisodeIndex + 1 + PREFETCH_AHEAD_COUNT
-    );
-    if (upcoming.length === 0) return;
+    if (!effectiveMediaUrl) return;
+    const isFanqieSource = Boolean(activeEpisode && isFanqiePlaybackPlaceholder(activeEpisode.url));
+    const aheadCount = isFanqieSource ? 1 : PREFETCH_AHEAD_COUNT;
+    const upcoming =
+      episodes.length > 1
+        ? episodes.slice(activeEpisodeIndex + 1, activeEpisodeIndex + 1 + aheadCount)
+        : [];
+    if (upcoming.length === 0 && !nextDramaCandidate) return;
 
     let cancelled = false;
     const controller = new AbortController();
-    const needsEarlyResolve = upcoming.some(
-      (ep) => isFanqiePlaybackPlaceholder(ep.url) || isHuangguoPlaybackPlaceholder(ep.url)
-    );
-    const delayMs = needsEarlyResolve || currentEpisodeReady ? 0 : 1200;
+    const isHuangguoUpcoming = upcoming.some((ep) => isHuangguoPlaybackPlaceholder(ep.url));
+    // 红果避免在首帧前抢占下行带宽；黄果仅轻量 JSON 可立即发起；普通源就绪后 350ms 启动
+    const delayMs = isHuangguoUpcoming
+      ? 0
+      : isFanqieSource
+        ? (currentEpisodeReady ? 200 : 2500)
+        : (currentEpisodeReady ? 350 : 1200);
 
     const timer = setTimeout(() => {
       void (async () => {
@@ -554,11 +567,17 @@ function ShortDramaSession({
               resolvedUrl = await resolveHuangguoPlaybackUrl(rawUrl, { signal: controller.signal });
             }
             if (cancelled || controller.signal.aborted) break;
-            const targetPrefetchUrl = resolveWebPrefetchUrl(resolvedUrl);
+            const targetPrefetchUrl = resolveWebPrefetchUrl(resolvedUrl, currentViaProxy);
             prefetchNextEpisodeManifest(targetPrefetchUrl, { signal: controller.signal });
           } catch {
             // 后台预热失败静默跳过，不影响当前集播放，用户真正切到该集时会正常重试
           }
+        }
+        if (!cancelled && !controller.signal.aborted && nextDramaCandidate) {
+          warmNextDramaCandidate(nextDramaCandidate, {
+            signal: controller.signal,
+            forceProxy: currentViaProxy,
+          });
         }
       })();
     }, delayMs);
@@ -568,7 +587,15 @@ function ShortDramaSession({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [effectiveMediaUrl, activeEpisodeIndex, episodes, currentEpisodeReady]);
+  }, [
+    effectiveMediaUrl,
+    activeEpisode,
+    activeEpisodeIndex,
+    episodes,
+    currentEpisodeReady,
+    currentViaProxy,
+    nextDramaCandidate,
+  ]);
   const episodeBadge = formatDramaEpisodeBadge(activeEpisode?.title, activeEpisodeIndex, episodeCount);
   const playbackKey = `${selectedLineId}::${selectedEpisodeId}`;
   playbackKeyRef.current = playbackKey;

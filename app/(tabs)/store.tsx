@@ -87,6 +87,8 @@ import {
   VideoSuggestions,
   VideoListRow,
   VideoPosterCard,
+  warmVideoChannelCatalog,
+  warmVideoPlaybackTarget,
   type VideoSeriesPrefsPatch,
   type VideoWatchProgressPayload,
 } from '../../src/components/video';
@@ -194,6 +196,7 @@ import {
   type EnhancedBookShelfItem,
 } from '../../src/state/useAppStore';
 import { colors, dawnPalette, radius, resolveTouchHitSlop, typography } from '../../src/theme/tokens';
+import { useAppTheme } from '../../src/components/useAppTheme';
 
 // 2A1 朝霞画廊（Dawn Gallery Pro）视觉常量（引用统一 dawnPalette）
 const PAPER_CANVAS = dawnPalette.canvas;
@@ -889,6 +892,7 @@ export default function BookstoreScreen(): React.JSX.Element {
     : routeParams.sourceId;
   const reduceMotion = useReduceMotion();
   const { isWide, isCompact, width } = useResponsiveLayout();
+  const { isDark: isObsidianTheme, palette: activePalette } = useAppTheme();
   const gridColumns =
     width >= 1240 ? 6 : width >= 1020 ? 5 : width >= 630 ? 4 : width < 349 ? 2 : 3;
   const coverWidth = Math.min(isWide ? 132 : 115, Math.max(74,
@@ -2437,6 +2441,14 @@ export default function BookstoreScreen(): React.JSX.Element {
     return rawVideoItems.filter((v) => v.rating !== 'adult');
   }, [isStreamVideoChannel, resolvedActiveVideoSource, rawVideoItems]);
 
+  // 进入影视/短剧频道拿到列表后，后台静默做零流量/极轻量预热：
+  // Web 端预载 hls.js + 预建 CDN TLS 连接；红果源提前冷启 Rust 引擎并预拉首推剧分集目录。
+  const firstDiscoveryVideoId = safeDiscoveryVideoItems[0]?.id ?? '';
+  useEffect(() => {
+    if (!isStreamVideoChannel || safeDiscoveryVideoItems.length === 0) return;
+    warmVideoChannelCatalog(safeDiscoveryVideoItems, { isWeb: Platform.OS === 'web' });
+  }, [isStreamVideoChannel, activeVideoSourceId, firstDiscoveryVideoId, safeDiscoveryVideoItems]);
+
   const visibleVideoCategories = useMemo<MacCmsCategory[]>(() => {
     if (!isStreamVideoChannel || !activeVideoSourceId || activeVideoIsChineseAnimation) return [];
     const baseKey = `${activeVideoSourceId}::`;
@@ -3951,10 +3963,16 @@ export default function BookstoreScreen(): React.JSX.Element {
 
   const openVideoDetail = useCallback(
     (video: MacCmsVideo, sourceIdOverride?: string | null) => {
+      const targetSourceId = sourceIdOverride ?? activeVideoSourceId;
+      const existingRecord = targetSourceId
+        ? (videoWatchByCompositeKey.get(`${targetSourceId}::${video.id}`) ?? null)
+        : null;
+      // 点击瞬间立刻触发目标集预解析与首片预热，与 Modal 展开动画并行抢出 200ms~1.5s
+      warmVideoPlaybackTarget(video, existingRecord, { isWeb: Platform.OS === 'web' });
       setSelectedVideo(video);
-      setSelectedVideoSourceIdModal(sourceIdOverride ?? activeVideoSourceId);
+      setSelectedVideoSourceIdModal(targetSourceId);
     },
-    [activeVideoSourceId]
+    [activeVideoSourceId, videoWatchByCompositeKey]
   );
 
   const openHistorySheet = useCallback((filter: StoreHistoryFilter) => {
@@ -5600,15 +5618,17 @@ export default function BookstoreScreen(): React.JSX.Element {
   ) : null;
 
   return (
-    <View style={styles.root}>
-      {/* 2A1 随主推书变幻的朝霞氛围光晕 + 宣纸细点肌理 */}
+    <View style={[styles.root, { backgroundColor: activePalette.canvas }]}>
+      {/* 2A1 随主推书变幻的朝霞氛围光晕 / 暗夜琉璃氛围层 */}
       <View
         pointerEvents="none"
         style={[
           StyleSheet.absoluteFill,
           Platform.OS === 'web'
             ? ({
-                backgroundImage: `radial-gradient(ellipse 88% 44% at 50% 48%, rgba(255,176,120,0.12) 0%, transparent 68%), radial-gradient(ellipse 94% 50% at 10% 4%, ${leadAuraRgba} 0%, transparent 66%)`,
+                backgroundImage: isObsidianTheme
+                  ? 'radial-gradient(ellipse 84% 42% at 50% 6%, rgba(76,224,168,0.13) 0%, transparent 66%), radial-gradient(ellipse 76% 44% at 86% 18%, rgba(255,138,76,0.10) 0%, transparent 68%)'
+                  : `radial-gradient(ellipse 88% 44% at 50% 48%, rgba(255,176,120,0.12) 0%, transparent 68%), radial-gradient(ellipse 94% 50% at 10% 4%, ${leadAuraRgba} 0%, transparent 66%)`,
                 transition: 'background-image 0.7s ease',
               } as unknown as ViewStyle)
             : null,

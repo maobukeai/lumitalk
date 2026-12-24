@@ -16,6 +16,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $project 'node_modules/.bin/expo.cmd
 
 Push-Location -LiteralPath $project
 try {
+    & node scripts/check-release.mjs
+    if ($LASTEXITCODE -ne 0) { throw 'Release metadata check failed.' }
     $env:CI = '1'
     $env:NODE_ENV = 'production'
     $env:EXPO_NO_DOTENV = '1'

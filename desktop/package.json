@@ -1,9 +1,11 @@
 {
   "name": "lumitalk-desktop",
-  "version": "5.12.0",
+  "version": "5.13.0",
   "private": true,
   "scripts": {
+    "predev": "node scripts/ensure-cli.mjs",
     "dev": "tauri dev",
+    "prebuild": "node scripts/ensure-cli.mjs",
     "build": "tauri build"
   },
   "devDependencies": {

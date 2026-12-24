@@ -9,11 +9,13 @@ import {
   buildLocalStreamProxyUrl,
   canProxyStreamOnLocalWeb,
   forgetProxyPreferredHost,
+  getCachedHlsConstructor,
   MAX_HLS_MEDIA_RECOVERIES,
   MAX_HLS_NETWORK_RECOVERIES,
   NEXT_EPISODE_PREFETCH_RATIO,
   preconnectStreamOrigin,
   prefetchNextEpisodeManifest,
+  preloadHlsModule,
   rememberProxyPreferredHost,
   resolveWebPrefetchUrl,
   shouldPreferProxyForUrl,
@@ -310,6 +312,25 @@ function WebPlaybackSession({
     preconnectStreamOrigin(mediaUrl);
   }, [mediaUrl]);
 
+  // 当前集首帧就绪后 350ms，立刻用与当前集完全一致的 useProxy 策略预热下一集（不等到 60%），
+  // 兼顾不抢首帧带宽与用户快进/刷短剧随时切集秒播。
+  useEffect(() => {
+    if (status !== 'ready' || isLive || !hasNextEpisode || !nextEpisodeUrl || hasPrefetchedNextRef.current) {
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      if (hasPrefetchedNextRef.current) return;
+      hasPrefetchedNextRef.current = true;
+      const nextForPrefetch = resolveWebPrefetchUrl(nextEpisodeUrl, useProxy);
+      prefetchNextEpisodeManifest(nextForPrefetch, { signal: controller.signal });
+    }, 350);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [status, isLive, hasNextEpisode, nextEpisodeUrl, useProxy]);
+
   const videoStyle = useMemo<CSSProperties>(
     () => ({
       position: 'relative',
@@ -568,6 +589,7 @@ function WebPlaybackSession({
     const handleNativeVideoError = () => {
       if (cancelled || failed || hlsInstance || qualityRejected) return;
       if (!useProxy && canProxy) {
+        rememberProxyPreferredHost(mediaUrl);
         setUseProxy(true);
         return;
       }
@@ -631,9 +653,8 @@ function WebPlaybackSession({
       }
 
       try {
-        const mod = await import('hls.js');
+        const Hls = getCachedHlsConstructor() ?? (await preloadHlsModule());
         if (cancelled) return;
-        const Hls = mod.default;
         if (!Hls || !Hls.isSupported()) {
           setUsingHlsJs(false);
           failPlayback('当前浏览器不支持 HLS 流媒体播放。');
@@ -643,12 +664,6 @@ function WebPlaybackSession({
         setUsingHlsJs(true);
         const hls = new Hls(buildHlsTuningConfig(Boolean(isLive)));
         hlsInstance = hls;
-
-        hls.on(Hls.Events.MEDIA_ATTACHED, () => {
-          if (!cancelled) {
-            hls.loadSource(activeUrl);
-          }
-        });
 
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (cancelled || qualityRejected) return;
@@ -669,13 +684,14 @@ function WebPlaybackSession({
 
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
             const httpStatus = data.response?.code;
-            // 直连遇到跨域 / ORB / 防盗链 403 时立即切至本地开发代理（注入源站 Referer + 重写 HLS），
-            // 避免空等多次 startLoad 重试浪费 5~8 秒。
+            // 直连遇到跨域 / ORB / 防盗链 403 时立即切至本地开发代理并立刻记住该域名，
+            // 避免空等多次 startLoad 重试浪费 5~8 秒，并让预热与下一集一步直达代理。
             if (
               !useProxy &&
               canProxy &&
               (!httpStatus || httpStatus === 0 || httpStatus === 403 || httpStatus === 451)
             ) {
+              rememberProxyPreferredHost(mediaUrl);
               hls.destroy();
               hlsInstance = null;
               setUseProxy(true);
@@ -720,6 +736,8 @@ function WebPlaybackSession({
           failPlayback('视频暂时无法播放，请重试或切换其他线路。');
         });
 
+        // 并行发起 m3u8 加载与 MediaSource 挂载，免等 MEDIA_ATTACHED 回调再发网络请求
+        hls.loadSource(activeUrl);
         hls.attachMedia(video);
       } catch {
         if (!cancelled) {

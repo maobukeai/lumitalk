@@ -32,12 +32,14 @@ import {
   colors,
   dawnPalette,
   elevation,
+  obsidianPalette,
   radius,
   resolveLayoutBreakpoint,
   resolveTouchHitSlop,
   spacing,
   type LayoutBreakpoint,
 } from '../theme/tokens';
+import { useAppTheme } from './useAppTheme';
 import { FrostedGlassBackdrop } from './FrostedGlassBackdrop';
 import { BackIcon } from './Icons';
 import { isTauriDesktop } from '../platform/desktopRuntime';
@@ -268,6 +270,7 @@ export function ScreenShell({
 }: ScreenShellProps): React.JSX.Element {
   const { width: windowWidth } = useWindowDimensions();
   const { isWide, isMedium, horizontalPadding } = useResponsiveLayout();
+  const { palette, isDark } = useAppTheme();
   const webStatusTopPad =
     Platform.OS === 'web' && !isTauriDesktop() && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT ? 36 : 0;
   const maxWidth = isWide
@@ -290,6 +293,13 @@ export function ScreenShell({
       edges={safeEdges}
       style={[
         styles.shellRoot,
+        { backgroundColor: palette.canvas },
+        isDark && Platform.OS === 'web'
+          ? ({
+              backgroundImage:
+                'radial-gradient(ellipse 68% 36% at 50% -6%, rgba(76, 224, 168, 0.11) 0%, rgba(90, 152, 255, 0.05) 45%, transparent 78%)',
+            } as unknown as ViewStyle)
+          : null,
         webStatusTopPad > 0 && { paddingTop: webStatusTopPad },
         style,
       ]}
@@ -330,7 +340,11 @@ export function ScreenShell({
           <View style={[styles.scrollFlex, innerStyle]}>{children}</View>
         </View>
       )}
-      {footer ? <View style={styles.footerWrap}>{footer}</View> : null}
+      {footer ? (
+        <View style={[styles.footerWrap, { backgroundColor: palette.canvas }]}>
+          {footer}
+        </View>
+      ) : null}
     </SafeAreaView>
   );
 }
@@ -356,7 +370,8 @@ export function TwoColLayout({
   rightStyle,
 }: TwoColLayoutProps): React.JSX.Element {
   const { isWide } = useResponsiveLayout();
-  const resolvedGap = gap ?? (isWide ? 24 : 16);
+  const { spacingProfile } = useAppTheme();
+  const resolvedGap = gap ?? (isWide ? spacingProfile.sectionGap : spacingProfile.cardGap);
 
   if (!isWide) {
     return (
@@ -400,14 +415,15 @@ export function PageHeader({
   style,
 }: PageHeaderProps): React.JSX.Element {
   const { isWide } = useResponsiveLayout();
+  const { palette } = useAppTheme();
 
   return (
     <View style={[styles.pageHeader, isWide && styles.pageHeaderWide, style]}>
       <View style={styles.pageHeaderCopy}>
-        {eyebrow ? <Text style={styles.eyebrow}>{eyebrow}</Text> : null}
+        {eyebrow ? <Text style={[styles.eyebrow, { color: palette.muted }]}>{eyebrow}</Text> : null}
         <View style={styles.pageTitleRow}>
           <Text
-            style={[styles.pageTitle, isWide && styles.pageTitleWide]}
+            style={[styles.pageTitle, isWide && styles.pageTitleWide, { color: palette.ink }]}
             accessibilityRole="header"
           >
             {title}
@@ -417,7 +433,7 @@ export function PageHeader({
           ) : null}
         </View>
         {subtitle ? (
-          <Text style={[styles.pageSubtitle, isWide && styles.pageSubtitleWide]}>
+          <Text style={[styles.pageSubtitle, isWide && styles.pageSubtitleWide, { color: palette.muted }]}>
             {subtitle}
           </Text>
         ) : null}
@@ -443,6 +459,7 @@ export function SubpageBar({
   style,
 }: SubpageBarProps): React.JSX.Element {
   const { isWide } = useResponsiveLayout();
+  const { palette, isDark } = useAppTheme();
 
   return (
     <View style={[styles.subpageBar, isWide && styles.subpageBarWide, style]}>
@@ -452,13 +469,17 @@ export function SubpageBar({
         accessibilityLabel={backLabel}
         style={({ pressed }) => [
           styles.iconBtn,
-          pressed && styles.iconBtnPressed,
+          isDark && {
+            backgroundColor: palette.surfaceTranslucent,
+            borderColor: palette.hairline,
+          },
+          pressed && (isDark ? { backgroundColor: palette.surfaceSubtle } : styles.iconBtnPressed),
         ]}
       >
-        <BackIcon size={20} color={colors.text.primary} />
+        <BackIcon size={20} color={palette.ink} />
       </Pressable>
       <Text
-        style={[styles.subpageTitle, isWide && styles.subpageTitleWide]}
+        style={[styles.subpageTitle, isWide && styles.subpageTitleWide, { color: palette.ink }]}
         numberOfLines={1}
         accessibilityRole="header"
       >
@@ -508,6 +529,25 @@ const CARD_VARIANT_STYLES: Record<PaperCardVariant, ViewStyle> = {
   },
 };
 
+const DARK_CARD_VARIANT_STYLES: Record<PaperCardVariant, ViewStyle> = {
+  surface: {
+    backgroundColor: obsidianPalette.surfaceTranslucent,
+    borderColor: obsidianPalette.hairline,
+  },
+  subtle: {
+    backgroundColor: obsidianPalette.surfaceSubtle,
+    borderColor: 'rgba(255, 255, 255, 0.06)',
+  },
+  warm: {
+    backgroundColor: 'rgba(255, 138, 76, 0.11)',
+    borderColor: obsidianPalette.warmBorder,
+  },
+  sage: {
+    backgroundColor: 'rgba(76, 224, 168, 0.10)',
+    borderColor: obsidianPalette.pineBorder,
+  },
+};
+
 export function PaperCard({
   children,
   variant = 'surface',
@@ -518,13 +558,26 @@ export function PaperCard({
   testID,
 }: PaperCardProps): React.JSX.Element {
   const { isWide } = useResponsiveLayout();
-  const cardPadding = padded ? (isWide ? 24 : 16) : 0;
+  const { isDark, spacingProfile } = useAppTheme();
+  const cardPadding = padded
+    ? isWide
+      ? spacingProfile.cardPaddingWide
+      : spacingProfile.cardPadding
+    : 0;
 
   const baseStyle: StyleProp<ViewStyle> = [
     styles.cardBase,
     variant !== 'subtle' && styles.cardShadow,
-    CARD_VARIANT_STYLES[variant],
-    { padding: cardPadding },
+    isDark ? DARK_CARD_VARIANT_STYLES[variant] : CARD_VARIANT_STYLES[variant],
+    isDark && Platform.OS === 'web'
+      ? ({
+          backdropFilter: 'blur(22px) saturate(170%)',
+          WebkitBackdropFilter: 'blur(22px) saturate(170%)',
+          boxShadow:
+            '0 12px 32px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.14)',
+        } as unknown as ViewStyle)
+      : null,
+    { padding: cardPadding, marginBottom: spacingProfile.cardGap },
     style,
   ];
 
@@ -1015,6 +1068,8 @@ function SheetModalContent({
   const bottom = insets?.bottom ?? 0;
   const { width: windowWidth } = useWindowDimensions();
   const { isWide, height } = useResponsiveLayout();
+  const { isDark: globalDark } = useAppTheme();
+  const effectiveNightMode = nightMode ?? globalDark;
   const reduceMotion = useReduceMotion();
   const useFramedWebMobile =
     Platform.OS === 'web' && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
@@ -1093,10 +1148,10 @@ function SheetModalContent({
           !isWide && bottom > 12 && { paddingBottom: bottom + 12 },
           Platform.OS === 'web' || Platform.OS === 'ios'
             ? { backgroundColor: 'transparent' }
-            : nightMode
-              ? { backgroundColor: 'rgba(24, 32, 30, 0.96)' }
+            : effectiveNightMode
+              ? { backgroundColor: 'rgba(18, 22, 30, 0.96)' }
               : { backgroundColor: 'rgba(252, 250, 246, 0.96)' },
-          nightMode
+          effectiveNightMode
             ? { borderColor: 'rgba(255, 255, 255, 0.14)' }
             : { borderColor: 'rgba(24, 52, 40, 0.11)' },
           {
@@ -1106,21 +1161,21 @@ function SheetModalContent({
         ]}
       >
         <FrostedGlassBackdrop
-          variant={nightMode ? 'dark' : 'paper'}
+          variant={effectiveNightMode ? 'dark' : 'paper'}
           kind="drawer"
           borderRadius={isWide ? 24 : undefined}
           borderTopLeftRadius={!isWide ? 28 : undefined}
           borderTopRightRadius={!isWide ? 28 : undefined}
         />
-        {!isWide ? <View style={[styles.sheetHandle, styles.sheetLayerAbove, nightMode && { backgroundColor: '#576861' }]} /> : null}
+        {!isWide ? <View style={[styles.sheetHandle, styles.sheetLayerAbove, effectiveNightMode && { backgroundColor: '#576861' }]} /> : null}
         {title ? (
           <View style={[styles.sheetHeaderRow, styles.sheetLayerAbove]}>
             <View style={styles.sheetHeaderCopy}>
-              <Text style={[styles.sheetTitle, nightMode && { color: '#F8F6EC' }]} accessibilityRole="header">
+              <Text style={[styles.sheetTitle, effectiveNightMode && { color: '#F3F6FA' }]} accessibilityRole="header">
                 {title}
               </Text>
               {subtitle ? (
-                <Text style={[styles.sheetSubtitle, nightMode && { color: '#BDCDC7' }]}>{subtitle}</Text>
+                <Text style={[styles.sheetSubtitle, effectiveNightMode && { color: '#A6B2C0' }]}>{subtitle}</Text>
               ) : null}
             </View>
             <Pressable
@@ -1130,14 +1185,14 @@ function SheetModalContent({
               accessibilityLabel="关闭弹窗"
               style={({ pressed }) => [
                 styles.sheetCloseCircle,
-                nightMode && { backgroundColor: '#2D3B36' },
+                effectiveNightMode && { backgroundColor: 'rgba(255, 255, 255, 0.10)' },
                 pressed && { opacity: 0.72, transform: [{ scale: 0.92 }] },
               ]}
             >
               <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
                 <Path
                   d="M18 6 6 18M6 6l12 12"
-                  stroke={nightMode ? '#D2E3DB' : '#3D4742'}
+                  stroke={effectiveNightMode ? '#DCE6F2' : '#3D4742'}
                   strokeWidth={2.2}
                   strokeLinecap="round"
                 />

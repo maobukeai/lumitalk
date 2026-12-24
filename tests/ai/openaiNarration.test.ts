@@ -3,13 +3,14 @@ import {
   OPENAI_NARRATION_MAX_CHARS,
   requestOpenAINarration,
   splitOpenAINarration,
+  streamOpenAISpeechNarration,
 } from '../../src/infrastructure/voice/openaiNarration';
 import type { OpenAIRealtimeWebSocket } from '../../src/infrastructure/voice/openaiRealtimeTransport';
-import { base64ToPcm16, pcm16ToBase64 } from '../../src/infrastructure/voice/webAudioBridge';
-import { createOpenAIReader } from '../../src/platform/openAIReader';
+import { base64ToBytes, base64ToPcm16, pcm16ToBase64 } from '../../src/infrastructure/voice/webAudioBridge';
+import { createOpenAILiveBookReader, createOpenAIReader, createOpenAIStreamBookReader } from '../../src/platform/openAIReader';
 import { createBookReaderTtsController } from '../../src/platform/bookReaderTts';
 import type { playNarration } from '../../src/platform/clipPlayer';
-import { OPENAI_REALTIME_MODEL, type VoicePreferences } from '../../src/domain/types';
+import { OPENAI_OFFICIAL_BASE_URL, OPENAI_REALTIME_MODEL, type VoicePreferences } from '../../src/domain/types';
 
 class Socket implements OpenAIRealtimeWebSocket {
   readyState = 1;
@@ -55,7 +56,7 @@ function fixture() {
     })),
     webSocketFactory: vi.fn(() => socket),
   };
-  return { controller, socket, access, options, prefs };
+  return { controller, socket, access, options, prefs, endpoint };
 }
 
 async function configure(socket: Socket) {
@@ -81,6 +82,98 @@ function complete(socket: Socket, transcript: string, status = 'completed') {
 }
 
 describe('OpenAI book narration', () => {
+  it('原生 HTTP 连读逐段收齐超过 25 秒的数据，保留跨包拆开的最后一个采样', async () => {
+    const { access, endpoint, options } = fixture();
+    endpoint.baseUrl = OPENAI_OFFICIAL_BASE_URL;
+    access.secretStore.getApiKey.mockResolvedValue('sk-stream-test-key-1234');
+    const fetchImpl = vi.fn(async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(1_200_001));
+        controller.enqueue(new Uint8Array(1));
+        controller.close();
+      },
+    })));
+    const play = vi.fn<typeof playNarration>(async () => {});
+    const reader = createOpenAIStreamBookReader({
+      access, ...options, mode: 'chapter', fetchImpl, play,
+    });
+    try {
+      await new Promise<void>((onDone, onError) => reader.speak('晴'.repeat(201), {
+        language: 'zh-CN', rate: 1, onDone, onError,
+      }));
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(play.mock.calls.map(([data]) => base64ToBytes(data).byteLength)).toEqual([1_200_002, 1_200_002]);
+    } finally {
+      reader.dispose?.();
+    }
+  });
+
+  it('HTTP 流以半个采样结束时报告失败', async () => {
+    const { access, endpoint, options, controller } = fixture();
+    endpoint.baseUrl = OPENAI_OFFICIAL_BASE_URL;
+    access.secretStore.getApiKey.mockResolvedValue('sk-stream-test-key-1234');
+    await expect(streamOpenAISpeechNarration(
+      access, { text: original, signal: controller.signal, localOnly: false }, vi.fn(),
+      { ...options, fetchImpl: async () => new Response(new Uint8Array(4801)) },
+    )).rejects.toThrow('未返回完整朗读');
+  });
+
+  it('Realtime 流式回退缓存 30 秒完整声音', async () => {
+    const { socket, access, options, controller } = fixture();
+    const pending = streamOpenAISpeechNarration(
+      access, { text: original, signal: controller.signal, localOnly: false }, vi.fn(), options,
+    );
+    await configure(socket);
+    await vi.waitFor(() => expect(socket.sent).toHaveLength(2));
+    begin(socket);
+    for (let i = 0; i < 30; i++) {
+      socket.receive({ type: 'response.output_audio.delta', ...part, delta: 'A'.repeat(64_000) });
+    }
+    complete(socket, original);
+    expect(base64ToBytes(await pending).byteLength).toBe(1_440_000);
+  });
+
+  it('原生 Live 顺序播放大包，改速和暂停继续不再请求，最后一批播完前不报告完成', async () => {
+    const { socket, access, options } = fixture();
+    const native = { pause: vi.fn(() => true), resume: vi.fn(), setRate: vi.fn() };
+    let release!: () => void;
+    const play = vi.fn<typeof playNarration>((_pcm, _rate, _signal, onPlayback) => {
+      onPlayback?.(native);
+      return new Promise<void>(resolve => { release = resolve; });
+    });
+    const reader = createOpenAILiveBookReader({ access, ...options, mode: 'chapter', play });
+    const onDone = vi.fn();
+    const onError = vi.fn();
+    try {
+      reader.speak(original, { rate: 1, language: 'zh-CN', onDone, onError });
+      await configure(socket);
+      await vi.waitFor(() => expect(socket.sent).toHaveLength(2));
+      const { metadata } = socket.sent[1]!.response as { metadata: object };
+      socket.receive({ type: 'response.created', response: { id: part.response_id, metadata } });
+      socket.receive({ type: 'response.output_audio.delta', ...part, delta: 'A'.repeat(1_600_008) });
+      sendAudio(socket, 53);
+      complete(socket, original);
+      await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+      reader.setPlaybackRate?.(1.25);
+      expect(reader.pause?.()).toBe(true);
+      reader.resume?.();
+      expect(native.setRate).toHaveBeenCalledWith(1.25);
+      expect(native.resume).toHaveBeenCalledOnce();
+      release();
+      await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(2));
+      expect(play.mock.calls.map(([pcm, rate]) => [base64ToBytes(pcm).byteLength, rate]))
+        .toEqual([[1_200_000, 1], [8, 1.25]]);
+      expect(base64ToPcm16(play.mock.calls[1]![0]).at(-1)).toBe(53);
+      expect(onDone).not.toHaveBeenCalled();
+      release();
+      await vi.waitFor(() => expect(onDone).toHaveBeenCalledOnce());
+      expect(onError).not.toHaveBeenCalled();
+      expect(socket.sent).toHaveLength(2);
+    } finally {
+      reader.dispose?.();
+    }
+  });
+
   it('uses a dedicated text-only turn and releases only completed, transcript-matched PCM', async () => {
     const { socket, access, options, controller } = fixture();
     const pending = requestOpenAINarration(access, { text: original, localOnly: false, signal: controller.signal }, options);

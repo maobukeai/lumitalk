@@ -15,6 +15,7 @@
 import type { MacCmsCatalogPage, MacCmsCatalogParams, MacCmsEpisode, MacCmsVideo } from './macCmsClient';
 import { buildDevProxyUrl, cleanVideoText, getWebDevProxyOrigin } from './macCmsClient';
 import { tryLoadNativeFqapi } from '../../platform/nativeFqapi';
+import { checkDramaAbort, runDramaRequest } from './dramaRequest';
 
 export const FANQIE_OFFICIAL_MANJU_CATALOG_URL = 'https://hongguoduanju.com/category/comic-drama';
 export const FANQIE_OFFICIAL_DRAMA_CATALOG_URL = 'https://hongguoduanju.com/category/real-drama';
@@ -42,13 +43,44 @@ interface TargetChannelConfig {
 }
 
 const feedCursorCache = new Map<string, { cellId: string; sessionId: string; nextOffset: number; seenIds: Set<string> }>();
-const seriesEpisodesCache = new Map<string, { episodes: MacCmsEpisode[]; expiresAt: number }>();
-const inflightSeriesEpisodes = new Map<string, Promise<MacCmsEpisode[]>>();
+const seriesEpisodesCache = new Map<string, { episodes: Map<number, string>; expiresAt: number }>();
+const inflightSeriesEpisodes = new Map<string, Promise<Map<number, string>>>();
 const resolvedPlaybackCache = new Map<string, { url: string; expiresAt: number }>();
 const inflightPlaybackMap = new Map<string, Promise<string>>();
 const EPISODES_CACHE_TTL_MS = 10 * 60 * 1000;
 const PLAYBACK_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_PLAYBACK_CACHE_ENTRIES = 16;
+let engineWarmupPromise: Promise<boolean> | null = null;
+
+/**
+ * 静默提前初始化内置红果 Rust 引擎（Android JNI / Tauri 桌面壳），
+ * 让设备池与运行时在用户浏览目录期间就完成冷启动，避免首次点播干等 2~4 秒。
+ */
+export function warmFanqieEngine(): void {
+  const native = tryLoadNativeFqapi();
+  if (!native || typeof native.initEngine !== 'function') return;
+  if (engineWarmupPromise) return;
+  engineWarmupPromise = native.initEngine().catch(() => {
+    engineWarmupPromise = null;
+    return false;
+  });
+}
+
+/**
+ * 静默预拉某部红果短剧/漫剧的分集目录 JSON（仅数 KB，零大流量），
+ * 点击播放时可直接跳过 `/api/v1/manga/videos/{id}` 这一轮网络往返。
+ */
+export function prefetchFanqieSeriesEpisodes(
+  seriesId: string,
+  options?: { signal?: AbortSignal; fetchImpl?: (url: string, init?: RequestInit) => Promise<Response> }
+): void {
+  const cleanId = seriesId.trim();
+  if (!/^\d{6,24}$/.test(cleanId)) return;
+  warmFanqieEngine();
+  void resolveSeriesEpisodes(cleanId, options).catch(() => {
+    // 预热失败静默忽略，用户真正点播时会正常重试
+  });
+}
 
 export function isFanqieOfficialManjuCatalogUrl(rawUrl: string): boolean {
   try {
@@ -279,21 +311,13 @@ async function fetchFqJson(
   path: string,
   options: { signal?: AbortSignal; fetchImpl?: (url: string, init?: RequestInit) => Promise<Response> } = {}
 ): Promise<Record<string, unknown>> {
+  checkDramaAbort(options.signal);
   if (!options.fetchImpl) {
     const native = tryLoadNativeFqapi();
     if (native) {
-      if (options.signal?.aborted) {
-        const abortErr = new Error('Aborted');
-        abortErr.name = 'AbortError';
-        throw abortErr;
-      }
       const { path: cleanPath, query } = splitPathAndQuery(path);
       const envelopeRaw = await native.dispatchJson(cleanPath, query);
-      if (options.signal?.aborted) {
-        const abortErr = new Error('Aborted');
-        abortErr.name = 'AbortError';
-        throw abortErr;
-      }
+      checkDramaAbort(options.signal);
       const envelope = asRecord(parseJsonWithBigInts(envelopeRaw));
       const status = Number(envelope?.status ?? 500);
       if (status >= 400) {
@@ -329,6 +353,7 @@ async function fetchFqJson(
       typeof resp.text === 'function'
         ? parseJsonWithBigInts(await resp.text())
         : await resp.json();
+    checkDramaAbort(options.signal);
     const json = asRecord(raw);
     return json ?? {};
   } finally {
@@ -623,48 +648,33 @@ export async function fetchFanqieManjuCatalog(params: MacCmsCatalogParams): Prom
 async function resolveSeriesEpisodes(
   seriesId: string,
   options?: { signal?: AbortSignal; fetchImpl?: (url: string, init?: RequestInit) => Promise<Response> }
-): Promise<MacCmsEpisode[]> {
+): Promise<Map<number, string>> {
   const useCache = !options?.fetchImpl;
   if (useCache) {
     const cached = seriesEpisodesCache.get(seriesId);
     if (cached && cached.expiresAt > Date.now()) return cached.episodes;
-    const inflight = inflightSeriesEpisodes.get(seriesId);
-    if (inflight) return inflight;
   }
 
-  const task = (async () => {
+  return runDramaRequest(inflightSeriesEpisodes, seriesId, options, async () => {
     const payload = await fetchFqJson(`/api/v1/manga/videos/${seriesId}`, options);
     const data = asRecord(payload.data);
     const list = Array.isArray(data?.item_data_list) ? data!.item_data_list : [];
-    const episodes: MacCmsEpisode[] = [];
+    // 按原始集号查找内容 ID，缺失的一集保留空位。
+    const episodes = new Map<number, string>();
     for (let i = 0; i < list.length; i += 1) {
       const entry = asRecord(list[i]);
       const itemId = cleanVideoText(entry?.item_id, 40);
       if (!itemId || !/^\d{6,24}$/.test(itemId)) continue;
-      const title = cleanVideoText(entry?.title, 60) ?? `第${i + 1}集`;
-      episodes.push({
-        id: `fq-${seriesId}-ep-${i + 1}`,
-        title,
-        url: `${FANQIE_EPISODE_PLACEHOLDER_PREFIX}${itemId}.mp4`,
-        contentType: 'progressive',
-      });
+      episodes.set(i + 1, itemId);
     }
-    if (episodes.length === 0) {
+    if (episodes.size === 0) {
       throw new Error('番茄/红果官方未返回该剧集的分集列表。');
     }
-    seriesEpisodesCache.set(seriesId, { episodes, expiresAt: Date.now() + EPISODES_CACHE_TTL_MS });
+    if (useCache) {
+      seriesEpisodesCache.set(seriesId, { episodes, expiresAt: Date.now() + EPISODES_CACHE_TTL_MS });
+    }
     return episodes;
-  })();
-
-  if (useCache) {
-    inflightSeriesEpisodes.set(seriesId, task);
-    void task.finally(() => {
-      if (inflightSeriesEpisodes.get(seriesId) === task) {
-        inflightSeriesEpisodes.delete(seriesId);
-      }
-    });
-  }
-  return task;
+  });
 }
 
 function getFanqieCacheKey(parsed: ReturnType<typeof parseFanqiePlaceholder>): string | null {
@@ -700,27 +710,25 @@ export async function resolveFanqiePlaybackUrl(
   const parsed = parseFanqiePlaceholder(placeholderUrl);
   if (!parsed) return placeholderUrl;
 
+  checkDramaAbort(options?.signal);
   const useCache = !options?.fetchImpl;
   const cacheKey = getFanqieCacheKey(parsed);
   if (useCache && cacheKey) {
     const cached = resolvedPlaybackCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) return cached.url;
-    const inflight = inflightPlaybackMap.get(cacheKey);
-    if (inflight) return inflight;
   }
 
-  const task = (async () => {
+  return runDramaRequest(inflightPlaybackMap, cacheKey, options, async () => {
     let itemId: string;
     if (parsed.kind === 'item') {
       itemId = parsed.itemId;
     } else {
       const episodes = await resolveSeriesEpisodes(parsed.seriesId, options);
-      const target = episodes[parsed.epIndex - 1] ?? episodes[0];
-      const resolvedItem = target ? parseFanqiePlaceholder(target.url) : null;
-      if (!resolvedItem || resolvedItem.kind !== 'item') {
+      const target = episodes.get(parsed.epIndex);
+      if (!target) {
         throw new Error(`未找到第 ${parsed.epIndex} 集的官方视频 ID。`);
       }
-      itemId = resolvedItem.itemId;
+      itemId = target;
     }
 
     const payload = await fetchFqJson(`/api/v1/videos/${itemId}`, options);
@@ -737,22 +745,13 @@ export async function resolveFanqiePlaybackUrl(
     } else {
       resolved = `http://127.0.0.1:18921${srcPath}`;
     }
+    checkDramaAbort(options?.signal);
     if (useCache && cacheKey) {
       rememberResolvedPlayback(cacheKey, resolved);
       rememberResolvedPlayback(`item:${itemId}`, resolved);
     }
     return resolved;
-  })();
-
-  if (useCache && cacheKey) {
-    inflightPlaybackMap.set(cacheKey, task);
-    void task.finally(() => {
-      if (inflightPlaybackMap.get(cacheKey) === task) {
-        inflightPlaybackMap.delete(cacheKey);
-      }
-    });
-  }
-  return task;
+  });
 }
 
 export function invalidateFanqiePlaybackUrl(placeholderUrl: string): void {
@@ -767,4 +766,5 @@ export function clearFanqieManjuCache(): void {
   inflightSeriesEpisodes.clear();
   resolvedPlaybackCache.clear();
   inflightPlaybackMap.clear();
+  engineWarmupPromise = null;
 }
