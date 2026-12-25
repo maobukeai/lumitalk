@@ -42,6 +42,8 @@ export interface MacCmsVideo {
   lines: MacCmsPlaybackLine[];
 }
 
+export type VideoCatalogSortMode = 'hot' | 'new_rank' | 'latest';
+
 export interface MacCmsCatalogPage {
   items: MacCmsVideo[];
   page: number;
@@ -50,6 +52,7 @@ export interface MacCmsCatalogPage {
   nextPage: number | null;
   categories?: MacCmsCategory[];
   unavailableSections?: string[];
+  updatedHint?: string;
 }
 
 export interface MacCmsCatalogParams {
@@ -57,6 +60,7 @@ export interface MacCmsCatalogParams {
   page?: number;
   query?: string;
   categoryId?: string;
+  sortMode?: VideoCatalogSortMode;
   adultSource?: boolean;
   /**
    * 跳过串行补拉 `ac=list` 分类清单（如固定单分类国漫源，或调用方已并行拉取分类时），
@@ -702,7 +706,17 @@ export async function fetchMacCmsCatalog(params: MacCmsCatalogParams): Promise<M
   const timeout = setTimeout(() => interrupt(new Error('影视目录请求超时，请稍后重试。')), VIDEO_REQUEST_TIMEOUT_MS);
 
   const load = async (): Promise<MacCmsCatalogPage> => {
-    const { parsed, hasPayloadClasses } = await fetchSingleMacCmsDetailPage({
+    const cachedCategories = categoryCache.get(getCategoryCacheKey(source));
+    const hasFreshCachedCategories = Boolean(cachedCategories && cachedCategories.expiresAt > Date.now());
+    const shouldSpeculativelyHydrate =
+      !hasFreshCachedCategories &&
+      !params.skipCategoryHydrate &&
+      page === 1 &&
+      !query &&
+      !params.fetchImpl;
+
+    // 首屏无分类缓存时并发发起 `ac=detail` 与 `ac=list`（detail 优先发包），把不带 class 表的源首屏耗时降为 max(detail, list)
+    const detailPromise = fetchSingleMacCmsDetailPage({
       source,
       page,
       categoryId: resolvedCategoryId,
@@ -714,6 +728,41 @@ export async function fetchMacCmsCatalog(params: MacCmsCatalogParams): Promise<M
       cancelledError: cancelled,
     });
 
+    const speculativeCatController = shouldSpeculativelyHydrate ? new AbortController() : null;
+    const abortSpeculativeCats = () => speculativeCatController?.abort();
+    if (speculativeCatController) {
+      controller.signal.addEventListener('abort', abortSpeculativeCats, { once: true });
+    }
+    const speculativeTimeout = Math.min(
+      CATEGORY_HYDRATE_TIMEOUT_MS,
+      Math.max(0, deadline - Date.now() - OPTIONAL_CATEGORY_DEADLINE_MARGIN_MS)
+    );
+    const speculativeCategoriesPromise =
+      shouldSpeculativelyHydrate && speculativeCatController && speculativeTimeout > 0
+        ? hydrateMacCmsCategories(
+            source,
+            adultSource,
+            proxyOrigin,
+            fetchFn,
+            speculativeCatController.signal,
+            speculativeTimeout,
+          )
+        : null;
+
+    let detailResult: Awaited<ReturnType<typeof fetchSingleMacCmsDetailPage>>;
+    try {
+      detailResult = await detailPromise;
+    } catch (err) {
+      speculativeCatController?.abort();
+      controller.signal.removeEventListener('abort', abortSpeculativeCats);
+      throw err;
+    }
+
+    const { parsed, hasPayloadClasses } = detailResult;
+    if (hasPayloadClasses && speculativeCatController) {
+      speculativeCatController.abort();
+    }
+
     const needsParentFanoutCheck = Boolean(
       explicitCategoryId &&
       explicitCategoryId > 0 &&
@@ -721,9 +770,8 @@ export async function fetchMacCmsCatalog(params: MacCmsCatalogParams): Promise<M
       parsed.items.length <= PARENT_FANOUT_DIRECT_THRESHOLD
     );
 
-    // 优先命中本地分类缓存（0ms）；翻页/搜索或调用方明确跳过时不再串行等待 `ac=list` 拖慢首屏
-    const cachedCategories = categoryCache.get(getCategoryCacheKey(source));
-    if (!hasPayloadClasses && cachedCategories && cachedCategories.expiresAt > Date.now()) {
+    // 优先命中本地分类缓存（0ms）
+    if (!hasPayloadClasses && hasFreshCachedCategories && cachedCategories) {
       parsed.categories = adultSource
         ? cachedCategories.categories.map((cat) => ({ ...cat, adult: true }))
         : cachedCategories.categories;
@@ -731,25 +779,34 @@ export async function fetchMacCmsCatalog(params: MacCmsCatalogParams): Promise<M
 
     const shouldHydrateCategories =
       !hasPayloadClasses &&
-      !(cachedCategories && cachedCategories.expiresAt > Date.now()) &&
+      !hasFreshCachedCategories &&
       (needsParentFanoutCheck || (!params.skipCategoryHydrate && page === 1 && !query));
 
     // A working detail page is still usable if optional category metadata is slow.
     const categoryTimeout = needsParentFanoutCheck
       ? CATEGORY_HYDRATE_TIMEOUT_MS
       : Math.min(CATEGORY_HYDRATE_TIMEOUT_MS, deadline - Date.now() - OPTIONAL_CATEGORY_DEADLINE_MARGIN_MS);
-    if (shouldHydrateCategories && categoryTimeout > 0 && (!params.fetchImpl || needsParentFanoutCheck)) {
-      const hydrated = await hydrateMacCmsCategories(
-        source,
-        adultSource,
-        proxyOrigin,
-        fetchFn,
-        controller.signal,
-        categoryTimeout,
-      );
-      if (hydrated && hydrated.length > 0) {
-        parsed.categories = hydrated;
+    try {
+      if (shouldHydrateCategories && speculativeCategoriesPromise) {
+        const hydrated = await speculativeCategoriesPromise;
+        if (hydrated && hydrated.length > 0) {
+          parsed.categories = hydrated;
+        }
+      } else if (shouldHydrateCategories && categoryTimeout > 0 && (!params.fetchImpl || needsParentFanoutCheck)) {
+        const hydrated = await hydrateMacCmsCategories(
+          source,
+          adultSource,
+          proxyOrigin,
+          fetchFn,
+          controller.signal,
+          categoryTimeout,
+        );
+        if (hydrated && hydrated.length > 0) {
+          parsed.categories = hydrated;
+        }
       }
+    } finally {
+      controller.signal.removeEventListener('abort', abortSpeculativeCats);
     }
 
     if (needsParentFanoutCheck && explicitCategoryId) {

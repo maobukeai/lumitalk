@@ -1,4 +1,5 @@
 import React, {
+  type ComponentRef,
   forwardRef,
   useCallback,
   useContext,
@@ -10,9 +11,10 @@ import React, {
 } from 'react';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
-  ActivityIndicator,
   Animated,
-  Modal,
+  BackHandler,
+  Easing,
+  Image,
   PanResponder,
   Platform,
   Pressable,
@@ -28,8 +30,30 @@ import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { BackIcon, CheckIcon, ChevronIcon } from '../Icons';
 import { DesktopFloatingTitlebar } from '../DesktopWindowControls';
+import {
+  FrostedBlurTarget,
+  FrostedBlurTargetContext,
+  FrostedGlassBackdrop,
+} from '../FrostedGlassBackdrop';
+import { RootOverlayPortal } from '../RootOverlayPortal';
+import { useReduceMotion } from '../ScreenShell';
 import { resolveTouchHitSlop } from '../../theme/tokens';
-import { getCinemaGlassStyle } from './videoFrostedTheme';
+import {
+  getPlayerWindowBrightness,
+  resetPlayerWindowBrightness,
+  setPlayerWindowBrightness,
+} from '../../platform/windowBrightness';
+import {
+  computeTouchDistance,
+  computeWheelVolume,
+  resolveLongPressBoostRateFromSlide,
+  resolvePinchAspectMode,
+} from './videoGestureEngine';
+import {
+  ensureVideoFrostedWebCss,
+  getCinemaGlassStyle,
+  getCinemaNativeBackdropProps,
+} from './videoFrostedTheme';
 import { VideoPlayer, type VideoPlayerDisplayControls } from './VideoPlayer';
 import {
   isHuangguoPlaybackPlaceholder,
@@ -43,12 +67,14 @@ import {
   resolveFanqiePlaybackUrl,
 } from '../../infrastructure/video/fanqieDramaSource';
 import {
+  computeLongPressBoostRate,
   computeScrubSecondsFromDelta,
   prefetchNextEpisodeManifest,
   resolveWebPrefetchUrl,
 } from './videoPlaybackTuning';
 import { warmNextDramaCandidate } from './videoPlaybackWarmup';
 import { formatVideoTime } from './VideoPlayerOverlay';
+import { VideoLoadingOverlay } from './VideoLoadingOverlay';
 import { VideoPosterCover, type VideoItemLike } from './VideoPosterCard';
 import { formatVideoRemarks, hasMeaningfulVideoText } from './VideoEpisodePanel';
 import { indexEpisodes } from './videoEpisodeGroups';
@@ -57,28 +83,51 @@ import type {
   VideoWatchProgressPayload,
 } from './VideoDetailSheet';
 import {
+  buildDramaBottomMetaLine,
+  computeLandscapeSeekTarget,
+  computeLandscapeVerticalLevel,
   cycleDramaPlaybackRate,
+  formatDramaCompactTopBadge,
   formatDramaEpisodeBadge,
   formatDramaRateLabel,
   isDramaFavorite,
   isLandscapeVideoResolution,
+  mapDramaGestureDelta,
   resolveDramaAspectMode,
   resolveDramaInitialPlayback,
   resolveDramaStageLayout,
   resolveDramaSwipeAction,
-  toggleDramaFavorite,
+  resolveDramaVisualPoint,
+  resolveLandscapeGestureAxis,
+  resolveLandscapeTapZone,
+  toggleMediaFavorite,
   type DramaAspectPreference,
   type DramaWatchRecordLike,
+  type LandscapeGestureAxis,
 } from './shortDramaPlayerLogic';
 
 const ACCENT = '#FF6B3D';
-const ACCENT_SOFT = 'rgba(255, 107, 61, 0.22)';
-const ACCENT_BORDER = 'rgba(255, 107, 61, 0.65)';
+const ACCENT_SOFT = 'rgba(255, 107, 61, 0.24)';
+const ACCENT_BORDER = 'rgba(255, 118, 92, 0.72)';
+const AMBER_SOFT = 'rgba(255, 179, 71, 0.24)';
+const AMBER_BORDER = 'rgba(255, 198, 110, 0.72)';
 const LONG_PRESS_DELAY_MS = 320;
 const LONG_PRESS_MOVE_LIMIT = 10;
+const DOUBLE_TAP_WINDOW_MS = 225;
+const LANDSCAPE_SKIP_STEP_SEC = 10;
+const LANDSCAPE_SKIP_CHAIN_MS = 680;
 const PREFETCH_AHEAD_COUNT = 2;
 
 type DramaDrawerMode = null | 'episodes' | 'info';
+type LandscapeGestureHud =
+  | { kind: 'seek'; targetSec: number; durationSec: number; deltaSec: number }
+  | { kind: 'brightness'; level: number }
+  | { kind: 'volume'; level: number; muted: boolean };
+type LandscapeSkipBadge = {
+  id: number;
+  zone: 'left' | 'right';
+  totalSec: number;
+};
 
 export interface ShortDramaPlayerSheetProps {
   visible: boolean;
@@ -92,6 +141,7 @@ export interface ShortDramaPlayerSheetProps {
   onSelectDrama?: (drama: VideoItemLike) => void;
   onSaveWatchProgress?: (record: VideoWatchProgressPayload) => void;
   onUpdateSeriesPrefs?: (prefs: VideoSeriesPrefsPatch) => void;
+  onFavoriteChange?: (favorited: boolean) => void;
   testID?: string;
 }
 
@@ -140,49 +190,6 @@ function GridEpisodesGlyph({ size = 24, color = '#FFFFFF' }: { size?: number; co
       <Rect x={13.5} y={4} width={7} height={7} rx={1.8} stroke={color} strokeWidth={1.9} />
       <Rect x={3.5} y={14} width={7} height={7} rx={1.8} stroke={color} strokeWidth={1.9} />
       <Rect x={13.5} y={14} width={7} height={7} rx={1.8} stroke={color} strokeWidth={1.9} />
-    </Svg>
-  );
-}
-
-function SpeedGlyph({ size = 23, color = '#FFFFFF' }: { size?: number; color?: string }) {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Path
-        d="M4.5 16.5a8 8 0 1 1 15 0"
-        stroke={color}
-        strokeWidth={1.9}
-        strokeLinecap="round"
-      />
-      <Path
-        d="M12 13.5 16.2 9"
-        stroke={color}
-        strokeWidth={2}
-        strokeLinecap="round"
-      />
-      <Path
-        d="M8.5 19h7"
-        stroke={color}
-        strokeWidth={1.8}
-        strokeLinecap="round"
-      />
-    </Svg>
-  );
-}
-
-function InfoGlyph({ size = 23, color = '#FFFFFF' }: { size?: number; color?: string }) {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Path
-        d="M6 4.5h12a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 18V6A1.5 1.5 0 0 1 6 4.5Z"
-        stroke={color}
-        strokeWidth={1.8}
-      />
-      <Path
-        d="M8.2 9.2h7.6M8.2 13h7.6M8.2 16.3h4.5"
-        stroke={color}
-        strokeWidth={1.8}
-        strokeLinecap="round"
-      />
     </Svg>
   );
 }
@@ -296,6 +303,52 @@ function MiniPauseGlyph({ size = 14, color = '#FFFFFF' }: { size?: number; color
   );
 }
 
+function SunBrightnessGlyph({ size = 18, color = '#FFFFFF' }: { size?: number; color?: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M12 3v2.2M12 18.8V21M4.93 4.93l1.56 1.56M17.51 17.51l1.56 1.56M3 12h2.2M18.8 12H21M4.93 19.07l1.56-1.56M17.51 6.49l1.56-1.56M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Z"
+        stroke={color}
+        strokeWidth={1.9}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+
+function SkipArrowsGlyph({
+  direction,
+  size = 18,
+  color = '#FFFFFF',
+}: {
+  direction: 'left' | 'right';
+  size?: number;
+  color?: string;
+}) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      {direction === 'left' ? (
+        <Path
+          d="M11.5 7 6 12l5.5 5M18 7l-5.5 5L18 17"
+          stroke={color}
+          strokeWidth={2.2}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ) : (
+        <Path
+          d="M6 7l5.5 5L6 17M12.5 7 18 12l-5.5 5"
+          stroke={color}
+          strokeWidth={2.2}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      )}
+    </Svg>
+  );
+}
+
 /**
  * 隔离更新的超细互动进度条（仿抖音/红果短剧：平时极细不挡画面，按下拖动时加粗并浮现时间气泡）
  */
@@ -305,11 +358,13 @@ const DramaScrubberBar = forwardRef<
     onSeek: (sec: number) => void;
     hidden?: boolean;
     rotated?: boolean;
+    reduceMotion?: boolean;
   }
->(function DramaScrubberBar({ onSeek, hidden, rotated = false }, ref) {
+>(function DramaScrubberBar({ onSeek, hidden, rotated = false, reduceMotion = false }, ref) {
   const [timeState, setTimeState] = useState({ currentSec: 0, durationSec: 0 });
   const [dragging, setDragging] = useState(false);
   const [dragRatio, setDragRatio] = useState(0);
+  const bubbleAnim = useRef(new Animated.Value(0)).current;
   const trackWidthRef = useRef(1);
   const durationRef = useRef(0);
   const dragRatioRef = useRef(0);
@@ -318,6 +373,28 @@ const DramaScrubberBar = forwardRef<
   rotatedRef.current = rotated;
   const onSeekRef = useRef(onSeek);
   onSeekRef.current = onSeek;
+
+  useEffect(() => {
+    if (!dragging) {
+      bubbleAnim.setValue(0);
+      return;
+    }
+    bubbleAnim.setValue(0);
+    const anim = reduceMotion
+      ? Animated.timing(bubbleAnim, {
+          toValue: 1,
+          duration: 90,
+          useNativeDriver: Platform.OS !== 'web',
+        })
+      : Animated.spring(bubbleAnim, {
+          toValue: 1,
+          tension: 280,
+          friction: 18,
+          useNativeDriver: Platform.OS !== 'web',
+        });
+    anim.start();
+    return () => anim.stop();
+  }, [dragging, bubbleAnim, reduceMotion]);
 
   useImperativeHandle(ref, () => ({
     update(currentSec: number, durationSec: number) {
@@ -349,8 +426,12 @@ const DramaScrubberBar = forwardRef<
         onMoveShouldSetPanResponder: () => durationRef.current > 0,
         onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: (ev) => {
-          grantLocationXRef.current = ev.nativeEvent.locationX;
-          const next = ratioFromLocation(ev.nativeEvent.locationX);
+          const grantX =
+            rotatedRef.current && Platform.OS === 'web'
+              ? ev.nativeEvent.locationY
+              : ev.nativeEvent.locationX;
+          grantLocationXRef.current = grantX;
+          const next = ratioFromLocation(grantX);
           dragRatioRef.current = next;
           setDragging(true);
           setDragRatio(next);
@@ -399,14 +480,33 @@ const DramaScrubberBar = forwardRef<
       : 0;
   const previewSec = dragging ? dragRatio * duration : timeState.currentSec;
 
+  const bubbleScale = bubbleAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [reduceMotion ? 1 : 0.84, 1],
+  });
+  const bubbleTranslateY = bubbleAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [reduceMotion ? 0 : 8, 0],
+  });
+
   return (
     <View style={styles.scrubberWrap}>
       {dragging && duration > 0 ? (
-        <View pointerEvents="none" style={styles.scrubberTimeBubble}>
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.scrubberTimeBubble,
+            {
+              opacity: bubbleAnim,
+              transform: [{ translateY: bubbleTranslateY }, { scale: bubbleScale }],
+            },
+          ]}
+        >
+          <View style={styles.scrubberBubbleDot} />
           <Text style={styles.scrubberTimeCurrent}>{formatVideoTime(previewSec)}</Text>
           <Text style={styles.scrubberTimeSep}> / </Text>
           <Text style={styles.scrubberTimeTotal}>{formatVideoTime(duration)}</Text>
-        </View>
+        </Animated.View>
       ) : null}
       <View
         {...panResponder.panHandlers}
@@ -462,10 +562,13 @@ function ShortDramaSession({
   onSelectDrama,
   onSaveWatchProgress,
   onUpdateSeriesPrefs,
+  onFavoriteChange,
   testID,
 }: ShortDramaPlayerSheetProps & { video: VideoItemLike }): React.JSX.Element {
   const insets = useContext(SafeAreaInsetsContext);
+  const reduceMotion = useReduceMotion();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const dramaBlurTargetRef = useRef<ComponentRef<typeof View> | null>(null);
   const [landscapeMode, setLandscapeMode] = useState(false);
   const { isDesktopFrame, stageWidth, stageHeight, rotateCanvas } = resolveDramaStageLayout({
     windowWidth,
@@ -482,9 +585,15 @@ function ShortDramaSession({
     return saved >= 0.5 && saved <= 2 ? saved : 1;
   });
   const [boostRate, setBoostRate] = useState<number | null>(null);
+  const [screenBrightness, setScreenBrightness] = useState(1);
+  const [usingNativeBrightness, setUsingNativeBrightness] = useState(false);
+  const [autoPipOnBackground, setAutoPipOnBackground] = useState(false);
+  const [landscapeGestureHud, setLandscapeGestureHud] = useState<LandscapeGestureHud | null>(null);
+  const [landscapeSkipBadge, setLandscapeSkipBadge] = useState<LandscapeSkipBadge | null>(null);
   const [aspectPreference, setAspectPreference] = useState<DramaAspectPreference>('auto');
   const [autoNext, setAutoNext] = useState(true);
   const [cleanMode, setCleanMode] = useState(false);
+  const [synopsisExpanded, setSynopsisExpanded] = useState(false);
   const [drawer, setDrawer] = useState<DramaDrawerMode>(null);
   const [reverseOrder, setReverseOrder] = useState(false);
   const [rangeIndex, setRangeIndex] = useState(0);
@@ -492,14 +601,106 @@ function ShortDramaSession({
   const [localWatchedIds, setLocalWatchedIds] = useState<string[]>([]);
   const [toastText, setToastText] = useState<string | null>(null);
   const [swipeHint, setSwipeHint] = useState<string | null>(null);
+  const [doubleTapHeart, setDoubleTapHeart] = useState<{
+    id: number;
+    x: number;
+    y: number;
+    rotate: number;
+  } | null>(null);
   const [displayControls, setDisplayControls] = useState<VideoPlayerDisplayControls | null>(null);
+
+  const pinchDistRef = useRef(0);
+  const pinchAppliedRef = useRef<'cover' | 'contain' | null>(null);
+  const wheelHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const nativePipActive =
+    Platform.OS !== 'web' && Boolean(displayControls?.pictureInPictureActive);
+  const effectiveRotateCanvas = nativePipActive ? false : rotateCanvas;
+  const effectiveStageWidth = nativePipActive ? windowWidth : stageWidth;
+  const effectiveStageHeight = nativePipActive ? windowHeight : stageHeight;
+
+  useEffect(() => {
+    let active = true;
+    void getPlayerWindowBrightness().then((val) => {
+      if (active) setScreenBrightness(val);
+    });
+    return () => {
+      active = false;
+      if (wheelHudTimerRef.current) clearTimeout(wheelHudTimerRef.current);
+      void resetPlayerWindowBrightness();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (drawerRef.current) setDrawer(null);
+      else if (cleanModeRef.current) setCleanMode(false);
+      else if (landscapeModeRef.current) setLandscapeMode(false);
+      else onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [onClose]);
 
   const scrubberRef = useRef<ScrubberHandle>(null);
   const dragY = useRef(new Animated.Value(0)).current;
+  const chromeAnim = useRef(new Animated.Value(1)).current;
+  const drawerAnim = useRef(new Animated.Value(0)).current;
+  const enterTopAnim = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current;
+  const enterBottomAnim = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current;
+  const railOrbAnims = useRef([
+    new Animated.Value(reduceMotion ? 1 : 0),
+    new Animated.Value(reduceMotion ? 1 : 0),
+    new Animated.Value(reduceMotion ? 1 : 0),
+    new Animated.Value(reduceMotion ? 1 : 0),
+  ]).current;
+  const favScale = useRef(new Animated.Value(1)).current;
+  const favRingAnim = useRef(new Animated.Value(0)).current;
+  const ratePopAnim = useRef(new Animated.Value(1)).current;
+  const epPopAnim = useRef(new Animated.Value(1)).current;
+  const pauseAnim = useRef(new Animated.Value(1)).current;
+  const toastAnim = useRef(new Animated.Value(0)).current;
+  const doubleTapHeartAnim = useRef(new Animated.Value(0)).current;
+  const skipBadgeAnim = useRef(new Animated.Value(0)).current;
   const timeSnapshotRef = useRef({ currentSec: initial.positionSec, durationSec: 0 });
   const audioRef = useRef({ muted: false, volume: 1 });
+  const screenBrightnessRef = useRef(1);
+  const playbackRateRef = useRef(playbackRate);
+  playbackRateRef.current = playbackRate;
+  const rotateCanvasRef = useRef(rotateCanvas);
+  rotateCanvasRef.current = rotateCanvas;
+  const stageWidthRef = useRef(stageWidth);
+  stageWidthRef.current = stageWidth;
+  const stageHeightRef = useRef(stageHeight);
+  stageHeightRef.current = stageHeight;
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const skipBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+  const landscapeSkipChainRef = useRef<{
+    zone: 'left' | 'right';
+    totalSec: number;
+    expiresAt: number;
+  } | null>(null);
+  const landscapeDragRef = useRef<{
+    axis: LandscapeGestureAxis;
+    startX: number;
+    startSec: number;
+    durationSec: number;
+    startBrightness: number;
+    startVolume: number;
+    pendingSeekSec: number | null;
+  }>({
+    axis: 'none',
+    startX: 0,
+    startSec: 0,
+    durationSec: 0,
+    startBrightness: 1,
+    startVolume: 1,
+    pendingSeekSec: null,
+  });
+  const landscapeGestureHintShownRef = useRef(false);
   const longPressActiveRef = useRef(false);
   const wheelLockRef = useRef(0);
   const playbackKeyRef = useRef('');
@@ -617,12 +818,10 @@ function ShortDramaSession({
     let cancelled = false;
     const controller = new AbortController();
     const isHuangguoUpcoming = upcoming.some((ep) => isHuangguoPlaybackPlaceholder(ep.url));
-    // 红果避免在首帧前抢占下行带宽；黄果仅轻量 JSON 可立即发起；普通源就绪后 350ms 启动
-    const delayMs = isHuangguoUpcoming
-      ? 0
-      : isFanqieSource
-        ? (currentEpisodeReady ? 200 : 2500)
-        : (currentEpisodeReady ? 350 : 1200);
+    // 严格等当前集首帧就绪后再后台预热下一集切片，避免在慢源站上与首帧抢带宽；
+    // 黄果仅做轻量 JSON 占位地址解析，可立即发起
+    if (!currentEpisodeReady && !isHuangguoUpcoming) return;
+    const delayMs = isHuangguoUpcoming ? 0 : isFanqieSource ? 200 : 350;
 
     const timer = setTimeout(() => {
       void (async () => {
@@ -694,19 +893,21 @@ function ShortDramaSession({
     if (found >= 0) setRangeIndex(found);
   }, [activeEpisodeIndex, episodeGroups]);
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, durationMs = 2000) => {
     setToastText(msg);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => {
       setToastText(null);
       toastTimerRef.current = null;
-    }, 2000);
+    }, durationMs);
   }, []);
 
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+      if (skipBadgeTimerRef.current) clearTimeout(skipBadgeTimerRef.current);
     };
   }, []);
 
@@ -768,19 +969,140 @@ function ShortDramaSession({
     if (next) handleSelectLine(next.id);
   }, [availableLines, activeLine?.id, handleSelectLine]);
 
+  const pulseFavoriteOrb = useCallback(
+    (active: boolean) => {
+      if (reduceMotion) return;
+      favScale.setValue(0.8);
+      Animated.sequence([
+        Animated.spring(favScale, {
+          toValue: active ? 1.28 : 1.08,
+          tension: 320,
+          friction: 10,
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+        ...(active
+          ? [
+              Animated.spring(favScale, {
+                toValue: 0.94,
+                tension: 290,
+                friction: 12,
+                useNativeDriver: Platform.OS !== 'web',
+              }),
+              Animated.spring(favScale, {
+                toValue: 1.12,
+                tension: 260,
+                friction: 12,
+                useNativeDriver: Platform.OS !== 'web',
+              }),
+            ]
+          : []),
+        Animated.spring(favScale, {
+          toValue: 1,
+          tension: 240,
+          friction: 15,
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+      ]).start();
+
+      if (active) {
+        favRingAnim.setValue(0);
+        Animated.timing(favRingAnim, {
+          toValue: 1,
+          duration: 460,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: Platform.OS !== 'web',
+        }).start();
+      }
+    },
+    [reduceMotion, favScale, favRingAnim]
+  );
+
   const handleCycleRate = useCallback(() => {
     const next = cycleDramaPlaybackRate(playbackRate);
     setBoostRate(null);
     setPlaybackRate(next);
     onUpdateSeriesPrefs?.({ playbackRate: next });
+    if (!reduceMotion) {
+      ratePopAnim.setValue(0.82);
+      Animated.sequence([
+        Animated.spring(ratePopAnim, {
+          toValue: 1.16,
+          tension: 320,
+          friction: 11,
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+        Animated.spring(ratePopAnim, {
+          toValue: 1,
+          tension: 240,
+          friction: 15,
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+      ]).start();
+    }
     showToast(`倍速 ${formatDramaRateLabel(next)}`);
-  }, [playbackRate, onUpdateSeriesPrefs, showToast]);
+  }, [playbackRate, onUpdateSeriesPrefs, showToast, reduceMotion, ratePopAnim]);
+
+  const handleOpenEpisodesDrawer = useCallback(() => {
+    if (!reduceMotion) {
+      epPopAnim.setValue(0.86);
+      Animated.spring(epPopAnim, {
+        toValue: 1,
+        tension: 280,
+        friction: 13,
+        useNativeDriver: Platform.OS !== 'web',
+      }).start();
+    }
+    setDrawer('episodes');
+  }, [reduceMotion, epPopAnim]);
 
   const handleToggleFavorite = useCallback(() => {
-    const next = toggleDramaFavorite(sourceId, video.id);
+    const { favorited: next } = toggleMediaFavorite({
+      sourceId,
+      kind: 'drama',
+      video,
+      sourceName,
+    });
     setFavorited(next);
-    showToast(next ? '已加入追剧收藏' : '已取消追剧');
-  }, [sourceId, video.id, showToast]);
+    pulseFavoriteOrb(next);
+    onFavoriteChange?.(next);
+    showToast(next ? '已追剧，可在「追剧」与书架查看' : '已取消追剧');
+  }, [sourceId, video, sourceName, showToast, pulseFavoriteOrb, onFavoriteChange]);
+
+  const handleDoubleTapLike = useCallback(
+    (x: number, y: number) => {
+      if (!favorited) {
+        const { favorited: next } = toggleMediaFavorite({
+          sourceId,
+          kind: 'drama',
+          video,
+          sourceName,
+        });
+        setFavorited(next);
+        onFavoriteChange?.(next);
+        showToast('已追剧，可在「追剧」与书架查看');
+      }
+      pulseFavoriteOrb(true);
+      if (reduceMotion) return;
+      const burstId = Date.now();
+      const rotate = ((burstId % 25) - 12) * 1.1;
+      setDoubleTapHeart({ id: burstId, x, y, rotate });
+      doubleTapHeartAnim.setValue(0);
+      Animated.timing(doubleTapHeartAnim, {
+        toValue: 1,
+        duration: 720,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: Platform.OS !== 'web',
+      }).start(({ finished }) => {
+        if (finished) {
+          setDoubleTapHeart((prev) => (prev?.id === burstId ? null : prev));
+        }
+      });
+    },
+    [favorited, sourceId, video, sourceName, showToast, pulseFavoriteOrb, onFavoriteChange, reduceMotion, doubleTapHeartAnim]
+  );
+
+  const handleDoubleTapLikeRef = useRef(handleDoubleTapLike);
+  handleDoubleTapLikeRef.current = handleDoubleTapLike;
 
   const performSwipe = useCallback(
     (direction: 'next' | 'prev') => {
@@ -832,8 +1154,93 @@ function ShortDramaSession({
   const toggleLandscapeMode = useCallback(() => {
     setDrawer(null);
     setCleanMode(false);
+    setLandscapeGestureHud(null);
     setLandscapeMode((prev) => !prev);
   }, []);
+
+  const enterCleanMode = useCallback(() => {
+    setCleanMode(true);
+    if (landscapeModeRef.current && !landscapeGestureHintShownRef.current) {
+      landscapeGestureHintShownRef.current = true;
+      showToast('清屏手势：左右滑快进 · 左亮度右音量 · 双击快退/暂停/快进 · 长按倍速', 3000);
+    }
+  }, [showToast]);
+
+  const enterCleanModeRef = useRef(enterCleanMode);
+  enterCleanModeRef.current = enterCleanMode;
+
+  const triggerLandscapeStepSkip = useCallback(
+    (deltaSec: number, zone: 'left' | 'right') => {
+      const snap = timeSnapshotRef.current;
+      const duration = snap.durationSec;
+      const nextSec =
+        duration > 0
+          ? Math.max(0, Math.min(duration, snap.currentSec + deltaSec))
+          : Math.max(0, snap.currentSec + deltaSec);
+      timeSnapshotRef.current = { ...snap, currentSec: nextSec };
+      displayControlsRef.current?.seekTo(nextSec);
+      scrubberRef.current?.update(nextSec, duration);
+
+      const now = Date.now();
+      const prevChain = landscapeSkipChainRef.current;
+      const stackedTotal =
+        prevChain && prevChain.zone === zone && now <= prevChain.expiresAt
+          ? prevChain.totalSec + Math.abs(deltaSec)
+          : Math.abs(deltaSec);
+      landscapeSkipChainRef.current = {
+        zone,
+        totalSec: stackedTotal,
+        expiresAt: now + LANDSCAPE_SKIP_CHAIN_MS,
+      };
+      const badgeId = now;
+      setLandscapeSkipBadge({ id: badgeId, zone, totalSec: stackedTotal });
+      if (reduceMotion) {
+        skipBadgeAnim.setValue(1);
+      } else {
+        skipBadgeAnim.setValue(0.65);
+        Animated.spring(skipBadgeAnim, {
+          toValue: 1,
+          tension: 300,
+          friction: 16,
+          useNativeDriver: Platform.OS !== 'web',
+        }).start();
+      }
+      if (skipBadgeTimerRef.current) clearTimeout(skipBadgeTimerRef.current);
+      skipBadgeTimerRef.current = setTimeout(() => {
+        setLandscapeSkipBadge(null);
+        landscapeSkipChainRef.current = null;
+        skipBadgeTimerRef.current = null;
+      }, 780);
+    },
+    [reduceMotion, skipBadgeAnim]
+  );
+
+  const triggerLandscapeStepSkipRef = useRef(triggerLandscapeStepSkip);
+  triggerLandscapeStepSkipRef.current = triggerLandscapeStepSkip;
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+
+  const resolveVisualTapPoint = useCallback(
+    (ev: {
+      nativeEvent: {
+        locationX?: number;
+        locationY?: number;
+        pageX?: number;
+        pageY?: number;
+      };
+    }): { visualX: number; visualY: number } =>
+      resolveDramaVisualPoint({
+        locationX: ev.nativeEvent.locationX,
+        locationY: ev.nativeEvent.locationY,
+        pageX: ev.nativeEvent.pageX,
+        pageY: ev.nativeEvent.pageY,
+        stageWidth: stageWidthRef.current,
+        stageHeight: stageHeightRef.current,
+        rotated: rotateCanvasRef.current,
+        isWeb: Platform.OS === 'web',
+      }),
+    []
+  );
 
   const describeSwipeHint = useCallback((direction: 'next' | 'prev'): string => {
     const action = resolveDramaSwipeAction({
@@ -858,21 +1265,81 @@ function ShortDramaSession({
     () =>
       PanResponder.create({
         onStartShouldSetPanResponder: () => drawerRef.current === null,
-        onMoveShouldSetPanResponder: (_ev, gestureState) =>
-          drawerRef.current === null &&
-          !landscapeModeRef.current &&
-          Math.abs(gestureState.dy) > 12 &&
-          Math.abs(gestureState.dy) > Math.abs(gestureState.dx) * 1.2,
+        onMoveShouldSetPanResponder: (_ev, gestureState) => {
+          if (drawerRef.current !== null) return false;
+          if (landscapeModeRef.current) {
+            return Math.abs(gestureState.dx) > 10 || Math.abs(gestureState.dy) > 10;
+          }
+          return (
+            Math.abs(gestureState.dy) > 12 &&
+            Math.abs(gestureState.dy) > Math.abs(gestureState.dx) * 1.2
+          );
+        },
         onPanResponderTerminationRequest: () => false,
-        onPanResponderGrant: () => {
+        onPanResponderGrant: (ev) => {
           longPressActiveRef.current = false;
+          pinchAppliedRef.current = null;
+          const touches = ev.nativeEvent.touches;
+          if (touches && touches.length >= 2) {
+            pinchDistRef.current = computeTouchDistance(touches[0]!, touches[1]!);
+            return;
+          }
+          pinchDistRef.current = 0;
+          const { visualX } = resolveVisualTapPoint(ev);
+          landscapeDragRef.current = {
+            axis: 'none',
+            startX: visualX,
+            startSec: timeSnapshotRef.current.currentSec,
+            durationSec: timeSnapshotRef.current.durationSec,
+            startBrightness: screenBrightnessRef.current,
+            startVolume: audioRef.current.muted ? 0 : audioRef.current.volume,
+            pendingSeekSec: null,
+          };
           if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
           longPressTimerRef.current = setTimeout(() => {
             longPressActiveRef.current = true;
-            setBoostRate(2);
+            setBoostRate(computeLongPressBoostRate(playbackRateRef.current));
           }, LONG_PRESS_DELAY_MS);
         },
-        onPanResponderMove: (_ev, gestureState) => {
+        onPanResponderMove: (ev, gestureState) => {
+          const touches = ev.nativeEvent.touches;
+          if (touches && touches.length >= 2) {
+            if (longPressTimerRef.current) {
+              clearTimeout(longPressTimerRef.current);
+              longPressTimerRef.current = null;
+            }
+            if (pinchDistRef.current <= 0) {
+              pinchDistRef.current = computeTouchDistance(touches[0]!, touches[1]!);
+              return;
+            }
+            const targetAspect = resolvePinchAspectMode(
+              pinchDistRef.current,
+              computeTouchDistance(touches[0]!, touches[1]!)
+            );
+            if (targetAspect && targetAspect !== pinchAppliedRef.current) {
+              pinchAppliedRef.current = targetAspect;
+              setAspectPreference(targetAspect);
+              showToastRef.current(targetAspect === 'cover' ? '已铺满全屏' : '已恢复原始比例');
+            }
+            return;
+          }
+          if (pinchDistRef.current > 0) return;
+
+          const { visualDx, visualDy } = mapDramaGestureDelta({
+            dx: gestureState.dx,
+            dy: gestureState.dy,
+            rotated: rotateCanvasRef.current,
+          });
+
+          if (longPressActiveRef.current) {
+            const nextTier = resolveLongPressBoostRateFromSlide({
+              normalRate: playbackRateRef.current,
+              logicalDx: visualDx,
+            });
+            setBoostRate((prev) => (prev === nextTier ? prev : nextTier));
+            return;
+          }
+
           if (
             Math.abs(gestureState.dx) > LONG_PRESS_MOVE_LIMIT ||
             Math.abs(gestureState.dy) > LONG_PRESS_MOVE_LIMIT
@@ -882,14 +1349,84 @@ function ShortDramaSession({
               longPressTimerRef.current = null;
             }
           }
-          if (longPressActiveRef.current || landscapeModeRef.current) return;
+
+          if (landscapeModeRef.current) {
+            const drag = landscapeDragRef.current;
+            if (drag.axis === 'none') {
+              const lockedAxis = resolveLandscapeGestureAxis({
+                visualDx,
+                visualDy,
+                startX: drag.startX,
+                stageWidth: stageWidthRef.current,
+              });
+              if (lockedAxis === 'none') return;
+              drag.axis = lockedAxis;
+            }
+            if (drag.axis === 'seek') {
+              if (drag.durationSec > 0) {
+                const { targetSec, deltaSec } = computeLandscapeSeekTarget({
+                  startSec: drag.startSec,
+                  durationSec: drag.durationSec,
+                  visualDx,
+                  stageWidth: stageWidthRef.current,
+                });
+                drag.pendingSeekSec = targetSec;
+                setLandscapeGestureHud({
+                  kind: 'seek',
+                  targetSec,
+                  durationSec: drag.durationSec,
+                  deltaSec,
+                });
+                scrubberRef.current?.update(targetSec, drag.durationSec);
+              }
+            } else if (drag.axis === 'brightness') {
+              const nextBrightness = computeLandscapeVerticalLevel({
+                startLevel: drag.startBrightness,
+                visualDy,
+                stageHeight: stageHeightRef.current,
+                min: 0.08,
+                max: 1,
+              });
+              screenBrightnessRef.current = nextBrightness;
+              setScreenBrightness(nextBrightness);
+              if (Platform.OS !== 'web') {
+                void setPlayerWindowBrightness(nextBrightness).then((applied) => {
+                  setUsingNativeBrightness(applied);
+                });
+              }
+              setLandscapeGestureHud({ kind: 'brightness', level: nextBrightness });
+            } else if (drag.axis === 'volume') {
+              const nextVol = computeLandscapeVerticalLevel({
+                startLevel: drag.startVolume,
+                visualDy,
+                stageHeight: stageHeightRef.current,
+                min: 0,
+                max: 1,
+              });
+              const controls = displayControlsRef.current;
+              if (controls) {
+                if (nextVol > 0.01 && controls.muted) {
+                  controls.toggleMute();
+                }
+                controls.setVolume(nextVol);
+              }
+              audioRef.current = { muted: nextVol <= 0.01, volume: nextVol };
+              setLandscapeGestureHud({
+                kind: 'volume',
+                level: nextVol,
+                muted: nextVol <= 0.01,
+              });
+            }
+            return;
+          }
+
           if (Math.abs(gestureState.dy) > 10) {
             const clamped = Math.max(-140, Math.min(140, gestureState.dy * 0.42));
             dragY.setValue(clamped);
             setSwipeHint(describeSwipeHint(gestureState.dy < 0 ? 'next' : 'prev'));
           }
         },
-        onPanResponderRelease: (_ev, gestureState) => {
+        onPanResponderRelease: (ev, gestureState) => {
           if (longPressTimerRef.current) {
             clearTimeout(longPressTimerRef.current);
             longPressTimerRef.current = null;
@@ -899,6 +1436,28 @@ function ShortDramaSession({
             setBoostRate(null);
             return;
           }
+          if (pinchDistRef.current > 0) {
+            pinchDistRef.current = 0;
+            pinchAppliedRef.current = null;
+            return;
+          }
+
+          if (landscapeModeRef.current && landscapeDragRef.current.axis !== 'none') {
+            const drag = landscapeDragRef.current;
+            if (drag.axis === 'seek' && drag.pendingSeekSec !== null) {
+              timeSnapshotRef.current = {
+                ...timeSnapshotRef.current,
+                currentSec: drag.pendingSeekSec,
+              };
+              displayControlsRef.current?.seekTo(drag.pendingSeekSec);
+              scrubberRef.current?.update(drag.pendingSeekSec, drag.durationSec);
+            }
+            landscapeDragRef.current.axis = 'none';
+            landscapeDragRef.current.pendingSeekSec = null;
+            setLandscapeGestureHud(null);
+            return;
+          }
+
           const dy = gestureState.dy;
           const vy = gestureState.vy;
           setSwipeHint(null);
@@ -910,11 +1469,92 @@ function ShortDramaSession({
           }).start();
 
           if (Math.abs(dy) < 10 && Math.abs(gestureState.dx) < 10) {
+            const now = Date.now();
+            const { visualX: tapX, visualY: tapY } = resolveVisualTapPoint(ev);
+
+            // 横屏态（无论是否清屏）：支持左/右连击快退快进、双击中央暂停播放、单击切换清屏显隐
+            if (landscapeModeRef.current) {
+              const zone = resolveLandscapeTapZone({
+                tapX,
+                stageWidth: stageWidthRef.current,
+              });
+              const activeChain = landscapeSkipChainRef.current;
+              if (
+                activeChain &&
+                now <= activeChain.expiresAt &&
+                (zone === 'left' || zone === 'right') &&
+                activeChain.zone === zone
+              ) {
+                lastTapRef.current = null;
+                if (singleTapTimerRef.current) {
+                  clearTimeout(singleTapTimerRef.current);
+                  singleTapTimerRef.current = null;
+                }
+                triggerLandscapeStepSkipRef.current(
+                  zone === 'left' ? -LANDSCAPE_SKIP_STEP_SEC : LANDSCAPE_SKIP_STEP_SEC,
+                  zone
+                );
+                return;
+              }
+              const prevTap = lastTapRef.current;
+              if (
+                prevTap &&
+                now - prevTap.time <= DOUBLE_TAP_WINDOW_MS &&
+                Math.abs(tapX - prevTap.x) < 72 &&
+                Math.abs(tapY - prevTap.y) < 72
+              ) {
+                lastTapRef.current = null;
+                if (singleTapTimerRef.current) {
+                  clearTimeout(singleTapTimerRef.current);
+                  singleTapTimerRef.current = null;
+                }
+                if (zone === 'left') {
+                  triggerLandscapeStepSkipRef.current(-LANDSCAPE_SKIP_STEP_SEC, 'left');
+                } else if (zone === 'right') {
+                  triggerLandscapeStepSkipRef.current(LANDSCAPE_SKIP_STEP_SEC, 'right');
+                } else {
+                  displayControlsRef.current?.togglePlayback();
+                }
+                return;
+              }
+              lastTapRef.current = { time: now, x: tapX, y: tapY };
+              if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+              singleTapTimerRef.current = setTimeout(() => {
+                singleTapTimerRef.current = null;
+                if (cleanModeRef.current) {
+                  setCleanMode(false);
+                } else {
+                  enterCleanModeRef.current();
+                }
+              }, DOUBLE_TAP_WINDOW_MS);
+              return;
+            }
+
             if (cleanModeRef.current) {
               setCleanMode(false);
-            } else {
-              displayControlsRef.current?.togglePlayback();
+              return;
             }
+            const prevTap = lastTapRef.current;
+            if (
+              prevTap &&
+              now - prevTap.time <= DOUBLE_TAP_WINDOW_MS &&
+              Math.abs(tapX - prevTap.x) < 56 &&
+              Math.abs(tapY - prevTap.y) < 56
+            ) {
+              lastTapRef.current = null;
+              if (singleTapTimerRef.current) {
+                clearTimeout(singleTapTimerRef.current);
+                singleTapTimerRef.current = null;
+              }
+              handleDoubleTapLikeRef.current(tapX, tapY);
+              return;
+            }
+            lastTapRef.current = { time: now, x: tapX, y: tapY };
+            if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+            singleTapTimerRef.current = setTimeout(() => {
+              singleTapTimerRef.current = null;
+              displayControlsRef.current?.togglePlayback();
+            }, DOUBLE_TAP_WINDOW_MS);
             return;
           }
 
@@ -936,6 +1576,9 @@ function ShortDramaSession({
             longPressActiveRef.current = false;
             setBoostRate(null);
           }
+          landscapeDragRef.current.axis = 'none';
+          landscapeDragRef.current.pendingSeekSec = null;
+          setLandscapeGestureHud(null);
           setSwipeHint(null);
           Animated.spring(dragY, {
             toValue: 0,
@@ -943,7 +1586,7 @@ function ShortDramaSession({
           }).start();
         },
       }),
-    [dragY, describeSwipeHint, stageHeight]
+    [dragY, describeSwipeHint, stageHeight, resolveVisualTapPoint]
   );
 
   // Web 键盘 ↑/↓/Space/Esc 与鼠标滚轮切换剧集（抽屉打开时让位给列表滚动）
@@ -972,6 +1615,18 @@ function ShortDramaSession({
       } else if (ev.key === 'ArrowUp' || ev.key === 'PageUp') {
         ev.preventDefault();
         performSwipeRef.current('prev');
+      } else if (ev.key === 'ArrowLeft') {
+        const tag = (ev.target as HTMLElement | null)?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+          ev.preventDefault();
+          triggerLandscapeStepSkipRef.current(-LANDSCAPE_SKIP_STEP_SEC, 'left');
+        }
+      } else if (ev.key === 'ArrowRight') {
+        const tag = (ev.target as HTMLElement | null)?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+          ev.preventDefault();
+          triggerLandscapeStepSkipRef.current(LANDSCAPE_SKIP_STEP_SEC, 'right');
+        }
       } else if (ev.key === ' ') {
         const tag = (ev.target as HTMLElement | null)?.tagName;
         if (tag !== 'BUTTON' && tag !== 'INPUT') {
@@ -982,6 +1637,26 @@ function ShortDramaSession({
     };
     const onWheel = (ev: WheelEvent) => {
       if (drawerRef.current) return;
+      // 横屏模式下滚轮用于精细调节音量；竖屏短剧保持滚轮上下切集
+      if (landscapeModeRef.current) {
+        if (Math.abs(ev.deltaY) < 2) return;
+        ev.preventDefault();
+        const baseVol = audioRef.current.muted ? 0 : audioRef.current.volume;
+        const nextVol = computeWheelVolume(baseVol, ev.deltaY);
+        const controls = displayControlsRef.current;
+        if (controls) {
+          if (nextVol > 0.01 && controls.muted) controls.toggleMute();
+          controls.setVolume(nextVol);
+        }
+        audioRef.current = { muted: nextVol <= 0.01, volume: nextVol };
+        setLandscapeGestureHud({ kind: 'volume', level: nextVol, muted: nextVol <= 0.01 });
+        if (wheelHudTimerRef.current) clearTimeout(wheelHudTimerRef.current);
+        wheelHudTimerRef.current = setTimeout(() => {
+          wheelHudTimerRef.current = null;
+          setLandscapeGestureHud(null);
+        }, 850);
+        return;
+      }
       if (Math.abs(ev.deltaY) < 40) return;
       const now = Date.now();
       if (now - wheelLockRef.current < 550) return;
@@ -989,7 +1664,7 @@ function ShortDramaSession({
       performSwipeRef.current(ev.deltaY > 0 ? 'next' : 'prev');
     };
     window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('wheel', onWheel, { passive: true });
+    window.addEventListener('wheel', onWheel, { passive: false });
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('wheel', onWheel);
@@ -1048,6 +1723,7 @@ function ShortDramaSession({
 
   const handleSeek = useCallback(
     (sec: number) => {
+      timeSnapshotRef.current = { ...timeSnapshotRef.current, currentSec: sec };
       displayControls?.seekTo(sec);
       scrubberRef.current?.update(sec, timeSnapshotRef.current.durationSec);
     },
@@ -1061,10 +1737,10 @@ function ShortDramaSession({
   }, [activeGroup, reverseOrder]);
 
   const remarks = formatVideoRemarks(video.remarks);
-  const metaTags = [video.category, remarks, sourceName].filter(hasMeaningfulVideoText);
   const isPaused = Boolean(displayControls?.ready && !displayControls.playing);
   const isLandscapeVideo = isLandscapeVideoResolution(displayControls?.resolution);
   const effectiveRate = boostRate ?? playbackRate;
+  const isRateBoosted = boostRate !== null || Math.abs(playbackRate - 1) > 0.01;
   const rawTopInset = Math.max(insets?.top ?? 0, Platform.OS === 'ios' ? 44 : 10);
   const rawBottomInset = Math.max(insets?.bottom ?? 0, Platform.OS === 'ios' ? 20 : 8);
   const topInset = landscapeMode ? 10 : rawTopInset;
@@ -1090,6 +1766,21 @@ function ShortDramaSession({
   const canSwitchPrev = prevAction.type !== 'none';
   const nextLabel = nextAction.type === 'drama' ? '下一部' : '下一集';
   const prevLabel = prevAction.type === 'drama' ? '上一部' : '上一集';
+  const compactTopBadge = formatDramaCompactTopBadge({
+    episodeBadge,
+    remarks,
+    episodeCount,
+  });
+  const bottomMeta = buildDramaBottomMetaLine({
+    category: video.category,
+    sourceName,
+    hasNextAction: canSwitchNext,
+    isSingleEpisode: episodeCount <= 1,
+  });
+  const synopsisText = hasMeaningfulVideoText(video.description)
+    ? video.description.trim()
+    : `${episodeBadge} · 上下滑动无缝切集，长按画面 2.0x 倍速`;
+  const synopsisExpandable = synopsisText.length > 38;
   const effectiveAspectMode = useMemo(
     () =>
       resolveDramaAspectMode({
@@ -1101,34 +1792,250 @@ function ShortDramaSession({
     [aspectPreference, displayControls?.resolution, stageWidth, stageHeight]
   );
 
+  useEffect(() => {
+    ensureVideoFrostedWebCss();
+  }, []);
+
+  // 影院级错落入场动效（顶栏下滑 + 右侧 4 颗冰玻球依次滑入 + 底部字幕浮现）
+  useEffect(() => {
+    if (reduceMotion) {
+      enterTopAnim.setValue(1);
+      enterBottomAnim.setValue(1);
+      for (const orb of railOrbAnims) orb.setValue(1);
+      return;
+    }
+    const useNative = Platform.OS !== 'web';
+    const anim = Animated.parallel([
+      Animated.spring(enterTopAnim, {
+        toValue: 1,
+        tension: 210,
+        friction: 22,
+        useNativeDriver: useNative,
+      }),
+      Animated.sequence([
+        Animated.delay(55),
+        Animated.spring(enterBottomAnim, {
+          toValue: 1,
+          tension: 195,
+          friction: 22,
+          useNativeDriver: useNative,
+        }),
+      ]),
+      Animated.stagger(
+        52,
+        railOrbAnims.map((orb) =>
+          Animated.spring(orb, {
+            toValue: 1,
+            tension: 230,
+            friction: 20,
+            useNativeDriver: useNative,
+          })
+        )
+      ),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [reduceMotion, enterTopAnim, enterBottomAnim, railOrbAnims]);
+
+  useEffect(() => {
+    if (!isPaused) return;
+    if (reduceMotion) {
+      pauseAnim.setValue(1);
+      return;
+    }
+    pauseAnim.setValue(0.72);
+    const anim = Animated.spring(pauseAnim, {
+      toValue: 1,
+      tension: 260,
+      friction: 17,
+      useNativeDriver: Platform.OS !== 'web',
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [isPaused, pauseAnim, reduceMotion]);
+
+  useEffect(() => {
+    if (!toastText) {
+      toastAnim.setValue(0);
+      return;
+    }
+    toastAnim.setValue(0);
+    const anim = reduceMotion
+      ? Animated.timing(toastAnim, {
+          toValue: 1,
+          duration: 100,
+          useNativeDriver: Platform.OS !== 'web',
+        })
+      : Animated.spring(toastAnim, {
+          toValue: 1,
+          tension: 260,
+          friction: 19,
+          useNativeDriver: Platform.OS !== 'web',
+        });
+    anim.start();
+    return () => anim.stop();
+  }, [toastText, toastAnim, reduceMotion]);
+
+  useEffect(() => {
+    if (cleanMode) setSynopsisExpanded(false);
+    const anim =
+      !cleanMode && !reduceMotion
+        ? Animated.spring(chromeAnim, {
+            toValue: 1,
+            tension: 205,
+            friction: 22,
+            useNativeDriver: Platform.OS !== 'web',
+          })
+        : Animated.timing(chromeAnim, {
+            toValue: cleanMode ? 0 : 1,
+            duration: reduceMotion ? 110 : 200,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: Platform.OS !== 'web',
+          });
+    anim.start();
+    return () => anim.stop();
+  }, [cleanMode, chromeAnim, reduceMotion]);
+
+  useEffect(() => {
+    if (!drawer) {
+      drawerAnim.setValue(0);
+      return;
+    }
+    drawerAnim.setValue(0);
+    const anim = reduceMotion
+      ? Animated.timing(drawerAnim, {
+          toValue: 1,
+          duration: 120,
+          useNativeDriver: Platform.OS !== 'web',
+        })
+      : Animated.spring(drawerAnim, {
+          toValue: 1,
+          tension: 215,
+          friction: 22,
+          useNativeDriver: Platform.OS !== 'web',
+        });
+    anim.start();
+    return () => anim.stop();
+  }, [drawer, drawerAnim, reduceMotion]);
+
+  const dragScale = dragY.interpolate({
+    inputRange: [-140, 0, 140],
+    outputRange: [reduceMotion ? 1 : 0.965, 1, reduceMotion ? 1 : 0.965],
+    extrapolate: 'clamp',
+  });
+  const enterTopTranslateY = enterTopAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [reduceMotion ? 0 : -14, 0],
+  });
+  const enterBottomTranslateY = enterBottomAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [reduceMotion ? 0 : 18, 0],
+  });
+  const topBarTranslateY = chromeAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [reduceMotion ? 0 : -18, 0],
+  });
+  const rightRailTranslateX = chromeAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [reduceMotion ? 0 : 28, 0],
+  });
+  const bottomBarTranslateY = chromeAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [reduceMotion ? 0 : 24, 0],
+  });
+  const exitCleanOpacity = chromeAnim.interpolate({
+    inputRange: [0, 0.45, 1],
+    outputRange: [1, 0, 0],
+  });
+  const exitCleanTranslateX = chromeAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, reduceMotion ? 0 : 18],
+  });
+  const drawerSheetTranslateY = drawerAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [reduceMotion ? 0 : 34, 0],
+  });
+  const favRingScale = favRingAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.88, 1.85],
+  });
+  const favRingOpacity = favRingAnim.interpolate({
+    inputRange: [0, 0.2, 1],
+    outputRange: [0, 0.78, 0],
+  });
+  const toastTranslateY = toastAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [reduceMotion ? 0 : -10, 0],
+  });
+  const toastScale = toastAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [reduceMotion ? 1 : 0.92, 1],
+  });
+  const doubleTapHeartScale = doubleTapHeartAnim.interpolate({
+    inputRange: [0, 0.18, 0.36, 0.72, 1],
+    outputRange: [0.32, 1.24, 0.98, 1.06, 1.38],
+  });
+  const doubleTapHeartTranslateY = doubleTapHeartAnim.interpolate({
+    inputRange: [0, 0.35, 1],
+    outputRange: [6, -10, -54],
+  });
+  const doubleTapHeartOpacity = doubleTapHeartAnim.interpolate({
+    inputRange: [0, 0.14, 0.68, 1],
+    outputRange: [0, 1, 0.95, 0],
+  });
+
+  const webCinemaGlassProps = Platform.OS === 'web' ? ({ dataSet: { cinemaGlass: '1' } } as object) : {};
+  const webCinemaDockProps =
+    Platform.OS === 'web' ? ({ dataSet: { videoFrostedGrain: '1', cinemaGlass: '1' } } as object) : {};
+  const pillBackdropProps = getCinemaNativeBackdropProps('pill');
+  const orbBackdropProps = getCinemaNativeBackdropProps('orb');
+  const dockBackdropProps = getCinemaNativeBackdropProps('dock');
+  const paneBackdropProps = getCinemaNativeBackdropProps('pane');
+  const nativeGlassOverlayBg = Platform.OS === 'web' ? undefined : 'transparent';
+
+  const toggleDramaPip = displayControls?.togglePictureInPicture;
+  const handleToggleDramaPip = toggleDramaPip
+    ? () => {
+        setDrawer(null);
+        if (rotateCanvas) {
+          setLandscapeMode(false);
+          setTimeout(() => {
+            void toggleDramaPip().catch(() => showToast('当前环境无法切换画中画'));
+          }, 70);
+          return;
+        }
+        void toggleDramaPip().catch(() => showToast('当前环境无法切换画中画'));
+      }
+    : undefined;
+
   return (
-    <Modal
-      visible
-      animationType="fade"
-      statusBarTranslucent
-      onRequestClose={() => {
-        if (drawer) setDrawer(null);
-        else if (cleanMode) setCleanMode(false);
-        else if (landscapeMode) setLandscapeMode(false);
-        else onClose();
-      }}
-    >
+    <RootOverlayPortal zIndex={64}>
       <View style={styles.backdrop} testID={testID ?? 'short-drama-player'}>
-        <StatusBar barStyle="light-content" hidden={landscapeMode} />
+        <StatusBar barStyle="light-content" hidden={landscapeMode || nativePipActive} />
 
         <View
           style={[
             styles.stage,
-            { width: stageWidth, height: stageHeight },
-            rotateCanvas && { transform: [{ rotate: '90deg' }] },
-            isDesktopFrame && styles.stageDesktopFrame,
+            { width: effectiveStageWidth, height: effectiveStageHeight },
+            effectiveRotateCanvas && { transform: [{ rotate: '90deg' }] },
+            isDesktopFrame && !nativePipActive && styles.stageDesktopFrame,
           ]}
         >
-          {/* 1. 全屏竖屏视频层（支持上下拖拽回弹反馈） */}
+          {/* 1. 全屏竖屏视频层（包在 FrostedBlurTarget 内以支持 Android 硬件实时冰玻模糊） */}
+          <FrostedBlurTarget targetRef={dramaBlurTargetRef} style={StyleSheet.absoluteFill}>
+          {/* 沉浸氛围海报底光：避免非 9:16 画面上下留下死黑边框 */}
+          {video.posterUrl ? (
+            <Image
+              source={{ uri: video.posterUrl }}
+              resizeMode="cover"
+              blurRadius={Platform.OS === 'android' ? 22 : 28}
+              style={[StyleSheet.absoluteFill, styles.ambientStagePoster]}
+            />
+          ) : null}
           <Animated.View
             style={[
               StyleSheet.absoluteFill,
-              { transform: [{ translateY: dragY }] },
+              { transform: [{ translateY: dragY }, { scale: dragScale }] },
             ]}
           >
             {activeEpisode ? (
@@ -1146,6 +2053,7 @@ function ShortDramaSession({
                   initialVolume={audioRef.current.volume}
                   playbackRate={effectiveRate}
                   aspectMode={effectiveAspectMode}
+                  autoPipOnBackground={autoPipOnBackground}
                   integratedControls
                   showToolbar={false}
                   hasPrevEpisode={hasPrevEpisode}
@@ -1160,25 +2068,33 @@ function ShortDramaSession({
                   hasAlternateLines={availableLines.length > 1}
                   onSwitchLine={handleCycleLine}
                 />
-              ) : (
+              ) : resolveError ? (
                 <View style={styles.emptyStage}>
-                  {resolveError ? (
-                    <>
-                      <Text style={styles.emptyStageText}>{resolveError}</Text>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => setResolveAttempt((n) => n + 1)}
-                        style={{ marginTop: 12, paddingHorizontal: 18, paddingVertical: 8, borderRadius: 999, backgroundColor: '#FFFFFF' }}
-                      >
-                        <Text style={{ color: '#111111', fontWeight: '600' }}>重试加载</Text>
-                      </Pressable>
-                    </>
-                  ) : (
-                    <>
-                      <ActivityIndicator size="small" color="#FFFFFF" />
-                      <Text style={[styles.emptyStageText, { marginTop: 10 }]}>正在加载剧集…</Text>
-                    </>
-                  )}
+                  <Text style={styles.emptyStageText}>{resolveError}</Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setResolveAttempt((n) => n + 1)}
+                    style={{ marginTop: 12, paddingHorizontal: 18, paddingVertical: 8, borderRadius: 999, backgroundColor: '#FFFFFF' }}
+                  >
+                    <Text style={{ color: '#111111', fontWeight: '600' }}>重试加载</Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <View style={StyleSheet.absoluteFill}>
+                  {video.posterUrl ? (
+                    <Image
+                      source={{ uri: video.posterUrl }}
+                      resizeMode="cover"
+                      blurRadius={Platform.OS === 'android' ? 18 : 24}
+                      style={[StyleSheet.absoluteFill, { opacity: 0.42 }]}
+                    />
+                  ) : null}
+                  <VideoLoadingOverlay
+                    visible
+                    variant="initial"
+                    title="正在解析剧集"
+                    subtitle="准备高清画质"
+                  />
                 </View>
               )
             ) : (
@@ -1187,27 +2103,237 @@ function ShortDramaSession({
               </View>
             )}
           </Animated.View>
+          {/* 横屏左半屏上下滑动调节的柔和画面亮度滤镜（原生窗口亮度生效时自动隐去零开销） */}
+          {(Platform.OS === 'web' || !usingNativeBrightness) && screenBrightness < 0.99 ? (
+            <View
+              pointerEvents="none"
+              testID="drama-brightness-veil"
+              style={[
+                StyleSheet.absoluteFill,
+                {
+                  backgroundColor: '#000000',
+                  opacity: Math.max(0, Math.min(0.68, (1 - screenBrightness) * 0.72)),
+                },
+              ]}
+            />
+          ) : null}
+          </FrostedBlurTarget>
 
-          {/* 2. 手势层（单击暂停/播放、长按 2.0x 倍速、上下滑动切集/切剧） */}
+          {!nativePipActive ? (
+          <FrostedBlurTargetContext.Provider value={dramaBlurTargetRef}>
+          {/* 2. 手势层（竖屏：上下滑切集、单击暂停、双击追剧；横屏/清屏：左右滑快进、左亮度右音量、双击左/中/右、长按倍速） */}
           <View
             {...stagePanResponder.panHandlers}
+            testID="drama-stage-gesture-layer"
             style={StyleSheet.absoluteFill}
-            accessibilityLabel={`${video.title} ${episodeBadge}，上下滑动切换剧集，单击暂停或播放`}
+            accessibilityLabel={
+              landscapeMode
+                ? `${video.title} ${episodeBadge}，左右滑快进快退，左滑亮度右滑音量，双击快退暂停快进，长按倍速`
+                : `${video.title} ${episodeBadge}，上下滑动切换剧集，单击暂停或播放`
+            }
           />
 
-          {/* 暂停居中半透明三角图标 */}
+          {/* 横屏手势实时冰玻反馈胶囊（进度拖拽 / 亮度 / 音量，清屏态同样清晰浮现） */}
+          {landscapeGestureHud ? (
+            <View
+              pointerEvents="none"
+              testID="drama-landscape-gesture-hud"
+              style={[
+                styles.landscapeHudWrap,
+                { top: cleanMode ? Math.max(46, Math.round(stageHeight * 0.22)) : topInset + 56 },
+              ]}
+            >
+              <View
+                {...webCinemaGlassProps}
+                style={[
+                  styles.landscapeHudPill,
+                  nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
+                ]}
+              >
+                <FrostedGlassBackdrop
+                  variant="cinema"
+                  kind="pill"
+                  borderRadius={20}
+                  webStyleHandled
+                  {...pillBackdropProps}
+                />
+                {landscapeGestureHud.kind === 'seek' ? (
+                  <View style={[styles.landscapeHudSeekBox, styles.zAbove]}>
+                    <View style={styles.landscapeHudSeekTop}>
+                      <Text style={styles.landscapeHudDelta}>
+                        {landscapeGestureHud.deltaSec >= 0
+                          ? `+${landscapeGestureHud.deltaSec}s`
+                          : `${landscapeGestureHud.deltaSec}s`}
+                      </Text>
+                      <Text style={styles.landscapeHudClock}>
+                        {formatVideoTime(landscapeGestureHud.targetSec)}
+                      </Text>
+                      <Text style={styles.landscapeHudClockMuted}>
+                        / {formatVideoTime(landscapeGestureHud.durationSec)}
+                      </Text>
+                    </View>
+                    <View style={styles.landscapeHudBarTrack}>
+                      <View
+                        style={[
+                          styles.landscapeHudBarFill,
+                          {
+                            width: `${Math.max(
+                              0,
+                              Math.min(
+                                100,
+                                (landscapeGestureHud.targetSec /
+                                  Math.max(1, landscapeGestureHud.durationSec)) *
+                                  100
+                              )
+                            ).toFixed(1)}%`,
+                          },
+                        ]}
+                      />
+                    </View>
+                  </View>
+                ) : (
+                  <View style={[styles.landscapeHudMeterRow, styles.zAbove]}>
+                    {landscapeGestureHud.kind === 'brightness' ? (
+                      <SunBrightnessGlyph size={17} color="#FFD28E" />
+                    ) : (
+                      <VolumeGlyph
+                        muted={landscapeGestureHud.muted}
+                        size={17}
+                        color="#FFFFFF"
+                      />
+                    )}
+                    <View style={styles.landscapeHudMeterTrack}>
+                      <View
+                        style={[
+                          styles.landscapeHudMeterFill,
+                          landscapeGestureHud.kind === 'brightness' &&
+                            styles.landscapeHudMeterFillWarm,
+                          {
+                            width: `${Math.round(
+                              Math.max(0, Math.min(1, landscapeGestureHud.level)) * 100
+                            )}%`,
+                          },
+                        ]}
+                      />
+                    </View>
+                    <Text style={styles.landscapeHudPct}>
+                      {Math.round(Math.max(0, Math.min(1, landscapeGestureHud.level)) * 100)}%
+                    </Text>
+                  </View>
+                )}
+              </View>
+            </View>
+          ) : null}
+
+          {/* 横屏左/右双击快退快进弧形冰玻提示 */}
+          {landscapeSkipBadge ? (
+            <Animated.View
+              pointerEvents="none"
+              testID="drama-landscape-skip-badge"
+              style={[
+                styles.landscapeSkipWrap,
+                landscapeSkipBadge.zone === 'left'
+                  ? { left: Math.max(22, sideInset + 8) }
+                  : { right: Math.max(22, sideInset + 8) },
+                {
+                  opacity: skipBadgeAnim,
+                  transform: [{ scale: skipBadgeAnim }],
+                },
+              ]}
+            >
+              <View
+                {...webCinemaGlassProps}
+                style={[
+                  styles.landscapeSkipPill,
+                  nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
+                ]}
+              >
+                <FrostedGlassBackdrop
+                  variant="cinema"
+                  kind="pill"
+                  borderRadius={999}
+                  webStyleHandled
+                  {...pillBackdropProps}
+                />
+                <View style={[styles.landscapeSkipRow, styles.zAbove]}>
+                  {landscapeSkipBadge.zone === 'left' ? (
+                    <>
+                      <SkipArrowsGlyph direction="left" size={16} color="#FFB199" />
+                      <Text style={styles.landscapeSkipText}>
+                        快退 {landscapeSkipBadge.totalSec}秒
+                      </Text>
+                    </>
+                  ) : (
+                    <>
+                      <Text style={styles.landscapeSkipText}>
+                        快进 {landscapeSkipBadge.totalSec}秒
+                      </Text>
+                      <SkipArrowsGlyph direction="right" size={16} color="#FFB199" />
+                    </>
+                  )}
+                </View>
+              </View>
+            </Animated.View>
+          ) : null}
+
+          {/* 双击点赞浮现珊瑚红晶透爱心 */}
+          {doubleTapHeart ? (
+            <Animated.View
+              pointerEvents="none"
+              style={[
+                styles.doubleTapHeartWrap,
+                {
+                  left: Math.max(44, Math.min(stageWidth - 44, doubleTapHeart.x)) - 44,
+                  top: Math.max(88, Math.min(stageHeight - 88, doubleTapHeart.y)) - 44,
+                  opacity: doubleTapHeartOpacity,
+                  transform: [
+                    { translateY: doubleTapHeartTranslateY },
+                    { scale: doubleTapHeartScale },
+                    { rotate: `${doubleTapHeart.rotate.toFixed(1)}deg` },
+                  ],
+                },
+              ]}
+            >
+              <DramaHeartGlyph size={84} color="#FF5C58" filled />
+            </Animated.View>
+          ) : null}
+
+          {/* 暂停居中晶透冰玻播放圆钮 */}
           {isPaused ? (
             <View pointerEvents="none" style={styles.centerPauseWrap}>
-              <View style={styles.centerPauseCircle}>
-                <PlayGlyph size={34} color="rgba(255,255,255,0.92)" />
-              </View>
+              <Animated.View
+                {...webCinemaGlassProps}
+                style={[
+                  styles.centerPauseCircle,
+                  nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
+                  { opacity: pauseAnim, transform: [{ scale: pauseAnim }] },
+                ]}
+              >
+                <FrostedGlassBackdrop
+                  variant="cinema"
+                  kind="orb"
+                  borderRadius={36}
+                  webStyleHandled
+                  {...orbBackdropProps}
+                />
+                <View style={styles.zAbove}>
+                  <PlayGlyph size={34} color="rgba(255,255,255,0.94)" />
+                </View>
+              </Animated.View>
             </View>
           ) : null}
 
           {/* 滑动方向提示气泡 */}
           {swipeHint ? (
             <View pointerEvents="none" style={[styles.swipeHintPill, { top: topInset + 56 }]}>
-              <Text style={styles.swipeHintText}>{swipeHint}</Text>
+              <FrostedGlassBackdrop
+                variant="cinema"
+                kind="pill"
+                borderRadius={999}
+                webStyleHandled
+                {...pillBackdropProps}
+              />
+              <Text style={[styles.swipeHintText, styles.zAbove]}>{swipeHint}</Text>
             </View>
           ) : null}
 
@@ -1219,310 +2345,769 @@ function ShortDramaSession({
           ) : null}
 
           {/* 轻提示 Toast */}
-          {toastText && !swipeHint ? (
-            <View pointerEvents="none" style={[styles.toastPill, { top: topInset + 54 }]}>
-              <Text style={styles.toastText}>{toastText}</Text>
-            </View>
-          ) : null}
-
-          {/* 3. 上下渐变暗角（保证白字清晰可读） */}
-          {!cleanMode ? (
-            <>
-              <LinearGradient
-                pointerEvents="none"
-                colors={['rgba(0,0,0,0.62)', 'rgba(0,0,0,0.18)', 'rgba(0,0,0,0)']}
-                style={[styles.topGradient, { height: topInset + (landscapeMode ? 64 : 72) }]}
-              />
-              <LinearGradient
-                pointerEvents="none"
-                colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.34)', 'rgba(0,0,0,0.86)']}
-                style={[styles.bottomGradient, { height: bottomInset + (landscapeMode ? 116 : 228) }]}
-              />
-            </>
-          ) : null}
-
-          {/* 4. 顶部悬浮导航栏 */}
-          {!cleanMode ? (
-            <View
+          {toastText && !swipeHint && !landscapeGestureHud ? (
+            <Animated.View
+              pointerEvents="none"
               style={[
-                styles.topBar,
+                styles.toastPill,
                 {
-                  paddingTop: topInset + 4,
-                  paddingHorizontal: Math.max(12, sideInset),
+                  top: topInset + 54,
+                  opacity: toastAnim,
+                  transform: [{ translateY: toastTranslateY }, { scale: toastScale }],
                 },
               ]}
             >
-              <Pressable
-                onPress={landscapeMode ? () => setLandscapeMode(false) : onClose}
-                hitSlop={10}
-                accessibilityRole="button"
-                accessibilityLabel={landscapeMode ? '退出横屏观看' : '返回短剧列表'}
-                style={({ pressed }) => [styles.topCircleBtn, pressed && styles.pressed]}
-              >
+              <FrostedGlassBackdrop
+                variant="cinema"
+                kind="pill"
+                borderRadius={999}
+                webStyleHandled
+                {...pillBackdropProps}
+              />
+              <Text style={[styles.toastText, styles.zAbove]}>{toastText}</Text>
+            </Animated.View>
+          ) : null}
+
+          {/* 3. 上下柔暗角（随清屏丝滑淡出，保证画面白字清晰可读又不压暗画面中央） */}
+          <Animated.View
+            pointerEvents="none"
+            style={[StyleSheet.absoluteFill, { opacity: chromeAnim }]}
+          >
+            <LinearGradient
+              pointerEvents="none"
+              colors={['rgba(0,0,0,0.38)', 'rgba(0,0,0,0.10)', 'rgba(0,0,0,0)']}
+              style={[styles.topGradient, { height: topInset + (landscapeMode ? 58 : 56) }]}
+            />
+            <LinearGradient
+              pointerEvents="none"
+              colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.34)', 'rgba(0,0,0,0.82)']}
+              style={[
+                styles.bottomGradient,
+                {
+                  height:
+                    bottomInset + (landscapeMode ? 132 : synopsisExpanded ? 318 : 244),
+                },
+              ]}
+            />
+          </Animated.View>
+
+          {/* 4. 顶部晶透冰玻悬浮导航栏（竖屏采用方案 B+ 极简微标 + 右上双功能胶囊；横屏保留完整剧名） */}
+          <Animated.View
+            pointerEvents={cleanMode ? 'none' : 'box-none'}
+            accessibilityElementsHidden={cleanMode}
+            importantForAccessibility={cleanMode ? 'no-hide-descendants' : 'auto'}
+            style={[
+              styles.topBar,
+              {
+                paddingTop: topInset + 4,
+                paddingHorizontal: Math.max(12, sideInset),
+                opacity: Animated.multiply(chromeAnim, enterTopAnim),
+                transform: [{ translateY: Animated.add(topBarTranslateY, enterTopTranslateY) }],
+              },
+            ]}
+          >
+            <Pressable
+              {...webCinemaGlassProps}
+              onPress={landscapeMode ? () => setLandscapeMode(false) : onClose}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel={landscapeMode ? '退出横屏观看' : '返回短剧列表'}
+              style={({ pressed }) => [
+                styles.topCircleBtn,
+                nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
+                pressed && styles.pressed,
+              ]}
+            >
+              <FrostedGlassBackdrop
+                variant="cinema"
+                kind="pill"
+                borderRadius={18}
+                webStyleHandled
+                {...pillBackdropProps}
+              />
+              <View style={styles.zAbove}>
                 <BackIcon size={20} color="#FFFFFF" />
-              </Pressable>
+              </View>
+            </Pressable>
 
-              <Pressable
-                onPress={() => setDrawer('episodes')}
-                hitSlop={resolveTouchHitSlop(36)}
-                accessibilityRole="button"
-                accessibilityLabel={`打开选集，当前 ${episodeBadge}`}
-                style={({ pressed }) => [
-                  styles.topTitlePill,
-                  stageWidth < 390 && !landscapeMode && styles.topTitlePillCompact,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text numberOfLines={1} style={styles.topTitleText}>
-                  {video.title}
-                </Text>
-                <View style={styles.topTitleDivider} />
-                <Text numberOfLines={1} style={styles.topEpisodeText}>
-                  {stageWidth < 390 && !landscapeMode && episodeCount > 0
-                    ? `${activeEpisodeIndex + 1}/${episodeCount}集`
-                    : episodeBadge}
-                </Text>
-                <ChevronIcon size={12} color="rgba(255,255,255,0.82)" />
-              </Pressable>
-
-              <View style={styles.topRightActions}>
-                {landscapeMode ? (
-                  <Pressable
-                    onPress={handleCycleRate}
-                    hitSlop={8}
-                    accessibilityRole="button"
-                    accessibilityLabel={`切换倍速，当前 ${formatDramaRateLabel(playbackRate)}`}
-                    style={({ pressed }) => [styles.topLinePill, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.topLineText}>{formatDramaRateLabel(playbackRate)}</Text>
-                  </Pressable>
-                ) : null}
-                {availableLines.length > 1 && (landscapeMode || stageWidth >= 390) ? (
-                  <Pressable
-                    onPress={handleCycleLine}
-                    hitSlop={8}
-                    accessibilityRole="button"
-                    accessibilityLabel="切换播放线路"
-                    style={({ pressed }) => [styles.topLinePill, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.topLineText}>换线</Text>
-                  </Pressable>
-                ) : null}
+            {landscapeMode ? (
+              <>
                 <Pressable
-                  testID="drama-action-landscape"
-                  onPress={toggleLandscapeMode}
-                  hitSlop={8}
+                  {...webCinemaGlassProps}
+                  onPress={handleOpenEpisodesDrawer}
+                  hitSlop={resolveTouchHitSlop(36)}
                   accessibilityRole="button"
-                  accessibilityLabel={landscapeMode ? '退出横屏模式' : '切换横屏观看'}
+                  accessibilityLabel={`打开选集，当前 ${episodeBadge}`}
                   style={({ pressed }) => [
-                    styles.topCircleBtn,
-                    landscapeMode && styles.topCircleBtnActive,
+                    styles.topTitlePill,
+                    nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
                     pressed && styles.pressed,
                   ]}
                 >
-                  <LandscapeToggleGlyph active={landscapeMode} size={17} color="#FFFFFF" />
+                  <FrostedGlassBackdrop
+                    variant="cinema"
+                    kind="pill"
+                    borderRadius={18}
+                    webStyleHandled
+                    {...pillBackdropProps}
+                  />
+                  <Text numberOfLines={1} style={[styles.topTitleText, styles.zAbove]}>
+                    {video.title}
+                  </Text>
+                  <View style={[styles.topTitleDivider, styles.zAbove]} />
+                  <Text numberOfLines={1} style={[styles.topEpisodeText, styles.zAbove]}>
+                    {episodeBadge}
+                  </Text>
+                  <View style={styles.zAbove}>
+                    <ChevronIcon size={12} color="rgba(255,255,255,0.86)" />
+                  </View>
                 </Pressable>
+                <View style={styles.topFlexSpacer} pointerEvents="none" />
+              </>
+            ) : (
+              <>
                 <Pressable
-                  onPress={() => displayControls?.toggleMute()}
+                  {...webCinemaGlassProps}
+                  testID="drama-top-ep-badge"
+                  onPress={handleOpenEpisodesDrawer}
+                  hitSlop={resolveTouchHitSlop(34)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`打开选集，当前 ${compactTopBadge}`}
+                  style={({ pressed }) => [
+                    styles.topCompactBadge,
+                    nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <FrostedGlassBackdrop
+                    variant="cinema"
+                    kind="pill"
+                    borderRadius={17}
+                    webStyleHandled
+                    {...pillBackdropProps}
+                  />
+                  <Text numberOfLines={1} style={[styles.topCompactBadgeText, styles.zAbove]}>
+                    {compactTopBadge}
+                  </Text>
+                  <View style={styles.zAbove}>
+                    <ChevronIcon size={11} color="rgba(255,255,255,0.8)" />
+                  </View>
+                </Pressable>
+                <View style={styles.topFlexSpacer} pointerEvents="none" />
+              </>
+            )}
+
+            <View style={styles.topRightActions}>
+              {landscapeMode ? (
+                <Pressable
+                  {...webCinemaGlassProps}
+                  onPress={handleCycleRate}
                   hitSlop={8}
                   accessibilityRole="button"
-                  accessibilityLabel={displayControls?.muted ? '取消静音' : '静音'}
-                  style={({ pressed }) => [styles.topCircleBtn, pressed && styles.pressed]}
+                  accessibilityLabel={`切换倍速，当前 ${formatDramaRateLabel(playbackRate)}`}
+                  style={({ pressed }) => [
+                    styles.topLinePill,
+                    nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
+                    pressed && styles.pressed,
+                  ]}
                 >
-                  <VolumeGlyph muted={Boolean(displayControls?.muted)} size={17} color="#FFFFFF" />
+                  <FrostedGlassBackdrop
+                    variant="cinema"
+                    kind="pill"
+                    borderRadius={18}
+                    webStyleHandled
+                    {...pillBackdropProps}
+                  />
+                  <Text style={[styles.topLineText, styles.zAbove]}>
+                    {formatDramaRateLabel(playbackRate)}
+                  </Text>
                 </Pressable>
-              </View>
+              ) : null}
+              {availableLines.length > 1 ? (
+                <Pressable
+                  {...webCinemaGlassProps}
+                  onPress={handleCycleLine}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="切换播放线路"
+                  style={({ pressed }) => [
+                    styles.topLinePill,
+                    nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <FrostedGlassBackdrop
+                    variant="cinema"
+                    kind="pill"
+                    borderRadius={18}
+                    webStyleHandled
+                    {...pillBackdropProps}
+                  />
+                  <Text style={[styles.topLineText, styles.zAbove]}>换线</Text>
+                </Pressable>
+              ) : null}
+
+              {landscapeMode ? (
+                <>
+                  <Pressable
+                    {...webCinemaGlassProps}
+                    testID="drama-action-landscape"
+                    onPress={toggleLandscapeMode}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel="退出横屏模式"
+                    style={({ pressed }) => [
+                      styles.topCircleBtn,
+                      styles.topCircleBtnActive,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <View style={styles.zAbove}>
+                      <LandscapeToggleGlyph active size={17} color="#FFFFFF" />
+                    </View>
+                  </Pressable>
+                  <Pressable
+                    {...webCinemaGlassProps}
+                    testID="drama-action-mute"
+                    onPress={() => displayControls?.toggleMute()}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={displayControls?.muted ? '取消静音' : '静音'}
+                    style={({ pressed }) => [
+                      styles.topCircleBtn,
+                      nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <FrostedGlassBackdrop
+                      variant="cinema"
+                      kind="pill"
+                      borderRadius={18}
+                      webStyleHandled
+                      {...pillBackdropProps}
+                    />
+                    <View style={styles.zAbove}>
+                      <VolumeGlyph muted={Boolean(displayControls?.muted)} size={17} color="#FFFFFF" />
+                    </View>
+                  </Pressable>
+                </>
+              ) : (
+                <View
+                  {...webCinemaGlassProps}
+                  style={[
+                    styles.topUtilityCapsule,
+                    nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
+                  ]}
+                >
+                  <FrostedGlassBackdrop
+                    variant="cinema"
+                    kind="pill"
+                    borderRadius={18}
+                    webStyleHandled
+                    {...pillBackdropProps}
+                  />
+                  <Pressable
+                    testID="drama-action-landscape"
+                    onPress={toggleLandscapeMode}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel="切换横屏观看"
+                    style={({ pressed }) => [
+                      styles.topCapsuleBtn,
+                      styles.zAbove,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <LandscapeToggleGlyph active={false} size={16} color="#FFFFFF" />
+                  </Pressable>
+                  <View style={[styles.topCapsuleDivider, styles.zAbove]} />
+                  <Pressable
+                    testID="drama-action-mute"
+                    onPress={() => displayControls?.toggleMute()}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel={displayControls?.muted ? '取消静音' : '静音'}
+                    style={({ pressed }) => [
+                      styles.topCapsuleBtn,
+                      styles.zAbove,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <VolumeGlyph muted={Boolean(displayControls?.muted)} size={16} color="#FFFFFF" />
+                  </Pressable>
+                </View>
+              )}
             </View>
+          </Animated.View>
+
+          {/* 5. 方案 B+ 右侧 4 颗晶透冰玻操作球（追剧 / 选集 / 等宽倍速 / 清屏） */}
+          {!landscapeMode ? (
+            <Animated.View
+              pointerEvents={cleanMode ? 'none' : 'box-none'}
+              accessibilityElementsHidden={cleanMode}
+              importantForAccessibility={cleanMode ? 'no-hide-descendants' : 'auto'}
+              style={[
+                styles.rightRail,
+                {
+                  bottom: bottomInset + 52,
+                  opacity: chromeAnim,
+                  transform: [{ translateX: rightRailTranslateX }],
+                },
+              ]}
+            >
+              <Animated.View
+                style={{
+                  opacity: railOrbAnims[0],
+                  transform: [
+                    {
+                      translateX: railOrbAnims[0]!.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [reduceMotion ? 0 : 20, 0],
+                      }),
+                    },
+                    {
+                      scale: railOrbAnims[0]!.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [reduceMotion ? 1 : 0.86, 1],
+                      }),
+                    },
+                  ],
+                }}
+              >
+                <Pressable
+                  testID="drama-action-favorite"
+                  onPress={handleToggleFavorite}
+                  accessibilityRole="button"
+                  accessibilityLabel={favorited ? '取消追剧' : '追剧收藏'}
+                  style={({ pressed }) => [styles.railItem, pressed && styles.pressed]}
+                >
+                  <View style={styles.railOrbHaloWrap}>
+                    <Animated.View
+                      pointerEvents="none"
+                      style={[
+                        styles.favShockwaveRing,
+                        {
+                          opacity: favRingOpacity,
+                          transform: [{ scale: favRingScale }],
+                        },
+                      ]}
+                    />
+                    <Animated.View
+                      {...webCinemaGlassProps}
+                      style={[
+                        styles.railIconBox,
+                        nativeGlassOverlayBg && !favorited ? { backgroundColor: nativeGlassOverlayBg } : null,
+                        favorited && styles.railIconBoxFav,
+                        { transform: [{ scale: favScale }] },
+                      ]}
+                    >
+                      {!favorited ? (
+                        <FrostedGlassBackdrop
+                          variant="cinema"
+                          kind="orb"
+                          borderRadius={22}
+                          webStyleHandled
+                          {...orbBackdropProps}
+                        />
+                      ) : null}
+                      <View style={styles.zAbove}>
+                        <DramaHeartGlyph
+                          size={23}
+                          color={favorited ? '#FF6B6B' : '#FFFFFF'}
+                          filled={favorited}
+                        />
+                      </View>
+                    </Animated.View>
+                  </View>
+                  <Text style={[styles.railLabel, favorited && styles.railLabelFav]}>
+                    {favorited ? '已追' : '追剧'}
+                  </Text>
+                </Pressable>
+              </Animated.View>
+
+              <Animated.View
+                style={{
+                  opacity: railOrbAnims[1],
+                  transform: [
+                    {
+                      translateX: railOrbAnims[1]!.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [reduceMotion ? 0 : 20, 0],
+                      }),
+                    },
+                    {
+                      scale: railOrbAnims[1]!.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [reduceMotion ? 1 : 0.86, 1],
+                      }),
+                    },
+                  ],
+                }}
+              >
+                <Pressable
+                  testID="drama-action-episodes"
+                  onPress={handleOpenEpisodesDrawer}
+                  accessibilityRole="button"
+                  accessibilityLabel={`打开选集抽屉，共 ${episodeCount} 集`}
+                  style={({ pressed }) => [styles.railItem, pressed && styles.pressed]}
+                >
+                  <Animated.View
+                    {...webCinemaGlassProps}
+                    style={[
+                      styles.railIconBox,
+                      nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
+                      { transform: [{ scale: epPopAnim }] },
+                    ]}
+                  >
+                    <FrostedGlassBackdrop
+                      variant="cinema"
+                      kind="orb"
+                      borderRadius={22}
+                      webStyleHandled
+                      {...orbBackdropProps}
+                    />
+                    <View style={styles.zAbove}>
+                      <GridEpisodesGlyph size={22} color="#FFFFFF" />
+                    </View>
+                  </Animated.View>
+                  <Text style={styles.railLabel}>
+                    {episodeCount > 1 ? `${episodeCount}集` : '选集'}
+                  </Text>
+                </Pressable>
+              </Animated.View>
+
+              <Animated.View
+                style={{
+                  opacity: railOrbAnims[2],
+                  transform: [
+                    {
+                      translateX: railOrbAnims[2]!.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [reduceMotion ? 0 : 20, 0],
+                      }),
+                    },
+                    {
+                      scale: railOrbAnims[2]!.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [reduceMotion ? 1 : 0.86, 1],
+                      }),
+                    },
+                  ],
+                }}
+              >
+                <Pressable
+                  testID="drama-action-speed"
+                  onPress={handleCycleRate}
+                  accessibilityRole="button"
+                  accessibilityLabel={`切换倍速，当前 ${formatDramaRateLabel(effectiveRate)}`}
+                  style={({ pressed }) => [styles.railItem, pressed && styles.pressed]}
+                >
+                  <Animated.View
+                    {...webCinemaGlassProps}
+                    style={[
+                      styles.railIconBox,
+                      nativeGlassOverlayBg && !isRateBoosted ? { backgroundColor: nativeGlassOverlayBg } : null,
+                      isRateBoosted && styles.railIconBoxRateActive,
+                      { transform: [{ scale: ratePopAnim }] },
+                    ]}
+                  >
+                    {!isRateBoosted ? (
+                      <FrostedGlassBackdrop
+                        variant="cinema"
+                        kind="orb"
+                        borderRadius={22}
+                        webStyleHandled
+                        {...orbBackdropProps}
+                      />
+                    ) : null}
+                    <Text
+                      style={[
+                        styles.railRateMonoText,
+                        isRateBoosted && styles.railRateMonoTextActive,
+                        styles.zAbove,
+                      ]}
+                    >
+                      {formatDramaRateLabel(effectiveRate)}
+                    </Text>
+                  </Animated.View>
+                  <Text style={[styles.railLabel, isRateBoosted && styles.railLabelRateActive]}>
+                    倍速
+                  </Text>
+                </Pressable>
+              </Animated.View>
+
+              <Animated.View
+                style={{
+                  opacity: railOrbAnims[3],
+                  transform: [
+                    {
+                      translateX: railOrbAnims[3]!.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [reduceMotion ? 0 : 20, 0],
+                      }),
+                    },
+                    {
+                      scale: railOrbAnims[3]!.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [reduceMotion ? 1 : 0.86, 1],
+                      }),
+                    },
+                  ],
+                }}
+              >
+                <Pressable
+                  testID="drama-action-clean"
+                  onPress={() => setCleanMode(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel="清屏沉浸观看"
+                  style={({ pressed }) => [styles.railItem, pressed && styles.pressed]}
+                >
+                  <View
+                    {...webCinemaGlassProps}
+                    style={[
+                      styles.railIconBox,
+                      nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
+                    ]}
+                  >
+                    <FrostedGlassBackdrop
+                      variant="cinema"
+                      kind="orb"
+                      borderRadius={22}
+                      webStyleHandled
+                      {...orbBackdropProps}
+                    />
+                    <View style={styles.zAbove}>
+                      <CleanScreenGlyph size={20} color="#FFFFFF" />
+                    </View>
+                  </View>
+                  <Text style={styles.railLabel}>清屏</Text>
+                </Pressable>
+              </Animated.View>
+            </Animated.View>
           ) : null}
 
-          {/* 5. 右侧抖音/红果风格竖向操作栏（横屏态隐藏，避免遮挡画面） */}
-          {!cleanMode ? (
-            !landscapeMode ? (
-            <View style={[styles.rightRail, { bottom: bottomInset + 96 }]}>
-              <Pressable
-                testID="drama-action-favorite"
-                onPress={handleToggleFavorite}
-                accessibilityRole="button"
-                accessibilityLabel={favorited ? '取消追剧' : '追剧收藏'}
-                style={({ pressed }) => [styles.railItem, pressed && styles.pressed]}
-              >
-                <View style={[styles.railIconBox, favorited && styles.railIconBoxFav]}>
-                  <DramaHeartGlyph
-                    size={24}
-                    color={favorited ? ACCENT : '#FFFFFF'}
-                    filled={favorited}
-                  />
-                </View>
-                <Text style={[styles.railLabel, favorited && { color: '#FFB199' }]}>
-                  {favorited ? '已追' : '追剧'}
-                </Text>
-              </Pressable>
-
-              <Pressable
-                testID="drama-action-episodes"
-                onPress={() => setDrawer('episodes')}
-                accessibilityRole="button"
-                accessibilityLabel={`打开选集抽屉，共 ${episodeCount} 集`}
-                style={({ pressed }) => [styles.railItem, pressed && styles.pressed]}
-              >
-                <View style={styles.railIconBox}>
-                  <GridEpisodesGlyph size={23} color="#FFFFFF" />
-                </View>
-                <Text style={styles.railLabel}>
-                  {episodeCount > 1 ? `${episodeCount}集` : '选集'}
-                </Text>
-              </Pressable>
-
-              <Pressable
-                testID="drama-action-speed"
-                onPress={handleCycleRate}
-                accessibilityRole="button"
-                accessibilityLabel={`切换倍速，当前 ${formatDramaRateLabel(playbackRate)}`}
-                style={({ pressed }) => [styles.railItem, pressed && styles.pressed]}
-              >
-                <View style={styles.railIconBox}>
-                  <SpeedGlyph size={23} color="#FFFFFF" />
-                </View>
-                <Text style={styles.railLabel}>{formatDramaRateLabel(playbackRate)}</Text>
-              </Pressable>
-
-              <Pressable
-                testID="drama-action-info"
-                onPress={() => setDrawer('info')}
-                accessibilityRole="button"
-                accessibilityLabel="剧集简介与播放设置"
-                style={({ pressed }) => [styles.railItem, pressed && styles.pressed]}
-              >
-                <View style={styles.railIconBox}>
-                  <InfoGlyph size={22} color="#FFFFFF" />
-                </View>
-                <Text style={styles.railLabel}>简介</Text>
-              </Pressable>
-
-              <Pressable
-                testID="drama-action-clean"
-                onPress={() => setCleanMode(true)}
-                accessibilityRole="button"
-                accessibilityLabel="清屏沉浸观看"
-                style={({ pressed }) => [styles.railItem, pressed && styles.pressed]}
-              >
-                <View style={styles.railIconBox}>
-                  <CleanScreenGlyph size={21} color="#FFFFFF" />
-                </View>
-                <Text style={styles.railLabel}>清屏</Text>
-              </Pressable>
-            </View>
-            ) : null
-          ) : (
+          <Animated.View
+            pointerEvents={cleanMode ? 'auto' : 'none'}
+            accessibilityElementsHidden={!cleanMode}
+            importantForAccessibility={cleanMode ? 'auto' : 'no-hide-descendants'}
+            style={[
+              styles.exitCleanWrap,
+              {
+                right: Math.max(14, sideInset),
+                bottom: bottomInset + 22,
+                opacity: exitCleanOpacity,
+                transform: [{ translateX: exitCleanTranslateX }],
+              },
+            ]}
+          >
             <Pressable
+              {...webCinemaGlassProps}
               testID="drama-exit-clean-btn"
               onPress={() => setCleanMode(false)}
               accessibilityRole="button"
               accessibilityLabel="退出清屏"
               style={({ pressed }) => [
                 styles.exitCleanPill,
-                { bottom: bottomInset + 22 },
+                nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
                 pressed && styles.pressed,
               ]}
             >
-              <Text style={styles.exitCleanText}>退出清屏</Text>
+              <FrostedGlassBackdrop
+                variant="cinema"
+                kind="pill"
+                borderRadius={999}
+                webStyleHandled
+                {...pillBackdropProps}
+              />
+              <Text style={[styles.exitCleanText, styles.zAbove]}>退出清屏</Text>
             </Pressable>
-          )}
+          </Animated.View>
 
-          {/* 6. 左下角剧名/集数/简介预览 + 超细进度条 + 底部快捷选集条 */}
-          {!cleanMode ? (
-            <View
-              style={[
-                styles.bottomOverlay,
-                {
-                  paddingBottom: bottomInset + 6,
-                  paddingHorizontal: Math.max(12, sideInset),
-                },
-              ]}
-            >
-              {!landscapeMode && isLandscapeVideo ? (
-                <View style={styles.landscapePromptRow}>
-                  <Pressable
-                    testID="drama-landscape-watch-pill"
-                    onPress={toggleLandscapeMode}
-                    accessibilityRole="button"
-                    accessibilityLabel="全屏横屏观看"
-                    style={({ pressed }) => [styles.landscapeWatchPill, pressed && styles.pressed]}
-                  >
-                    <LandscapeToggleGlyph size={14} color="#FFFFFF" />
-                    <Text style={styles.landscapeWatchText}>全屏横屏观看</Text>
-                  </Pressable>
-                </View>
-              ) : null}
-
-              {!landscapeMode ? (
+          {/* 6. 方案 B+ 极致纯净底部信息层（零冗余底部胶囊条）+ 贴底超细呼吸进度条 */}
+          <Animated.View
+            pointerEvents={cleanMode ? 'none' : 'box-none'}
+            accessibilityElementsHidden={cleanMode}
+            importantForAccessibility={cleanMode ? 'no-hide-descendants' : 'auto'}
+            style={[
+              styles.bottomOverlay,
+              {
+                paddingBottom: landscapeMode ? bottomInset + 6 : bottomInset + 2,
+                paddingHorizontal: Math.max(14, sideInset),
+                opacity: Animated.multiply(chromeAnim, enterBottomAnim),
+                transform: [{ translateY: Animated.add(bottomBarTranslateY, enterBottomTranslateY) }],
+              },
+            ]}
+          >
+            {!landscapeMode && isLandscapeVideo ? (
+              <View style={styles.landscapePromptRow}>
                 <Pressable
-                  onPress={() => setDrawer('info')}
+                  {...webCinemaGlassProps}
+                  testID="drama-landscape-watch-pill"
+                  onPress={toggleLandscapeMode}
                   accessibilityRole="button"
-                  accessibilityLabel="展开剧情简介"
-                  style={styles.bottomInfoBox}
+                  accessibilityLabel="全屏横屏观看"
+                  style={({ pressed }) => [
+                    styles.landscapeWatchPill,
+                    nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
+                    pressed && styles.pressed,
+                  ]}
                 >
-                  {metaTags.length > 0 ? (
-                    <View style={styles.metaRow}>
-                      <Text numberOfLines={1} style={styles.metaTagText}>
-                        {metaTags.slice(0, 3).join(' · ')}
+                  <FrostedGlassBackdrop
+                    variant="cinema"
+                    kind="pill"
+                    borderRadius={999}
+                    webStyleHandled
+                    {...pillBackdropProps}
+                  />
+                  <View style={styles.zAbove}>
+                    <LandscapeToggleGlyph size={14} color="#FFFFFF" />
+                  </View>
+                  <Text style={[styles.landscapeWatchText, styles.zAbove]}>全屏横屏观看</Text>
+                </Pressable>
+              </View>
+            ) : null}
+
+            {!landscapeMode ? (
+              <View style={styles.bottomInfoBox}>
+                <View style={styles.metaRow}>
+                  {bottomMeta.tag ? (
+                    <View style={styles.metaCategoryBadge}>
+                      <Text numberOfLines={1} style={styles.metaCategoryText}>
+                        {bottomMeta.tag}
                       </Text>
                     </View>
                   ) : null}
-                  <Text numberOfLines={1} style={styles.dramaTitle}>
-                    {video.title}
-                  </Text>
-                  <Text numberOfLines={2} style={styles.dramaSynopsis}>
-                    {hasMeaningfulVideoText(video.description)
-                      ? video.description.trim()
-                      : `${episodeBadge} · 上下滑动无缝切集，长按画面 2.0x 倍速`}
-                  </Text>
-                </Pressable>
-              ) : null}
-
-              <DramaScrubberBar ref={scrubberRef} onSeek={handleSeek} rotated={rotateCanvas} />
-
-              <View style={styles.quickStrip}>
-                {landscapeMode ? (
+                  {bottomMeta.subline ? (
+                    <Text numberOfLines={1} style={styles.metaSublineText}>
+                      {bottomMeta.subline}
+                    </Text>
+                  ) : null}
                   <Pressable
-                    onPress={() => displayControls?.togglePlayback()}
+                    testID="drama-info-pill"
+                    onPress={() => setDrawer('info')}
+                    hitSlop={10}
                     accessibilityRole="button"
-                    accessibilityLabel={isPaused ? '继续播放' : '暂停播放'}
-                    style={({ pressed }) => [styles.landscapePlayBtn, pressed && styles.pressed]}
+                    accessibilityLabel="查看剧情详情与画面设置"
+                    style={({ pressed }) => [styles.metaDetailTrigger, pressed && styles.pressed]}
                   >
+                    <Text style={styles.metaDetailText}>详情</Text>
+                    <ChevronIcon size={10} color="rgba(255,255,255,0.72)" />
+                  </Pressable>
+                </View>
+
+                <Text numberOfLines={1} style={styles.dramaTitle}>
+                  {video.title}
+                </Text>
+
+                <Pressable
+                  testID="drama-synopsis-toggle"
+                  onPress={() => {
+                    if (synopsisExpandable) {
+                      setSynopsisExpanded((prev) => !prev);
+                    } else {
+                      setDrawer('info');
+                    }
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    synopsisExpandable
+                      ? synopsisExpanded
+                        ? '收起剧情简介'
+                        : '展开剧情简介'
+                      : '查看剧情详情'
+                  }
+                  style={({ pressed }) => [styles.synopsisPressable, pressed && styles.synopsisPressed]}
+                >
+                  <Text
+                    numberOfLines={synopsisExpanded ? 6 : 2}
+                    style={styles.dramaSynopsis}
+                  >
+                    {synopsisText}
+                  </Text>
+                  {synopsisExpandable ? (
+                    <Text style={styles.synopsisExpandHint}>
+                      {synopsisExpanded ? '收起简介' : '轻点展开'}
+                    </Text>
+                  ) : null}
+                </Pressable>
+              </View>
+            ) : null}
+
+            <DramaScrubberBar
+              ref={scrubberRef}
+              onSeek={handleSeek}
+              rotated={rotateCanvas}
+              reduceMotion={reduceMotion}
+            />
+
+            {/* 横屏模式下保留底部快捷控台（因右侧操作栏在横屏态隐藏） */}
+            {landscapeMode ? (
+              <View
+                {...webCinemaDockProps}
+                style={[
+                  styles.quickStrip,
+                  nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
+                ]}
+              >
+                <FrostedGlassBackdrop
+                  variant="cinema"
+                  kind="dock"
+                  borderRadius={18}
+                  webStyleHandled
+                  {...dockBackdropProps}
+                />
+                <Pressable
+                  {...webCinemaGlassProps}
+                  onPress={() => displayControls?.togglePlayback()}
+                  accessibilityRole="button"
+                  accessibilityLabel={isPaused ? '继续播放' : '暂停播放'}
+                  style={({ pressed }) => [
+                    styles.landscapePlayBtn,
+                    styles.zAbove,
+                    nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <FrostedGlassBackdrop
+                    variant="cinema"
+                    kind="pill"
+                    borderRadius={17}
+                    webStyleHandled
+                    {...pillBackdropProps}
+                  />
+                  <View style={styles.zAbove}>
                     {isPaused ? (
                       <PlayGlyph size={14} color="#FFFFFF" />
                     ) : (
                       <MiniPauseGlyph size={14} color="#FFFFFF" />
                     )}
-                  </Pressable>
-                ) : null}
+                  </View>
+                </Pressable>
 
                 <Pressable
                   testID="drama-bottom-episodes-btn"
-                  onPress={() => setDrawer('episodes')}
+                  onPress={handleOpenEpisodesDrawer}
                   accessibilityRole="button"
                   accessibilityLabel={`选集，当前 ${episodeBadge}`}
-                  style={({ pressed }) => [styles.quickEpisodesBtn, pressed && styles.pressed]}
+                  style={({ pressed }) => [styles.quickEpisodesBtn, styles.zAbove, pressed && styles.pressed]}
                 >
-                  <GridEpisodesGlyph size={14} color="rgba(255,255,255,0.9)" />
+                  <GridEpisodesGlyph size={14} color="rgba(255,255,255,0.92)" />
                   <Text numberOfLines={1} style={styles.quickEpisodesText}>
                     选集 · {episodeBadge}
                   </Text>
-                  <ChevronIcon size={12} color="rgba(255,255,255,0.72)" />
+                  <ChevronIcon size={12} color="rgba(255,255,255,0.78)" />
                 </Pressable>
 
-                <View style={styles.quickNavRow}>
-                  {landscapeMode ? (
-                    <Pressable
-                      onPress={() => setCleanMode(true)}
-                      accessibilityRole="button"
-                      accessibilityLabel="清屏沉浸观看"
-                      style={({ pressed }) => [styles.quickNavPill, pressed && styles.pressed]}
-                    >
-                      <Text style={styles.quickNavText}>清屏</Text>
-                    </Pressable>
-                  ) : null}
+                <View style={[styles.quickNavRow, styles.zAbove]}>
+                  <Pressable
+                    testID="drama-landscape-clean-btn"
+                    onPress={enterCleanMode}
+                    accessibilityRole="button"
+                    accessibilityLabel="清屏沉浸观看"
+                    style={({ pressed }) => [styles.quickNavPill, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.quickNavText}>清屏</Text>
+                  </Pressable>
                   <Pressable
                     onPress={() => performSwipe('prev')}
                     disabled={!canSwitchPrev}
@@ -1553,10 +3138,10 @@ function ShortDramaSession({
                   </Pressable>
                 </View>
               </View>
-            </View>
-          ) : null}
+            ) : null}
+          </Animated.View>
 
-          {/* 7. 红果风格半屏选集抽屉 */}
+          {/* 7. 红果风格半屏晶透冰玻选集抽屉 */}
           {drawer === 'episodes' ? (
             <View style={styles.drawerOverlay}>
               <Pressable
@@ -1565,17 +3150,28 @@ function ShortDramaSession({
                 accessibilityLabel="关闭选集抽屉"
                 onPress={() => setDrawer(null)}
               />
-              <View
+              <Animated.View
                 testID="drama-episode-drawer"
                 style={[
                   styles.drawerSheet,
+                  nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
                   {
                     maxHeight: Math.round(stageHeight * (landscapeMode ? 0.84 : 0.66)),
                     paddingBottom: bottomInset + 14,
+                    opacity: drawerAnim,
+                    transform: [{ translateY: drawerSheetTranslateY }],
                   },
                   landscapeMode && styles.drawerSheetLandscape,
                 ]}
               >
+                <FrostedGlassBackdrop
+                  variant="cinema"
+                  kind="pane"
+                  borderTopLeftRadius={24}
+                  borderTopRightRadius={24}
+                  webStyleHandled
+                  {...paneBackdropProps}
+                />
                 <View style={styles.drawerHandle} />
                 <View style={styles.drawerHeader}>
                   <VideoPosterCover
@@ -1677,7 +3273,7 @@ function ShortDramaSession({
                     const isCurrent = entry.index === activeEpisodeIndex;
                     const isWatched = watchedSet.has(entry.id);
                     const label = entry.number ?? entry.title;
-                    const isWideTile = label.length > 4;
+                    const isWideTile = label.length >= 3 || !/^\d+$/.test(label);
                     return (
                       <Pressable
                         key={entry.id}
@@ -1708,11 +3304,11 @@ function ShortDramaSession({
                     );
                   })}
                 </ScrollView>
-              </View>
+              </Animated.View>
             </View>
           ) : null}
 
-          {/* 8. 简介与播放设置半屏抽屉 */}
+          {/* 8. 简介与播放设置半屏晶透冰玻抽屉 */}
           {drawer === 'info' ? (
             <View style={styles.drawerOverlay}>
               <Pressable
@@ -1721,13 +3317,27 @@ function ShortDramaSession({
                 accessibilityLabel="关闭简介抽屉"
                 onPress={() => setDrawer(null)}
               />
-              <View
+              <Animated.View
                 testID="drama-info-drawer"
                 style={[
                   styles.drawerSheet,
-                  { maxHeight: Math.round(stageHeight * 0.62), paddingBottom: bottomInset + 16 },
+                  nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
+                  {
+                    maxHeight: Math.round(stageHeight * 0.62),
+                    paddingBottom: bottomInset + 16,
+                    opacity: drawerAnim,
+                    transform: [{ translateY: drawerSheetTranslateY }],
+                  },
                 ]}
               >
+                <FrostedGlassBackdrop
+                  variant="cinema"
+                  kind="pane"
+                  borderTopLeftRadius={24}
+                  borderTopRightRadius={24}
+                  webStyleHandled
+                  {...paneBackdropProps}
+                />
                 <View style={styles.drawerHandle} />
                 <View style={styles.drawerHeader}>
                   <VideoPosterCover
@@ -1815,17 +3425,65 @@ function ShortDramaSession({
                     </Pressable>
                   </View>
 
+                  {handleToggleDramaPip ? (
+                    <View style={styles.infoSettingRow}>
+                      <Text style={styles.infoSettingLabel}>画中画悬浮窗</Text>
+                      <Pressable
+                        onPress={handleToggleDramaPip}
+                        accessibilityRole="button"
+                        accessibilityLabel="开启画中画"
+                        style={styles.infoOptionBtn}
+                      >
+                        <Text style={styles.infoOptionText}>
+                          {displayControls?.pictureInPictureActive ? '退出小窗' : '开启小窗'}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
+
+                  {Platform.OS !== 'web' ? (
+                    <View style={styles.infoSettingRow}>
+                      <Text style={styles.infoSettingLabel}>切后台自动画中画</Text>
+                      <Pressable
+                        onPress={() => {
+                          setAutoPipOnBackground((prev) => {
+                            const next = !prev;
+                            showToast(next ? '已开启：切后台自动画中画' : '已关闭切后台自动画中画');
+                            return next;
+                          });
+                        }}
+                        accessibilityRole="switch"
+                        accessibilityState={{ checked: autoPipOnBackground }}
+                        style={[styles.infoOptionBtn, autoPipOnBackground && styles.infoOptionBtnActive]}
+                      >
+                        {autoPipOnBackground ? (
+                          <CheckIcon size={12} color="#FFFFFF" strokeWidth={2.5} />
+                        ) : null}
+                        <Text
+                          style={[
+                            styles.infoOptionText,
+                            autoPipOnBackground && styles.infoOptionTextActive,
+                          ]}
+                        >
+                          {autoPipOnBackground ? '已开启' : '已关闭'}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
+
                   {sourceName ? (
                     <Text style={styles.infoSourceHint}>来源：{sourceName}</Text>
                   ) : null}
                 </ScrollView>
-              </View>
+              </Animated.View>
             </View>
           ) : null}
+          </FrostedBlurTargetContext.Provider>
+          ) : null}
         </View>
-        <DesktopFloatingTitlebar dark overlay />
+        {!nativePipActive ? <DesktopFloatingTitlebar dark overlay /> : null}
       </View>
-    </Modal>
+    </RootOverlayPortal>
   );
 }
 
@@ -1846,6 +3504,27 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.14)',
   },
+  ambientStagePoster: {
+    opacity: 0.36,
+    transform: [{ scale: 1.12 }],
+    ...(Platform.OS === 'web'
+      ? ({
+          filter: 'blur(36px) saturate(155%) brightness(0.56)',
+        } as unknown as Record<string, unknown>)
+      : null),
+  },
+  doubleTapHeartWrap: {
+    position: 'absolute',
+    width: 88,
+    height: 88,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...(Platform.OS === 'web'
+      ? ({
+          filter: 'drop-shadow(0 8px 20px rgba(255, 76, 86, 0.55))',
+        } as unknown as Record<string, unknown>)
+      : null),
+  },
   emptyStage: {
     flex: 1,
     alignItems: 'center',
@@ -1859,9 +3538,12 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     textAlign: 'center',
   },
+  zAbove: {
+    zIndex: 1,
+  },
   pressed: {
-    opacity: 0.72,
-    transform: [{ scale: 0.96 }],
+    opacity: 0.76,
+    transform: [{ scale: 0.94 }],
   },
   centerPauseWrap: {
     ...StyleSheet.absoluteFill,
@@ -1869,6 +3551,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   centerPauseCircle: {
+    position: 'relative',
+    overflow: 'hidden',
     width: 72,
     height: 72,
     borderRadius: 36,
@@ -1880,9 +3564,8 @@ const styles = StyleSheet.create({
   swipeHintPill: {
     position: 'absolute',
     alignSelf: 'center',
-    backgroundColor: 'rgba(0,0,0,0.68)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.18)',
+    overflow: 'hidden',
+    ...getCinemaGlassStyle('pill'),
     paddingHorizontal: 14,
     paddingVertical: 6,
     borderRadius: 999,
@@ -1895,7 +3578,9 @@ const styles = StyleSheet.create({
   boostPill: {
     position: 'absolute',
     alignSelf: 'center',
-    backgroundColor: 'rgba(255, 107, 61, 0.9)',
+    backgroundColor: 'rgba(255, 107, 61, 0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.28)',
     paddingHorizontal: 14,
     paddingVertical: 5,
     borderRadius: 999,
@@ -1908,9 +3593,9 @@ const styles = StyleSheet.create({
   toastPill: {
     position: 'absolute',
     alignSelf: 'center',
-    backgroundColor: 'rgba(18, 22, 24, 0.76)',
-    borderWidth: 0.75,
-    borderColor: 'rgba(255,255,255,0.16)',
+    maxWidth: '88%',
+    overflow: 'hidden',
+    ...getCinemaGlassStyle('pill'),
     paddingHorizontal: 13,
     paddingVertical: 5,
     borderRadius: 999,
@@ -1919,6 +3604,7 @@ const styles = StyleSheet.create({
     color: '#F5F7F6',
     fontSize: 12,
     fontWeight: '600',
+    textAlign: 'center',
   },
   topGradient: {
     position: 'absolute',
@@ -1943,6 +3629,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
   },
   topCircleBtn: {
+    position: 'relative',
+    overflow: 'hidden',
     width: 36,
     height: 36,
     borderRadius: 18,
@@ -1960,6 +3648,8 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   landscapeWatchPill: {
+    position: 'relative',
+    overflow: 'hidden',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -1974,6 +3664,8 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   landscapePlayBtn: {
+    position: 'relative',
+    overflow: 'hidden',
     width: 34,
     height: 34,
     borderRadius: 17,
@@ -1986,21 +3678,65 @@ const styles = StyleSheet.create({
     maxWidth: 560,
     alignSelf: 'center',
   },
-  topTitlePill: {
+  topCompactBadge: {
+    position: 'relative',
+    overflow: 'hidden',
+    maxWidth: '54%',
+    minHeight: 34,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 17,
+    ...getCinemaGlassStyle('pill'),
+  },
+  topCompactBadgeText: {
+    flexShrink: 1,
+    color: 'rgba(255,255,255,0.94)',
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.2,
+  },
+  topFlexSpacer: {
     flex: 1,
+  },
+  topUtilityCapsule: {
+    position: 'relative',
+    overflow: 'hidden',
+    height: 36,
+    borderRadius: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 3,
+    ...getCinemaGlassStyle('pill'),
+  },
+  topCapsuleBtn: {
+    width: 34,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  topCapsuleDivider: {
+    width: 1,
+    height: 13,
+    backgroundColor: 'rgba(255,255,255,0.22)',
+  },
+  topTitlePill: {
+    position: 'relative',
+    overflow: 'hidden',
+    flexShrink: 1,
+    maxWidth: '62%',
     minWidth: 0,
     minHeight: 36,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingHorizontal: 12,
+    paddingHorizontal: 13,
     paddingVertical: 6,
     borderRadius: 18,
     ...getCinemaGlassStyle('pill'),
-  },
-  topTitlePillCompact: {
-    gap: 5,
-    paddingHorizontal: 9,
   },
   topTitleText: {
     flexShrink: 1,
@@ -2026,6 +3762,8 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   topLinePill: {
+    position: 'relative',
+    overflow: 'hidden',
     minHeight: 36,
     paddingHorizontal: 12,
     paddingVertical: 6,
@@ -2043,14 +3781,30 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: 12,
     alignItems: 'center',
-    gap: 16,
+    gap: 15,
   },
   railItem: {
     alignItems: 'center',
     gap: 4,
     minWidth: 48,
   },
+  railOrbHaloWrap: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  favShockwaveRing: {
+    position: 'absolute',
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 2,
+    borderColor: '#FF756B',
+  },
   railIconBox: {
+    position: 'relative',
+    overflow: 'hidden',
     width: 44,
     height: 44,
     borderRadius: 22,
@@ -2062,23 +3816,45 @@ const styles = StyleSheet.create({
     backgroundColor: ACCENT_SOFT,
     borderColor: ACCENT_BORDER,
   },
-  railLabel: {
+  railIconBoxRateActive: {
+    backgroundColor: AMBER_SOFT,
+    borderColor: AMBER_BORDER,
+  },
+  railRateMonoText: {
     color: '#FFFFFF',
-    fontSize: 12,
+    fontSize: 12.5,
+    fontWeight: '800',
+    letterSpacing: -0.2,
+    fontVariant: ['tabular-nums'],
+  },
+  railRateMonoTextActive: {
+    color: '#FFD28E',
+  },
+  railLabel: {
+    color: 'rgba(255,255,255,0.92)',
+    fontSize: 11.5,
     fontWeight: '600',
     textShadowColor: 'rgba(0,0,0,0.75)',
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 3,
   },
-  exitCleanPill: {
+  railLabelFav: {
+    color: '#FFB3A4',
+  },
+  railLabelRateActive: {
+    color: '#FFD28E',
+  },
+  exitCleanWrap: {
     position: 'absolute',
     right: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+  },
+  exitCleanPill: {
+    position: 'relative',
+    overflow: 'hidden',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderRadius: 999,
-    backgroundColor: 'rgba(0,0,0,0.52)',
-    borderWidth: 0.75,
-    borderColor: 'rgba(255,255,255,0.22)',
+    ...getCinemaGlassStyle('pill'),
   },
   exitCleanText: {
     color: '#FFFFFF',
@@ -2090,87 +3866,144 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    paddingHorizontal: 12,
-    gap: 6,
+    paddingHorizontal: 14,
+    gap: 4,
   },
   bottomInfoBox: {
-    maxWidth: '78%',
-    gap: 3,
+    maxWidth: '79%',
+    gap: 4,
     marginBottom: 2,
   },
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 6,
   },
-  metaTagText: {
-    color: '#FFD2BE',
+  metaCategoryBadge: {
+    backgroundColor: 'rgba(255, 118, 84, 0.24)',
+    borderWidth: 0.75,
+    borderColor: 'rgba(255, 168, 138, 0.44)',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    flexShrink: 0,
+  },
+  metaCategoryText: {
+    color: '#FFD5C2',
+    fontSize: 10.5,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+  },
+  metaSublineText: {
+    flexShrink: 1,
+    color: 'rgba(255,255,255,0.74)',
     fontSize: 11.5,
-    fontWeight: '600',
+    fontWeight: '500',
     textShadowColor: 'rgba(0,0,0,0.75)',
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 3,
   },
+  metaDetailTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: 'rgba(0,0,0,0.34)',
+    borderWidth: 0.75,
+    borderColor: 'rgba(255,255,255,0.22)',
+    flexShrink: 0,
+  },
+  metaDetailText: {
+    color: 'rgba(255,255,255,0.84)',
+    fontSize: 10.5,
+    fontWeight: '600',
+  },
   dramaTitle: {
     color: '#FFFFFF',
-    fontSize: 16.5,
+    fontSize: 17,
     fontWeight: '800',
-    textShadowColor: 'rgba(0,0,0,0.78)',
+    letterSpacing: 0.1,
+    textShadowColor: 'rgba(0,0,0,0.82)',
     textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 4,
+    textShadowRadius: 5,
+  },
+  synopsisPressable: {
+    gap: 2,
+  },
+  synopsisPressed: {
+    opacity: 0.82,
   },
   dramaSynopsis: {
-    color: 'rgba(255,255,255,0.84)',
+    color: 'rgba(255,255,255,0.82)',
     fontSize: 12.5,
     lineHeight: 17.5,
-    textShadowColor: 'rgba(0,0,0,0.78)',
+    textShadowColor: 'rgba(0,0,0,0.8)',
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 3,
   },
+  synopsisExpandHint: {
+    color: 'rgba(255, 206, 186, 0.88)',
+    fontSize: 11,
+    fontWeight: '600',
+    textShadowColor: 'rgba(0,0,0,0.72)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 2,
+  },
   scrubberWrap: {
     position: 'relative',
-    paddingTop: 4,
+    paddingTop: 2,
   },
   scrubberTimeBubble: {
     position: 'absolute',
-    bottom: 24,
+    bottom: 28,
     alignSelf: 'center',
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(12, 16, 18, 0.88)',
-    borderWidth: 0.75,
-    borderColor: 'rgba(255,255,255,0.18)',
-    paddingHorizontal: 12,
-    paddingVertical: 5,
+    gap: 5,
+    ...getCinemaGlassStyle('pill'),
+    paddingHorizontal: 14,
+    paddingVertical: 6,
     borderRadius: 999,
+  },
+  scrubberBubbleDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: ACCENT,
   },
   scrubberTimeCurrent: {
     color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 13.5,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
   },
   scrubberTimeSep: {
     color: 'rgba(255,255,255,0.45)',
     fontSize: 12,
   },
   scrubberTimeTotal: {
-    color: 'rgba(255,255,255,0.76)',
+    color: 'rgba(255,255,255,0.78)',
     fontSize: 13,
-    fontWeight: '500',
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   scrubberHitArea: {
-    height: 32,
+    height: 24,
     justifyContent: 'center',
   },
   scrubberTrack: {
     height: 2.5,
     borderRadius: 2,
-    backgroundColor: 'rgba(255,255,255,0.28)',
+    backgroundColor: 'rgba(255,255,255,0.26)',
     position: 'relative',
     justifyContent: 'center',
   },
   scrubberTrackActive: {
-    height: 5.5,
-    backgroundColor: 'rgba(255,255,255,0.36)',
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: 'rgba(255,255,255,0.34)',
   },
   scrubberFill: {
     height: '100%',
@@ -2178,6 +4011,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.92)',
   },
   scrubberFillActive: {
+    borderRadius: 3,
     backgroundColor: ACCENT,
   },
   scrubberThumb: {
@@ -2186,10 +4020,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
   },
   scrubberThumbIdle: {
-    width: 8,
-    height: 8,
-    marginLeft: -4,
-    opacity: 0.85,
+    width: 7,
+    height: 7,
+    marginLeft: -3.5,
+    opacity: 0.88,
   },
   scrubberThumbActive: {
     width: 14,
@@ -2200,12 +4034,14 @@ const styles = StyleSheet.create({
     borderColor: ACCENT,
   },
   quickStrip: {
+    position: 'relative',
+    overflow: 'hidden',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
     ...getCinemaGlassStyle('dock'),
-    borderRadius: 16,
+    borderRadius: 18,
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
@@ -2242,7 +4078,7 @@ const styles = StyleSheet.create({
     backgroundColor: ACCENT,
   },
   quickNavPillDisabled: {
-    opacity: 0.35,
+    opacity: 0.48,
   },
   quickNavText: {
     color: '#F2F5F4',
@@ -2260,18 +4096,23 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.48)',
   },
   drawerSheet: {
-    backgroundColor: 'rgba(14, 17, 23, 0.94)',
+    position: 'relative',
+    overflow: 'hidden',
+    backgroundColor: 'rgba(14, 20, 26, 0.84)',
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     borderTopWidth: 1,
-    borderColor: 'rgba(255,255,255,0.16)',
+    borderColor: 'rgba(255,255,255,0.26)',
     paddingTop: 12,
     paddingHorizontal: 16,
     ...(Platform.OS === 'web'
       ? ({
-          backdropFilter: 'blur(32px) saturate(200%)',
-          WebkitBackdropFilter: 'blur(32px) saturate(200%)',
-          boxShadow: '0 -16px 42px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.20)',
+          backgroundImage:
+            'linear-gradient(160deg, rgba(20, 28, 36, 0.68) 0%, rgba(12, 18, 24, 0.56) 100%)',
+          backgroundColor: 'transparent',
+          backdropFilter: 'blur(20px) saturate(195%)',
+          WebkitBackdropFilter: 'blur(20px) saturate(195%)',
+          boxShadow: '0 -14px 38px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.32)',
         } as unknown as Record<string, unknown>)
       : null),
   },
@@ -2280,14 +4121,16 @@ const styles = StyleSheet.create({
     width: 36,
     height: 4,
     borderRadius: 2,
-    backgroundColor: 'rgba(255,255,255,0.24)',
+    backgroundColor: 'rgba(255,255,255,0.32)',
     marginBottom: 12,
+    zIndex: 1,
   },
   drawerHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
     marginBottom: 12,
+    zIndex: 1,
   },
   drawerTitleCopy: {
     flex: 1,
@@ -2311,7 +4154,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
-    backgroundColor: 'rgba(255,255,255,0.10)',
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.20)',
   },
   orderBtnText: {
     color: '#E6EEEA',
@@ -2322,7 +4167,9 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: 'rgba(255,255,255,0.10)',
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.20)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -2481,5 +4328,111 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.46)',
     fontSize: 11.5,
     paddingTop: 4,
+  },
+  landscapeHudWrap: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+  },
+  landscapeHudPill: {
+    position: 'relative',
+    overflow: 'hidden',
+    borderRadius: 20,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    minWidth: 164,
+    ...getCinemaGlassStyle('pill'),
+  },
+  landscapeHudSeekBox: {
+    gap: 7,
+    minWidth: 172,
+  },
+  landscapeHudSeekTop: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  landscapeHudDelta: {
+    color: '#FF9A78',
+    fontSize: 14,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  landscapeHudClock: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  landscapeHudClockMuted: {
+    color: 'rgba(255,255,255,0.68)',
+    fontSize: 12.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  landscapeHudBarTrack: {
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.24)',
+    overflow: 'hidden',
+  },
+  landscapeHudBarFill: {
+    height: '100%',
+    borderRadius: 2,
+    backgroundColor: ACCENT,
+  },
+  landscapeHudMeterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minWidth: 158,
+  },
+  landscapeHudMeterTrack: {
+    flex: 1,
+    height: 4.5,
+    borderRadius: 3,
+    backgroundColor: 'rgba(255,255,255,0.24)',
+    overflow: 'hidden',
+  },
+  landscapeHudMeterFill: {
+    height: '100%',
+    borderRadius: 3,
+    backgroundColor: '#FFFFFF',
+  },
+  landscapeHudMeterFillWarm: {
+    backgroundColor: '#FFD28E',
+  },
+  landscapeHudPct: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '700',
+    minWidth: 36,
+    textAlign: 'right',
+    fontVariant: ['tabular-nums'],
+  },
+  landscapeSkipWrap: {
+    position: 'absolute',
+    top: '44%',
+  },
+  landscapeSkipPill: {
+    position: 'relative',
+    overflow: 'hidden',
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    ...getCinemaGlassStyle('pill'),
+  },
+  landscapeSkipRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  landscapeSkipText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
 });

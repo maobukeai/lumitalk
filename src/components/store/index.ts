@@ -46,3 +46,28 @@ export {
   type StoreHistorySheetProps,
   type StoreRecentHistoryStripProps,
 } from './StoreHistorySheet';
+
+export {
+  FollowedComicsSheet,
+  type FollowedComicsSheetProps,
+} from './FollowedComicsSheet';
+
+export {
+  FollowedMediaSheet,
+  type FollowedMediaSheetProps,
+} from './FollowedMediaSheet';
+
+export {
+  ComicDetailHeroSheetContent,
+  type ComicDetailHeroSheetContentProps,
+} from './ComicDetailHeroSheetContent';
+
+export {
+  BookDetailHeroSheetContent,
+  type BookDetailHeroSheetContentProps,
+} from './BookDetailHeroSheetContent';
+
+export {
+  StoreChannelOnboardingCard,
+  type StoreChannelOnboardingCardProps,
+} from './StoreChannelOnboardingCard';

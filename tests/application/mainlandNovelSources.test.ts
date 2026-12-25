@@ -639,6 +639,50 @@ describe('国内活跃网文书源（17K / 得奇）', () => {
     const luobaBatch = await downloadMainlandNovelChapterBatch({ url: luobaBook, chapterCount: 1, fetchImpl: luobaFetch });
     expect(luobaBatch.chapters[0]?.body).toBe('第一段正文。\n\n第二段正文。');
 
+    // 第 2 页遭遇瞬时 502 时：复用已成功抓到的第 1 页正文，二轮补抓不再重复请求第 1 页，最终完整合并。
+    vi.useFakeTimers();
+    try {
+      let page1Hits = 0;
+      let page2Hits = 0;
+      const flakyFetch = vi.fn(async (url: string) => {
+        if (url === luobaBook) {
+          return new Response(`<meta property="og:novel:book_name" content="分页重试测试">
+            <meta property="og:novel:latest_chapter_url" content="${luobaBook}1.html">
+            <div class="book_list book_list2"><h2>章节列表，第1章~ 1章/共1章</h2>
+            <ul><li><a href="/0/925/1.html">第1章 开篇</a></li></ul></div>`);
+        }
+        if (url === `${luobaBook}1.html`) {
+          page1Hits += 1;
+          return new Response('<article class="font_max">第一页正文。</article><a id="next" href="/0/925/1_2.html">下一章</a>');
+        }
+        if (url === `${luobaBook}1_2.html`) {
+          page2Hits += 1;
+          if (page2Hits <= 5) return new Response('Bad gateway', { status: 502 });
+          return new Response('<article class="font_max">第二页恢复正文。</article>');
+        }
+        return new Response('not found', { status: 404 });
+      });
+      const recoveredPromise = downloadMainlandNovelChapterBatch({ url: luobaBook, chapterCount: 1, fetchImpl: flakyFetch });
+      await vi.runAllTimersAsync();
+      const recovered = await recoveredPromise;
+      expect(page1Hits).toBe(1);
+      expect(page2Hits).toBe(6);
+      expect(recovered.chapters[0]?.body).toBe('第一页正文。\n\n第二页恢复正文。');
+
+      const always502Fetch = vi.fn(async (url: string) => {
+        if (url === luobaBook) return new Response('Bad gateway', { status: 502 });
+        return new Response('not found', { status: 404 });
+      });
+      const failPromise = downloadMainlandNovelChapterBatch({ url: luobaBook, chapterCount: 1, fetchImpl: always502Fetch });
+      const handledRejection = failPromise.catch((error: unknown) => error);
+      await vi.runAllTimersAsync();
+      const err = await handledRejection;
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toContain('原站暂时不稳定（HTTP 502）');
+    } finally {
+      vi.useRealTimers();
+    }
+
     const yuanqiBook = 'https://www.yuanqinovel.com/novel/ab12-%E6%B5%8B%E8%AF%95';
     const yuanqiFetch = vi.fn(async (url: string) => {
       if (url === yuanqiBook) {

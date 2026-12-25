@@ -8,6 +8,9 @@ export interface LivePcmModule {
   openInstallUnknownAppsSettings?(): boolean;
   sha256File?(fileUri: string): Promise<string | null>;
   installApk?(fileUri: string): Promise<'opened' | 'permission_required' | 'error'>;
+  getWindowBrightness?(): Promise<number>;
+  setWindowBrightness?(value: number): Promise<boolean>;
+  resetWindowBrightness?(): Promise<boolean>;
   setSpeaker?(id: number, enabled: boolean): Promise<boolean>;
   startInput(id: number): Promise<void>;
   stopInput(id: number): Promise<void>;

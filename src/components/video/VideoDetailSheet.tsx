@@ -1,6 +1,8 @@
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Modal,
+  Animated,
+  BackHandler,
+  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -23,12 +25,20 @@ import {
   FrostedBlurTargetContext,
   FrostedGlassBackdrop,
 } from '../FrostedGlassBackdrop';
+import { RootOverlayPortal } from '../RootOverlayPortal';
 import { useAppStore } from '../../state/useAppStore';
-import { useResponsiveLayout } from '../ScreenShell';
+import { useReduceMotion, useResponsiveLayout } from '../ScreenShell';
 import { useAppTheme } from '../useAppTheme';
 import { isTauriDesktop } from '../../platform/desktopRuntime';
+import {
+  getPlayerWindowBrightness,
+  resetPlayerWindowBrightness,
+  setPlayerWindowBrightness,
+} from '../../platform/windowBrightness';
 import { resolveTouchHitSlop } from '../../theme/tokens';
+import { isMediaFavorite, toggleMediaFavorite } from '../../infrastructure/video/dramaFavorites';
 import { VideoPlayer, type VideoPlayerDisplayControls } from './VideoPlayer';
+import { VideoLoadingOverlay } from './VideoLoadingOverlay';
 import {
   isHuangguoPlaybackPlaceholder,
   peekResolvedHuangguoPlaybackUrl,
@@ -43,6 +53,7 @@ import {
 import {
   computeLongPressBoostRate,
   prefetchNextEpisodeManifest,
+  resolveRotatedCanvasDimensions,
   resolveVideoLayoutMode,
   resolveWebPrefetchUrl,
 } from './videoPlaybackTuning';
@@ -113,6 +124,7 @@ export interface VideoDetailSheetProps {
   onSaveWatchProgress?: (record: VideoWatchProgressPayload) => void;
   onUpdateSeriesPrefs?: (prefs: VideoSeriesPrefsPatch) => void;
   onOpenFullScreen?: (video: VideoItemLike, lineId: string, episodeId: string) => void;
+  onFavoriteChange?: (favorited: boolean) => void;
   testID?: string;
 }
 
@@ -170,6 +182,29 @@ function ThemeModeIcon({ isDark, color }: { isDark: boolean; color: string }) {
   );
 }
 
+function VideoFavoriteHeartIcon({
+  filled,
+  color,
+  size = 14,
+}: {
+  filled: boolean;
+  color: string;
+  size?: number;
+}) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M12 20.2c-.3 0-.6-.1-.8-.3l-6.6-6.2a4.6 4.6 0 0 1 6.5-6.5l.9.9.9-.9a4.6 4.6 0 0 1 6.5 6.5l-6.6 6.2c-.2.2-.5.3-.8.3Z"
+        fill={filled ? color : 'none'}
+        stroke={color}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+
 function ViewingSession({
   video,
   sourceName,
@@ -181,9 +216,11 @@ function ViewingSession({
   onSaveWatchProgress,
   onUpdateSeriesPrefs,
   onOpenFullScreen,
+  onFavoriteChange,
   testID,
 }: ViewingSessionProps) {
   const insets = useContext(SafeAreaInsetsContext);
+  const reduceMotion = useReduceMotion();
   const { width, height } = useResponsiveLayout();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const isFramed = width < windowWidth;
@@ -205,6 +242,27 @@ function ViewingSession({
 
   useEffect(() => {
     ensureVideoFrostedWebCss();
+  }, []);
+
+  // 读取窗口亮度并在退出播放页时自动还原系统默认亮度（Android/iOS 零敏感权限）
+  useEffect(() => {
+    let active = true;
+    void getPlayerWindowBrightness().then((val) => {
+      if (active) setBrightness(val);
+    });
+    return () => {
+      active = false;
+      void resetPlayerWindowBrightness();
+    };
+  }, []);
+
+  const handleBrightnessChange = useCallback((nextLevel: number) => {
+    setBrightness(nextLevel);
+    if (Platform.OS !== 'web') {
+      void setPlayerWindowBrightness(nextLevel).then((applied) => {
+        setUsingNativeBrightness(applied);
+      });
+    }
   }, []);
 
   const toggleGlassTheme = useCallback(() => {
@@ -231,6 +289,9 @@ function ViewingSession({
   const [skipOutroSec, setSkipOutroSec] = useState(watchRecord?.skipOutroSec ?? 0);
   const [aspectMode, setAspectMode] = useState<'contain' | 'cover'>('contain');
   const [autoNext, setAutoNext] = useState<boolean>(true);
+  const [autoPipOnBackground, setAutoPipOnBackground] = useState<boolean>(false);
+  const [brightness, setBrightness] = useState<number>(1);
+  const [usingNativeBrightness, setUsingNativeBrightness] = useState<boolean>(false);
   const [sleepTimer, setSleepTimer] = useState<SleepTimerOption>('off');
   const [sleepDeadlineMs, setSleepDeadlineMs] = useState<number | null>(null);
   const [sleepRemainingMin, setSleepRemainingMin] = useState<number | null>(null);
@@ -239,12 +300,16 @@ function ViewingSession({
   const [wideTheater, setWideTheater] = useState(false);
   const [focusRequest, setFocusRequest] = useState(0);
   const [displayControls, setDisplayControls] = useState<VideoPlayerDisplayControls | null>(null);
+  const [stageLayout, setStageLayout] = useState<{ width: number; height: number } | null>(null);
+  const portraitInsetsRef = useRef({ top: 0, bottom: 0 });
   const audioRef = useRef({ muted: false, volume: 1 });
   const stageRef = useRef<React.ComponentRef<typeof View>>(null);
   const stageBlurTargetRef = useRef<React.ComponentRef<typeof View> | null>(null);
   const workspaceBlurTargetRef = useRef<React.ComponentRef<typeof View> | null>(null);
   const timelineRef = useRef<VideoTimeline>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [favorited, setFavorited] = useState(() => isMediaFavorite(sourceId, video.id));
+  const favScale = useRef(new Animated.Value(1)).current;
   const [localWatchedIds, setLocalWatchedIds] = useState<string[]>([]);
   const timeSnapshotRef = useRef({ currentSec: initial.position, durationSec: 0 });
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -273,6 +338,35 @@ function ViewingSession({
   useEffect(() => {
     if (initial.position > 0) showToast('从 ' + formatVideoTime(initial.position) + ' 续播');
   }, [initial, showToast]);
+
+  const handleToggleFavorite = useCallback(() => {
+    const { favorited: next } = toggleMediaFavorite({
+      sourceId,
+      kind: 'video',
+      video,
+      sourceName,
+    });
+    setFavorited(next);
+    if (!reduceMotion) {
+      favScale.setValue(0.82);
+      Animated.sequence([
+        Animated.spring(favScale, {
+          toValue: next ? 1.2 : 1.06,
+          tension: 310,
+          friction: 11,
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+        Animated.spring(favScale, {
+          toValue: 1,
+          tension: 240,
+          friction: 15,
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+      ]).start();
+    }
+    onFavoriteChange?.(next);
+    showToast(next ? '已收藏 · 已同步至书架' : '已取消影视收藏');
+  }, [sourceId, video, sourceName, reduceMotion, favScale, onFavoriteChange, showToast]);
 
   const watchedSet = useMemo(() => {
     const set = new Set<string>(localWatchedIds);
@@ -373,8 +467,10 @@ function ViewingSession({
     if (upcoming.length === 0) return;
     let cancelled = false;
     const controller = new AbortController();
-    // 等当前集首帧就绪并确认是否走代理后再预热（最长兜底 1.5s），避免与首帧争抢带宽或代理前缀失配
-    const delayMs = currentVideoReady ? 350 : 1500;
+    const isHuangguoUpcoming = upcoming.some((nextEp) => isHuangguoPlaybackPlaceholder(nextEp.url));
+    // 严格等当前集首帧就绪后再预热下一集清单与首片，绝不与首帧争抢下行带宽
+    if (!currentVideoReady && !isHuangguoUpcoming) return;
+    const delayMs = isHuangguoUpcoming ? 0 : 350;
     const timer = setTimeout(() => {
       void (async () => {
         for (const nextEp of upcoming) {
@@ -474,6 +570,14 @@ function ViewingSession({
       showToast(`已切换为 ${formatPlaybackRateLabel(rate)} 倍速`);
     },
     [onUpdateSeriesPrefs, showToast]
+  );
+
+  const handleBoostRateChange = useCallback(
+    (nextRate: number | null) => {
+      if (isLive) return;
+      setBoostPlaybackRate(nextRate);
+    },
+    [isLive]
   );
 
   const handleLongPressBoostChange = useCallback(
@@ -659,24 +763,28 @@ function ViewingSession({
     };
   }, [toggleFullscreen]);
 
-  const handleBack = () => {
+  const handleBack = useCallback(() => {
     if (pane) setPane(null);
     else if (fullScreen) void toggleFullscreen();
     else onClose();
-  };
+  }, [pane, fullScreen, toggleFullscreen, onClose]);
 
-  const togglePip = displayControls?.togglePictureInPicture;
-  const handlePip = togglePip
-    ? () => {
-        setPane(null);
-        void togglePip().catch(() => showToast('当前环境无法切换画中画'));
-      }
-    : undefined;
+  // 脱离 Modal 迁入主窗口根覆层后，接管 Android 硬件返回键
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      handleBack();
+      return true;
+    });
+    return () => sub.remove();
+  }, [handleBack]);
 
-  const effectiveFullScreen = fullScreen || isPhoneLandscape;
+  const nativePipActive =
+    Platform.OS !== 'web' && Boolean(displayControls?.pictureInPictureActive);
+  const effectiveFullScreen = nativePipActive || fullScreen || isPhoneLandscape;
   const isMobilePortrait = !isWide && !effectiveFullScreen;
   const showDesktopTopbar = isWide && !effectiveFullScreen;
-  const useBottomSheet = Boolean(pane && (pane === 'detail' || isMobilePortrait));
+  const useBottomSheet = Boolean(!nativePipActive && pane && (pane === 'detail' || isMobilePortrait));
 
   const narrowHeight = Math.min(Math.round((width * 9) / 16), Math.floor(height * 0.44));
   const sidebarWidth = Math.max(320, Math.min(368, Math.round(width * 0.29)));
@@ -688,8 +796,45 @@ function ViewingSession({
     Math.round((desktopStageWidth * 9) / 16),
     Math.max(260, Math.round((height - 64) * 0.68)),
   );
-  const rotateCanvas = fullScreen && !isPhoneLandscape && Platform.OS !== 'web' && height > width;
-  const androidPip = Platform.OS === 'android' && displayControls?.pictureInPictureActive;
+  const rotateCanvas =
+    !nativePipActive && fullScreen && !isPhoneLandscape && Platform.OS !== 'web' && height > width;
+
+  const togglePip = displayControls?.togglePictureInPicture;
+  const handlePip = togglePip
+    ? () => {
+        setPane(null);
+        // 若正处于竖握 90° 旋转伪横屏，先归零旋转再拉起系统 PiP，杜绝 Android 小窗画面横躺裁切
+        if (rotateCanvas) {
+          setFullScreen(false);
+          setTimeout(() => {
+            void togglePip().catch(() => showToast('当前环境无法切换画中画'));
+          }, 70);
+          return;
+        }
+        void togglePip().catch(() => showToast('当前环境无法切换画中画'));
+      }
+    : undefined;
+
+  if (!effectiveFullScreen && height > width && insets) {
+    if (insets.top > 0) portraitInsetsRef.current.top = insets.top;
+    if (insets.bottom > 0) portraitInsetsRef.current.bottom = insets.bottom;
+  }
+
+  const overlaySafeInsets = useMemo(() => {
+    const baseTop = insets?.top ?? 0;
+    const baseBottom = insets?.bottom ?? 0;
+    const baseLeft = insets?.left ?? 0;
+    const baseRight = insets?.right ?? 0;
+    if (!rotateCanvas) {
+      return insets ? { top: baseTop, bottom: baseBottom, left: baseLeft, right: baseRight } : undefined;
+    }
+    return {
+      top: Math.max(baseTop, portraitInsetsRef.current.top),
+      bottom: Math.max(baseBottom, portraitInsetsRef.current.bottom),
+      left: baseLeft,
+      right: baseRight,
+    };
+  }, [insets, rotateCanvas]);
 
   const episodeTitle = activeEpisode?.title.replace(/^第?(\d{4})(\d{2})(\d{2})期/, '$1.$2.$3');
   const caption = hasEpisodes && episodeTitle ? `${video.title} · ${episodeTitle}` : video.title;
@@ -757,6 +902,11 @@ function ViewingSession({
           onAspectMode={setAspectMode}
           onTogglePip={handlePip}
           pipActive={displayControls?.pictureInPictureActive}
+          autoPipOnBackground={autoPipOnBackground}
+          onAutoPipOnBackground={(enabled) => {
+            setAutoPipOnBackground(enabled);
+            showToast(enabled ? '已开启：切后台自动画中画' : '已关闭切后台自动画中画');
+          }}
           skipIntroSec={skipIntroSec}
           onSkipIntro={applySkipIntro}
           skipOutroSec={skipOutroSec}
@@ -881,6 +1031,11 @@ function ViewingSession({
           onAspectMode={setAspectMode}
           onTogglePip={handlePip}
           pipActive={displayControls?.pictureInPictureActive}
+          autoPipOnBackground={autoPipOnBackground}
+          onAutoPipOnBackground={(enabled) => {
+            setAutoPipOnBackground(enabled);
+            showToast(enabled ? '已开启：切后台自动画中画' : '已关闭切后台自动画中画');
+          }}
           skipIntroSec={skipIntroSec}
           onSkipIntro={applySkipIntro}
           skipOutroSec={skipOutroSec}
@@ -992,22 +1147,24 @@ function ViewingSession({
 
   const webGrainProps = Platform.OS === 'web' ? ({ dataSet: { videoFrostedGrain: '1' } } as object) : {};
   const webFrameRimProps = Platform.OS === 'web' ? ({ dataSet: { videoFrameRim: '1' } } as object) : {};
+  const rotatedStageDims = resolveRotatedCanvasDimensions({
+    rotateCanvas,
+    windowWidth: width,
+    windowHeight: height,
+    stageWidth: stageLayout?.width,
+    stageHeight: stageLayout?.height,
+  });
   const expandedCanvas = rotateCanvas
-    ? { width: height, height: width, transform: [{ rotate: '90deg' }] }
+    ? {
+        width: rotatedStageDims.width,
+        height: rotatedStageDims.height,
+        transform: [{ rotate: '90deg' }],
+      }
     : styles.expanded;
 
   return (
-    <VideoGlassThemeContext.Provider value={glass}>
-      <Modal
-        visible
-        animationType="fade"
-        onRequestClose={handleBack}
-        statusBarTranslucent
-        navigationBarTranslucent
-        supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
-        transparent={Platform.OS === 'android'}
-        presentationStyle={Platform.OS === 'android' ? 'overFullScreen' : 'fullScreen'}
-      >
+    <RootOverlayPortal zIndex={62}>
+      <VideoGlassThemeContext.Provider value={glass}>
         {Platform.OS !== 'web' ? (
           <StatusBar
             hidden={effectiveFullScreen}
@@ -1019,7 +1176,6 @@ function ViewingSession({
           style={[
             styles.modal,
             { backgroundColor: effectiveFullScreen ? '#06090B' : glass.canvas },
-            androidPip && { opacity: 0 },
           ]}
         >
           <View
@@ -1158,6 +1314,18 @@ function ViewingSession({
                       ref={stageRef}
                       collapsable={false}
                       testID="video-stage-frame"
+                      onLayout={({ nativeEvent }) => {
+                        const { width: lw, height: lh } = nativeEvent.layout;
+                        if (lw > 0 && lh > 0) {
+                          setStageLayout((prev) =>
+                            prev &&
+                            Math.abs(prev.width - lw) < 1 &&
+                            Math.abs(prev.height - lh) < 1
+                              ? prev
+                              : { width: lw, height: lh }
+                          );
+                        }
+                      }}
                       style={[
                         styles.stage,
                         effectiveFullScreen
@@ -1196,6 +1364,7 @@ function ViewingSession({
                                   autoNext && sleepTimer !== 'end_of_episode' ? skipOutroSec : 0
                                 }
                                 aspectMode={aspectMode}
+                                autoPipOnBackground={autoPipOnBackground}
                                 hasPrevEpisode={hasPrevEpisode}
                                 hasNextEpisode={hasNextEpisode}
                                 nextEpisodeUrl={nextEpisodeUrl}
@@ -1230,7 +1399,7 @@ function ViewingSession({
                                 activeLineLabel={activeLine.label}
                                 fullScreen={effectiveFullScreen}
                                 rotated={rotateCanvas}
-                                safeInsets={insets ?? undefined}
+                                safeInsets={overlaySafeInsets}
                                 wideTheater={wideTheater}
                                 onToggleWideTheater={
                                   isWide && !effectiveFullScreen
@@ -1242,6 +1411,13 @@ function ViewingSession({
                                 playbackRate={playbackRate}
                                 boostPlaybackRate={boostPlaybackRate}
                                 onLongPressBoostChange={handleLongPressBoostChange}
+                                onBoostRateChange={handleBoostRateChange}
+                                brightness={brightness}
+                                useSoftwareBrightnessDimmer={Platform.OS === 'web' || !usingNativeBrightness}
+                                onBrightnessChange={handleBrightnessChange}
+                                aspectMode={aspectMode}
+                                onAspectModeChange={(nextMode) => setAspectMode(nextMode)}
+                                hideForPip={nativePipActive}
                                 skipIntroSec={skipIntroSec}
                                 skipOutroSec={skipOutroSec}
                                 hasActiveTimer={sleepTimer !== 'off'}
@@ -1279,20 +1455,35 @@ function ViewingSession({
                               </VideoPlayerOverlay>
                             </FrostedBlurTargetContext.Provider>
                           </>
-                          ) : (
+                          ) : resolveError ? (
                             <View style={[styles.emptyStage, { flexDirection: 'column', justifyContent: 'center', paddingHorizontal: 28 }]}>
                               <Text style={[styles.emptyStageText, { textAlign: 'center', lineHeight: 20 }]}>
-                                {resolveError ?? '正在加载剧集…'}
+                                {resolveError}
                               </Text>
-                              {resolveError ? (
-                                <Pressable
-                                  accessibilityRole="button"
-                                  onPress={() => setResolveAttempt((n) => n + 1)}
-                                  style={{ marginTop: 10, paddingHorizontal: 18, paddingVertical: 7, borderRadius: 999, backgroundColor: '#FFFFFF' }}
-                                >
-                                  <Text style={{ color: '#111111', fontSize: 13, fontWeight: '600' }}>重试加载</Text>
-                                </Pressable>
+                              <Pressable
+                                accessibilityRole="button"
+                                onPress={() => setResolveAttempt((n) => n + 1)}
+                                style={{ marginTop: 10, paddingHorizontal: 18, paddingVertical: 7, borderRadius: 999, backgroundColor: '#FFFFFF' }}
+                              >
+                                <Text style={{ color: '#111111', fontSize: 13, fontWeight: '600' }}>重试加载</Text>
+                              </Pressable>
+                            </View>
+                          ) : (
+                            <View style={StyleSheet.absoluteFill}>
+                              {video.posterUrl ? (
+                                <Image
+                                  source={{ uri: video.posterUrl }}
+                                  resizeMode="cover"
+                                  blurRadius={Platform.OS === 'android' ? 18 : 24}
+                                  style={[StyleSheet.absoluteFill, { opacity: 0.42 }]}
+                                />
                               ) : null}
+                              <VideoLoadingOverlay
+                                visible
+                                variant="initial"
+                                title="正在解析片源"
+                                subtitle="准备高清剧集"
+                              />
                             </View>
                           )
                         ) : (
@@ -1364,20 +1555,69 @@ function ViewingSession({
                               ) : null}
                             </View>
 
-                            <Pressable
-                              accessibilityRole="button"
-                              accessibilityLabel="查看影片完整简介与演职员"
-                              onPress={() => setPane('detail')}
-                              hitSlop={resolveTouchHitSlop(36)}
-                              style={({ pressed }) => [
-                                styles.heroDetailPill,
-                                { backgroundColor: glass.cardBg, borderColor: glass.border },
-                                pressed && styles.pressed,
-                              ]}
-                            >
-                              <Text style={[styles.actionBtnText, { color: glass.ink }]}>简介</Text>
-                              <ChevronIcon size={12} color={glass.muted} />
-                            </Pressable>
+                            <View style={styles.heroTopActions}>
+                              <Pressable
+                                testID="video-action-favorite"
+                                accessibilityRole="button"
+                                accessibilityState={{ selected: favorited }}
+                                accessibilityLabel={favorited ? '取消收藏该影片' : '收藏该影片'}
+                                onPress={handleToggleFavorite}
+                                hitSlop={resolveTouchHitSlop(36)}
+                                style={({ pressed }) => [
+                                  styles.heroDetailPill,
+                                  {
+                                    backgroundColor: favorited
+                                      ? glass.isDark
+                                        ? 'rgba(255, 107, 92, 0.20)'
+                                        : 'rgba(232, 82, 68, 0.11)'
+                                      : glass.cardBg,
+                                    borderColor: favorited
+                                      ? glass.isDark
+                                        ? 'rgba(255, 130, 114, 0.56)'
+                                        : 'rgba(220, 74, 62, 0.36)'
+                                      : glass.border,
+                                  },
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                <Animated.View style={{ transform: [{ scale: favScale }] }}>
+                                  <VideoFavoriteHeartIcon
+                                    filled={favorited}
+                                    color={favorited ? '#E85244' : glass.ink2}
+                                    size={13.5}
+                                  />
+                                </Animated.View>
+                                <Text
+                                  style={[
+                                    styles.actionBtnText,
+                                    {
+                                      color: favorited
+                                        ? glass.isDark
+                                          ? '#FFB4A8'
+                                          : '#C93D30'
+                                        : glass.ink,
+                                    },
+                                  ]}
+                                >
+                                  {favorited ? '已藏' : '收藏'}
+                                </Text>
+                              </Pressable>
+
+                              <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel="查看影片完整简介与演职员"
+                                onPress={() => setPane('detail')}
+                                hitSlop={resolveTouchHitSlop(36)}
+                                style={({ pressed }) => [
+                                  styles.heroDetailPill,
+                                  { backgroundColor: glass.cardBg, borderColor: glass.border },
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                <Text style={[styles.actionBtnText, { color: glass.ink }]}>简介</Text>
+                                <ChevronIcon size={12} color={glass.muted} />
+                              </Pressable>
+                            </View>
                           </View>
 
                           {suggestions ? (
@@ -1427,17 +1667,55 @@ function ViewingSession({
                                     </View>
                                   ) : null}
                                 </View>
-                                {factsText ? (
-                                  <Text
-                                    numberOfLines={1}
-                                    style={[styles.mobileHeroFacts, { color: glass.muted }]}
-                                  >
-                                    {factsText}
-                                  </Text>
-                                ) : null}
                               </View>
 
                               <View style={styles.heroTopActions}>
+                                <Pressable
+                                  testID="video-action-favorite"
+                                  accessibilityRole="button"
+                                  accessibilityState={{ selected: favorited }}
+                                  accessibilityLabel={favorited ? '取消收藏该影片' : '收藏该影片'}
+                                  onPress={handleToggleFavorite}
+                                  hitSlop={resolveTouchHitSlop(36)}
+                                  style={({ pressed }) => [
+                                    styles.heroFavPillMobile,
+                                    {
+                                      backgroundColor: favorited
+                                        ? glass.isDark
+                                          ? 'rgba(255, 107, 92, 0.22)'
+                                          : 'rgba(232, 82, 68, 0.12)'
+                                        : glass.cardBg,
+                                      borderColor: favorited
+                                        ? glass.isDark
+                                          ? 'rgba(255, 130, 114, 0.56)'
+                                          : 'rgba(220, 74, 62, 0.36)'
+                                        : glass.border,
+                                    },
+                                    pressed && styles.pressed,
+                                  ]}
+                                >
+                                  <Animated.View style={{ transform: [{ scale: favScale }] }}>
+                                    <VideoFavoriteHeartIcon
+                                      filled={favorited}
+                                      color={favorited ? '#E85244' : glass.ink2}
+                                      size={13}
+                                    />
+                                  </Animated.View>
+                                  <Text
+                                    style={[
+                                      styles.actionBtnText,
+                                      {
+                                        color: favorited
+                                          ? glass.isDark
+                                            ? '#FFB4A8'
+                                            : '#C93D30'
+                                          : glass.ink,
+                                      },
+                                    ]}
+                                  >
+                                    {favorited ? '已藏' : '收藏'}
+                                  </Text>
+                                </Pressable>
                                 <Pressable
                                   accessibilityRole="button"
                                   accessibilityLabel={
@@ -1472,6 +1750,15 @@ function ViewingSession({
                                 </Pressable>
                               </View>
                             </View>
+
+                            {factsText ? (
+                              <Text
+                                numberOfLines={1}
+                                style={[styles.mobileHeroFacts, { color: glass.muted }]}
+                              >
+                                {factsText}
+                              </Text>
+                            ) : null}
 
                             {hasMeaningfulVideoText(video.description) ? (
                               <Text
@@ -1597,12 +1884,12 @@ function ViewingSession({
               </FrostedBlurTargetContext.Provider>
             ) : null}
           </View>
-          {!showDesktopTopbar ? (
+          {!showDesktopTopbar && !nativePipActive ? (
             <DesktopFloatingTitlebar dark={effectiveFullScreen || glass.isDark} overlay />
           ) : null}
         </View>
-      </Modal>
-    </VideoGlassThemeContext.Provider>
+      </VideoGlassThemeContext.Provider>
+    </RootOverlayPortal>
   );
 }
 
@@ -1823,7 +2110,18 @@ const styles = StyleSheet.create({
   mobileHeroTitle: { fontSize: 16, fontWeight: '800', lineHeight: 22 },
   mobileHeroFacts: { fontSize: 11.5 },
   mobileSynopsis: { fontSize: 12, lineHeight: 18.5, zIndex: 1 },
-  heroTopActions: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 },
+  heroTopActions: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
+  heroFavPillMobile: {
+    minHeight: 36,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    flexShrink: 0,
+  },
   heroThemeIconBtn: {
     width: 36,
     height: 36,

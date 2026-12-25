@@ -8,13 +8,19 @@ import {
   isFanqieOfficialManjuCatalogUrl,
   isFanqiePlaybackPlaceholder,
   parseFanqiePlaceholder,
+  parseHongguoCategoryToken,
+  parseHongguoRankHtml,
   parseHongguoSsrCategoryHtml,
   parseJsonWithBigInts,
   peekResolvedFanqiePlaybackUrl,
   resolveFanqiePlaybackUrl,
 } from '../../src/infrastructure/video/fanqieDramaSource';
 import { fetchVideoSourceCatalog } from '../../src/infrastructure/video/m3uPlaylistClient';
-import { getVideoSourceAccess } from '../../src/application/videoSourceAccess';
+import {
+  filterDramaCategories,
+  getVideoSourceAccess,
+  supportsVideoCatalogSortModes,
+} from '../../src/application/videoSourceAccess';
 import * as nativeFqapiMod from '../../src/platform/nativeFqapi';
 
 function buildSsrHtml(items: Record<string, unknown>[], pagination: Record<string, unknown>): string {
@@ -274,5 +280,141 @@ describe('fanqieDramaSource 番茄/红果官方短剧与漫剧适配器', () => 
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('解析红果官网 selectorList 题材分类并放行全部官方短剧/漫剧题材', () => {
+    expect(supportsVideoCatalogSortModes(FANQIE_OFFICIAL_MANJU_CATALOG_URL)).toBe(true);
+    expect(supportsVideoCatalogSortModes(FANQIE_OFFICIAL_DRAMA_CATALOG_URL)).toBe(true);
+    expect(supportsVideoCatalogSortModes('https://360zy.com/api.php/provide/vod')).toBe(false);
+
+    expect(parseHongguoCategoryToken('fantasy::5967')).toEqual({
+      topicSlug: 'fantasy',
+      categoryJsonId: '5967',
+    });
+
+    const payload = {
+      loaderData: {
+        category_$: {
+          selectorList: [
+            {
+              row_id: 1,
+              row_name: '全部分类',
+              items: [
+                { selector_item_id: 'fantasy', show_name: '玄幻', category_json_ids: ['5967'] },
+                { selector_item_id: 'romance', show_name: '爱情', category_json_ids: ['5876'] },
+              ],
+            },
+          ],
+          recommendList: [
+            {
+              series_id: '7717711678774709310',
+              series_name: '天物觉醒',
+              series_cover: 'https://p3-novel.byteimg.com/novel-pic/a.image',
+              tags: ['奇幻'],
+              series_episode_info: { episode_cnt: 80 },
+              hot_score_data: { text: '8503万热度' },
+            },
+          ],
+          pagination: { total: 800, pageNum: 1, pageSize: 24, totalPages: 34 },
+        },
+      },
+    };
+    const html = `<html><script>_ROUTER_DATA = ${JSON.stringify(payload)};</script></html>`;
+    const parsed = parseHongguoSsrCategoryHtml(
+      html,
+      { defaultCategory: '漫剧', lineLabel: '红果官方（1080p）' },
+      1
+    );
+    expect(parsed?.categories).toEqual([
+      { id: 'fantasy::5967', label: '玄幻', parentId: '0', adult: false },
+      { id: 'romance::5876', label: '爱情', parentId: '0', adult: false },
+    ]);
+    expect(filterDramaCategories(parsed?.categories ?? [], FANQIE_OFFICIAL_MANJU_CATALOG_URL)).toHaveLength(2);
+  });
+
+  it('支持红果官方「新剧榜 (new_rank)」与「最新上线 (latest)」实时排序接口与题材透传', async () => {
+    const rankHtml = `<html><script>_ROUTER_DATA = ${JSON.stringify({
+      loaderData: {
+        'rank_new-comic-drama/page': {
+          updatedText: '12月25日已更新·红果上架3天内的剧集热度排名',
+          content: {
+            rankList: [
+              {
+                seriesId: '7719999999999999001',
+                title: '全球终考第四季',
+                cover: 'https://p3-novel.byteimg.com/novel-pic/new1.image',
+                primaryMetricText: '6799万热度',
+                tags: ['冒险'],
+                episodeCount: 60,
+                description: '新剧简介',
+              },
+            ],
+            pagination: { pageNum: 1, totalPages: 5 },
+          },
+        },
+      },
+    })};</script></html>`;
+
+    const latestJson = JSON.stringify({
+      isSuccess: true,
+      pageNum: 1,
+      pageSize: 24,
+      total: 800,
+      hasMore: true,
+      recommendList: [
+        {
+          series_id: 7722102945671547928n.toString(),
+          series_name: '刚上的新漫剧',
+          series_cover: 'https://p6-novel.byteimg.com/novel-pic/latest1.image',
+          tags: ['玄幻'],
+          series_episode_info: { episode_cnt: 48 },
+          episode_right_text: '全48集',
+          hot_score_data: { text: '313万热度' },
+        },
+      ],
+    });
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, text: async () => rankHtml } as Response)
+      .mockResolvedValueOnce({ ok: true, text: async () => latestJson } as Response);
+
+    const directRank = parseHongguoRankHtml(
+      rankHtml,
+      { defaultCategory: '漫剧', lineLabel: '红果官方（1080p）' },
+      1
+    );
+    expect(directRank?.items[0]?.title).toBe('全球终考第四季');
+    expect(directRank?.updatedHint).toContain('12月25日已更新');
+
+    const newRankRes = await fetchFanqieManjuCatalog({
+      catalogUrl: FANQIE_OFFICIAL_MANJU_CATALOG_URL,
+      sortMode: 'new_rank',
+      page: 1,
+      fetchImpl: fetchMock,
+    });
+    expect(newRankRes.items).toHaveLength(1);
+    expect(newRankRes.items[0]?.title).toBe('全球终考第四季');
+    expect(newRankRes.items[0]?.remarks).toBe('6799万热度 · 全60集');
+    expect(newRankRes.nextPage).toBe(2);
+    expect(newRankRes.updatedHint).toContain('12月25日已更新');
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe('https://hongguoduanju.com/rank/new-comic-drama');
+
+    const latestRes = await fetchFanqieManjuCatalog({
+      catalogUrl: FANQIE_OFFICIAL_MANJU_CATALOG_URL,
+      sortMode: 'latest',
+      categoryId: 'fantasy::5967',
+      page: 1,
+      fetchImpl: fetchMock,
+    });
+    expect(latestRes.items).toHaveLength(1);
+    expect(latestRes.items[0]?.title).toBe('刚上的新漫剧');
+    expect(latestRes.nextPage).toBe(2);
+    expect(latestRes.updatedHint).toContain('最新上架');
+    const latestUrl = String(fetchMock.mock.calls[1]?.[0]);
+    expect(latestUrl).toContain('/api/category/page/?');
+    expect(latestUrl).toContain('content_type=3');
+    expect(latestUrl).toContain('sort_type=2');
+    expect(latestUrl).toContain('category_json_ids=5967');
   });
 });

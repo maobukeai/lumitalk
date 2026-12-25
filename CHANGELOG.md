@@ -1,5 +1,27 @@
 # 晴语版本记录
 
+## 5.17.0
+
+2026-12-26 发布。Android 包名为 `com.lumitalk.app`，版本码为 `51700`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。
+
+### 阅读器与漫画体验全面升级（双端同步）
+
+- **全新 Bento 阅读设置与亮度调节柱**：新增 `ReaderSettingsBentoSheet`、`BrightnessPillarSheet`、`ReaderAaIsland` 与 `windowBrightness`（支持系统级亮度调节），搭配磨砂玻璃材质（`FrostedGlassBackdrop` / `frostedGlass.ts`）与 `readerVisualPrefs`。
+- **漫画目录浮层与追漫管理**：新增 `ComicTocFloatingSheet`、`ComicDetailHeroSheetContent`、`FollowedComicsSheet` 与 `comicSourceMetadata`；同步优化 `OnlineComicReader`、`ComicReader`、`ComicReader.web` 及离线 WebView 阅读器内核。
+- **电子书详情与书源增强**：新增 `BookDetailHeroSheetContent` 与 `bookDetailLogic`，优化 `paginator.js` 翻页/自动阅读体验及 `mainlandNovelSources` / `luobaWebnovelSource` / `publicWebnovelSources`。
+
+### 影视、短剧与手势播放升级
+
+- **播放器手势与沉浸加载**：新增 `VideoGestureSurface`、`videoGestureEngine`（亮度/音量/进度手势）与 `VideoLoadingOverlay`；升级 `ShortDramaPlayerSheet`、`VideoDetailSheet`、`VideoPlayer` / `VideoPlayer.web` 与桌面代理 `proxy_protocol.rs`。
+- **追剧/追漫管理与书城引导**：新增 `FollowedMediaSheet`、`StoreChannelOnboardingCard`、`sourceRecommendationEngine` 与 `storeHeaderLogic`。
+- **原生模块更新**：同步更新 Android/iOS 原生模块 `QingyuVoiceModule` 与 `livePcm.ts`，新增 `RootOverlayPortal`。
+
+### 对话、设置与学习工作台重构
+
+- **选书与范围管理**：新增 `BookPickerSheet`、`GroundingScopeSheetContent`、`SectionConsentSheetContent` 及其纯逻辑模块与单测。
+- **设置与练习工作台**：拆分 `SettingsTextServiceCard`、`SettingsDataVaultCard`、`QuietTextStudioView`、`PracticeStudioView` 与 `practiceHistoryViewLogic`，优化 `speak`、`settings`、`speech-settings`、`thought`、`care`、`knowledge`、`ProfileOverview` 与 `CallHome`。
+- **更新检查与缓存**：优化 `appUpdater.ts`、`useAppStore.ts` 与 `videoCatalogCache.ts`；新增 17 套回归与纯逻辑单元测试。
+
 ## 5.16.0
 
 2026-12-25 发布。Android 包名为 `com.lumitalk.app`，版本码为 `51600`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。

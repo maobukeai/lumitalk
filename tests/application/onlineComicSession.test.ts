@@ -5,12 +5,45 @@ import {
   OnlineComicReader, type OnlineComicReaderProps, type OnlineComicProgressPayload,
 } from '../../src/components/reader/OnlineComicReader';
 
+const mockDetectComicPreviewProtocol = vi.fn((..._args: unknown[]) => 'comic_rss');
+let mockRenderModalChildren = false;
+
 // 让 React 执行实际组件和所有 effect，仅替代原生视图、图片和请求。
-vi.mock('react-native', () => ({
-  ActivityIndicator: 'div', Image: 'img', Modal: () => null, Platform: { OS: 'android' },
-  Pressable: 'button', ScrollView: 'div', Text: 'span', TextInput: 'input', View: 'div',
-  StyleSheet: { create: (x: unknown) => x, absoluteFill: {}, hairlineWidth: 1 },
-}));
+vi.mock('react-native', () => {
+  class MockValue {
+    value: number;
+    constructor(v: number) { this.value = v; }
+    setValue(v: number) { this.value = v; }
+    stopAnimation() {}
+    interpolate() { return 0; }
+  }
+  const mockAnim = () => ({ start: (cb?: (r: { finished: boolean }) => void) => cb?.({ finished: true }), stop: () => {} });
+  return {
+    ActivityIndicator: 'div',
+    Animated: {
+      Value: MockValue,
+      View: 'div',
+      Text: 'span',
+      spring: mockAnim,
+      timing: mockAnim,
+      loop: mockAnim,
+      sequence: mockAnim,
+      parallel: mockAnim,
+      stagger: (_ms: number, _anims: unknown[]) => mockAnim(),
+      delay: mockAnim,
+      multiply: () => 1,
+    },
+    Easing: { linear: (v: number) => v, quad: (v: number) => v, cubic: (v: number) => v, sin: (v: number) => v, in: (fn: unknown) => fn, out: (fn: unknown) => fn, inOut: (fn: unknown) => fn },
+    Image: 'img', Modal: ({ visible, children }: { visible?: boolean; children?: ReactNode }) => (mockRenderModalChildren && visible ? children : null), Platform: { OS: 'android' },
+    Pressable: ({ children, testID, accessibilityLabel }: { children?: ReactNode | ((s: { pressed: boolean }) => ReactNode); testID?: string; accessibilityLabel?: string }) =>
+      createElement('button', { 'data-testid': testID, 'aria-label': accessibilityLabel }, typeof children === 'function' ? children({ pressed: false }) : children),
+    ScrollView: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+    Text: ({ children }: { children?: ReactNode }) => createElement('span', null, children),
+    TextInput: 'input',
+    View: ({ children, testID }: { children?: ReactNode; testID?: string }) => createElement('div', testID ? { 'data-testid': testID } : null, children),
+    StyleSheet: { create: (x: unknown) => x, absoluteFill: {}, hairlineWidth: 1 },
+  };
+});
 vi.mock('react-native-safe-area-context', async () => ({
   SafeAreaInsetsContext: (await import('react')).createContext(null),
 }));
@@ -19,15 +52,19 @@ vi.mock('../../src/components/Icons', () => ({
   BackIcon: 'i', CheckIcon: 'i', ChevronIcon: 'i', PlusIcon: 'i', RefreshIcon: 'i', SearchIcon: 'i',
 }));
 vi.mock('../../src/components/FrostedGlassBackdrop', async () => ({
-  FrostedBlurTarget: 'div', FrostedGlassBackdrop: 'div',
+  FrostedBlurTarget: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+  FrostedGlassBackdrop: () => null,
   FrostedBlurTargetContext: (await import('react')).createContext(null),
 }));
-vi.mock('../../src/components/ScreenShell', () => ({ useResponsiveLayout: () => ({ width: 360, height: 800 }) }));
+vi.mock('../../src/components/ScreenShell', () => ({
+  useResponsiveLayout: () => ({ width: 360, height: 800 }),
+  useReduceMotion: () => false,
+}));
 vi.mock('../../src/components/reader/ComicPageNavigator', () => ({ ComicPageNavigator: 'div' }));
 vi.mock('../../src/infrastructure/storage/nativePrefsStorage', () => ({ getNativePrefsStorage: () => null }));
 vi.mock('../../src/infrastructure/bookSource/manwaImageDecoder', () => ({ decodeManwaImage: vi.fn() }));
 vi.mock('../../src/infrastructure/bookSource/comicPreviewClient', () => ({
-  detectComicPreviewProtocol: () => 'comic_rss',
+  detectComicPreviewProtocol: (...args: unknown[]) => mockDetectComicPreviewProtocol(...args),
   fetchComicChapterPreviewList: async ({ book }: { book: { id: string } }) => {
     if (book.id === 'B') throw new Error('第二本目录暂时加载失败');
     return { chapters: [{ id: 'A-1', title: 'A的第一话', index: 0 }] };
@@ -64,6 +101,43 @@ it('关掉 A 再打开 B，B 加载失败时不能保存 A 的章节和页码', 
     expect(written).toEqual(['A/A-1/1']);
   } finally {
     await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it('顶栏画质切换胶囊仅在支持双画质的源上渲染，单画质源隐藏该按钮', async () => {
+  const { renderToStaticMarkup } = createRequire(import.meta.url)('react-dom/server') as {
+    renderToStaticMarkup: (node: ReactNode) => string;
+  };
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
+  vi.stubGlobal('window', { HTMLIFrameElement: class {} });
+
+  const renderHtmlForProtocol = (protocol: string) => {
+    mockDetectComicPreviewProtocol.mockReturnValue(protocol);
+    return renderToStaticMarkup(createElement(OnlineComicReader, {
+      visible: true,
+      book: { id: `book-${protocol}`, title: '测试漫画' },
+      source: { id: `src-${protocol}` },
+      onClose: vi.fn(),
+      onToggleFollow: vi.fn(),
+    } as unknown as OnlineComicReaderProps));
+  };
+
+  try {
+    mockRenderModalChildren = true;
+    const zaimanhuaHtml = renderHtmlForProtocol('zaimanhua_api');
+    expect(zaimanhuaHtml).not.toContain('comic-topbar-quality-pill');
+    expect(zaimanhuaHtml).toContain('追漫');
+
+    const mangaDexHtml = renderHtmlForProtocol('mangadex_v5');
+    expect(mangaDexHtml).toContain('comic-topbar-quality-pill');
+    expect(mangaDexHtml).toContain('高清');
+
+    const pepperCarrotHtml = renderHtmlForProtocol('peppercarrot_json');
+    expect(pepperCarrotHtml).toContain('comic-topbar-quality-pill');
+  } finally {
+    mockRenderModalChildren = false;
+    mockDetectComicPreviewProtocol.mockReturnValue('comic_rss');
     vi.unstubAllGlobals();
   }
 });

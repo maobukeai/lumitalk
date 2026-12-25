@@ -10,12 +10,15 @@ import {
   type FoliateVirtualBook,
 } from './foliateBookAdapter';
 import {
+  AUTO_READ_MODE_OPTIONS,
+  AUTO_READ_SPEED_MAX,
+  AUTO_READ_SPEED_MIN,
   HIGHLIGHT_COLORS,
-  PAPER_TEXTURE_OPTIONS,
   READER_FONT_STACKS,
-  WEREAD_PRESET_THEME_LIST,
-  WEREAD_THEMES,
-  computeContrastRatio,
+  clampAutoReadSpeed,
+  computeAutoPageSeconds,
+  computeAutoScrollPxPerSec,
+  computeAutoSweepPxPerSec,
   isNightPaperTheme,
   loadNoteHighlightStyles,
   loadReaderVisualPrefs,
@@ -23,12 +26,11 @@ import {
   resolveWeReadTheme,
   saveNoteHighlightStyle,
   saveReaderVisualPrefs,
+  type AutoReadMode,
   type DesktopReaderLayout,
   type HighlightColorKey,
   type HighlightStyleKey,
-  type MobileReaderFlow,
   type NoteHighlightAppearance,
-  type PaperTexturePreset,
   type ReaderExtendedFontFamily,
   type ReaderVisualPrefs,
   type WeReadPaperTheme,
@@ -38,8 +40,10 @@ import type {
   ReadingNoteItem,
 } from '../../state/useAppStore';
 import { buildWebnovelTocEntries } from '../../domain/webnovelDirectory';
+import { ReaderAaIsland } from './ReaderAaIsland';
 import type { WeReadFoliateReaderProps } from './WeReadFoliateReader';
 import {
+  IconAutoPlay,
   IconBack,
   IconBookmark,
   IconCheck,
@@ -48,25 +52,60 @@ import {
   IconChevronUp,
   IconClose,
   IconColumns,
+  IconCopy,
   IconHeadphones,
+  IconHighlightPen,
   IconLock,
   IconMic,
   IconMoon,
   IconMore,
+  IconPause,
+  IconPlay,
   IconQuiz,
   IconSearch,
   IconShield,
   IconSpark,
   IconSun,
+  IconThought,
   IconToc,
+  IconTrash,
 } from './ReaderIcons';
 import {
   buildTintedFrostedTokens,
   FROSTED_GLASS_SHARED_CSS,
   FROSTED_GLASS_THEMES,
+  getFloatingIslandGlassCss,
+  getFloatingIslandInnerChipBg,
+  getFloatingIslandRimColor,
   getWebFrostedSurfaceCss,
 } from './frostedGlass';
 import { useAppTheme } from '../useAppTheme';
+
+function formatReaderClock(now: Date = new Date()): string {
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function readSectionPageInfo(
+  renderer: FoliateRendererLike | undefined
+): { current: number; total: number } | null {
+  if (!renderer || renderer.scrolled) return null;
+  const rawPages = renderer.pages;
+  const rawPage = renderer.page;
+  if (typeof rawPages !== 'number' || !Number.isFinite(rawPages) || rawPages < 3) {
+    return null;
+  }
+  const total = Math.max(1, Math.round(rawPages) - 2);
+  const current = Math.max(
+    1,
+    Math.min(
+      total,
+      typeof rawPage === 'number' && Number.isFinite(rawPage) ? Math.round(rawPage) : 1
+    )
+  );
+  return { current, total };
+}
 
 interface FoliateOverlayerStatic {
   squiggly: (rects: DOMRectList | DOMRect[], opts?: Record<string, unknown>) => SVGElement;
@@ -86,6 +125,39 @@ interface FoliateRendererLike {
   pages?: number;
   scrolled?: boolean;
   addEventListener?: (type: string, listener: EventListener) => void;
+  prevSection?: () => Promise<unknown> | void;
+  nextSection?: () => Promise<unknown> | void;
+  autoScrollBy?: (dy: number) => {
+    atEnd: boolean;
+    atStart: boolean;
+    scrollPos: number;
+    maxScroll: number;
+  };
+  getScrollState?: () => {
+    scrolled: boolean;
+    scrollPos: number;
+    viewSize: number;
+    viewportSize: number;
+    atEnd: boolean;
+    atStart: boolean;
+  };
+  hasAdjacentSection?: (dir: -1 | 1) => boolean;
+  isAutoSweepActive?: () => boolean;
+  startAutoSweep?: () => Promise<{
+    ready: boolean;
+    atBookEnd: boolean;
+    totalSpan: number;
+    isSpread: boolean;
+  }>;
+  setAutoSweepProgress?: (px: number) => {
+    done: boolean;
+    progressPx: number;
+    totalSpan: number;
+  };
+  setAutoSweepPaused?: (paused: boolean) => void;
+  isAutoSweepPaused?: () => boolean;
+  commitAutoSweep?: () => Promise<boolean>;
+  cancelAutoSweep?: () => void;
 }
 
 interface FoliateViewElement extends HTMLElement {
@@ -119,6 +191,20 @@ const LINE_HEIGHT_MAP: Record<ReaderLineHeightPreset, number> = {
   relaxed: 2.08,
 };
 
+const THOUGHT_QUICK_CHIPS: readonly { id: string; label: string; token: string; desktopOnly?: boolean }[] = [
+  { id: 'inspire', label: '+ 启发', token: '【核心启发】' },
+  { id: 'practice', label: '+ 实战', token: '【下次这样说】' },
+  { id: 'quote', label: '+ 金句', token: '【金句】' },
+  { id: 'question', label: '+ 疑问', token: '【疑问】', desktopOnly: true },
+];
+
+function hexToRgbaAlpha(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '').trim();
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return `rgba(25, 94, 71, ${alpha})`;
+  const n = parseInt(clean, 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
 let foliateLoaderPromise: Promise<{ Overlayer: FoliateOverlayerStatic }> | null = null;
 
 export function isDomWebViewAvailable(): boolean {
@@ -147,8 +233,8 @@ function loadFoliateModules(): Promise<{ Overlayer: FoliateOverlayerStatic }> {
       typeof window !== 'undefined' && window.location?.origin
         ? window.location.origin
         : '';
-    const viewUrl = `${origin}/vendor/foliate-js/view.js`;
-    const overlayerUrl = `${origin}/vendor/foliate-js/overlayer.js`;
+    const viewUrl = `${origin}/vendor/foliate-js/view.js?v=51608`;
+    const overlayerUrl = `${origin}/vendor/foliate-js/overlayer.js?v=51608`;
     foliateLoaderPromise = Promise.all([
       dynamicImportUrl(viewUrl),
       dynamicImportUrl(overlayerUrl),
@@ -291,17 +377,25 @@ function ensureReaderStyleTag(): void {
   z-index: 48;
 }
 .lt-wr-sidebar {
-  width: 292px;
+  width: 308px;
   flex-shrink: 0;
-  height: 100%;
+  height: calc(100% - 20px);
+  margin: 10px 0 10px 10px;
+  border-radius: 22px;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   z-index: 20;
   user-select: none;
-  transition: margin-left 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    margin-left 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.22s ease;
 }
 .lt-wr-sidebar.collapsed {
-  margin-left: -292px;
+  margin-left: -318px;
+  transform: translate3d(-14px, 0, 0) scale(0.97);
   opacity: 0;
   pointer-events: none;
 }
@@ -341,6 +435,7 @@ function ensureReaderStyleTag(): void {
   width: 100%;
   position: relative;
   overflow: hidden;
+  z-index: 4;
 }
 .lt-wr-foliate-host foliate-view {
   display: block;
@@ -367,10 +462,38 @@ function ensureReaderStyleTag(): void {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: transform 0.14s ease, border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+  transition: transform 0.2s cubic-bezier(0.22, 1.28, 0.36, 1), border-color 0.16s ease, color 0.16s ease, background-color 0.16s ease, box-shadow 0.2s ease;
 }
 .lt-wr-ctrl-btn:hover {
+  transform: translateY(-2px) scale(1.04);
+}
+.lt-wr-ctrl-btn:active {
+  transform: scale(0.92);
+}
+.lt-wr-float-island {
+  transition: transform 0.3s cubic-bezier(0.22, 1.18, 0.36, 1), opacity 0.22s ease, box-shadow 0.22s ease;
+}
+.lt-wr-float-dock {
+  transition: transform 0.32s cubic-bezier(0.22, 1.14, 0.36, 1), opacity 0.22s ease, box-shadow 0.22s ease;
+}
+.lt-wr-dock-btn {
+  border-radius: 14px;
+  transition: transform 0.18s cubic-bezier(0.22, 1.3, 0.36, 1), background-color 0.16s ease, color 0.16s ease, opacity 0.16s ease;
+}
+.lt-wr-dock-btn:hover {
+  background-color: rgba(128, 128, 128, 0.11);
+}
+.lt-wr-dock-btn:active {
+  transform: scale(0.91);
+}
+.lt-wr-pill-btn {
+  transition: transform 0.18s cubic-bezier(0.22, 1.28, 0.36, 1), box-shadow 0.18s ease, border-color 0.16s ease;
+}
+.lt-wr-pill-btn:hover {
   transform: translateY(-1px);
+}
+.lt-wr-pill-btn:active {
+  transform: scale(0.94);
 }
 .lt-wr-ctrl-btn::after {
   content: attr(data-tip);
@@ -415,21 +538,862 @@ function ensureReaderStyleTag(): void {
   position: fixed;
   z-index: 55;
   max-width: calc(100vw - 20px);
-  border-radius: 16px;
-  padding: 8px 9px;
-  backdrop-filter: blur(28px) saturate(195%);
-  -webkit-backdrop-filter: blur(28px) saturate(195%);
-  box-shadow: 0 14px 36px rgba(0,0,0,0.32), inset 0 1px 0 rgba(255,255,255,0.22);
-  border: 1px solid rgba(255,255,255,0.16);
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 6px;
   user-select: none;
-  animation: ltWrPopIn 0.15s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
 }
-@keyframes ltWrPopIn {
-  from { opacity: 0; transform: translateY(5px) scale(0.96); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+.lt-pop-surface-light {
+  background: rgba(252, 249, 243, 0.978);
+  backdrop-filter: blur(26px) saturate(165%);
+  -webkit-backdrop-filter: blur(26px) saturate(165%);
+  border: 1px solid rgba(46, 38, 30, 0.095);
+  box-shadow: 0 14px 36px rgba(34, 24, 14, 0.16), 0 2px 8px rgba(34, 24, 14, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.94);
+  color: #241F1A;
+}
+.lt-pop-surface-dark {
+  background: rgba(26, 30, 37, 0.978);
+  backdrop-filter: blur(26px) saturate(165%);
+  -webkit-backdrop-filter: blur(26px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.115);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.085);
+  color: #F0F3F7;
+}
+.lt-pop-cabin {
+  pointer-events: auto;
+  position: relative;
+  border-radius: 18px;
+  padding: 5px 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100vw - 20px);
+}
+.lt-pop-sat {
+  pointer-events: auto;
+  position: relative;
+  border-radius: 999px;
+  padding: 5px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 20px);
+}
+@keyframes ltPopCabinInUp {
+  0% { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.92); }
+  66% { opacity: 1; transform: translate3d(0, -2px, 0) scale(1.016); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes ltPopCabinInDown {
+  0% { opacity: 0; transform: translate3d(0, -10px, 0) scale(0.92); }
+  66% { opacity: 1; transform: translate3d(0, 2px, 0) scale(1.016); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes ltPopSatInUp {
+  0% { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.90); }
+  68% { opacity: 1; transform: translate3d(0, -1.5px, 0) scale(1.02); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes ltPopSatInDown {
+  0% { opacity: 0; transform: translate3d(0, -8px, 0) scale(0.90); }
+  68% { opacity: 1; transform: translate3d(0, 1.5px, 0) scale(1.02); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes ltPopOutUp {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(0, 7px, 0) scale(0.93); }
+}
+@keyframes ltPopOutDown {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(0, -7px, 0) scale(0.93); }
+}
+@keyframes ltPopDotJelly {
+  0% { transform: scale(1); }
+  42% { transform: scale(1.28); }
+  74% { transform: scale(0.94); }
+  100% { transform: scale(1.10); }
+}
+@keyframes ltPopStrokePop {
+  0% { transform: scale(0.84); }
+  60% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+@keyframes ltPopCheckPop {
+  0% { opacity: 0; transform: scale(0.45) rotate(-14deg); }
+  65% { opacity: 1; transform: scale(1.18) rotate(3deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+@keyframes ltPopIconSwap {
+  0% { opacity: 0; transform: scale(0.74) translateY(2px); }
+  70% { opacity: 1; transform: scale(1.08) translateY(0); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+.lt-pop-cabin-in-up {
+  animation: ltPopCabinInUp 0.28s cubic-bezier(0.22, 1.30, 0.36, 1) both;
+}
+.lt-pop-cabin-in-down {
+  animation: ltPopCabinInDown 0.28s cubic-bezier(0.22, 1.30, 0.36, 1) both;
+}
+.lt-pop-sat-in-up {
+  animation: ltPopSatInUp 0.30s cubic-bezier(0.22, 1.32, 0.36, 1) 0.035s both;
+}
+.lt-pop-sat-in-down {
+  animation: ltPopSatInDown 0.30s cubic-bezier(0.22, 1.32, 0.36, 1) 0.035s both;
+}
+.lt-pop-out-up {
+  animation: ltPopOutUp 0.155s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+.lt-pop-out-down {
+  animation: ltPopOutDown 0.155s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+.lt-pop-act-btn {
+  border: none;
+  background: transparent;
+  min-width: 46px;
+  height: 44px;
+  padding: 0 7px;
+  border-radius: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: transform 0.16s cubic-bezier(0.22, 1.32, 0.36, 1), background-color 0.16s ease, color 0.16s ease;
+}
+.lt-pop-act-btn svg {
+  transition: transform 0.22s cubic-bezier(0.22, 1.30, 0.36, 1);
+}
+.lt-pop-act-btn-light:hover {
+  background: rgba(46, 38, 30, 0.065);
+}
+.lt-pop-act-btn-dark:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+.lt-pop-act-btn:hover svg {
+  transform: translateY(-1px) scale(1.08);
+}
+.lt-pop-act-btn:active {
+  transform: scale(0.91);
+}
+.lt-pop-ai-btn:hover svg {
+  transform: translateY(-1px) rotate(16deg) scale(1.12);
+}
+.lt-pop-practice-btn {
+  border: none;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 13px;
+  cursor: pointer;
+  color: #FFFFFF;
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: linear-gradient(135deg, #F0864B 0%, #DF652E 100%);
+  box-shadow: 0 4px 12px rgba(223, 101, 46, 0.30);
+  transition: transform 0.18s cubic-bezier(0.22, 1.32, 0.36, 1), box-shadow 0.2s ease, filter 0.18s ease;
+}
+.lt-pop-practice-btn:hover {
+  transform: translateY(-1px) scale(1.02);
+  box-shadow: 0 6px 16px rgba(223, 101, 46, 0.40);
+}
+.lt-pop-practice-btn:active {
+  transform: scale(0.93);
+}
+.lt-pop-dot-hit {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.16s cubic-bezier(0.22, 1.32, 0.36, 1);
+}
+.lt-pop-dot-hit:hover {
+  transform: scale(1.12);
+}
+.lt-pop-dot-hit:active {
+  transform: scale(0.88);
+}
+.lt-pop-dot-core {
+  width: 17px;
+  height: 17px;
+  border-radius: 999px;
+  display: block;
+  transition: transform 0.22s cubic-bezier(0.22, 1.32, 0.36, 1), box-shadow 0.22s ease;
+}
+.lt-pop-dot-jelly {
+  animation: ltPopDotJelly 0.32s cubic-bezier(0.22, 1.35, 0.36, 1) forwards;
+}
+.lt-pop-seg-thumb {
+  transition: transform 0.28s cubic-bezier(0.22, 1.26, 0.36, 1), background-color 0.2s ease;
+}
+.lt-pop-stroke-btn {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  height: 100%;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  transition: color 0.18s ease, transform 0.16s cubic-bezier(0.22, 1.32, 0.36, 1);
+}
+.lt-pop-stroke-btn:active {
+  transform: scale(0.90);
+}
+.lt-pop-stroke-pop {
+  animation: ltPopStrokePop 0.24s cubic-bezier(0.22, 1.30, 0.36, 1) both;
+}
+.lt-pop-check-pop {
+  animation: ltPopCheckPop 0.24s cubic-bezier(0.22, 1.34, 0.36, 1) both;
+}
+.lt-pop-icon-swap {
+  animation: ltPopIconSwap 0.22s cubic-bezier(0.22, 1.30, 0.36, 1) both;
+}
+@keyframes ltAutoPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.48; transform: scale(0.86); }
+}
+@keyframes ltAutoPillIn {
+  from { opacity: 0; transform: translate(-50%, 10px) scale(0.96); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+@keyframes ltAutoBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ltAutoBackdropOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes ltAutoIslandIn {
+  0% { opacity: 0; transform: translate3d(0, 24px, 0) scale(0.91); filter: blur(4px); }
+  65% { opacity: 1; transform: translate3d(0, -3px, 0) scale(1.012); filter: blur(0); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); filter: blur(0); }
+}
+@keyframes ltAutoIslandOut {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(0, 18px, 0) scale(0.93); }
+}
+@keyframes ltAutoModePillIn {
+  0% { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.86); }
+  68% { opacity: 1; transform: translate3d(0, -2px, 0) scale(1.025); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes ltAutoModePillOut {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.90); }
+}
+@keyframes ltAutoResumeHalo {
+  0%, 100% { box-shadow: 0 4px 14px var(--lt-halo-soft, rgba(25, 94, 71, 0.34)), 0 0 0 0 var(--lt-halo-ring, rgba(25, 94, 71, 0.30)); }
+  60% { box-shadow: 0 5px 18px var(--lt-halo-soft, rgba(25, 94, 71, 0.42)), 0 0 0 7px rgba(25, 94, 71, 0); }
+}
+@keyframes ltAutoTickWave {
+  0% { transform: scaleY(0.25); opacity: 0.25; }
+  65% { transform: scaleY(1.16); opacity: 1; }
+  100% { transform: scaleY(1); opacity: 1; }
+}
+@keyframes ltAutoSpeedPop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+@keyframes ltAutoFillShimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(220%); }
+}
+.lt-auto-dot-live {
+  animation: ltAutoPulse 1.8s ease-in-out infinite;
+}
+.lt-auto-pill-enter {
+  animation: ltAutoPillIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.lt-auto-backdrop-in {
+  animation: ltAutoBackdropIn 0.22s ease-out forwards;
+}
+.lt-auto-backdrop-out {
+  animation: ltAutoBackdropOut 0.18s ease-in forwards;
+}
+.lt-auto-island-in {
+  animation: ltAutoIslandIn 0.36s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.lt-auto-island-out {
+  animation: ltAutoIslandOut 0.18s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+.lt-auto-modepill-in {
+  animation: ltAutoModePillIn 0.34s cubic-bezier(0.22, 1, 0.36, 1) 0.055s backwards;
+}
+.lt-auto-modepill-out {
+  animation: ltAutoModePillOut 0.14s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+.lt-auto-mode-thumb {
+  transition: transform 0.28s cubic-bezier(0.32, 1.18, 0.36, 1);
+}
+.lt-auto-resume-btn {
+  animation: ltAutoResumeHalo 2.4s ease-in-out infinite;
+  transition: transform 0.18s cubic-bezier(0.22, 1.32, 0.36, 1), filter 0.16s ease;
+}
+.lt-auto-resume-btn:hover {
+  transform: scale(1.06);
+  filter: brightness(1.06);
+}
+.lt-auto-resume-btn:active {
+  transform: scale(0.90);
+}
+.lt-auto-exit-btn {
+  transition: transform 0.18s cubic-bezier(0.22, 1.32, 0.36, 1), background-color 0.16s ease, color 0.16s ease;
+}
+.lt-auto-exit-btn svg {
+  transition: transform 0.24s cubic-bezier(0.22, 1.25, 0.36, 1);
+}
+.lt-auto-exit-btn:hover {
+  transform: scale(1.05);
+}
+.lt-auto-exit-btn:hover svg {
+  transform: rotate(90deg);
+}
+.lt-auto-exit-btn:active {
+  transform: scale(0.90);
+}
+.lt-auto-step-btn {
+  transition: transform 0.16s cubic-bezier(0.22, 1.32, 0.36, 1), background-color 0.16s ease, opacity 0.16s ease;
+}
+.lt-auto-step-btn:hover {
+  opacity: 1 !important;
+}
+.lt-auto-step-btn:active {
+  transform: scale(0.84);
+}
+.lt-auto-track {
+  transition: transform 0.22s cubic-bezier(0.22, 1.24, 0.36, 1), box-shadow 0.22s ease, border-color 0.2s ease;
+}
+.lt-auto-track.dragging {
+  transform: scaleY(1.045);
+}
+.lt-auto-track-fill {
+  transition: width 0.12s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.lt-auto-track.dragging .lt-auto-track-fill {
+  transition: none;
+}
+.lt-auto-track-shimmer {
+  animation: ltAutoFillShimmer 1.35s ease-in-out infinite;
+}
+.lt-auto-tick {
+  transform-origin: bottom center;
+  animation: ltAutoTickWave 0.36s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  transition: transform 0.18s cubic-bezier(0.22, 1.32, 0.36, 1), background-color 0.16s ease, opacity 0.16s ease;
+}
+.lt-auto-speed-pop {
+  animation: ltAutoSpeedPop 0.22s cubic-bezier(0.22, 1.3, 0.36, 1);
+}
+@keyframes ltDrawerBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ltDrawerBackdropOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes ltDrawerPanelIn {
+  0% { opacity: 0; transform: translate3d(-104%, 0, 0) scale(0.96); }
+  68% { opacity: 1; transform: translate3d(4px, 0, 0) scale(1.004); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes ltDrawerPanelOut {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(-104%, 0, 0) scale(0.96); }
+}
+@keyframes ltDrawerProgSweep {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+@keyframes ltDrawerTabFromRight {
+  from { opacity: 0; transform: translate3d(12px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes ltDrawerTabFromLeft {
+  from { opacity: 0; transform: translate3d(-12px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes ltTocCurDotPulse {
+  0%, 100% { box-shadow: 0 0 0 0 var(--lt-toc-dot-ring, rgba(25, 94, 71, 0.38)); transform: scale(1); }
+  60% { box-shadow: 0 0 0 5px rgba(25, 94, 71, 0); transform: scale(1.12); }
+}
+@keyframes ltTocLocateFlash {
+  0% { box-shadow: 0 0 0 0 var(--lt-toc-dot-ring, rgba(25, 94, 71, 0.45)); }
+  40% { box-shadow: 0 0 0 4px var(--lt-toc-dot-ring, rgba(25, 94, 71, 0.28)); }
+  100% { box-shadow: 0 0 0 0 rgba(25, 94, 71, 0); }
+}
+@keyframes ltTocListSettle {
+  from { opacity: 0.45; transform: translate3d(0, 6px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+.lt-drawer-backdrop-in {
+  animation: ltDrawerBackdropIn 0.22s ease-out forwards;
+}
+.lt-drawer-backdrop-out {
+  animation: ltDrawerBackdropOut 0.19s ease-in forwards;
+}
+.lt-drawer-panel-in {
+  animation: ltDrawerPanelIn 0.36s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.lt-drawer-panel-out {
+  animation: ltDrawerPanelOut 0.19s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+.lt-drawer-prog-fill {
+  transform-origin: left center;
+  transition: width 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: ltDrawerProgSweep 0.48s cubic-bezier(0.22, 1, 0.36, 1) 0.1s backwards;
+}
+.lt-drawer-tab-thumb {
+  transition: transform 0.28s cubic-bezier(0.32, 1.18, 0.36, 1);
+}
+.lt-drawer-tab-right {
+  animation: ltDrawerTabFromRight 0.22s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.lt-drawer-tab-left {
+  animation: ltDrawerTabFromLeft 0.22s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.lt-drawer-search-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, margin-bottom 0.24s ease;
+  margin-bottom: 0;
+}
+.lt-drawer-search-wrap.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  margin-bottom: 8px;
+}
+.lt-drawer-search-inner {
+  overflow: hidden;
+}
+.lt-toc-accordion-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+.lt-toc-accordion-body.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.lt-toc-accordion-inner {
+  overflow: hidden;
+}
+.lt-toc-chev {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.24s cubic-bezier(0.22, 1.25, 0.36, 1), opacity 0.18s ease;
+}
+.lt-toc-row {
+  transition:
+    transform 0.16s cubic-bezier(0.22, 1.28, 0.36, 1),
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease;
+}
+.lt-toc-row:hover {
+  background-color: var(--lt-toc-hover-bg, rgba(128, 128, 128, 0.08));
+}
+.lt-toc-row:active {
+  transform: scale(0.982);
+}
+.lt-toc-cur-dot {
+  animation: ltTocCurDotPulse 2.3s ease-in-out infinite;
+}
+.lt-toc-locate-flash {
+  animation: ltTocLocateFlash 0.68s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.lt-toc-list-settle {
+  animation: ltTocListSettle 0.22s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.lt-drawer-close-btn {
+  transition: transform 0.18s cubic-bezier(0.22, 1.32, 0.36, 1), background-color 0.16s ease, color 0.16s ease;
+}
+.lt-drawer-close-btn svg {
+  transition: transform 0.24s cubic-bezier(0.22, 1.25, 0.36, 1);
+}
+.lt-drawer-close-btn:hover svg {
+  transform: rotate(90deg);
+}
+.lt-drawer-close-btn:active {
+  transform: scale(0.88);
+}
+.lt-drawer-dock-btn {
+  transition: transform 0.16s cubic-bezier(0.22, 1.32, 0.36, 1), background-color 0.16s ease, color 0.16s ease;
+}
+.lt-drawer-dock-btn:active {
+  transform: scale(0.93);
+}
+.lt-toc-sort-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.28s cubic-bezier(0.22, 1.28, 0.36, 1);
+}
+@keyframes ltAaIslandIn {
+  0% { opacity: 0; transform: translate3d(0, 26px, 0) scale(0.92); }
+  65% { opacity: 1; transform: translate3d(0, -3px, 0) scale(1.012); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes ltAaIslandOut {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(0, 18px, 0) scale(0.94); }
+}
+@keyframes ltAaDeskIn {
+  0% { opacity: 0; transform: translate3d(20px, -50%, 0) scale(0.94); }
+  66% { opacity: 1; transform: translate3d(-2px, -50%, 0) scale(1.008); }
+  100% { opacity: 1; transform: translate3d(0, -50%, 0) scale(1); }
+}
+@keyframes ltAaDeskOut {
+  from { opacity: 1; transform: translate3d(0, -50%, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(16px, -50%, 0) scale(0.95); }
+}
+@keyframes ltAaCabinRight {
+  from { opacity: 0; transform: translate3d(14px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes ltAaCabinLeft {
+  from { opacity: 0; transform: translate3d(-14px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes ltAaValPop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.13); }
+  100% { transform: scale(1); }
+}
+@keyframes ltAaCheckPop {
+  0% { transform: scale(0.45); opacity: 0.3; }
+  65% { transform: scale(1.18); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.lt-aa-island-in {
+  animation: ltAaIslandIn 0.36s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.lt-aa-island-out {
+  animation: ltAaIslandOut 0.18s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+.lt-aa-desk-in {
+  animation: ltAaDeskIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.lt-aa-desk-out {
+  animation: ltAaDeskOut 0.17s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+.lt-aa-cabin-right {
+  animation: ltAaCabinRight 0.22s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.lt-aa-cabin-left {
+  animation: ltAaCabinLeft 0.22s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.lt-aa-seg-thumb {
+  transition: transform 0.28s cubic-bezier(0.32, 1.18, 0.36, 1);
+}
+.lt-aa-val-pop {
+  display: inline-block;
+  animation: ltAaValPop 0.22s cubic-bezier(0.22, 1.3, 0.36, 1);
+}
+.lt-aa-check-pop {
+  animation: ltAaCheckPop 0.24s cubic-bezier(0.22, 1.32, 0.36, 1) backwards;
+}
+.lt-aa-wide-track {
+  transition: transform 0.2s cubic-bezier(0.22, 1.24, 0.36, 1), box-shadow 0.2s ease, border-color 0.2s ease;
+}
+.lt-aa-wide-track.dragging {
+  transform: scaleY(1.045);
+}
+.lt-aa-wide-fill {
+  transition: width 0.12s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.lt-aa-wide-track.dragging .lt-aa-wide-fill {
+  transition: none;
+}
+.lt-aa-custom-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+.lt-aa-custom-collapse.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.lt-aa-custom-inner {
+  overflow: hidden;
+}
+.lt-aa-auto-card {
+  transition: transform 0.18s cubic-bezier(0.22, 1.28, 0.36, 1), box-shadow 0.18s ease, background-color 0.18s ease;
+}
+.lt-aa-auto-card:hover {
+  transform: translateY(-1px);
+}
+.lt-aa-auto-card:active {
+  transform: scale(0.975);
+}
+
+/* ============ 写下想法 · 方案 C 清透冰玻浮岛增强动效 ============ */
+@keyframes ltThoughtScrimIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ltThoughtScrimOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes ltThoughtIslandIn {
+  0% { opacity: 0; transform: translate3d(0, 26px, 0) scale(0.945); }
+  64% { opacity: 1; transform: translate3d(0, -3px, 0) scale(1.008); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes ltThoughtIslandOut {
+  0% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  100% { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.965); }
+}
+@keyframes ltThoughtStagger {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes ltThoughtLiveDot {
+  0%, 100% { transform: scale(1); opacity: 0.95; }
+  50% { transform: scale(1.36); opacity: 0.52; }
+}
+@keyframes ltThoughtDotJelly {
+  0% { transform: scale(1); }
+  30% { transform: scale(0.80); }
+  65% { transform: scale(1.24); }
+  85% { transform: scale(0.95); }
+  100% { transform: scale(1); }
+}
+@keyframes ltThoughtBarGlow {
+  0% { transform: scaleY(0.86); filter: brightness(1.35); }
+  55% { transform: scaleY(1.04); filter: brightness(1.18); }
+  100% { transform: scaleY(1); filter: brightness(1); }
+}
+@keyframes ltThoughtCountPop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.18); }
+  100% { transform: scale(1); }
+}
+@keyframes ltThoughtSaveBurst {
+  0% { transform: scale(0.94); }
+  55% { transform: scale(1.05); }
+  100% { transform: scale(1); }
+}
+.lt-thought-scrim-in {
+  animation: ltThoughtScrimIn 0.22s ease-out both;
+}
+.lt-thought-scrim-out {
+  animation: ltThoughtScrimOut 0.16s ease-in forwards;
+}
+.lt-thought-island-in {
+  animation: ltThoughtIslandIn 0.36s cubic-bezier(0.22, 1.18, 0.36, 1) both;
+}
+.lt-thought-island-out {
+  animation: ltThoughtIslandOut 0.17s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+.lt-thought-stagger-1 {
+  animation: ltThoughtStagger 0.28s cubic-bezier(0.22, 1, 0.36, 1) 0.02s both;
+}
+.lt-thought-stagger-2 {
+  animation: ltThoughtStagger 0.30s cubic-bezier(0.22, 1, 0.36, 1) 0.055s both;
+}
+.lt-thought-stagger-3 {
+  animation: ltThoughtStagger 0.32s cubic-bezier(0.22, 1, 0.36, 1) 0.09s both;
+}
+.lt-thought-stagger-4 {
+  animation: ltThoughtStagger 0.32s cubic-bezier(0.22, 1, 0.36, 1) 0.12s both;
+}
+.lt-thought-live-dot {
+  animation: ltThoughtLiveDot 2.6s ease-in-out infinite;
+  transition: background-color 0.22s ease, box-shadow 0.22s ease;
+}
+.lt-thought-swatch-btn {
+  transition: transform 0.2s cubic-bezier(0.22, 1.38, 0.36, 1);
+}
+.lt-thought-swatch-btn:hover {
+  transform: scale(1.14);
+}
+.lt-thought-swatch-btn:active {
+  transform: scale(0.88);
+}
+.lt-thought-dot-jelly {
+  animation: ltThoughtDotJelly 0.36s cubic-bezier(0.22, 1.36, 0.36, 1);
+}
+.lt-thought-bar-glow {
+  animation: ltThoughtBarGlow 0.32s cubic-bezier(0.22, 1.24, 0.36, 1);
+}
+.lt-thought-close-btn {
+  transition: transform 0.22s cubic-bezier(0.22, 1.25, 0.36, 1), background-color 0.18s ease, opacity 0.18s ease;
+}
+.lt-thought-close-btn:hover {
+  transform: rotate(90deg) scale(1.06);
+}
+.lt-thought-close-btn:active {
+  transform: rotate(90deg) scale(0.92);
+}
+.lt-thought-quote-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.lt-thought-input-shell {
+  transition: border-color 0.22s ease, box-shadow 0.24s ease, background-color 0.22s ease;
+}
+.lt-thought-chip {
+  transition: transform 0.16s cubic-bezier(0.22, 1.36, 0.36, 1), background-color 0.16s ease, color 0.16s ease;
+}
+.lt-thought-chip:hover {
+  transform: translateY(-1px);
+}
+.lt-thought-chip:active {
+  transform: scale(0.93);
+}
+.lt-thought-count-pop {
+  display: inline-block;
+  animation: ltThoughtCountPop 0.24s cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+.lt-thought-cancel-btn {
+  transition: transform 0.16s cubic-bezier(0.22, 1.3, 0.36, 1), background-color 0.16s ease, opacity 0.16s ease;
+}
+.lt-thought-cancel-btn:active {
+  transform: scale(0.95);
+}
+.lt-thought-save-btn {
+  transition: transform 0.18s cubic-bezier(0.22, 1.35, 0.36, 1), filter 0.18s ease, box-shadow 0.22s ease, opacity 0.18s ease;
+}
+.lt-thought-save-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+.lt-thought-save-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+.lt-thought-save-burst {
+  animation: ltThoughtSaveBurst 0.28s cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .lt-auto-dot-live,
+  .lt-auto-pill-enter,
+  .lt-auto-backdrop-in,
+  .lt-auto-backdrop-out,
+  .lt-auto-island-in,
+  .lt-auto-island-out,
+  .lt-auto-modepill-in,
+  .lt-auto-modepill-out,
+  .lt-auto-resume-btn,
+  .lt-auto-track-shimmer,
+  .lt-auto-tick,
+  .lt-auto-speed-pop,
+  .lt-drawer-backdrop-in,
+  .lt-drawer-backdrop-out,
+  .lt-drawer-panel-in,
+  .lt-drawer-panel-out,
+  .lt-drawer-prog-fill,
+  .lt-drawer-tab-right,
+  .lt-drawer-tab-left,
+  .lt-toc-cur-dot,
+  .lt-toc-locate-flash,
+  .lt-toc-list-settle,
+  .lt-aa-island-in,
+  .lt-aa-island-out,
+  .lt-aa-desk-in,
+  .lt-aa-desk-out,
+  .lt-aa-cabin-right,
+  .lt-aa-cabin-left,
+  .lt-aa-val-pop,
+  .lt-aa-check-pop,
+  .lt-pop-cabin-in-up,
+  .lt-pop-cabin-in-down,
+  .lt-pop-sat-in-up,
+  .lt-pop-sat-in-down,
+  .lt-pop-out-up,
+  .lt-pop-out-down,
+  .lt-pop-dot-jelly,
+  .lt-pop-stroke-pop,
+  .lt-pop-check-pop,
+  .lt-pop-icon-swap,
+  .lt-thought-scrim-in,
+  .lt-thought-scrim-out,
+  .lt-thought-island-in,
+  .lt-thought-island-out,
+  .lt-thought-stagger-1,
+  .lt-thought-stagger-2,
+  .lt-thought-stagger-3,
+  .lt-thought-stagger-4,
+  .lt-thought-live-dot,
+  .lt-thought-dot-jelly,
+  .lt-thought-bar-glow,
+  .lt-thought-count-pop,
+  .lt-thought-save-burst {
+    animation: none !important;
+  }
+  .lt-wr-sidebar,
+  .lt-auto-mode-thumb,
+  .lt-auto-resume-btn,
+  .lt-auto-exit-btn,
+  .lt-auto-exit-btn svg,
+  .lt-auto-step-btn,
+  .lt-auto-track,
+  .lt-auto-track-fill,
+  .lt-auto-tick,
+  .lt-wr-float-island,
+  .lt-wr-float-dock,
+  .lt-wr-dock-btn,
+  .lt-wr-pill-btn,
+  .lt-drawer-prog-fill,
+  .lt-drawer-tab-thumb,
+  .lt-drawer-search-wrap,
+  .lt-toc-accordion-body,
+  .lt-toc-chev,
+  .lt-toc-row,
+  .lt-drawer-close-btn,
+  .lt-drawer-close-btn svg,
+  .lt-drawer-dock-btn,
+  .lt-toc-sort-icon,
+  .lt-aa-seg-thumb,
+  .lt-aa-wide-track,
+  .lt-aa-wide-fill,
+  .lt-aa-custom-collapse,
+  .lt-aa-auto-card,
+  .lt-wr-theme-card,
+  .lt-pop-act-btn,
+  .lt-pop-act-btn svg,
+  .lt-pop-practice-btn,
+  .lt-pop-dot-hit,
+  .lt-pop-dot-core,
+  .lt-pop-seg-thumb,
+  .lt-pop-stroke-btn,
+  .lt-thought-live-dot,
+  .lt-thought-swatch-btn,
+  .lt-thought-close-btn,
+  .lt-thought-input-shell,
+  .lt-thought-chip,
+  .lt-thought-cancel-btn,
+  .lt-thought-save-btn {
+    transition: none !important;
+  }
 }
 .lt-wr-scroll::-webkit-scrollbar { width: 5px; }
 .lt-wr-scroll::-webkit-scrollbar-thumb { background: rgba(128,128,128,0.24); border-radius: 4px; }
@@ -485,10 +1449,10 @@ ${FROSTED_GLASS_SHARED_CSS}
 }
 .lt-wr-theme-card {
   position: relative;
-  flex: 0 0 64px;
-  width: 64px;
-  border-radius: 11px;
-  padding: 7px 6px 6px;
+  flex: 0 0 60px;
+  width: 60px;
+  border-radius: 13px;
+  padding: 8px 6px 7px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -496,10 +1460,13 @@ ${FROSTED_GLASS_SHARED_CSS}
   gap: 4px;
   cursor: pointer;
   scroll-snap-align: start;
-  transition: transform 0.14s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+  transition: transform 0.2s cubic-bezier(0.22, 1.28, 0.36, 1), box-shadow 0.18s ease, border-color 0.18s ease;
 }
 .lt-wr-theme-card:hover {
-  transform: translateY(-1px);
+  transform: translateY(-2px);
+}
+.lt-wr-theme-card:active {
+  transform: scale(0.94);
 }
 `;
   if (!style.parentNode) document.head.appendChild(style);
@@ -653,6 +1620,8 @@ export function WeReadFoliateReader(
     theme.ink,
     theme.inkMuted,
   ]);
+  const islandRim = getFloatingIslandRimColor(glass);
+  const islandChipBg = getFloatingIslandInnerChipBg(glass);
   const extendedFont: ReaderExtendedFontFamily = visualPrefs.useKaiFont
     ? 'kai'
     : readerFontFamily === 'serif'
@@ -691,13 +1660,71 @@ export function WeReadFoliateReader(
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState<boolean>(() =>
     Boolean(initialTocOpen)
   );
+  const [mobileDrawerMounted, setMobileDrawerMounted] = useState<boolean>(() =>
+    Boolean(initialTocOpen)
+  );
   const [panelTab, setPanelTab] = useState<'toc' | 'notes' | 'bookmarks' | 'tools'>('toc');
+  const [panelTabDir, setPanelTabDir] = useState<'left' | 'right' | null>(null);
+  const [panelTabSeq, setPanelTabSeq] = useState(0);
+  const [tocExpandedChapters, setTocExpandedChapters] = useState<Record<string, boolean>>({});
+  const [tocReversed, setTocReversed] = useState(false);
+  const [tocOrderSeq, setTocOrderSeq] = useState(0);
+  const [tocSearchOpen, setTocSearchOpen] = useState(false);
+  const [tocSearchQuery, setTocSearchQuery] = useState('');
+  const [tocLocateFlashSeq, setTocLocateFlashSeq] = useState(0);
+  const [drawerOpenSeq, setDrawerOpenSeq] = useState(0);
+  const tocScrollRef = useRef<HTMLDivElement | null>(null);
+  const tocSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [desktopAaOpen, setDesktopAaOpen] = useState(false);
   const [mobileChromeOpen, setMobileChromeOpen] = useState(false);
   const [mobileAaOpen, setMobileAaOpen] = useState(false);
   const [engineReady, setEngineReady] = useState(false);
   const [engineError, setEngineError] = useState<string | null>(null);
   const [bookFraction, setBookFraction] = useState<number>(0);
+  const [clockText, setClockText] = useState<string>(() => formatReaderClock());
+  const [sectionPage, setSectionPage] = useState<{ current: number; total: number } | null>(null);
+
+  // 实时页眉时钟（精确对齐到整分钟刷新，后台唤醒立即校正，零高频重绘）
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let timerId: number | null = null;
+    const syncClock = () => {
+      const now = new Date();
+      setClockText(formatReaderClock(now));
+      const msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds() + 60;
+      timerId = window.setTimeout(syncClock, Math.max(500, msToNextMin));
+    };
+    syncClock();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        if (timerId !== null) window.clearTimeout(timerId);
+        syncClock();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
+
+  // 自动阅读（翻页模式默认「扫描覆盖」/ 可选「整页定时」；滚动模式匀速下滑；阅读时全屏清屏、点屏暂停调速）
+  const [autoReadActive, setAutoReadActive] = useState(false);
+  const [autoReadPaused, setAutoReadPaused] = useState(false);
+  const [autoReadWaitingChapter, setAutoReadWaitingChapter] = useState(false);
+  const [autoSpeedFlash, setAutoSpeedFlash] = useState<string | null>(null);
+  const [autoDockMounted, setAutoDockMounted] = useState(false);
+  const [autoTrackDragging, setAutoTrackDragging] = useState(false);
+  const [autoSpeedPulseTick, setAutoSpeedPulseTick] = useState(0);
+  const autoSpeedFlashTimerRef = useRef<number | null>(null);
+  const autoTrackRef = useRef<HTMLDivElement | null>(null);
+  const autoTrackDragActiveRef = useRef(false);
+  const autoProgressBarRef = useRef<HTMLDivElement | null>(null);
+  const autoPageElapsedRef = useRef(0);
+  const autoScrollCarryRef = useRef(0);
+  const autoEndHoldMsRef = useRef(0);
+  const autoSweepPxRef = useRef(0);
+  const autoSweepBusyRef = useRef(false);
 
   // 划选浮层与写想法抽屉
   const [selection, setSelection] = useState<ActiveSelectionState | null>(null);
@@ -710,6 +1737,85 @@ export function WeReadFoliateReader(
   const [thoughtOpen, setThoughtOpen] = useState(false);
   const [thoughtDraft, setThoughtDraft] = useState('');
   const [savingThought, setSavingThought] = useState(false);
+  const [thoughtSnapshot, setThoughtSnapshot] = useState<ActiveSelectionState | null>(null);
+  const [thoughtClosing, setThoughtClosing] = useState(false);
+  const [thoughtSeq, setThoughtSeq] = useState(0);
+  const [thoughtQuoteExpanded, setThoughtQuoteExpanded] = useState(false);
+  const [thoughtInputFocused, setThoughtInputFocused] = useState(false);
+  const [thoughtDotPulseKey, setThoughtDotPulseKey] = useState('');
+  const [thoughtSavedFlash, setThoughtSavedFlash] = useState(false);
+  const thoughtTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const thoughtWasOpenRef = useRef(false);
+  const [popoverSnapshot, setPopoverSnapshot] = useState<ActiveSelectionState | null>(null);
+  const [popoverClosing, setPopoverClosing] = useState(false);
+  const [popoverSeq, setPopoverSeq] = useState(0);
+  const [copyDoneFlash, setCopyDoneFlash] = useState(false);
+  const [dotPulseKey, setDotPulseKey] = useState('');
+  const copyDoneTimerRef = useRef<number | null>(null);
+  const popoverWasOpenRef = useRef(false);
+
+  // 划词悬浮双舱：打开时捕获快照并递增进场序号；关闭时保留 160ms 完成轻盈回弹退场
+  useEffect(() => {
+    const active = Boolean(selection && !thoughtOpen);
+    if (active && selection) {
+      if (!popoverWasOpenRef.current) {
+        popoverWasOpenRef.current = true;
+        setPopoverSeq((n) => n + 1);
+        setCopyDoneFlash(false);
+      }
+      setPopoverClosing(false);
+      setPopoverSnapshot(selection);
+      return;
+    }
+    popoverWasOpenRef.current = false;
+    if (thoughtOpen) {
+      setPopoverClosing(false);
+      setPopoverSnapshot(null);
+      setCopyDoneFlash(false);
+      return;
+    }
+    if (!popoverSnapshot) return;
+    setPopoverClosing(true);
+    const timer = window.setTimeout(() => {
+      setPopoverSnapshot(null);
+      setPopoverClosing(false);
+      setCopyDoneFlash(false);
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [selection, thoughtOpen, popoverSnapshot]);
+
+  // 写下想法悬浮岛：打开时捕获快照并递增进场序号，关闭时保留 175ms 丝滑回弹退场
+  useEffect(() => {
+    const active = Boolean(thoughtOpen && selection);
+    if (active && selection) {
+      if (!thoughtWasOpenRef.current) {
+        thoughtWasOpenRef.current = true;
+        setThoughtSeq((n) => n + 1);
+        setThoughtQuoteExpanded(false);
+        setThoughtSavedFlash(false);
+        setThoughtDotPulseKey('');
+      }
+      setThoughtClosing(false);
+      setThoughtSnapshot(selection);
+      return;
+    }
+    thoughtWasOpenRef.current = false;
+    if (!thoughtSnapshot) return;
+    setThoughtClosing(true);
+    const timer = window.setTimeout(() => {
+      setThoughtSnapshot(null);
+      setThoughtClosing(false);
+      setThoughtSavedFlash(false);
+      setThoughtInputFocused(false);
+    }, 175);
+    return () => window.clearTimeout(timer);
+  }, [thoughtOpen, selection, thoughtSnapshot]);
+
+  useEffect(() => {
+    return () => {
+      if (copyDoneTimerRef.current) window.clearTimeout(copyDoneTimerRef.current);
+    };
+  }, []);
 
   // ---- Refs 供异步事件安全读取最新值 ----
   const foliateHostRef = useRef<HTMLDivElement | null>(null);
@@ -727,6 +1833,18 @@ export function WeReadFoliateReader(
   desktopAaOpenRef.current = desktopAaOpen;
   const mobileAaOpenRef = useRef(mobileAaOpen);
   mobileAaOpenRef.current = mobileAaOpen;
+  const mobileDrawerOpenRef = useRef(mobileDrawerOpen);
+  mobileDrawerOpenRef.current = mobileDrawerOpen;
+  const thoughtOpenRefLocal = useRef(thoughtOpen);
+  thoughtOpenRefLocal.current = thoughtOpen;
+  const hasSelectionRef = useRef(false);
+  hasSelectionRef.current = Boolean(selection);
+  const autoReadActiveRef = useRef(autoReadActive);
+  autoReadActiveRef.current = autoReadActive;
+  const autoReadPausedRef = useRef(autoReadPaused);
+  autoReadPausedRef.current = autoReadPaused;
+  const autoReadWaitingRef = useRef(autoReadWaitingChapter);
+  autoReadWaitingRef.current = autoReadWaitingChapter;
   const visualPrefsRef = useRef(visualPrefs);
   visualPrefsRef.current = visualPrefs;
   const flatSectionsRef = useRef(flatSections);
@@ -799,6 +1917,12 @@ export function WeReadFoliateReader(
           webnovelContinuationRef.current.onLoadMore();
           return;
         }
+      }
+    }
+    if (autoReadActiveRef.current) {
+      autoPageElapsedRef.current = 0;
+      if (autoProgressBarRef.current) {
+        autoProgressBarRef.current.style.transform = 'scaleX(0)';
       }
     }
     if (dir > 0) void view.goRight();
@@ -921,12 +2045,13 @@ export function WeReadFoliateReader(
       }
     };
     if (!isDesktop) {
+      const isMobileScroll = visualPrefs.mobileFlow === 'scrolled';
       setAttrIfChanged('flow', visualPrefs.mobileFlow);
       setAttrIfChanged('max-column-count', '1');
       setAttrIfChanged('max-inline-size', '640px');
-      setAttrIfChanged('margin', '18px');
-      setAttrIfChanged('gap', '5%');
-      if (visualPrefs.mobileFlow === 'paginated') {
+      setAttrIfChanged('margin', isMobileScroll ? '24px' : '60px');
+      setAttrIfChanged('gap', isMobileScroll ? '5%' : '10%');
+      if (!isMobileScroll && visualPrefs.pageTurnMode !== 'none') {
         if (!renderer.hasAttribute('animated')) renderer.setAttribute('animated', '');
       } else if (renderer.hasAttribute('animated')) {
         renderer.removeAttribute('animated');
@@ -936,17 +2061,28 @@ export function WeReadFoliateReader(
       const isSpread = visualPrefs.desktopLayout === 'spread';
       setAttrIfChanged('flow', isScroll ? 'scrolled' : 'paginated');
       setAttrIfChanged('max-column-count', isSpread ? '2' : '1');
-      setAttrIfChanged('max-inline-size', isSpread ? '560px' : '690px');
-      setAttrIfChanged('margin', isScroll ? '34px' : '42px');
-      setAttrIfChanged('gap', isSpread ? '7%' : '6%');
-      if (!isScroll) {
+      setAttrIfChanged('max-inline-size', isSpread ? '560px' : '660px');
+      setAttrIfChanged('margin', isScroll ? '34px' : '38px');
+      setAttrIfChanged('gap', isSpread ? '9%' : '10%');
+      if (!isScroll && visualPrefs.pageTurnMode !== 'none') {
         if (!renderer.hasAttribute('animated')) renderer.setAttribute('animated', '');
       } else if (renderer.hasAttribute('animated')) {
         renderer.removeAttribute('animated');
       }
     }
+    setAttrIfChanged('page-turn', visualPrefs.pageTurnMode);
+    setAttrIfChanged('page-bg', theme.paperBg);
+    setAttrIfChanged('page-accent', theme.accent);
     renderer.setStyles?.(buildInjectedCss());
-  }, [isDesktop, visualPrefs.desktopLayout, visualPrefs.mobileFlow, buildInjectedCss]);
+  }, [
+    isDesktop,
+    visualPrefs.desktopLayout,
+    visualPrefs.mobileFlow,
+    visualPrefs.pageTurnMode,
+    theme.paperBg,
+    theme.accent,
+    buildInjectedCss,
+  ]);
 
   // ---- 将已保存读书笔记渲染为真实 foliate-js SVG 波浪线/荧光高亮（串行队列防并发删插重影） ----
   const highlightPaintQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -1264,6 +2400,11 @@ export function WeReadFoliateReader(
               setMobileAaOpen(false);
               return;
             }
+            // 主流自动阅读交互：自动阅读进行中轻点正文任意位置立刻暂停并呼出底栏调速；暂停态再点正文继续阅读
+            if (autoReadActiveRef.current) {
+              setAutoReadPaused((prev) => !prev);
+              return;
+            }
             const hlState = activeHighlightStateRef.current;
             const currentSection = flatSectionsRef.current[index];
             if (
@@ -1309,8 +2450,32 @@ export function WeReadFoliateReader(
                 else if (ratio > 0.64) handleDirectionalTurnRef.current(1);
                 else setMobileChromeOpen(true);
               }
+            } else if (visualPrefsRef.current.desktopLayout !== 'scroll') {
+              // 桌面翻页模式下点击纸卡最左/最右 10% 边距可直接翻页，中间 80% 留给自由划词
+              const cardRect = paperCardRef.current?.getBoundingClientRect();
+              const frame = doc.defaultView?.frameElement as HTMLElement | null;
+              const fRect = frame ? frame.getBoundingClientRect() : cardRect;
+              if (cardRect && fRect && cardRect.width > 0) {
+                const vx = fRect.left + e.clientX;
+                const ratio = (vx - cardRect.left) / cardRect.width;
+                if (ratio < 0.1) handleDirectionalTurnRef.current(-1);
+                else if (ratio > 0.9) handleDirectionalTurnRef.current(1);
+              }
             }
           });
+
+          doc.addEventListener(
+            'touchstart',
+            () => {
+              const isScroll = isDesktopRef.current
+                ? visualPrefsRef.current.desktopLayout === 'scroll'
+                : visualPrefsRef.current.mobileFlow === 'scrolled';
+              if (isScroll && autoReadActiveRef.current && !autoReadPausedRef.current) {
+                setAutoReadPaused(true);
+              }
+            },
+            { passive: true }
+          );
 
           doc.addEventListener(
             'wheel',
@@ -1318,7 +2483,16 @@ export function WeReadFoliateReader(
               const isScroll = isDesktopRef.current
                 ? visualPrefsRef.current.desktopLayout === 'scroll'
                 : visualPrefsRef.current.mobileFlow === 'scrolled';
-              if (isScroll) return;
+              if (isScroll) {
+                if (
+                  Math.abs(e.deltaY) >= 4 &&
+                  autoReadActiveRef.current &&
+                  !autoReadPausedRef.current
+                ) {
+                  setAutoReadPaused(true);
+                }
+                return;
+              }
               if (Math.abs(e.deltaY) < 18 && Math.abs(e.deltaX) < 18) return;
               e.preventDefault();
               const now = Date.now();
@@ -1337,30 +2511,52 @@ export function WeReadFoliateReader(
 
           doc.addEventListener('keydown', (e: KeyboardEvent) => {
             if (modalOpenRef.current) return;
+            const isScroll = isDesktopRef.current
+              ? visualPrefsRef.current.desktopLayout === 'scroll'
+              : visualPrefsRef.current.mobileFlow === 'scrolled';
+            if (e.key === ' ' && autoReadActiveRef.current) {
+              e.preventDefault();
+              setAutoReadPaused((p) => !p);
+              return;
+            }
+            if (autoReadActiveRef.current && (e.key === '+' || e.key === '=' || e.key === 'ArrowUp')) {
+              e.preventDefault();
+              nudgeAutoReadSpeedRef.current(1);
+              return;
+            }
+            if (autoReadActiveRef.current && (e.key === '-' || e.key === '_' || e.key === 'ArrowDown')) {
+              e.preventDefault();
+              nudgeAutoReadSpeedRef.current(-1);
+              return;
+            }
             if (e.key === 'ArrowRight' || e.key === ' ') {
-              const isScroll = isDesktopRef.current
-                ? visualPrefsRef.current.desktopLayout === 'scroll'
-                : visualPrefsRef.current.mobileFlow === 'scrolled';
               if (!isScroll) {
                 e.preventDefault();
                 setSelection(null);
                 handleDirectionalTurnRef.current(1);
               }
             } else if (e.key === 'ArrowLeft') {
-              const isScroll = isDesktopRef.current
-                ? visualPrefsRef.current.desktopLayout === 'scroll'
-                : visualPrefsRef.current.mobileFlow === 'scrolled';
               if (!isScroll) {
                 e.preventDefault();
                 setSelection(null);
                 handleDirectionalTurnRef.current(-1);
               }
             } else if (e.key === 'Escape') {
+              const closedMenu =
+                desktopAaOpenRef.current ||
+                mobileAaOpenRef.current ||
+                mobileChromeOpenRef.current ||
+                mobileDrawerOpenRef.current ||
+                thoughtOpenRefLocal.current ||
+                hasSelectionRef.current;
               setSelection(null);
               setDesktopAaOpen(false);
               setMobileAaOpen(false);
               setMobileChromeOpen(false);
               setThoughtOpen(false);
+              if (!closedMenu && autoReadActiveRef.current) {
+                stopAutoReadRef.current();
+              }
             }
           });
         });
@@ -1429,6 +2625,12 @@ export function WeReadFoliateReader(
           if (typeof detail.fraction === 'number' && Number.isFinite(detail.fraction)) {
             setBookFraction(Math.max(0, Math.min(1, detail.fraction)));
           }
+          const nextPageInfo = readSectionPageInfo(view.renderer);
+          setSectionPage((prev) =>
+            prev?.current === nextPageInfo?.current && prev?.total === nextPageInfo?.total
+              ? prev
+              : nextPageInfo
+          );
           const secIdx = detail.section?.current;
           if (typeof secIdx === 'number' && flatSectionsRef.current[secIdx]) {
             const targetSec = flatSectionsRef.current[secIdx]!;
@@ -1543,6 +2745,7 @@ export function WeReadFoliateReader(
         if (!cancelled) {
           engineInitializedRef.current = true;
           setEngineReady(true);
+          setSectionPage(readSectionPageInfo(view.renderer));
           const initLoc = (
             view as unknown as { lastLocation?: { range?: Range } }
           ).lastLocation;
@@ -1598,10 +2801,28 @@ export function WeReadFoliateReader(
         ? `${activeCard.id}#p-${searchLocate.index}`
         : activeCard.id;
     if (engineCurrentCardIdRef.current !== activeCard.id) {
+      const prevIdx = flatSectionsRef.current.findIndex(
+        (s) => s.card.id === engineCurrentCardIdRef.current
+      );
+      const nextIdx = flatSectionsRef.current.findIndex(
+        (s) => s.card.id === activeCard.id
+      );
       const targetId = activeCard.id;
       engineCurrentCardIdRef.current = targetId;
       pendingGoToCardIdRef.current = targetId;
-      void viewRef.current.goTo(targetHref).finally(() => {
+      const renderer = viewRef.current.renderer;
+      const canAnimateAdjacent =
+        !searchLocate &&
+        prevIdx >= 0 &&
+        nextIdx >= 0 &&
+        Math.abs(nextIdx - prevIdx) === 1 &&
+        Boolean(renderer?.nextSection && renderer?.prevSection);
+      const navPromise = canAnimateAdjacent
+        ? Promise.resolve(
+            nextIdx > prevIdx ? renderer!.nextSection!() : renderer!.prevSection!()
+          )
+        : viewRef.current.goTo(targetHref);
+      void navPromise.finally(() => {
         if (pendingGoToCardIdRef.current === targetId) {
           pendingGoToCardIdRef.current = null;
         }
@@ -1610,6 +2831,407 @@ export function WeReadFoliateReader(
       void viewRef.current.goTo(targetHref);
     }
   }, [engineReady, activeCard.id, searchLocate]);
+
+  // ---- 自动阅读控制与驱动引擎（扫描覆盖 / 整页定时 / 上下匀速滚动） ----
+  const isScrollFlow = isDesktop
+    ? visualPrefs.desktopLayout === 'scroll'
+    : visualPrefs.mobileFlow === 'scrolled';
+
+  const resetAutoReadProgress = useCallback((cancelSweep = true) => {
+    autoPageElapsedRef.current = 0;
+    autoScrollCarryRef.current = 0;
+    autoEndHoldMsRef.current = 0;
+    autoSweepPxRef.current = 0;
+    if (cancelSweep) {
+      viewRef.current?.renderer?.cancelAutoSweep?.();
+    }
+    if (autoProgressBarRef.current) {
+      autoProgressBarRef.current.style.transform = 'scaleX(0)';
+    }
+  }, []);
+
+  const flashAutoSpeedHint = useCallback((label: string) => {
+    setAutoSpeedFlash(label);
+    if (autoSpeedFlashTimerRef.current !== null) {
+      window.clearTimeout(autoSpeedFlashTimerRef.current);
+    }
+    autoSpeedFlashTimerRef.current = window.setTimeout(() => {
+      autoSpeedFlashTimerRef.current = null;
+      setAutoSpeedFlash(null);
+    }, 1100);
+  }, []);
+
+  const stopAutoRead = useCallback(() => {
+    setAutoReadActive(false);
+    setAutoReadPaused(false);
+    setAutoReadWaitingChapter(false);
+    setAutoSpeedFlash(null);
+    if (autoSpeedFlashTimerRef.current !== null) {
+      window.clearTimeout(autoSpeedFlashTimerRef.current);
+      autoSpeedFlashTimerRef.current = null;
+    }
+    resetAutoReadProgress(true);
+  }, [resetAutoReadProgress]);
+  const stopAutoReadRef = useRef(stopAutoRead);
+  stopAutoReadRef.current = stopAutoRead;
+
+  const nudgeAutoReadSpeed = useCallback(
+    (delta: -1 | 1) => {
+      const next = clampAutoReadSpeed(visualPrefsRef.current.autoReadSpeed + delta);
+      if (next === visualPrefsRef.current.autoReadSpeed) return;
+      updateVisualPrefs({ autoReadSpeed: next });
+      const hint =
+        !isScrollFlow && visualPrefsRef.current.autoReadMode === 'paged'
+          ? `速度 ${next} 档 · ${computeAutoPageSeconds(next)}秒/页`
+          : `阅读速度 ${next} / ${AUTO_READ_SPEED_MAX}`;
+      flashAutoSpeedHint(hint);
+    },
+    [flashAutoSpeedHint, isScrollFlow, updateVisualPrefs]
+  );
+  const nudgeAutoReadSpeedRef = useRef(nudgeAutoReadSpeed);
+  nudgeAutoReadSpeedRef.current = nudgeAutoReadSpeed;
+
+  // 自动阅读防息屏（支持浏览器/WebView 原生 Screen Wake Lock API，暂停/退出自动释放）
+  useEffect(() => {
+    if (!autoReadActive || autoReadPaused) return;
+    const nav = typeof navigator !== 'undefined'
+      ? (navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+        })
+      : null;
+    if (!nav?.wakeLock?.request) return;
+    let active = true;
+    let sentinel: { release: () => Promise<void> } | null = null;
+    const acquire = () => {
+      if (!active || document.hidden) return;
+      void nav.wakeLock!
+        .request('screen')
+        .then((s) => {
+          if (!active) {
+            void s.release().catch(() => {});
+            return;
+          }
+          sentinel = s;
+        })
+        .catch(() => {});
+    };
+    acquire();
+    const onVis = () => {
+      if (!document.hidden && !sentinel) acquire();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', onVis);
+      if (sentinel) {
+        const s = sentinel;
+        sentinel = null;
+        void s.release().catch(() => {});
+      }
+    };
+  }, [autoReadActive, autoReadPaused]);
+
+  const startOrToggleAutoRead = useCallback(
+    (closeMenus = false) => {
+      if (closeMenus) {
+        setDesktopAaOpen(false);
+        setMobileAaOpen(false);
+        setMobileChromeOpen(false);
+        setMobileDrawerOpen(false);
+      }
+      if (!autoReadActiveRef.current) {
+        if (audiobookOpen && audiobookSpeaking) {
+          onToggleAudiobook();
+          onShowToast('已暂停朗读，开始自动阅读', 'info');
+        }
+        resetAutoReadProgress(true);
+        setAutoReadWaitingChapter(false);
+        setAutoReadPaused(false);
+        setAutoReadActive(true);
+        return;
+      }
+      setAutoReadPaused((prev) => !prev);
+    },
+    [audiobookOpen, audiobookSpeaking, onToggleAudiobook, onShowToast, resetAutoReadProgress]
+  );
+
+  // 同步暂停态给扫描线（定格时柔光呼吸，恢复时复归稳态），并驱动悬浮岛平滑退场后再卸载
+  const autoDockOpen = autoReadActive && autoReadPaused;
+  useEffect(() => {
+    viewRef.current?.renderer?.setAutoSweepPaused?.(autoDockOpen);
+  }, [autoDockOpen]);
+
+  useEffect(() => {
+    if (autoDockOpen) {
+      setAutoDockMounted(true);
+      return;
+    }
+    if (!autoDockMounted) return;
+    setAutoTrackDragging(false);
+    autoTrackDragActiveRef.current = false;
+    const timer = window.setTimeout(() => {
+      setAutoDockMounted(false);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [autoDockOpen, autoDockMounted]);
+
+  const setAutoSpeedWithPulse = useCallback(
+    (nextSpeed: number) => {
+      const clamped = clampAutoReadSpeed(nextSpeed);
+      if (clamped === visualPrefsRef.current.autoReadSpeed) return;
+      updateVisualPrefs({ autoReadSpeed: clamped });
+      setAutoSpeedPulseTick((n) => n + 1);
+    },
+    [updateVisualPrefs]
+  );
+
+  const updateAutoSpeedFromClientX = useCallback(
+    (clientX: number) => {
+      const el = autoTrackRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const pad = 34;
+      const usable = Math.max(1, rect.width - pad * 2);
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left - pad) / usable));
+      const next = Math.round(
+        AUTO_READ_SPEED_MIN + ratio * (AUTO_READ_SPEED_MAX - AUTO_READ_SPEED_MIN)
+      );
+      setAutoSpeedWithPulse(next);
+    },
+    [setAutoSpeedWithPulse]
+  );
+
+  // 切书时自动停止上一本书的自动阅读
+  useEffect(() => {
+    stopAutoRead();
+  }, [book.id, stopAutoRead]);
+
+  // 组件卸载时清理计时器与扫描层
+  useEffect(() => {
+    return () => {
+      if (autoSpeedFlashTimerRef.current !== null) {
+        window.clearTimeout(autoSpeedFlashTimerRef.current);
+      }
+      viewRef.current?.renderer?.cancelAutoSweep?.();
+    };
+  }, []);
+
+  // 朗读开始发声时自动停止无声自动阅读，避免冲突
+  useEffect(() => {
+    if (audiobookOpen && audiobookSpeaking && autoReadActiveRef.current) {
+      stopAutoRead();
+    }
+  }, [audiobookOpen, audiobookSpeaking, stopAutoRead]);
+
+  // 在线新章加载完成时自动解除等待态并继续
+  useEffect(() => {
+    if (!autoReadWaitingChapter) return;
+    if (webnovelContinuation?.error) {
+      setAutoReadWaitingChapter(false);
+      setAutoReadPaused(true);
+      onShowToast('下一章加载失败，已暂停自动阅读', 'info');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (!autoReadWaitingRef.current) return;
+      if (
+        webnovelPendingChapterIndexRef.current == null &&
+        !webnovelContinuationRef.current?.loading
+      ) {
+        resetAutoReadProgress(true);
+        setAutoReadWaitingChapter(false);
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [activeCard.id, autoReadWaitingChapter, webnovelContinuation?.error, webnovelPendingChapterIndex, resetAutoReadProgress, onShowToast]);
+
+  // 排版/版式/纸张主题变化时重置扫描快照，确保下一帧使用最新字号与配色
+  useEffect(() => {
+    if (autoReadActiveRef.current) {
+      resetAutoReadProgress(true);
+    }
+  }, [
+    isScrollFlow,
+    visualPrefs.autoReadMode,
+    visualPrefs.desktopLayout,
+    visualPrefs.mobileFlow,
+    readerFontSize,
+    readerLineHeight,
+    extendedFont,
+    theme.paperBg,
+    resetAutoReadProgress,
+  ]);
+
+  useEffect(() => {
+    if (!engineReady || !autoReadActive || autoReadPaused || autoReadWaitingChapter) {
+      return;
+    }
+    let rafId = 0;
+    let lastTs = 0;
+    let cancelled = false;
+    autoSweepBusyRef.current = false;
+
+    const advanceToNextChapter = () => {
+      const unloaded = findAdjacentUnloadedChapter(1);
+      if (unloaded !== null) {
+        setAutoReadWaitingChapter(true);
+        onOpenWebnovelChapterRef.current?.(unloaded);
+        return true;
+      }
+      if (!webnovelDirectoryRef.current && webnovelContinuationRef.current?.hasMore) {
+        setAutoReadWaitingChapter(true);
+        webnovelContinuationRef.current.onLoadMore();
+        return true;
+      }
+      return false;
+    };
+
+    const tick = (now: number) => {
+      if (cancelled) return;
+      const blocked =
+        document.hidden ||
+        desktopAaOpenRef.current ||
+        mobileAaOpenRef.current ||
+        mobileChromeOpenRef.current ||
+        mobileDrawerOpenRef.current ||
+        thoughtOpenRefLocal.current ||
+        hasSelectionRef.current ||
+        modalOpenRef.current;
+      if (blocked) {
+        lastTs = 0;
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+      if (lastTs === 0) {
+        lastTs = now;
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+      const dtMs = Math.min(120, Math.max(0, now - lastTs));
+      lastTs = now;
+      const renderer = viewRef.current?.renderer;
+      if (!renderer) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+
+      const speed = visualPrefsRef.current.autoReadSpeed;
+      if (isScrollFlow) {
+        const pxPerSec = computeAutoScrollPxPerSec(speed);
+        autoScrollCarryRef.current += (pxPerSec * dtMs) / 1000;
+        const step = Math.floor(autoScrollCarryRef.current);
+        let atEnd = false;
+        if (step >= 1) {
+          autoScrollCarryRef.current -= step;
+          const res = renderer.autoScrollBy?.(step);
+          atEnd = Boolean(res?.atEnd);
+        } else {
+          atEnd = Boolean(renderer.getScrollState?.().atEnd);
+        }
+
+        if (atEnd) {
+          autoEndHoldMsRef.current += dtMs;
+          if (autoEndHoldMsRef.current >= 500) {
+            autoEndHoldMsRef.current = 0;
+            autoScrollCarryRef.current = 0;
+            if (renderer.hasAdjacentSection?.(1)) {
+              void renderer.nextSection?.();
+            } else if (!advanceToNextChapter()) {
+              stopAutoRead();
+              onShowToast('已自动读完全书', 'info');
+              return;
+            }
+          }
+        } else {
+          autoEndHoldMsRef.current = 0;
+        }
+      } else if (visualPrefsRef.current.autoReadMode === 'sweep' && renderer.startAutoSweep) {
+        // 主流微信读书/番茄小说「扫描线渐进覆盖」：线上露出下一页，线下保持当前页
+        if (autoSweepBusyRef.current) {
+          rafId = requestAnimationFrame(tick);
+          return;
+        }
+        if (!renderer.isAutoSweepActive?.()) {
+          autoSweepBusyRef.current = true;
+          autoSweepPxRef.current = 0;
+          void renderer
+            .startAutoSweep()
+            .then((res) => {
+              if (cancelled) return;
+              if (!res.ready) {
+                if (res.atBookEnd) {
+                  if (!advanceToNextChapter()) {
+                    stopAutoRead();
+                    onShowToast('已自动读完全书', 'info');
+                  }
+                }
+              }
+            })
+            .finally(() => {
+              autoSweepBusyRef.current = false;
+            });
+          rafId = requestAnimationFrame(tick);
+          return;
+        }
+
+        const pxPerSec = computeAutoSweepPxPerSec(speed);
+        autoSweepPxRef.current += (pxPerSec * dtMs) / 1000;
+        const stepRes = renderer.setAutoSweepProgress?.(autoSweepPxRef.current);
+        if (stepRes?.done) {
+          autoSweepBusyRef.current = true;
+          autoSweepPxRef.current = 0;
+          void renderer.commitAutoSweep?.().finally(() => {
+            autoSweepBusyRef.current = false;
+          });
+        }
+      } else {
+        // 备选「整页定时」模式
+        const totalMs = computeAutoPageSeconds(speed) * 1000;
+        autoPageElapsedRef.current = Math.min(
+          totalMs,
+          autoPageElapsedRef.current + dtMs
+        );
+        const frac = totalMs > 0 ? autoPageElapsedRef.current / totalMs : 0;
+        if (autoProgressBarRef.current) {
+          autoProgressBarRef.current.style.transform = `scaleX(${frac.toFixed(4)})`;
+        }
+        if (autoPageElapsedRef.current >= totalMs) {
+          autoPageElapsedRef.current = 0;
+          if (autoProgressBarRef.current) {
+            autoProgressBarRef.current.style.transform = 'scaleX(0)';
+          }
+          const st = renderer.getScrollState?.();
+          if (st?.atEnd && !renderer.hasAdjacentSection?.(1)) {
+            if (!advanceToNextChapter()) {
+              stopAutoRead();
+              onShowToast('已自动读完全书', 'info');
+              return;
+            }
+          } else {
+            handleDirectionalTurnRef.current(1);
+          }
+        }
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [
+    engineReady,
+    autoReadActive,
+    autoReadPaused,
+    autoReadWaitingChapter,
+    isScrollFlow,
+    visualPrefs.autoReadMode,
+    findAdjacentUnloadedChapter,
+    stopAutoRead,
+    onShowToast,
+  ]);
 
   // ---- 读书笔记变化时同步重绘当前可见章节的 SVG 划线 ----
   useEffect(() => {
@@ -1746,6 +3368,21 @@ export function WeReadFoliateReader(
       const isScroll = isDesktop
         ? visualPrefs.desktopLayout === 'scroll'
         : visualPrefs.mobileFlow === 'scrolled';
+      if (e.key === ' ' && autoReadActiveRef.current) {
+        e.preventDefault();
+        setAutoReadPaused((p) => !p);
+        return;
+      }
+      if (autoReadActiveRef.current && (e.key === '+' || e.key === '=' || e.key === 'ArrowUp')) {
+        e.preventDefault();
+        nudgeAutoReadSpeedRef.current(1);
+        return;
+      }
+      if (autoReadActiveRef.current && (e.key === '-' || e.key === '_' || e.key === 'ArrowDown')) {
+        e.preventDefault();
+        nudgeAutoReadSpeedRef.current(-1);
+        return;
+      }
       if ((e.key === 'ArrowRight' || e.key === ' ') && !isScroll) {
         e.preventDefault();
         setSelection(null);
@@ -1755,12 +3392,22 @@ export function WeReadFoliateReader(
         setSelection(null);
         handleDirectionalTurnRef.current(-1);
       } else if (e.key === 'Escape') {
+        const closedMenu =
+          desktopAaOpenRef.current ||
+          mobileAaOpenRef.current ||
+          mobileChromeOpenRef.current ||
+          mobileDrawerOpenRef.current ||
+          thoughtOpenRefLocal.current ||
+          hasSelectionRef.current;
         setSelection(null);
         setDesktopAaOpen(false);
         setMobileAaOpen(false);
         setMobileChromeOpen(false);
         setThoughtOpen(false);
         setMobileDrawerOpen(false);
+        if (!closedMenu && autoReadActiveRef.current) {
+          stopAutoReadRef.current();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1778,9 +3425,14 @@ export function WeReadFoliateReader(
     } catch {
       // ignore
     }
-    viewRef.current?.deselect();
-    setSelection(null);
+    setCopyDoneFlash(true);
     onShowToast('已复制选中文字', 'info');
+    if (copyDoneTimerRef.current) window.clearTimeout(copyDoneTimerRef.current);
+    copyDoneTimerRef.current = window.setTimeout(() => {
+      copyDoneTimerRef.current = null;
+      viewRef.current?.deselect();
+      setSelection(null);
+    }, 185);
   };
 
   const applyHighlightStyleLive = async (
@@ -1887,12 +3539,41 @@ export function WeReadFoliateReader(
           );
         }
       }
+      setThoughtSavedFlash(true);
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 210);
+      });
       viewRef.current?.deselect();
       setThoughtOpen(false);
       setSelection(null);
     } finally {
       setSavingThought(false);
     }
+  };
+
+  const handleThoughtColorPick = (nextColor: HighlightColorKey) => {
+    setHlColor(nextColor);
+    updateVisualPrefs({ defaultHlColor: nextColor });
+    setThoughtDotPulseKey(`${nextColor}-${Date.now()}`);
+  };
+
+  const handleInsertThoughtChip = (token: string) => {
+    setThoughtDraft((prev) => {
+      const sep = prev && !prev.endsWith(' ') && !prev.endsWith('\n') ? ' ' : '';
+      return `${prev}${sep}${token}`;
+    });
+    window.requestAnimationFrame(() => {
+      const el = thoughtTextareaRef.current;
+      if (el) {
+        el.focus();
+        const end = el.value.length;
+        try {
+          el.setSelectionRange(end, end);
+        } catch {
+          // ignore selection range issues on older webviews
+        }
+      }
+    });
   };
 
   const cycleDesktopLayout = () => {
@@ -1922,996 +3603,719 @@ export function WeReadFoliateReader(
   );
   const showSpreadSpine =
     isDesktop && visualPrefs.desktopLayout === 'spread' && paperCardWidth >= 880;
+  const mobileFullBleedPaged = !isDesktop && !isScrollFlow;
+  const mobileHeaderRightText =
+    !isScrollFlow && sectionPage && sectionPage.total > 1
+      ? `${sectionPage.current}/${sectionPage.total} · ${clockText}`
+      : clockText;
+
+  // 同步手机端整页翻页快照所需的页眉/页脚文本（仅轻量属性，不触发重新排版）
+  useEffect(() => {
+    const renderer = viewRef.current?.renderer;
+    if (!engineReady || !renderer) return;
+    const setAttr = (name: string, value: string) => {
+      if (renderer.getAttribute(name) !== value) {
+        renderer.setAttribute(name, value);
+      }
+    };
+    if (mobileFullBleedPaged) {
+      setAttr('page-head', activeChapter.chapterTitle);
+      setAttr('page-head-right', mobileHeaderRightText);
+      setAttr('page-head-bm', isBookmarked ? '1' : '');
+      setAttr('page-foot-left', `第 ${activeGlobalIndex + 1} / ${flatSections.length} 节`);
+      setAttr('page-foot-right', `${displayPct}%`);
+      setAttr('page-chrome-ink', theme.inkSubtle);
+    } else {
+      setAttr('page-head', '');
+      setAttr('page-head-right', '');
+      setAttr('page-head-bm', '');
+      setAttr('page-foot-left', '');
+      setAttr('page-foot-right', '');
+    }
+  }, [
+    engineReady,
+    mobileFullBleedPaged,
+    activeChapter.chapterTitle,
+    mobileHeaderRightText,
+    isBookmarked,
+    activeGlobalIndex,
+    flatSections.length,
+    displayPct,
+    theme.inkSubtle,
+  ]);
 
   const bookmarkedSections = useMemo(
     () => flatSections.filter((s) => bookmarkedCardIds.has(s.card.id)),
     [flatSections, bookmarkedCardIds]
   );
 
-  // ---- 共享：排版与护眼设置面板（复用 V3 浅色磨砂玻璃控件，桌面悬浮卡 & 手机底抽屉共用） ----
-  const renderAaControls = (onClose: () => void, showHandle = false) => {
-    const brightPct = ((visualPrefs.brightness - 45) / 55) * 100;
-    const fontPct = ((Math.max(16, Math.min(28, readerFontSize)) - 16) / 12) * 100;
-    const warmPct = visualPrefs.warmth;
-    return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      {showHandle ? (
-        <div
-          style={{
-            width: 36,
-            height: 4,
-            borderRadius: 999,
-            background: glass.ink,
-            opacity: 0.22,
-            margin: '-2px auto 2px',
-          }}
-        />
-      ) : null}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <div>
-          <div style={{ fontSize: 14.5, fontWeight: 700, color: glass.ink }}>
-            排版与磨砂护眼纸张
-          </div>
-          <div style={{ fontSize: 12, lineHeight: 1.4, color: glass.muted, marginTop: 2 }}>
-            实时调节亮度、暖光色温、排版与纸张质感
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="关闭排版面板"
-          style={{
-            width: 44,
-            height: 44,
-            borderRadius: 999,
-            border: `1px solid ${appPalette.hairline}`,
-            background: glass.cardBg,
-            color: glass.ink,
-            cursor: 'pointer',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-          }}
-        >
-          <IconClose size={16} />
-        </button>
-      </div>
-
-      {/* 磨砂滑块组合卡：亮度 + 暖光色温 */}
-      <div
-        style={{
-          borderRadius: 16,
-          background: glass.cardBg,
-          border: `1px solid ${glass.border}`,
-          padding: '11px 12px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 10,
-        }}
-      >
-        {/* 亮度 */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span style={{ width: 34, flexShrink: 0, whiteSpace: 'nowrap', fontSize: 12, fontWeight: 600, color: glass.ink2 }}>
-            亮度
-          </span>
-          <span style={{ color: glass.muted, display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
-            <IconSun size={15} />
-          </span>
-          <input
-            className="lt-frosted-slider"
-            type="range"
-            min={45}
-            max={100}
-            value={visualPrefs.brightness}
-            aria-label="阅读亮度"
-            onChange={(e) => updateVisualPrefs({ brightness: Number(e.target.value) })}
-            style={
-              {
-                flex: 1,
-                minWidth: 0,
-                width: '100%',
-                background: `linear-gradient(90deg, ${glass.accent} ${brightPct}%, ${glass.track} ${brightPct}%)`,
-                '--lt-thumb-color': glass.accent,
-              } as React.CSSProperties
-            }
-          />
-          <span
-            style={{
-              width: 40,
-              flexShrink: 0,
-              whiteSpace: 'nowrap',
-              fontSize: 12,
-              fontWeight: 700,
-              fontVariantNumeric: 'tabular-nums',
-              color: glass.ink,
-              textAlign: 'right',
-            }}
-          >
-            {visualPrefs.brightness}%
-          </span>
-        </div>
-
-        <div style={{ height: 1, background: glass.border }} />
-
-        {/* 护眼色温暖光 */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span style={{ width: 34, flexShrink: 0, whiteSpace: 'nowrap', fontSize: 12, fontWeight: 600, color: glass.ink2 }}>
-            色温
-          </span>
-          <span
-            style={{
-              width: 15,
-              height: 15,
-              borderRadius: 8,
-              background: 'linear-gradient(135deg, #F6FAFF 0%, #FFB76B 100%)',
-              border: `1px solid ${glass.border}`,
-              flexShrink: 0,
-            }}
-          />
-          <input
-            className="lt-frosted-slider"
-            type="range"
-            min={0}
-            max={100}
-            value={visualPrefs.warmth}
-            aria-label="暖黄护眼色温"
-            onChange={(e) => updateVisualPrefs({ warmth: Number(e.target.value) })}
-            style={
-              {
-                flex: 1,
-                minWidth: 0,
-                width: '100%',
-                background: `linear-gradient(90deg, ${glass.amber} ${warmPct}%, ${glass.track} ${warmPct}%)`,
-                '--lt-thumb-color': glass.amber,
-              } as React.CSSProperties
-            }
-          />
-          <span
-            style={{
-              width: 40,
-              flexShrink: 0,
-              whiteSpace: 'nowrap',
-              fontSize: 12,
-              fontWeight: 700,
-              fontVariantNumeric: 'tabular-nums',
-              color: visualPrefs.warmth > 0 ? glass.amber : glass.muted,
-              textAlign: 'right',
-            }}
-          >
-            {visualPrefs.warmth === 0 ? '自然' : `${visualPrefs.warmth}%`}
-          </span>
-        </div>
-      </div>
-
-      {/* 字号 */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span style={{ width: 34, flexShrink: 0, whiteSpace: 'nowrap', fontSize: 12, fontWeight: 600, color: glass.muted }}>
-          字号
-        </span>
-        <button
-          type="button"
-          onClick={() => onSetFontSize(Math.max(16, readerFontSize - 1))}
-          style={{
-            minWidth: 44,
-            minHeight: 44,
-            flexShrink: 0,
-            borderRadius: 10,
-            border: `1px solid ${appPalette.hairline}`,
-            background: glass.cardBg,
-            color: glass.ink,
-            fontSize: 12,
-            fontWeight: 700,
-            cursor: 'pointer',
-          }}
-        >
-          A-
-        </button>
-        <input
-          className="lt-frosted-slider"
-          type="range"
-          min={16}
-          max={28}
-          value={Math.max(16, Math.min(28, readerFontSize))}
-          aria-label="正文字号"
-          onChange={(e) => onSetFontSize(Number(e.target.value))}
-          style={
-            {
-              flex: 1,
-              minWidth: 0,
-              width: '100%',
-              background: `linear-gradient(90deg, ${glass.accent} ${fontPct}%, ${glass.track} ${fontPct}%)`,
-              '--lt-thumb-color': glass.accent,
-            } as React.CSSProperties
-          }
-        />
-        <button
-          type="button"
-          onClick={() => onSetFontSize(Math.min(28, readerFontSize + 1))}
-          style={{
-            minWidth: 44,
-            minHeight: 44,
-            flexShrink: 0,
-            borderRadius: 10,
-            border: `1px solid ${appPalette.hairline}`,
-            background: glass.cardBg,
-            color: glass.ink,
-            fontSize: 12,
-            fontWeight: 700,
-            cursor: 'pointer',
-          }}
-        >
-          A+
-        </button>
-        <span
-          style={{
-            width: 28,
-            flexShrink: 0,
-            whiteSpace: 'nowrap',
-            fontSize: 12,
-            fontWeight: 700,
-            fontVariantNumeric: 'tabular-nums',
-            color: glass.ink,
-            textAlign: 'right',
-          }}
-        >
-          {readerFontSize}
-        </span>
-      </div>
-
-      {/* 行距 + 缩进（晶白磨砂分段槽） */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span style={{ width: 34, fontSize: 12, fontWeight: 600, color: glass.muted }}>
-          行距
-        </span>
-        <div
-          style={{
-            flex: 1,
-            display: 'grid',
-            gridTemplateColumns: 'repeat(4, 1fr)',
-            gap: 4,
-            padding: 3,
-            borderRadius: 12,
-            background: glass.recessedBg,
-            border: `1px solid ${glass.border}`,
-          }}
-        >
-          {(
-            [
-              { key: 'compact', label: '紧凑' },
-              { key: 'standard', label: '适中' },
-              { key: 'relaxed', label: '宽松' },
-            ] as const
-          ).map((opt) => {
-            const active = readerLineHeight === opt.key;
-            return (
-              <button
-                key={opt.key}
-                type="button"
-                onClick={() => onSetLineHeight(opt.key)}
-                style={{
-                  height: 30,
-                  borderRadius: 9,
-                  border: 'none',
-                  background: active ? glass.segActiveBg : 'transparent',
-                  boxShadow: active ? glass.segActiveShadow : 'none',
-                  color: active ? glass.segActiveInk : glass.muted,
-                  fontSize: 12,
-                  fontWeight: active ? 700 : 500,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => updateVisualPrefs({ indent: !visualPrefs.indent })}
-            style={{
-              height: 30,
-              borderRadius: 9,
-              border: visualPrefs.indent ? `1px solid ${glass.accentBorder}` : 'none',
-              background: visualPrefs.indent ? glass.accentSoft : 'transparent',
-              color: visualPrefs.indent ? glass.accentBright : glass.muted,
-              fontSize: 12,
-              fontWeight: visualPrefs.indent ? 700 : 500,
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            缩进
-          </button>
-        </div>
-      </div>
-
-      {/* 字体（晶白磨砂分段槽） */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span style={{ width: 34, fontSize: 12, fontWeight: 600, color: glass.muted }}>
-          字体
-        </span>
-        <div
-          style={{
-            flex: 1,
-            display: 'grid',
-            gridTemplateColumns: 'repeat(3, 1fr)',
-            gap: 4,
-            padding: 3,
-            borderRadius: 12,
-            background: glass.recessedBg,
-            border: `1px solid ${glass.border}`,
-          }}
-        >
-          {(
-            [
-              { key: 'sans', label: '系统黑体' },
-              { key: 'serif', label: '书韵宋体' },
-              { key: 'kai', label: '温润楷体' },
-            ] as const
-          ).map((opt) => {
-            const active = extendedFont === opt.key;
-            return (
-              <button
-                key={opt.key}
-                type="button"
-                onClick={() => handleSelectFont(opt.key)}
-                style={{
-                  height: 30,
-                  borderRadius: 9,
-                  border: 'none',
-                  background: active ? glass.segActiveBg : 'transparent',
-                  boxShadow: active ? glass.segActiveShadow : 'none',
-                  color: active ? glass.segActiveInk : glass.muted,
-                  fontSize: 12,
-                  fontWeight: active ? 700 : 500,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* 版式（晶白磨砂分段槽） */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span style={{ width: 34, fontSize: 12, fontWeight: 600, color: glass.muted }}>
-          版式
-        </span>
-        <div
-          style={{
-            flex: 1,
-            display: 'grid',
-            gridTemplateColumns: isDesktop ? 'repeat(3, 1fr)' : 'repeat(2, 1fr)',
-            gap: 4,
-            padding: 3,
-            borderRadius: 12,
-            background: glass.recessedBg,
-            border: `1px solid ${glass.border}`,
-          }}
-        >
-          {isDesktop ? (
-            (
-              [
-                { key: 'spread', label: '双栏纸书' },
-                { key: 'single', label: '单栏纸卡' },
-                { key: 'scroll', label: '上下滚动' },
-              ] as const
-            ).map((opt) => {
-              const active = visualPrefs.desktopLayout === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  onClick={() => updateVisualPrefs({ desktopLayout: opt.key })}
-                  style={{
-                    height: 30,
-                    borderRadius: 9,
-                    border: 'none',
-                    background: active ? glass.segActiveBg : 'transparent',
-                    boxShadow: active ? glass.segActiveShadow : 'none',
-                    color: active ? glass.segActiveInk : glass.muted,
-                    fontSize: 12,
-                    fontWeight: active ? 700 : 500,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {opt.label}
-                </button>
-              );
-            })
-          ) : (
-            (
-              [
-                { key: 'paginated', label: '左右翻页' },
-                { key: 'scrolled', label: '上下滚动' },
-              ] as const
-            ).map((opt) => {
-              const active = visualPrefs.mobileFlow === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  onClick={() =>
-                    updateVisualPrefs({ mobileFlow: opt.key as MobileReaderFlow })
-                  }
-                  style={{
-                    height: 30,
-                    borderRadius: 9,
-                    border: 'none',
-                    background: active ? glass.segActiveBg : 'transparent',
-                    boxShadow: active ? glass.segActiveShadow : 'none',
-                    color: active ? glass.segActiveInk : glass.muted,
-                    fontSize: 12,
-                    fontWeight: active ? 700 : 500,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {opt.label}
-                </button>
-              );
-            })
-          )}
-        </div>
-      </div>
-
-      {/* 纸张主题工作室（10 套出版级主题 + 纸张肌理 + 自定义调色） */}
-      <div
-        style={{
-          marginTop: 2,
-          paddingTop: 12,
-          borderTop: `1px solid ${glass.border}`,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 10,
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 8,
-          }}
-        >
-          <span style={{ fontSize: 12.5, fontWeight: 700, color: glass.ink }}>
-            纸张与质感
-          </span>
-          {(() => {
-            const texIdx = Math.max(
-              0,
-              PAPER_TEXTURE_OPTIONS.findIndex(
-                (opt) => opt.key === visualPrefs.paperTexture
-              )
-            );
-            return (
-              <div
-                style={{
-                  position: 'relative',
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(3, 1fr)',
-                  width: 196,
-                  background: glass.recessedBg,
-                  border: `1px solid ${glass.border}`,
-                  borderRadius: 999,
-                  padding: 2,
-                }}
-              >
-                {/* 丝滑滑动晶白胶囊滑块 */}
-                <div
-                  aria-hidden="true"
-                  style={{
-                    position: 'absolute',
-                    top: 2,
-                    bottom: 2,
-                    left: 2,
-                    width: 'calc((100% - 4px) / 3)',
-                    borderRadius: 999,
-                    background: glass.segActiveBg,
-                    boxShadow: glass.segActiveShadow,
-                    transform: `translateX(${texIdx * 100}%)`,
-                    transition: 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)',
-                    pointerEvents: 'none',
-                  }}
-                />
-                {PAPER_TEXTURE_OPTIONS.map((opt) => {
-                  const active = visualPrefs.paperTexture === opt.key;
-                  return (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      onClick={() =>
-                        updateVisualPrefs({
-                          paperTexture: opt.key as PaperTexturePreset,
-                        })
-                      }
-                      style={{
-                        position: 'relative',
-                        zIndex: 1,
-                        border: 'none',
-                        borderRadius: 999,
-                        padding: '5px 4px',
-                        fontSize: 12,
-                        fontWeight: active ? 700 : 500,
-                        background: 'transparent',
-                        color: active ? glass.segActiveInk : glass.muted,
-                        transition: 'color 0.2s ease',
-                        cursor: 'pointer',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            );
-          })()}
-        </div>
-
-        {/* 10 套出版级微缩书页主题卡 + 自定义主题卡（单行顺滑横向滚动） */}
-        <div
-          className="lt-wr-theme-rail"
-          onWheel={(e) => {
-            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-              e.currentTarget.scrollLeft += e.deltaY;
-            }
-          }}
-        >
-          {WEREAD_PRESET_THEME_LIST.map((key) => {
-            const t = WEREAD_THEMES[key];
-            const active = activeThemeKey === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                className="lt-wr-theme-card"
-                onClick={() => handleSelectPaperTheme(key)}
-                style={{
-                  borderRadius: 11,
-                  background: t.swatchBg,
-                  color: t.swatchFg,
-                  border: active
-                    ? `2px solid ${theme.accent}`
-                    : `1px solid ${t.isDark ? 'rgba(255,255,255,0.14)' : 'rgba(34,37,42,0.12)'}`,
-                  boxShadow: active
-                    ? `0 0 0 2px ${theme.accentSoft}, 0 3px 8px rgba(0,0,0,0.08)`
-                    : '0 1px 2px rgba(0,0,0,0.04)',
-                }}
-              >
-                {active ? (
-                  <span
-                    style={{
-                      position: 'absolute',
-                      top: 4,
-                      right: 4,
-                      width: 14,
-                      height: 14,
-                      borderRadius: 7,
-                      background: theme.accent,
-                      color: '#FFFFFF',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                  >
-                    <IconCheck size={9} strokeWidth={2.7} />
-                  </span>
-                ) : null}
-                {/* 微缩书页排印预览 */}
-                <div
-                  style={{
-                    width: '100%',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    gap: 3,
-                    padding: '1px 2px',
-                  }}
-                >
-                  <span
-                    style={{
-                      fontSize: 13.5,
-                      fontWeight: 700,
-                      lineHeight: 1.15,
-                      fontFamily: READER_FONT_STACKS.serif,
-                      color: t.swatchFg,
-                    }}
-                  >
-                    永
-                  </span>
-                  <div
-                    style={{
-                      width: '72%',
-                      height: 2,
-                      borderRadius: 1,
-                      background: t.swatchFg,
-                      opacity: 0.26,
-                    }}
-                  />
-                  <div
-                    style={{
-                      width: '50%',
-                      height: 2,
-                      borderRadius: 1,
-                      background: t.swatchFg,
-                      opacity: 0.16,
-                    }}
-                  />
-                </div>
-                <span
-                  style={{
-                    fontSize: 12,
-                    fontWeight: active ? 700 : 500,
-                    color: t.swatchFg,
-                    opacity: active ? 1 : 0.85,
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {t.label}
-                </span>
-              </button>
-            );
-          })}
-
-          {/* 自定义调色主题卡 */}
-          {(() => {
-            const customActive = activeThemeKey === 'custom';
-            const cBg = visualPrefs.customColors.paperBg;
-            const cInk = visualPrefs.customColors.ink;
-            return (
-              <button
-                type="button"
-                className="lt-wr-theme-card"
-                onClick={() => handleSelectPaperTheme('custom')}
-                style={{
-                  borderRadius: 11,
-                  background: cBg,
-                  color: cInk,
-                  border: customActive
-                    ? `2px solid ${theme.accent}`
-                    : `1px dashed ${theme.inkMuted}`,
-                  boxShadow: customActive
-                    ? `0 0 0 2px ${theme.accentSoft}, 0 3px 8px rgba(0,0,0,0.08)`
-                    : 'none',
-                }}
-              >
-                {customActive ? (
-                  <span
-                    style={{
-                      position: 'absolute',
-                      top: 4,
-                      right: 4,
-                      width: 14,
-                      height: 14,
-                      borderRadius: 7,
-                      background: theme.accent,
-                      color: '#FFFFFF',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                  >
-                    <IconCheck size={9} strokeWidth={2.7} />
-                  </span>
-                ) : null}
-                <div
-                  style={{
-                    width: '100%',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    gap: 3,
-                    padding: '1px 2px',
-                  }}
-                >
-                  <span
-                    style={{
-                      fontSize: 13.5,
-                      fontWeight: 700,
-                      lineHeight: 1.15,
-                      fontFamily: READER_FONT_STACKS.serif,
-                      color: cInk,
-                    }}
-                  >
-                    调
-                  </span>
-                  <div
-                    style={{
-                      width: '72%',
-                      height: 3,
-                      borderRadius: 2,
-                      background:
-                        'linear-gradient(90deg, #E8963B 0%, #46B284 50%, #5E9CE8 100%)',
-                      opacity: 0.85,
-                    }}
-                  />
-                </div>
-                <span
-                  style={{
-                    fontSize: 12,
-                    fontWeight: customActive ? 700 : 500,
-                    color: cInk,
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  自定义
-                </span>
-              </button>
-            );
-          })()}
-        </div>
-
-        {/* 选中自定义主题时展开专属调色面板 */}
-        {activeThemeKey === 'custom' ? (() => {
-          const ratio = computeContrastRatio(
-            visualPrefs.customColors.paperBg,
-            visualPrefs.customColors.ink
-          );
-          const ratioLabel = ratio >= 7 ? '极佳' : ratio >= 4.5 ? '舒适' : '偏低';
-          return (
-            <div
-              style={{
-                padding: '9px 11px',
-                borderRadius: 11,
-                background: glass.cardBg,
-                border: `1px solid ${appPalette.hairline}`,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 10,
-                flexWrap: 'wrap',
-              }}
-            >
-              <label
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  fontSize: 12,
-                  color: glass.ink,
-                  cursor: 'pointer',
-                }}
-              >
-                <span>纸色</span>
-                <input
-                  type="color"
-                  value={visualPrefs.customColors.paperBg}
-                  onChange={(e) =>
-                    updateVisualPrefs({
-                      customColors: {
-                        ...visualPrefs.customColors,
-                        paperBg: e.target.value,
-                      },
-                    })
-                  }
-                  style={{
-                    width: 24,
-                    height: 24,
-                    border: 'none',
-                    background: 'transparent',
-                    cursor: 'pointer',
-                    padding: 0,
-                  }}
-                />
-              </label>
-
-              <label
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  fontSize: 12,
-                  color: glass.ink,
-                  cursor: 'pointer',
-                }}
-              >
-                <span>墨色</span>
-                <input
-                  type="color"
-                  value={visualPrefs.customColors.ink}
-                  onChange={(e) =>
-                    updateVisualPrefs({
-                      customColors: {
-                        ...visualPrefs.customColors,
-                        ink: e.target.value,
-                      },
-                    })
-                  }
-                  style={{
-                    width: 24,
-                    height: 24,
-                    border: 'none',
-                    background: 'transparent',
-                    cursor: 'pointer',
-                    padding: 0,
-                  }}
-                />
-              </label>
-
-              <span
-                style={{
-                  fontSize: 12,
-                  fontWeight: 600,
-                  padding: '3px 9px',
-                  borderRadius: 999,
-                  background: ratio >= 4.5 ? glass.accentSoft : 'rgba(209,75,63,0.14)',
-                  color: ratio >= 4.5 ? glass.accentBright : theme.danger,
-                }}
-              >
-                对比度 {ratio.toFixed(1)} · {ratioLabel}
-              </span>
-            </div>
-          );
-        })() : null}
-      </div>
-    </div>
-    );
-  };
-
-  // ---- 共享：侧边栏/手机抽屉内容（目录 / 笔记 / 书签 / 本节） ----
+  // ---- 共享：方案 A 轻雾悬浮书架抽屉（目录 / 笔记 / 书签 / 本节） ----
   const tocEntries = useMemo(
     () => buildWebnovelTocEntries(book.chapters, webnovelDirectory ?? null),
     [book.chapters, webnovelDirectory]
   );
   const pendingChapterBusy = Boolean(webnovelPendingChapterIndex) || Boolean(webnovelContinuation?.loading);
 
+  // 手机悬浮抽屉平滑退场后再卸载（200ms 弹性滑出 + 遮罩淡出）
+  useEffect(() => {
+    if (mobileDrawerOpen) {
+      setMobileDrawerMounted(true);
+      setDrawerOpenSeq((n) => n + 1);
+      return;
+    }
+    if (!mobileDrawerMounted) return;
+    const timer = window.setTimeout(() => {
+      setMobileDrawerMounted(false);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [mobileDrawerOpen, mobileDrawerMounted]);
+
+  useEffect(() => {
+    if (desktopSidebarOpen) {
+      setDrawerOpenSeq((n) => n + 1);
+    }
+  }, [desktopSidebarOpen]);
+
+  // 自动展开当前所在的多节章节
+  useEffect(() => {
+    if (activeChapter.cards.length > 1) {
+      setTocExpandedChapters((prev) =>
+        prev[activeChapter.chapterId] ? prev : { ...prev, [activeChapter.chapterId]: true }
+      );
+    }
+  }, [activeChapter.chapterId, activeChapter.cards.length]);
+
+  // 抽屉打开时自动把当前正在读的章节平滑滚动到可视区中段
+  useEffect(() => {
+    const isOpen = isDesktop ? desktopSidebarOpen : mobileDrawerOpen;
+    if (!isOpen || panelTab !== 'toc') return;
+    const timer = window.setTimeout(() => {
+      const activeEl = tocScrollRef.current?.querySelector?.('[data-toc-active="1"]') as
+        | HTMLElement
+        | null;
+      activeEl?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    }, 140);
+    return () => window.clearTimeout(timer);
+  }, [isDesktop, desktopSidebarOpen, mobileDrawerOpen, panelTab]);
+
+  // 搜索框展开后自动聚焦
+  useEffect(() => {
+    if (!tocSearchOpen) return;
+    const timer = window.setTimeout(() => {
+      tocSearchInputRef.current?.focus();
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [tocSearchOpen]);
+
+  const PANEL_TAB_ORDER = ['toc', 'notes', 'bookmarks', 'tools'] as const;
+  const handleSwitchPanelTab = (next: 'toc' | 'notes' | 'bookmarks' | 'tools') => {
+    if (next === panelTab) return;
+    const prevIdx = PANEL_TAB_ORDER.indexOf(panelTab);
+    const nextIdx = PANEL_TAB_ORDER.indexOf(next);
+    setPanelTabDir(nextIdx > prevIdx ? 'right' : 'left');
+    setPanelTabSeq((n) => n + 1);
+    setPanelTab(next);
+  };
+
+  const handleLocateCurrentChapter = () => {
+    if (tocSearchQuery) setTocSearchQuery('');
+    if (tocSearchOpen) setTocSearchOpen(false);
+    if (activeChapter.cards.length > 1) {
+      setTocExpandedChapters((prev) => ({ ...prev, [activeChapter.chapterId]: true }));
+    }
+    setTocLocateFlashSeq((n) => n + 1);
+    window.setTimeout(() => {
+      const activeEl = tocScrollRef.current?.querySelector?.('[data-toc-active="1"]') as
+        | HTMLElement
+        | null;
+      activeEl?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    }, 60);
+  };
+
+  const resolveSingleChapterTitle = (chapterTitle: string, cardTitle: string) => {
+    const ch = chapterTitle.trim();
+    const cd = cardTitle.trim();
+    if (!ch) return cd;
+    if (!cd) return ch;
+    if (ch === cd) return ch;
+    if (/^第\s*1\s*(?:\/\s*1\s*)?节$/.test(cd)) return ch;
+    if (cd.startsWith(ch)) {
+      const tail = cd.slice(ch.length).replace(/^[\s·:：\-—]+/, '').trim();
+      if (!tail || /^第\s*1\s*(?:\/\s*1\s*)?节$/.test(tail)) return ch;
+      return cd;
+    }
+    if (ch.includes(cd)) return ch;
+    return ch;
+  };
+
+  const resolveSubSectionTitle = (
+    chapterTitle: string,
+    cardTitle: string,
+    idx: number,
+    total: number
+  ) => {
+    const ch = chapterTitle.trim();
+    let cd = cardTitle.trim();
+    if (ch && cd.startsWith(ch)) {
+      const stripped = cd.slice(ch.length).replace(/^[\s·:：\-—]+/, '').trim();
+      if (stripped) cd = stripped;
+    }
+    return cd || `第 ${idx + 1} / ${total} 节`;
+  };
+
+  const drawerRim = theme.isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(46, 38, 30, 0.09)';
+  const drawerDivider = theme.isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(46, 38, 30, 0.075)';
+  const drawerSubtleBg = theme.isDark ? 'rgba(255, 255, 255, 0.068)' : 'rgba(46, 38, 30, 0.055)';
+  const drawerCardBg = theme.isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(46, 38, 30, 0.032)';
+  const drawerHoverBg = theme.isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(46, 38, 30, 0.048)';
+  const drawerThumbBg = theme.isDark ? 'rgba(255, 255, 255, 0.14)' : '#FFFFFF';
+  const drawerAccentInk = theme.isDark ? '#5CE0AE' : glass.accent;
+  const drawerSurfaceCss: React.CSSProperties = theme.isDark
+    ? {
+        backgroundColor: 'rgba(24, 27, 33, 0.975)',
+        backdropFilter: 'blur(28px) saturate(165%)',
+        WebkitBackdropFilter: 'blur(28px) saturate(165%)',
+        boxShadow:
+          '0 22px 52px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.09)',
+      }
+    : {
+        backgroundColor: 'rgba(252, 249, 243, 0.975)',
+        backdropFilter: 'blur(28px) saturate(165%)',
+        WebkitBackdropFilter: 'blur(28px) saturate(165%)',
+        boxShadow:
+          '0 20px 48px rgba(34, 24, 14, 0.16), 0 2px 10px rgba(34, 24, 14, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.94)',
+      };
+
   const renderSidebarBody = (closeOnSelect: boolean) => {
     if (panelTab === 'toc') {
+      const normalizedQuery = tocSearchQuery.trim().toLowerCase();
+      const filteredEntries = normalizedQuery
+        ? tocEntries.filter((entry) => {
+            if (entry.kind === 'pending') {
+              return entry.title.toLowerCase().includes(normalizedQuery);
+            }
+            const ch = entry.chapter;
+            return (
+              ch.chapterTitle.toLowerCase().includes(normalizedQuery) ||
+              ch.cards.some((c) => c.title.toLowerCase().includes(normalizedQuery))
+            );
+          })
+        : tocEntries;
+      const orderedEntries = tocReversed ? [...filteredEntries].reverse() : filteredEntries;
+
+      const navigateToCard = (cardId: string) => {
+        const sec = flatSections.find((s) => s.card.id === cardId);
+        if (sec) {
+          const targetId = sec.card.id;
+          engineCurrentCardIdRef.current = targetId;
+          pendingGoToCardIdRef.current = targetId;
+          void viewRef.current?.goTo(targetId).finally(() => {
+            if (pendingGoToCardIdRef.current === targetId) {
+              pendingGoToCardIdRef.current = null;
+            }
+          });
+          onNavigateSection(sec);
+        }
+        if (closeOnSelect) setMobileDrawerOpen(false);
+      };
+
       return (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <div style={{ display: 'flex', flexDirection: 'column' }}>
+          {/* 可折叠章节快速筛选输入（平滑 grid-template-rows 展开） */}
+          <div className={`lt-drawer-search-wrap${tocSearchOpen ? ' open' : ''}`}>
+            <div className="lt-drawer-search-inner">
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  height: 36,
+                  padding: '0 10px',
+                  borderRadius: 12,
+                  background: drawerSubtleBg,
+                  border: `1px solid ${drawerRim}`,
+                }}
+              >
+                <IconSearch size={14} style={{ color: glass.muted }} />
+                <input
+                  ref={tocSearchInputRef}
+                  type="text"
+                  value={tocSearchQuery}
+                  onChange={(e) => setTocSearchQuery(e.target.value)}
+                  placeholder="快速筛章节名…"
+                  aria-label="输入关键词筛选章节"
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    border: 'none',
+                    background: 'transparent',
+                    color: glass.ink,
+                    fontSize: 12.5,
+                    outline: 'none',
+                  }}
+                />
+                {tocSearchQuery ? (
+                  <button
+                    type="button"
+                    aria-label="清空章节筛选"
+                    onClick={() => setTocSearchQuery('')}
+                    style={{
+                      width: 24,
+                      height: 24,
+                      borderRadius: 12,
+                      border: 'none',
+                      background: 'transparent',
+                      color: glass.muted,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <IconClose size={12} />
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+
           {webnovelDirectory ? (
             <div
               style={{
                 fontSize: 12,
                 color: glass.muted,
-                padding: '2px 8px 8px',
+                padding: '2px 10px 8px',
                 display: 'flex',
                 justifyContent: 'space-between',
                 gap: 8,
+                fontVariantNumeric: 'tabular-nums',
               }}
             >
               <span>共 {webnovelDirectory.totalChapters} 章</span>
               <span>
-                已缓存 {webnovelContinuation?.loadedChapters ?? book.chapters.length} 章 · 点任意章节实时加载
+                已缓存 {webnovelContinuation?.loadedChapters ?? book.chapters.length} 章 · 点即加载
               </span>
             </div>
           ) : null}
-          {tocEntries.map((entry) => {
-            if (entry.kind === 'pending') {
-              const isOpening = webnovelPendingChapterIndex === entry.index;
-              return (
-                <button
-                  key={`pending-ch-${entry.index}`}
-                  type="button"
-                  disabled={pendingChapterBusy || !onOpenWebnovelChapter}
-                  onClick={() => {
-                    onOpenWebnovelChapter?.(entry.index);
-                    if (closeOnSelect) setMobileDrawerOpen(false);
-                  }}
-                  title="点击实时加载这一章"
-                  style={{
-                    width: '100%',
-                    minHeight: 44,
-                    border: 'none',
-                    textAlign: 'left',
-                    padding: '9px 10px',
-                    borderRadius: 9,
-                    background: 'transparent',
-                    color: glass.muted,
-                    fontWeight: 500,
-                    fontSize: 13,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    cursor: pendingChapterBusy ? 'wait' : 'pointer',
-                    opacity: isOpening ? 0.6 : 0.82,
-                  }}
-                >
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {entry.title}
-                  </span>
-                  <span style={{ flexShrink: 0, fontSize: 12, whiteSpace: 'nowrap' }}>
-                    {isOpening ? '加载中…' : '在线'}
-                  </span>
-                </button>
-              );
-            }
-            const chapter = entry.chapter;
-            return (
-              <div key={chapter.chapterId} style={{ marginBottom: 6 }}>
-                <div
-                  style={{
-                    fontSize: 12,
-                    fontWeight: 700,
-                    color: glass.muted,
-                    padding: '6px 8px 4px',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                  }}
-                >
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {chapter.chapterTitle}
-                  </span>
-                  <span style={{ flexShrink: 0, marginLeft: 8, opacity: 0.7 }}>
-                    {chapter.readCardsCount}/{chapter.totalCount}
-                  </span>
-                </div>
-                {chapter.cards.map((card) => {
-                  const isCur = card.id === activeCard.id;
-                  const isBm = bookmarkedCardIds.has(card.id);
-                  const isDone = completedCardIds.has(card.id);
-                  const sec = flatSections.find((s) => s.card.id === card.id);
+
+          {orderedEntries.length === 0 ? (
+            <div
+              style={{
+                textAlign: 'center',
+                padding: '40px 14px',
+                fontSize: 13,
+                color: glass.muted,
+              }}
+            >
+              没有找到包含「{tocSearchQuery.trim()}」的章节
+            </div>
+          ) : (
+            <div
+              key={`toc-order-${tocOrderSeq}`}
+              className={tocOrderSeq > 0 ? 'lt-toc-list-settle' : undefined}
+              style={{ display: 'flex', flexDirection: 'column', gap: 3 }}
+            >
+              {orderedEntries.map((entry) => {
+                if (entry.kind === 'pending') {
+                  const isOpening = webnovelPendingChapterIndex === entry.index;
                   return (
                     <button
-                      key={card.id}
+                      key={`pending-ch-${entry.index}`}
                       type="button"
+                      className="lt-toc-row"
+                      disabled={pendingChapterBusy || !onOpenWebnovelChapter}
                       onClick={() => {
-                        if (sec) {
-                          const targetId = sec.card.id;
-                          engineCurrentCardIdRef.current = targetId;
-                          pendingGoToCardIdRef.current = targetId;
-                          void viewRef.current?.goTo(targetId).finally(() => {
-                            if (pendingGoToCardIdRef.current === targetId) {
-                              pendingGoToCardIdRef.current = null;
-                            }
-                          });
-                          onNavigateSection(sec);
-                        }
+                        onOpenWebnovelChapter?.(entry.index);
                         if (closeOnSelect) setMobileDrawerOpen(false);
                       }}
-                      style={{
-                        width: '100%',
-                        minHeight: 44,
-                        border: 'none',
-                        textAlign: 'left',
-                        padding: '10px 10px',
-                        borderRadius: 9,
-                        cursor: 'pointer',
-                        background: isCur ? glass.accentSoft : 'transparent',
-                        color: isCur ? glass.accentBright : glass.ink,
-                        fontWeight: isCur ? 700 : 500,
-                        fontSize: 13.2,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                      }}
+                      title="点击实时加载这一章"
+                      style={
+                        {
+                          width: '100%',
+                          minHeight: 44,
+                          border: '1px solid transparent',
+                          textAlign: 'left',
+                          padding: '9px 12px',
+                          borderRadius: 12,
+                          background: 'transparent',
+                          color: glass.muted,
+                          fontWeight: 500,
+                          fontSize: 13,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          cursor: pendingChapterBusy ? 'wait' : 'pointer',
+                          opacity: isOpening ? 0.62 : 0.86,
+                          '--lt-toc-hover-bg': drawerHoverBg,
+                        } as React.CSSProperties
+                      }
                     >
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {card.title}
+                      <span
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {entry.title}
                       </span>
                       <span
                         style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 5,
                           flexShrink: 0,
+                          fontSize: 11.5,
+                          padding: '2px 7px',
+                          borderRadius: 999,
+                          background: drawerSubtleBg,
+                          color: glass.muted,
+                          whiteSpace: 'nowrap',
                         }}
                       >
-                        {isBm ? (
-                          <IconBookmark size={13} filled style={{ color: glass.amber }} />
-                        ) : null}
-                        {isDone ? (
-                          <IconCheck size={13} style={{ color: glass.accentBright, opacity: 0.85 }} />
-                        ) : null}
+                        {isOpening ? '加载中…' : '在线'}
                       </span>
                     </button>
                   );
-                })}
-              </div>
-            );
-          })}
+                }
+
+                const chapter = entry.chapter;
+                const isMultiSection = chapter.cards.length > 1;
+
+                // ---- 单节章节：彻底去重，合并为干净单行，消除「双标题重复」与「0/1 噪音」 ----
+                if (!isMultiSection) {
+                  const card = chapter.cards[0];
+                  if (!card) return null;
+                  const isCur = card.id === activeCard.id;
+                  const isBm = bookmarkedCardIds.has(card.id);
+                  const isDone = completedCardIds.has(card.id);
+                  const rowTitle = resolveSingleChapterTitle(chapter.chapterTitle, card.title);
+                  return (
+                    <button
+                      key={`${card.id}-${isCur ? tocLocateFlashSeq : 0}`}
+                      type="button"
+                      data-toc-active={isCur ? '1' : undefined}
+                      className={`lt-toc-row${isCur && tocLocateFlashSeq > 0 ? ' lt-toc-locate-flash' : ''}`}
+                      onClick={() => navigateToCard(card.id)}
+                      style={
+                        {
+                          width: '100%',
+                          minHeight: 44,
+                          border: `1px solid ${isCur ? glass.accentBorder : 'transparent'}`,
+                          textAlign: 'left',
+                          padding: '10px 12px',
+                          borderRadius: 12,
+                          cursor: 'pointer',
+                          background: isCur ? glass.accentSoft : 'transparent',
+                          color: isCur ? drawerAccentInk : glass.ink,
+                          fontWeight: isCur ? 700 : 500,
+                          fontSize: 13.5,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          '--lt-toc-hover-bg': isCur ? glass.accentSoft : drawerHoverBg,
+                          '--lt-toc-dot-ring': theme.isDark
+                            ? 'rgba(92, 224, 174, 0.42)'
+                            : 'rgba(25, 94, 71, 0.36)',
+                        } as React.CSSProperties
+                      }
+                    >
+                      <span
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          minWidth: 0,
+                          flex: 1,
+                        }}
+                      >
+                        {isCur ? (
+                          <span
+                            className="lt-toc-cur-dot"
+                            aria-hidden="true"
+                            style={
+                              {
+                                width: 6,
+                                height: 6,
+                                borderRadius: 999,
+                                background: drawerAccentInk,
+                                flexShrink: 0,
+                                '--lt-toc-dot-ring': theme.isDark
+                                  ? 'rgba(92, 224, 174, 0.42)'
+                                  : 'rgba(25, 94, 71, 0.36)',
+                              } as React.CSSProperties
+                            }
+                          />
+                        ) : null}
+                        <span
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {rowTitle}
+                        </span>
+                      </span>
+                      {isBm || isDone ? (
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            flexShrink: 0,
+                          }}
+                        >
+                          {isBm ? (
+                            <IconBookmark size={13} filled style={{ color: glass.amber }} />
+                          ) : null}
+                          {isDone ? (
+                            <IconCheck size={13} style={{ color: drawerAccentInk, opacity: 0.85 }} />
+                          ) : null}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                }
+
+                // ---- 多节章节：带平滑折叠动画与左侧竖导引线的手风琴分组 ----
+                const containsCur = chapter.cards.some((c) => c.id === activeCard.id);
+                const isExpanded = Boolean(normalizedQuery) || Boolean(tocExpandedChapters[chapter.chapterId]);
+                const totalSecCount = chapter.cards.length;
+                const readSecCount = chapter.cards.filter((c) => completedCardIds.has(c.id)).length;
+                const sectionBadgeText =
+                  readSecCount > 0
+                    ? `${readSecCount}/${totalSecCount}节`
+                    : `${totalSecCount}节`;
+
+                return (
+                  <div
+                    key={chapter.chapterId}
+                    style={{
+                      borderRadius: 14,
+                      background: isExpanded || containsCur ? drawerCardBg : 'transparent',
+                      border: `1px solid ${isExpanded || containsCur ? drawerDivider : 'transparent'}`,
+                      transition: 'background-color 0.2s ease, border-color 0.2s ease',
+                      marginBottom: 2,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="lt-toc-row"
+                      aria-expanded={isExpanded}
+                      onClick={() =>
+                        setTocExpandedChapters((prev) => ({
+                          ...prev,
+                          [chapter.chapterId]: !prev[chapter.chapterId],
+                        }))
+                      }
+                      style={
+                        {
+                          width: '100%',
+                          minHeight: 44,
+                          border: 'none',
+                          textAlign: 'left',
+                          padding: '10px 12px',
+                          borderRadius: 13,
+                          background: 'transparent',
+                          color: containsCur ? drawerAccentInk : glass.ink,
+                          fontWeight: 600,
+                          fontSize: 13.5,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          cursor: 'pointer',
+                          '--lt-toc-hover-bg': drawerHoverBg,
+                        } as React.CSSProperties
+                      }
+                    >
+                      <span
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 7,
+                          minWidth: 0,
+                          flex: 1,
+                        }}
+                      >
+                        <span
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {chapter.chapterTitle}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 600,
+                            padding: '2px 7px',
+                            borderRadius: 999,
+                            background: containsCur ? glass.accentSoft : drawerSubtleBg,
+                            color: containsCur ? drawerAccentInk : glass.muted,
+                            fontVariantNumeric: 'tabular-nums',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {sectionBadgeText}
+                        </span>
+                      </span>
+                      <span
+                        className="lt-toc-chev"
+                        style={{
+                          color: glass.muted,
+                          opacity: isExpanded ? 0.9 : 0.62,
+                          transform: isExpanded ? 'rotate(90deg)' : 'rotate(0deg)',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <IconChevronRight size={14} />
+                      </span>
+                    </button>
+
+                    <div className={`lt-toc-accordion-body${isExpanded ? ' open' : ''}`}>
+                      <div className="lt-toc-accordion-inner">
+                        <div style={{ padding: '0 8px 8px 16px' }}>
+                          <div
+                            style={{
+                              paddingLeft: 10,
+                              borderLeft: `1.5px solid ${
+                                containsCur ? glass.accentBorder : drawerDivider
+                              }`,
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 2,
+                            }}
+                          >
+                            {chapter.cards.map((card, idx) => {
+                              const isCur = card.id === activeCard.id;
+                              const isBm = bookmarkedCardIds.has(card.id);
+                              const isDone = completedCardIds.has(card.id);
+                              const subLabel = resolveSubSectionTitle(
+                                chapter.chapterTitle,
+                                card.title,
+                                idx,
+                                chapter.cards.length
+                              );
+                              return (
+                                <button
+                                  key={`${card.id}-${isCur ? tocLocateFlashSeq : 0}`}
+                                  type="button"
+                                  data-toc-active={isCur ? '1' : undefined}
+                                  className={`lt-toc-row${
+                                    isCur && tocLocateFlashSeq > 0 ? ' lt-toc-locate-flash' : ''
+                                  }`}
+                                  onClick={() => navigateToCard(card.id)}
+                                  style={
+                                    {
+                                      width: '100%',
+                                      minHeight: 38,
+                                      border: `1px solid ${
+                                        isCur ? glass.accentBorder : 'transparent'
+                                      }`,
+                                      textAlign: 'left',
+                                      padding: '8px 10px',
+                                      borderRadius: 10,
+                                      cursor: 'pointer',
+                                      background: isCur ? glass.accentSoft : 'transparent',
+                                      color: isCur ? drawerAccentInk : glass.muted,
+                                      fontWeight: isCur ? 700 : 500,
+                                      fontSize: 12.5,
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'space-between',
+                                      gap: 8,
+                                      '--lt-toc-hover-bg': isCur
+                                        ? glass.accentSoft
+                                        : drawerHoverBg,
+                                      '--lt-toc-dot-ring': theme.isDark
+                                        ? 'rgba(92, 224, 174, 0.42)'
+                                        : 'rgba(25, 94, 71, 0.36)',
+                                    } as React.CSSProperties
+                                  }
+                                >
+                                  <span
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: 7,
+                                      minWidth: 0,
+                                      flex: 1,
+                                    }}
+                                  >
+                                    {isCur ? (
+                                      <span
+                                        className="lt-toc-cur-dot"
+                                        aria-hidden="true"
+                                        style={
+                                          {
+                                            width: 5,
+                                            height: 5,
+                                            borderRadius: 999,
+                                            background: drawerAccentInk,
+                                            flexShrink: 0,
+                                            '--lt-toc-dot-ring': theme.isDark
+                                              ? 'rgba(92, 224, 174, 0.42)'
+                                              : 'rgba(25, 94, 71, 0.36)',
+                                          } as React.CSSProperties
+                                        }
+                                      />
+                                    ) : null}
+                                    <span
+                                      style={{
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                        whiteSpace: 'nowrap',
+                                      }}
+                                    >
+                                      {subLabel}
+                                    </span>
+                                  </span>
+                                  {isBm || isDone ? (
+                                    <span
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                        flexShrink: 0,
+                                      }}
+                                    >
+                                      {isBm ? (
+                                        <IconBookmark
+                                          size={12}
+                                          filled
+                                          style={{ color: glass.amber }}
+                                        />
+                                      ) : null}
+                                      {isDone ? (
+                                        <IconCheck
+                                          size={12}
+                                          style={{ color: drawerAccentInk, opacity: 0.85 }}
+                                        />
+                                      ) : null}
+                                    </span>
+                                  ) : null}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {webnovelContinuation?.hasMore && !webnovelDirectory ? (
-            <div style={{ padding: '10px 4px 16px' }}>
+            <div style={{ padding: '10px 4px 12px' }}>
               <button
                 type="button"
+                className="lt-drawer-dock-btn"
                 disabled={webnovelContinuation.loading || Boolean(webnovelPendingChapterIndex)}
                 onClick={webnovelContinuation.onLoadMore}
                 style={{
@@ -2919,13 +4323,17 @@ export function WeReadFoliateReader(
                   minHeight: 44,
                   border: `1px solid ${glass.accentBorder}`,
                   background: glass.accentSoft,
-                  color: glass.accentBright,
-                  borderRadius: 10,
+                  color: drawerAccentInk,
+                  borderRadius: 12,
                   padding: '10px 12px',
                   fontSize: 13,
                   fontWeight: 700,
-                  cursor: webnovelContinuation.loading || webnovelPendingChapterIndex ? 'wait' : 'pointer',
-                  opacity: webnovelContinuation.loading || webnovelPendingChapterIndex ? 0.65 : 1,
+                  cursor:
+                    webnovelContinuation.loading || webnovelPendingChapterIndex
+                      ? 'wait'
+                      : 'pointer',
+                  opacity:
+                    webnovelContinuation.loading || webnovelPendingChapterIndex ? 0.65 : 1,
                 }}
               >
                 {webnovelContinuation.loading ? '正在加载下一章…' : '加载下一章'}
@@ -2944,8 +4352,25 @@ export function WeReadFoliateReader(
     if (panelTab === 'notes') {
       if (bookReadingNotes.length === 0) {
         return (
-          <div style={{ textAlign: 'center', padding: '36px 14px', fontSize: 13, color: glass.muted }}>
-            还没有划线或想法，拖动选中正文任意一句话即可划线或记录想法。
+          <div style={{ textAlign: 'center', padding: '44px 16px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+            <div
+              style={{
+                width: 44,
+                height: 44,
+                borderRadius: 14,
+                background: drawerSubtleBg,
+                color: glass.muted,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <IconSpark size={18} />
+            </div>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: glass.ink }}>还没有划线或想法</div>
+            <div style={{ fontSize: 12, color: glass.muted, lineHeight: 1.6, maxWidth: 220 }}>
+              在正文拖动选中任意一句话，即可划线高亮或记录阅读想法。
+            </div>
           </div>
         );
       }
@@ -2959,17 +4384,21 @@ export function WeReadFoliateReader(
             return (
               <div
                 key={item.id}
+                className="lt-toc-row"
                 onClick={() => {
                   if (sec) onNavigateSection(sec);
                   if (closeOnSelect) setMobileDrawerOpen(false);
                 }}
-                style={{
-                  padding: '11px 12px',
-                  borderRadius: 12,
-                  background: glass.cardBg,
-                  border: `1px solid ${appPalette.hairline}`,
-                  cursor: 'pointer',
-                }}
+                style={
+                  {
+                    padding: '12px 13px',
+                    borderRadius: 14,
+                    background: drawerCardBg,
+                    border: `1px solid ${drawerRim}`,
+                    cursor: 'pointer',
+                    '--lt-toc-hover-bg': drawerHoverBg,
+                  } as React.CSSProperties
+                }
               >
                 {item.passage ? (
                   <div
@@ -3010,8 +4439,8 @@ export function WeReadFoliateReader(
                     style={{
                       border: 'none',
                       background: 'transparent',
-                      color: glass.accentBright,
-                      fontWeight: 600,
+                      color: drawerAccentInk,
+                      fontWeight: 700,
                       fontSize: 12,
                       minHeight: 36,
                       padding: '4px 8px',
@@ -3032,38 +4461,94 @@ export function WeReadFoliateReader(
     if (panelTab === 'bookmarks') {
       if (bookmarkedSections.length === 0) {
         return (
-          <div style={{ textAlign: 'center', padding: '36px 14px', fontSize: 13, color: glass.muted }}>
-            还没有书签，点击书签图标即可标记当前章节。
+          <div style={{ textAlign: 'center', padding: '44px 16px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+            <div
+              style={{
+                width: 44,
+                height: 44,
+                borderRadius: 14,
+                background: drawerSubtleBg,
+                color: glass.amber,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <IconBookmark size={18} />
+            </div>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: glass.ink }}>还没有书签</div>
+            <div style={{ fontSize: 12, color: glass.muted, lineHeight: 1.6, maxWidth: 220 }}>
+              阅读时点击右上角书签图标，即可把重要章节收入这里。
+            </div>
           </div>
         );
       }
       return (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-          {bookmarkedSections.map((sec) => (
-            <button
-              key={sec.card.id}
-              type="button"
-              onClick={() => {
-                onNavigateSection(sec);
-                if (closeOnSelect) setMobileDrawerOpen(false);
-              }}
-              style={{
-                width: '100%',
-                minHeight: 44,
-                textAlign: 'left',
-                padding: '11px 12px',
-                borderRadius: 12,
-                background: glass.cardBg,
-                border: `1px solid ${appPalette.hairline}`,
-                cursor: 'pointer',
-              }}
-            >
-              <div style={{ fontSize: 12, fontWeight: 700, color: glass.accentBright, marginBottom: 3 }}>
-                {sec.chapter.chapterTitle}
-              </div>
-              <div style={{ fontSize: 13, color: glass.ink }}>{sec.card.title}</div>
-            </button>
-          ))}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {bookmarkedSections.map((sec) => {
+            const single = sec.chapter.cards.length <= 1;
+            const mainTitle = single
+              ? resolveSingleChapterTitle(sec.chapter.chapterTitle, sec.card.title)
+              : sec.chapter.chapterTitle;
+            return (
+              <button
+                key={sec.card.id}
+                type="button"
+                className="lt-toc-row"
+                onClick={() => {
+                  onNavigateSection(sec);
+                  if (closeOnSelect) setMobileDrawerOpen(false);
+                }}
+                style={
+                  {
+                    width: '100%',
+                    minHeight: 48,
+                    textAlign: 'left',
+                    padding: '11px 13px',
+                    borderRadius: 14,
+                    background: drawerCardBg,
+                    border: `1px solid ${drawerRim}`,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    '--lt-toc-hover-bg': drawerHoverBg,
+                  } as React.CSSProperties
+                }
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div
+                    style={{
+                      fontSize: 13,
+                      fontWeight: 700,
+                      color: glass.ink,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {mainTitle}
+                  </div>
+                  {!single ? (
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: glass.muted,
+                        marginTop: 3,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {sec.card.title}
+                    </div>
+                  ) : null}
+                </div>
+                <IconBookmark size={14} filled style={{ color: glass.amber, flexShrink: 0 }} />
+              </button>
+            );
+          })}
         </div>
       );
     }
@@ -3073,10 +4558,10 @@ export function WeReadFoliateReader(
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div
           style={{
-            padding: 12,
-            borderRadius: 14,
-            background: glass.cardBg,
-            border: `1px solid ${appPalette.hairline}`,
+            padding: 13,
+            borderRadius: 16,
+            background: drawerCardBg,
+            border: `1px solid ${drawerRim}`,
           }}
         >
           <div style={{ fontSize: 13, fontWeight: 700, color: glass.ink, marginBottom: 4 }}>
@@ -3089,16 +4574,17 @@ export function WeReadFoliateReader(
           </div>
           <button
             type="button"
+            className="lt-drawer-dock-btn"
             onClick={onToggleLocalOnly}
             style={{
               width: '100%',
               minHeight: 44,
-              borderRadius: 10,
+              borderRadius: 12,
               border: `1px solid ${glass.accentBorder}`,
               background: glass.accentSoft,
-              color: glass.accentBright,
+              color: drawerAccentInk,
               fontSize: 12.5,
-              fontWeight: 600,
+              fontWeight: 700,
               cursor: 'pointer',
               display: 'flex',
               alignItems: 'center',
@@ -3117,10 +4603,10 @@ export function WeReadFoliateReader(
 
         <div
           style={{
-            padding: 12,
-            borderRadius: 14,
-            background: glass.cardBg,
-            border: `1px solid ${appPalette.hairline}`,
+            padding: 13,
+            borderRadius: 16,
+            background: drawerCardBg,
+            border: `1px solid ${drawerRim}`,
             display: 'flex',
             flexDirection: 'column',
             gap: 8,
@@ -3131,16 +4617,51 @@ export function WeReadFoliateReader(
           </div>
           <button
             type="button"
+            className="lt-drawer-dock-btn"
+            onClick={() => startOrToggleAutoRead(closeOnSelect)}
+            style={{
+              minHeight: 44,
+              borderRadius: 12,
+              border: `1px solid ${autoReadActive ? glass.accentBorder : drawerRim}`,
+              background: autoReadActive ? glass.accentSoft : drawerSubtleBg,
+              color: autoReadActive ? drawerAccentInk : glass.ink,
+              fontSize: 12.5,
+              fontWeight: 600,
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+            }}
+          >
+            {autoReadActive && !autoReadPaused ? (
+              <IconPause size={14} />
+            ) : (
+              <IconAutoPlay size={15} />
+            )}
+            <span>
+              {autoReadActive
+                ? autoReadPaused
+                  ? '继续自动阅读'
+                  : '暂停自动阅读'
+                : isScrollFlow
+                  ? '开启自动滚动阅读'
+                  : '开启自动阅读'}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="lt-drawer-dock-btn"
             onClick={() => {
               if (closeOnSelect) setMobileDrawerOpen(false);
               onMarkSectionRead();
             }}
             style={{
               minHeight: 44,
-              borderRadius: 10,
-              border: `1px solid ${appPalette.hairline}`,
-              background: glass.recessedBg,
-              color: isCompleted ? glass.accentBright : glass.ink,
+              borderRadius: 12,
+              border: `1px solid ${drawerRim}`,
+              background: drawerSubtleBg,
+              color: isCompleted ? drawerAccentInk : glass.ink,
               fontSize: 12.5,
               fontWeight: 600,
               cursor: 'pointer',
@@ -3155,6 +4676,7 @@ export function WeReadFoliateReader(
           </button>
           <button
             type="button"
+            className="lt-drawer-dock-btn"
             disabled={distillingChapter}
             onClick={() => {
               if (closeOnSelect) setMobileDrawerOpen(false);
@@ -3162,9 +4684,9 @@ export function WeReadFoliateReader(
             }}
             style={{
               minHeight: 44,
-              borderRadius: 10,
-              border: `1px solid ${appPalette.hairline}`,
-              background: glass.recessedBg,
+              borderRadius: 12,
+              border: `1px solid ${drawerRim}`,
+              background: drawerSubtleBg,
               color: glass.ink,
               fontSize: 12.5,
               fontWeight: 600,
@@ -3176,7 +4698,7 @@ export function WeReadFoliateReader(
               gap: 6,
             }}
           >
-            <IconSpark size={14} style={{ color: glass.accentBright }} />
+            <IconSpark size={14} style={{ color: drawerAccentInk }} />
             <span>
               {distillingChapter
                 ? '正在精炼本章…'
@@ -3187,15 +4709,16 @@ export function WeReadFoliateReader(
           </button>
           <button
             type="button"
+            className="lt-drawer-dock-btn"
             onClick={() => {
               if (closeOnSelect) setMobileDrawerOpen(false);
               onOpenQuiz();
             }}
             style={{
               minHeight: 44,
-              borderRadius: 10,
-              border: `1px solid ${appPalette.hairline}`,
-              background: glass.recessedBg,
+              borderRadius: 12,
+              border: `1px solid ${drawerRim}`,
+              background: drawerSubtleBg,
               color: glass.ink,
               fontSize: 12.5,
               fontWeight: 600,
@@ -3211,6 +4734,7 @@ export function WeReadFoliateReader(
           </button>
           <button
             type="button"
+            className="lt-drawer-dock-btn"
             onClick={() => {
               if (closeOnSelect) setMobileDrawerOpen(false);
               onPractice();
@@ -3238,25 +4762,400 @@ export function WeReadFoliateReader(
     );
   };
 
-  // ---- 计算划选气泡定位 ----
-  const popoverStyle = useMemo<React.CSSProperties | null>(() => {
-    if (!selection) return null;
-    const estW = 308;
-    const estH = 82;
+  const renderBookshelfDrawerContent = (closeOnSelect: boolean, onCloseDrawer: () => void) => {
+    const drawerTabs = [
+      { key: 'toc', label: '目录', count: 0 },
+      { key: 'notes', label: '笔记', count: bookReadingNotes.length },
+      { key: 'bookmarks', label: '书签', count: bookmarkedSections.length },
+      { key: 'tools', label: '本节', count: 0 },
+    ] as const;
+    const activeTabIdx = drawerTabs.findIndex((t) => t.key === panelTab);
+    const tabBodyAnimClass =
+      panelTabDir === 'right'
+        ? 'lt-drawer-tab-right'
+        : panelTabDir === 'left'
+          ? 'lt-drawer-tab-left'
+          : undefined;
+
+    return (
+      <>
+        {/* 1. 顶部精装书封 + 书名 + 阅读进度细条 + 4 格弹性滑块药丸 Tab */}
+        <div
+          style={{
+            padding: closeOnSelect ? '16px 14px 12px' : '15px 14px 12px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+            flexShrink: 0,
+            borderBottom: `1px solid ${drawerDivider}`,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 11 }}>
+            {book.coverUri ? (
+              <img
+                src={book.coverUri}
+                alt={book.title}
+                style={{
+                  width: 40,
+                  height: 54,
+                  borderRadius: 8,
+                  objectFit: 'cover',
+                  boxShadow: '0 4px 12px rgba(0,0,0,0.16)',
+                  flexShrink: 0,
+                }}
+              />
+            ) : (
+              <div
+                style={{
+                  width: 40,
+                  height: 54,
+                  borderRadius: 8,
+                  background: book.coverColor
+                    ? `linear-gradient(145deg, ${book.coverColor} 0%, #123B2D 100%)`
+                    : 'linear-gradient(145deg, #1F6F54 0%, #124434 100%)',
+                  color: '#FFF',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  lineHeight: 1.25,
+                  padding: 4,
+                  textAlign: 'center',
+                  boxShadow: '0 4px 12px rgba(18, 68, 52, 0.24)',
+                  flexShrink: 0,
+                }}
+              >
+                {book.title.slice(0, 4)}
+              </div>
+            )}
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div
+                style={{
+                  fontSize: 14,
+                  fontWeight: 700,
+                  lineHeight: 1.38,
+                  color: glass.ink,
+                  display: '-webkit-box',
+                  WebkitLineClamp: 2,
+                  WebkitBoxOrient: 'vertical',
+                  overflow: 'hidden',
+                }}
+              >
+                {book.title}
+              </div>
+              <div
+                style={{
+                  fontSize: 12,
+                  color: glass.muted,
+                  marginTop: 3,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {book.author || '本地书籍'}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="lt-drawer-close-btn"
+              onClick={onCloseDrawer}
+              aria-label="关闭目录抽屉"
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 17,
+                border: 'none',
+                background: drawerSubtleBg,
+                color: glass.muted,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <IconClose size={14} />
+            </button>
+          </div>
+
+          {/* 纤细动态阅读进度条 */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div
+              style={{
+                flex: 1,
+                height: 4,
+                borderRadius: 999,
+                background: drawerSubtleBg,
+                overflow: 'hidden',
+              }}
+            >
+              <div
+                key={`prog-${drawerOpenSeq}`}
+                className="lt-drawer-prog-fill"
+                style={{
+                  width: `${displayPct}%`,
+                  height: '100%',
+                  borderRadius: 999,
+                  background: drawerAccentInk,
+                }}
+              />
+            </div>
+            <span
+              style={{
+                fontSize: 12,
+                fontWeight: 700,
+                color: drawerAccentInk,
+                fontVariantNumeric: 'tabular-nums',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              已读 {displayPct}%
+            </span>
+          </div>
+
+          {/* 4 格弹性滑块胶囊 Tab */}
+          <div
+            role="tablist"
+            aria-label="目录与阅读工具"
+            style={{
+              position: 'relative',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(4, 1fr)',
+              padding: 3,
+              borderRadius: 999,
+              background: drawerSubtleBg,
+              border: `1px solid ${drawerDivider}`,
+            }}
+          >
+            <div
+              className="lt-drawer-tab-thumb"
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                top: 3,
+                bottom: 3,
+                left: 3,
+                width: 'calc(25% - 1.5px)',
+                borderRadius: 999,
+                background: drawerThumbBg,
+                boxShadow: theme.isDark
+                  ? '0 2px 8px rgba(0, 0, 0, 0.34)'
+                  : '0 2px 8px rgba(34, 24, 14, 0.08)',
+                transform: `translateX(${Math.max(0, activeTabIdx) * 100}%)`,
+                pointerEvents: 'none',
+              }}
+            />
+            {drawerTabs.map((t) => {
+              const active = panelTab === t.key;
+              return (
+                <button
+                  key={t.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => handleSwitchPanelTab(t.key)}
+                  style={{
+                    position: 'relative',
+                    zIndex: 1,
+                    minHeight: 34,
+                    border: 'none',
+                    borderRadius: 999,
+                    background: 'transparent',
+                    color: active ? drawerAccentInk : glass.muted,
+                    fontSize: 12,
+                    fontWeight: active ? 700 : 600,
+                    padding: '0 4px',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 3,
+                    transition: 'color 0.2s ease',
+                  }}
+                >
+                  <span>{t.label}</span>
+                  {t.count > 0 ? (
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        fontVariantNumeric: 'tabular-nums',
+                        opacity: active ? 0.92 : 0.7,
+                      }}
+                    >
+                      {t.count}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 2. 主滚动列表区（切 Tab 带左右方向平滑淡入） */}
+        <div
+          ref={tocScrollRef}
+          className="lt-wr-scroll"
+          style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '10px 10px 16px' }}
+        >
+          <div key={`${panelTab}-${panelTabSeq}`} className={tabBodyAnimClass}>
+            {renderSidebarBody(closeOnSelect)}
+          </div>
+        </div>
+
+        {/* 3. 目录底置快捷岛（定位当前章 / 筛章节 / 正倒序） */}
+        {panelTab === 'toc' ? (
+          <div
+            style={{
+              flexShrink: 0,
+              padding: '10px 12px',
+              borderTop: `1px solid ${drawerDivider}`,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <button
+              type="button"
+              className="lt-drawer-dock-btn"
+              onClick={handleLocateCurrentChapter}
+              aria-label="定位到当前章节"
+              style={{
+                minHeight: 36,
+                padding: '0 12px',
+                borderRadius: 999,
+                border: `1px solid ${glass.accentBorder}`,
+                background: glass.accentSoft,
+                color: drawerAccentInk,
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <svg
+                width={13}
+                height={13}
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2.1}
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+              </svg>
+              <span>当前章</span>
+            </button>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className="lt-drawer-dock-btn"
+                aria-label={tocSearchOpen ? '收起章节筛选' : '打开章节筛选'}
+                aria-pressed={tocSearchOpen}
+                onClick={() => {
+                  setTocSearchOpen((prev) => {
+                    if (prev) setTocSearchQuery('');
+                    return !prev;
+                  });
+                }}
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 18,
+                  border: `1px solid ${tocSearchOpen ? glass.accentBorder : drawerRim}`,
+                  background: tocSearchOpen ? glass.accentSoft : drawerSubtleBg,
+                  color: tocSearchOpen ? drawerAccentInk : glass.muted,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <IconSearch size={14} />
+              </button>
+
+              <button
+                type="button"
+                className="lt-drawer-dock-btn"
+                aria-label={tocReversed ? '切换为正序目录' : '切换为倒序目录'}
+                onClick={() => {
+                  setTocReversed((prev) => !prev);
+                  setTocOrderSeq((n) => n + 1);
+                }}
+                style={{
+                  minHeight: 36,
+                  padding: '0 12px',
+                  borderRadius: 999,
+                  border: `1px solid ${drawerRim}`,
+                  background: drawerSubtleBg,
+                  color: glass.ink,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <span
+                  className="lt-toc-sort-icon"
+                  style={{ transform: tocReversed ? 'rotate(180deg)' : 'rotate(0deg)' }}
+                >
+                  <svg
+                    width={13}
+                    height={13}
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={2}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M7 4v16M7 4l-3 3M7 4l3 3M17 20V4M17 20l-3-3M17 20l3-3" />
+                  </svg>
+                </span>
+                <span>{tocReversed ? '倒序' : '正序'}</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </>
+    );
+  };
+
+  // ---- 计算方案 A 宣纸轻雾悬浮双舱定位与指向小三角偏移 ----
+  const popoverLayout = useMemo(() => {
+    if (!popoverSnapshot) return null;
+    const estW = 314;
+    const estH = 104;
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
-    const centerX = selection.rect.left + selection.rect.width / 2;
+    const centerX = popoverSnapshot.rect.left + popoverSnapshot.rect.width / 2;
     const left = Math.max(10, Math.min(vw - estW - 10, centerX - estW / 2));
-    const placeBottom = selection.rect.top - estH - 14 < 12;
-    const top = placeBottom ? selection.rect.bottom + 12 : selection.rect.top - estH - 12;
+    const placeBottom = popoverSnapshot.rect.top - estH - 14 < 12;
+    const top = placeBottom
+      ? popoverSnapshot.rect.bottom + 12
+      : popoverSnapshot.rect.top - estH - 12;
+    const caretDx = Math.max(-96, Math.min(96, Math.round(centerX - (left + estW / 2))));
     return {
       left,
       top: Math.max(10, top),
-      background: theme.isDark
-        ? 'rgba(34, 42, 40, 0.80)'
-        : 'rgba(24, 34, 30, 0.80)',
-      color: theme.bubbleInk,
+      placeBottom,
+      caretDx,
     };
-  }, [selection, theme.isDark, theme.bubbleInk]);
+  }, [popoverSnapshot]);
 
   const layoutLabelMap: Record<DesktopReaderLayout, string> = {
     spread: '双栏纸书',
@@ -3294,155 +5193,18 @@ export function WeReadFoliateReader(
         />
       ) : null}
 
-      {/* ============ 形态一：桌面网页端左侧磨砂玻璃可折叠边栏 ============ */}
+      {/* ============ 形态一：桌面网页端左侧方案 A 轻雾悬浮书架边栏 ============ */}
       {isDesktop ? (
         <aside
+          data-toc-drawer="desktop"
           className={`lt-wr-sidebar lt-frosted-grain${desktopSidebarOpen ? '' : ' collapsed'}`}
           style={{
-            ...getWebFrostedSurfaceCss(glass, 'sideDrawer'),
-            ...webGlassBlur,
+            ...drawerSurfaceCss,
             color: glass.ink,
-            borderRight: `1px solid ${chromeRim}`,
+            border: `1px solid ${drawerRim}`,
           }}
         >
-          <div
-            style={{
-              padding: '16px 14px 12px',
-              borderBottom: `1px solid ${appPalette.hairline}`,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 11,
-            }}
-          >
-            {book.coverUri ? (
-              <img
-                src={book.coverUri}
-                alt={book.title}
-                style={{
-                  width: 42,
-                  height: 58,
-                  borderRadius: 6,
-                  objectFit: 'cover',
-                  boxShadow: '0 3px 10px rgba(0,0,0,0.14)',
-                  flexShrink: 0,
-                }}
-              />
-            ) : (
-              <div
-                style={{
-                  width: 42,
-                  height: 58,
-                  borderRadius: 6,
-                  background: book.coverColor || glass.accent,
-                  color: '#FFF',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  fontSize: 12,
-                  fontWeight: 700,
-                  padding: 4,
-                  textAlign: 'center',
-                  flexShrink: 0,
-                }}
-              >
-                {book.title.slice(0, 4)}
-              </div>
-            )}
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <div
-                style={{
-                  fontSize: 13.5,
-                  fontWeight: 700,
-                  color: glass.ink,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {book.title}
-              </div>
-              <div
-                style={{
-                  fontSize: 12,
-                  color: glass.muted,
-                  marginTop: 3,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {book.author || '本地书籍'} · 已读 {book.readProgressPercent}%
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setDesktopSidebarOpen(false)}
-              aria-label="收起侧边栏"
-              style={{
-                width: 44,
-                height: 44,
-                borderRadius: 22,
-                border: 'none',
-                background: 'transparent',
-                color: glass.muted,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-              }}
-            >
-              <IconClose size={16} />
-            </button>
-          </div>
-
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(4, 1fr)',
-              padding: '4px 10px 0',
-              borderBottom: `1px solid ${appPalette.hairline}`,
-            }}
-          >
-            {(
-              [
-                { key: 'toc', label: '目录' },
-                { key: 'notes', label: `笔记 ${bookReadingNotes.length}` },
-                { key: 'bookmarks', label: `书签 ${bookmarkedSections.length}` },
-                { key: 'tools', label: '本节' },
-              ] as const
-            ).map((t) => {
-              const active = panelTab === t.key;
-              return (
-                <button
-                  key={t.key}
-                  type="button"
-                  onClick={() => setPanelTab(t.key)}
-                  style={{
-                    minHeight: 44,
-                    border: 'none',
-                    background: 'transparent',
-                    color: active ? glass.accentBright : glass.muted,
-                    borderBottom: active ? `2px solid ${glass.accentBright}` : '2px solid transparent',
-                    fontSize: 12,
-                    fontWeight: 700,
-                    padding: '9px 2px',
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {t.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div
-            className="lt-wr-scroll"
-            style={{ flex: 1, overflowY: 'auto', padding: '10px 10px 24px' }}
-          >
-            {renderSidebarBody(false)}
-          </div>
+          {renderBookshelfDrawerContent(false, () => setDesktopSidebarOpen(false))}
         </aside>
       ) : null}
 
@@ -3466,12 +5228,12 @@ export function WeReadFoliateReader(
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
               <button
                 type="button"
+                className="lt-wr-pill-btn"
                 onClick={onBack}
                 aria-label="返回书架"
                 style={{
-                  ...getWebFrostedSurfaceCss(glass, 'pill'),
-                  ...webGlassBlur,
-                  border: `1px solid ${chromeRim}`,
+                  ...getFloatingIslandGlassCss(glass, 'pill'),
+                  border: `1px solid ${islandRim}`,
                   color: glass.ink,
                   borderRadius: 999,
                   minHeight: 44,
@@ -3491,14 +5253,14 @@ export function WeReadFoliateReader(
               </button>
               <button
                 type="button"
+                className="lt-wr-pill-btn"
                 onClick={() => setDesktopSidebarOpen((prev) => !prev)}
                 aria-label="展开或收起目录栏"
                 style={{
                   ...(desktopSidebarOpen
-                    ? { background: glass.accentSoft }
-                    : getWebFrostedSurfaceCss(glass, 'pill')),
-                  ...webGlassBlur,
-                  border: `1px solid ${desktopSidebarOpen ? glass.accentBorder : chromeRim}`,
+                    ? { background: glass.accentSoft, backdropFilter: 'blur(14px) saturate(185%)', WebkitBackdropFilter: 'blur(14px) saturate(185%)' }
+                    : getFloatingIslandGlassCss(glass, 'pill')),
+                  border: `1px solid ${desktopSidebarOpen ? glass.accentBorder : islandRim}`,
                   color: desktopSidebarOpen ? glass.accentBright : glass.ink2,
                   borderRadius: 999,
                   minHeight: 44,
@@ -3540,10 +5302,10 @@ export function WeReadFoliateReader(
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
               <button
                 type="button"
+                className="lt-wr-pill-btn"
                 onClick={cycleDesktopLayout}
                 style={{
-                  ...getWebFrostedSurfaceCss(glass, 'pill'),
-                  ...webGlassBlur,
+                  ...getFloatingIslandGlassCss(glass, 'pill'),
                   border: `1px solid ${glass.accentBorder}`,
                   backgroundImage: 'none',
                   backgroundColor: glass.accentSoft,
@@ -3626,50 +5388,73 @@ export function WeReadFoliateReader(
               }}
             />
 
-            {/* 手机端极简页眉 */}
+            {/* 手机端极简页眉（左：章名；右：本节页数 · 实时时间；整页翻页时透出在顶边距内并随翻页纸张一体切换） */}
             {!isDesktop ? (
               <div
+                data-lt-mobile-header="1"
                 style={{
+                  ...(mobileFullBleedPaged
+                    ? {
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        zIndex: 3,
+                        pointerEvents: 'none',
+                      }
+                    : { flexShrink: 0 }),
                   height: 32,
-                  flexShrink: 0,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
+                  gap: 12,
                   padding: '6px 20px 0',
                   fontSize: 12,
                   color: theme.inkSubtle,
                   userSelect: 'none',
+                  opacity: autoDockOpen || mobileChromeOpen || mobileAaOpen ? 0 : 1,
+                  transition: 'opacity 0.2s ease',
                 }}
               >
                 <span
                   style={{
+                    flex: 1,
                     minWidth: 0,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
-                    paddingRight: 18,
                   }}
                 >
                   {activeChapter.chapterTitle}
                 </span>
-                <span style={{ flexShrink: 0, marginRight: isBookmarked ? 14 : 0 }}>
-                  {visualPrefs.mobileFlow === 'scrolled' ? '上下滚动' : '左右翻页'}
+                <span
+                  data-lt-mobile-header-right="1"
+                  style={{
+                    flexShrink: 0,
+                    whiteSpace: 'nowrap',
+                    fontVariantNumeric: 'tabular-nums',
+                    letterSpacing: '0.01em',
+                    marginRight: isBookmarked ? 14 : 0,
+                    transition: 'margin-right 0.22s cubic-bezier(0.22, 1, 0.36, 1)',
+                  }}
+                >
+                  {mobileHeaderRightText}
                 </span>
               </div>
             ) : null}
 
-            {/* 桌面双栏书脊光影（仅在真正双栏宽度 >= 880px 时显示） */}
+            {/* 桌面双栏书脊光影（常规翻页时在翻页层下方以让纸页扫过中缝；扫描覆盖自动阅读时书页摊开不动，置顶于翻页层上方保持左右双栏中缝连续无断层） */}
             {showSpreadSpine ? (
               <div
                 style={{
                   position: 'absolute',
-                  top: 24,
-                  bottom: audiobookOpen ? 168 : 48,
+                  top: 0,
+                  bottom: audiobookOpen ? 168 : 54,
                   left: '50%',
                   width: 24,
                   transform: 'translateX(-50%)',
                   pointerEvents: 'none',
-                  zIndex: 4,
+                  zIndex: autoReadActive && !isScrollFlow && visualPrefs.autoReadMode === 'sweep' ? 6 : 3,
                   background: `linear-gradient(90deg, transparent, rgba(0,0,0,0.032) 48%, ${theme.divider} 50%, rgba(0,0,0,0.022) 52%, transparent)`,
                 }}
               />
@@ -3749,6 +5534,34 @@ export function WeReadFoliateReader(
               />
             ) : null}
 
+            {/* 整页定时模式底边极细倒计时细线（运行时零胶囊遮挡，极安静地提示进度） */}
+            {autoReadActive && !isScrollFlow && visualPrefs.autoReadMode === 'paged' ? (
+              <div
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  right: 0,
+                  bottom: isDesktop ? 54 : 0,
+                  height: 2,
+                  background: glass.track,
+                  zIndex: 11,
+                  pointerEvents: 'none',
+                }}
+              >
+                <div
+                  ref={autoProgressBarRef}
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    background: autoReadPaused ? glass.amber : glass.accent,
+                    transformOrigin: 'left center',
+                    transform: 'scaleX(0)',
+                  }}
+                />
+              </div>
+            ) : null}
+
             {engineError ? (
               <div
                 style={{
@@ -3802,12 +5615,21 @@ export function WeReadFoliateReader(
               </div>
             ) : null}
 
-            {/* 手机端极简页脚 */}
+            {/* 手机端极简页脚（整页翻页时透出在底边距内并随翻页纸张一体切换） */}
             {!isDesktop ? (
               <div
                 style={{
+                  ...(mobileFullBleedPaged
+                    ? {
+                        position: 'absolute',
+                        bottom: 0,
+                        left: 0,
+                        right: 0,
+                        zIndex: 3,
+                        pointerEvents: 'none',
+                      }
+                    : { flexShrink: 0 }),
                   height: 32,
-                  flexShrink: 0,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
@@ -3815,6 +5637,8 @@ export function WeReadFoliateReader(
                   fontSize: 12,
                   color: theme.inkSubtle,
                   userSelect: 'none',
+                  opacity: autoDockOpen || mobileChromeOpen || mobileAaOpen ? 0 : 1,
+                  transition: 'opacity 0.2s ease',
                 }}
               >
                 <span>
@@ -3824,17 +5648,20 @@ export function WeReadFoliateReader(
               </div>
             ) : null}
 
-            {/* 桌面端卡片磨砂底栏（‹ 上一页 / 进度条 / 下一页 ›） */}
+            {/* 桌面端卡片冰透悬浮底栏（‹ 上一页 / 进度条 / 下一页 ›） */}
             {isDesktop ? (
               <footer
-                className="lt-frosted-grain"
+                className="lt-frosted-grain lt-wr-float-dock"
                 style={{
+                  position: 'relative',
+                  zIndex: 8,
                   minHeight: 54,
                   flexShrink: 0,
-                  padding: '5px 22px',
-                  ...getWebFrostedSurfaceCss(glass, 'bottom'),
-                  ...webGlassBlur,
-                  borderTop: `1px solid ${chromeRim}`,
+                  margin: '6px 16px 10px',
+                  padding: '5px 16px',
+                  borderRadius: 20,
+                  ...getFloatingIslandGlassCss(glass, 'dock'),
+                  border: `1px solid ${islandRim}`,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
@@ -3842,20 +5669,22 @@ export function WeReadFoliateReader(
                   fontSize: 12,
                   color: glass.muted,
                   userSelect: 'none',
+                  overflow: 'hidden',
                 }}
               >
                 <button
                   type="button"
+                  className="lt-wr-pill-btn"
                   onClick={() => {
                     setSelection(null);
                     handleDirectionalTurn(-1);
                   }}
                   style={{
-                    border: `1px solid ${appPalette.hairline}`,
-                    background: glass.cardBg,
+                    border: `1px solid ${islandRim}`,
+                    background: islandChipBg,
                     color: glass.ink2,
                     borderRadius: 999,
-                    minHeight: 44,
+                    minHeight: 40,
                     minWidth: 44,
                     padding: '6px 14px 6px 10px',
                     fontSize: 12,
@@ -3913,8 +5742,8 @@ export function WeReadFoliateReader(
                       textAlign: 'center',
                       padding: '3px 8px',
                       borderRadius: 999,
-                      background: glass.cardBg,
-                      border: `1px solid ${appPalette.hairline}`,
+                      background: islandChipBg,
+                      border: `1px solid ${islandRim}`,
                       color: glass.ink,
                       fontSize: 12,
                       fontWeight: 700,
@@ -3927,16 +5756,17 @@ export function WeReadFoliateReader(
 
                 <button
                   type="button"
+                  className="lt-wr-pill-btn"
                   onClick={() => {
                     setSelection(null);
                     handleDirectionalTurn(1);
                   }}
                   style={{
-                    border: `1px solid ${appPalette.hairline}`,
-                    background: glass.cardBg,
+                    border: `1px solid ${islandRim}`,
+                    background: islandChipBg,
                     color: glass.ink2,
                     borderRadius: 999,
-                    minHeight: 44,
+                    minHeight: 40,
                     minWidth: 44,
                     padding: '6px 10px 6px 14px',
                     fontSize: 12,
@@ -3954,163 +5784,215 @@ export function WeReadFoliateReader(
               </footer>
             ) : null}
 
-            {/* ============ 手机端磨砂玻璃上下夹击菜单（复用 V3 磨砂玻璃系统） ============ */}
+            {/* ============ 手机端冰透液态悬浮双岛 + 圆角悬浮底栏 ============ */}
             {!isDesktop ? (
               <>
                 <div
-                  className="lt-frosted-grain"
                   style={{
                     position: 'absolute',
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    padding: '8px 10px',
-                    ...getWebFrostedSurfaceCss(glass, 'bar'),
-                    ...webGlassBlur,
-                    borderBottom: `1px solid ${chromeRim}`,
+                    top: 'max(8px, env(safe-area-inset-top, 8px))',
+                    left: 10,
+                    right: 10,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    gap: 4,
+                    gap: 8,
                     zIndex: 30,
-                    transform: mobileChromeOpen ? 'translateY(0)' : 'translateY(-108%)',
-                    visibility: mobileChromeOpen ? 'visible' : 'hidden',
-                    pointerEvents: mobileChromeOpen ? 'auto' : 'none',
-                    transition: 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)',
+                    pointerEvents: 'none',
                     userSelect: 'none',
                   }}
                 >
-                  <button
-                    type="button"
-                    onClick={onBack}
-                    aria-label="返回书架"
-                    style={{
-                      width: 44,
-                      height: 44,
-                      borderRadius: 22,
-                      border: 'none',
-                      background: 'transparent',
-                      color: glass.ink,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      flexShrink: 0,
-                    }}
-                  >
-                    <IconBack size={20} />
-                  </button>
-                  <span
+                  {/* 左侧主悬浮岛：返回 + 书名 */}
+                  <div
+                    className="lt-frosted-grain lt-wr-float-island"
+                    data-liquid-island="1"
                     style={{
                       flex: 1,
-                      fontSize: 14.5,
-                      fontWeight: 600,
-                      color: glass.ink,
+                      minWidth: 0,
+                      height: 46,
+                      borderRadius: 999,
+                      padding: '0 14px 0 3px',
+                      ...getFloatingIslandGlassCss(glass, 'island'),
+                      border: `1px solid ${islandRim}`,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 4,
                       overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
+                      opacity: mobileChromeOpen ? 1 : 0,
+                      transform: mobileChromeOpen
+                        ? 'translate3d(0, 0, 0) scale(1)'
+                        : 'translate3d(0, -18px, 0) scale(0.95)',
+                      visibility: mobileChromeOpen ? 'visible' : 'hidden',
+                      pointerEvents: mobileChromeOpen ? 'auto' : 'none',
                     }}
                   >
-                    {book.title}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileChromeOpen(false);
-                      onOpenSearch();
-                    }}
-                    aria-label="搜索本书"
+                    <button
+                      type="button"
+                      className="lt-wr-dock-btn"
+                      onClick={onBack}
+                      aria-label="返回书架"
+                      style={{
+                        width: 42,
+                        height: 42,
+                        borderRadius: 21,
+                        border: 'none',
+                        background: 'transparent',
+                        color: glass.ink,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <IconBack size={19} />
+                    </button>
+                    <span
+                      style={{
+                        flex: 1,
+                        fontSize: 14,
+                        fontWeight: 650,
+                        color: glass.ink,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {book.title}
+                    </span>
+                  </div>
+
+                  {/* 右侧操作悬浮岛：搜索 + 书签 + 更多（与左岛齐平 46px，错峰 26ms 入场） */}
+                  <div
+                    className="lt-frosted-grain lt-wr-float-island"
+                    data-liquid-island="1"
                     style={{
-                      width: 44,
-                      height: 44,
-                      borderRadius: 22,
-                      border: 'none',
-                      background: 'transparent',
-                      color: glass.ink,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
                       flexShrink: 0,
+                      height: 46,
+                      borderRadius: 999,
+                      padding: '0 4px',
+                      ...getFloatingIslandGlassCss(glass, 'island'),
+                      border: `1px solid ${islandRim}`,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 0,
+                      overflow: 'hidden',
+                      opacity: mobileChromeOpen ? 1 : 0,
+                      transform: mobileChromeOpen
+                        ? 'translate3d(0, 0, 0) scale(1)'
+                        : 'translate3d(0, -18px, 0) scale(0.95)',
+                      visibility: mobileChromeOpen ? 'visible' : 'hidden',
+                      pointerEvents: mobileChromeOpen ? 'auto' : 'none',
+                      transitionDelay: mobileChromeOpen ? '26ms' : '0ms',
                     }}
                   >
-                    <IconSearch size={18} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onToggleBookmark}
-                    aria-label={isBookmarked ? '取消书签' : '添加书签'}
-                    style={{
-                      width: 44,
-                      height: 44,
-                      borderRadius: 22,
-                      border: 'none',
-                      background: isBookmarked ? appPalette.warmSoft : 'transparent',
-                      color: isBookmarked ? appPalette.warm : glass.ink,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      flexShrink: 0,
-                    }}
-                  >
-                    <IconBookmark size={18} filled={isBookmarked} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileChromeOpen(false);
-                      setPanelTab('tools');
-                      setMobileDrawerOpen(true);
-                    }}
-                    aria-label="更多选项"
-                    style={{
-                      width: 44,
-                      height: 44,
-                      borderRadius: 22,
-                      border: 'none',
-                      background: 'transparent',
-                      color: glass.ink,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      flexShrink: 0,
-                    }}
-                  >
-                    <IconMore size={18} />
-                  </button>
+                    <button
+                      type="button"
+                      className="lt-wr-dock-btn"
+                      onClick={() => {
+                        setMobileChromeOpen(false);
+                        onOpenSearch();
+                      }}
+                      aria-label="搜索本书"
+                      style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: 20,
+                        border: 'none',
+                        background: 'transparent',
+                        color: glass.ink,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <IconSearch size={17} />
+                    </button>
+                    <button
+                      type="button"
+                      className="lt-wr-dock-btn"
+                      onClick={onToggleBookmark}
+                      aria-label={isBookmarked ? '取消书签' : '添加书签'}
+                      style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: 20,
+                        border: 'none',
+                        background: isBookmarked ? appPalette.warmSoft : 'transparent',
+                        color: isBookmarked ? appPalette.warm : glass.ink,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <IconBookmark size={17} filled={isBookmarked} />
+                    </button>
+                    <button
+                      type="button"
+                      className="lt-wr-dock-btn"
+                      onClick={() => {
+                        setMobileChromeOpen(false);
+                        setPanelTab('tools');
+                        setMobileDrawerOpen(true);
+                      }}
+                      aria-label="更多选项"
+                      style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: 20,
+                        border: 'none',
+                        background: 'transparent',
+                        color: glass.ink,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <IconMore size={17} />
+                    </button>
+                  </div>
                 </div>
 
                 <div
-                  className="lt-frosted-grain"
+                  className="lt-frosted-grain lt-wr-float-dock"
+                  data-liquid-island="1"
                   style={{
                     position: 'absolute',
-                    bottom: 0,
-                    left: 0,
-                    right: 0,
-                    ...getWebFrostedSurfaceCss(glass, 'bottom'),
-                    ...webGlassBlur,
-                    borderTop: `1px solid ${chromeRim}`,
-                    padding: '10px 14px 16px',
+                    bottom: 'max(10px, env(safe-area-inset-bottom, 10px))',
+                    left: 10,
+                    right: 10,
+                    borderRadius: 24,
+                    ...getFloatingIslandGlassCss(glass, 'dock'),
+                    border: `1px solid ${islandRim}`,
+                    padding: '10px 12px 10px',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 8,
+                    gap: 6,
                     zIndex: 30,
-                    transform: mobileChromeOpen ? 'translateY(0)' : 'translateY(108%)',
+                    overflow: 'hidden',
+                    opacity: mobileChromeOpen ? 1 : 0,
+                    transform: mobileChromeOpen
+                      ? 'translate3d(0, 0, 0) scale(1)'
+                      : 'translate3d(0, 26px, 0) scale(0.95)',
                     visibility: mobileChromeOpen ? 'visible' : 'hidden',
                     pointerEvents: mobileChromeOpen ? 'auto' : 'none',
-                    transition: 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)',
                     userSelect: 'none',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     {(() => {
                       const prevUnloaded = findAdjacentUnloadedChapter(-1);
                       const prevDisabled = activeGlobalIndex <= 0 && prevUnloaded === null;
                       return (
                         <button
                           type="button"
+                          className="lt-wr-dock-btn"
                           disabled={prevDisabled}
                           onClick={() => {
                             if (prevUnloaded !== null) {
@@ -4124,7 +6006,7 @@ export function WeReadFoliateReader(
                             border: 'none',
                             background: 'transparent',
                             color: glass.ink2,
-                            minHeight: 44,
+                            minHeight: 40,
                             minWidth: 44,
                             padding: '0 6px',
                             fontSize: 12,
@@ -4163,12 +6045,30 @@ export function WeReadFoliateReader(
                         } as React.CSSProperties
                       }
                     />
+                    <span
+                      style={{
+                        minWidth: 40,
+                        textAlign: 'center',
+                        padding: '3px 7px',
+                        borderRadius: 999,
+                        background: islandChipBg,
+                        border: `1px solid ${islandRim}`,
+                        color: glass.ink,
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        fontVariantNumeric: 'tabular-nums',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {displayPct}%
+                    </span>
                     {(() => {
                       const nextUnloaded = findAdjacentUnloadedChapter(1);
                       const nextDisabled = activeGlobalIndex >= flatSections.length - 1 && nextUnloaded === null;
                       return (
                         <button
                           type="button"
+                          className="lt-wr-dock-btn"
                           disabled={nextDisabled}
                           onClick={() => {
                             if (nextUnloaded !== null) {
@@ -4182,7 +6082,7 @@ export function WeReadFoliateReader(
                             border: 'none',
                             background: 'transparent',
                             color: glass.ink2,
-                            minHeight: 44,
+                            minHeight: 40,
                             minWidth: 44,
                             padding: '0 6px',
                             fontSize: 12,
@@ -4198,9 +6098,11 @@ export function WeReadFoliateReader(
                     })()}
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 2 }}>
                     <button
                       type="button"
+                      className="lt-wr-dock-btn"
+                      data-dock-tab="1"
                       onClick={() => {
                         setMobileChromeOpen(false);
                         setPanelTab('toc');
@@ -4229,13 +6131,15 @@ export function WeReadFoliateReader(
                     </button>
                     <button
                       type="button"
+                      className="lt-wr-dock-btn"
+                      data-dock-tab="1"
                       onClick={() => {
                         setMobileChromeOpen(false);
                         onToggleAudiobook();
                       }}
                       style={{
                         border: 'none',
-                        background: 'transparent',
+                        background: audiobookOpen ? glass.accentSoft : 'transparent',
                         color: audiobookOpen ? glass.accentBright : glass.ink,
                         minHeight: 48,
                         display: 'flex',
@@ -4256,10 +6160,12 @@ export function WeReadFoliateReader(
                     </button>
                     <button
                       type="button"
+                      className="lt-wr-dock-btn"
+                      data-dock-tab="1"
                       onClick={onToggleNightMode}
                       style={{
                         border: 'none',
-                        background: 'transparent',
+                        background: readerNightMode ? glass.accentSoft : 'transparent',
                         color: readerNightMode ? glass.accentBright : glass.ink,
                         minHeight: 48,
                         display: 'flex',
@@ -4280,6 +6186,8 @@ export function WeReadFoliateReader(
                     </button>
                     <button
                       type="button"
+                      className="lt-wr-dock-btn"
+                      data-dock-tab="1"
                       onClick={() => {
                         setMobileChromeOpen(false);
                         setMobileAaOpen(true);
@@ -4317,6 +6225,8 @@ export function WeReadFoliateReader(
                     </button>
                     <button
                       type="button"
+                      className="lt-wr-dock-btn"
+                      data-dock-tab="1"
                       onClick={() => {
                         setMobileChromeOpen(false);
                         onPractice();
@@ -4345,145 +6255,97 @@ export function WeReadFoliateReader(
                   </div>
                 </div>
 
-                {/* 手机磨砂玻璃底部 Aa 排版抽屉（非模糊轻遮罩，后方文字于玻璃边缘折射） */}
-                {mobileAaOpen ? (
-                  <div
-                    onClick={() => setMobileAaOpen(false)}
-                    style={{
-                      position: 'absolute',
-                      inset: 0,
-                      background: glass.backdrop,
-                      zIndex: 35,
-                    }}
-                  />
-                ) : null}
-                <div
-                  className="lt-frosted-grain"
-                  style={{
-                    position: 'absolute',
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    maxHeight: 'calc(100% - 64px)',
-                    overflowY: 'auto',
-                    ...getWebFrostedSurfaceCss(glass, 'drawer'),
-                    ...webGlassBlur,
-                    color: glass.ink,
-                    borderTop: `1px solid ${chromeRim}`,
-                    borderRadius: '28px 28px 0 0',
-                    padding: '14px 18px 22px',
-                    zIndex: 36,
-                    transform: mobileAaOpen ? 'translateY(0)' : 'translateY(106%)',
-                    visibility: mobileAaOpen ? 'visible' : 'hidden',
-                    pointerEvents: mobileAaOpen ? 'auto' : 'none',
-                    transition: 'transform 0.25s cubic-bezier(0.22, 1, 0.36, 1)',
-                  }}
-                >
-                  {renderAaControls(() => setMobileAaOpen(false), true)}
-                </div>
+                {/* 手机方案 A 轻雾悬浮三舱排版岛（高度减半、上方露正文实时预览、宽拉轨盲操） */}
+                <ReaderAaIsland
+                  open={mobileAaOpen}
+                  isDesktop={false}
+                  isScrollFlow={isScrollFlow}
+                  theme={theme}
+                  glass={glass}
+                  visualPrefs={visualPrefs}
+                  activeThemeKey={activeThemeKey}
+                  readerFontSize={readerFontSize}
+                  readerLineHeight={readerLineHeight}
+                  extendedFont={extendedFont}
+                  autoReadActive={autoReadActive}
+                  autoReadPaused={autoReadPaused}
+                  onClose={() => setMobileAaOpen(false)}
+                  onUpdateVisualPrefs={updateVisualPrefs}
+                  onSetFontSize={onSetFontSize}
+                  onSetLineHeight={onSetLineHeight}
+                  onSelectFont={handleSelectFont}
+                  onSelectPaperTheme={handleSelectPaperTheme}
+                  onStartOrToggleAutoRead={() => startOrToggleAutoRead(true)}
+                  onShowToast={onShowToast}
+                />
 
-                {/* 手机左侧滑出磨砂玻璃目录/笔记/书签抽屉 */}
-                {mobileDrawerOpen ? (
-                  <div
-                    onClick={() => setMobileDrawerOpen(false)}
-                    style={{
-                      position: 'absolute',
-                      inset: 0,
-                      background: glass.backdrop,
-                      zIndex: 42,
-                    }}
-                  />
+                {/* 手机左侧方案 A 轻雾悬浮书架抽屉（四周留白圆角 + 物理弹簧滑入滑出） */}
+                {mobileDrawerMounted ? (
+                  <>
+                    <div
+                      className={
+                        mobileDrawerOpen ? 'lt-drawer-backdrop-in' : 'lt-drawer-backdrop-out'
+                      }
+                      onClick={() => {
+                        if (mobileDrawerOpen) setMobileDrawerOpen(false);
+                      }}
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        inset: 0,
+                        background: theme.isDark
+                          ? 'rgba(0, 0, 0, 0.46)'
+                          : 'rgba(28, 22, 14, 0.22)',
+                        zIndex: 42,
+                        pointerEvents: mobileDrawerOpen ? 'auto' : 'none',
+                      }}
+                    />
+                    <div
+                      role="dialog"
+                      aria-label="目录与阅读工具"
+                      data-toc-drawer="mobile"
+                      data-drawer-state={mobileDrawerOpen ? 'open' : 'closing'}
+                      className={`lt-frosted-grain ${
+                        mobileDrawerOpen ? 'lt-drawer-panel-in' : 'lt-drawer-panel-out'
+                      }`}
+                      style={{
+                        position: 'absolute',
+                        top: 'max(10px, env(safe-area-inset-top, 0px))',
+                        bottom: 'max(10px, env(safe-area-inset-bottom, 0px))',
+                        left: 10,
+                        width: 'min(338px, calc(100% - 44px))',
+                        borderRadius: 24,
+                        overflow: 'hidden',
+                        ...drawerSurfaceCss,
+                        color: glass.ink,
+                        border: `1px solid ${drawerRim}`,
+                        zIndex: 45,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        pointerEvents: mobileDrawerOpen ? 'auto' : 'none',
+                      }}
+                    >
+                      {renderBookshelfDrawerContent(true, () => setMobileDrawerOpen(false))}
+                    </div>
+                  </>
                 ) : null}
-                <div
-                  className="lt-frosted-grain"
-                  style={{
-                    position: 'absolute',
-                    top: 0,
-                    bottom: 0,
-                    left: 0,
-                    width: '86%',
-                    maxWidth: 344,
-                    ...getWebFrostedSurfaceCss(glass, 'sideDrawer'),
-                    ...webGlassBlur,
-                    color: glass.ink,
-                    borderRight: `1px solid ${chromeRim}`,
-                    zIndex: 45,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    transform: mobileDrawerOpen ? 'translateX(0)' : 'translateX(-104%)',
-                    visibility: mobileDrawerOpen ? 'visible' : 'hidden',
-                    pointerEvents: mobileDrawerOpen ? 'auto' : 'none',
-                    transition: 'transform 0.25s cubic-bezier(0.22, 1, 0.36, 1)',
-                  }}
-                >
-                  <div style={{ padding: '18px 16px 10px', borderBottom: `1px solid ${appPalette.hairline}` }}>
-                    <div style={{ fontSize: 15, fontWeight: 700, color: glass.ink }}>
-                      {book.title}
-                    </div>
-                    <div style={{ fontSize: 12, color: glass.muted, marginTop: 3 }}>
-                      {book.author || '本地书籍'} · 已读 {book.readProgressPercent}%
-                    </div>
-                  </div>
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(4, 1fr)',
-                      padding: '4px 10px 0',
-                      borderBottom: `1px solid ${appPalette.hairline}`,
-                    }}
-                  >
-                    {(
-                      [
-                        { key: 'toc', label: '目录' },
-                        { key: 'notes', label: `笔记 ${bookReadingNotes.length}` },
-                        { key: 'bookmarks', label: '书签' },
-                        { key: 'tools', label: '本节' },
-                      ] as const
-                    ).map((t) => {
-                      const active = panelTab === t.key;
-                      return (
-                        <button
-                          key={t.key}
-                          type="button"
-                          onClick={() => setPanelTab(t.key)}
-                          style={{
-                            minHeight: 44,
-                            border: 'none',
-                            background: 'transparent',
-                            color: active ? glass.accentBright : glass.muted,
-                            borderBottom: active ? `2px solid ${glass.accentBright}` : '2px solid transparent',
-                            fontSize: 12,
-                            fontWeight: 700,
-                            padding: '9px 2px',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          {t.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="lt-wr-scroll" style={{ flex: 1, overflowY: 'auto', padding: '10px 10px 24px' }}>
-                    {renderSidebarBody(true)}
-                  </div>
-                </div>
               </>
             ) : null}
 
-            {/* 磨砂悬浮查找条（从 BookSearch 定位回来后出现） */}
+            {/* 冰透悬浮查找条（从 BookSearch 定位回来后出现） */}
             {searchLocate ? (
               <div
-                className="lt-frosted-grain"
+                className="lt-frosted-grain lt-wr-float-island"
+                data-liquid-island="1"
                 style={{
                   position: 'absolute',
-                  bottom: isDesktop ? 62 : 46,
+                  bottom: isDesktop ? 76 : 46,
                   left: '50%',
                   transform: 'translateX(-50%)',
                   maxWidth: 'calc(100% - 20px)',
                   zIndex: 28,
-                  ...getWebFrostedSurfaceCss(glass, 'pill'),
-                  ...webGlassBlur,
-                  border: `1px solid ${chromeRim}`,
+                  ...getFloatingIslandGlassCss(glass, 'pill'),
+                  border: `1px solid ${islandRim}`,
                   borderRadius: 999,
                   padding: '2px 6px 2px 16px',
                   display: 'flex',
@@ -4492,6 +6354,7 @@ export function WeReadFoliateReader(
                   fontSize: 12,
                   color: glass.ink,
                   whiteSpace: 'nowrap',
+                  overflow: 'hidden',
                 }}
               >
                 <span
@@ -4574,133 +6437,471 @@ export function WeReadFoliateReader(
               </div>
             ) : null}
 
-            {/* 写想法磨砂玻璃轻抽屉 */}
-            {thoughtOpen && selection ? (
-              <div
-                className="lt-frosted-grain"
-                style={{
-                  position: 'absolute',
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  zIndex: 48,
-                  ...getWebFrostedSurfaceCss(glass, 'drawer'),
-                  ...webGlassBlur,
-                  color: glass.ink,
-                  borderTop: `1px solid ${chromeRim}`,
-                  borderRadius: '26px 26px 0 0',
-                  padding: '16px 20px 22px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 12,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: 14.5, fontWeight: 700, color: glass.ink }}>
-                    写下你的想法
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setThoughtOpen(false)}
-                    aria-label="关闭写想法"
-                    style={{
-                      width: 44,
-                      height: 44,
-                      borderRadius: 22,
-                      border: 'none',
-                      background: 'transparent',
-                      color: glass.muted,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                  >
-                    <IconClose size={16} />
-                  </button>
-                </div>
-                <div
-                  style={{
-                    fontSize: 12.5,
-                    lineHeight: 1.6,
-                    color: glass.muted,
-                    borderLeft: `2.5px solid ${HIGHLIGHT_COLORS[hlColor].hex}`,
-                    paddingLeft: 9,
-                    maxHeight: 62,
-                    overflow: 'hidden',
-                  }}
-                >
-                  {selection.text}
-                </div>
-                <textarea
-                  value={thoughtDraft}
-                  onChange={(e) => setThoughtDraft(e.target.value)}
-                  placeholder="记下读到这里时的启发，或打算怎么用在下次沟通里…"
-                  autoFocus
-                  style={{
-                    width: '100%',
-                    minHeight: 84,
-                    borderRadius: 11,
-                    border: `1px solid ${appPalette.hairline}`,
-                    background: glass.recessedBg,
-                    color: glass.ink,
-                    padding: '10px 12px',
-                    fontFamily: 'inherit',
-                    fontSize: 13.5,
-                    lineHeight: 1.6,
-                    resize: 'none',
-                    outline: 'none',
-                  }}
-                />
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                  <button
-                    type="button"
-                    onClick={() => setThoughtOpen(false)}
-                    style={{
-                      border: `1px solid ${appPalette.hairline}`,
-                      background: glass.cardBg,
-                      color: glass.ink,
-                      borderRadius: 999,
-                      minHeight: 44,
-                      minWidth: 44,
-                      padding: '8px 16px',
-                      fontSize: 12.5,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    disabled={savingThought}
-                    onClick={() => void handleSaveThought()}
-                    style={{
-                      border: 'none',
-                      background: glass.accent,
-                      color: '#FFF',
-                      borderRadius: 999,
-                      minHeight: 44,
-                      minWidth: 44,
-                      padding: '8px 20px',
-                      fontSize: 13,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      opacity: savingThought ? 0.6 : 1,
-                    }}
-                  >
-                    {savingThought ? '保存中…' : '保存想法'}
-                  </button>
-                </div>
-              </div>
-            ) : null}
+            {/* 写想法 · 方案 C 清透浅色冰玻浮岛（日夜主题自动适配 + 增强微动效） */}
+            {thoughtSnapshot
+              ? (() => {
+                  const activeHlHex = HIGHLIGHT_COLORS[hlColor]?.hex ?? HIGHLIGHT_COLORS.amber.hex;
+                  const darkIsland = glass.isDark;
+                  const draftCount = thoughtDraft.trim().length;
+                  const canExpandQuote = thoughtSnapshot.text.trim().length > 42;
+                  const quickChips = isDesktop
+                    ? THOUGHT_QUICK_CHIPS
+                    : THOUGHT_QUICK_CHIPS.filter((c) => !c.desktopOnly);
+                  const islandSurfaceStyle: React.CSSProperties = darkIsland
+                    ? {
+                        background:
+                          'linear-gradient(180deg, rgba(35, 42, 39, 0.94) 0%, rgba(24, 30, 28, 0.97) 100%)',
+                        border: '1px solid rgba(255, 255, 255, 0.14)',
+                        boxShadow:
+                          '0 22px 46px rgba(0, 0, 0, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.14)',
+                      }
+                    : {
+                        ...getFloatingIslandGlassCss(glass, 'island'),
+                        border: `1px solid ${islandRim}`,
+                        boxShadow:
+                          '0 20px 44px rgba(24, 32, 26, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.92)',
+                      };
+                  const quoteBoxBg = darkIsland
+                    ? 'rgba(255, 255, 255, 0.06)'
+                    : hexToRgbaAlpha(glass.accent, 0.052);
+                  const quoteBoxBorder = darkIsland
+                    ? 'rgba(255, 255, 255, 0.085)'
+                    : hexToRgbaAlpha(glass.accent, 0.095);
+                  const inputBg = darkIsland ? 'rgba(0, 0, 0, 0.24)' : 'rgba(255, 255, 255, 0.84)';
+                  const inputBorder = thoughtInputFocused
+                    ? hexToRgbaAlpha(activeHlHex, darkIsland ? 0.62 : 0.56)
+                    : darkIsland
+                      ? 'rgba(255, 255, 255, 0.10)'
+                      : 'rgba(27, 38, 33, 0.10)';
+                  const inputFocusHalo = thoughtInputFocused
+                    ? `0 0 0 3px ${hexToRgbaAlpha(activeHlHex, darkIsland ? 0.18 : 0.13)}`
+                    : 'none';
+                  const innerDivider = darkIsland
+                    ? 'rgba(255, 255, 255, 0.08)'
+                    : 'rgba(27, 38, 33, 0.07)';
+                  const chipBg = darkIsland
+                    ? 'rgba(255, 255, 255, 0.09)'
+                    : islandChipBg;
+                  const chipColor = darkIsland ? 'rgba(255, 255, 255, 0.80)' : glass.ink;
+                  const cancelBg = darkIsland
+                    ? 'rgba(255, 255, 255, 0.08)'
+                    : 'rgba(27, 38, 33, 0.06)';
+                  const saveBg = darkIsland ? '#35D394' : glass.accent;
+                  const saveInk = darkIsland ? '#091D15' : '#FFFFFF';
+                  const saveShadow = darkIsland
+                    ? '0 8px 20px rgba(53, 211, 148, 0.28)'
+                    : `0 8px 20px ${hexToRgbaAlpha(glass.accent, 0.26)}`;
+
+                  return (
+                    <>
+                      {/* 点击浮岛外部轻柔收起 */}
+                      <div
+                        data-testid="thought-composer-scrim"
+                        className={thoughtClosing ? 'lt-thought-scrim-out' : 'lt-thought-scrim-in'}
+                        onClick={() => {
+                          if (!savingThought) setThoughtOpen(false);
+                        }}
+                        style={{
+                          position: 'absolute',
+                          inset: 0,
+                          zIndex: 47,
+                          background: darkIsland
+                            ? 'rgba(0, 0, 0, 0.28)'
+                            : 'rgba(28, 25, 18, 0.13)',
+                        }}
+                      />
+
+                      <div
+                        key={thoughtSeq}
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label="写下你的想法"
+                        data-testid="thought-composer-island"
+                        data-theme-mode={darkIsland ? 'dark' : 'light'}
+                        className={`lt-frosted-grain ${
+                          thoughtClosing ? 'lt-thought-island-out' : 'lt-thought-island-in'
+                        }`}
+                        style={{
+                          position: 'absolute',
+                          left: 12,
+                          right: 12,
+                          bottom: isDesktop
+                            ? 22
+                            : 'calc(12px + env(safe-area-inset-bottom, 0px))',
+                          maxWidth: isDesktop ? 520 : 460,
+                          margin: '0 auto',
+                          zIndex: 48,
+                          ...islandSurfaceStyle,
+                          backdropFilter: 'blur(24px) saturate(148%)',
+                          WebkitBackdropFilter: 'blur(24px) saturate(148%)',
+                          color: glass.ink,
+                          borderRadius: 22,
+                          padding: isDesktop ? '16px 18px 16px' : '14px 15px 14px',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 10,
+                        }}
+                      >
+                        {/* 1. 紧凑顶栏：呼吸色点 + 标题 | 四色标 + 关闭 */}
+                        <div
+                          className="lt-thought-stagger-1"
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 8,
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span
+                              className="lt-thought-live-dot"
+                              style={{
+                                width: 8,
+                                height: 8,
+                                borderRadius: 4,
+                                background: activeHlHex,
+                                boxShadow: `0 0 8px ${hexToRgbaAlpha(activeHlHex, 0.58)}`,
+                                flexShrink: 0,
+                              }}
+                            />
+                            <span
+                              style={{
+                                fontSize: 14.5,
+                                fontWeight: 700,
+                                letterSpacing: '-0.01em',
+                                color: glass.ink,
+                              }}
+                            >
+                              写下想法
+                            </span>
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                            {(Object.keys(HIGHLIGHT_COLORS) as HighlightColorKey[]).map((cKey) => {
+                              const hex = HIGHLIGHT_COLORS[cKey].hex;
+                              const selected = hlColor === cKey;
+                              const pulsing = thoughtDotPulseKey.startsWith(`${cKey}-`);
+                              return (
+                                <button
+                                  key={cKey}
+                                  type="button"
+                                  data-testid={`thought-swatch-${cKey}`}
+                                  aria-label={`批注色标：${HIGHLIGHT_COLORS[cKey].label}`}
+                                  aria-pressed={selected}
+                                  onClick={() => handleThoughtColorPick(cKey)}
+                                  className="lt-thought-swatch-btn"
+                                  style={{
+                                    width: 32,
+                                    height: 32,
+                                    borderRadius: 16,
+                                    border: 'none',
+                                    background: 'transparent',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    padding: 0,
+                                  }}
+                                >
+                                  <span
+                                    key={pulsing ? thoughtDotPulseKey : cKey}
+                                    className={pulsing ? 'lt-thought-dot-jelly' : undefined}
+                                    style={{
+                                      width: 18,
+                                      height: 18,
+                                      borderRadius: 9,
+                                      background: hex,
+                                      boxShadow: selected
+                                        ? darkIsland
+                                          ? '0 0 0 2px #1E2421, 0 0 0 4px rgba(255,255,255,0.86)'
+                                          : `0 0 0 2px #FFFDF8, 0 0 0 4px ${hex}`
+                                        : 'inset 0 0 0 1px rgba(0,0,0,0.08)',
+                                      transition: 'box-shadow 0.2s ease',
+                                    }}
+                                  />
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              onClick={() => setThoughtOpen(false)}
+                              aria-label="关闭写想法"
+                              className="lt-thought-close-btn"
+                              style={{
+                                width: 34,
+                                height: 34,
+                                marginLeft: 2,
+                                borderRadius: 17,
+                                border: 'none',
+                                background: 'transparent',
+                                color: glass.muted,
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              <IconClose size={15} />
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* 2. 可展开柔和引文条（2 行优雅省略，绝不硬截半行） */}
+                        <div
+                          data-testid="thought-composer-quote"
+                          className="lt-thought-stagger-2"
+                          style={{
+                            borderRadius: 13,
+                            padding: '8px 12px',
+                            background: quoteBoxBg,
+                            border: `1px solid ${quoteBoxBorder}`,
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            gap: 10,
+                          }}
+                        >
+                          <div
+                            key={thoughtDotPulseKey || hlColor}
+                            className={thoughtDotPulseKey ? 'lt-thought-bar-glow' : undefined}
+                            style={{
+                              width: 3,
+                              alignSelf: 'stretch',
+                              borderRadius: 999,
+                              background: activeHlHex,
+                              flexShrink: 0,
+                              transition: 'background-color 0.22s ease',
+                            }}
+                          />
+                          <div
+                            className={thoughtQuoteExpanded ? undefined : 'lt-thought-quote-clamp'}
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              fontSize: 12,
+                              lineHeight: 1.62,
+                              color: glass.muted,
+                              maxHeight: thoughtQuoteExpanded ? 116 : undefined,
+                              overflowY: thoughtQuoteExpanded ? 'auto' : 'hidden',
+                            }}
+                          >
+                            {thoughtSnapshot.text}
+                          </div>
+                          {canExpandQuote ? (
+                            <button
+                              type="button"
+                              data-testid="thought-quote-toggle"
+                              onClick={() => setThoughtQuoteExpanded((v) => !v)}
+                              style={{
+                                border: 'none',
+                                background: 'transparent',
+                                color: glass.muted,
+                                fontSize: 11,
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                                padding: '2px 4px',
+                                flexShrink: 0,
+                                opacity: 0.78,
+                              }}
+                            >
+                              {thoughtQuoteExpanded ? '收起' : '展开'}
+                            </button>
+                          ) : null}
+                        </div>
+
+                        {/* 3. 内凹洁净写作舱 + 快捷灵感标签 + 实时字数 */}
+                        <div
+                          className="lt-thought-stagger-3 lt-thought-input-shell"
+                          style={{
+                            borderRadius: 14,
+                            padding: '10px 12px 8px',
+                            background: inputBg,
+                            border: `1px solid ${inputBorder}`,
+                            boxShadow: inputFocusHalo,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 6,
+                          }}
+                        >
+                          <textarea
+                            ref={thoughtTextareaRef}
+                            data-testid="thought-composer-input"
+                            rows={3}
+                            value={thoughtDraft}
+                            onFocus={() => setThoughtInputFocused(true)}
+                            onBlur={() => setThoughtInputFocused(false)}
+                            onChange={(e) => setThoughtDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSaveThought();
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                setThoughtOpen(false);
+                              }
+                            }}
+                            placeholder="记下读到这里时的启发，或打算怎么用在下次沟通里…"
+                            autoFocus
+                            style={{
+                              width: '100%',
+                              minHeight: 74,
+                              maxHeight: 160,
+                              border: 'none',
+                              background: 'transparent',
+                              color: glass.ink,
+                              padding: 0,
+                              fontFamily: 'inherit',
+                              fontSize: 13.5,
+                              lineHeight: 1.68,
+                              resize: 'none',
+                              outline: 'none',
+                            }}
+                          />
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                              paddingTop: 7,
+                              borderTop: `1px solid ${innerDivider}`,
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 6,
+                                flexWrap: 'wrap',
+                              }}
+                            >
+                              {quickChips.map((chip) => (
+                                <button
+                                  key={chip.id}
+                                  type="button"
+                                  data-testid={`thought-chip-${chip.id}`}
+                                  onClick={() => handleInsertThoughtChip(chip.token)}
+                                  className="lt-thought-chip"
+                                  style={{
+                                    border: 'none',
+                                    background: chipBg,
+                                    color: chipColor,
+                                    borderRadius: 999,
+                                    padding: '3px 9px',
+                                    fontSize: 11,
+                                    fontWeight: 600,
+                                    cursor: 'pointer',
+                                    opacity: darkIsland ? 0.92 : 0.82,
+                                  }}
+                                >
+                                  {chip.label}
+                                </button>
+                              ))}
+                            </div>
+                            <span
+                              key={draftCount > 0 ? 'non-empty' : 'empty'}
+                              data-testid="thought-composer-count"
+                              className={draftCount > 0 ? 'lt-thought-count-pop' : undefined}
+                              style={{
+                                fontSize: 11,
+                                fontVariantNumeric: 'tabular-nums',
+                                color: glass.muted,
+                                opacity: draftCount > 0 ? 0.76 : 0.5,
+                                flexShrink: 0,
+                              }}
+                            >
+                              {draftCount} 字
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* 4. 底栏：提示 + 取消 / 保存想法 */}
+                        <div
+                          className="lt-thought-stagger-4"
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                          }}
+                        >
+                          <span
+                            style={{
+                              fontSize: 11,
+                              color: glass.muted,
+                              opacity: 0.62,
+                            }}
+                          >
+                            {isDesktop ? '⌘ / Ctrl + Enter 快速保存 · Esc 关闭' : '自动附带当前划线'}
+                          </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <button
+                              type="button"
+                              onClick={() => setThoughtOpen(false)}
+                              className="lt-thought-cancel-btn"
+                              style={{
+                                border: 'none',
+                                background: cancelBg,
+                                color: glass.muted,
+                                borderRadius: 999,
+                                minHeight: 38,
+                                padding: '0 15px',
+                                fontSize: 12.5,
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="thought-composer-save"
+                              disabled={savingThought}
+                              onClick={() => void handleSaveThought()}
+                              className={`lt-thought-save-btn${
+                                thoughtSavedFlash ? ' lt-thought-save-burst' : ''
+                              }`}
+                              style={{
+                                border: 'none',
+                                background: saveBg,
+                                color: saveInk,
+                                borderRadius: 999,
+                                minHeight: 38,
+                                padding: '0 18px',
+                                fontSize: 13,
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                boxShadow: saveShadow,
+                                opacity: savingThought && !thoughtSavedFlash ? 0.72 : 1,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 5,
+                              }}
+                            >
+                              {thoughtSavedFlash ? (
+                                <>
+                                  <IconCheck size={14} strokeWidth={2.6} />
+                                  <span>已保存</span>
+                                </>
+                              ) : savingThought ? (
+                                '保存中…'
+                              ) : (
+                                '保存想法'
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()
+              : null}
           </div>
         </div>
 
-        {/* ============ 桌面端右侧磨砂玻璃竖排圆形悬浮工具条 ============ */}
+        {/* ============ 桌面端右侧冰透玻璃竖排圆形悬浮工具条 ============ */}
         {isDesktop ? (
           <>
-            <div className="lt-wr-controls" aria-label="磨砂玻璃悬浮阅读工具栏">
+            <div className="lt-wr-controls" aria-label="冰透玻璃悬浮阅读工具栏">
               <button
                 type="button"
                 className="lt-wr-ctrl-btn"
@@ -4711,11 +6912,10 @@ export function WeReadFoliateReader(
                   setDesktopSidebarOpen((prev) => !prev);
                 }}
                 style={{
-                  ...getWebFrostedSurfaceCss(glass, 'pill'),
-                  ...webGlassBlur,
+                  ...getFloatingIslandGlassCss(glass, 'pill'),
                   ...(desktopSidebarOpen ? { backgroundImage: 'none', backgroundColor: glass.accentSoft } : {}),
                   color: desktopSidebarOpen ? glass.accentBright : glass.ink,
-                  border: `1px solid ${desktopSidebarOpen ? glass.accentBorder : chromeRim}`,
+                  border: `1px solid ${desktopSidebarOpen ? glass.accentBorder : islandRim}`,
                 }}
               >
                 <IconToc size={19} />
@@ -4731,11 +6931,10 @@ export function WeReadFoliateReader(
                   onOpenSearch();
                 }}
                 style={{
-                  ...getWebFrostedSurfaceCss(glass, 'pill'),
-                  ...webGlassBlur,
+                  ...getFloatingIslandGlassCss(glass, 'pill'),
                   ...(searchLocate ? { backgroundImage: 'none', backgroundColor: glass.accentSoft } : {}),
                   color: searchLocate ? glass.accentBright : glass.ink,
-                  border: `1px solid ${searchLocate ? glass.accentBorder : chromeRim}`,
+                  border: `1px solid ${searchLocate ? glass.accentBorder : islandRim}`,
                 }}
               >
                 <IconSearch size={18} />
@@ -4748,11 +6947,10 @@ export function WeReadFoliateReader(
                 aria-label="排版与纸张"
                 onClick={() => setDesktopAaOpen((prev) => !prev)}
                 style={{
-                  ...getWebFrostedSurfaceCss(glass, 'pill'),
-                  ...webGlassBlur,
+                  ...getFloatingIslandGlassCss(glass, 'pill'),
                   ...(desktopAaOpen ? { backgroundImage: 'none', backgroundColor: glass.accentSoft } : {}),
                   color: desktopAaOpen ? glass.accentBright : glass.ink,
-                  border: `1px solid ${desktopAaOpen ? glass.accentBorder : chromeRim}`,
+                  border: `1px solid ${desktopAaOpen ? glass.accentBorder : islandRim}`,
                   fontSize: 14.5,
                   fontWeight: 600,
                 }}
@@ -4767,10 +6965,9 @@ export function WeReadFoliateReader(
                 aria-label="切换版式"
                 onClick={cycleDesktopLayout}
                 style={{
-                  ...getWebFrostedSurfaceCss(glass, 'pill'),
-                  ...webGlassBlur,
+                  ...getFloatingIslandGlassCss(glass, 'pill'),
                   color: glass.ink,
-                  border: `1px solid ${chromeRim}`,
+                  border: `1px solid ${islandRim}`,
                 }}
               >
                 <IconColumns size={18} />
@@ -4783,16 +6980,47 @@ export function WeReadFoliateReader(
                 aria-label={isBookmarked ? '取消书签' : '添加书签'}
                 onClick={onToggleBookmark}
                 style={{
-                  ...getWebFrostedSurfaceCss(glass, 'pill'),
-                  ...webGlassBlur,
+                  ...getFloatingIslandGlassCss(glass, 'pill'),
                   ...(isBookmarked
                     ? { backgroundImage: 'none', backgroundColor: appPalette.warmSoft }
                     : {}),
                   color: isBookmarked ? appPalette.warm : glass.ink,
-                  border: `1px solid ${isBookmarked ? appPalette.warmBorder : chromeRim}`,
+                  border: `1px solid ${isBookmarked ? appPalette.warmBorder : islandRim}`,
                 }}
               >
                 <IconBookmark size={17} filled={isBookmarked} />
+              </button>
+
+              <button
+                type="button"
+                className="lt-wr-ctrl-btn"
+                data-tip={
+                  autoReadActive
+                    ? autoReadPaused
+                      ? '继续自动阅读'
+                      : '暂停并调速'
+                    : isScrollFlow
+                      ? '自动匀速滚动'
+                      : visualPrefs.autoReadMode === 'sweep'
+                        ? '自动阅读（扫描覆盖）'
+                        : '自动阅读（整页定时）'
+                }
+                aria-label={autoReadActive ? '暂停或继续自动阅读' : '开启自动阅读'}
+                onClick={() => startOrToggleAutoRead(false)}
+                style={{
+                  ...getFloatingIslandGlassCss(glass, 'pill'),
+                  ...(autoReadActive
+                    ? { backgroundImage: 'none', backgroundColor: glass.accentSoft }
+                    : {}),
+                  color: autoReadActive ? glass.accentBright : glass.ink,
+                  border: `1px solid ${autoReadActive ? glass.accentBorder : islandRim}`,
+                }}
+              >
+                {autoReadActive && !autoReadPaused ? (
+                  <IconPause size={16} />
+                ) : (
+                  <IconAutoPlay size={19} />
+                )}
               </button>
 
               <button
@@ -4802,11 +7030,10 @@ export function WeReadFoliateReader(
                 aria-label="AI 听书朗读"
                 onClick={onToggleAudiobook}
                 style={{
-                  ...getWebFrostedSurfaceCss(glass, 'pill'),
-                  ...webGlassBlur,
+                  ...getFloatingIslandGlassCss(glass, 'pill'),
                   ...(audiobookOpen ? { backgroundImage: 'none', backgroundColor: glass.accentSoft } : {}),
                   color: audiobookOpen ? glass.accentBright : glass.ink,
-                  border: `1px solid ${audiobookOpen ? glass.accentBorder : chromeRim}`,
+                  border: `1px solid ${audiobookOpen ? glass.accentBorder : islandRim}`,
                 }}
               >
                 <IconHeadphones size={18} />
@@ -4819,11 +7046,10 @@ export function WeReadFoliateReader(
                 aria-label="切换深浅色"
                 onClick={onToggleNightMode}
                 style={{
-                  ...getWebFrostedSurfaceCss(glass, 'pill'),
-                  ...webGlassBlur,
+                  ...getFloatingIslandGlassCss(glass, 'pill'),
                   ...(readerNightMode ? { backgroundImage: 'none', backgroundColor: glass.accentSoft } : {}),
                   color: readerNightMode ? glass.accentBright : glass.ink,
-                  border: `1px solid ${readerNightMode ? glass.accentBorder : chromeRim}`,
+                  border: `1px solid ${readerNightMode ? glass.accentBorder : islandRim}`,
                 }}
               >
                 {readerNightMode ? <IconSun size={18} /> : <IconMoon size={18} />}
@@ -4846,213 +7072,909 @@ export function WeReadFoliateReader(
               </button>
             </div>
 
-            {/* 桌面悬浮磨砂玻璃 Aa 排版卡片 */}
-            {desktopAaOpen ? (
-              <div
-                className="lt-frosted-grain"
-                style={{
-                  position: 'absolute',
-                  right: 74,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  width: 392,
-                  maxHeight: 'calc(100vh - 76px)',
-                  overflowY: 'auto',
-                  ...getWebFrostedSurfaceCss(glass, 'popover'),
-                  ...webGlassBlur,
-                  color: glass.ink,
-                  border: `1px solid ${chromeRim}`,
-                  borderRadius: 24,
-                  padding: '16px 18px 18px',
-                  zIndex: 42,
-                }}
-              >
-                {renderAaControls(() => setDesktopAaOpen(false))}
-              </div>
-            ) : null}
+            {/* 桌面方案 A 轻雾悬浮三舱排版岛（右侧工具栏旁弹性浮出） */}
+            <ReaderAaIsland
+              open={desktopAaOpen}
+              isDesktop
+              isScrollFlow={isScrollFlow}
+              theme={theme}
+              glass={glass}
+              visualPrefs={visualPrefs}
+              activeThemeKey={activeThemeKey}
+              readerFontSize={readerFontSize}
+              readerLineHeight={readerLineHeight}
+              extendedFont={extendedFont}
+              autoReadActive={autoReadActive}
+              autoReadPaused={autoReadPaused}
+              onClose={() => setDesktopAaOpen(false)}
+              onUpdateVisualPrefs={updateVisualPrefs}
+              onSetFontSize={onSetFontSize}
+              onSetLineHeight={onSetLineHeight}
+              onSelectFont={handleSelectFont}
+              onSelectPaperTheme={handleSelectPaperTheme}
+              onStartOrToggleAutoRead={() => startOrToggleAutoRead(true)}
+              onShowToast={onShowToast}
+            />
+          </>
+        ) : null}
+        {/* ============ 自动阅读快捷键微提示 / 等待下一章轻提示（仅在瞬时出现，不常驻挡屏） ============ */}
+        {autoReadActive && !autoReadPaused && (autoReadWaitingChapter || autoSpeedFlash) ? (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              position: 'absolute',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              bottom: isDesktop ? 82 : 48,
+              padding: '6px 14px',
+              borderRadius: 999,
+              ...getFloatingIslandGlassCss(glass, 'pill'),
+              border: `1px solid ${islandRim}`,
+              color: glass.ink,
+              fontSize: 12,
+              fontWeight: 600,
+              fontVariantNumeric: 'tabular-nums',
+              zIndex: 33,
+              pointerEvents: 'none',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {autoReadWaitingChapter ? '正在加载下一章…' : autoSpeedFlash}
+          </div>
+        ) : null}
+
+        {/* ============ A+B+C 融合自动阅读暂停悬浮岛（轻雾悬浮岛 + 44px 宽拉轨 + 12阶梯刻度 + 弹性模式药丸） ============ */}
+        {autoDockMounted ? (
+          <>
+            {/* 点遮罩外部优雅收起面板并继续阅读 */}
+            <div
+              className={autoDockOpen ? 'lt-auto-backdrop-in' : 'lt-auto-backdrop-out'}
+              onClick={() => {
+                if (autoDockOpen) setAutoReadPaused(false);
+              }}
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                background: theme.isDark
+                  ? 'radial-gradient(120% 55% at 50% 100%, rgba(0, 0, 0, 0.34) 0%, transparent 72%)'
+                  : 'radial-gradient(120% 55% at 50% 100%, rgba(36, 26, 14, 0.12) 0%, transparent 72%)',
+                zIndex: 34,
+                pointerEvents: autoDockOpen ? 'auto' : 'none',
+              }}
+            />
+
+            <div
+              role="region"
+              aria-label="自动阅读控制"
+              data-auto-dock-state={autoDockOpen ? 'open' : 'closing'}
+              style={{
+                position: 'absolute',
+                left: isDesktop ? 'calc(50% - 28px)' : '50%',
+                transform: 'translateX(-50%)',
+                bottom: isDesktop
+                  ? 88
+                  : 'max(16px, calc(env(safe-area-inset-bottom, 0px) + 12px))',
+                width: isDesktop ? 'min(396px, calc(100% - 32px))' : 'min(372px, calc(100% - 24px))',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 8,
+                zIndex: 36,
+                userSelect: 'none',
+                pointerEvents: autoDockOpen ? 'auto' : 'none',
+              }}
+            >
+              {/* 上方迷你模式药丸（带物理弹性滑动底块，翻页模式下显示；滚动模式下仅显示精简提示） */}
+              {!isScrollFlow ? (
+                <div
+                  className={`${autoDockOpen ? 'lt-auto-modepill-in' : 'lt-auto-modepill-out'} lt-frosted-grain`}
+                  role="group"
+                  aria-label="自动翻页方式"
+                  style={{
+                    position: 'relative',
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(2, 1fr)',
+                    padding: 3,
+                    borderRadius: 999,
+                    ...getFloatingIslandGlassCss(glass, 'pill'),
+                    border: `1px solid ${islandRim}`,
+                    minWidth: 168,
+                  }}
+                >
+                  {/* 弹性滑块底托 */}
+                  <div
+                    className="lt-auto-mode-thumb"
+                    aria-hidden="true"
+                    style={{
+                      position: 'absolute',
+                      top: 3,
+                      bottom: 3,
+                      left: 3,
+                      width: 'calc(50% - 3px)',
+                      borderRadius: 999,
+                      background: theme.isDark
+                        ? 'rgba(92, 224, 174, 0.22)'
+                        : 'rgba(25, 94, 71, 0.13)',
+                      border: `1px solid ${
+                        theme.isDark ? 'rgba(92, 224, 174, 0.28)' : 'rgba(25, 94, 71, 0.16)'
+                      }`,
+                      transform:
+                        visualPrefs.autoReadMode === 'paged'
+                          ? 'translateX(100%)'
+                          : 'translateX(0%)',
+                      pointerEvents: 'none',
+                    }}
+                  />
+                  {AUTO_READ_MODE_OPTIONS.map((opt) => {
+                    const active = visualPrefs.autoReadMode === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => {
+                          if (visualPrefs.autoReadMode !== opt.key) {
+                            resetAutoReadProgress(true);
+                            updateVisualPrefs({ autoReadMode: opt.key as AutoReadMode });
+                            setAutoSpeedPulseTick((n) => n + 1);
+                          }
+                        }}
+                        style={{
+                          position: 'relative',
+                          zIndex: 1,
+                          minHeight: 30,
+                          padding: '0 14px',
+                          borderRadius: 999,
+                          border: 'none',
+                          background: 'transparent',
+                          color: active ? glass.accentBright : glass.muted,
+                          fontSize: 12,
+                          fontWeight: active ? 700 : 500,
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                          transition: 'color 0.2s ease',
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div
+                  className={`${autoDockOpen ? 'lt-auto-modepill-in' : 'lt-auto-modepill-out'} lt-frosted-grain`}
+                  style={{
+                    padding: '5px 12px',
+                    borderRadius: 999,
+                    ...getFloatingIslandGlassCss(glass, 'pill'),
+                    border: `1px solid ${islandRim}`,
+                    fontSize: 12,
+                    fontWeight: 600,
+                    color: glass.muted,
+                  }}
+                >
+                  上下滚动 · 匀速下滑
+                </div>
+              )}
+
+              {/* 主悬浮轻雾岛：继续圆钮 + 44px 宽拉轨(含12根阶梯刻度) + 退出圆钮 */}
+              {(() => {
+                const spd = visualPrefs.autoReadSpeed;
+                const pct =
+                  ((spd - AUTO_READ_SPEED_MIN) / (AUTO_READ_SPEED_MAX - AUTO_READ_SPEED_MIN)) *
+                  100;
+                const fillPct = Math.max(14, pct);
+                const activeBars = Math.max(1, Math.round((spd / AUTO_READ_SPEED_MAX) * 12));
+                const speedWord =
+                  spd <= 5 ? '慢读' : spd <= 11 ? '适中' : spd <= 16 ? '较快' : '速览';
+                const speedText =
+                  !isScrollFlow && visualPrefs.autoReadMode === 'paged'
+                    ? `${computeAutoPageSeconds(spd)}s / 页`
+                    : `${spd} 档 · ${speedWord}`;
+                const trackBg = theme.isDark
+                  ? 'rgba(255, 255, 255, 0.085)'
+                  : 'rgba(46, 38, 30, 0.075)';
+                const fillBg = theme.isDark
+                  ? 'rgba(92, 224, 174, 0.24)'
+                  : 'rgba(25, 94, 71, 0.16)';
+                const accentInk = theme.isDark ? '#5CE0AE' : glass.accent;
+
+                return (
+                  <div
+                    className={`${autoDockOpen ? 'lt-auto-island-in' : 'lt-auto-island-out'} lt-frosted-grain`}
+                    style={{
+                      width: '100%',
+                      borderRadius: 28,
+                      ...getFloatingIslandGlassCss(glass, 'dock'),
+                      border: `1px solid ${islandRim}`,
+                      padding: 8,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      overflow: 'hidden',
+                    }}
+                  >
+                    {/* 左侧：继续阅读主圆钮（44×44 + 呼吸光晕） */}
+                    <button
+                      type="button"
+                      className="lt-auto-resume-btn"
+                      onClick={() => setAutoReadPaused(false)}
+                      aria-label="继续自动阅读"
+                      title="继续自动阅读"
+                      style={
+                        {
+                          width: 44,
+                          height: 44,
+                          minWidth: 44,
+                          minHeight: 44,
+                          borderRadius: 999,
+                          border: 'none',
+                          background: theme.isDark ? '#38B282' : glass.accent,
+                          color: theme.isDark ? '#071C14' : '#FFFFFF',
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                          '--lt-halo-soft': theme.isDark
+                            ? 'rgba(56, 178, 130, 0.42)'
+                            : 'rgba(25, 94, 71, 0.34)',
+                          '--lt-halo-ring': theme.isDark
+                            ? 'rgba(92, 224, 174, 0.36)'
+                            : 'rgba(25, 94, 71, 0.28)',
+                        } as React.CSSProperties
+                      }
+                    >
+                      <IconPlay size={14} style={{ marginLeft: 2 }} />
+                    </button>
+
+                    {/* 中间：44px iOS 宽拉轨 + 12根动态阶梯刻度 + 两端微调 */}
+                    <div
+                      ref={autoTrackRef}
+                      role="slider"
+                      tabIndex={0}
+                      aria-label="自动阅读速度"
+                      aria-valuemin={AUTO_READ_SPEED_MIN}
+                      aria-valuemax={AUTO_READ_SPEED_MAX}
+                      aria-valuenow={spd}
+                      aria-valuetext={speedText}
+                      className={`lt-auto-track${autoTrackDragging ? ' dragging' : ''}`}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          setAutoSpeedWithPulse(spd - 1);
+                        } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          setAutoSpeedWithPulse(spd + 1);
+                        }
+                      }}
+                      onPointerDown={(e) => {
+                        autoTrackDragActiveRef.current = true;
+                        setAutoTrackDragging(true);
+                        try {
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                        } catch {
+                          /* ignore */
+                        }
+                        updateAutoSpeedFromClientX(e.clientX);
+                      }}
+                      onPointerMove={(e) => {
+                        if (autoTrackDragActiveRef.current) {
+                          updateAutoSpeedFromClientX(e.clientX);
+                        }
+                      }}
+                      onPointerUp={(e) => {
+                        autoTrackDragActiveRef.current = false;
+                        setAutoTrackDragging(false);
+                        try {
+                          e.currentTarget.releasePointerCapture(e.pointerId);
+                        } catch {
+                          /* ignore */
+                        }
+                      }}
+                      onPointerCancel={() => {
+                        autoTrackDragActiveRef.current = false;
+                        setAutoTrackDragging(false);
+                      }}
+                      style={{
+                        position: 'relative',
+                        flex: 1,
+                        minWidth: 0,
+                        height: 44,
+                        borderRadius: 999,
+                        background: trackBg,
+                        border: `1px solid ${
+                          autoTrackDragging
+                            ? theme.isDark
+                              ? 'rgba(92, 224, 174, 0.48)'
+                              : 'rgba(25, 94, 71, 0.34)'
+                            : theme.isDark
+                              ? 'rgba(255, 255, 255, 0.06)'
+                              : 'rgba(46, 38, 30, 0.06)'
+                        }`,
+                        boxShadow: autoTrackDragging
+                          ? theme.isDark
+                            ? '0 0 0 3px rgba(92, 224, 174, 0.14)'
+                            : '0 0 0 3px rgba(25, 94, 71, 0.10)'
+                          : 'none',
+                        overflow: 'hidden',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '0 4px',
+                        cursor: 'ew-resize',
+                        touchAction: 'none',
+                      }}
+                    >
+                      {/* 进度填充与拖动高光流光 */}
+                      <div
+                        className="lt-auto-track-fill"
+                        aria-hidden="true"
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          bottom: 0,
+                          left: 0,
+                          width: `${fillPct}%`,
+                          borderRadius: 999,
+                          background: fillBg,
+                          pointerEvents: 'none',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        {autoTrackDragging ? (
+                          <div
+                            className="lt-auto-track-shimmer"
+                            style={{
+                              position: 'absolute',
+                              inset: 0,
+                              width: '48%',
+                              background: theme.isDark
+                                ? 'linear-gradient(90deg, transparent, rgba(255,255,255,0.22), transparent)'
+                                : 'linear-gradient(90deg, transparent, rgba(255,255,255,0.52), transparent)',
+                            }}
+                          />
+                        ) : null}
+                      </div>
+
+                      {/* 减速微调键 */}
+                      <button
+                        type="button"
+                        className="lt-auto-step-btn"
+                        aria-label="减慢阅读速度"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setAutoSpeedWithPulse(spd - 1);
+                        }}
+                        style={{
+                          position: 'relative',
+                          zIndex: 1,
+                          width: 36,
+                          height: 36,
+                          borderRadius: 999,
+                          border: 'none',
+                          background: 'transparent',
+                          color: glass.ink,
+                          opacity: spd <= AUTO_READ_SPEED_MIN ? 0.3 : 0.78,
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <svg
+                          width={14}
+                          height={14}
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth={2.3}
+                          strokeLinecap="round"
+                          aria-hidden="true"
+                        >
+                          <line x1="6" y1="12" x2="18" y2="12" />
+                        </svg>
+                      </button>
+
+                      {/* 居中：12 根动态阶梯刻度 + 档位数值 */}
+                      <div
+                        style={{
+                          position: 'relative',
+                          zIndex: 1,
+                          pointerEvents: 'none',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 3,
+                          minWidth: 88,
+                        }}
+                      >
+                        <div
+                          aria-hidden="true"
+                          style={{
+                            display: 'flex',
+                            alignItems: 'flex-end',
+                            gap: 3,
+                            height: 12,
+                          }}
+                        >
+                          {Array.from({ length: 12 }, (_, idx) => {
+                            const active = idx < activeBars;
+                            const isLead = idx === activeBars - 1;
+                            const isNeighbor = idx === activeBars - 2;
+                            const barHeight = 4 + Math.round((idx / 11) * 8);
+                            const scaleY =
+                              autoTrackDragging && isLead
+                                ? 1.32
+                                : autoTrackDragging && isNeighbor
+                                  ? 1.14
+                                  : isLead
+                                    ? 1.08
+                                    : 1;
+                            return (
+                              <span
+                                key={idx}
+                                className="lt-auto-tick"
+                                style={{
+                                  width: 2,
+                                  height: barHeight,
+                                  borderRadius: 1,
+                                  backgroundColor: active
+                                    ? accentInk
+                                    : theme.isDark
+                                      ? 'rgba(255, 255, 255, 0.22)'
+                                      : 'rgba(46, 38, 30, 0.18)',
+                                  transform: `scaleY(${scaleY})`,
+                                  animationDelay: `${idx * 16}ms`,
+                                  opacity: active ? (isLead ? 1 : 0.88) : 0.72,
+                                }}
+                              />
+                            );
+                          })}
+                        </div>
+                        <span
+                          key={autoSpeedPulseTick}
+                          className="lt-auto-speed-pop"
+                          style={{
+                            display: 'inline-block',
+                            fontSize: 12,
+                            fontWeight: 700,
+                            lineHeight: 1,
+                            fontVariantNumeric: 'tabular-nums',
+                            color: accentInk,
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {speedText}
+                        </span>
+                      </div>
+
+                      {/* 加速微调键 */}
+                      <button
+                        type="button"
+                        className="lt-auto-step-btn"
+                        aria-label="加快阅读速度"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setAutoSpeedWithPulse(spd + 1);
+                        }}
+                        style={{
+                          position: 'relative',
+                          zIndex: 1,
+                          width: 36,
+                          height: 36,
+                          borderRadius: 999,
+                          border: 'none',
+                          background: 'transparent',
+                          color: glass.ink,
+                          opacity: spd >= AUTO_READ_SPEED_MAX ? 0.3 : 0.78,
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <svg
+                          width={14}
+                          height={14}
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth={2.3}
+                          strokeLinecap="round"
+                          aria-hidden="true"
+                        >
+                          <line x1="12" y1="6" x2="12" y2="18" />
+                          <line x1="6" y1="12" x2="18" y2="12" />
+                        </svg>
+                      </button>
+                    </div>
+
+                    {/* 右侧：退出自动阅读圆钮（44×44 + hover 旋转叉号） */}
+                    <button
+                      type="button"
+                      className="lt-auto-exit-btn"
+                      onClick={stopAutoRead}
+                      aria-label="退出自动阅读"
+                      title="退出自动阅读"
+                      style={{
+                        width: 44,
+                        height: 44,
+                        minWidth: 44,
+                        minHeight: 44,
+                        borderRadius: 999,
+                        border: `1px solid ${islandRim}`,
+                        background: trackBg,
+                        color: glass.ink2,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <IconClose size={16} strokeWidth={2.1} />
+                    </button>
+                  </div>
+                );
+              })()}
+            </div>
           </>
         ) : null}
       </main>
 
-      {/* ============ 共享：微信读书 × Readest 双行划词气泡 ============ */}
-      {selection && popoverStyle && !thoughtOpen ? (
-        <div
-          className="lt-wr-popover"
-          style={popoverStyle}
-          onMouseDown={(e) => e.preventDefault()}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 2, overflowX: 'auto', maxWidth: '100%' }}>
-            <button
-              type="button"
-              onClick={handleCopySelection}
-              style={{
-                border: 'none',
-                background: 'transparent',
-                color: theme.bubbleInk,
-                fontSize: 12,
-                fontWeight: 600,
-                padding: '6px 8px',
-                borderRadius: 8,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              复制
-            </button>
-            <span style={{ width: 1, height: 13, background: 'rgba(255,255,255,0.16)', flexShrink: 0 }} />
-            <button
-              type="button"
-              onClick={() => void handleToggleHighlight()}
-              style={{
-                border: 'none',
-                background: 'transparent',
-                color: selection.existingNote ? '#FF958A' : theme.bubbleInk,
-                fontSize: 12,
-                fontWeight: 600,
-                padding: '6px 8px',
-                borderRadius: 8,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {selection.existingNote ? '删除' : '划线'}
-            </button>
-            <span style={{ width: 1, height: 13, background: 'rgba(255,255,255,0.16)', flexShrink: 0 }} />
-            <button
-              type="button"
-              onClick={handleOpenThoughtComposer}
-              style={{
-                border: 'none',
-                background: 'transparent',
-                color: theme.bubbleInk,
-                fontSize: 12,
-                fontWeight: 600,
-                padding: '6px 8px',
-                borderRadius: 8,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              想法
-            </button>
-            <span style={{ width: 1, height: 13, background: 'rgba(255,255,255,0.16)', flexShrink: 0 }} />
-            <button
-              type="button"
-              onClick={() => {
-                const { text, paraIdx } = selection;
-                viewRef.current?.deselect();
-                setSelection(null);
-                onAskAi(text, paraIdx);
-              }}
-              style={{
-                border: 'none',
-                background: 'transparent',
-                color: theme.bubbleInk,
-                fontSize: 12,
-                fontWeight: 600,
-                padding: '6px 8px',
-                borderRadius: 8,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                whiteSpace: 'nowrap',
-                gap: 4,
-              }}
-            >
-              <IconSpark size={13} />
-              <span>问AI</span>
-            </button>
-            <span style={{ width: 1, height: 13, background: 'rgba(255,255,255,0.16)' }} />
-            <button
-              type="button"
-              onClick={() => {
-                const { text, paraIdx } = selection;
-                viewRef.current?.deselect();
-                setSelection(null);
-                onPractice(text, paraIdx);
-              }}
-              style={{
-                border: 'none',
-                background: theme.warm,
-                color: '#FFFFFF',
-                fontSize: 12,
-                fontWeight: 700,
-                padding: '6px 10px',
-                borderRadius: 9,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-              }}
-            >
-              <IconMic size={13} />
-              <span>练这句</span>
-            </button>
-          </div>
+      {/* ============ 共享：方案 A 宣纸轻雾悬浮双舱划词气泡 + 加强动效 ============ */}
+      {popoverSnapshot && popoverLayout ? (() => {
+        const popDark = theme.isDark;
+        const popSurfaceClass = popDark ? 'lt-pop-surface-dark' : 'lt-pop-surface-light';
+        const popActHoverClass = popDark ? 'lt-pop-act-btn-dark' : 'lt-pop-act-btn-light';
+        const popInk = popDark ? '#F0F3F7' : '#241F1A';
+        const popMuted = popDark ? 'rgba(240, 243, 247, 0.58)' : 'rgba(36, 31, 26, 0.56)';
+        const popAiColor = popDark ? '#5CE0AE' : '#195E47';
+        const popDeleteColor = popDark ? '#FF8E82' : '#D93829';
+        const popDivider = popDark ? 'rgba(255, 255, 255, 0.13)' : 'rgba(46, 38, 30, 0.11)';
+        const popCaretBg = popDark ? 'rgba(26, 30, 37, 0.978)' : 'rgba(252, 249, 243, 0.978)';
+        const popCaretBorder = popDark ? 'rgba(255, 255, 255, 0.115)' : 'rgba(46, 38, 30, 0.095)';
+        const popRingBase = popDark ? '#1A1E25' : '#FCF9F3';
+        const popTrackBg = popDark ? 'rgba(255, 255, 255, 0.085)' : 'rgba(46, 38, 30, 0.065)';
+        const popThumbBg = popDark ? 'rgba(255, 255, 255, 0.16)' : '#FFFFFF';
+        const popThumbShadow = popDark ? '0 1px 4px rgba(0,0,0,0.35)' : '0 1px 4px rgba(34,24,14,0.12)';
+        const activeHex = HIGHLIGHT_COLORS[hlColor]?.hex ?? HIGHLIGHT_COLORS.amber.hex;
+        const strokeOrder: HighlightStyleKey[] = ['squiggly', 'highlight', 'underline'];
+        const strokeIdx = Math.max(0, strokeOrder.indexOf(hlStyle));
+        const cabinAnimClass = popoverClosing
+          ? popoverLayout.placeBottom
+            ? 'lt-pop-out-down'
+            : 'lt-pop-out-up'
+          : popoverLayout.placeBottom
+            ? 'lt-pop-cabin-in-down'
+            : 'lt-pop-cabin-in-up';
+        const satAnimClass = popoverClosing
+          ? popoverLayout.placeBottom
+            ? 'lt-pop-out-down'
+            : 'lt-pop-out-up'
+          : popoverLayout.placeBottom
+            ? 'lt-pop-sat-in-down'
+            : 'lt-pop-sat-in-up';
+        const hasExisting = Boolean(popoverSnapshot.existingNote);
 
+        return (
           <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-              paddingTop: 5,
-              borderTop: '1px solid rgba(255,255,255,0.12)',
-            }}
+            key={`pop-${popoverSeq}`}
+            className="lt-wr-popover"
+            data-lt-popover={popoverClosing ? 'closing' : 'open'}
+            data-lt-popover-place={popoverLayout.placeBottom ? 'bottom' : 'top'}
+            style={{ left: popoverLayout.left, top: popoverLayout.top }}
+            onMouseDown={(e) => e.preventDefault()}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              {(Object.keys(HIGHLIGHT_COLORS) as HighlightColorKey[]).map((cKey) => (
-                <button
-                  key={cKey}
-                  type="button"
-                  title={HIGHLIGHT_COLORS[cKey].label}
-                  onClick={() => void applyHighlightStyleLive(cKey, hlStyle, true)}
+            {/* 上舱：宣纸轻雾主操作胶囊（零竖线、图标+标签+晴语暖橙练这句） */}
+            <div
+              className={`lt-pop-cabin ${popSurfaceClass} ${cabinAnimClass}`}
+              data-lt-popover-cabin="main"
+            >
+              {/* 向上指向小三角（气泡位于选中文字下方时） */}
+              {popoverLayout.placeBottom ? (
+                <span
+                  aria-hidden="true"
+                  data-lt-popover-caret="top"
                   style={{
-                    width: 17,
-                    height: 17,
-                    borderRadius: '50%',
-                    background: HIGHLIGHT_COLORS[cKey].hex,
-                    border: hlColor === cKey ? '2px solid #FFF' : '2px solid transparent',
-                    transform: hlColor === cKey ? 'scale(1.15)' : 'none',
-                    cursor: 'pointer',
-                    padding: 0,
+                    position: 'absolute',
+                    top: -6,
+                    left: `calc(50% + ${popoverLayout.caretDx}px)`,
+                    width: 11,
+                    height: 11,
+                    transform: 'translateX(-50%) rotate(45deg)',
+                    borderRadius: 2,
+                    background: popCaretBg,
+                    borderLeft: `1px solid ${popCaretBorder}`,
+                    borderTop: `1px solid ${popCaretBorder}`,
+                    pointerEvents: 'none',
                   }}
                 />
-              ))}
+              ) : null}
+
+              <button
+                type="button"
+                className={`lt-pop-act-btn ${popActHoverClass}`}
+                onClick={handleCopySelection}
+                aria-label="复制选中文字"
+                style={{ color: copyDoneFlash ? popAiColor : popInk }}
+              >
+                {copyDoneFlash ? (
+                  <span key="copied" className="lt-pop-check-pop">
+                    <IconCheck size={15} strokeWidth={2.4} />
+                  </span>
+                ) : (
+                  <IconCopy size={15} strokeWidth={1.9} />
+                )}
+                <span style={{ fontSize: 12, fontWeight: 500, lineHeight: 1 }}>
+                  {copyDoneFlash ? '已复制' : '复制'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className={`lt-pop-act-btn ${popActHoverClass}`}
+                onClick={() => void handleToggleHighlight()}
+                aria-label={hasExisting ? '删除划线' : '添加划线'}
+                style={{ color: hasExisting ? popDeleteColor : popInk }}
+              >
+                <span key={hasExisting ? 'del' : 'hl'} className="lt-pop-icon-swap">
+                  {hasExisting ? (
+                    <IconTrash size={15} strokeWidth={1.95} />
+                  ) : (
+                    <IconHighlightPen size={15} strokeWidth={1.9} />
+                  )}
+                </span>
+                <span style={{ fontSize: 12, fontWeight: hasExisting ? 600 : 500, lineHeight: 1 }}>
+                  {hasExisting ? '删除' : '划线'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className={`lt-pop-act-btn ${popActHoverClass}`}
+                onClick={handleOpenThoughtComposer}
+                aria-label="写想法"
+                style={{ color: popInk }}
+              >
+                <IconThought size={15} strokeWidth={1.9} />
+                <span style={{ fontSize: 12, fontWeight: 500, lineHeight: 1 }}>想法</span>
+              </button>
+
+              <button
+                type="button"
+                className={`lt-pop-act-btn lt-pop-ai-btn ${popActHoverClass}`}
+                onClick={() => {
+                  const target = selection ?? popoverSnapshot;
+                  viewRef.current?.deselect();
+                  setSelection(null);
+                  onAskAi(target.text, target.paraIdx);
+                }}
+                aria-label="问AI"
+                style={{ color: popAiColor }}
+              >
+                <IconSpark size={15} strokeWidth={2.0} />
+                <span style={{ fontSize: 12, fontWeight: 600, lineHeight: 1 }}>问AI</span>
+              </button>
+
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 1,
+                  height: 22,
+                  margin: '0 3px',
+                  background: popDivider,
+                  flexShrink: 0,
+                }}
+              />
+
+              <button
+                type="button"
+                className="lt-pop-practice-btn"
+                onClick={() => {
+                  const target = selection ?? popoverSnapshot;
+                  viewRef.current?.deselect();
+                  setSelection(null);
+                  onPractice(target.text, target.paraIdx);
+                }}
+                aria-label="开口练这句"
+              >
+                <IconMic size={13} strokeWidth={2.2} />
+                <span>练这句</span>
+              </button>
             </div>
-            <div style={{ display: 'flex', gap: 4 }}>
-              {(
-                [
-                  { key: 'squiggly', label: '波浪线' },
-                  { key: 'highlight', label: '荧光底' },
-                  { key: 'underline', label: '实底线' },
-                ] as const
-              ).map((st) => {
-                const active = hlStyle === st.key;
-                return (
-                  <button
-                    key={st.key}
-                    type="button"
-                    onClick={() => void applyHighlightStyleLive(hlColor, st.key, true)}
-                    style={{
-                      border: 'none',
-                      borderRadius: 999,
-                      padding: '4px 9px',
-                      fontSize: 12,
-                      fontWeight: active ? 700 : 500,
-                      background: active ? '#FFF' : 'rgba(255,255,255,0.1)',
-                      color: active ? '#1A221E' : '#DCE2DF',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {st.label}
-                  </button>
-                );
-              })}
+
+            {/* 下舱：分离式墨珠 + 图标化笔触弹性滑块卫星条 */}
+            <div
+              className={`lt-pop-sat ${popSurfaceClass} ${satAnimClass}`}
+              data-lt-popover-cabin="satellite"
+            >
+              {/* 4 枚触觉墨珠 */}
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                {(Object.keys(HIGHLIGHT_COLORS) as HighlightColorKey[]).map((cKey) => {
+                  const active = hlColor === cKey;
+                  const hex = HIGHLIGHT_COLORS[cKey].hex;
+                  const jelly = dotPulseKey.startsWith(`${cKey}-`);
+                  return (
+                    <button
+                      key={cKey}
+                      type="button"
+                      className="lt-pop-dot-hit"
+                      title={HIGHLIGHT_COLORS[cKey].label}
+                      aria-label={`划线颜色：${HIGHLIGHT_COLORS[cKey].label}`}
+                      aria-pressed={active}
+                      onClick={() => {
+                        setDotPulseKey(`${cKey}-${Date.now()}`);
+                        void applyHighlightStyleLive(cKey, hlStyle, true);
+                      }}
+                    >
+                      <span
+                        key={jelly ? dotPulseKey : cKey}
+                        className={`lt-pop-dot-core${active ? ' lt-pop-dot-jelly' : ''}`}
+                        style={{
+                          background: hex,
+                          transform: active ? 'scale(1.10)' : 'scale(1)',
+                          boxShadow: active
+                            ? `0 0 0 2px ${popRingBase}, 0 0 0 4px ${hex}`
+                            : 'inset 0 0 0 1px rgba(0, 0, 0, 0.14)',
+                        }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+
+              <span
+                aria-hidden="true"
+                style={{ width: 1, height: 15, background: popDivider, flexShrink: 0 }}
+              />
+
+              {/* 3 档弹性笔触滑块（波浪线 / 荧光底 / 实底线） */}
+              <div
+                role="tablist"
+                aria-label="划线样式"
+                style={{
+                  position: 'relative',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  width: 154,
+                  height: 28,
+                  padding: 2,
+                  borderRadius: 999,
+                  background: popTrackBg,
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="lt-pop-seg-thumb"
+                  data-lt-popover-thumb="stroke"
+                  style={{
+                    position: 'absolute',
+                    top: 2,
+                    left: 2,
+                    width: 50,
+                    height: 24,
+                    borderRadius: 999,
+                    background: popThumbBg,
+                    boxShadow: popThumbShadow,
+                    transform: `translateX(${strokeIdx * 50}px)`,
+                    pointerEvents: 'none',
+                  }}
+                />
+                {(
+                  [
+                    { key: 'squiggly', label: '波浪线' },
+                    { key: 'highlight', label: '荧光底' },
+                    { key: 'underline', label: '实底线' },
+                  ] as const
+                ).map((st) => {
+                  const active = hlStyle === st.key;
+                  const strokeColor = active ? activeHex : popMuted;
+                  return (
+                    <button
+                      key={st.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      aria-label={st.label}
+                      title={st.label}
+                      className="lt-pop-stroke-btn"
+                      onClick={() => void applyHighlightStyleLive(hlColor, st.key, true)}
+                      style={{ color: strokeColor }}
+                    >
+                      <span
+                        key={active ? `${st.key}-on` : st.key}
+                        className={active ? 'lt-pop-stroke-pop' : undefined}
+                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+                      >
+                        {st.key === 'squiggly' ? (
+                          <svg width="17" height="11" viewBox="0 0 20 10" fill="none" aria-hidden="true">
+                            <path
+                              d="M1.5 6.4C3.5 2.4 5.5 2.4 7.5 6.4C9.5 10.4 11.5 2.4 13.5 6.4C15.5 10.4 17.5 2.4 19 5.5"
+                              stroke="currentColor"
+                              strokeWidth="2.1"
+                              strokeLinecap="round"
+                            />
+                          </svg>
+                        ) : st.key === 'highlight' ? (
+                          <svg width="17" height="13" viewBox="0 0 20 14" fill="none" aria-hidden="true">
+                            <rect
+                              x="2"
+                              y="2.5"
+                              width="16"
+                              height="9"
+                              rx="2.6"
+                              fill="currentColor"
+                              fillOpacity={active ? '0.32' : '0.20'}
+                            />
+                            <line
+                              x1="5"
+                              y1="7"
+                              x2="15"
+                              y2="7"
+                              stroke="currentColor"
+                              strokeWidth="1.9"
+                              strokeLinecap="round"
+                            />
+                          </svg>
+                        ) : (
+                          <svg width="17" height="12" viewBox="0 0 20 12" fill="none" aria-hidden="true">
+                            <path
+                              d="M6.8 8L10 2.2L13.2 8M7.9 6.2H12.1"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                            <line
+                              x1="2.5"
+                              y1="10.4"
+                              x2="17.5"
+                              y2="10.4"
+                              stroke="currentColor"
+                              strokeWidth="2.1"
+                              strokeLinecap="round"
+                            />
+                          </svg>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* 向下指向小三角（气泡位于选中文字上方时） */}
+              {!popoverLayout.placeBottom ? (
+                <span
+                  aria-hidden="true"
+                  data-lt-popover-caret="bottom"
+                  style={{
+                    position: 'absolute',
+                    bottom: -6,
+                    left: `calc(50% + ${popoverLayout.caretDx}px)`,
+                    width: 11,
+                    height: 11,
+                    transform: 'translateX(-50%) rotate(45deg)',
+                    borderRadius: 2,
+                    background: popCaretBg,
+                    borderRight: `1px solid ${popCaretBorder}`,
+                    borderBottom: `1px solid ${popCaretBorder}`,
+                    pointerEvents: 'none',
+                  }}
+                />
+              ) : null}
             </div>
           </div>
-        </div>
-      ) : null}
+        );
+      })() : null}
     </div>
   );
 }

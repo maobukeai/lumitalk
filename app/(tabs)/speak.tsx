@@ -13,7 +13,7 @@ import { sectionExcerpt } from '../../src/domain/readingText';
 import { voiceScenarioForPreset, exerciseForRole, pickReadingExercise, type SpokenExercise } from '../../src/content/spokenExercises';
 import { isComicBook } from '../../src/components/reader/comicManifest';
 import { DEFAULT_FEATURED_LIVE_VOICE, getVoicePaletteEntry } from '../../src/content/voicePalette';
-import { CallDock, CallHome, KeepCallAwake, ScopeSegmentedBar, type DockProps } from '../../src/components/CallHome';
+import { CallDock, CallHome, KeepCallAwake, type DockProps } from '../../src/components/CallHome';
 import { GeminiSetupSheet } from '../../src/components/GeminiSetupSheet';
 import { liveMeter } from '../../src/infrastructure/voice/liveMeter';
 import { useLiveCaption } from '../../src/state/liveCaption';
@@ -54,16 +54,22 @@ import Svg, {
   RadialGradient,
   Stop,
 } from 'react-native-svg';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSoftKeyboardVisible } from '../../src/components/useSoftKeyboardVisible';
+import { SectionConsentSheetContent } from '../../src/components/SectionConsentSheetContent';
+import { QuietTextStudioView } from '../../src/components/QuietTextStudioView';
+import { GroundingScopeSheetContent } from '../../src/components/GroundingScopeSheetContent';
+import { BookPickerSheet } from '../../src/components/BookPickerSheet';
 import {
   AdvisorCard,
-  BackIcon,
   Badge,
   BookIcon,
+  BookRibbonMark,
   ChatIcon,
   CheckIcon,
   ClockIcon,
+  MOBILE_TAB_BAR_HEIGHT,
   GhostButton,
-  KeyboardIcon,
   LinkBookIcon,
   LockIcon,
   MicIcon,
@@ -74,7 +80,6 @@ import {
   RefreshIcon,
   ReviewCard,
   ScreenShell,
-  SearchIcon,
   SecondaryButton,
   SettingsIcon,
   SheetModal,
@@ -541,13 +546,6 @@ function DawnMiniBookCover({
             'linear-gradient(125deg, rgba(255,255,255,0.24) 0%, rgba(255,255,255,0.02) 40%, rgba(0,0,0,0.14) 100%)',
         } as Record<string, unknown>)
       : null;
-  const webRibbonStyle =
-    Platform.OS === 'web'
-      ? ({
-          backgroundImage: 'linear-gradient(180deg, #ECC078 0%, #B87B28 100%)',
-          clipPath: 'polygon(0 0, 100% 0, 100% 100%, 50% 72%, 0 100%)',
-        } as Record<string, unknown>)
-      : null;
 
   return (
     <View
@@ -619,10 +617,9 @@ function DawnMiniBookCover({
           />
         ) : null}
       </View>
-      <View
-        style={[helperStyles.miniBookRibbon, webRibbonStyle]}
-        pointerEvents="none"
-      />
+      <View style={helperStyles.miniBookRibbon} pointerEvents="none">
+        <BookRibbonMark width={5} height={10} />
+      </View>
     </View>
   );
 }
@@ -931,6 +928,12 @@ export default function SpeakScreen(): React.JSX.Element {
   const autoInitializedTargetRef = useRef(false);
 
   const { width, isWide, isCompact, horizontalPadding } = useResponsiveLayout();
+  const insets = useSafeAreaInsets();
+  const keyboardVisible = useSoftKeyboardVisible();
+  const mobileFloatingTabBarPad =
+    !isWide && !keyboardVisible
+      ? MOBILE_TAB_BAR_HEIGHT + Math.max(insets.bottom, 12) + 8
+      : 0;
   const { isDark: isObsidianTheme, palette: activePalette } = useAppTheme();
   const styles = useMemo(
     () => createSpeakStyles(activePalette, isObsidianTheme),
@@ -1196,8 +1199,6 @@ export default function SpeakScreen(): React.JSX.Element {
   const bookLandScale = useRef(new Animated.Value(1)).current;
   const bookLandY = useRef(new Animated.Value(0)).current;
   const ledPulseAnim = useRef(new Animated.Value(1)).current;
-  const pickerStepFade = useRef(new Animated.Value(1)).current;
-  const pickerStepX = useRef(new Animated.Value(0)).current;
   const sheetDepthScale = useRef(new Animated.Value(1)).current;
   const sheetDepthY = useRef(new Animated.Value(0)).current;
   const viewEnterOpacity = useRef(new Animated.Value(1)).current;
@@ -2462,41 +2463,6 @@ export default function SpeakScreen(): React.JSX.Element {
     activeBookIdForMotion,
     bookLandScale,
     bookLandY,
-    reduceMotion,
-    useNativeMotionDriver,
-  ]);
-
-  useEffect(() => {
-    if (!bookPickerOpen) return;
-    if (reduceMotion) {
-      pickerStepFade.setValue(1);
-      pickerStepX.setValue(0);
-      return;
-    }
-    pickerStepFade.stopAnimation();
-    pickerStepX.stopAnimation();
-    pickerStepFade.setValue(0.2);
-    pickerStepX.setValue(bookPickerSelectedBookId ? 18 : -18);
-    Animated.parallel([
-      Animated.timing(pickerStepFade, {
-        toValue: 1,
-        duration: 210,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: useNativeMotionDriver,
-      }),
-      Animated.spring(pickerStepX, {
-        toValue: 0,
-        damping: 20,
-        stiffness: 250,
-        mass: 0.72,
-        useNativeDriver: useNativeMotionDriver,
-      }),
-    ]).start();
-  }, [
-    bookPickerOpen,
-    bookPickerSelectedBookId,
-    pickerStepFade,
-    pickerStepX,
     reduceMotion,
     useNativeMotionDriver,
   ]);
@@ -5771,7 +5737,13 @@ export default function SpeakScreen(): React.JSX.Element {
     <View
       style={[
         styles.narrowDockedFooter,
-        { paddingHorizontal: horizontalPadding },
+        {
+          paddingHorizontal: horizontalPadding,
+          paddingBottom:
+            !isWide && !isGeminiLiveSession && !keyboardVisible
+              ? mobileFloatingTabBarPad
+              : 8,
+        },
       ]}
     >
       <View style={styles.narrowDockedFooterInner}>
@@ -5784,258 +5756,68 @@ export default function SpeakScreen(): React.JSX.Element {
     </View>
   );
 
-  // ---- Quiet Text Mode Content ----
+  // ---- Quiet Text Mode Content (方案 A · 朝霞冰透写作台) ----
   const quietTextContent = (
-    <View style={styles.quietStack}>
-      <View style={styles.quietHeaderCard}>
-        <View style={styles.quietHeaderCopy}>
-          <Text style={styles.quietHeaderTitle}>打字练习</Text>
-          <Text style={styles.quietHeaderSub} numberOfLines={1}>
-            {isTextOnlineReady && activeEndpoint ? activeEndpoint.name : '选择情景后连接 AI'}
-          </Text>
-        </View>
-        <Pressable
-          onPress={handleToggleChannel}
-          accessibilityRole="button"
-          accessibilityLabel="回到语音对话"
-          style={({ pressed }) => [
-            styles.backToVoiceBtn,
-            pressed && styles.btnPressed,
-          ]}
-        >
-          <MicIcon size={14} color={PINE_GREEN} />
-          <Text style={styles.backToVoiceText}>回到语音</Text>
-        </Pressable>
-      </View>
-
-      {boundPassageBannerBlock}
-
-      <View style={styles.chipRow}>
-        <Pressable
-          onPress={() => setQuietTab('roleplay')}
-          style={[styles.chip, quietTab === 'roleplay' && styles.chipActive]}
-        >
-          <Text
-            style={[
-              styles.chipText,
-              quietTab === 'roleplay' && styles.chipTextActive,
-            ]}
-          >
-            文字情景对练
-          </Text>
-        </Pressable>
-        <Pressable
-          onPress={() => setQuietTab('advisor')}
-          style={[styles.chip, quietTab === 'advisor' && styles.chipActive]}
-        >
-          <Text
-            style={[
-              styles.chipText,
-              quietTab === 'advisor' && styles.chipTextActive,
-            ]}
-          >
-            帮我想一句
-          </Text>
-        </Pressable>
-      </View>
-
-      {quietTab === 'roleplay' ? (
-        <>
-        {currentDoc && (
-          <Pressable
-            accessibilityRole="button" accessibilityLabel="围绕本节打字聊"
-            onPress={() => void handleStartRoleplay('read-together')} disabled={roleplayLoading}
-            style={({pressed}) => [styles.readTalk, pressed && styles.btnPressed]}>
-            <View style={{flex: 1, gap: 5}}>
-              <Text style={styles.readTitle}>围绕本节打字聊</Text>
-              <Text style={styles.readMeta} numberOfLines={2}>{activeBook?.title} · {activeChapterTitle || currentDoc.title}</Text>
-            </View>
-            <View style={styles.readBadge}><KeyboardIcon size={19} color={PINE_GREEN}/></View>
-          </Pressable>
-        )}
-        <View style={[styles.presetGrid, isWide && styles.presetGridWide]}>
-          {COACH_PRESETS.map((preset) => (
-            <PaperCard key={preset.id} style={[styles.presetCard, isWide && styles.presetCardWide]}>
-              <View style={styles.presetMetaRow}>
-                <View style={{ flexShrink: 0 }}>
-                  <Badge label={preset.tag} tone="sage" />
-                </View>
-                <Text
-                  style={{
-                    color: activePalette.muted,
-                    fontSize: 12,
-                    flex: 1,
-                    minWidth: 0,
-                    textAlign: 'right',
-                  }}
-                  numberOfLines={1}
-                >
-                  {activeBook?.title ?? '情景表达'}
-                </Text>
-              </View>
-              <Text style={styles.presetTitle}>{preset.title}</Text>
-              <Text style={styles.presetDesc}>{preset.desc}</Text>
-              <View style={{flexDirection:'row', gap: 10, marginTop: 6}}>
-                <Pressable
-                  accessibilityLabel={`语音练习：${preset.title}`} accessibilityRole="button"
-                  onPress={() => {
-                    useAppStore.getState().selectDialogueScenario(voiceScenarioForPreset(preset));
-                    handleToggleChannel();
-                  }}
-                  style={({pressed}) => [styles.callPreset, pressed && styles.btnPressed]}>
-                  <MicIcon size={16} color="#FFF" />
-                  <Text style={{fontSize: 14, fontWeight:'700', color:'#FFF'}}>语音练习</Text>
-                </Pressable>
-                <Pressable
-                  disabled={roleplayLoading}
-                  accessibilityLabel={`开始文字情景对练：${preset.title}`}
-                  accessibilityRole="button"
-                  onPress={() => void handleStartRoleplay(preset.id)}
-                  style={({pressed}) => [
-                    styles.callPreset,
-                    {
-                      backgroundColor: activePalette.pineSoft,
-                      borderWidth: 1,
-                      borderColor: activePalette.pineBorder,
-                    },
-                    pressed && styles.btnPressed,
-                  ]}>
-                  <KeyboardIcon size={16} color={activePalette.pine} />
-                  <Text style={{fontSize: 14, fontWeight:'700', color: activePalette.pine}}>{roleplayLoading ? '连接中…' : '打字聊'}</Text>
-                </Pressable>
-              </View>
-            </PaperCard>
-          ))}
-        </View>
-        </>
-      ) : (
-        <View style={styles.advisorStack}>
-          <PaperCard>
-            <Text style={styles.formLabel}>
-              粘贴对方的话，或描述你遇到的沟通场景
-            </Text>
-            <TextInput
-              value={advisorQuestion}
-              onChangeText={setAdvisorQuestion}
-              placeholder="例如：同事临时推来新需求，怎么温和又坚定地对齐优先级…"
-              placeholderTextColor={colors.text.muted}
-              multiline
-              textAlignVertical="top"
-              style={styles.textArea}
+    <QuietTextStudioView
+      isWide={isWide}
+      isTextOnlineReady={isTextOnlineReady}
+      endpointName={activeEndpoint?.name}
+      quietTab={quietTab}
+      onSelectTab={setQuietTab}
+      onBackToVoice={handleToggleChannel}
+      boundPassageBanner={boundPassageBannerBlock}
+      hasCurrentDoc={Boolean(currentDoc)}
+      activeBookTitle={activeBook?.title}
+      activeChapterTitle={activeChapterTitle}
+      currentDocTitle={currentDoc?.title}
+      presets={COACH_PRESETS}
+      roleplayLoading={roleplayLoading}
+      onStartReadTogether={() => void handleStartRoleplay('read-together')}
+      onStartPresetChat={(presetId) => void handleStartRoleplay(presetId)}
+      onSwitchPresetToVoice={(preset) => {
+        useAppStore.getState().selectDialogueScenario(voiceScenarioForPreset(preset));
+        handleToggleChannel();
+      }}
+      advisorQuestion={advisorQuestion}
+      onChangeAdvisorQuestion={setAdvisorQuestion}
+      advisorIntents={ADVISOR_INTENTS}
+      advisorIntent={advisorIntent}
+      onSelectAdvisorIntent={setAdvisorIntent}
+      careProfiles={careProfiles}
+      advisorProfileId={advisorProfileId}
+      onSelectAdvisorProfile={selectAdvisorProfile}
+      hasSelectedProfile={Boolean(selectedProfile)}
+      advisorLoading={advisorLoading}
+      onOpenAdvisorPreview={handleOpenAdvisorPreview}
+      advisorResultSlot={
+        lastAdvisorResult ? (
+          <View style={styles.advisorResultStack}>
+            <AdvisorCard
+              result={lastAdvisorResult}
+              citedItems={resolvedAdvisorCitations}
+              sourceLabel={
+                lastAdvisorResult.source === 'ai' && activeEndpoint
+                  ? activeEndpoint.model
+                  : '本地知识拆解'
+              }
+              copiedTier={copiedAdvisorTier}
+              onPressCitation={(id) => {
+                const kb = knowledgeItems.find((k) => k.id === id);
+                handleOpenSourceQuote(id, {
+                  excerptCandidates: [
+                    lastAdvisorResult.psychologyNote,
+                    ...lastAdvisorResult.facts,
+                    kb?.mantra,
+                    kb?.summary,
+                  ],
+                });
+              }}
+              onCopyReply={(text, tier) => void handleCopyReply(text, tier)}
             />
-
-            <Text style={[styles.formLabel, styles.formLabelSpaced]}>
-              你的目标意图
-            </Text>
-            <View style={styles.chipRow}>
-              {ADVISOR_INTENTS.map((intent) => {
-                const active = advisorIntent === intent;
-                return (
-                  <Pressable
-                    key={intent}
-                    onPress={() => setAdvisorIntent(intent)}
-                    style={[styles.chip, active && styles.chipActive]}
-                  >
-                    <Text
-                      style={[
-                        styles.chipText,
-                        active && styles.chipTextActive,
-                      ]}
-                    >
-                      {intent}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            {careProfiles.length > 0 ? (
-              <>
-                <Text style={[styles.formLabel, styles.formLabelSpaced]}>
-                  关联人物档案（默认不附带任何隐私字段）
-                </Text>
-                <View style={styles.chipRow}>
-                  <Pressable
-                    onPress={() => selectAdvisorProfile(null)}
-                    style={[
-                      styles.chip,
-                      !advisorProfileId && styles.chipActive,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.chipText,
-                        !advisorProfileId && styles.chipTextActive,
-                      ]}
-                    >
-                      不关联
-                    </Text>
-                  </Pressable>
-                  {careProfiles.map((profile) => {
-                    const active = advisorProfileId === profile.id;
-                    return (
-                      <Pressable
-                        key={profile.id}
-                        onPress={() => selectAdvisorProfile(profile.id)}
-                        style={[styles.chip, active && styles.chipActive]}
-                      >
-                        <Text
-                          style={[
-                            styles.chipText,
-                            active && styles.chipTextActive,
-                          ]}
-                        >
-                          {profile.nickname} · {profile.relationship}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </>
-            ) : null}
-
-            <View style={styles.advisorBtnWrap}>
-              <PrimaryButton
-                label={
-                  selectedProfile
-                    ? '预览摘要并生成建议'
-                    : '预览并生成建议'
-                }
-                loading={advisorLoading}
-                onPress={handleOpenAdvisorPreview}
-              />
-            </View>
-          </PaperCard>
-
-          {lastAdvisorResult ? (
-            <View style={styles.advisorResultStack}>
-              <AdvisorCard
-                result={lastAdvisorResult}
-                citedItems={resolvedAdvisorCitations}
-                sourceLabel={
-                  lastAdvisorResult.source === 'ai' && activeEndpoint
-                    ? activeEndpoint.model
-                    : '本地知识拆解'
-                }
-                copiedTier={copiedAdvisorTier}
-                onPressCitation={(id) => {
-                  const kb = knowledgeItems.find((k) => k.id === id);
-                  handleOpenSourceQuote(id, {
-                    excerptCandidates: [
-                      lastAdvisorResult.psychologyNote,
-                      ...lastAdvisorResult.facts,
-                      kb?.mantra,
-                      kb?.summary,
-                    ],
-                  });
-                }}
-                onCopyReply={(text, tier) => void handleCopyReply(text, tier)}
-              />
-            </View>
-          ) : null}
-        </View>
-      )}
-    </View>
+          </View>
+        ) : null
+      }
+    />
   );
 
   // ---- Final Shell (1A · 朝霞书语 Ambient Book-Reactive Aura) ----
@@ -6134,10 +5916,19 @@ export default function SpeakScreen(): React.JSX.Element {
               ? isWide ? styles.wideCallContainer : styles.narrowShellContainer
               : isIdleVoiceHome
                 ? styles.idleShellContainer
-                : undefined
+                : !isWide
+                  ? { paddingBottom: Math.max(96, mobileFloatingTabBarPad + 24) }
+                  : undefined
           }
+          footerTransparent={!isWide && (isIdleVoiceHome || (fixedCallViewport && !isGeminiLiveSession))}
           footer={fixedCallViewport && !isWide ? activeNarrowFooter : isIdleVoiceHome && !isWide ? (
-            <View style={{ paddingHorizontal: horizontalPadding, paddingBottom: 5, backgroundColor: activePalette.canvas }}>
+            <View
+              style={{
+                paddingHorizontal: horizontalPadding,
+                paddingBottom: mobileFloatingTabBarPad + 4,
+                backgroundColor: 'transparent',
+              }}
+            >
               <CallDock {...dockProps} />
             </View>
           ) : undefined}
@@ -6164,7 +5955,7 @@ export default function SpeakScreen(): React.JSX.Element {
                 ]}
                 accessibilityRole="header"
               >
-                {isWide ? (channel === 'text' ? '文字练习' : '语音对话') : '晴语'}
+                {isWide ? (channel === 'text' ? '打字练习' : '语音对话') : '晴语'}
               </Text>
               <Pressable
                 onPress={() => {
@@ -6352,524 +6143,98 @@ export default function SpeakScreen(): React.JSX.Element {
         visible={sectionConsent}
         onClose={() => !grantingSection && setSectionConsent(false)}
         title="允许 AI 使用这一节？">
-        <View style={{gap: 18, paddingBottom: 12}}>
-          <View style={{
-            borderRadius: 18,
-            backgroundColor: activePalette.pineSoft,
-            borderWidth: 1,
-            borderColor: activePalette.pineBorder,
-            gap: 7,
-            padding: 16,
-          }}>
-            <Text style={{color: activePalette.ink, fontSize: 16, fontWeight: '700'}}>{activeBook?.title ?? '选中资料'}</Text>
-            <Text style={{color: activePalette.muted, lineHeight: 22}} numberOfLines={3}>{activeChapterTitle}</Text>
-          </View>
-          <Text style={{color: activePalette.muted, fontSize: 15, lineHeight: 24}}>
-            允许本节后仅开放当前小节给所配置的 AI；若想在「仅本书」模式下畅聊整本书，也可以一键允许整本书在线使用。随时可在阅读页改回「仅本机」。
-          </Text>
-          <PrimaryButton label={grantingSection ? '正在更新…' : '允许本节在线使用'}
-            disabled={grantingSection} onPress={() => void grantCurrentSection()} />
-          {activeBook && activeBookAllCards.length > 1 && lockedBookCardCount > 0 ? (
-            <GhostButton
-              label={
-                grantingSection
-                  ? '正在更新…'
-                  : activeBook.chapters.length !== activeBookAllCards.length
-                    ? `允许整本书在线使用（共 ${activeBook.chapters.length} 章 ${activeBookAllCards.length} 节）`
-                    : `允许整本书在线使用（共 ${activeBookAllCards.length} 节）`
-              }
-              tone="sage"
-              disabled={grantingSection}
-              onPress={() => void grantWholeBook()}
-            />
-          ) : null}
-          <GhostButton label="保持仅本机，换一本书" tone="sage" onPress={() => {
+        <SectionConsentSheetContent
+          bookTitle={activeBook?.title}
+          chapterTitle={activeChapterTitle}
+          coverUri={activeBook?.coverUri}
+          coverColor={activeBook?.coverColor}
+          hasBook={Boolean(activeBook)}
+          chapterCount={activeBook?.chapters.length ?? 0}
+          totalCardCount={activeBookAllCards.length}
+          lockedCardCount={lockedBookCardCount}
+          granting={grantingSection}
+          onGrantSection={() => void grantCurrentSection()}
+          onGrantWholeBook={() => void grantWholeBook()}
+          onSwitchBook={() => {
             setSectionConsent(false);
             setBookPickerSelectedBookId(null);
             setBookPickerOpen(true);
-          }} />
-        </View>
+          }}
+        />
       </SheetModal>
-      {/* Sheet 1: 精装书架 · 换书（1A 2 列视觉封面网格 + 章节滑入） */}
+      {/* Sheet 1: 精装书架 · 换书（方案 A · 朝霞冰透精装书卡 + 滑入式章节目录） */}
       {/* ================================================================= */}
-      <SheetModal
+      <BookPickerSheet
         visible={bookPickerOpen}
         onClose={closeBookPicker}
-        title={
-          selectedPickerBook
-            ? `《${selectedPickerBook.title}》`
-            : '精装书架 · 换书'
+        allBooksCount={allPickerBooksCount}
+        query={bookPickerQuery}
+        onChangeQuery={setBookPickerQuery}
+        categories={bookPickerCategories}
+        selectedCategory={bookPickerCategory}
+        onSelectCategory={setBookPickerCategory}
+        filteredUserBooks={filteredUserBooks}
+        filteredBuiltinBooks={filteredBuiltinBooks}
+        hasUserInterests={userInterests.length > 0}
+        activeBookId={activeBook?.id ?? null}
+        activeChapterId={activeChapterId}
+        activeChapterTitle={activeChapterTitle}
+        selectedBook={selectedPickerBook}
+        onSelectBookForChapters={setBookPickerSelectedBookId}
+        onPickBookAndChapter={(book, ch) =>
+          void handleSelectBookAndChapter(book, ch)
         }
-        subtitle={
-          selectedPickerBook
-            ? '选一章聚焦练习，或直接用整本书开聊'
-            : `共 ${allPickerBooksCount} 本 · 搜书名 / 作者 / 分类`
-        }
-        footer={
-          selectedPickerBook ? (
-            <PrimaryButton
-              label={`用《${selectedPickerBook.title}》开聊`}
-              onPress={() =>
-                void handleSelectBookAndChapter(selectedPickerBook, null)
-              }
-              style={styles.pickerWholeBookBtn}
-            />
-          ) : (
-            <SecondaryButton
-              label="去书城挑更多书 ›"
-              onPress={() => {
-                closeBookPicker();
-                router.navigate('/(tabs)/store' as Href);
-              }}
-            />
-          )
-        }
-      >
-        <Animated.View
-          style={[
-            styles.sheetStack,
-            {
-              opacity: pickerStepFade,
-              transform: [{ translateX: pickerStepX }],
-            },
-          ]}
-        >
-          {selectedPickerBook ? (
-            <View style={styles.pickerSection}>
-              <View style={styles.pickerStepNavRow}>
-                <Pressable
-                  onPress={() => setBookPickerSelectedBookId(null)}
-                  accessibilityRole="button"
-                  accessibilityLabel="返回书单"
-                  style={({ pressed }) => [
-                    styles.pickerBackBtn,
-                    pressed && styles.btnPressed,
-                  ]}
-                >
-                  <BackIcon size={14} color={activePalette.pine} />
-                  <Text style={styles.pickerBackBtnText}>返回</Text>
-                </Pressable>
-                <Text style={styles.pickerStepCenterLabel}>选择章节</Text>
-                <View style={styles.pickerStepSpacer} />
-              </View>
-
-              <View style={styles.pickerDetailHeader}>
-                <DawnMiniBookCover
-                  coverUri={selectedPickerBook.coverUri}
-                  coverColor={selectedPickerBook.coverColor ?? PINE_GREEN}
-                  guide={selectedPickerBook.source === 'builtin'}
-                  title={selectedPickerBook.title}
-                  localOnly={selectedPickerBook.privacyScope === 'all_local'}
-                />
-                <View style={styles.pickerBookCopy}>
-                  <Text style={styles.pickerDetailTitle} numberOfLines={2}>
-                    《{selectedPickerBook.title}》
-                  </Text>
-                  <Text style={styles.pickerBookMeta} numberOfLines={1}>
-                    {selectedPickerBook.author || selectedPickerBook.categoryLabel} ·{' '}
-                    {selectedPickerBook.chapters.length} 章
-                    {selectedPickerBook.totalCards > selectedPickerBook.chapters.length
-                      ? ` · ${selectedPickerBook.totalCards} 节`
-                      : ''}
-                  </Text>
-                  <Text style={styles.pickerDetailProgress}>
-                    {selectedPickerBook.source === 'builtin' ? '内置精选' : '已入架'} · 已读{' '}
-                    {selectedPickerBook.readProgressPercent}%
-                  </Text>
-                </View>
-              </View>
-
-              <View style={styles.pickerChapterCardsWrap}>
-                {selectedPickerBook.chapters.map((ch) => {
-                  const isCurrentChapter =
-                    activeBook?.id === selectedPickerBook.id &&
-                    (ch.chapterId === activeChapterId ||
-                      ch.chapterTitle === activeChapterTitle);
-                  return (
-                    <Pressable
-                      key={`pick-detail-ch-${ch.chapterId}`}
-                      onPress={() =>
-                        void handleSelectBookAndChapter(selectedPickerBook, ch)
-                      }
-                      accessibilityRole="button"
-                      accessibilityLabel={`练习章节：${ch.chapterTitle}`}
-                      style={({ pressed }) => [
-                        styles.pickerChapterCard,
-                        isCurrentChapter && styles.pickerChapterCardActive,
-                        pressed && styles.btnPressed,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.pickerChapterTitle,
-                          isCurrentChapter && styles.pickerChapterTitleActive,
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {ch.chapterTitle}
-                      </Text>
-                      <View
-                        style={[
-                          styles.pickerChapterBadgeCircle,
-                          isCurrentChapter && styles.pickerChapterBadgeCircleActive,
-                        ]}
-                      >
-                        {isCurrentChapter ? (
-                          <CheckIcon size={11} color="#FFFFFF" />
-                        ) : (
-                          <Text style={styles.pickerChapterChev}>›</Text>
-                        )}
-                      </View>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-          ) : (
-            <>
-              {/* 搜索栏 */}
-              <View style={styles.pickerSearchWrap}>
-                <SearchIcon size={14} color={activePalette.muted} />
-                <TextInput
-                  value={bookPickerQuery}
-                  onChangeText={setBookPickerQuery}
-                  placeholder="搜书名 / 作者 / 分类…"
-                  placeholderTextColor={activePalette.subtle}
-                  style={styles.pickerSearchInput}
-                  accessibilityLabel="搜索书籍"
-                  returnKeyType="search"
-                />
-                {bookPickerQuery.trim().length > 0 ? (
-                  <Pressable
-                    onPress={() => setBookPickerQuery('')}
-                    hitSlop={resolveTouchHitSlop(24)}
-                    accessibilityRole="button"
-                    accessibilityLabel="清除搜索"
-                  >
-                    <Text style={styles.pickerSearchClear}>清除</Text>
-                  </Pressable>
-                ) : null}
-              </View>
-
-              {/* 分类筛选 */}
-              {bookPickerCategories.length > 2 ? (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.pickerCatRow}
-                >
-                  {bookPickerCategories.map((cat) => {
-                    const active = bookPickerCategory === cat;
-                    return (
-                      <Pressable
-                        key={`pcat-${cat}`}
-                        onPress={() => setBookPickerCategory(cat)}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: active }}
-                        style={({ pressed }) => [
-                          styles.pickerCatChip,
-                          active && styles.pickerCatChipActive,
-                          pressed && styles.btnPressed,
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.pickerCatChipText,
-                            active && styles.pickerCatChipTextActive,
-                          ]}
-                        >
-                          {cat}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </ScrollView>
-              ) : null}
-
-              {allPickerBooksCount === 0 ? (
-                <View style={styles.pickerEmptyWrap}>
-                  <Text style={styles.pickerEmptyText}>
-                    书架里还没有书。导入本地电子书或到书城添加书源后，就能围绕书本展开练习。
-                  </Text>
-                  <View style={{ flexDirection: 'row', gap: 10 }}>
-                    <Pressable
-                      onPress={() => {
-                        closeBookPicker();
-                        router.push('/(tabs)/knowledge?openImport=1' as Href);
-                      }}
-                      style={styles.pickerSelectBtn}
-                    >
-                      <Text style={styles.pickerSelectBtnText}>导入图书</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => {
-                        closeBookPicker();
-                        router.navigate('/(tabs)/store' as Href);
-                      }}
-                      style={styles.pickerSelectBtn}
-                    >
-                      <Text style={styles.pickerSelectBtnText}>去书城</Text>
-                    </Pressable>
-                  </View>
-                </View>
-              ) : filteredUserBooks.length === 0 &&
-              filteredBuiltinBooks.length === 0 ? (
-                <View style={styles.pickerEmptyWrap}>
-                  <Text style={styles.pickerEmptyText}>
-                    没有找到匹配「{bookPickerQuery.trim() || bookPickerCategory}」的书籍
-                  </Text>
-                  <Pressable
-                    onPress={() => {
-                      setBookPickerQuery('');
-                      setBookPickerCategory('全部');
-                    }}
-                    style={styles.pickerSelectBtn}
-                  >
-                    <Text style={styles.pickerSelectBtnText}>清除筛选</Text>
-                  </Pressable>
-                </View>
-              ) : null}
-
-              {filteredUserBooks.length > 0 ? (
-                <View style={styles.pickerSection}>
-                  <Text style={styles.pickerSectionTitle}>
-                    我的书架（{filteredUserBooks.length}）
-                  </Text>
-                  <View style={styles.pickerBookGrid}>
-                    {filteredUserBooks.map((book) => {
-                      const isSelected = activeBook?.id === book.id;
-                      const accent = book.coverColor?.trim() || PINE_GREEN;
-                      return (
-                        <Pressable
-                          key={`pick-u-${book.id}`}
-                          onPress={() => setBookPickerSelectedBookId(book.id)}
-                          accessibilityRole="button"
-                          accessibilityLabel={`查看《${book.title}》章节`}
-                          style={({ pressed }) => [
-                            styles.pickerGridCard,
-                            isSelected && {
-                              borderColor: accent,
-                              borderWidth: 1.5,
-                            },
-                            pressed && styles.btnPressed,
-                          ]}
-                        >
-                          <View style={styles.pickerGridTopRow}>
-                            <DawnMiniBookCover
-                              compact
-                              coverUri={book.coverUri}
-                              coverColor={accent}
-                              guide={book.source === 'builtin'}
-                              title={book.title}
-                              localOnly={book.privacyScope === 'all_local'}
-                            />
-                            <View style={styles.pickerGridCopy}>
-                              <View style={styles.pickerGridTagShelf}>
-                                <Text style={styles.pickerGridTagShelfText}>
-                                  已入架
-                                </Text>
-                              </View>
-                              <Text
-                                style={styles.pickerGridTitle}
-                                numberOfLines={2}
-                              >
-                                {book.title}
-                              </Text>
-                            </View>
-                          </View>
-                          <View style={styles.pickerGridBarTrack}>
-                            <View
-                              style={[
-                                styles.pickerGridBarFill,
-                                {
-                                  width: `${Math.max(6, Math.min(100, book.readProgressPercent))}%`,
-                                  backgroundColor: accent,
-                                },
-                              ]}
-                            />
-                          </View>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
-              ) : null}
-
-              {filteredBuiltinBooks.length > 0 ? (
-                <View style={styles.pickerSection}>
-                  <Text style={styles.pickerSectionTitle}>
-                    {userInterests.length > 0
-                      ? '按兴趣推荐 · 内置精选'
-                      : '内置精选'}
-                  </Text>
-                  <View style={styles.pickerBookGrid}>
-                    {filteredBuiltinBooks.map((book) => {
-                      const isSelected = activeBook?.id === book.id;
-                      const accent = book.coverColor?.trim() || PINE_GREEN;
-                      return (
-                        <Pressable
-                          key={`pick-b-${book.id}`}
-                          onPress={() => setBookPickerSelectedBookId(book.id)}
-                          accessibilityRole="button"
-                          accessibilityLabel={`查看《${book.title}》章节`}
-                          style={({ pressed }) => [
-                            styles.pickerGridCard,
-                            isSelected && {
-                              borderColor: accent,
-                              borderWidth: 1.5,
-                            },
-                            pressed && styles.btnPressed,
-                          ]}
-                        >
-                          <View style={styles.pickerGridTopRow}>
-                            <DawnMiniBookCover
-                              compact
-                              coverUri={book.coverUri}
-                              coverColor={accent}
-                              guide={book.source === 'builtin'}
-                              title={book.title}
-                            />
-                            <View style={styles.pickerGridCopy}>
-                              <View style={styles.pickerGridTagBuiltin}>
-                                <Text style={styles.pickerGridTagBuiltinText}>
-                                  内置
-                                </Text>
-                              </View>
-                              <Text
-                                style={styles.pickerGridTitle}
-                                numberOfLines={2}
-                              >
-                                {book.title}
-                              </Text>
-                            </View>
-                          </View>
-                          <View style={styles.pickerGridBarTrack}>
-                            <View
-                              style={[
-                                styles.pickerGridBarFill,
-                                {
-                                  width: `${Math.max(8, Math.min(100, book.readProgressPercent))}%`,
-                                  backgroundColor: accent,
-                                },
-                              ]}
-                            />
-                          </View>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
-              ) : null}
-            </>
-          )}
-        </Animated.View>
-      </SheetModal>
+        onOpenImport={() => {
+          closeBookPicker();
+          router.push('/(tabs)/knowledge?openImport=1' as Href);
+        }}
+        onOpenStore={() => {
+          closeBookPicker();
+          router.navigate('/(tabs)/store' as Href);
+        }}
+      />
 
       {/* ================================================================= */}
-      {/* Sheet 2: 依据范围与原文（1A 选项置顶 + 当前挂载书封与原文） */}
+      {/* Sheet 2: 依据范围与原文（方案 A · 朝霞冰透检索范围台） */}
       {/* ================================================================= */}
       <SheetModal
         visible={groundingSheetOpen}
         onClose={() => setGroundingSheetOpen(false)}
         title="依据范围与原文"
         subtitle="这里决定通话时能查哪些材料。场景台词仅用于练习。"
-        footer={
-          activeBook?.id ? (
-            <SecondaryButton
-              label="打开原书阅读 ›"
-              onPress={() => {
-                setGroundingSheetOpen(false);
-                handleOpenBookPage(activeBook.id, currentDoc?.id ?? null);
-              }}
-            />
-          ) : undefined
-        }
       >
-        <View style={styles.sheetStack}>
-          {/* 方案 A：紧凑三段式滑动胶囊 + 一行当前范围说明 */}
-          <ScopeSegmentedBar
-            value={voiceBookScope}
-            onChange={handleSelectScope}
-            showDescription
-          />
-
-          {/* 1A 淡绿当前挂载卡 */}
-          <View style={styles.groundMountCard}>
-            <View style={styles.groundMountHeaderRow}>
-              <DawnMiniBookCover
-                compact
-                coverUri={activeBook?.coverUri}
-                coverColor={activeBook?.coverColor ?? PINE_GREEN}
-                guide={activeBook?.source === 'builtin'}
-            title={activeBook?.title ?? '晴语精选'}
-                localOnly={hasLocalOnlyTarget}
-              />
-              <View style={styles.groundSheetBookCopy}>
-                <Text style={styles.groundMountTitle} numberOfLines={1}>
-                  {activeBook ? `练习依据 · 《${activeBook.title}》` : '练习依据 · 自由练习'}
-                </Text>
-                <Text style={styles.groundSheetChapter} numberOfLines={1}>
-                  {activeBook
-                    ? activeChapterTitle || '第 1 章'
-                    : '未绑定书籍 · 可随时点「换书」加入依据'}
-                </Text>
-                <View style={styles.groundSheetMetaTags}>
-                  {!activeBook ? (
-                    <Badge label="自由练习" tone="neutral" />
-                  ) : activeBook.source === 'builtin' ? (
-                    <Badge label="内置精选" tone="neutral" />
-                  ) : (
-                    <Badge label="已入架" tone="sage" />
-                  )}
-                  {hasLocalOnlyTarget ? (
-                    <Badge label="仅本机" tone="sage" />
-                  ) : null}
-                </View>
-              </View>
-            </View>
-            {matchedBoundPassage ? (
-              <View style={styles.groundBoundInnerRow}>
-                <Text
-                  {...DAWN_SERIF_WEB_ATTR}
-                  style={styles.groundMountSerifQuote}
-                  numberOfLines={3}
-                >
-                  “{matchedBoundPassage.passage}”
-                </Text>
-                <Pressable
-                  onPress={() => void clearActivePracticePassage()}
-                  accessibilityRole="button"
-                  accessibilityLabel="清除选段"
-                  style={({ pressed }) => [
-                    styles.passageClearBtn,
-                    pressed && styles.btnPressed,
-                  ]}
-                >
-                  <Text style={styles.passageClearText}>清除选段</Text>
-                </Pressable>
-              </View>
-            ) : sourceExcerpt ? (
-              <Text
-                {...DAWN_SERIF_WEB_ATTR}
-                style={styles.groundMountSerifQuote}
-                numberOfLines={3}
-              >
-                {sourceExcerpt}
-              </Text>
-            ) : null}
-          </View>
-
-          {/* 情景练习示范（明确与原书引文区分） */}
-          <View style={styles.groundSampleBox}>
-            <Text style={styles.groundSampleLabel}>
-              {exercise === 'scene' ? '情景示例' : '试着这样开头'} · {' '}
-              {getDifficultyLabel(resolvedScenario.difficulty)}
-            </Text>
-            <Text style={styles.groundSampleText}>
-              {resolvedScenario.sampleExpression}
-            </Text>
-          </View>
-        </View>
+        <GroundingScopeSheetContent
+          scope={voiceBookScope}
+          onSelectScope={handleSelectScope}
+          hasBook={Boolean(activeBook)}
+          bookTitle={activeBook?.title}
+          bookAuthor={activeBook?.author}
+          chapterTitle={activeChapterTitle}
+          bookSource={activeBook?.source}
+          coverUri={activeBook?.coverUri}
+          coverColor={activeBook?.coverColor}
+          localOnly={hasLocalOnlyTarget}
+          boundPassage={matchedBoundPassage?.passage}
+          onClearBoundPassage={() => void clearActivePracticePassage()}
+          sourceExcerpt={sourceExcerpt}
+          sampleLabel={exercise === 'scene' ? '情景示例' : '试着这样开头'}
+          difficultyLabel={getDifficultyLabel(resolvedScenario.difficulty)}
+          sampleExpression={resolvedScenario.sampleExpression}
+          onSwitchBook={() => {
+            setGroundingSheetOpen(false);
+            setBookPickerSelectedBookId(null);
+            setBookPickerOpen(true);
+          }}
+          onOpenBook={
+            activeBook?.id
+              ? () => {
+                  const targetBookId = activeBook.id;
+                  setGroundingSheetOpen(false);
+                  handleOpenBookPage(targetBookId, currentDoc?.id ?? null);
+                }
+              : undefined
+          }
+        />
       </SheetModal>
 
       {/* ================================================================= */}
@@ -7402,7 +6767,6 @@ const helperStyles = StyleSheet.create({
     right: 7,
     width: 5,
     height: 10,
-    backgroundColor: '#D49E48',
     zIndex: 2,
   },
   playGlyphTriangle: {

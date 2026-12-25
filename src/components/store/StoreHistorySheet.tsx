@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Image,
   Platform,
   Pressable,
@@ -18,11 +20,12 @@ import {
   type StoreMediaHistoryItem,
 } from '../../application/storeMediaHistory';
 import { BookIcon, ChevronIcon } from '../Icons';
-import { SheetModal, useResponsiveLayout } from '../ScreenShell';
+import { SheetModal, useReduceMotion, useResponsiveLayout } from '../ScreenShell';
 import { useAppTheme } from '../useAppTheme';
 import { resolveTouchHitSlop } from '../../theme/tokens';
 import { VideoPosterCover } from '../video/VideoPosterCard';
 import { ComicPosterCover } from './ComicPosterCard';
+import { buildCompactResumeDisplay, isCoralChannelAccent } from './storeHeaderLogic';
 import type { ViewStyle } from 'react-native';
 
 const PAPER_CANVAS = '#FAF8F4';
@@ -48,13 +51,6 @@ const FILTER_LABELS: Record<StoreHistoryFilter, string> = {
   drama: '短剧',
 };
 
-const STRIP_TITLES: Record<StoreHistoryKind, string> = {
-  book: '最近在读',
-  comic: '最近在追',
-  video: '最近在看',
-  drama: '最近在追',
-};
-
 const ACTION_LABELS: Record<StoreHistoryKind, string> = {
   book: '续读',
   comic: '续漫',
@@ -75,6 +71,17 @@ function RemoveXGlyph({ color = '#6D7973', size = 13 }: { color?: string; size?:
         stroke={color}
         strokeWidth={2.1}
         strokeLinecap="round"
+      />
+    </Svg>
+  );
+}
+
+function MiniPlayGlyph({ color = '#FFFFFF', size = 9.5 }: { color?: string; size?: number }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
+      <Path
+        d="M4.6 3.1a.75.75 0 0 1 1.12-.64l7.15 4.9a.75.75 0 0 1 0 1.24l-7.15 4.9a.75.75 0 0 1-1.12-.64V3.1Z"
+        fill={color}
       />
     </Svg>
   );
@@ -158,308 +165,205 @@ export function StoreRecentHistoryStrip({
 }: StoreRecentHistoryStripProps): React.JSX.Element | null {
   const { width } = useResponsiveLayout();
   const { isDark, palette } = useAppTheme();
+  const reduceMotion = useReduceMotion();
+  const enterAnim = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current;
+  const dotPulse = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    if (reduceMotion) {
+      enterAnim.setValue(1);
+      return;
+    }
+    enterAnim.setValue(0);
+    const anim = Animated.spring(enterAnim, {
+      toValue: 1,
+      tension: 240,
+      friction: 22,
+      useNativeDriver: Platform.OS !== 'web',
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [channel, items[0]?.id, enterAnim, reduceMotion]);
+
+  useEffect(() => {
+    if (reduceMotion) {
+      dotPulse.setValue(1);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(dotPulse, {
+          toValue: 0.45,
+          duration: 1100,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+        Animated.timing(dotPulse, {
+          toValue: 1,
+          duration: 1100,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [dotPulse, reduceMotion]);
+
   if (items.length === 0) return null;
 
   const isBook = channel === 'book';
-  const accentColor = isBook ? palette.pine : palette.warm;
-  const accentSoft = isBook ? palette.pineSoft : palette.warmSoft;
-  const accentPillText = isBook ? palette.pine : isDark ? palette.warm : '#B8541A';
-  const solidBtnText = isDark ? '#081611' : '#FFFFFF';
-  const visibleItems = items.slice(0, 6);
-  const singleItem = visibleItems.length === 1 ? visibleItems[0]! : null;
+  const isCoral = isCoralChannelAccent(channel);
+  const accentColor = isCoral ? (isDark ? '#FF8C66' : '#E0532C') : palette.pine;
+  const accentSoft = isCoral
+    ? isDark
+      ? 'rgba(255, 107, 61, 0.18)'
+      : 'rgba(255, 107, 61, 0.12)'
+    : palette.pineSoft;
+  const solidBtnText = isCoral ? '#FFFFFF' : isDark ? '#081611' : '#FFFFFF';
   const isMobileCompact = width > 0 && width < 600;
   const webLiftAttr = Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>) : {};
   const glassCardShadow =
     Platform.OS === 'web'
       ? ({
           boxShadow: isDark
-            ? `0 10px 26px rgba(0, 0, 0, 0.36), inset 0 1px 0 ${palette.specularRim}`
-            : `0 6px 18px rgba(24, 38, 32, 0.05), inset 0 1px 0 ${palette.specularRim}`,
+            ? `0 8px 22px rgba(0, 0, 0, 0.36), inset 0 1px 0 ${palette.specularRim}`
+            : `0 4px 14px rgba(24, 38, 32, 0.05), inset 0 1px 0 ${palette.specularRim}`,
         } as unknown as ViewStyle)
       : null;
 
-  if (isMobileCompact) {
-    const latest = visibleItems[0]!;
-    const isBusy = busyItemId === latest.id;
-    const relativeTime = formatRelativeHistoryTime(latest.updatedAtMs);
-    const metaLine = [latest.progressText, relativeTime].filter(Boolean).join(' · ');
+  const enterTranslateY = enterAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [reduceMotion ? 0 : 7, 0],
+  });
 
-    return (
-      <View style={styles.mobileBarRoot} testID="store-recent-history-strip">
-        <View
-          {...webLiftAttr}
-          style={[
-            styles.mobileBarCard,
-            {
-              backgroundColor: palette.surfaceTranslucent,
-              borderColor: palette.hairline,
-            },
-            glassCardShadow,
-          ]}
-        >
-          <Pressable
-            onPress={() => onResumeItem(latest)}
-            disabled={isBusy}
-            accessibilityRole="button"
-            accessibilityLabel={`${ACTION_LABELS[channel]}《${latest.title}》`}
-            style={({ pressed }) => [styles.mobileBarMain, pressed && styles.pressed]}
-          >
-            <HistoryItemCover item={latest} width={28} height={38} />
-            <View style={styles.mobileBarCopy}>
-              <Text style={[styles.mobileBarTitle, { color: palette.ink }]} numberOfLines={1}>
-                {latest.title}
-              </Text>
-              <View style={styles.mobileBarTitleRow}>
-                <View
-                  style={[
-                    styles.mobileBarBadge,
-                    { backgroundColor: accentSoft },
-                  ]}
-                >
-                  <View style={[styles.mobileBarDot, { backgroundColor: accentColor }]} />
-                  <Text
-                    style={[
-                      styles.mobileBarBadgeText,
-                      { color: accentPillText },
-                      WEB_NOWRAP_STYLE,
-                    ]}
-                  >
-                    {STRIP_TITLES[channel]}
-                  </Text>
-                </View>
-                <Text style={[styles.mobileBarMeta, { color: palette.subtle, flex: 1, minWidth: 0 }]} numberOfLines={1}>
-                  {metaLine}
-                </Text>
-              </View>
-            </View>
-          </Pressable>
-
-          <View style={styles.mobileBarActions}>
-            <Pressable
-              onPress={() => onResumeItem(latest)}
-              disabled={isBusy}
-              hitSlop={resolveTouchHitSlop(32)}
-              accessibilityRole="button"
-              accessibilityLabel={`${ACTION_LABELS[channel]}《${latest.title}》`}
-              style={({ pressed }) => [
-                styles.mobileResumeBtn,
-                { backgroundColor: accentColor },
-                pressed && styles.pressed,
-              ]}
-            >
-              {isBusy ? (
-                <ActivityIndicator size="small" color={solidBtnText} />
-              ) : (
-                <Text style={[styles.mobileResumeBtnText, { color: solidBtnText }, WEB_NOWRAP_STYLE]}>
-                  {ACTION_LABELS[channel]}
-                </Text>
-              )}
-            </Pressable>
-            <Pressable
-              onPress={onOpenAllHistory}
-              hitSlop={resolveTouchHitSlop(32)}
-              accessibilityRole="button"
-              accessibilityLabel="查看全部阅读与观看历史"
-              style={({ pressed }) => [
-                styles.mobileHistoryBtn,
-                { backgroundColor: palette.pineSoft },
-                pressed && styles.pressed,
-              ]}
-            >
-              <Text style={[styles.mobileHistoryBtnText, { color: palette.pine }, WEB_NOWRAP_STYLE]}>
-                {items.length > 1 ? `${items.length}条` : '历史'}
-              </Text>
-              <ChevronIcon size={12} color={palette.pine} />
-            </Pressable>
-          </View>
-
-          {latest.progressPercent > 0 ? (
-            <View pointerEvents="none" style={[styles.mobileBarProgressTrack, { backgroundColor: palette.hairline }]}>
-              <View
-                style={[
-                  styles.mobileBarProgressFill,
-                  { width: `${latest.progressPercent}%`, backgroundColor: accentColor },
-                ]}
-              />
-            </View>
-          ) : null}
-        </View>
-      </View>
-    );
-  }
+  // AC-2 全端统一 36px(手机) / 40px(桌面) 极简悬浮续看微丸：单行清爽、去重书名、呼吸点 + 圆形播放键 + 2px 细底进度
+  const latest = items[0]!;
+  const isBusy = busyItemId === latest.id;
+  const compactDisplay = buildCompactResumeDisplay(channel, latest);
+  const thumbSize = isMobileCompact ? 22 : 24;
 
   return (
-    <View style={styles.stripRoot} testID="store-recent-history-strip">
-      <View style={styles.stripHeader}>
-        <View style={styles.stripTitleRow}>
-          <View style={[styles.stripDot, { backgroundColor: accentColor }]} />
-          <Text style={[styles.stripTitle, { color: palette.ink }]}>{STRIP_TITLES[channel]}</Text>
-          {items.length > 1 ? (
-            <View style={[styles.stripCountPill, { backgroundColor: palette.surfaceSubtle }]}>
-              <Text style={[styles.stripCountText, { color: palette.muted }]}>{items.length}</Text>
-            </View>
-          ) : null}
-        </View>
+    <Animated.View
+      style={[
+        styles.mobileBarRoot,
+        !isMobileCompact && styles.desktopZenBarRoot,
+        { opacity: enterAnim, transform: [{ translateY: enterTranslateY }] },
+      ]}
+      testID="store-recent-history-strip"
+    >
+      <View
+        {...webLiftAttr}
+        style={[
+          styles.mobileZenPill,
+          !isMobileCompact && styles.desktopZenPill,
+          {
+            backgroundColor: palette.surfaceTranslucent,
+            borderColor: palette.hairline,
+          },
+          glassCardShadow,
+        ]}
+      >
         <Pressable
-          onPress={onOpenAllHistory}
+          onPress={() => onResumeItem(latest)}
+          disabled={isBusy}
+          accessibilityRole="button"
+          accessibilityLabel={compactDisplay.accessibilityLabel}
+          style={({ pressed }) => [styles.mobileZenMainPress, pressed && styles.pressed]}
+        >
+          <View style={[styles.mobileZenThumb, { width: thumbSize, height: thumbSize, borderRadius: thumbSize / 2 }]}>
+            <HistoryItemCover item={latest} width={thumbSize} height={thumbSize} />
+          </View>
+
+          <View style={styles.mobileZenCopy}>
+            <Animated.View
+              style={[
+                styles.mobileZenDot,
+                { backgroundColor: accentColor, opacity: dotPulse },
+              ]}
+            />
+            <Text style={[styles.mobileZenKicker, { color: accentColor }, WEB_NOWRAP_STYLE]}>
+              {compactDisplay.kicker}
+            </Text>
+            <Text style={[styles.mobileZenTitle, !isMobileCompact && styles.desktopZenTitle, { color: palette.ink }]} numberOfLines={1}>
+              {compactDisplay.title}
+            </Text>
+            {compactDisplay.suffix ? (
+              <Text style={[styles.mobileZenSuffix, { color: palette.subtle }, WEB_NOWRAP_STYLE]}>
+                {compactDisplay.suffix}
+              </Text>
+            ) : null}
+          </View>
+        </Pressable>
+
+        {!isMobileCompact && isBook && onChatBook ? (
+          <Pressable
+            onPress={() => onChatBook(latest)}
+            hitSlop={resolveTouchHitSlop(32)}
+            accessibilityRole="button"
+            accessibilityLabel={`聊《${latest.title}》`}
+            style={({ pressed }) => [
+              styles.desktopZenGhostChip,
+              { backgroundColor: accentSoft },
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={[styles.desktopZenGhostText, { color: accentColor }, WEB_NOWRAP_STYLE]}>
+              聊这节
+            </Text>
+          </Pressable>
+        ) : null}
+
+        {!isMobileCompact && items.length > 1 ? (
+          <Pressable
+            onPress={onOpenAllHistory}
+            hitSlop={resolveTouchHitSlop(32)}
+            accessibilityRole="button"
+            accessibilityLabel={`查看全部 ${items.length} 条记录`}
+            style={({ pressed }) => [
+              styles.desktopZenCountLink,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={[styles.desktopZenCountText, { color: palette.subtle }, WEB_NOWRAP_STYLE]}>
+              {items.length} 条
+            </Text>
+            <ChevronIcon size={11} color={palette.subtle} />
+          </Pressable>
+        ) : null}
+
+        <Pressable
+          onPress={() => onResumeItem(latest)}
+          disabled={isBusy}
           hitSlop={resolveTouchHitSlop(32)}
           accessibilityRole="button"
-          accessibilityLabel="查看全部阅读与观看历史"
+          accessibilityLabel={compactDisplay.accessibilityLabel}
           style={({ pressed }) => [
-            styles.stripMoreBtn,
-            { backgroundColor: palette.pineSoft },
+            styles.mobileZenPlayBtn,
+            !isMobileCompact && styles.desktopZenPlayBtn,
+            { backgroundColor: accentColor },
             pressed && styles.pressed,
           ]}
         >
-          <Text style={[styles.stripMoreText, { color: palette.pine }, WEB_NOWRAP_STYLE]}>全部历史</Text>
-          <ChevronIcon size={12} color={palette.pine} />
+          {isBusy ? (
+            <ActivityIndicator size="small" color={solidBtnText} />
+          ) : (
+            <MiniPlayGlyph size={isMobileCompact ? 9 : 10} color={solidBtnText} />
+          )}
         </Pressable>
-      </View>
 
-      {singleItem ? (
-        <View
-          {...webLiftAttr}
-          style={[
-            styles.singleCard,
-            {
-              backgroundColor: palette.surfaceTranslucent,
-              borderColor: palette.hairline,
-            },
-            glassCardShadow,
-          ]}
-        >
-          <Pressable
-            onPress={() => onResumeItem(singleItem)}
-            disabled={busyItemId === singleItem.id}
-            accessibilityRole="button"
-            accessibilityLabel={`${ACTION_LABELS[channel]}《${singleItem.title}》`}
-            style={({ pressed }) => [styles.singleCardMain, pressed && styles.pressed]}
-          >
-            <HistoryItemCover item={singleItem} width={36} height={48} />
-            <View style={styles.singleCardCopy}>
-              <Text style={[styles.singleCardTitle, { color: palette.ink }]} numberOfLines={1}>
-                《{singleItem.title}》
-              </Text>
-              <Text style={[styles.singleCardMeta, { color: palette.muted }]} numberOfLines={1}>
-                {singleItem.progressText}
-              </Text>
-              {singleItem.progressPercent > 0 ? (
-                <View style={[styles.progressTrack, { backgroundColor: palette.hairline }]}>
-                  <View
-                    style={[
-                      styles.progressFill,
-                      { width: `${singleItem.progressPercent}%`, backgroundColor: accentColor },
-                    ]}
-                  />
-                </View>
-              ) : null}
-            </View>
-          </Pressable>
-
-          <View style={styles.singleCardActions}>
-            {isBook && onChatBook ? (
-              <Pressable
-                onPress={() => onChatBook(singleItem)}
-                hitSlop={resolveTouchHitSlop(34)}
-                accessibilityRole="button"
-                accessibilityLabel={`聊《${singleItem.title}》`}
-                style={({ pressed }) => [
-                  styles.chatChipBtn,
-                  { backgroundColor: palette.pineSoft },
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={[styles.chatChipText, { color: palette.pine }, WEB_NOWRAP_STYLE]}>聊这节</Text>
-              </Pressable>
-            ) : null}
-            <Pressable
-              onPress={() => onResumeItem(singleItem)}
-              disabled={busyItemId === singleItem.id}
-              hitSlop={resolveTouchHitSlop(34)}
-              accessibilityRole="button"
-              accessibilityLabel={`${ACTION_LABELS[channel]}《${singleItem.title}》`}
-              style={({ pressed }) => [
-                styles.resumePillBtn,
-                { backgroundColor: accentColor },
-                pressed && styles.pressed,
+        {latest.progressPercent > 0 ? (
+          <View pointerEvents="none" style={[styles.mobileZenProgressTrack, { backgroundColor: palette.hairline }]}>
+            <View
+              style={[
+                styles.mobileZenProgressFill,
+                { width: `${latest.progressPercent}%`, backgroundColor: accentColor },
               ]}
-            >
-              {busyItemId === singleItem.id ? (
-                <ActivityIndicator size="small" color={solidBtnText} />
-              ) : (
-                <Text style={[styles.resumePillText, { color: solidBtnText }, WEB_NOWRAP_STYLE]}>
-                  {ACTION_LABELS[channel]}
-                </Text>
-              )}
-            </Pressable>
+            />
           </View>
-        </View>
-      ) : (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.horizontalScrollContent}
-        >
-          {visibleItems.map((item) => {
-            const isBusy = busyItemId === item.id;
-            return (
-              <Pressable
-                key={item.id}
-                onPress={() => onResumeItem(item)}
-                disabled={isBusy}
-                accessibilityRole="button"
-                accessibilityLabel={`${ACTION_LABELS[item.kind]}《${item.title}》，${item.shortProgressText}`}
-                {...webLiftAttr}
-                style={({ pressed }) => [
-                  styles.miniCard,
-                  {
-                    backgroundColor: palette.surfaceTranslucent,
-                    borderColor: palette.hairline,
-                  },
-                  glassCardShadow,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <View style={styles.miniCardTop}>
-                  <HistoryItemCover item={item} width={36} height={48} />
-                  <View style={styles.miniCardCopy}>
-                    <Text style={[styles.miniCardTitle, { color: palette.ink }]} numberOfLines={1}>
-                      《{item.title}》
-                    </Text>
-                    <Text style={[styles.miniCardMeta, { color: palette.muted }]} numberOfLines={1}>
-                      {item.shortProgressText}
-                    </Text>
-                    <View style={styles.miniCardFoot}>
-                      <Text style={[styles.miniCardTime, { color: palette.subtle }]} numberOfLines={1}>
-                        {formatRelativeHistoryTime(item.updatedAtMs)}
-                      </Text>
-                      {isBusy ? (
-                        <ActivityIndicator size="small" color={accentColor} />
-                      ) : (
-                        <Text style={[styles.miniCardAction, { color: accentColor }]}>
-                          {ACTION_LABELS[item.kind]} ›
-                        </Text>
-                      )}
-                    </View>
-                  </View>
-                </View>
-                <View style={[styles.progressTrack, { backgroundColor: palette.hairline }]}>
-                  <View
-                    style={[
-                      styles.progressFill,
-                      {
-                        width: `${Math.max(item.progressPercent > 0 ? 4 : 0, item.progressPercent)}%`,
-                        backgroundColor: accentColor,
-                      },
-                    ]}
-                  />
-                </View>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      )}
-    </View>
+        ) : null}
+      </View>
+    </Animated.View>
   );
 }
 
@@ -794,116 +698,130 @@ const styles = StyleSheet.create({
     opacity: 0.86,
     transform: [{ scale: 0.97 }],
   },
-  // Plan C: 频道内最近在看横滑带
+  // AC-2: 全端统一 36px(手机) / 40px(桌面) 极简悬浮续看微丸
   mobileBarRoot: {
     marginBottom: 8,
   },
-  mobileBarCard: {
+  desktopZenBarRoot: {
+    marginBottom: 10,
+  },
+  mobileZenPill: {
     position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     gap: 8,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: CARD_BORDER,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    minHeight: 36,
+    borderRadius: 999,
+    borderWidth: 0.75,
+    paddingLeft: 6,
+    paddingRight: 5,
+    paddingVertical: 4,
     overflow: 'hidden',
   },
-  mobileBarMain: {
+  desktopZenPill: {
+    minHeight: 40,
+    paddingLeft: 8,
+    paddingRight: 6,
+    paddingVertical: 5,
+    gap: 10,
+  },
+  mobileZenMainPress: {
     flex: 1,
     minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
   },
-  mobileBarCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
-  },
-  mobileBarTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    minWidth: 0,
-  },
-  mobileBarBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
+  mobileZenThumb: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    overflow: 'hidden',
     flexShrink: 0,
   },
-  mobileBarDot: {
-    width: 6,
-    height: 6,
+  mobileZenCopy: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  mobileZenDot: {
+    width: 5.5,
+    height: 5.5,
     borderRadius: 3,
-  },
-  mobileBarBadgeText: {
-    fontSize: 12,
-    lineHeight: 16,
-    fontWeight: '700',
-  },
-  mobileBarTitle: {
-    flex: 1,
-    minWidth: 0,
-    fontSize: 13,
-    fontWeight: '700',
-    color: DAWN_INK,
-  },
-  mobileBarMeta: {
-    fontSize: 12,
-    lineHeight: 16,
-    color: DAWN_SUBTLE,
-  },
-  mobileBarActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
     flexShrink: 0,
   },
-  mobileResumeBtn: {
-    paddingHorizontal: 12,
-    minHeight: 32,
+  mobileZenKicker: {
+    fontSize: 12,
+    fontWeight: '800',
+    flexShrink: 0,
+  },
+  mobileZenTitle: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  desktopZenTitle: {
+    fontSize: 13,
+  },
+  mobileZenSuffix: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
+  },
+  desktopZenGhostChip: {
+    paddingHorizontal: 10,
+    height: 26,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
-  mobileResumeBtnText: {
-    fontSize: 12,
+  desktopZenGhostText: {
+    fontSize: 11.5,
     fontWeight: '700',
-    color: '#FFFFFF',
   },
-  mobileHistoryBtn: {
+  desktopZenCountLink: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 2,
-    paddingHorizontal: 8,
-    minHeight: 32,
-    borderRadius: 999,
-    backgroundColor: INK_GREEN_SOFT,
+    paddingHorizontal: 4,
+    height: 26,
+    flexShrink: 0,
   },
-  mobileHistoryBtnText: {
-    fontSize: 12,
+  desktopZenCountText: {
+    fontSize: 11.5,
     fontWeight: '600',
-    color: INK_GREEN,
+    fontVariant: ['tabular-nums'],
   },
-  mobileBarProgressTrack: {
+  mobileZenPlayBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  desktopZenPlayBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+  },
+  mobileZenProgressTrack: {
     position: 'absolute',
-    left: 0,
-    right: 0,
+    left: 16,
+    right: 16,
     bottom: 0,
-    height: 3,
-    backgroundColor: 'rgba(25, 74, 59, 0.06)',
+    height: 2,
+    borderRadius: 1,
+    overflow: 'hidden',
   },
-  mobileBarProgressFill: {
+  mobileZenProgressFill: {
     height: '100%',
-    borderRadius: 999,
+    borderRadius: 1,
   },
   stripRoot: {
     gap: 8,

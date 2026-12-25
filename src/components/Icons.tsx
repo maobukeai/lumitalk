@@ -1,5 +1,5 @@
-import React from 'react';
-import Svg, { Circle, Line, Path, Polyline, Rect } from 'react-native-svg';
+import React, { useId } from 'react';
+import Svg, { Circle, Defs, Line, LinearGradient, Path, Polyline, Rect, Stop } from 'react-native-svg';
 import type { MoodScore } from '../domain/types';
 import { colors, iconTokens } from '../theme/tokens';
 
@@ -974,6 +974,29 @@ export function ExternalLinkIcon({
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+    </Svg>
+  );
+}
+
+/** 燕尾烫金书签丝带（SVG 矢量裁剪，确保 Android / iOS / Web 三端一致无平头方块回退） */
+export function BookRibbonMark({
+  width = 5,
+  height = 10,
+}: {
+  width?: number;
+  height?: number;
+}): React.JSX.Element {
+  const rawId = useId();
+  const gradId = `book-ribbon-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  return (
+    <Svg width={width} height={height} viewBox="0 0 10 20" fill="none">
+      <Defs>
+        <LinearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <Stop offset="0%" stopColor="#F0C77E" />
+          <Stop offset="100%" stopColor="#B87B28" />
+        </LinearGradient>
+      </Defs>
+      <Path d="M0 0H10V20L5 14.4L0 20V0Z" fill={`url(#${gradId})`} />
     </Svg>
   );
 }

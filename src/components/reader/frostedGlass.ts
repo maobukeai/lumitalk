@@ -22,6 +22,8 @@ export type FrostedSurfaceKind =
   | 'corner'
   | 'popover';
 
+export type FloatingIslandGlassKind = 'island' | 'dock' | 'pill' | 'corner';
+
 export type ComicAtmospherePresetKey = 'day' | 'warm' | 'night';
 
 export interface FrostedGlassTokens {
@@ -423,6 +425,99 @@ export function getFrostedSurfaceStyle(
   return getWebFrostedSurfaceCss(tokens, kind);
 }
 
+/**
+ * 方案 1 · 冰透液态悬浮岛（Liquid Glass Floating Islands）Web 端样式：
+ * 将不透明度压低至 38%–58% 并配合 14–16px 轻度高斯模糊与高饱和折射，
+ * 让底层漫画线条与色彩柔和透出、不挡视线，同时用晶亮高光棱线保持文字清晰可读。
+ */
+export function getFloatingIslandGlassCss(
+  tokens: FrostedGlassTokens,
+  kind: FloatingIslandGlassKind
+): Record<string, string> {
+  const isDock = kind === 'dock';
+  const blurRadius = isDock ? 16 : 14;
+  const satPct = isDock ? 190 : 185;
+  const backdrop = `blur(${blurRadius}px) saturate(${satPct}%)`;
+
+  if (tokens.isDark) {
+    const isGray = tokens.key === 'gray';
+    const bg = isDock
+      ? isGray
+        ? 'linear-gradient(160deg, rgba(44, 52, 62, 0.58) 0%, rgba(30, 36, 44, 0.46) 100%)'
+        : 'linear-gradient(160deg, rgba(24, 32, 40, 0.58) 0%, rgba(14, 19, 25, 0.46) 100%)'
+      : isGray
+        ? 'linear-gradient(150deg, rgba(48, 56, 66, 0.54) 0%, rgba(32, 38, 46, 0.40) 100%)'
+        : 'linear-gradient(150deg, rgba(28, 36, 44, 0.54) 0%, rgba(15, 21, 27, 0.40) 100%)';
+    return {
+      backgroundImage: bg,
+      backgroundColor: 'transparent',
+      backdropFilter: backdrop,
+      WebkitBackdropFilter: backdrop,
+      boxShadow: isDock
+        ? '0 12px 32px rgba(0, 0, 0, 0.44), 0 2px 8px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.24)'
+        : '0 10px 26px rgba(0, 0, 0, 0.40), 0 1px 4px rgba(0, 0, 0, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.22)',
+    };
+  }
+
+  const bg = isDock
+    ? 'linear-gradient(160deg, rgba(255, 255, 255, 0.58) 0%, rgba(247, 244, 237, 0.42) 100%)'
+    : 'linear-gradient(150deg, rgba(255, 255, 255, 0.54) 0%, rgba(246, 243, 236, 0.38) 100%)';
+  return {
+    backgroundImage: bg,
+    backgroundColor: 'transparent',
+    backdropFilter: backdrop,
+    WebkitBackdropFilter: backdrop,
+    boxShadow: isDock
+      ? '0 10px 30px rgba(18, 34, 27, 0.13), 0 2px 6px rgba(18, 34, 27, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.96)'
+      : '0 8px 24px rgba(18, 34, 27, 0.11), 0 1px 3px rgba(18, 34, 27, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
+  };
+}
+
+/** 跨端悬浮冰透玻璃样式：Web 走真 backdrop-filter，原生端设为透明交由 FrostedGlassBackdrop 渲染实时模糊 */
+export function getFloatingIslandGlassStyle(
+  tokens: FrostedGlassTokens,
+  kind: FloatingIslandGlassKind,
+  isWeb: boolean
+): Record<string, unknown> {
+  if (!isWeb) {
+    return { backgroundColor: 'transparent' };
+  }
+  return getFloatingIslandGlassCss(tokens, kind);
+}
+
+/** 原生 iOS / Android FrostedGlassBackdrop 对应的低遮挡冰透染色与轻模糊参数 */
+export function getFloatingIslandNativeBackdropProps(
+  tokens: FrostedGlassTokens,
+  kind: FloatingIslandGlassKind
+): { readonly intensity: number; readonly tintColor: string } {
+  const isDock = kind === 'dock';
+  if (tokens.isDark) {
+    const isGray = tokens.key === 'gray';
+    return {
+      intensity: isDock ? 52 : 46,
+      tintColor: isGray
+        ? isDock
+          ? 'rgba(38, 44, 52, 0.42)'
+          : 'rgba(38, 44, 52, 0.36)'
+        : isDock
+          ? 'rgba(16, 22, 28, 0.44)'
+          : 'rgba(16, 22, 28, 0.36)',
+    };
+  }
+  return {
+    intensity: isDock ? 50 : 44,
+    tintColor: isDock ? 'rgba(253, 251, 247, 0.42)' : 'rgba(253, 251, 247, 0.34)',
+  };
+}
+
+export function getFloatingIslandRimColor(tokens: FrostedGlassTokens): string {
+  return tokens.isDark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(255, 255, 255, 0.88)';
+}
+
+export function getFloatingIslandInnerChipBg(tokens: FrostedGlassTokens): string {
+  return tokens.isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(255, 255, 255, 0.44)';
+}
+
 /** 共享的 Web 端微蚀刻颗粒与精密玻璃滑块 CSS 片段 */
 export const FROSTED_GLASS_SHARED_CSS = `
 .lt-frosted-grain {
@@ -477,6 +572,38 @@ export const FROSTED_GLASS_SHARED_CSS = `
 @keyframes ltFrostedEqPulse {
   0%, 100% { transform: scaleY(0.35); }
   50% { transform: scaleY(1); }
+}
+[data-autoscroll-ctrl="1"]:focus {
+  outline: none;
+}
+[data-autoscroll-ctrl="1"]:focus-visible {
+  outline: 2px solid rgba(27, 118, 85, 0.45);
+  outline-offset: 2px;
+}
+[data-liquid-island="1"] {
+  transition: box-shadow 220ms ease, border-color 220ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-liquid-island="1"]:hover {
+  transform: translateY(-1px);
+}
+[data-dock-tab="1"] {
+  transition: background-color 180ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-dock-tab="1"]:hover {
+  transform: translateY(-1px);
+}
+[data-dock-tab="1"]:active {
+  transform: scale(0.93);
+}
+[data-pillar-ctrl="1"] {
+  transition: box-shadow 200ms ease, border-color 180ms ease;
+}
+[data-pillar-ctrl="1"]:focus {
+  outline: none;
+}
+[data-pillar-ctrl="1"]:focus-visible {
+  outline: 2px solid rgba(27, 118, 85, 0.55);
+  outline-offset: 2px;
 }
 `;
 

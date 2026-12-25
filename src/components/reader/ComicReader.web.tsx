@@ -52,8 +52,10 @@ import {
   IconColumns,
   IconDirectionLtr,
   IconDirectionRtl,
+  IconMoon,
   IconRefresh,
   IconScrollVertical,
+  IconShield,
   IconSinglePage,
   IconSliders,
   IconSun,
@@ -69,10 +71,18 @@ import {
   computeComicEyeCareOpacity,
   FROSTED_GLASS_SHARED_CSS,
   FROSTED_GLASS_THEMES,
+  getFloatingIslandGlassCss,
+  getFloatingIslandInnerChipBg,
+  getFloatingIslandRimColor,
   getWebFrostedSurfaceCss,
   type ComicAtmospherePresetKey,
   type FrostedGlassTokens,
 } from './frostedGlass';
+import {
+  computePillarDragFromY,
+  computePillarFillPercent,
+  resolveActiveAtmosphereKey,
+} from './brightnessPillarLogic';
 
 const COMIC_PREFS_STORAGE_KEY_V1 = 'lumitalk.comic.prefs.v1';
 const COMIC_PREFS_STORAGE_KEY = 'lumitalk.comic.prefs.v2';
@@ -285,56 +295,70 @@ const COMIC_READER_CSS = `
 }
 .lt-comic-topbar {
   position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
+  top: max(10px, env(safe-area-inset-top, 10px));
+  left: 10px;
+  right: 10px;
   z-index: 40;
-  min-height: 60px;
-  padding: 6px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+  gap: 8px;
+  pointer-events: none;
 }
-.lt-comic-topbar.hidden {
-  transform: translateY(-100%);
+.lt-comic-top-island {
+  height: 50px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  pointer-events: auto;
+  transition: transform 0.3s cubic-bezier(0.22, 1.18, 0.36, 1), opacity 0.22s ease, box-shadow 0.22s ease;
+}
+.lt-comic-topbar.hidden .lt-comic-top-island {
+  transform: translate3d(0, -18px, 0) scale(0.95);
   opacity: 0;
   pointer-events: none;
 }
 .lt-comic-bottombar {
   position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  left: 10px;
+  right: 10px;
+  bottom: max(10px, env(safe-area-inset-bottom, 10px));
+  max-width: 780px;
+  margin: 0 auto;
   z-index: 40;
-  padding: 12px 16px 12px;
-  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+  border-radius: 24px;
+  padding: 10px 14px 10px;
+  overflow: hidden;
+  transition: transform 0.32s cubic-bezier(0.22, 1.14, 0.36, 1), opacity 0.22s ease, box-shadow 0.22s ease;
 }
 .lt-comic-bottombar.hidden {
-  transform: translateY(108%);
+  transform: translate3d(0, 26px, 0) scale(0.95);
   opacity: 0;
   pointer-events: none;
 }
 .lt-comic-bottombar-inner {
-  width: min(760px, 100%);
+  width: 100%;
   margin: 0 auto;
 }
 .lt-comic-icon-btn {
   border: 0;
   background: transparent;
   color: inherit;
-  min-width: 44px;
-  min-height: 44px;
+  min-width: 40px;
+  min-height: 40px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 0.16s ease, color 0.16s ease;
+  transition: background-color 0.16s ease, color 0.16s ease, transform 0.18s cubic-bezier(0.22, 1.3, 0.36, 1);
 }
 .lt-comic-icon-btn:hover {
   background: rgba(128, 128, 128, 0.14);
+}
+.lt-comic-icon-btn:active {
+  transform: scale(0.91);
 }
 .lt-comic-seg {
   position: relative;
@@ -387,13 +411,62 @@ const COMIC_READER_CSS = `
 .lt-comic-popover {
   position: fixed;
   right: 12px;
-  bottom: 130px;
+  bottom: 136px;
   z-index: 55;
   width: min(376px, calc(100vw - 24px));
-  max-height: calc(100vh - 150px);
+  max-height: calc(100vh - 156px);
   overflow-y: auto;
-  border-radius: 22px;
-  padding: 16px;
+  border-radius: 26px;
+  padding: 15px;
+  animation: ltComicPopIn 0.28s cubic-bezier(0.22, 1.18, 0.36, 1) backwards;
+}
+.lt-comic-vpillar {
+  position: relative;
+  width: 64px;
+  height: 164px;
+  border-radius: 20px;
+  overflow: hidden;
+  cursor: ns-resize;
+  touch-action: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 6px;
+  user-select: none;
+  transition: transform 240ms cubic-bezier(0.22, 1.24, 0.36, 1), border-color 180ms ease, box-shadow 180ms ease;
+}
+.lt-comic-vpillar.dragging {
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.lt-comic-vpillar-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  border-top-left-radius: 12px;
+  border-top-right-radius: 12px;
+  pointer-events: none;
+  transition: height 280ms cubic-bezier(0.22, 1.16, 0.36, 1);
+}
+.lt-comic-vpillar.dragging .lt-comic-vpillar-fill {
+  transition: none;
+}
+.lt-comic-tap {
+  transition: transform 170ms cubic-bezier(0.22, 1.3, 0.36, 1), background-color 160ms ease, border-color 160ms ease;
+}
+.lt-comic-tap:active {
+  transform: scale(0.94);
+}
+@keyframes ltComicPopIn {
+  from { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.95); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lt-comic-top-island, .lt-comic-bottombar, .lt-comic-icon-btn, .lt-comic-popover, .lt-comic-vpillar, .lt-comic-vpillar-fill, .lt-comic-tap {
+    transition: none !important;
+    animation: none !important;
+  }
 }
 .lt-comic-page-badge {
   position: fixed;
@@ -712,6 +785,184 @@ function WebtoonWindowedPage({
           {caption}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+const COMIC_WEB_PILLAR_TICKS = [20, 40, 60, 80] as const;
+
+function ComicWebVerticalPillar({
+  kind,
+  label,
+  value,
+  min,
+  max,
+  glass,
+  accentColor,
+  fillBg,
+  meniscusColor,
+  trackBg,
+  rimColor,
+  onChange,
+}: {
+  kind: 'brightness' | 'eyecare';
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  glass: FrostedGlassTokens;
+  accentColor: string;
+  fillBg: string;
+  meniscusColor: string;
+  trackBg: string;
+  rimColor: string;
+  onChange: (next: number) => void;
+}): React.JSX.Element {
+  const [dragState, setDragState] = useState<{ active: boolean; rubberY: number; stretch: number }>({
+    active: false,
+    rubberY: 0,
+    stretch: 0,
+  });
+  const pct = computePillarFillPercent(value, min, max);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const target = e.currentTarget;
+    try {
+      target.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore pointer capture issues
+    }
+    const applyAt = (clientY: number) => {
+      const rect = target.getBoundingClientRect();
+      const res = computePillarDragFromY(clientY - rect.top, rect.height, min, max);
+      setDragState({ active: true, rubberY: res.rubberBandY, stretch: res.stretchRatio });
+      onChange(res.value);
+    };
+    applyAt(e.clientY);
+    const onMove = (ev: PointerEvent) => applyAt(ev.clientY);
+    const onUp = () => {
+      setDragState({ active: false, rubberY: 0, stretch: 0 });
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const scaleX = dragState.active ? Math.max(0.99, 1.045 - dragState.stretch * 0.55) : 1;
+  const scaleY = dragState.active ? 1.015 + dragState.stretch : 1;
+  const sunDeg = Math.round((pct / 100) * 90);
+  const iconScale = Number((0.9 + (pct / 100) * 0.22).toFixed(3));
+
+  return (
+    <div
+      role="slider"
+      tabIndex={0}
+      aria-label={kind === 'brightness' ? '画面亮度' : '暖黄滤蓝光'}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={value}
+      className={`lt-comic-vpillar${dragState.active ? ' dragging' : ''}`}
+      data-pillar-ctrl="1"
+      onPointerDown={handlePointerDown}
+      onKeyDown={(e) => {
+        const step = kind === 'brightness' ? 5 : 3;
+        if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
+          e.preventDefault();
+          onChange(Math.min(max, value + step));
+        } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
+          e.preventDefault();
+          onChange(Math.max(min, value - step));
+        }
+      }}
+      style={{
+        background: trackBg,
+        border: `1px solid ${dragState.active ? accentColor : rimColor}`,
+        transform: `translate3d(0, ${dragState.rubberY}px, 0) scaleX(${scaleX}) scaleY(${scaleY})`,
+        boxShadow: dragState.active
+          ? `0 0 0 3px ${kind === 'brightness' ? 'rgba(27, 118, 85, 0.18)' : 'rgba(217, 136, 44, 0.22)'}, inset 0 1px 0 ${rimColor}`
+          : `inset 0 1px 2px rgba(0, 0, 0, ${glass.isDark ? '0.26' : '0.05'})`,
+      }}
+    >
+      {COMIC_WEB_PILLAR_TICKS.map((lvl) => (
+        <span
+          key={lvl}
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            right: 6,
+            bottom: `${lvl}%`,
+            width: 5,
+            height: 1.5,
+            borderRadius: 1,
+            background: glass.isDark ? 'rgba(255,255,255,0.16)' : 'rgba(20,40,32,0.12)',
+            zIndex: 1,
+            pointerEvents: 'none',
+          }}
+        />
+      ))}
+      <div
+        className="lt-comic-vpillar-fill"
+        style={{
+          height: `${value > min || kind === 'brightness' ? pct : 0}%`,
+          background: fillBg,
+          opacity: value > min || kind === 'brightness' ? 1 : 0,
+        }}
+      >
+        <div
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 2,
+            background: meniscusColor,
+            opacity: dragState.active ? 0.98 : 0.78,
+          }}
+        />
+      </div>
+      <span
+        style={{
+          position: 'relative',
+          zIndex: 2,
+          fontSize: 12,
+          fontWeight: 700,
+          fontVariantNumeric: 'tabular-nums',
+          color: kind === 'eyecare' ? (value > 0 ? accentColor : glass.muted) : glass.ink,
+          pointerEvents: 'none',
+        }}
+      >
+        {value}%
+      </span>
+      <div
+        style={{
+          position: 'relative',
+          zIndex: 2,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: 3,
+          color: accentColor,
+          pointerEvents: 'none',
+        }}
+      >
+        <span
+          style={{
+            display: 'inline-flex',
+            transform:
+              kind === 'brightness'
+                ? `rotate(${sunDeg}deg) scale(${iconScale})`
+                : `scale(${iconScale})`,
+            transition: dragState.active ? 'none' : 'transform 220ms cubic-bezier(0.22, 1.2, 0.36, 1)',
+          }}
+        >
+          {kind === 'brightness' ? <IconSun size={16} /> : <IconShield size={16} />}
+        </span>
+        <span style={{ fontSize: 12, fontWeight: 700 }}>{label}</span>
+      </div>
     </div>
   );
 }
@@ -1430,6 +1681,8 @@ export function ComicReader({
   const chromeDark = appIsDark || canvasGlass.isDark;
   const glass = chromeDark && !canvasGlass.isDark ? FROSTED_GLASS_THEMES.dark : canvasGlass;
   const chromeRim = chromeDark ? appPalette.specularRim : appPalette.hairlineStrong;
+  const islandRim = getFloatingIslandRimColor(glass);
+  const islandChipBg = getFloatingIslandInnerChipBg(glass);
   const webGlassBlur: React.CSSProperties = {
     backdropFilter: 'blur(20px) saturate(160%)',
     WebkitBackdropFilter: 'blur(20px) saturate(160%)',
@@ -1475,19 +1728,24 @@ export function ComicReader({
         />
       ) : null}
 
-      {/* 顶部悬浮磨砂玻璃工具栏 */}
+      {/* 顶部冰透液态悬浮岛工具栏 */}
       <header
-        className={`lt-comic-topbar lt-frosted-grain${chromeVisible ? '' : ' hidden'}`}
-        style={{
-          ...getWebFrostedSurfaceCss(glass, 'bar'),
-          ...webGlassBlur,
-          color: glass.ink,
-          borderBottom: `1px solid ${chromeRim}`,
-          padding: isWideScreen ? '6px 16px' : '6px 8px',
-          gap: isWideScreen ? 12 : 6,
-        }}
+        className={`lt-comic-topbar${chromeVisible ? '' : ' hidden'}`}
+        style={{ color: glass.ink }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+        <div
+          className="lt-comic-top-island lt-frosted-grain"
+          data-liquid-island="1"
+          style={{
+            ...getFloatingIslandGlassCss(glass, 'island'),
+            border: `1px solid ${islandRim}`,
+            padding: '0 14px 0 5px',
+            gap: 6,
+            minWidth: 0,
+            flex: 1,
+            maxWidth: isWideScreen ? 420 : undefined,
+          }}
+        >
           <button
             type="button"
             className="lt-comic-icon-btn"
@@ -1500,7 +1758,7 @@ export function ComicReader({
           <div style={{ minWidth: 0 }}>
             <div
               style={{
-                fontSize: 14.5,
+                fontSize: 14,
                 fontWeight: 650,
                 color: glass.ink,
                 overflow: 'hidden',
@@ -1512,8 +1770,8 @@ export function ComicReader({
             </div>
             <div
               style={{
-                fontSize: 12,
-                lineHeight: 1.35,
+                fontSize: 11.5,
+                lineHeight: 1.3,
                 color: glass.muted,
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -1525,48 +1783,72 @@ export function ComicReader({
           </div>
         </div>
 
-        {/* 桌面端顶栏快捷双模切换器（晶白浮起分段胶囊） */}
+        {/* 桌面端顶栏快捷双模切换器（独立冰透悬浮胶囊） */}
         {isWideScreen ? (
           <div
-            className="lt-comic-seg"
+            className="lt-comic-top-island lt-frosted-grain"
+            data-liquid-island="1"
             style={{
-              width: 294,
-              background: glass.recessedBg,
-              border: `1px solid ${glass.border}`,
+              ...getFloatingIslandGlassCss(glass, 'island'),
+              border: `1px solid ${islandRim}`,
+              padding: 4,
+              transitionDelay: chromeVisible ? '20ms' : '0ms',
             }}
-            role="tablist"
-            aria-label="漫画阅读模式"
           >
             <div
-              className="lt-comic-seg-thumb"
+              className="lt-comic-seg"
               style={{
-                width: `calc((100% - 6px) / ${modeOptions.length})`,
-                background: glass.segActiveBg,
-                boxShadow: glass.segActiveShadow,
-                transform: `translateX(${activeModeIndex * 100}%)`,
+                width: 286,
+                background: islandChipBg,
+                border: `1px solid ${islandRim}`,
+                borderRadius: 999,
               }}
-            />
-            {modeOptions.map((opt) => {
-              const active = opt.key === effectiveMode;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  className="lt-comic-seg-btn"
-                  style={{ color: active ? glass.segActiveInk : glass.muted }}
-                  onClick={() => updatePrefs({ mode: opt.key })}
-                >
-                  {opt.icon}
-                  <span>{opt.label}</span>
-                </button>
-              );
-            })}
+              role="tablist"
+              aria-label="漫画阅读模式"
+            >
+              <div
+                className="lt-comic-seg-thumb"
+                style={{
+                  width: `calc((100% - 6px) / ${modeOptions.length})`,
+                  borderRadius: 999,
+                  background: glass.segActiveBg,
+                  boxShadow: glass.segActiveShadow,
+                  transform: `translateX(${activeModeIndex * 100}%)`,
+                }}
+              />
+              {modeOptions.map((opt) => {
+                const active = opt.key === effectiveMode;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className="lt-comic-seg-btn"
+                    style={{ color: active ? glass.segActiveInk : glass.muted }}
+                    onClick={() => updatePrefs({ mode: opt.key })}
+                  >
+                    {opt.icon}
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         ) : null}
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+        <div
+          className="lt-comic-top-island lt-frosted-grain"
+          data-liquid-island="1"
+          style={{
+            ...getFloatingIslandGlassCss(glass, 'island'),
+            border: `1px solid ${islandRim}`,
+            padding: '0 5px',
+            gap: 2,
+            flexShrink: 0,
+            transitionDelay: chromeVisible ? '32ms' : '0ms',
+          }}
+        >
           {isWideScreen && effectiveMode !== 'webtoon' ? (
             <button
               type="button"
@@ -2039,12 +2321,12 @@ export function ComicReader({
         <button
           type="button"
           className="lt-comic-page-badge"
+          data-liquid-island="1"
           onClick={() => setChromeVisible(true)}
           style={{
-            ...getWebFrostedSurfaceCss(glass, 'corner'),
-            ...webGlassBlur,
-            color: glass.cornerInk,
-            border: `1px solid ${chromeRim}`,
+            ...getFloatingIslandGlassCss(glass, 'pill'),
+            color: glass.ink,
+            border: `1px solid ${islandRim}`,
           }}
         >
           {pageLabel}
@@ -2056,14 +2338,14 @@ export function ComicReader({
         </button>
       ) : null}
 
-      {/* 底部全宽齐边磨砂玻璃进度条与快捷操作栏 */}
+      {/* 底部圆角冰透液态悬浮控制坞 */}
       <footer
         className={`lt-comic-bottombar lt-frosted-grain${chromeVisible ? '' : ' hidden'}`}
+        data-liquid-island="1"
         style={{
-          ...getWebFrostedSurfaceCss(glass, 'bottom'),
-          ...webGlassBlur,
+          ...getFloatingIslandGlassCss(glass, 'dock'),
           color: glass.ink,
-          borderTop: `1px solid ${chromeRim}`,
+          border: `1px solid ${islandRim}`,
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -2130,8 +2412,8 @@ export function ComicReader({
               textAlign: 'center',
               flexShrink: 0,
               whiteSpace: 'nowrap',
-              background: glass.cardBg,
-              border: `1px solid ${appPalette.hairline}`,
+              background: islandChipBg,
+              border: `1px solid ${islandRim}`,
               color: glass.ink,
             }}
           >
@@ -2257,15 +2539,14 @@ export function ComicReader({
         </div>
       </footer>
 
-      {/* 看漫磨砂玻璃偏好与亮度浮层 */}
+      {/* 看漫冰透玻璃偏好与亮度浮层 */}
       {settingsOpen ? (
         <div
           className="lt-comic-popover lt-frosted-grain"
           style={{
             ...getWebFrostedSurfaceCss(glass, 'popover'),
-            ...webGlassBlur,
             color: glass.ink,
-            border: `1px solid ${chromeRim}`,
+            border: `1px solid ${islandRim}`,
           }}
           onClick={(e) => e.stopPropagation()}
         >
@@ -2301,106 +2582,164 @@ export function ComicReader({
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            {/* 一键护眼氛围预设 */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 7 }}>
-              {(['day', 'warm', 'night'] as ComicAtmospherePresetKey[]).map((pKey) => {
-                const p = COMIC_ATMOSPHERE_PRESETS[pKey];
-                const active =
-                  prefs.canvasTheme === p.canvasTheme &&
-                  visualState.brightness === p.brightness &&
-                  visualState.eyeCare === p.eyeCare;
-                return (
-                  <button
-                    key={pKey}
-                    type="button"
-                    onClick={() => {
-                      updatePrefs({ canvasTheme: p.canvasTheme });
-                      updateVisual({ brightness: p.brightness, eyeCare: p.eyeCare });
-                    }}
-                    style={{
-                      border: active
-                        ? `1.5px solid ${glass.accentBorder}`
-                        : `1px solid ${glass.border}`,
-                      background: active ? glass.accentSoft : glass.cardBg,
-                      color: active ? glass.accentBright : glass.ink2,
-                      borderRadius: 11,
-                      padding: '7px 6px',
-                      fontSize: 12,
-                      fontWeight: active ? 700 : 600,
-                      cursor: 'pointer',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {p.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* 亮度与暖黄护眼滑块卡 */}
-            <div
-              style={{
-                borderRadius: 14,
-                padding: '11px 12px',
-                background: glass.cardBg,
-                border: `1px solid ${glass.border}`,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 10,
-              }}
-            >
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span style={{ color: glass.ink2, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    <IconSun size={14} /> 画面亮度
-                  </span>
-                  <span style={{ color: glass.ink, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
-                    {visualState.brightness}%
-                  </span>
+            {/* 方案 B · 竖向双光柱 + 一键氛围与画布底色 */}
+            {(() => {
+              const activePreset = resolveActiveAtmosphereKey(
+                prefs.canvasTheme,
+                visualState.brightness,
+                visualState.eyeCare
+              );
+              const trackBg = glass.isDark
+                ? 'rgba(255, 255, 255, 0.10)'
+                : 'rgba(22, 42, 34, 0.08)';
+              const fillBright = glass.isDark
+                ? 'linear-gradient(0deg, rgba(48, 186, 134, 0.56) 0%, rgba(79, 214, 164, 0.30) 100%)'
+                : 'linear-gradient(0deg, rgba(27, 118, 85, 0.32) 0%, rgba(46, 164, 120, 0.18) 100%)';
+              const fillWarm = glass.isDark
+                ? 'linear-gradient(0deg, rgba(235, 160, 68, 0.56) 0%, rgba(246, 184, 98, 0.28) 100%)'
+                : 'linear-gradient(0deg, rgba(217, 136, 44, 0.34) 0%, rgba(240, 174, 86, 0.18) 100%)';
+              const brightMeniscus = glass.isDark
+                ? 'rgba(130, 245, 200, 0.85)'
+                : 'rgba(27, 118, 85, 0.72)';
+              const warmMeniscus = glass.isDark
+                ? 'rgba(255, 210, 140, 0.88)'
+                : 'rgba(217, 136, 44, 0.76)';
+              const presetRows: ReadonlyArray<{ key: ComicAtmospherePresetKey; label: string; desc: string }> = [
+                { key: 'day', label: '朝霞', desc: '100% 透亮' },
+                { key: 'warm', label: '暖纸', desc: '柔暖防蓝光' },
+                { key: 'night', label: '暗夜', desc: '低亮防眩' },
+              ];
+              const themeDots: ReadonlyArray<{ key: ComicCanvasTheme; label: string; swatch: string }> = [
+                { key: 'paper', label: '朝霞', swatch: '#FAF8F3' },
+                { key: 'gray', label: '影灰', swatch: '#2E3640' },
+                { key: 'dark', label: '暗夜', swatch: '#10161D' },
+              ];
+              return (
+                <div style={{ display: 'flex', alignItems: 'stretch', gap: 11 }}>
+                  <div style={{ display: 'flex', gap: 7, flexShrink: 0 }}>
+                    <ComicWebVerticalPillar
+                      kind="brightness"
+                      label="亮度"
+                      value={visualState.brightness}
+                      min={40}
+                      max={100}
+                      glass={glass}
+                      accentColor={glass.accentBright}
+                      fillBg={fillBright}
+                      meniscusColor={brightMeniscus}
+                      trackBg={trackBg}
+                      rimColor={islandRim}
+                      onChange={(val) => updateVisual({ brightness: val })}
+                    />
+                    <ComicWebVerticalPillar
+                      kind="eyecare"
+                      label="暖光"
+                      value={visualState.eyeCare}
+                      min={0}
+                      max={45}
+                      glass={glass}
+                      accentColor={glass.amber}
+                      fillBg={fillWarm}
+                      meniscusColor={warmMeniscus}
+                      trackBg={trackBg}
+                      rimColor={islandRim}
+                      onChange={(val) => updateVisual({ eyeCare: val })}
+                    />
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 7 }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {presetRows.map((item) => {
+                        const p = COMIC_ATMOSPHERE_PRESETS[item.key];
+                        const active = activePreset === item.key;
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            className="lt-comic-tap"
+                            onClick={() => {
+                              updatePrefs({ canvasTheme: p.canvasTheme });
+                              updateVisual({ brightness: p.brightness, eyeCare: p.eyeCare });
+                            }}
+                            style={{
+                              minHeight: 34,
+                              padding: '0 10px',
+                              borderRadius: 12,
+                              border: active
+                                ? `1.5px solid ${glass.accentBorder}`
+                                : `1px solid ${islandRim}`,
+                              background: active ? glass.accentSoft : islandChipBg,
+                              color: active ? glass.accentBright : glass.ink,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 6,
+                              cursor: 'pointer',
+                              fontSize: 12,
+                            }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: active ? 700 : 600 }}>
+                              {item.key === 'day' ? (
+                                <IconSun size={13} />
+                              ) : item.key === 'warm' ? (
+                                <IconShield size={13} />
+                              ) : (
+                                <IconMoon size={13} />
+                              )}
+                              {item.label}
+                            </span>
+                            <span style={{ fontSize: 12, opacity: 0.75 }}>{item.desc}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                      {themeDots.map((dot) => {
+                        const active = prefs.canvasTheme === dot.key;
+                        return (
+                          <button
+                            key={dot.key}
+                            type="button"
+                            className="lt-comic-tap"
+                            onClick={() => updatePrefs({ canvasTheme: dot.key })}
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              minHeight: 32,
+                              padding: '0 6px',
+                              borderRadius: 999,
+                              border: active
+                                ? `1.5px solid ${glass.accentBorder}`
+                                : `1px solid ${islandRim}`,
+                              background: active ? glass.accentSoft : islandChipBg,
+                              color: active ? glass.accentBright : glass.ink,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 4,
+                              fontSize: 12,
+                              fontWeight: active ? 700 : 600,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <span
+                              style={{
+                                width: 10,
+                                height: 10,
+                                borderRadius: 999,
+                                background: dot.swatch,
+                                border: `1.5px solid ${active ? glass.accentBright : 'rgba(128,128,128,0.4)'}`,
+                                flexShrink: 0,
+                              }}
+                            />
+                            <span>{dot.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
-                <input
-                  type="range"
-                  className="lt-frosted-slider"
-                  min={40}
-                  max={100}
-                  value={visualState.brightness}
-                  aria-label="画面亮度"
-                  onChange={(e) => updateVisual({ brightness: Number(e.target.value) })}
-                  style={
-                    {
-                      width: '100%',
-                      background: `linear-gradient(90deg, ${glass.accent} ${((visualState.brightness - 40) / 60) * 100}%, ${glass.track} ${((visualState.brightness - 40) / 60) * 100}%)`,
-                      '--lt-thumb-color': glass.accent,
-                    } as React.CSSProperties
-                  }
-                />
-              </div>
-              <div style={{ height: 1, background: glass.border }} />
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span style={{ color: glass.ink2, fontWeight: 600 }}>暖黄滤蓝光</span>
-                  <span style={{ color: glass.amber, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
-                    {visualState.eyeCare}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  className="lt-frosted-slider"
-                  min={0}
-                  max={45}
-                  value={visualState.eyeCare}
-                  aria-label="暖黄滤蓝光"
-                  onChange={(e) => updateVisual({ eyeCare: Number(e.target.value) })}
-                  style={
-                    {
-                      width: '100%',
-                      background: `linear-gradient(90deg, ${glass.amber} ${(visualState.eyeCare / 45) * 100}%, ${glass.track} ${(visualState.eyeCare / 45) * 100}%)`,
-                      '--lt-thumb-color': glass.amber,
-                    } as React.CSSProperties
-                  }
-                />
-              </div>
-            </div>
+              );
+            })()}
 
             {/* 阅读模式 */}
             <div>
@@ -2593,81 +2932,6 @@ export function ComicReader({
                 </div>
               </div>
             )}
-
-            {/* 磨砂玻璃与画布主题（浅色默认置顶） */}
-            <div>
-              <div style={{ fontSize: 12, color: glass.muted, marginBottom: 6, fontWeight: 600 }}>
-                磨砂玻璃与画布主题
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
-                {(['paper', 'gray', 'dark'] as ComicCanvasTheme[]).map((key) => {
-                  const t = CANVAS_THEMES[key];
-                  const active = prefs.canvasTheme === key;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => updatePrefs({ canvasTheme: key })}
-                      style={{
-                        border: active
-                          ? `1.5px solid ${glass.accentBorder}`
-                          : `1px solid ${glass.border}`,
-                        background: active ? glass.accentSoft : glass.cardBg,
-                        color: active ? glass.accentBright : glass.ink,
-                        borderRadius: 14,
-                        padding: '8px 8px 7px',
-                        fontSize: 12,
-                        fontWeight: active ? 700 : 500,
-                        cursor: 'pointer',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        alignItems: 'center',
-                        gap: 6,
-                      }}
-                    >
-                      <div
-                        style={{
-                          width: '100%',
-                          height: 32,
-                          borderRadius: 8,
-                          background: t.bg,
-                          border:
-                            key === 'paper'
-                              ? '1px solid rgba(0,0,0,0.10)'
-                              : '1px solid rgba(255,255,255,0.16)',
-                          padding: 6,
-                          display: 'flex',
-                          flexDirection: 'column',
-                          justifyContent: 'space-between',
-                        }}
-                      >
-                        <div
-                          style={{
-                            width: '74%',
-                            height: 4,
-                            borderRadius: 999,
-                            background:
-                              key === 'paper'
-                                ? 'rgba(30,58,47,0.26)'
-                                : 'rgba(255,255,255,0.28)',
-                          }}
-                        />
-                        <div
-                          style={{
-                            width: '48%',
-                            height: 4,
-                            borderRadius: 999,
-                            background: t.accent,
-                            opacity: 0.85,
-                          }}
-                        />
-                      </div>
-                      <span>{t.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
 
             {/* MangaDex 画质开关 */}
             {manifest?.remoteResolver?.provider === 'mangadex' ? (

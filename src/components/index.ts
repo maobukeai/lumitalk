@@ -3,6 +3,7 @@ export {
   BackIcon,
   Book,
   BookIcon,
+  BookRibbonMark,
   Bookmark,
   BookmarkIcon,
   Calendar,

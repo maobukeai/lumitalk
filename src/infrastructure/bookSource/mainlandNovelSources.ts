@@ -863,14 +863,31 @@ export function decodeNovelHtmlBytes(bytes: Uint8Array, contentType?: string | n
   return utf8;
 }
 
+class FetchHtmlError extends Error {
+  readonly status: number;
+  readonly transient: boolean;
+  constructor(message: string, status: number, transient: boolean) {
+    super(message);
+    this.name = 'FetchHtmlError';
+    this.status = status;
+    this.transient = transient;
+  }
+}
+
+function isTransientFetchError(err: unknown): boolean {
+  if (err instanceof FetchHtmlError) return err.transient;
+  return err instanceof Error && err.name !== 'AbortError';
+}
+
 async function fetchHtmlPage(
   url: string,
   fetchImpl: MainlandNovelFetchLike,
   signal?: AbortSignal,
-  rejectRedirects = false
+  rejectRedirects = false,
+  retryDelaysMs: readonly number[] = HTML_FETCH_RETRY_DELAYS_MS
 ): Promise<string> {
   let lastStatus = 0;
-  for (let attempt = 0; attempt <= HTML_FETCH_RETRY_DELAYS_MS.length; attempt += 1) {
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
     let response: Response;
     try {
       response = await fetchImpl(url, {
@@ -883,8 +900,8 @@ async function fetchHtmlPage(
     } catch (error) {
       // 连接被重置 / TLS 握手中断等网络异常同样属于瞬时故障，未被外部取消时退避重试。
       if (signal?.aborted) throw error;
-      if (attempt < HTML_FETCH_RETRY_DELAYS_MS.length) {
-        await waitRetryDelay(HTML_FETCH_RETRY_DELAYS_MS[attempt]!, signal);
+      if (attempt < retryDelaysMs.length) {
+        await waitRetryDelay(retryDelaysMs[attempt]!, signal);
         continue;
       }
       throw error;
@@ -898,13 +915,20 @@ async function fetchHtmlPage(
       return await response.text();
     }
     lastStatus = response.status;
-    if (attempt < HTML_FETCH_RETRY_DELAYS_MS.length && TRANSIENT_HTTP_STATUSES.has(response.status) && !signal?.aborted) {
-      await waitRetryDelay(HTML_FETCH_RETRY_DELAYS_MS[attempt]!, signal);
+    if (attempt < retryDelaysMs.length && TRANSIENT_HTTP_STATUSES.has(response.status) && !signal?.aborted) {
+      await waitRetryDelay(retryDelaysMs[attempt]!, signal);
       continue;
     }
     break;
   }
-  throw new Error(`拉取小说页面失败（HTTP ${lastStatus}）。`);
+  const transient = TRANSIENT_HTTP_STATUSES.has(lastStatus);
+  throw new FetchHtmlError(
+    transient
+      ? `原站暂时不稳定（HTTP ${lastStatus}），请稍后重试或切换其他书源。`
+      : `拉取小说页面失败（HTTP ${lastStatus}）。`,
+    lastStatus,
+    transient
+  );
 }
 
 async function runPool<T, R>(
@@ -977,7 +1001,8 @@ export async function fetchMainlandNovelFullDirectory(
   const bookUrl = publicSource.preservesBookQuery ? new URL(parsed.href) : new URL(`${parsed.origin}${parsed.pathname}`);
   const cleanUrl = bookUrl.href;
 
-  const bookHtml = await fetchHtmlPage(cleanUrl, params.fetchImpl, params.signal, true);
+  const retryDelaysMs = publicSource.htmlFetchRetryDelaysMs ?? HTML_FETCH_RETRY_DELAYS_MS;
+  const bookHtml = await fetchHtmlPage(cleanUrl, params.fetchImpl, params.signal, true, retryDelaysMs);
   const first = publicSource.fetchBookDirectory
     ? await publicSource.fetchBookDirectory(bookUrl, bookHtml, params.fetchImpl, params.signal)
     : publicSource.parseBook(bookHtml, bookUrl);
@@ -994,7 +1019,7 @@ export async function fetchMainlandNovelFullDirectory(
       !(publicSource.matchesBookUrl(chapterCatalog) || publicSource.matchesChapterCatalogPageUrl?.(chapterCatalog, bookUrl))) {
       throw new Error('小说来源返回了无效的章节目录地址。');
     }
-    const chapterListHtml = await fetchHtmlPage(chapterCatalog.href, params.fetchImpl, params.signal, true);
+    const chapterListHtml = await fetchHtmlPage(chapterCatalog.href, params.fetchImpl, params.signal, true, retryDelaysMs);
     const directory = publicSource.parseBook(chapterListHtml, chapterCatalog);
     firstChapters = [...directory.chapters];
     totalChapters = directory.totalChapters ?? totalChapters;
@@ -1014,7 +1039,7 @@ export async function fetchMainlandNovelFullDirectory(
       if (pageUrl.origin !== bookUrl.origin || !publicSource.matchesChapterCatalogPageUrl?.(pageUrl, bookUrl)) {
         throw new Error('小说来源返回了无效的章节目录分页。');
       }
-      const pageHtml = await fetchHtmlPage(pageUrl.href, params.fetchImpl, params.signal, true);
+      const pageHtml = await fetchHtmlPage(pageUrl.href, params.fetchImpl, params.signal, true, retryDelaysMs);
       return publicSource.parseBook(pageHtml, pageUrl);
     };
 
@@ -1209,7 +1234,8 @@ export async function downloadMainlandNovelChapterBatch(
     sourceLabel = publicSource.label;
     parseBody = publicSource.parseChapterBody;
   } else {
-    const listHtml = await fetchHtmlPage(cleanUrl, params.fetchImpl, params.signal, Boolean(publicSource));
+    const retryDelaysMs = publicSource?.htmlFetchRetryDelaysMs ?? HTML_FETCH_RETRY_DELAYS_MS;
+    const listHtml = await fetchHtmlPage(cleanUrl, params.fetchImpl, params.signal, Boolean(publicSource), retryDelaysMs);
 
     if (novel17kMatch?.[1]) {
       bookInfo = parse17kChapterList(listHtml, novel17kMatch[1]);
@@ -1232,7 +1258,7 @@ export async function downloadMainlandNovelChapterBatch(
           !(publicSource.matchesBookUrl(chapterCatalog) || publicSource.matchesChapterCatalogPageUrl?.(chapterCatalog, bookUrl))) {
           throw new Error('小说来源返回了无效的章节目录地址。');
         }
-        const chapterListHtml = await fetchHtmlPage(chapterCatalog.href, params.fetchImpl, params.signal, true);
+        const chapterListHtml = await fetchHtmlPage(chapterCatalog.href, params.fetchImpl, params.signal, true, retryDelaysMs);
         const directory = publicSource.parseBook(chapterListHtml, chapterCatalog);
         book = {
           ...book,
@@ -1250,7 +1276,7 @@ export async function downloadMainlandNovelChapterBatch(
           if (pageUrl.origin !== bookUrl.origin || !publicSource.matchesChapterCatalogPageUrl?.(pageUrl, bookUrl)) {
             throw new Error('小说来源返回了无效的章节目录分页。');
           }
-          const pageHtml = await fetchHtmlPage(pageUrl.href, params.fetchImpl, params.signal, true);
+          const pageHtml = await fetchHtmlPage(pageUrl.href, params.fetchImpl, params.signal, true, retryDelaysMs);
           return publicSource.parseBook(pageHtml, pageUrl);
         };
         if (bookInfo.totalChapters === undefined && book.lastChapterCatalogUrl) {
@@ -1328,24 +1354,39 @@ export async function downloadMainlandNovelChapterBatch(
   });
 
   const chapterConcurrency = publicSource?.chapterFetchConcurrency ?? CHAPTER_FETCH_CONCURRENCY;
+  const fetchRetryDelays = publicSource?.htmlFetchRetryDelaysMs ?? HTML_FETCH_RETRY_DELAYS_MS;
+  const chapterRetryDelayMs = publicSource?.chapterRetryDelayMs ?? FAILED_CHAPTER_RETRY_DELAY_MS;
+  const pageRequestDelayMs = publicSource?.pageRequestDelayMs ?? 0;
+  const partialChapterCache = new Map<number, { bodies: string[]; nextPage: URL; visited: Set<string> }>();
+  const transientFailedIndexes = new Set<number>();
+
   const fetchChapter = async (chapter: MainlandNovelChapterRef, idx: number, reportProgress = true) => {
     const globalIdx = startChapterIndex + idx;
-    const bodies = chapter.inlineBody ? [chapter.inlineBody] : [];
-    const visited = new Set<string>();
-    let page = chapter.inlineBody ? undefined : new URL(chapter.url);
+    const cached = partialChapterCache.get(idx);
+    const bodies = cached ? [...cached.bodies] : chapter.inlineBody ? [chapter.inlineBody] : [];
+    const visited = cached ? new Set(cached.visited) : new Set<string>();
+    let page = cached ? cached.nextPage : chapter.inlineBody ? undefined : new URL(chapter.url);
     while (page) {
       if (visited.has(page.href) || visited.size >= MAX_PUBLIC_WEBNOVEL_CHAPTER_PAGES ||
         (publicSource && (page.origin !== parsed.origin || !publicSource.matchesChapterUrl(page)))) {
         throw new Error('小说章节分页地址无效或页数过多。');
       }
-      visited.add(page.href);
+      if (pageRequestDelayMs > 0 && visited.size > 0) {
+        await waitRetryDelay(pageRequestDelayMs, params.signal);
+      }
       let html: string;
       try {
-        html = await fetchHtmlPage(page.href, params.fetchImpl, params.signal, Boolean(publicSource));
+        html = await fetchHtmlPage(page.href, params.fetchImpl, params.signal, Boolean(publicSource), fetchRetryDelays);
       } catch (err) {
         if (params.signal?.aborted) throw err;
         if (publicSource?.supportsChapterContinuation) {
           if (!firstFetchError) firstFetchError = err;
+          if (isTransientFetchError(err)) {
+            transientFailedIndexes.add(idx);
+            if (bodies.length > 0) {
+              partialChapterCache.set(idx, { bodies, nextPage: page, visited });
+            }
+          }
           return null;
         }
         // 同一章前几页已提取到正文时，尾页偶发失败直接保留已得内容
@@ -1357,6 +1398,7 @@ export async function downloadMainlandNovelChapterBatch(
         }
         throw err;
       }
+      visited.add(page.href);
       let body = parseBody(html);
       if (!body && publicSource?.resolveChapterBodyUrl) {
         const bodyUrl = publicSource.resolveChapterBodyUrl(html, page);
@@ -1365,10 +1407,11 @@ export async function downloadMainlandNovelChapterBatch(
             throw new Error('小说来源返回了无效的章节正文地址。');
           }
           try {
-            body = parseBody(await fetchHtmlPage(bodyUrl.href, params.fetchImpl, params.signal, true));
+            body = parseBody(await fetchHtmlPage(bodyUrl.href, params.fetchImpl, params.signal, true, fetchRetryDelays));
           } catch (error) {
             if (params.signal?.aborted || !publicSource.supportsChapterContinuation) throw error;
             firstFetchError ??= error;
+            if (isTransientFetchError(error)) transientFailedIndexes.add(idx);
             return null;
           }
         }
@@ -1383,6 +1426,8 @@ export async function downloadMainlandNovelChapterBatch(
       if (!nextPage) break;
       page = nextPage;
     }
+    partialChapterCache.delete(idx);
+    transientFailedIndexes.delete(idx);
     if (reportProgress) {
       completed += 1;
       params.onProgress?.({
@@ -1402,10 +1447,10 @@ export async function downloadMainlandNovelChapterBatch(
   };
   const fetched = await runPool(targets, chapterConcurrency, fetchChapter);
 
-  // 章节仍需按顺序连续入库：首轮偶发失败的空洞先单独低并发重试一次，尽量补齐后再决定截断位置。
-  if (publicSource?.supportsChapterContinuation && fetched.some((item) => !item)) {
-    const missingIndexes = fetched.flatMap((item, idx) => (item ? [] : [idx]));
-    await waitRetryDelay(FAILED_CHAPTER_RETRY_DELAY_MS, params.signal);
+  // 章节仍需按顺序连续入库：仅对瞬时故障（502/503/超时等）低并发续抓重试，且复用已成功的前置分页避免重复请求。
+  if (publicSource?.supportsChapterContinuation && transientFailedIndexes.size > 0) {
+    const missingIndexes = [...transientFailedIndexes].sort((a, b) => a - b);
+    await waitRetryDelay(chapterRetryDelayMs, params.signal);
     for (const idx of missingIndexes) {
       if (params.signal?.aborted) break;
       const retried = await fetchChapter(targets[idx]!, idx, false);

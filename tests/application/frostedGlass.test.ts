@@ -10,6 +10,8 @@ import {
   computeComicEyeCareOpacity,
   formatClockHHMM,
   FROSTED_GLASS_THEMES,
+  getFloatingIslandGlassCss,
+  getFloatingIslandNativeBackdropProps,
   getFrostedSurfaceStyle,
   getWebFrostedSurfaceCss,
 } from '../../src/components/reader/frostedGlass';
@@ -42,6 +44,23 @@ describe('shared frosted glass reader system V3', () => {
       expect(nativeAlpha).not.toBeNull();
       // Bare native fallback (when no live BlurView target exists) must stay >= 0.94 to prevent sharp text bleed-through
       expect(Number(nativeAlpha![1])).toBeGreaterThanOrEqual(0.94);
+
+      // Liquid Glass Floating Islands keep crystal-clear 0.38–0.60 alpha and light 14–16px blur
+      const islandCss = getFloatingIslandGlassCss(tokens, 'island');
+      const dockCss = getFloatingIslandGlassCss(tokens, 'dock');
+      expect(islandCss.backdropFilter).toContain('blur(14px)');
+      expect(dockCss.backdropFilter).toContain('blur(16px)');
+      const islandAlphas = [
+        ...(islandCss.backgroundImage ?? '').matchAll(/rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\)/g),
+      ].map((m) => Number(m[1]));
+      expect(islandAlphas.length).toBeGreaterThanOrEqual(2);
+      for (const alpha of islandAlphas) {
+        expect(alpha).toBeGreaterThanOrEqual(0.35);
+        expect(alpha).toBeLessThanOrEqual(0.6);
+      }
+      const nativeIsland = getFloatingIslandNativeBackdropProps(tokens, 'island');
+      expect(nativeIsland.intensity).toBeGreaterThanOrEqual(40);
+      expect(nativeIsland.intensity).toBeLessThanOrEqual(56);
     }
   });
 

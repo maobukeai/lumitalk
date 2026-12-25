@@ -16,6 +16,46 @@ const debounce = (f, wait, immediate) => {
 
 const lerp = (min, max, x) => x * (max - min) + min
 const easeOutQuad = x => 1 - (1 - x) * (1 - x)
+const easeOutCubic = x => 1 - Math.pow(1 - x, 3)
+const easeOutQuint = x => 1 - Math.pow(1 - x, 2.75)
+const easeInOutSine = x => -(Math.cos(Math.PI * x) - 1) / 2
+const easeCurl = x => (x < 0.35
+    ? easeInOutSine(x / 0.7) * 0.62
+    : 0.31 + (1 - Math.pow(1 - (x - 0.35) / 0.65, 2.15)) * 0.69)
+const easeSlide = x => 1 - Math.pow(1 - x, 3.0)
+const isDarkColor = color => {
+    if (!color || typeof color !== 'string') return false
+    const c = color.trim()
+    let r = 240, g = 235, b = 225
+    const hex = c.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i)
+    if (hex) {
+        const h = hex[1]
+        if (h.length === 3) {
+            r = parseInt(h[0] + h[0], 16)
+            g = parseInt(h[1] + h[1], 16)
+            b = parseInt(h[2] + h[2], 16)
+        } else {
+            r = parseInt(h.slice(0, 2), 16)
+            g = parseInt(h.slice(2, 4), 16)
+            b = parseInt(h.slice(4, 6), 16)
+        }
+    } else {
+        const rgb = c.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i)
+        if (rgb) {
+            r = Number(rgb[1]); g = Number(rgb[2]); b = Number(rgb[3])
+        } else {
+            return false
+        }
+    }
+    return (0.299 * r + 0.587 * g + 0.114 * b) < 128
+}
+const prefersReducedMotion = () => {
+    try {
+        return Boolean(globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)
+    } catch {
+        return false
+    }
+}
 const animate = (a, b, duration, ease, render) => new Promise(resolve => {
     let start
     const step = now => {
@@ -315,20 +355,24 @@ class View {
         this.setImageSize()
         this.expand()
     }
-    columnize({ width, height, gap, columnWidth }) {
+    columnize({ width, height, gap, margin, columnWidth }) {
         const vertical = this.#vertical
         this.#size = vertical ? height : width
+        const padBlock = Math.max(0, Math.round(margin || 0))
+        const padInline = gap / 2
 
         const doc = this.document
         setStylesImportant(doc.documentElement, {
             'box-sizing': 'border-box',
-            'column-width': `${Math.trunc(columnWidth)}px`,
+            'column-width': `${Math.floor(columnWidth)}px`,
             'column-gap': `${gap}px`,
             'column-fill': 'auto',
             ...(vertical
                 ? { 'width': `${width}px` }
                 : { 'height': `${height}px` }),
-            'padding': vertical ? `${gap / 2}px 0` : `0 ${gap / 2}px`,
+            'padding': vertical
+                ? `${padInline}px ${padBlock}px`
+                : `${padBlock}px ${padInline}px`,
             'overflow': 'hidden',
             // force wrap long words
             'overflow-wrap': 'break-word',
@@ -454,6 +498,8 @@ export class Paginator extends HTMLElement {
     static observedAttributes = [
         'flow', 'gap', 'margin',
         'max-inline-size', 'max-block-size', 'max-column-count',
+        'page-turn', 'page-bg', 'page-accent',
+        'page-head', 'page-head-right', 'page-head-bm', 'page-foot-left', 'page-foot-right', 'page-chrome-ink',
     ]
     #root = this.attachShadow({ mode: 'closed' })
     #observer = new ResizeObserver(() => this.render())
@@ -470,6 +516,11 @@ export class Paginator extends HTMLElement {
     #peekDir = 0
     #navToken = 0
     #stylesVersion = 0
+    #turnFxEls = new Set()
+    #animFinish = null
+    #pendingTurn = null
+    #dragSession = null
+    #autoSweep = null
     #vertical = false
     #rtl = false
     #margin = 0
@@ -540,8 +591,8 @@ export class Paginator extends HTMLElement {
             grid-row: 1 / -1;
         }
         #viewport {
-            grid-column: 2 / 5;
-            grid-row: 2;
+            grid-column: 1 / -1;
+            grid-row: 1 / -1;
             position: relative;
             overflow: hidden;
         }
@@ -598,6 +649,23 @@ export class Paginator extends HTMLElement {
             font-size: .75em;
             opacity: .6;
         }
+        @keyframes ltSweepBreath {
+            0%, 100% { opacity: 0.96; filter: brightness(1.06); }
+            50% { opacity: 0.46; filter: brightness(0.92); }
+        }
+        .lt-sweep-line {
+            transition: opacity 0.22s ease, box-shadow 0.22s ease;
+        }
+        .lt-sweep-line.paused {
+            animation: ltSweepBreath 2.1s ease-in-out infinite;
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .lt-sweep-line,
+            .lt-sweep-line.paused {
+                animation: none !important;
+                transition: none !important;
+            }
+        }
         </style>
         <div id="top">
             <div id="background" part="filter"></div>
@@ -619,10 +687,12 @@ export class Paginator extends HTMLElement {
         this.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
         this.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
         this.addEventListener('touchend', this.#onTouchEnd.bind(this))
+        this.addEventListener('touchcancel', this.#onTouchCancel.bind(this))
         this.addEventListener('load', ({ detail: { doc } }) => {
             doc.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
             doc.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
             doc.addEventListener('touchend', this.#onTouchEnd.bind(this))
+            doc.addEventListener('touchcancel', this.#onTouchCancel.bind(this))
         })
 
         this.addEventListener('relocate', ({ detail }) => {
@@ -683,6 +753,9 @@ export class Paginator extends HTMLElement {
                 break
             case 'gap':
             case 'margin':
+                this.#top.style.setProperty('--_' + name, value)
+                this.render()
+                break
             case 'max-block-size':
             case 'max-column-count':
                 this.#top.style.setProperty('--_' + name, value)
@@ -746,15 +819,18 @@ export class Paginator extends HTMLElement {
         const margin = parseFloat(style.getPropertyValue('--_margin'))
 
         const g = parseFloat(style.getPropertyValue('--_gap')) / 100
-        const gap = -g / (g - 1) * size
-
         const flow = this.getAttribute('flow')
         if (flow === 'scrolled') {
+            const gap = Math.max(16, Math.round(size * g))
             return { flow, margin, gap, columnWidth: maxInlineSize, vertical, rtl }
         }
 
         const divisor = Math.min(maxColumnCount, Math.ceil(size / maxInlineSize))
-        const columnWidth = (size / divisor) - gap
+        const baseGap = Math.max(24, Math.round(size * g))
+        const colSlot = size / divisor
+        const maxColBudget = Math.max(200, Math.min(maxInlineSize, colSlot - baseGap))
+        const gap = Math.max(baseGap, colSlot - maxColBudget)
+        const columnWidth = colSlot - gap
         const marginalDivisor = vertical
             ? Math.min(2, Math.ceil(width / maxInlineSize))
             : divisor
@@ -1053,6 +1129,7 @@ export class Paginator extends HTMLElement {
         }
     }
     render() {
+        this.cancelAutoSweep()
         this.#clearPeek()
         if (!this.#activeSlot || !this.#view) return
         const activeLayout = this.#computeLayout({
@@ -1078,6 +1155,656 @@ export class Paginator extends HTMLElement {
     }
     get scrolled() {
         return this.getAttribute('flow') === 'scrolled'
+    }
+    get #pageTurnMode() {
+        if (prefersReducedMotion()) return 'none'
+        const attr = this.getAttribute('page-turn')
+        if (attr === 'slide' || attr === 'cover' || attr === 'curl' || attr === 'none') return attr
+        return this.hasAttribute('animated') ? 'slide' : 'none'
+    }
+    #clearTurnFx() {
+        this.cancelAutoSweep()
+        this.#animFinish?.()
+        this.#animFinish = null
+        if (this.#dragSession) {
+            try { this.#dragSession.abort() } catch { /* ignore */ }
+            this.#dragSession = null
+        }
+        for (const el of this.#turnFxEls) {
+            try { el.remove() } catch { /* ignore */ }
+        }
+        this.#turnFxEls.clear()
+        if (this.#viewport) {
+            this.#viewport.style.perspective = ''
+            this.#viewport.style.perspectiveOrigin = ''
+        }
+    }
+    #runAnim(a, b, duration, ease, render) {
+        if (duration <= 0 || document.hidden) {
+            render(b)
+            return Promise.resolve()
+        }
+        return new Promise(resolve => {
+            let start
+            let rafId = 0
+            let done = false
+            const complete = () => {
+                if (done) return
+                done = true
+                if (rafId) cancelAnimationFrame(rafId)
+                if (this.#animFinish === complete) this.#animFinish = null
+                render(b)
+                resolve()
+            }
+            this.#animFinish = complete
+            const step = now => {
+                if (done) return
+                if (document.hidden) return complete()
+                start ??= now
+                const fraction = Math.min(1, (now - start) / duration)
+                render(lerp(a, b, ease(fraction)))
+                if (fraction < 1) rafId = requestAnimationFrame(step)
+                else complete()
+            }
+            rafId = requestAnimationFrame(step)
+        })
+    }
+    #getPaperBg(doc) {
+        const computedBodyBg = doc?.defaultView?.getComputedStyle?.(doc.body)?.backgroundColor
+        const computedRootBg = doc?.defaultView?.getComputedStyle?.(doc.documentElement)?.backgroundColor
+        const attrBg = this.getAttribute('page-bg')
+        const isTransparent = c => !c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)'
+        return !isTransparent(computedBodyBg)
+            ? computedBodyBg
+            : !isTransparent(computedRootBg)
+                ? computedRootBg
+                : attrBg || '#F4EDE0'
+    }
+    #attachPageChromeOverlay(container) {
+        const headText = this.getAttribute('page-head') || ''
+        const headRight = this.getAttribute('page-head-right') || ''
+        const headBm = this.getAttribute('page-head-bm') === '1'
+        const footLeft = this.getAttribute('page-foot-left') || ''
+        const footRight = this.getAttribute('page-foot-right') || ''
+        if (!headText && !headRight && !footLeft && !footRight) return []
+        const ink = this.getAttribute('page-chrome-ink') || 'rgba(46, 38, 30, 0.48)'
+        const created = []
+        if (headText || headRight) {
+            const head = document.createElement('div')
+            head.setAttribute('aria-hidden', 'true')
+            head.style.cssText = [
+                'position:absolute;top:0;left:0;right:0;height:32px;',
+                'display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 20px 0;',
+                `font-size:12px;color:${ink};pointer-events:none;z-index:2;`,
+                'font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",-apple-system,sans-serif;',
+                'box-sizing:border-box;',
+            ].join('')
+            const hl = document.createElement('span')
+            hl.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'
+            hl.textContent = headText
+            head.appendChild(hl)
+            if (headRight) {
+                const hr = document.createElement('span')
+                hr.style.cssText = [
+                    'flex-shrink:0;white-space:nowrap;font-variant-numeric:tabular-nums;letter-spacing:0.01em;',
+                    headBm ? 'margin-right:14px;' : '',
+                ].join('')
+                hr.textContent = headRight
+                head.appendChild(hr)
+            }
+            container.appendChild(head)
+            created.push(head)
+        }
+        if (footLeft || footRight) {
+            const foot = document.createElement('div')
+            foot.setAttribute('aria-hidden', 'true')
+            foot.style.cssText = [
+                'position:absolute;bottom:0;left:0;right:0;height:32px;',
+                'display:flex;align-items:center;justify-content:space-between;padding:2px 20px 8px;',
+                `font-size:12px;color:${ink};pointer-events:none;z-index:2;`,
+                'font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",-apple-system,sans-serif;',
+                'box-sizing:border-box;',
+            ].join('')
+            const l = document.createElement('span')
+            l.textContent = footLeft
+            const r = document.createElement('span')
+            r.textContent = footRight
+            foot.appendChild(l)
+            foot.appendChild(r)
+            container.appendChild(foot)
+            created.push(foot)
+        }
+        return created
+    }
+    #capturePageGhost(slot, scrollOffset, options = {}) {
+        if (this.scrolled || this.#vertical || this.#rtl) return null
+        const doc = slot?.view?.document
+        if (!doc?.body || !this.#viewport) return null
+        const vpRect = this.#viewport.getBoundingClientRect()
+        if (!vpRect.width || !vpRect.height) return null
+        try {
+            if (doc.body.querySelectorAll('*').length > 1800) return null
+        } catch {
+            return null
+        }
+        const bg = this.#getPaperBg(doc)
+
+        const outer = document.createElement('div')
+        outer.setAttribute('aria-hidden', 'true')
+        outer.style.cssText = [
+            'position:absolute',
+            'inset:0',
+            'overflow:hidden',
+            'pointer-events:none',
+            `background:${bg}`,
+            'will-change:transform,clip-path',
+        ].join(';')
+
+        const contentHost = document.createElement('div')
+        contentHost.style.cssText = [
+            'position:absolute',
+            'inset:0',
+            'overflow:hidden',
+            'pointer-events:none',
+            `background:${bg}`,
+        ].join(';')
+
+        try {
+            const shadow = contentHost.attachShadow({ mode: 'open' })
+            const styleEl = document.createElement('style')
+            const collected = []
+            for (const s of doc.head?.querySelectorAll('style') ?? []) {
+                if (s.textContent) collected.push(s.textContent)
+            }
+            const rewritten = collected.join('\n')
+                .replace(/(^|[\s,}])(html|:root)(?=[\s,{:.#>+~[])/gi, '$1.lt-ghost-html')
+            styleEl.textContent = `
+                :host { display:block; width:100%; height:100%; overflow:hidden; background:${bg}; }
+                .lt-ghost-html { position:relative; overflow:visible !important; }
+                .lt-ghost-html > .lt-ghost-body { margin:0 !important; max-width:none !important; max-height:none !important; }
+                ${rewritten}
+            `
+            shadow.appendChild(styleEl)
+
+            const wrap = document.createElement('div')
+            wrap.className = 'lt-ghost-html'
+            wrap.style.cssText = doc.documentElement.style.cssText
+            wrap.style.overflow = 'visible'
+            wrap.style.height = `${vpRect.height}px`
+            wrap.style.width = `${vpRect.width}px`
+            const docOffset = Math.max(0, scrollOffset - vpRect.width)
+            wrap.style.transform = `translate3d(${-docOffset}px, 0, 0)`
+
+            const bodyWrap = document.createElement('div')
+            bodyWrap.className = `lt-ghost-body ${doc.body.className || ''}`.trim()
+            bodyWrap.style.cssText = doc.body.style.cssText
+            const bodyStyle = doc.defaultView?.getComputedStyle?.(doc.body)
+            if (bodyStyle) {
+                bodyWrap.style.fontFamily = bodyStyle.fontFamily
+                bodyWrap.style.fontSize = bodyStyle.fontSize
+                bodyWrap.style.lineHeight = bodyStyle.lineHeight
+                bodyWrap.style.color = bodyStyle.color
+                bodyWrap.style.letterSpacing = bodyStyle.letterSpacing
+                bodyWrap.style.textAlign = bodyStyle.textAlign
+                bodyWrap.style.textIndent = bodyStyle.textIndent
+                bodyWrap.style.padding = bodyStyle.padding
+            }
+            const bodyClone = document.importNode(doc.body, true)
+            for (const bad of bodyClone.querySelectorAll('script, iframe, object, embed')) {
+                bad.remove()
+            }
+            for (const el of bodyClone.querySelectorAll('*')) {
+                for (const attr of Array.from(el.attributes)) {
+                    if (attr.name.toLowerCase().startsWith('on')) el.removeAttribute(attr.name)
+                }
+            }
+            while (bodyClone.firstChild) bodyWrap.appendChild(bodyClone.firstChild)
+            wrap.appendChild(bodyWrap)
+            shadow.appendChild(wrap)
+
+            outer.appendChild(contentHost)
+            if (options.includeChrome !== false) {
+                this.#attachPageChromeOverlay(outer)
+            }
+            if (options.mount !== false) {
+                this.#viewport.appendChild(outer)
+                this.#turnFxEls.add(outer)
+            }
+            return {
+                el: outer,
+                bg,
+                destroy: () => {
+                    this.#turnFxEls.delete(outer)
+                    try { outer.remove() } catch { /* ignore */ }
+                },
+            }
+        } catch {
+            try { outer.remove() } catch { /* ignore */ }
+            return null
+        }
+    }
+    #createCoverSession(leavingEl, enteringEl, dir) {
+        const bg = this.#getPaperBg(this.#view?.document)
+        const dark = isDarkColor(bg)
+        const vpWidth = this.#viewport.getBoundingClientRect().width || 1
+        const topEl = dir > 0 ? leavingEl : enteringEl
+        const bottomEl = dir > 0 ? enteringEl : leavingEl
+        const savedTop = {
+            z: topEl.style.zIndex, tf: topEl.style.transform,
+            bg: topEl.style.backgroundColor,
+        }
+        const savedBottom = { z: bottomEl.style.zIndex, tf: bottomEl.style.transform }
+        const tempChrome = dir < 0 ? this.#attachPageChromeOverlay(topEl) : []
+        if (dir < 0 && (!topEl.style.backgroundColor || topEl.style.backgroundColor === 'transparent')) {
+            topEl.style.backgroundColor = bg
+        }
+
+        const shade = document.createElement('div')
+        shade.setAttribute('aria-hidden', 'true')
+        shade.style.cssText = `position:absolute;inset:0;pointer-events:none;background:${dark ? '#000' : '#241B10'};opacity:0;z-index:3;`
+
+        const castEdge = document.createElement('div')
+        castEdge.setAttribute('aria-hidden', 'true')
+        castEdge.style.cssText = [
+            'position:absolute;top:0;bottom:0;left:0;width:32px;pointer-events:none;z-index:5;will-change:transform,opacity;',
+            dark
+                ? 'background:linear-gradient(90deg, rgba(0,0,0,0.48) 0%, rgba(0,0,0,0.20) 40%, rgba(0,0,0,0.05) 75%, transparent 100%);'
+                : 'background:linear-gradient(90deg, rgba(28,20,12,0.24) 0%, rgba(28,20,12,0.10) 38%, rgba(28,20,12,0.025) 75%, transparent 100%);',
+        ].join('')
+
+        const rim = document.createElement('div')
+        rim.setAttribute('aria-hidden', 'true')
+        rim.style.cssText = [
+            'position:absolute;top:0;bottom:0;right:0;width:12px;pointer-events:none;z-index:6;',
+            dark
+                ? 'background:linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.08) 92%, rgba(255,255,255,0.18) 100%);'
+                : 'background:linear-gradient(90deg, transparent 0%, rgba(28,20,12,0.06) 86%, rgba(255,252,246,0.72) 100%);',
+        ].join('')
+
+        this.#viewport.appendChild(shade)
+        this.#viewport.appendChild(castEdge)
+        topEl.appendChild(rim)
+        this.#turnFxEls.add(shade)
+        this.#turnFxEls.add(castEdge)
+        this.#turnFxEls.add(rim)
+        bottomEl.style.zIndex = '2'
+        topEl.style.zIndex = '4'
+
+        const setProgress = rawT => {
+            const t = Math.max(0, Math.min(1, rawT))
+            const edgeX = dir > 0 ? (1 - t) * vpWidth : t * vpWidth
+            const tx = dir > 0 ? -t * vpWidth : -(1 - t) * vpWidth
+            topEl.style.transform = `translate3d(${tx.toFixed(1)}px, 0, 0)`
+            castEdge.style.transform = `translate3d(${edgeX.toFixed(1)}px, 0, 0)`
+            const edgeFade = Math.min(1, edgeX / 24, (vpWidth - edgeX) / 14)
+            castEdge.style.opacity = String(Math.max(0, edgeFade).toFixed(3))
+            const dimAmt = dark ? 0.16 : 0.075
+            shade.style.opacity = String(((dir > 0 ? 1 - t : t) * dimAmt).toFixed(3))
+        }
+        setProgress(0)
+
+        let destroyed = false
+        const destroy = () => {
+            if (destroyed) return
+            destroyed = true
+            this.#turnFxEls.delete(shade)
+            this.#turnFxEls.delete(castEdge)
+            this.#turnFxEls.delete(rim)
+            try { shade.remove() } catch { /* ignore */ }
+            try { castEdge.remove() } catch { /* ignore */ }
+            try { rim.remove() } catch { /* ignore */ }
+            for (const c of tempChrome) {
+                try { c.remove() } catch { /* ignore */ }
+            }
+            topEl.style.zIndex = savedTop.z
+            topEl.style.transform = savedTop.tf
+            topEl.style.backgroundColor = savedTop.bg
+            bottomEl.style.zIndex = savedBottom.z
+            bottomEl.style.transform = savedBottom.tf
+        }
+        return { setProgress, destroy }
+    }
+    async #runCoverTurn(leavingEl, enteringEl, dir, duration = 300) {
+        const session = this.#createCoverSession(leavingEl, enteringEl, dir)
+        try {
+            await this.#runAnim(0, 1, duration, easeOutQuint, t => session.setProgress(t))
+        } finally {
+            session.destroy()
+        }
+    }
+    #createCurlSession(frontGhost, mirrorGhost, underEl, dir) {
+        const vp = this.#viewport
+        const vpRect = vp.getBoundingClientRect()
+        const W = vpRect.width || 1
+        const bg = frontGhost.bg || this.#getPaperBg(this.#view?.document)
+        const dark = isDarkColor(bg)
+        const maxCurl = W >= 760
+            ? Math.min(156, Math.max(112, Math.round(W * 0.155)))
+            : Math.min(136, Math.max(80, Math.round(W * 0.24)))
+
+        const savedUnder = { z: underEl.style.zIndex }
+        underEl.style.zIndex = '2'
+
+        frontGhost.el.style.zIndex = '4'
+        frontGhost.el.style.clipPath = 'inset(0 0 0 0)'
+
+        const rightShadow = document.createElement('div')
+        rightShadow.setAttribute('aria-hidden', 'true')
+        rightShadow.style.cssText = [
+            'position:absolute;top:0;bottom:0;left:0;width:52px;pointer-events:none;z-index:3;will-change:transform,opacity;',
+            dark
+                ? 'background:linear-gradient(90deg, rgba(0,0,0,0.54) 0%, rgba(0,0,0,0.22) 34%, rgba(0,0,0,0.06) 68%, transparent 100%);'
+                : 'background:linear-gradient(90deg, rgba(24,18,10,0.26) 0%, rgba(24,18,10,0.11) 36%, rgba(24,18,10,0.025) 70%, transparent 100%);',
+        ].join('')
+
+        const leftShadow = document.createElement('div')
+        leftShadow.setAttribute('aria-hidden', 'true')
+        leftShadow.style.cssText = [
+            'position:absolute;top:0;bottom:0;left:0;width:30px;pointer-events:none;z-index:5;will-change:transform,opacity;',
+            dark
+                ? 'background:linear-gradient(270deg, rgba(0,0,0,0.40) 0%, rgba(0,0,0,0.13) 48%, transparent 100%);'
+                : 'background:linear-gradient(270deg, rgba(24,18,10,0.18) 0%, rgba(24,18,10,0.055) 50%, transparent 100%);',
+        ].join('')
+
+        const curlStrip = document.createElement('div')
+        curlStrip.setAttribute('aria-hidden', 'true')
+        curlStrip.style.cssText = [
+            'position:absolute;top:0;bottom:0;left:0;width:0px;overflow:hidden;pointer-events:none;z-index:6;',
+            `background:${bg};`,
+            'will-change:transform,width;',
+        ].join('')
+
+        const mirrorWrap = document.createElement('div')
+        mirrorWrap.style.cssText = [
+            `position:absolute;top:0;bottom:0;left:0;width:${W}px;pointer-events:none;`,
+            'transform-origin:left top;',
+            `opacity:${dark ? '0.15' : '0.13'};`,
+            'will-change:transform;',
+        ].join('')
+        mirrorGhost.el.style.position = 'absolute'
+        mirrorGhost.el.style.inset = '0'
+        mirrorGhost.el.style.background = 'transparent'
+        mirrorWrap.appendChild(mirrorGhost.el)
+        curlStrip.appendChild(mirrorWrap)
+
+        // Smooth plush cylindrical paper lighting with parabolic specular crest
+        const cylinderShade = document.createElement('div')
+        cylinderShade.style.cssText = [
+            'position:absolute;inset:0;pointer-events:none;z-index:4;',
+            dark
+                ? 'background:linear-gradient(90deg, rgba(255,255,255,0.12) 0%, rgba(0,0,0,0.22) 8%, rgba(255,255,255,0.03) 34%, rgba(255,255,255,0.14) 58%, rgba(0,0,0,0.16) 86%, rgba(0,0,0,0.42) 100%);'
+                : 'background:linear-gradient(90deg, rgba(255,253,248,0.68) 0%, rgba(36,26,16,0.13) 6%, rgba(36,26,16,0.04) 24%, rgba(255,254,250,0.50) 58%, rgba(36,26,16,0.09) 86%, rgba(26,18,10,0.24) 100%);',
+        ].join('')
+        curlStrip.appendChild(cylinderShade)
+
+        vp.appendChild(rightShadow)
+        vp.appendChild(leftShadow)
+        vp.appendChild(curlStrip)
+        this.#turnFxEls.add(rightShadow)
+        this.#turnFxEls.add(leftShadow)
+        this.#turnFxEls.add(curlStrip)
+
+        const setProgress = rawT => {
+            const t = Math.max(0, Math.min(1, rawT))
+            const u = dir > 0 ? t : 1 - t
+            const foldX = (1 - u) * W
+            const peeled = W - foldX
+            const curlW = Math.min(maxCurl, peeled * 0.62)
+            const curlLeft = foldX - curlW
+
+            frontGhost.el.style.clipPath = `inset(0 ${Math.max(0, W - foldX).toFixed(1)}px 0 0)`
+            curlStrip.style.width = `${Math.max(0, curlW).toFixed(1)}px`
+            curlStrip.style.transform = `translate3d(${curlLeft.toFixed(1)}px, 0, 0)`
+            mirrorWrap.style.transform = `translate3d(${(foldX + curlW).toFixed(1)}px, 0, 0) scaleX(-1)`
+
+            const rAlpha = Math.min(1, foldX / 36, peeled / 18)
+            rightShadow.style.transform = `translate3d(${foldX.toFixed(1)}px, 0, 0)`
+            rightShadow.style.opacity = String(Math.max(0, rAlpha).toFixed(3))
+
+            const lAlpha = Math.min(1, curlW / 24, Math.max(0, (curlLeft + 30) / 30))
+            leftShadow.style.transform = `translate3d(${(curlLeft - 30).toFixed(1)}px, 0, 0)`
+            leftShadow.style.opacity = String(Math.max(0, lAlpha).toFixed(3))
+        }
+        setProgress(0)
+
+        let destroyed = false
+        const destroy = () => {
+            if (destroyed) return
+            destroyed = true
+            this.#turnFxEls.delete(rightShadow)
+            this.#turnFxEls.delete(leftShadow)
+            this.#turnFxEls.delete(curlStrip)
+            try { rightShadow.remove() } catch { /* ignore */ }
+            try { leftShadow.remove() } catch { /* ignore */ }
+            try { curlStrip.remove() } catch { /* ignore */ }
+            underEl.style.zIndex = savedUnder.z
+        }
+        return { setProgress, destroy }
+    }
+    async #runCylindricalCurlTurn(frontGhost, mirrorGhost, underEl, dir, duration = 420) {
+        const session = this.#createCurlSession(frontGhost, mirrorGhost, underEl, dir)
+        try {
+            await this.#runAnim(0, 1, duration, easeCurl, t => session.setProgress(t))
+        } finally {
+            session.destroy()
+        }
+    }
+    isAutoSweepActive() {
+        return Boolean(this.#autoSweep)
+    }
+    cancelAutoSweep() {
+        const s = this.#autoSweep
+        if (!s) return
+        this.#autoSweep = null
+        this.#turnFxEls.delete(s.sweepLine)
+        try { s.sweepLine.remove() } catch { /* ignore */ }
+        try { s.nextGhost.destroy() } catch { /* ignore */ }
+    }
+    async startAutoSweep() {
+        this.cancelAutoSweep()
+        if (this.scrolled || this.#vertical || this.#rtl || !this.#activeSlot || !this.#viewport) {
+            return { ready: false, atBookEnd: false, totalSpan: 0, isSpread: false }
+        }
+        const vpRect = this.#viewport.getBoundingClientRect()
+        const W = vpRect.width
+        const H = vpRect.height
+        if (!W || !H) {
+            return { ready: false, atBookEnd: false, totalSpan: 0, isSpread: false }
+        }
+        const maxCols = Number(this.getAttribute('max-column-count') || '1')
+        const isSpread = maxCols >= 2 && W >= 760
+        const margin = parseFloat(getComputedStyle(this.#top).getPropertyValue('--_margin')) || 36
+        const startY = Math.max(6, Math.round(margin - 12))
+        const endY = Math.min(H - 6, Math.round(H - margin + 12))
+        const spanY = Math.max(80, endY - startY)
+
+        let kind = 'intra'
+        let targetOffset = 0
+        let targetIdx = -1
+        let nextSlot = null
+        let nextGhost = null
+
+        if (this.pages >= 3 && this.page < this.pages - 2) {
+            kind = 'intra'
+            targetOffset = (this.page + 1) * this.size
+            nextGhost = this.#capturePageGhost(this.#activeSlot, targetOffset)
+        } else {
+            targetIdx = this.#adjacentIndex(1)
+            if (targetIdx == null) {
+                return { ready: false, atBookEnd: true, totalSpan: 0, isSpread }
+            }
+            kind = 'section'
+            nextSlot = await this.#ensureSlot(targetIdx, 0)
+            if (!nextSlot || nextSlot.destroyed || !nextSlot.ready) {
+                return { ready: false, atBookEnd: false, totalSpan: 0, isSpread }
+            }
+            this.#positionSlotAtEdge(nextSlot, 0)
+            nextGhost = this.#capturePageGhost(nextSlot, nextSlot.container[this.scrollProp])
+        }
+
+        if (!nextGhost) {
+            return { ready: false, atBookEnd: false, totalSpan: 0, isSpread }
+        }
+
+        const bg = nextGhost.bg || this.#getPaperBg(this.#view?.document)
+        const dark = isDarkColor(bg)
+        const accent = this.getAttribute('page-accent') || (dark ? '#5CE0AE' : '#1B7655')
+
+        nextGhost.el.style.zIndex = '4'
+        nextGhost.el.style.clipPath = isSpread
+            ? `polygon(0 0, 50% 0, 50% ${startY}px, 0 ${startY}px)`
+            : `inset(0 0 ${Math.max(0, H - startY)}px 0)`
+
+        const sweepLine = document.createElement('div')
+        sweepLine.className = 'lt-sweep-line'
+        sweepLine.setAttribute('aria-hidden', 'true')
+        sweepLine.style.cssText = [
+            'position:absolute;top:0;left:0;height:2px;pointer-events:none;z-index:7;will-change:transform,opacity;',
+            `width:${isSpread ? '50%' : '100%'};`,
+            `transform:translate3d(0, ${startY}px, 0);`,
+            `background:linear-gradient(90deg, transparent 0%, ${accent} 5%, ${accent} 95%, transparent 100%);`,
+            `box-shadow:0 0 ${dark ? '10px' : '7px'} ${dark ? 'rgba(92,224,174,0.42)' : 'rgba(25,94,71,0.28)'};`,
+            `opacity:${dark ? '0.92' : '0.86'};`,
+        ].join('')
+
+        const feather = document.createElement('div')
+        feather.style.cssText = [
+            'position:absolute;top:2px;left:0;right:0;height:12px;pointer-events:none;',
+            dark
+                ? 'background:linear-gradient(180deg, rgba(0,0,0,0.44) 0%, rgba(0,0,0,0.12) 48%, transparent 100%);'
+                : 'background:linear-gradient(180deg, rgba(28,22,14,0.13) 0%, rgba(28,22,14,0.04) 50%, transparent 100%);',
+        ].join('')
+        sweepLine.appendChild(feather)
+
+        this.#viewport.appendChild(sweepLine)
+        this.#turnFxEls.add(sweepLine)
+
+        const totalSpan = isSpread ? spanY * 2 : spanY
+        this.#autoSweep = {
+            kind,
+            targetOffset,
+            targetIdx,
+            nextSlot,
+            nextGhost,
+            sweepLine,
+            W,
+            H,
+            isSpread,
+            startY,
+            endY,
+            spanY,
+            totalSpan,
+            progressPx: 0,
+        }
+        return { ready: true, atBookEnd: false, totalSpan, isSpread }
+    }
+    setAutoSweepPaused(paused) {
+        const s = this.#autoSweep
+        if (!s?.sweepLine) return
+        s.sweepLine.classList.toggle('paused', Boolean(paused))
+    }
+    isAutoSweepPaused() {
+        return Boolean(this.#autoSweep?.sweepLine?.classList?.contains('paused'))
+    }
+    setAutoSweepProgress(px) {
+        const s = this.#autoSweep
+        if (!s) return { done: false, progressPx: 0, totalSpan: 0 }
+        const p = Math.max(0, Math.min(s.totalSpan, px))
+        s.progressPx = p
+        if (!s.isSpread) {
+            const y = s.startY + p
+            s.nextGhost.el.style.clipPath = `inset(0 0 ${Math.max(0, s.H - y).toFixed(1)}px 0)`
+            s.sweepLine.style.width = '100%'
+            s.sweepLine.style.transform = `translate3d(0, ${y.toFixed(1)}px, 0)`
+        } else if (p <= s.spanY) {
+            const yL = s.startY + p
+            s.nextGhost.el.style.clipPath =
+                `polygon(0 0, 50% 0, 50% ${yL.toFixed(1)}px, 0 ${yL.toFixed(1)}px)`
+            s.sweepLine.style.width = '50%'
+            s.sweepLine.style.transform = `translate3d(0, ${yL.toFixed(1)}px, 0)`
+        } else {
+            const yR = s.startY + (p - s.spanY)
+            s.nextGhost.el.style.clipPath =
+                `polygon(0 0, 100% 0, 100% ${yR.toFixed(1)}px, 50% ${yR.toFixed(1)}px, 50% 100%, 0 100%)`
+            s.sweepLine.style.width = '50%'
+            s.sweepLine.style.transform = `translate3d(100%, ${yR.toFixed(1)}px, 0)`
+        }
+        return { done: p >= s.totalSpan - 0.5, progressPx: p, totalSpan: s.totalSpan }
+    }
+    async commitAutoSweep() {
+        const s = this.#autoSweep
+        if (!s) return false
+        this.#autoSweep = null
+        // Hold full-opacity nextGhost on top until underlying scroll/slot paints, ensuring zero 1-frame flash
+        s.nextGhost.el.style.clipPath = 'none'
+        s.sweepLine.style.opacity = '0'
+        try {
+            if (s.kind === 'intra') {
+                const el = this.#activeContainer
+                const sp = this.scrollProp
+                el[sp] = s.targetOffset
+                this.#scrollBounds = [s.targetOffset, this.atStart ? 0 : this.size, this.atEnd ? 0 : this.size]
+                this.#afterScroll('page')
+            } else if (s.nextSlot && !s.nextSlot.destroyed) {
+                await this.#activateSlot(s.nextSlot, {
+                    anchor: () => 0,
+                    transitionDir: 0,
+                    fromPeek: true,
+                })
+            }
+            await new Promise(r => requestAnimationFrame(() => r()))
+            return true
+        } finally {
+            this.#turnFxEls.delete(s.sweepLine)
+            try { s.sweepLine.remove() } catch { /* ignore */ }
+            try { s.nextGhost.destroy() } catch { /* ignore */ }
+        }
+    }
+    autoScrollBy(dy) {
+        if (!this.scrolled || !this.#activeSlot) {
+            return { atEnd: false, atStart: true, scrollPos: 0, maxScroll: 0 }
+        }
+        const el = this.#activeContainer
+        const sp = this.scrollProp
+        const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+        const next = Math.max(0, Math.min(maxScroll, el[sp] + dy))
+        el[sp] = next
+        return {
+            atEnd: maxScroll <= 2 ? true : next >= maxScroll - 2,
+            atStart: next <= 1,
+            scrollPos: next,
+            maxScroll,
+        }
+    }
+    getScrollState() {
+        if (!this.#activeSlot) {
+            return { scrolled: this.scrolled, scrollPos: 0, viewSize: 0, viewportSize: 0, atEnd: true, atStart: true }
+        }
+        if (this.scrolled) {
+            const el = this.#activeContainer
+            const sp = this.scrollProp
+            const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+            const scrollPos = el[sp]
+            return {
+                scrolled: true,
+                scrollPos,
+                viewSize: el.scrollHeight,
+                viewportSize: el.clientHeight,
+                atEnd: maxScroll <= 2 || scrollPos >= maxScroll - 2,
+                atStart: scrollPos <= 1,
+            }
+        }
+        return {
+            scrolled: false,
+            scrollPos: this.start,
+            viewSize: this.viewSize,
+            viewportSize: this.size,
+            atEnd: this.atEnd,
+            atStart: this.atStart,
+        }
+    }
+    hasAdjacentSection(dir) {
+        return this.#adjacentIndex(dir) != null
     }
     get scrollProp() {
         const { scrolled } = this
@@ -1202,16 +1929,214 @@ export class Paginator extends HTMLElement {
 
         void this.#scrollToPage(page, 'snap').then(() => this.#clearPeek())
     }
+    #startInteractiveDrag(dir) {
+        const mode = this.#pageTurnMode
+        if (this.scrolled || this.#vertical || this.#rtl || !this.#activeSlot) return null
+        if (mode !== 'cover' && mode !== 'curl') return null
+        const element = this.#activeContainer
+        const { scrollProp, size, page, pages } = this
+        if (!size) return null
+
+        const targetPage = page + dir
+        const isIntra = pages >= 3 && targetPage >= 1 && targetPage <= pages - 2
+
+        if (isIntra) {
+            const origOffset = element[scrollProp]
+            const targetOffset = size * targetPage
+            const ghosts = []
+            let session = null
+
+            if (mode === 'curl') {
+                if (dir > 0) {
+                    const frontGhost = this.#capturePageGhost(this.#activeSlot, origOffset)
+                    const mirrorGhost = frontGhost
+                        ? this.#capturePageGhost(this.#activeSlot, origOffset, { mount: false, includeChrome: false })
+                        : null
+                    if (frontGhost && mirrorGhost) {
+                        ghosts.push(frontGhost, mirrorGhost)
+                        element[scrollProp] = targetOffset
+                        session = this.#createCurlSession(frontGhost, mirrorGhost, element, 1)
+                    } else {
+                        frontGhost?.destroy()
+                        mirrorGhost?.destroy()
+                    }
+                } else {
+                    const oldGhost = this.#capturePageGhost(this.#activeSlot, origOffset)
+                    const newFront = oldGhost
+                        ? this.#capturePageGhost(this.#activeSlot, targetOffset)
+                        : null
+                    const newMirror = newFront
+                        ? this.#capturePageGhost(this.#activeSlot, targetOffset, { mount: false, includeChrome: false })
+                        : null
+                    if (oldGhost && newFront && newMirror) {
+                        ghosts.push(oldGhost, newFront, newMirror)
+                        element[scrollProp] = targetOffset
+                        session = this.#createCurlSession(newFront, newMirror, oldGhost.el, -1)
+                    } else {
+                        oldGhost?.destroy()
+                        newFront?.destroy()
+                        newMirror?.destroy()
+                    }
+                }
+            }
+            if (!session) {
+                const ghost = this.#capturePageGhost(this.#activeSlot, origOffset)
+                if (!ghost) return null
+                ghosts.push(ghost)
+                element[scrollProp] = targetOffset
+                session = this.#createCoverSession(ghost.el, element, dir)
+            }
+
+            let cleaned = false
+            const cleanup = () => {
+                if (cleaned) return
+                cleaned = true
+                try { session.destroy() } catch { /* ignore */ }
+                for (const g of ghosts) {
+                    try { g.destroy() } catch { /* ignore */ }
+                }
+            }
+            return {
+                dir,
+                mode,
+                currentT: 0,
+                atBoundary: false,
+                setProgress: t => session.setProgress(t),
+                commit: () => {
+                    element[scrollProp] = targetOffset
+                    this.#scrollBounds = [targetOffset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
+                    cleanup()
+                    this.#afterScroll('snap')
+                },
+                rollback: () => {
+                    element[scrollProp] = origOffset
+                    this.#scrollBounds = [origOffset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
+                    cleanup()
+                },
+                abort: () => {
+                    element[scrollProp] = origOffset
+                    cleanup()
+                },
+            }
+        }
+
+        // Cross-section live drag when adjacent section is already preloaded
+        const targetIdx = this.#adjacentIndex(dir)
+        if (targetIdx == null) {
+            return {
+                dir,
+                mode,
+                currentT: 0,
+                atBoundary: true,
+                setProgress: () => {},
+                commit: () => {
+                    this.dispatchEvent(new CustomEvent('boundary-turn', { detail: { dir } }))
+                },
+                rollback: () => {},
+                abort: () => {},
+            }
+        }
+
+        const targetSlot = this.#slots.get(targetIdx)
+        if (!targetSlot || !targetSlot.ready || targetSlot.destroyed) {
+            void this.#ensureSlot(targetIdx, dir > 0 ? 0 : 1)
+            return {
+                dir,
+                mode,
+                currentT: 0,
+                atBoundary: false,
+                deferredSection: targetIdx,
+                setProgress: () => {},
+                commit: async () => {
+                    await this.#goTo({
+                        index: targetIdx,
+                        anchor: dir < 0 ? () => 1 : () => 0,
+                        transitionDir: dir,
+                    })
+                },
+                rollback: () => {},
+                abort: () => {},
+            }
+        }
+
+        const oldSlot = this.#activeSlot
+        const edge = dir > 0 ? 0 : 1
+        this.#positionSlotAtEdge(targetSlot, edge)
+        targetSlot.container.setAttribute('data-peeking', 'true')
+        targetSlot.container.style.transform = 'translate3d(0%, 0, 0)'
+
+        const ghosts = []
+        let session = null
+        if (mode === 'curl') {
+            const srcSlot = dir > 0 ? oldSlot : targetSlot
+            const underContainer = dir > 0 ? targetSlot.container : oldSlot.container
+            const srcOff = srcSlot.container[scrollProp]
+            const frontGhost = this.#capturePageGhost(srcSlot, srcOff)
+            const mirrorGhost = frontGhost
+                ? this.#capturePageGhost(srcSlot, srcOff, { mount: false, includeChrome: false })
+                : null
+            if (frontGhost && mirrorGhost) {
+                ghosts.push(frontGhost, mirrorGhost)
+                session = this.#createCurlSession(frontGhost, mirrorGhost, underContainer, dir)
+            } else {
+                frontGhost?.destroy()
+                mirrorGhost?.destroy()
+            }
+        }
+        if (!session) {
+            session = this.#createCoverSession(oldSlot.container, targetSlot.container, dir)
+        }
+
+        let cleaned = false
+        const cleanup = () => {
+            if (cleaned) return
+            cleaned = true
+            try { session.destroy() } catch { /* ignore */ }
+            for (const g of ghosts) {
+                try { g.destroy() } catch { /* ignore */ }
+            }
+        }
+        return {
+            dir,
+            mode,
+            currentT: 0,
+            atBoundary: false,
+            setProgress: t => session.setProgress(t),
+            commit: async () => {
+                cleanup()
+                await this.#activateSlot(targetSlot, {
+                    anchor: dir < 0 ? () => 1 : () => 0,
+                    transitionDir: 0,
+                    fromPeek: true,
+                })
+            },
+            rollback: () => {
+                cleanup()
+                targetSlot.container.removeAttribute('data-peeking')
+                targetSlot.container.style.transform = ''
+            },
+            abort: () => {
+                cleanup()
+                targetSlot.container.removeAttribute('data-peeking')
+                targetSlot.container.style.transform = ''
+            },
+        }
+    }
     #onTouchStart(e) {
-        if (this.#locked) {
+        if (this.#locked || this.#dragSession) {
             this.#touchState = null
             return
         }
         const touch = e.changedTouches[0]
         this.#touchState = {
-            x: touch?.screenX, y: touch?.screenY,
+            startX: touch?.screenX ?? 0,
+            startY: touch?.screenY ?? 0,
+            x: touch?.screenX ?? 0,
+            y: touch?.screenY ?? 0,
             t: e.timeStamp,
-            vx: 0, xy: 0,
+            vx: 0,
+            vy: 0,
+            intent: null,
         }
     }
     #onTouchMove(e) {
@@ -1223,9 +2148,20 @@ export class Paginator extends HTMLElement {
             if (this.#touchScrolled) e.preventDefault()
             return
         }
-        e.preventDefault()
         const touch = e.changedTouches[0]
         const x = touch.screenX, y = touch.screenY
+        const totalDx = state.startX - x
+        const totalDy = state.startY - y
+        if (!state.intent) {
+            if (Math.hypot(totalDx, totalDy) < 8) return
+            state.intent = Math.abs(totalDx) >= Math.abs(totalDy) * 0.85 ? 'h' : 'v'
+        }
+        if (state.intent !== 'h') return
+        if (this.#autoSweep) {
+            this.cancelAutoSweep()
+        }
+        e.preventDefault()
+
         const dx = state.x - x, dy = state.y - y
         const dt = e.timeStamp - state.t
         state.x = x
@@ -1234,16 +2170,90 @@ export class Paginator extends HTMLElement {
         state.vx = dt > 0 ? dx / dt : 0
         state.vy = dt > 0 ? dy / dt : 0
         this.#touchScrolled = true
+
+        const mode = this.#pageTurnMode
+        if (mode === 'none') return
+
+        if ((mode === 'cover' || mode === 'curl') && !this.#vertical && !this.#rtl) {
+            const dragDir = totalDx >= 0 ? 1 : -1
+            if (!this.#dragSession) {
+                this.#dragSession = this.#startInteractiveDrag(dragDir)
+            }
+            if (this.#dragSession) {
+                const vpW = this.#viewport.getBoundingClientRect().width || this.size || 1
+                const signed = this.#dragSession.dir > 0 ? totalDx : -totalDx
+                const rawT = Math.max(0, Math.min(0.98, signed / vpW))
+                const nextT = this.#dragSession.atBoundary ? rawT * 0.2 : rawT
+                this.#dragSession.currentT = nextT
+                this.#dragSession.setProgress(nextT)
+                return
+            }
+        }
         this.scrollBy(dx, dy)
     }
-    #onTouchEnd() {
+    #onTouchCancel() {
         this.#touchScrolled = false
-        if (this.scrolled || !this.#touchState || this.#locked) return
+        this.#touchState = null
+        if (this.#dragSession) {
+            const drag = this.#dragSession
+            this.#dragSession = null
+            drag.abort()
+        }
+    }
+    #onTouchEnd() {
+        const wasScrolled = this.#touchScrolled
+        this.#touchScrolled = false
+        const state = this.#touchState
+        this.#touchState = null
+        if (this.scrolled || !state || this.#locked) return
 
-        // XXX: Firefox seems to report scale as 1... sometimes...?
-        // at this point I'm basically throwing `requestAnimationFrame` at
-        // anything that doesn't work
-        const { vx, vy } = this.#touchState
+        const mode = this.#pageTurnMode
+        if (this.#dragSession) {
+            const drag = this.#dragSession
+            this.#dragSession = null
+            const dirVelocity = drag.dir > 0 ? state.vx : -state.vx
+            const shouldCommit = !drag.atBoundary && (drag.currentT >= 0.18 || dirVelocity >= 0.26)
+            const finishDrag = async () => {
+                this.#locked = true
+                try {
+                    if (drag.atBoundary) {
+                        if (drag.currentT >= 0.08 || dirVelocity >= 0.26) drag.commit()
+                        return
+                    }
+                    if (drag.deferredSection != null) {
+                        if (shouldCommit) await drag.commit()
+                        return
+                    }
+                    if (shouldCommit) {
+                        const baseDur = drag.mode === 'curl' ? 380 : 280
+                        const remDur = Math.max(120, Math.round((1 - drag.currentT) * baseDur))
+                        await this.#runAnim(drag.currentT, 1, remDur, easeOutQuint, t => drag.setProgress(t))
+                        await drag.commit()
+                    } else {
+                        const backDur = Math.max(110, Math.round(drag.currentT * 240))
+                        await this.#runAnim(drag.currentT, 0, backDur, easeOutCubic, t => drag.setProgress(t))
+                        drag.rollback()
+                    }
+                } finally {
+                    this.#locked = false
+                }
+            }
+            void finishDrag()
+            return
+        }
+
+        if (mode === 'none') {
+            if (!wasScrolled || state.intent !== 'h') return
+            const totalDx = state.startX - state.x
+            if (Math.abs(totalDx) >= 36 || Math.abs(state.vx) >= 0.28) {
+                const dir = totalDx > 0 ? 1 : -1
+                void this.#turnPage(dir)
+            }
+            return
+        }
+
+        if (!wasScrolled) return
+        const { vx, vy } = state
         requestAnimationFrame(() => {
             if (globalThis.visualViewport.scale === 1)
                 this.snap(vx, vy)
@@ -1278,23 +2288,126 @@ export class Paginator extends HTMLElement {
     async #scrollTo(offset, reason, smooth) {
         const element = this.#activeContainer
         const { scrollProp, size } = this
-        if (element[scrollProp] === offset) {
+        const prevOffset = element[scrollProp]
+        if (prevOffset === offset) {
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
             this.#afterScroll(reason)
             return
         }
         // FIXME: vertical-rl only, not -lr
         if (this.scrolled && this.#vertical) offset = -offset
-        if ((reason === 'snap' || smooth) && this.hasAttribute('animated')) return animate(
-            element[scrollProp], offset, 260, easeOutQuad,
-            x => {
-                element[scrollProp] = x
-                if (reason === 'snap') this.#syncPeekDuringDrag()
-            },
-        ).then(() => {
-            this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
-            this.#afterScroll(reason)
-        })
+        const mode = this.#pageTurnMode
+        const shouldAnimate = (reason === 'snap' || smooth) && mode !== 'none'
+
+        if (
+            shouldAnimate &&
+            (reason === 'page' || reason === 'snap') &&
+            !this.scrolled && !this.#vertical && !this.#rtl &&
+            (mode === 'cover' || mode === 'curl') &&
+            this.#activeSlot
+        ) {
+            const dir = offset > prevOffset ? 1 : -1
+            if (mode === 'curl') {
+                if (dir > 0) {
+                    const frontGhost = this.#capturePageGhost(this.#activeSlot, prevOffset)
+                    const mirrorGhost = frontGhost
+                        ? this.#capturePageGhost(this.#activeSlot, prevOffset, { mount: false, includeChrome: false })
+                        : null
+                    if (frontGhost && mirrorGhost) {
+                        element[scrollProp] = offset
+                        this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
+                        try {
+                            await this.#runCylindricalCurlTurn(frontGhost, mirrorGhost, element, 1, 420)
+                        } finally {
+                            frontGhost.destroy()
+                            mirrorGhost.destroy()
+                        }
+                        this.#afterScroll(reason)
+                        return
+                    }
+                    frontGhost?.destroy()
+                    mirrorGhost?.destroy()
+                } else {
+                    const oldGhost = this.#capturePageGhost(this.#activeSlot, prevOffset)
+                    const newFrontGhost = oldGhost
+                        ? this.#capturePageGhost(this.#activeSlot, offset)
+                        : null
+                    const newMirrorGhost = newFrontGhost
+                        ? this.#capturePageGhost(this.#activeSlot, offset, { mount: false, includeChrome: false })
+                        : null
+                    if (oldGhost && newFrontGhost && newMirrorGhost) {
+                        element[scrollProp] = offset
+                        this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
+                        try {
+                            await this.#runCylindricalCurlTurn(newFrontGhost, newMirrorGhost, oldGhost.el, -1, 420)
+                        } finally {
+                            oldGhost.destroy()
+                            newFrontGhost.destroy()
+                            newMirrorGhost.destroy()
+                        }
+                        this.#afterScroll(reason)
+                        return
+                    }
+                    oldGhost?.destroy()
+                    newFrontGhost?.destroy()
+                    newMirrorGhost?.destroy()
+                }
+            }
+            const ghost = this.#capturePageGhost(this.#activeSlot, prevOffset)
+            if (ghost) {
+                element[scrollProp] = offset
+                this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
+                try {
+                    await this.#runCoverTurn(ghost.el, element, dir, 300)
+                } finally {
+                    ghost.destroy()
+                }
+                this.#afterScroll(reason)
+                return
+            }
+        }
+
+        if (shouldAnimate) {
+            const isPagedSlide = !this.scrolled && !this.#vertical && !this.#rtl
+            const vpW = isPagedSlide ? (this.#viewport.getBoundingClientRect().width || size || 1) : 1
+            const dark = isPagedSlide ? isDarkColor(this.#getPaperBg(this.#view?.document)) : false
+            let seam = null
+            if (isPagedSlide && Math.abs(offset - prevOffset) >= 20) {
+                seam = document.createElement('div')
+                seam.setAttribute('aria-hidden', 'true')
+                seam.style.cssText = [
+                    'position:absolute;top:0;bottom:0;left:0;width:16px;pointer-events:none;z-index:5;will-change:transform,opacity;',
+                    dark
+                        ? 'background:linear-gradient(90deg, rgba(255,255,255,0.06) 0%, rgba(0,0,0,0.34) 22%, transparent 100%);'
+                        : 'background:linear-gradient(90deg, rgba(255,252,246,0.5) 0%, rgba(28,20,12,0.14) 18%, transparent 100%);',
+                ].join('')
+                this.#viewport.appendChild(seam)
+                this.#turnFxEls.add(seam)
+            }
+            const dir = offset > prevOffset ? 1 : -1
+            const span = Math.abs(offset - prevOffset) || 1
+            return this.#runAnim(
+                prevOffset, offset, 280, easeSlide,
+                x => {
+                    element[scrollProp] = x
+                    if (reason === 'snap') this.#syncPeekDuringDrag()
+                    if (seam) {
+                        const frac = Math.max(0, Math.min(1, Math.abs(x - prevOffset) / span))
+                        const seamX = dir > 0 ? (1 - frac) * vpW : frac * vpW
+                        seam.style.transform = `translate3d(${seamX.toFixed(1)}px, 0, 0)`
+                        seam.style.opacity = String(Math.sin(frac * Math.PI).toFixed(3))
+                    }
+                },
+            ).finally(() => {
+                if (seam) {
+                    this.#turnFxEls.delete(seam)
+                    try { seam.remove() } catch { /* ignore */ }
+                }
+            }).then(() => {
+                this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
+                this.#afterScroll(reason)
+            })
+        }
         else {
             element[scrollProp] = offset
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
@@ -1364,24 +2477,70 @@ export class Paginator extends HTMLElement {
         const resolvedAnchor = (typeof anchor === 'function'
             ? anchor(slot.view.document) : anchor) ?? 0
 
-        const shouldCrossSlide = Boolean(
+        const mode = this.#pageTurnMode
+        const shouldCrossAnimate = Boolean(
             oldSlot && oldSlot !== slot && !fromPeek && transitionDir !== 0 &&
-            !this.scrolled && this.hasAttribute('animated') &&
+            !this.scrolled && mode !== 'none' &&
             !slot.vertical && !slot.rtl && !oldSlot.vertical && !oldSlot.rtl
         )
+        const shouldScrolledFade = Boolean(
+            oldSlot && oldSlot !== slot && transitionDir !== 0 &&
+            this.scrolled && mode !== 'none'
+        )
 
-        if (shouldCrossSlide) {
+        if (shouldCrossAnimate) {
             const edge = transitionDir > 0 ? 0 : 1
             this.#positionSlotAtEdge(slot, edge)
-            slot.container.style.transform = `translate3d(${transitionDir * 100}%, 0, 0)`
             slot.container.setAttribute('data-peeking', 'true')
-            await animate(0, 1, 220, easeOutQuad, t => {
-                oldSlot.container.style.transform = `translate3d(${-transitionDir * t * 100}%, 0, 0)`
-                slot.container.style.transform = `translate3d(${transitionDir * (1 - t) * 100}%, 0, 0)`
-            })
-            // Keep `slot` at translate3d(0%,0,0) with data-peeking (z-index: 3)
-            // until scrollToAnchor completes so oldSlot never flashes back for 1 frame.
-            slot.container.style.transform = 'translate3d(0%, 0, 0)'
+            if (mode === 'slide') {
+                slot.container.style.transform = `translate3d(${transitionDir * 100}%, 0, 0)`
+                await this.#runAnim(0, 1, 280, easeSlide, t => {
+                    oldSlot.container.style.transform = `translate3d(${-transitionDir * t * 100}%, 0, 0)`
+                    slot.container.style.transform = `translate3d(${transitionDir * (1 - t) * 100}%, 0, 0)`
+                })
+                slot.container.style.transform = 'translate3d(0%, 0, 0)'
+            } else if (mode === 'cover') {
+                await this.#runCoverTurn(oldSlot.container, slot.container, transitionDir, 300)
+            } else if (mode === 'curl') {
+                const oldOff = oldSlot.container[this.scrollProp]
+                const newOff = slot.container[this.scrollProp]
+                if (transitionDir > 0) {
+                    const frontGhost = this.#capturePageGhost(oldSlot, oldOff)
+                    const mirrorGhost = frontGhost
+                        ? this.#capturePageGhost(oldSlot, oldOff, { mount: false, includeChrome: false })
+                        : null
+                    if (frontGhost && mirrorGhost) {
+                        slot.container.style.transform = 'translate3d(0%, 0, 0)'
+                        try {
+                            await this.#runCylindricalCurlTurn(frontGhost, mirrorGhost, slot.container, 1, 420)
+                        } finally {
+                            frontGhost.destroy()
+                            mirrorGhost.destroy()
+                        }
+                    } else {
+                        frontGhost?.destroy()
+                        mirrorGhost?.destroy()
+                        await this.#runCoverTurn(oldSlot.container, slot.container, transitionDir, 300)
+                    }
+                } else {
+                    const frontGhost = this.#capturePageGhost(slot, newOff)
+                    const mirrorGhost = frontGhost
+                        ? this.#capturePageGhost(slot, newOff, { mount: false, includeChrome: false })
+                        : null
+                    if (frontGhost && mirrorGhost) {
+                        try {
+                            await this.#runCylindricalCurlTurn(frontGhost, mirrorGhost, oldSlot.container, -1, 420)
+                        } finally {
+                            frontGhost.destroy()
+                            mirrorGhost.destroy()
+                        }
+                    } else {
+                        frontGhost?.destroy()
+                        mirrorGhost?.destroy()
+                        await this.#runCoverTurn(oldSlot.container, slot.container, transitionDir, 300)
+                    }
+                }
+            }
         }
 
         this.#index = slot.index
@@ -1408,6 +2567,17 @@ export class Paginator extends HTMLElement {
         }
         this.#peekSlot = null
         this.#peekDir = 0
+
+        if (shouldScrolledFade && !slot.destroyed) {
+            slot.container.style.opacity = '0.28'
+            slot.container.style.transform = `translate3d(0, ${transitionDir > 0 ? 14 : -14}px, 0)`
+            await animate(0, 1, 190, easeOutCubic, t => {
+                slot.container.style.opacity = String((0.28 + t * 0.72).toFixed(3))
+                slot.container.style.transform = `translate3d(0, ${((1 - t) * (transitionDir > 0 ? 14 : -14)).toFixed(1)}px, 0)`
+            })
+            slot.container.style.opacity = ''
+            slot.container.style.transform = ''
+        }
 
         if (hasFocus) this.focusView()
         this.#pruneSlots()
@@ -1478,7 +2648,15 @@ export class Paginator extends HTMLElement {
             if (this.sections[index]?.linear !== 'no') return index
     }
     async #turnPage(dir, distance) {
-        if (this.#locked) return
+        if (this.#autoSweep) {
+            this.cancelAutoSweep()
+        }
+        if (this.#locked) {
+            // Fast-tap interrupt: snap current turn cleanly and queue the latest tap so rapid flipping never drops clicks
+            this.#pendingTurn = { dir, distance }
+            this.#animFinish?.()
+            return
+        }
         this.#locked = true
         try {
             const prev = dir === -1
@@ -1515,6 +2693,11 @@ export class Paginator extends HTMLElement {
             if (!this.hasAttribute('animated')) await wait(60)
         } finally {
             this.#locked = false
+            const queued = this.#pendingTurn
+            this.#pendingTurn = null
+            if (queued && this.#activeSlot) {
+                void this.#turnPage(queued.dir, queued.distance)
+            }
         }
     }
     prev(distance) {
@@ -1524,10 +2707,14 @@ export class Paginator extends HTMLElement {
         return this.#turnPage(1, distance)
     }
     prevSection() {
-        return this.goTo({ index: this.#adjacentIndex(-1) })
+        const index = this.#adjacentIndex(-1)
+        if (index == null) return
+        return this.#goTo({ index, anchor: () => 0, transitionDir: -1 })
     }
     nextSection() {
-        return this.goTo({ index: this.#adjacentIndex(1) })
+        const index = this.#adjacentIndex(1)
+        if (index == null) return
+        return this.#goTo({ index, anchor: () => 0, transitionDir: 1 })
     }
     firstSection() {
         const index = this.sections.findIndex(section => section.linear !== 'no')
@@ -1580,6 +2767,8 @@ export class Paginator extends HTMLElement {
             clearTimeout(this.#preloadTimer)
             this.#preloadTimer = null
         }
+        this.#pendingTurn = null
+        this.#clearTurnFx()
         this.#observer.disconnect()
         for (const slot of Array.from(this.#slots.values())) {
             this.#destroySlot(slot)

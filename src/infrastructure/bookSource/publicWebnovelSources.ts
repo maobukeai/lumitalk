@@ -78,6 +78,9 @@ interface PublicWebnovelSource {
   readonly preservesBookQuery?: boolean;
   readonly supportsChapterContinuation?: boolean;
   readonly chapterFetchConcurrency?: number;
+  readonly htmlFetchRetryDelaysMs?: readonly number[];
+  readonly chapterRetryDelayMs?: number;
+  readonly pageRequestDelayMs?: number;
   readonly searchUrlTemplate?: string;
   resolveFetchUrl?(url: URL): string;
   matchesCatalogUrl(url: URL): boolean;

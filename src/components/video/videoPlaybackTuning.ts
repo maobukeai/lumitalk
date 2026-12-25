@@ -167,11 +167,57 @@ export function resolveVideoLayoutMode(width: number, height: number): {
 const preconnectedOrigins = new Set<string>();
 const prefetchedManifestUrls = new Set<string>();
 const prefetchedSegmentUrls = new Set<string>();
-const proxyPreferredHosts = new Set<string>();
+const proxyPreferredHosts = new Map<string, number>();
+const PROXY_PREFERRED_STORAGE_KEY = 'lumitalk.video.proxyPreferredHosts.v1';
+const PROXY_PREFERRED_TTL_MS = 24 * 60 * 60 * 1000;
+let proxyPreferredHydrated = false;
 const MAX_PREFETCH_CACHE = 48;
 const MAX_PROXY_PREFERRED_HOSTS = 100;
 const MP4_PREFETCH_RANGE_BYTES = 524_287; // 前 512KB（覆盖 MP4 moov + 首帧）
 const HLS_PREFETCH_SEGMENTS = 2;
+
+/** 首帧直连过慢自动切代理的判定阈值（只针对尚未出首帧的直连片段） */
+export const SLOW_DIRECT_STALL_MS = 3200;
+export const SLOW_DIRECT_CHECK_MS = 2200;
+export const SLOW_DIRECT_MIN_BYTES_PER_SEC = 130 * 1024;
+export const SLOW_DIRECT_MIN_REMAINING_MS = 2500;
+
+export function shouldSwitchSlowDirectToProxy(params: {
+  elapsedMs: number;
+  loadedBytes: number;
+  totalBytes?: number;
+}): boolean {
+  const elapsed = Number.isFinite(params.elapsedMs) ? params.elapsedMs : 0;
+  const loaded = Number.isFinite(params.loadedBytes) ? Math.max(0, params.loadedBytes) : 0;
+  const total =
+    typeof params.totalBytes === 'number' && Number.isFinite(params.totalBytes) && params.totalBytes > 0
+      ? params.totalBytes
+      : 0;
+  if (elapsed >= SLOW_DIRECT_STALL_MS && loaded === 0) return true;
+  if (elapsed < SLOW_DIRECT_CHECK_MS || loaded <= 0) return false;
+  if (total > 0 && loaded >= total) return false;
+  const bytesPerSec = (loaded * 1000) / elapsed;
+  if (bytesPerSec >= SLOW_DIRECT_MIN_BYTES_PER_SEC) return false;
+  if (total > 0) {
+    const remainingMs = ((total - loaded) * 1000) / Math.max(1, bytesPerSec);
+    return remainingMs >= SLOW_DIRECT_MIN_REMAINING_MS;
+  }
+  return true;
+}
+
+function isLikelyHlsKeyUrl(rawUrl: string): boolean {
+  if (/\.(?:key|k)(?:\?|$)/i.test(rawUrl)) return true;
+  try {
+    const parsed = new URL(rawUrl, 'http://localhost');
+    if (parsed.pathname === '/__dev_opds_proxy') {
+      const inner = parsed.searchParams.get('url') ?? '';
+      return /\.(?:key|k)(?:\?|$)/i.test(inner);
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return false;
+}
 
 interface CachedHlsAsset {
   finalUrl: string;
@@ -186,6 +232,7 @@ const HLS_RAM_CACHE_MAX_BYTES = 12 * 1024 * 1024;
 const HLS_RAM_CACHE_MAX_ENTRIES = 32;
 const hlsRamCache = new Map<string, CachedHlsAsset>();
 const hlsInflightFetches = new Map<string, Promise<CachedHlsAsset | null>>();
+const hlsInflightControllers = new Map<string, AbortController>();
 let hlsRamCacheTotalBytes = 0;
 
 function evictHlsRamCacheIfNeeded(incomingBytes: number): void {
@@ -244,26 +291,39 @@ async function fetchAndCacheHlsAsset(
   const existing = hlsInflightFetches.get(url);
   if (existing) return existing;
 
+  const localController = new AbortController();
+  const onExternalAbort = () => localController.abort();
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+  hlsInflightControllers.set(url, localController);
+
   const task = (async (): Promise<CachedHlsAsset | null> => {
     try {
-      const resp = await fetch(url, { method: 'GET', mode: 'cors', credentials: 'omit', signal });
-      if (!resp.ok || signal?.aborted) return null;
+      if (localController.signal.aborted) return null;
+      const resp = await fetch(url, {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+        signal: localController.signal,
+      });
+      if (!resp.ok || localController.signal.aborted) return null;
       const finalUrl = resp.url || url;
       const expiresAt = Date.now() + HLS_RAM_CACHE_TTL_MS;
       if (kind === 'text') {
         const text = await resp.text();
-        if (signal?.aborted) return null;
+        if (localController.signal.aborted) return null;
         const asset: CachedHlsAsset = { finalUrl, text, bytes: text.length * 2, expiresAt };
         storeHlsRamAsset(url, asset);
         return asset;
       }
       const buffer = await resp.arrayBuffer();
-      if (signal?.aborted) return null;
+      if (localController.signal.aborted) return null;
       const asset: CachedHlsAsset = { finalUrl, buffer, bytes: buffer.byteLength, expiresAt };
       storeHlsRamAsset(url, asset);
       return asset;
     } catch {
       return null;
+    } finally {
+      signal?.removeEventListener('abort', onExternalAbort);
     }
   })();
 
@@ -272,14 +332,19 @@ async function fetchAndCacheHlsAsset(
     if (hlsInflightFetches.get(url) === task) {
       hlsInflightFetches.delete(url);
     }
+    if (hlsInflightControllers.get(url) === localController) {
+      hlsInflightControllers.delete(url);
+    }
   });
   return task;
 }
 
 /**
- * 供 hls.js 自定义 Loader 复用的预热结果查询（命中已缓存或正在进行中的同 URL 请求）：
- * - 返回 Promise 时表示命中（RAM 秒返或复用在途请求，彻底消除重复请求慢源站）；
- * - 返回 null 时交回 hls.js 默认 Loader 走正常网络请求。
+ * 供 hls.js 自定义 Loader 复用的预热结果查询：
+ * - 已完成的 RAM 缓存（m3u8 / key / 已完整下完的 ts）：0ms 秒返；
+ * - 仍在途的 m3u8 / enc.key：合并复用到同一请求（省掉 1~4s 重复往返）；
+ * - 仍在途的大体积媒体切片（.ts/.m4s）：立即取消非流式预热并交回 hls.js 原生 progressive 流式下载，
+ *   避免 `resp.arrayBuffer()` 把首帧解码卡死到整段下完。
  */
 export function lookupPrefetchedHlsResource(
   url: string,
@@ -308,6 +373,16 @@ export function lookupPrefetchedHlsResource(
   }
   const inflight = hlsInflightFetches.get(url);
   if (inflight) {
+    if (wantBuffer && !isLikelyHlsKeyUrl(url)) {
+      const controller = hlsInflightControllers.get(url);
+      if (controller) {
+        controller.abort();
+        hlsInflightControllers.delete(url);
+        hlsInflightFetches.delete(url);
+        prefetchedSegmentUrls.delete(url);
+      }
+      return null;
+    }
     return inflight.then(extract);
   }
   return null;
@@ -318,8 +393,17 @@ export function lookupPrefetchedHlsResource(
  * 未命中或失败时无缝回退默认 Loader。
  */
 export function createPrefetchAwareHlsLoader(
-  BaseLoader: HlsConfig['loader']
+  BaseLoader: HlsConfig['loader'],
+  options?: {
+    onMediaLoadProgress?: (info: {
+      url: string;
+      elapsedMs: number;
+      loadedBytes: number;
+      totalBytes: number;
+    }) => void;
+  }
 ): HlsConfig['loader'] {
+  const onMediaLoadProgress = options?.onMediaLoadProgress;
   return class PrefetchAwareHlsLoader extends BaseLoader {
     private prefetchAborted = false;
 
@@ -339,21 +423,46 @@ export function createPrefetchAwareHlsLoader(
       callbacks: Parameters<InstanceType<HlsConfig['loader']>['load']>[2]
     ): void {
       this.prefetchAborted = false;
+      const isMediaSegment = context.responseType === 'arraybuffer' && !isLikelyHlsKeyUrl(context.url);
+      const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const wrappedCallbacks =
+        onMediaLoadProgress && isMediaSegment
+          ? {
+              ...callbacks,
+              onProgress: (
+                stats: Parameters<NonNullable<typeof callbacks.onProgress>>[0],
+                ctx: Parameters<NonNullable<typeof callbacks.onProgress>>[1],
+                data: Parameters<NonNullable<typeof callbacks.onProgress>>[2],
+                networkDetails: Parameters<NonNullable<typeof callbacks.onProgress>>[3]
+              ) => {
+                if (!this.prefetchAborted) {
+                  const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+                  onMediaLoadProgress({
+                    url: ctx.url,
+                    elapsedMs: Math.max(0, nowMs - startMs),
+                    loadedBytes: stats.loaded,
+                    totalBytes: stats.total,
+                  });
+                }
+                callbacks.onProgress?.(stats, ctx, data, networkDetails);
+              },
+            }
+          : callbacks;
+
       const isFullRequest = context.rangeStart === undefined && context.rangeEnd === undefined;
       const hitPromise = isFullRequest
         ? lookupPrefetchedHlsResource(context.url, context.responseType)
         : null;
       if (!hitPromise) {
-        super.load(context, config, callbacks);
+        super.load(context, config, wrappedCallbacks);
         return;
       }
 
-      const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
       this.context = context;
       void hitPromise.then((hit) => {
         if (this.prefetchAborted) return;
         if (!hit) {
-          super.load(context, config, callbacks);
+          super.load(context, config, wrappedCallbacks);
           return;
         }
         const endMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -382,24 +491,74 @@ function getStreamHostname(rawUrl: string): string | null {
   }
 }
 
+function hydrateProxyPreferredHosts(): void {
+  if (proxyPreferredHydrated) return;
+  proxyPreferredHydrated = true;
+  try {
+    const storage = (globalThis as { localStorage?: { getItem?: (k: string) => string | null } }).localStorage;
+    const raw = storage?.getItem?.(PROXY_PREFERRED_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const now = Date.now();
+    for (const [host, exp] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof host === 'string' && host && typeof exp === 'number' && Number.isFinite(exp) && exp > now) {
+        proxyPreferredHosts.set(host.toLowerCase(), exp);
+        if (proxyPreferredHosts.size >= MAX_PROXY_PREFERRED_HOSTS) break;
+      }
+    }
+  } catch {
+    // Node / 隐私模式忽略
+  }
+}
+
+function persistProxyPreferredHosts(): void {
+  try {
+    const storage = (globalThis as { localStorage?: { setItem?: (k: string, v: string) => void } }).localStorage;
+    if (typeof storage?.setItem !== 'function') return;
+    const obj: Record<string, number> = {};
+    const now = Date.now();
+    for (const [host, exp] of proxyPreferredHosts.entries()) {
+      if (exp > now) obj[host] = exp;
+    }
+    storage.setItem(PROXY_PREFERRED_STORAGE_KEY, JSON.stringify(obj));
+  } catch {
+    // Node / 配额满忽略
+  }
+}
+
 export function shouldPreferProxyForUrl(rawUrl: string): boolean {
+  hydrateProxyPreferredHosts();
   const host = getStreamHostname(rawUrl);
-  return host !== null && proxyPreferredHosts.has(host);
+  if (!host) return false;
+  const exp = proxyPreferredHosts.get(host);
+  if (!exp) return false;
+  if (exp <= Date.now()) {
+    proxyPreferredHosts.delete(host);
+    persistProxyPreferredHosts();
+    return false;
+  }
+  return true;
 }
 
 export function rememberProxyPreferredHost(rawUrl: string): void {
+  hydrateProxyPreferredHosts();
   const host = getStreamHostname(rawUrl);
   if (!host) return;
   if (proxyPreferredHosts.size >= MAX_PROXY_PREFERRED_HOSTS && !proxyPreferredHosts.has(host)) {
-    const oldest = proxyPreferredHosts.values().next().value;
+    const oldest = proxyPreferredHosts.keys().next().value;
     if (oldest) proxyPreferredHosts.delete(oldest);
   }
-  proxyPreferredHosts.add(host);
+  proxyPreferredHosts.set(host, Date.now() + PROXY_PREFERRED_TTL_MS);
+  persistProxyPreferredHosts();
 }
 
 export function forgetProxyPreferredHost(rawUrl: string): void {
+  hydrateProxyPreferredHosts();
   const host = getStreamHostname(rawUrl);
-  if (host) proxyPreferredHosts.delete(host);
+  if (host && proxyPreferredHosts.delete(host)) {
+    persistProxyPreferredHosts();
+  }
 }
 
 export function isLocalDevProxyWeb(): boolean {
@@ -562,7 +721,7 @@ function extractFirstHlsSegmentUrls(manifestText: string, baseUrl: string, limit
  */
 export function prefetchNextEpisodeManifest(
   rawUrl?: string | null,
-  options?: { signal?: AbortSignal; warmSegments?: boolean }
+  options?: { signal?: AbortSignal; warmSegments?: boolean; preconnectOnlySegments?: boolean }
 ): void {
   if (!rawUrl || typeof fetch !== 'function') return;
   if (rawUrl.startsWith('file://')) return;
@@ -572,6 +731,7 @@ export function prefetchNextEpisodeManifest(
   preconnectStreamOrigin(rawUrl);
 
   const warmSegments = options?.warmSegments !== false;
+  const preconnectOnlySegments = Boolean(options?.preconnectOnlySegments);
   const rollback = () => {
     prefetchedManifestUrls.delete(rawUrl);
   };
@@ -586,7 +746,7 @@ export function prefetchNextEpisodeManifest(
             rollback();
             return;
           }
-          if (!warmSegments) {
+          if (!warmSegments && !preconnectOnlySegments) {
             completed = true;
             return;
           }
@@ -620,11 +780,12 @@ export function prefetchNextEpisodeManifest(
             if (signal?.aborted) break;
             // 魔都等源的切片在独立 CDN 域名（如 bf.modujx17.com），发现后立刻提前建连
             preconnectStreamOrigin(segUrl);
-            if (rememberPrefetchUrl(prefetchedSegmentUrls, segUrl)) {
+            // 点击影片瞬间的预热仅预建切片域名 TLS 连接 + 缓存清单与密钥，避免非流式 arrayBuffer() 阻塞首帧
+            if (!preconnectOnlySegments && rememberPrefetchUrl(prefetchedSegmentUrls, segUrl)) {
               warmTargets.push(segUrl);
             }
           }
-          // 并发拉取 AES-128 密钥与首 2 个切片并写入 RAM 预热池，切集与起播 0ms 复用
+          // 并发拉取 AES-128 密钥与（仅后台下一集）首 2 个切片并写入 RAM 预热池
           if (warmTargets.length > 0 && !signal?.aborted) {
             await Promise.allSettled(
               warmTargets.map(async (targetUrl) => {
@@ -642,6 +803,10 @@ export function prefetchNextEpisodeManifest(
     }
 
     if (isMp4StreamLikeUrl(rawUrl)) {
+      if (preconnectOnlySegments) {
+        rollback();
+        return;
+      }
       void fetch(rawUrl, {
         method: 'GET',
         headers: { Range: `bytes=0-${MP4_PREFETCH_RANGE_BYTES}` },
@@ -665,9 +830,20 @@ export function clearPrefetchCacheForTest(): void {
   prefetchedManifestUrls.clear();
   prefetchedSegmentUrls.clear();
   proxyPreferredHosts.clear();
+  proxyPreferredHydrated = false;
+  for (const ctrl of hlsInflightControllers.values()) {
+    ctrl.abort();
+  }
+  hlsInflightControllers.clear();
   hlsRamCache.clear();
   hlsInflightFetches.clear();
   hlsRamCacheTotalBytes = 0;
+  try {
+    const storage = (globalThis as { localStorage?: { removeItem?: (k: string) => void } }).localStorage;
+    storage?.removeItem?.(PROXY_PREFERRED_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 export interface VideoSuggestionLayoutMetrics {
@@ -715,4 +891,176 @@ export function computeScrubSecondsFromDelta(params: {
   const x = grantLocationX + axisDelta;
   const ratio = Math.min(1, Math.max(0, x / trackWidth));
   return ratio * maximum;
+}
+
+export interface VideoSafeInsets {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+/**
+ * 将设备物理安全区映射到播放器画布坐标系：
+ * - 非全屏：返回全 0（由外部页面容器避让安全区）；
+ * - 竖握手机顺时针旋转 90° 伪横屏（rotated = true）：
+ *   物理顶部（刘海/挖孔）→ 画布左侧；物理底部（手势条）→ 画布右侧；
+ *   物理右侧 → 画布顶部；物理左侧 → 画布底部；
+ *   并给旋转后的左右两侧保留 12dp 屏幕圆角底距，避免顶/底栏贴进大圆角或压住挖孔。
+ * - 真实横屏 / 桌面全屏（rotated = false）：直接沿用各边安全区，若一侧存在挖孔则对侧保留 12dp 圆角缓冲。
+ */
+export function resolveOverlaySafeInsets(params: {
+  fullScreen: boolean;
+  rotated: boolean;
+  safeInsets?: Partial<VideoSafeInsets> | null;
+}): VideoSafeInsets {
+  if (!params.fullScreen) {
+    return { top: 0, bottom: 0, left: 0, right: 0 };
+  }
+  const safeNum = (v: number | undefined) =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
+  const rawTop = safeNum(params.safeInsets?.top);
+  const rawBottom = safeNum(params.safeInsets?.bottom);
+  const rawLeft = safeNum(params.safeInsets?.left);
+  const rawRight = safeNum(params.safeInsets?.right);
+
+  if (params.rotated) {
+    const cornerFloor = 12;
+    return {
+      top: rawRight,
+      bottom: rawLeft,
+      left: Math.max(rawTop, cornerFloor),
+      right: Math.max(rawBottom, cornerFloor),
+    };
+  }
+
+  const hasHorizontalCutout = rawLeft > 0 || rawRight > 0;
+  return {
+    top: rawTop,
+    bottom: rawBottom,
+    left: hasHorizontalCutout ? Math.max(rawLeft, 12) : rawLeft,
+    right: hasHorizontalCutout ? Math.max(rawRight, 12) : rawRight,
+  };
+}
+
+/**
+ * 计算竖握手机 90° 顺时针伪横屏画布的宽高：
+ * 优先采用 Modal 内舞台实际布局尺寸（覆盖 Android 沉浸状态栏/导航栏全高，避免 useWindowDimensions 漏算导致留黑边），
+ * 尚未完成全屏布局前安全回退到窗口宽高互换。
+ */
+export function resolveRotatedCanvasDimensions(params: {
+  rotateCanvas: boolean;
+  windowWidth: number;
+  windowHeight: number;
+  stageWidth?: number;
+  stageHeight?: number;
+}): { width: number; height: number } {
+  const winW = Number.isFinite(params.windowWidth) && params.windowWidth > 0 ? params.windowWidth : 390;
+  const winH = Number.isFinite(params.windowHeight) && params.windowHeight > 0 ? params.windowHeight : 844;
+  if (!params.rotateCanvas) {
+    return { width: winW, height: winH };
+  }
+  const stW = params.stageWidth ?? 0;
+  const stH = params.stageHeight ?? 0;
+  if (
+    Number.isFinite(stW) &&
+    Number.isFinite(stH) &&
+    stW > 0 &&
+    stH > stW &&
+    stH >= winH * 0.9
+  ) {
+    return { width: stH, height: stW };
+  }
+  return { width: winH, height: winW };
+}
+
+export interface VideoLoadingPresentation {
+  visible: boolean;
+  variant: 'initial' | 'buffering';
+  tone: 'emerald' | 'amber';
+  title: string;
+  subtitle: string | null;
+}
+
+/** 播中网络波动显示轻态缓冲胶囊的防抖阈值（ms），过滤常规切片无缝切换，避免一闪一闪 */
+export const VIDEO_BUFFERING_DEBOUNCE_MS = 260;
+
+/**
+ * 统一解析 Web / Native 播放器的加载与缓冲浮层呈现：
+ * - 错误态：立即隐藏（让位给错误重试面板）；
+ * - 初始起播 / 仅加载到 metadata 尚未吐出首帧（autoPlay）/ 画质校验中 / 本地代理加速切线：
+ *   展示完整 A+B+C 融合起播态（星环声波冰玻球 + 状态胶囊 + 银幕柔光 + 底部翡翠/琥珀流光条）；
+ * - 首帧播放后的网络卡顿缓冲：自动退化为轻态单行迷你星环胶囊，不压暗、不挡脸。
+ */
+export function resolveVideoLoadingPresentation(params: {
+  isError: boolean;
+  isLoading: boolean;
+  hasFirstFrame: boolean;
+  autoPlay: boolean;
+  buffering: boolean;
+  checkingHd?: boolean;
+  useProxy?: boolean;
+  isLive?: boolean;
+}): VideoLoadingPresentation {
+  if (params.isError) {
+    return { visible: false, variant: 'initial', tone: 'emerald', title: '', subtitle: null };
+  }
+  if (params.checkingHd) {
+    return {
+      visible: true,
+      variant: 'initial',
+      tone: 'emerald',
+      title: '正在确认高清画质',
+      subtitle: '校验视频流',
+    };
+  }
+  if (params.isLoading || (params.autoPlay && !params.hasFirstFrame)) {
+    if (params.useProxy) {
+      return {
+        visible: true,
+        variant: 'initial',
+        tone: 'amber',
+        title: '正在加速切线',
+        subtitle: '本地代理拉流',
+      };
+    }
+    return {
+      visible: true,
+      variant: 'initial',
+      tone: 'emerald',
+      title: params.isLive ? '正在连接直播流' : '正在加载视频',
+      subtitle: params.isLive ? '实时画面' : '高清首帧',
+    };
+  }
+  if (params.buffering) {
+    return {
+      visible: true,
+      variant: 'buffering',
+      tone: params.useProxy ? 'amber' : 'emerald',
+      title: '正在缓冲',
+      subtitle: null,
+    };
+  }
+  return { visible: false, variant: 'initial', tone: 'emerald', title: '', subtitle: null };
+}
+
+/**
+ * 将实际解码宽高标准化为专业清晰度档位（兼容 2.35:1 宽银幕裁剪如 1920×818 / 1920×804 与竖屏 1080×1920）：
+ * - 避免把宽银幕 1080P 怪异地显示成 "818P" / "804P"。
+ */
+export function formatVideoQualityLabel(
+  resolution?: { width: number; height: number } | null
+): string | null {
+  if (!resolution) return null;
+  const w = Number.isFinite(resolution.width) ? Math.round(resolution.width) : 0;
+  const h = Number.isFinite(resolution.height) ? Math.round(resolution.height) : 0;
+  if (w <= 0 || h <= 0) return null;
+  const longSide = Math.max(w, h);
+  const shortSide = Math.min(w, h);
+  if (longSide >= 3600 || shortSide >= 2000) return '4K';
+  if (longSide >= 2400 || shortSide >= 1350) return '2K';
+  if (longSide >= 1720 || shortSide >= 960) return '1080P';
+  if (longSide >= 1200 || shortSide >= 680) return '720P';
+  if (longSide >= 800 || shortSide >= 460) return '480P';
+  return `${shortSide}P`;
 }

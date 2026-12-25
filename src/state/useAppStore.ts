@@ -28,6 +28,7 @@ import {
   checkForGitHubUpdate,
   downloadAndInstallAndroidApk,
   getReleaseAssetForPlatform,
+  isNewerVersion,
   openAndroidInstallPermissionSettings,
   openExternalGitHubUrl,
   reopenCachedAndroidApk,
@@ -1704,6 +1705,37 @@ interface StoredAppUpdatePreferences {
   autoCheckUpdates: boolean;
   ignoredUpdateVersion: string | null;
   lastUpdateCheckedAt: string | null;
+  cachedRelease?: GitHubReleaseInfo | null;
+}
+
+function parseCachedReleaseRecord(raw: unknown): GitHubReleaseInfo | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const tagName = typeof obj.tagName === 'string' ? obj.tagName.trim() : '';
+  const version = typeof obj.version === 'string' ? obj.version.trim() : '';
+  const htmlUrl = typeof obj.htmlUrl === 'string' ? obj.htmlUrl.trim() : '';
+  if (!tagName || !version || !htmlUrl) return null;
+  return {
+    tagName,
+    version,
+    name: typeof obj.name === 'string' ? obj.name : `晴语 v${version}`,
+    body: typeof obj.body === 'string' ? obj.body : '',
+    publishedAt: typeof obj.publishedAt === 'string' ? obj.publishedAt : null,
+    htmlUrl,
+    prerelease: obj.prerelease === true,
+    apkAsset:
+      obj.apkAsset && typeof obj.apkAsset === 'object'
+        ? (obj.apkAsset as GitHubReleaseInfo['apkAsset'])
+        : null,
+    windowsAsset:
+      obj.windowsAsset && typeof obj.windowsAsset === 'object'
+        ? (obj.windowsAsset as GitHubReleaseInfo['windowsAsset'])
+        : null,
+    checksumAsset:
+      obj.checksumAsset && typeof obj.checksumAsset === 'object'
+        ? (obj.checksumAsset as GitHubReleaseInfo['checksumAsset'])
+        : null,
+  };
 }
 
 function getCurrentAppVersionSafe(): string {
@@ -1747,6 +1779,7 @@ async function readStoredAppUpdatePreferences(): Promise<StoredAppUpdatePreferen
         obj.lastUpdateCheckedAt.trim().length > 0
           ? obj.lastUpdateCheckedAt.trim()
           : null,
+      cachedRelease: parseCachedReleaseRecord(obj.cachedRelease),
     };
   } catch {
     return null;
@@ -8114,6 +8147,13 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         }
         syncRuntimeSpeechPreferences(get().voicePreferences);
         const storedUpdatePrefs = await readStoredAppUpdatePreferences();
+        const runtimeVer = get().appRuntimeVersion || getCurrentAppVersionSafe();
+        const hydratedCachedRelease = storedUpdatePrefs?.cachedRelease ?? null;
+        const hydratedUpdateStatus = hydratedCachedRelease
+          ? isNewerVersion(hydratedCachedRelease.version, runtimeVer)
+            ? ('available' as const)
+            : ('up_to_date' as const)
+          : undefined;
         set({
           initialized: true,
           loading: false,
@@ -8123,6 +8163,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
                 autoCheckUpdates: storedUpdatePrefs.autoCheckUpdates,
                 ignoredUpdateVersion: storedUpdatePrefs.ignoredUpdateVersion,
                 lastUpdateCheckedAt: storedUpdatePrefs.lastUpdateCheckedAt,
+                ...(hydratedCachedRelease && hydratedUpdateStatus
+                  ? {
+                      updateRelease: hydratedCachedRelease,
+                      updateCheckStatus: hydratedUpdateStatus,
+                    }
+                  : null),
               }
             : null),
         });
@@ -15956,10 +16002,19 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         } as UpdateCheckResult;
       }
 
+      const persistedCheckedMs =
+        !options?.fetchImpl && state.lastUpdateCheckedAt
+          ? Date.parse(state.lastUpdateCheckedAt)
+          : Number.NaN;
+      const effectiveLastCheckMs = Math.max(
+        lastSessionAutoCheckMs,
+        Number.isFinite(persistedCheckedMs) ? persistedCheckedMs : 0
+      );
+
       if (
         !manual &&
-        lastSessionAutoCheckMs > 0 &&
-        Date.now() - lastSessionAutoCheckMs < AUTO_UPDATE_CHECK_COOLDOWN_MS &&
+        effectiveLastCheckMs > 0 &&
+        Date.now() - effectiveLastCheckMs < AUTO_UPDATE_CHECK_COOLDOWN_MS &&
         state.updateRelease &&
         (state.updateCheckStatus === 'available' ||
           state.updateCheckStatus === 'up_to_date')
@@ -16023,6 +16078,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
               autoCheckUpdates: latest.autoCheckUpdates,
               ignoredUpdateVersion: latest.ignoredUpdateVersion,
               lastUpdateCheckedAt: result.checkedAt,
+              cachedRelease: result.release,
             });
             return result;
           }
@@ -16040,6 +16096,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
               autoCheckUpdates: latest.autoCheckUpdates,
               ignoredUpdateVersion: latest.ignoredUpdateVersion,
               lastUpdateCheckedAt: result.checkedAt,
+              cachedRelease: result.release,
             });
             if (manual) {
               pushToast(`当前已是最新版本 v${result.currentVersion}`, 'success');
@@ -16097,6 +16154,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         autoCheckUpdates: next,
         ignoredUpdateVersion: latest.ignoredUpdateVersion,
         lastUpdateCheckedAt: latest.lastUpdateCheckedAt,
+        cachedRelease: latest.updateRelease,
       });
     },
 
@@ -16123,6 +16181,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           autoCheckUpdates: latest.autoCheckUpdates,
           ignoredUpdateVersion: targetIgnore,
           lastUpdateCheckedAt: latest.lastUpdateCheckedAt,
+          cachedRelease: latest.updateRelease,
         });
         pushToast(`已忽略 v${latest.updateRelease.version}，有更高版本时会再提醒`, 'info');
       }

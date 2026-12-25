@@ -22,6 +22,7 @@ public final class QingyuVoiceModule: Module {
   private var epoch = 0
   private var queuedSamples = 0
   private var originalSession: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
+  private var savedBrightness: CGFloat?
   private let playbackFormat = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
 
   public func definition() -> ModuleDefinition {
@@ -40,6 +41,34 @@ public final class QingyuVoiceModule: Module {
         }
         .sorted { $0.quality.rawValue > $1.quality.rawValue }
         .map { $0.identifier }
+    }
+
+    AsyncFunction("getWindowBrightness") { () -> Double in
+      let level: CGFloat = Thread.isMainThread
+        ? UIScreen.main.brightness
+        : DispatchQueue.main.sync { UIScreen.main.brightness }
+      return Double(max(0.08, min(1.0, level)))
+    }
+
+    AsyncFunction("setWindowBrightness") { (value: Double) -> Bool in
+      let clamped = CGFloat(max(0.08, min(1.0, value)))
+      DispatchQueue.main.async {
+        if self.savedBrightness == nil {
+          self.savedBrightness = UIScreen.main.brightness
+        }
+        UIScreen.main.brightness = clamped
+      }
+      return true
+    }
+
+    AsyncFunction("resetWindowBrightness") { () -> Bool in
+      DispatchQueue.main.async {
+        if let prev = self.savedBrightness {
+          UIScreen.main.brightness = prev
+          self.savedBrightness = nil
+        }
+      }
+      return true
     }
 
     AsyncFunction("startInput") { (id: Int) in

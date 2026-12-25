@@ -425,10 +425,49 @@ describe('MacCMS video catalogs', () => {
       await vi.advanceTimersByTimeAsync(12_000);
       await check;
       expect(fetchImpl).toHaveBeenCalledTimes(3);
-      expect(fetchImpl.mock.calls[2]?.[1]?.signal?.aborted).toBe(true);
+      const listCall = fetchImpl.mock.calls.find(([url]) => new URL(url).searchParams.get('ac') === 'list');
+      expect(listCall?.[1]?.signal?.aborted).toBe(true);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('fetches ac=list categories in parallel with ac=detail on cold page 1 loads', async () => {
+    const events: string[] = [];
+    let releaseDetail!: () => void;
+    let releaseList!: () => void;
+    const fetchImpl = vi.fn((url: string) => {
+      const ac = new URL(url).searchParams.get('ac');
+      events.push(`start:${ac}`);
+      if (ac === 'list') {
+        return new Promise<Response>((resolve) => {
+          releaseList = () => resolve(Response.json({
+            code: 1,
+            class: [{ type_id: 52, type_name: 'AI漫剧' }, { type_id: 53, type_name: '甜宠' }],
+            list: [],
+          }));
+        });
+      }
+      return new Promise<Response>((resolve) => {
+        releaseDetail = () => resolve(Response.json({
+          code: 1,
+          page: 1,
+          pagecount: 1,
+          total: 1,
+          list: [{ vod_id: 1, vod_name: '并发样片', type_id: 52, type_name: 'AI漫剧' }],
+        }));
+      });
+    });
+    vi.stubGlobal('fetch', fetchImpl);
+
+    const task = fetchMacCmsCatalog({ catalogUrl: 'https://parallel-cats.example/api.php/provide/vod/?ac=detail&t=52' });
+    // 两个请求应在 detail 返回之前就已并发发出
+    expect(events).toEqual(['start:detail', 'start:list']);
+    releaseDetail();
+    releaseList();
+    const res = await task;
+    expect(res.items[0]?.title).toBe('并发样片');
+    expect(res.categories?.map((c) => c.label)).toEqual(['AI漫剧', '甜宠']);
   });
 
   it('can reload a live playlist when its response stream is interrupted', async () => {

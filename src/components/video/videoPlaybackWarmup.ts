@@ -163,7 +163,7 @@ export function warmVideoPlaybackTarget(
   if (isHuangguoPlaybackPlaceholder(rawUrl)) {
     void resolveHuangguoPlaybackUrl(rawUrl)
       .then((realUrl) => {
-        prefetchNextEpisodeManifest(resolveWebPrefetchUrl(realUrl));
+        prefetchNextEpisodeManifest(resolveWebPrefetchUrl(realUrl), { preconnectOnlySegments: true });
       })
       .catch(() => {
         // 静默跳过
@@ -172,7 +172,8 @@ export function warmVideoPlaybackTarget(
   }
 
   preconnectStreamOrigin(rawUrl);
-  prefetchNextEpisodeManifest(resolveWebPrefetchUrl(rawUrl));
+  // 点击影片瞬间仅预热清单/子清单/密钥并提前建连切片 CDN，不抢先用 arrayBuffer() 阻塞首帧流式解码
+  prefetchNextEpisodeManifest(resolveWebPrefetchUrl(rawUrl), { preconnectOnlySegments: true });
 }
 
 /**

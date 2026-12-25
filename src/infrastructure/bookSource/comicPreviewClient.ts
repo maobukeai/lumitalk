@@ -22,6 +22,7 @@ import {
 } from '../../components/reader/comicManifest';
 import { buildLocalProxyUrl, isLocalProxyEndpointUrl } from '../../platform/desktopRuntime';
 import { hasSensitiveCredentialsInUrl } from '../../domain/serviceAddress';
+import { supportsComicDataSaverQuality } from '../../domain/comicSourceMetadata';
 import { resolveMangaDexDevApiUrl } from './mangaDexWebTransport';
 import { resolveMainlandComicDevUrl } from './mainlandComicWebTransport';
 import {
@@ -1630,7 +1631,8 @@ export async function resolveOnlineComicChapterPages(
     });
   }
 
-  const cacheKey = `${protocol}|${params.source.id}|${params.source.catalogUrl}|${params.book.id}|${params.book.downloadUrl ?? params.book.path}|${params.chapter.id}|ds=${params.dataSaver ? 1 : 0}`;
+  const effectiveDataSaver = supportsComicDataSaverQuality(protocol) ? Boolean(params.dataSaver) : false;
+  const cacheKey = `${protocol}|${params.source.id}|${params.source.catalogUrl}|${params.book.id}|${params.book.downloadUrl ?? params.book.path}|${params.chapter.id}|ds=${effectiveDataSaver ? 1 : 0}`;
   const cached = params.forceRefresh ? null : getCachedPages(cacheKey);
   if (cached) return cached;
 

@@ -5,9 +5,11 @@
  * 原生端同样支持无间隙竖向条漫与单页右→左/左→右翻页、动态 MangaDex 取图与本地 CBZ 资产读取。
  */
 
-import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentRef, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   FlatList,
   Image,
   Platform,
@@ -18,11 +20,13 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import {
   FrostedBlurTarget,
   FrostedBlurTargetContext,
   FrostedGlassBackdrop,
 } from '../FrostedGlassBackdrop';
+import { useReduceMotion } from '../ScreenShell';
 import { useAppTheme } from '../useAppTheme';
 import { resolveTouchHitSlop } from '../../theme/tokens';
 import type { KnowledgeItem } from '../../domain/types';
@@ -44,7 +48,13 @@ import {
   type ComicReaderPrefs,
 } from './comicManifest';
 import type { WeReadFlatSection } from './WeReadFoliateReader';
-import { FROSTED_GLASS_THEMES } from './frostedGlass';
+import {
+  FROSTED_GLASS_THEMES,
+  getFloatingIslandGlassStyle,
+  getFloatingIslandInnerChipBg,
+  getFloatingIslandNativeBackdropProps,
+  getFloatingIslandRimColor,
+} from './frostedGlass';
 
 export interface ComicReaderProps {
   book: EnhancedBookShelfItem;
@@ -79,6 +89,8 @@ export function ComicReader({
   onMarkSectionRead,
 }: ComicReaderProps) {
   const { width, height } = useWindowDimensions();
+  const insets = useContext(SafeAreaInsetsContext);
+  const reduceMotion = useReduceMotion();
   const manifest = useMemo(
     () => parseComicChapterManifest(activeCard.rawSourceText),
     [activeCard.rawSourceText]
@@ -99,6 +111,7 @@ export function ComicReader({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [currentPageIdx, setCurrentPageIdx] = useState(0);
 
+  const chromeAnim = useRef(new Animated.Value(1)).current;
   const flatListRef = useRef<ComponentRef<typeof FlatList<ComicPageRef>> | null>(null);
   const currentPageIdxRef = useRef(0);
   const restoredChapterIdRef = useRef<string | null>(null);
@@ -340,6 +353,25 @@ export function ComicReader({
     ]
   );
 
+  useEffect(() => {
+    const anim =
+      chromeVisible && !reduceMotion
+        ? Animated.spring(chromeAnim, {
+            toValue: 1,
+            tension: 210,
+            friction: 22,
+            useNativeDriver: Platform.OS !== 'web',
+          })
+        : Animated.timing(chromeAnim, {
+            toValue: chromeVisible ? 1 : 0,
+            duration: reduceMotion ? 110 : 190,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: Platform.OS !== 'web',
+          });
+    anim.start();
+    return () => anim.stop();
+  }, [chromeVisible, chromeAnim, reduceMotion]);
+
   const { isDark: appIsDark, palette: appPalette } = useAppTheme();
   const canvasGlass = FROSTED_GLASS_THEMES[prefs.canvasTheme] ?? FROSTED_GLASS_THEMES.paper;
   const chromeDark = appIsDark || canvasGlass.isDark;
@@ -347,14 +379,27 @@ export function ComicReader({
   const bg = canvasGlass.canvas;
   const fg = canvasGlass.ink;
   const rimBorder = chromeDark ? appPalette.specularRim : appPalette.hairlineStrong;
+  const islandRim = getFloatingIslandRimColor(glass);
+  const islandChipBg = getFloatingIslandInnerChipBg(glass);
+  const islandGlassStyle = getFloatingIslandGlassStyle(glass, 'island', Platform.OS === 'web');
+  const dockGlassStyle = getFloatingIslandGlassStyle(glass, 'dock', Platform.OS === 'web');
+  const islandBackdropProps = getFloatingIslandNativeBackdropProps(glass, 'island');
+  const dockBackdropProps = getFloatingIslandNativeBackdropProps(glass, 'dock');
   const comicBlurTargetRef = useRef<ComponentRef<typeof View> | null>(null);
-  const nativeOverlayBg = Platform.OS === 'web' ? 'transparent' : 'transparent';
+  const nativeOverlayBg = 'transparent';
+  const topInset = Math.max(insets?.top ?? 0, Platform.OS === 'ios' ? 44 : 10);
+  const bottomInset = Math.max(insets?.bottom ?? 0, Platform.OS === 'ios' ? 18 : 10);
+  const topBarTranslateY = chromeAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [reduceMotion ? 0 : -20, 0],
+  });
+  const bottomBarTranslateY = chromeAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [reduceMotion ? 0 : 24, 0],
+  });
   const webGlassBackdropStyle =
     Platform.OS === 'web'
-      ? ({
-          backdropFilter: 'blur(20px) saturate(160%)',
-          WebkitBackdropFilter: 'blur(20px) saturate(160%)',
-        } as object)
+      ? (getFloatingIslandGlassStyle(glass, 'pill', true) as object)
       : undefined;
 
   return (
@@ -586,152 +631,196 @@ export function ComicReader({
       </FrostedBlurTarget>
 
       <FrostedBlurTargetContext.Provider value={comicBlurTargetRef}>
-        {chromeVisible ? (
-          <>
-            <View
-              style={[
-                styles.topBar,
-                webGlassBackdropStyle,
-                {
-                  backgroundColor: nativeOverlayBg,
-                  borderBottomWidth: 1,
-                  borderBottomColor: rimBorder,
-                  overflow: 'hidden',
-                },
+        <Animated.View
+          pointerEvents={chromeVisible ? 'auto' : 'none'}
+          accessibilityElementsHidden={!chromeVisible}
+          importantForAccessibility={chromeVisible ? 'auto' : 'no-hide-descendants'}
+          style={[
+            styles.topBar,
+            islandGlassStyle,
+            {
+              top: topInset + 6,
+              borderWidth: 1,
+              borderColor: islandRim,
+              overflow: 'hidden',
+              opacity: chromeAnim,
+              transform: [{ translateY: topBarTranslateY }],
+            },
+          ]}
+        >
+          <FrostedGlassBackdrop
+            variant={glass.key}
+            kind="bar"
+            borderRadius={26}
+            webStyleHandled
+            {...islandBackdropProps}
+          />
+          <Pressable
+            onPress={onBack}
+            hitSlop={resolveTouchHitSlop(44)}
+            style={({ pressed }) => [
+              styles.btn,
+              styles.zAbove,
+              { backgroundColor: islandChipBg, borderColor: islandRim, borderWidth: 1 },
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={[styles.btnText, { color: glass.ink }]}>返回</Text>
+          </Pressable>
+          <View style={[styles.titleWrap, styles.zAbove]}>
+            <Text style={[styles.title, { color: glass.ink }]} numberOfLines={1}>
+              {book.title}
+            </Text>
+            <Text style={[styles.subTitle, { color: glass.muted }]} numberOfLines={1}>
+              {activeCard.chapterTitle || activeCard.title} · 第 {currentPageIdx + 1}/
+              {Math.max(1, pages.length)} 页
+            </Text>
+          </View>
+          <Pressable
+            onPress={onToggleBookmark}
+            hitSlop={resolveTouchHitSlop(44)}
+            style={({ pressed }) => [
+              styles.btn,
+              styles.zAbove,
+              {
+                backgroundColor: isBookmarked ? glass.accentSoft : islandChipBg,
+                borderColor: isBookmarked ? glass.accentBorder : islandRim,
+                borderWidth: 1,
+              },
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={[styles.btnText, { color: isBookmarked ? glass.accentBright : glass.ink }]}>
+              {isBookmarked ? '已收藏' : '书签'}
+            </Text>
+          </Pressable>
+        </Animated.View>
+
+        <Animated.View
+          pointerEvents={chromeVisible ? 'auto' : 'none'}
+          accessibilityElementsHidden={!chromeVisible}
+          importantForAccessibility={chromeVisible ? 'auto' : 'no-hide-descendants'}
+          style={[
+            styles.bottomBar,
+            dockGlassStyle,
+            {
+              bottom: bottomInset + 8,
+              borderWidth: 1,
+              borderColor: islandRim,
+              overflow: 'hidden',
+              opacity: chromeAnim,
+              transform: [{ translateY: bottomBarTranslateY }],
+            },
+          ]}
+        >
+          <FrostedGlassBackdrop
+            variant={glass.key}
+            kind="bottom"
+            borderRadius={24}
+            webStyleHandled
+            {...dockBackdropProps}
+          />
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            bounces={false}
+            style={[styles.bottomBarScroll, styles.zAbove]}
+            contentContainerStyle={styles.bottomBarScrollContent}
+          >
+            <Pressable
+              onPress={() =>
+                setPrefs((p) => ({
+                  ...p,
+                  mode: p.mode === 'webtoon' ? 'single' : 'webtoon',
+                }))
+              }
+              hitSlop={resolveTouchHitSlop(44)}
+              style={({ pressed }) => [
+                styles.pill,
+                { backgroundColor: islandChipBg, borderColor: islandRim, borderWidth: 1 },
+                pressed && styles.pressed,
               ]}
             >
-              <FrostedGlassBackdrop variant={glass.key} kind="bar" />
+              <Text style={[styles.pillText, { color: glass.ink }]}>
+                {prefs.mode === 'webtoon' ? '条漫竖滑' : '单页翻页'}
+              </Text>
+            </Pressable>
+            {prefs.mode !== 'webtoon' ? (
               <Pressable
-                onPress={onBack}
+                onPress={() =>
+                  setPrefs((p) => ({
+                    ...p,
+                    direction: p.direction === 'rtl' ? 'ltr' : 'rtl',
+                  }))
+                }
                 hitSlop={resolveTouchHitSlop(44)}
-                style={[styles.btn, styles.zAbove, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
-              >
-                <Text style={[styles.btnText, { color: glass.ink }]}>返回</Text>
-              </Pressable>
-              <View style={[styles.titleWrap, styles.zAbove]}>
-                <Text style={[styles.title, { color: glass.ink }]} numberOfLines={1}>
-                  {book.title}
-                </Text>
-                <Text style={[styles.subTitle, { color: glass.muted }]} numberOfLines={1}>
-                  {activeCard.chapterTitle || activeCard.title} · 第 {currentPageIdx + 1}/
-                  {Math.max(1, pages.length)} 页
-                </Text>
-              </View>
-              <Pressable
-                onPress={onToggleBookmark}
-                hitSlop={resolveTouchHitSlop(44)}
-                style={[
-                  styles.btn,
-                  styles.zAbove,
-                  {
-                    backgroundColor: isBookmarked ? glass.accentSoft : glass.cardBg,
-                    borderColor: isBookmarked ? glass.accentBorder : appPalette.hairline,
-                    borderWidth: 1,
-                  },
+                style={({ pressed }) => [
+                  styles.pill,
+                  { backgroundColor: islandChipBg, borderColor: islandRim, borderWidth: 1 },
+                  pressed && styles.pressed,
                 ]}
               >
-                <Text style={[styles.btnText, { color: isBookmarked ? glass.accentBright : glass.ink }]}>
-                  {isBookmarked ? '已收藏' : '书签'}
+                <Text style={[styles.pillText, { color: glass.ink }]}>
+                  {prefs.direction === 'rtl' ? '右→左' : '左→右'}
                 </Text>
               </Pressable>
-            </View>
-
-            <View
-              style={[
-                styles.bottomBar,
-                webGlassBackdropStyle,
-                {
-                  backgroundColor: nativeOverlayBg,
-                  borderTopWidth: 1,
-                  borderTopColor: rimBorder,
-                  overflow: 'hidden',
-                },
-              ]}
-            >
-              <FrostedGlassBackdrop variant={glass.key} kind="bottom" />
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                bounces={false}
-                style={[styles.bottomBarScroll, styles.zAbove]}
-                contentContainerStyle={styles.bottomBarScrollContent}
-              >
+            ) : null}
+            {manifest?.remoteResolver?.provider === 'mangadex' ? (
               <Pressable
                 onPress={() =>
                   setPrefs((p) => ({
                     ...p,
-                    mode: p.mode === 'webtoon' ? 'single' : 'webtoon',
+                    dataSaver: !p.dataSaver,
                   }))
                 }
                 hitSlop={resolveTouchHitSlop(44)}
-                style={[styles.pill, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
+                style={({ pressed }) => [
+                  styles.pill,
+                  { backgroundColor: islandChipBg, borderColor: islandRim, borderWidth: 1 },
+                  pressed && styles.pressed,
+                ]}
               >
                 <Text style={[styles.pillText, { color: glass.ink }]}>
-                  {prefs.mode === 'webtoon' ? '条漫竖滑' : '单页翻页'}
+                  {prefs.dataSaver ? '省流' : '原图'}
                 </Text>
               </Pressable>
-              {prefs.mode !== 'webtoon' ? (
-                <Pressable
-                  onPress={() =>
-                    setPrefs((p) => ({
-                      ...p,
-                      direction: p.direction === 'rtl' ? 'ltr' : 'rtl',
-                    }))
-                  }
-                  hitSlop={resolveTouchHitSlop(44)}
-                  style={[styles.pill, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
-                >
-                  <Text style={[styles.pillText, { color: glass.ink }]}>
-                    {prefs.direction === 'rtl' ? '右→左' : '左→右'}
-                  </Text>
-                </Pressable>
-              ) : null}
-              {manifest?.remoteResolver?.provider === 'mangadex' ? (
-                <Pressable
-                  onPress={() =>
-                    setPrefs((p) => ({
-                      ...p,
-                      dataSaver: !p.dataSaver,
-                    }))
-                  }
-                  hitSlop={resolveTouchHitSlop(44)}
-                  style={[styles.pill, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
-                >
-                  <Text style={[styles.pillText, { color: glass.ink }]}>
-                    {prefs.dataSaver ? '省流' : '原图'}
-                  </Text>
-                </Pressable>
-              ) : null}
-              <Pressable
-                onPress={() =>
-                  setPrefs((p) => ({
-                    ...p,
-                    canvasTheme:
-                      p.canvasTheme === 'paper'
-                        ? 'gray'
-                        : p.canvasTheme === 'gray'
-                          ? 'dark'
-                          : 'paper',
-                  }))
-                }
-                hitSlop={resolveTouchHitSlop(44)}
-                style={[styles.pill, { backgroundColor: glass.cardBg, borderColor: appPalette.hairline, borderWidth: 1 }]}
-              >
-                <Text style={[styles.pillText, { color: glass.ink }]}>{canvasGlass.label}</Text>
-              </Pressable>
-              <Pressable
-                onPress={() => setTocOpen((v) => !v)}
-                hitSlop={resolveTouchHitSlop(44)}
-                style={[styles.pill, { backgroundColor: glass.accentSoft, borderColor: glass.accentBorder, borderWidth: 1 }]}
-              >
-                <Text style={[styles.pillText, { color: glass.accentBright }]}>
-                  目录 ({flatSections.length})
-                </Text>
-              </Pressable>
-              </ScrollView>
-            </View>
-          </>
-        ) : null}
+            ) : null}
+            <Pressable
+              onPress={() =>
+                setPrefs((p) => ({
+                  ...p,
+                  canvasTheme:
+                    p.canvasTheme === 'paper'
+                      ? 'gray'
+                      : p.canvasTheme === 'gray'
+                        ? 'dark'
+                        : 'paper',
+                }))
+              }
+              hitSlop={resolveTouchHitSlop(44)}
+              style={({ pressed }) => [
+                styles.pill,
+                { backgroundColor: islandChipBg, borderColor: islandRim, borderWidth: 1 },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={[styles.pillText, { color: glass.ink }]}>{canvasGlass.label}</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setTocOpen((v) => !v)}
+              hitSlop={resolveTouchHitSlop(44)}
+              style={({ pressed }) => [
+                styles.pill,
+                { backgroundColor: glass.accentSoft, borderColor: glass.accentBorder, borderWidth: 1 },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={[styles.pillText, { color: glass.accentBright }]}>
+                目录 ({flatSections.length})
+              </Text>
+            </Pressable>
+          </ScrollView>
+        </Animated.View>
 
         {tocOpen ? (
           <View style={[styles.tocOverlay, { backgroundColor: nativeOverlayBg, overflow: 'hidden' }]}>
@@ -852,24 +941,28 @@ const styles = StyleSheet.create({
   endMuted: { color: '#9CA3AF', fontSize: 12.5 },
   topBar: {
     position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    paddingTop: 44,
-    paddingBottom: 12,
-    paddingHorizontal: 14,
-    backgroundColor: 'rgba(14,16,18,0.88)',
+    top: 44,
+    left: 10,
+    right: 10,
+    minHeight: 54,
+    borderRadius: 26,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
   },
   bottomBar: {
     position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    paddingVertical: 10,
-    backgroundColor: 'rgba(14,16,18,0.9)',
+    bottom: 12,
+    left: 10,
+    right: 10,
+    borderRadius: 24,
+    paddingVertical: 8,
+  },
+  pressed: {
+    opacity: 0.78,
+    transform: [{ scale: 0.94 }],
   },
   bottomBarScroll: {
     width: '100%',
@@ -887,10 +980,10 @@ const styles = StyleSheet.create({
   subTitle: { color: '#9CA3AF', fontSize: 12, marginTop: 2 },
   btn: {
     minWidth: 44,
-    minHeight: 44,
+    minHeight: 40,
     paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 10,
+    paddingVertical: 8,
+    borderRadius: 999,
     backgroundColor: 'rgba(255,255,255,0.1)',
     alignItems: 'center',
     justifyContent: 'center',

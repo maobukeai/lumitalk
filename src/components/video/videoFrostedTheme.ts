@@ -13,7 +13,7 @@ import { getNativePrefsStorage } from '../../infrastructure/storage/nativePrefsS
 export type VideoGlassThemeKey = 'paper' | 'dark';
 
 export const VIDEO_GLASS_THEME_STORAGE_KEY = 'lumitalk.video.glassTheme.v1';
-const VIDEO_FROSTED_CSS_ID = 'lumitalk-video-frosted-css-v3';
+const VIDEO_FROSTED_CSS_ID = 'lumitalk-video-frosted-css-v4';
 
 function isWebEnvironment(): boolean {
   return typeof document !== 'undefined' && typeof window !== 'undefined';
@@ -124,7 +124,27 @@ export function getVideoFrostedCardStyle(
 
 export type CinemaGlassKind = 'bar' | 'dock' | 'pane' | 'popover' | 'pill' | 'orb';
 
-/** 叠加在视频实时画面之上的大圆角晶透磨砂玻璃胶囊材质（Apple TV+ / visionOS 风格） */
+/** 原生 iOS / Android 视频叠层晶透深冰玻实时模糊参数 */
+export function getCinemaNativeBackdropProps(
+  kind: CinemaGlassKind
+): { readonly intensity: number; readonly tintColor: string } {
+  switch (kind) {
+    case 'pane':
+      return { intensity: 60, tintColor: 'rgba(14, 20, 26, 0.54)' };
+    case 'popover':
+      return { intensity: 54, tintColor: 'rgba(16, 23, 30, 0.46)' };
+    case 'dock':
+      return { intensity: 48, tintColor: 'rgba(16, 23, 30, 0.34)' };
+    case 'orb':
+      return { intensity: 44, tintColor: 'rgba(18, 26, 34, 0.28)' };
+    case 'pill':
+    case 'bar':
+    default:
+      return { intensity: 44, tintColor: 'rgba(16, 23, 30, 0.28)' };
+  }
+}
+
+/** 叠加在视频实时画面之上的大圆角晶透冰玻胶囊材质（Liquid Ice Glass · 低遮挡高折光） */
 export function getCinemaGlassStyle(
   kind: CinemaGlassKind,
   isWeb: boolean = isWebEnvironment()
@@ -132,33 +152,33 @@ export function getCinemaGlassStyle(
   if (!isWeb) {
     switch (kind) {
       case 'bar':
-        return { backgroundColor: 'rgba(10, 14, 18, 0.90)' };
+        return { backgroundColor: 'rgba(10, 14, 18, 0.78)' };
       case 'dock':
         return {
-          backgroundColor: 'rgba(16, 22, 28, 0.92)',
+          backgroundColor: 'rgba(14, 20, 26, 0.66)',
           borderWidth: 1,
-          borderColor: 'rgba(255, 255, 255, 0.18)',
+          borderColor: 'rgba(255, 255, 255, 0.13)',
         };
       case 'pane':
-        return { backgroundColor: 'rgba(15, 20, 25, 0.96)' };
+        return { backgroundColor: 'rgba(14, 20, 26, 0.86)' };
       case 'popover':
         return {
-          backgroundColor: 'rgba(17, 23, 29, 0.95)',
+          backgroundColor: 'rgba(14, 20, 26, 0.82)',
           borderWidth: 1,
-          borderColor: 'rgba(255, 255, 255, 0.18)',
+          borderColor: 'rgba(255, 255, 255, 0.14)',
         };
       case 'orb':
         return {
-          backgroundColor: 'rgba(16, 23, 29, 0.88)',
+          backgroundColor: 'rgba(14, 20, 26, 0.56)',
           borderWidth: 1,
-          borderColor: 'rgba(255, 255, 255, 0.22)',
+          borderColor: 'rgba(255, 255, 255, 0.14)',
         };
       case 'pill':
       default:
         return {
-          backgroundColor: 'rgba(16, 23, 29, 0.90)',
+          backgroundColor: 'rgba(14, 20, 26, 0.58)',
           borderWidth: 1,
-          borderColor: 'rgba(255, 255, 255, 0.18)',
+          borderColor: 'rgba(255, 255, 255, 0.13)',
         };
     }
   }
@@ -167,70 +187,71 @@ export function getCinemaGlassStyle(
     case 'bar':
       return {
         backgroundImage:
-          'linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.24) 26%, rgba(0, 0, 0, 0.74) 74%, rgba(0, 0, 0, 0.88) 100%)',
+          'linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.20) 28%, rgba(0, 0, 0, 0.66) 76%, rgba(0, 0, 0, 0.82) 100%)',
         backgroundColor: 'transparent',
       } as unknown as ViewStyle;
     case 'dock':
       return {
         backgroundImage:
-          'linear-gradient(155deg, rgba(28, 36, 42, 0.56) 0%, rgba(15, 20, 25, 0.48) 55%, rgba(18, 34, 29, 0.54) 100%)',
+          'linear-gradient(155deg, rgba(20, 28, 35, 0.56) 0%, rgba(12, 17, 22, 0.48) 58%, rgba(14, 26, 22, 0.54) 100%)',
         backgroundColor: 'transparent',
-        backdropFilter: 'blur(30px) saturate(210%)',
-        WebkitBackdropFilter: 'blur(30px) saturate(210%)',
+        backdropFilter: 'blur(16px) saturate(165%)',
+        WebkitBackdropFilter: 'blur(16px) saturate(165%)',
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.20)',
-        boxShadow: '0 12px 34px rgba(0, 0, 0, 0.36), inset 0 1.2px 0 rgba(255, 255, 255, 0.30)',
+        borderColor: 'rgba(255, 255, 255, 0.12)',
+        boxShadow:
+          '0 14px 34px rgba(0, 0, 0, 0.36), 0 2px 8px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.15)',
       } as unknown as ViewStyle;
     case 'popover':
       return {
         backgroundImage:
-          'linear-gradient(160deg, rgba(30, 39, 46, 0.74) 0%, rgba(16, 21, 26, 0.68) 100%)',
+          'linear-gradient(160deg, rgba(20, 28, 36, 0.76) 0%, rgba(12, 18, 24, 0.68) 100%)',
         backgroundColor: 'transparent',
-        backdropFilter: 'blur(32px) saturate(210%)',
-        WebkitBackdropFilter: 'blur(32px) saturate(210%)',
+        backdropFilter: 'blur(18px) saturate(170%)',
+        WebkitBackdropFilter: 'blur(18px) saturate(170%)',
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.20)',
-        boxShadow: '0 18px 42px rgba(0, 0, 0, 0.40), inset 0 1.2px 0 rgba(255, 255, 255, 0.30)',
+        borderColor: 'rgba(255, 255, 255, 0.14)',
+        boxShadow: '0 16px 38px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.16)',
       } as unknown as ViewStyle;
     case 'pane':
       return {
         backgroundImage:
-          'linear-gradient(160deg, rgba(22, 28, 33, 0.82) 0%, rgba(13, 17, 21, 0.74) 60%, rgba(14, 27, 23, 0.80) 100%)',
+          'linear-gradient(160deg, rgba(16, 22, 29, 0.82) 0%, rgba(11, 16, 21, 0.74) 60%, rgba(13, 25, 22, 0.78) 100%)',
         backgroundColor: 'transparent',
-        backdropFilter: 'blur(34px) saturate(205%)',
-        WebkitBackdropFilter: 'blur(34px) saturate(205%)',
+        backdropFilter: 'blur(20px) saturate(175%)',
+        WebkitBackdropFilter: 'blur(20px) saturate(175%)',
         borderLeftWidth: 1,
-        borderLeftColor: 'rgba(255, 255, 255, 0.16)',
-        boxShadow: '-14px 0 40px rgba(0, 0, 0, 0.46), inset 1px 0 0 rgba(255, 255, 255, 0.22)',
+        borderLeftColor: 'rgba(255, 255, 255, 0.12)',
+        boxShadow: '-12px 0 36px rgba(0, 0, 0, 0.44), inset 1px 0 0 rgba(255, 255, 255, 0.14)',
       } as unknown as ViewStyle;
     case 'orb':
       return {
         backgroundImage:
-          'radial-gradient(circle at 30% 24%, rgba(255, 255, 255, 0.28) 0%, rgba(24, 32, 38, 0.48) 60%, rgba(12, 17, 22, 0.56) 100%)',
+          'radial-gradient(circle at 32% 26%, rgba(255, 255, 255, 0.16) 0%, rgba(16, 24, 31, 0.50) 58%, rgba(10, 15, 20, 0.62) 100%)',
         backgroundColor: 'transparent',
-        backdropFilter: 'blur(24px) saturate(200%)',
-        WebkitBackdropFilter: 'blur(24px) saturate(200%)',
+        backdropFilter: 'blur(16px) saturate(160%)',
+        WebkitBackdropFilter: 'blur(16px) saturate(160%)',
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.22)',
-        boxShadow: '0 14px 36px rgba(0, 0, 0, 0.36), inset 0 1.5px 0 rgba(255, 255, 255, 0.34)',
+        borderColor: 'rgba(255, 255, 255, 0.14)',
+        boxShadow: '0 10px 28px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.20)',
       } as unknown as ViewStyle;
     case 'pill':
     default:
       return {
         backgroundImage:
-          'linear-gradient(155deg, rgba(28, 36, 42, 0.58) 0%, rgba(16, 21, 26, 0.48) 100%)',
+          'linear-gradient(150deg, rgba(20, 28, 35, 0.54) 0%, rgba(12, 17, 22, 0.44) 100%)',
         backgroundColor: 'transparent',
-        backdropFilter: 'blur(26px) saturate(200%)',
-        WebkitBackdropFilter: 'blur(26px) saturate(200%)',
+        backdropFilter: 'blur(14px) saturate(160%)',
+        WebkitBackdropFilter: 'blur(14px) saturate(160%)',
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.20)',
-        boxShadow: '0 10px 28px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.30)',
+        borderColor: 'rgba(255, 255, 255, 0.12)',
+        boxShadow: '0 8px 22px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.14)',
       } as unknown as ViewStyle;
   }
 }
 
 /**
- * 注入 Web 端影视磨砂微纹理、腾讯/爱奇艺进度条悬停加粗、按钮微交互与隐藏横向滚动条样式。
+ * 注入 Web 端影视磨砂微纹理、进度条悬停加粗发光、暂停球呼吸光晕与按钮微交互样式。
  * 严格不在容器自身覆写 position，避免干扰 absolute / sticky 定位。
  */
 export function ensureVideoFrostedWebCss(): void {
@@ -240,56 +261,86 @@ export function ensureVideoFrostedWebCss(): void {
   const styleEl = doc.createElement('style');
   styleEl.id = VIDEO_FROSTED_CSS_ID;
   styleEl.textContent = `
+@keyframes ltVidOrbBreath {
+  0%, 100% {
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36), 0 0 0 0 rgba(53, 211, 148, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.20);
+  }
+  55% {
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42), 0 0 0 8px rgba(53, 211, 148, 0), inset 0 1px 0 rgba(255, 255, 255, 0.26);
+  }
+}
 [data-video-frosted-grain="1"]::before {
   content: "";
   position: absolute;
   inset: 0;
   pointer-events: none;
   border-radius: inherit;
-  opacity: 0.038;
+  opacity: 0.032;
   z-index: 0;
   background-image: ${FROSTED_GLASS_GRAIN_DATA_URI};
 }
 [data-video-seg-thumb="1"] {
   transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-[data-tx-ctrl="1"] {
-  transition: background-color 140ms ease, color 140ms ease, opacity 140ms ease;
-}
-[data-tx-ctrl="1"]:hover {
-  background-color: rgba(255, 255, 255, 0.12) !important;
-}
-[data-tx-rail="1"] {
-  transition: height 150ms cubic-bezier(0.22, 1, 0.36, 1);
+[data-tx-track="1"] [data-tx-rail="1"] {
+  transition: height 170ms cubic-bezier(0.22, 1.24, 0.36, 1), background-color 170ms ease;
 }
 [data-tx-track="1"]:hover [data-tx-rail="1"] {
-  height: 5.5px !important;
+  height: 5px !important;
+  background-color: rgba(255, 255, 255, 0.36) !important;
 }
-[data-video-frame-rim="1"]::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 0 0 1px rgba(255, 255, 255, 0.12);
-  z-index: 45;
-}
-[data-tx-thumb="1"] {
-  transition: transform 140ms ease, opacity 140ms ease;
+[data-tx-track="1"] [data-tx-thumb="1"] {
+  transition: transform 190ms cubic-bezier(0.22, 1.32, 0.36, 1), box-shadow 190ms ease;
 }
 [data-tx-track="1"]:hover [data-tx-thumb="1"] {
-  transform: scale(1.18);
-  opacity: 1 !important;
+  transform: scale(1.26) !important;
+  box-shadow: 0 0 0 4px rgba(53, 211, 148, 0.34), 0 2px 6px rgba(0, 0, 0, 0.45) !important;
 }
-[data-video-no-scrollbar="1"] {
-  scrollbar-width: none;
-  -ms-overflow-style: none;
+[data-tx-orb="1"] {
+  animation: ltVidOrbBreath 2.4s ease-in-out infinite;
+  transition: transform 200ms cubic-bezier(0.22, 1.32, 0.36, 1), border-color 180ms ease;
 }
-[data-video-no-scrollbar="1"]::-webkit-scrollbar {
-  display: none;
+[data-tx-orb="1"]:hover {
+  transform: scale(1.07);
+  border-color: rgba(111, 240, 188, 0.36) !important;
+}
+[data-tx-orb="1"]:active {
+  transform: scale(0.91);
+}
+[data-tx-ctrl="1"] {
+  transition: background-color 150ms ease, color 150ms ease, opacity 150ms ease, transform 180ms cubic-bezier(0.22, 1.32, 0.36, 1);
+}
+[data-tx-ctrl="1"]:hover {
+  background-color: rgba(255, 255, 255, 0.13) !important;
+  transform: translateY(-0.5px);
+}
+[data-tx-ctrl="1"]:active {
+  transform: scale(0.90);
+}
+[data-tx-gear="1"] svg {
+  transition: transform 280ms cubic-bezier(0.22, 1.26, 0.36, 1);
+}
+[data-tx-gear="1"]:hover svg {
+  transform: rotate(42deg);
+}
+[data-tx-expand="1"] svg {
+  transition: transform 200ms cubic-bezier(0.22, 1.30, 0.36, 1);
+}
+[data-tx-expand="1"]:hover svg {
+  transform: scale(1.14);
+}
+[data-cinema-glass="1"] {
+  transition: box-shadow 220ms ease, border-color 220ms ease, transform 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-cinema-glass="1"]:hover {
+  border-color: rgba(255, 255, 255, 0.22) !important;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-video-seg-thumb="1"], [data-tx-rail="1"], [data-tx-thumb="1"] {
+  [data-tx-orb="1"] {
+    animation: none !important;
+  }
+  [data-video-seg-thumb="1"], [data-tx-rail="1"], [data-tx-thumb="1"], [data-tx-ctrl="1"], [data-tx-orb="1"], [data-tx-gear="1"] svg, [data-tx-expand="1"] svg, [data-cinema-glass="1"] {
     transition: none !important;
   }
 }

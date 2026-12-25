@@ -455,6 +455,80 @@ export const READER_FONT_STACKS: Record<ReaderExtendedFontFamily, string> = {
   kai: '"Kaiti SC", "STKaiti", "KaiTi", "FangSong", serif',
 };
 
+export type PageTurnMode = 'slide' | 'cover' | 'curl' | 'none';
+export type AutoReadMode = 'sweep' | 'paged';
+export type AutoScrollSpeedKey = 'slow' | 'normal' | 'fast' | 'turbo';
+export type AutoPageSeconds = 6 | 10 | 15 | 22;
+
+export const AUTO_READ_SPEED_MIN = 1;
+export const AUTO_READ_SPEED_MAX = 20;
+export const DEFAULT_AUTO_READ_SPEED = 8;
+
+export const PAGE_TURN_OPTIONS: ReadonlyArray<{
+  key: PageTurnMode;
+  label: string;
+}> = [
+  { key: 'slide', label: '滑动' },
+  { key: 'cover', label: '覆盖' },
+  { key: 'curl', label: '仿真' },
+  { key: 'none', label: '无' },
+];
+
+export const AUTO_READ_MODE_OPTIONS: ReadonlyArray<{
+  key: AutoReadMode;
+  label: string;
+}> = [
+  { key: 'sweep', label: '扫描覆盖' },
+  { key: 'paged', label: '整页定时' },
+];
+
+export function clampAutoReadSpeed(speed: number): number {
+  if (!Number.isFinite(speed)) return DEFAULT_AUTO_READ_SPEED;
+  return Math.max(AUTO_READ_SPEED_MIN, Math.min(AUTO_READ_SPEED_MAX, Math.round(speed)));
+}
+
+/** 扫描覆盖速度（像素/秒）：1 档约 14px/s（慢读），8 档约 42px/s（舒适阅读），20 档约 132px/s（速览） */
+export function computeAutoSweepPxPerSec(speed: number): number {
+  const s = clampAutoReadSpeed(speed);
+  const t = (s - AUTO_READ_SPEED_MIN) / (AUTO_READ_SPEED_MAX - AUTO_READ_SPEED_MIN);
+  return Math.round(14 + Math.pow(t, 1.55) * 118);
+}
+
+/** 上下滚动匀速速度（像素/秒）：与扫描覆盖保持一致的阅读节奏 */
+export function computeAutoScrollPxPerSec(speed: number): number {
+  const s = clampAutoReadSpeed(speed);
+  const t = (s - AUTO_READ_SPEED_MIN) / (AUTO_READ_SPEED_MAX - AUTO_READ_SPEED_MIN);
+  return Math.round(16 + Math.pow(t, 1.55) * 124);
+}
+
+/** 整页定时翻页间隔（秒/页）：1 档 28s，8 档 14s，20 档 4s */
+export function computeAutoPageSeconds(speed: number): number {
+  const s = clampAutoReadSpeed(speed);
+  const t = (s - AUTO_READ_SPEED_MIN) / (AUTO_READ_SPEED_MAX - AUTO_READ_SPEED_MIN);
+  return Math.max(4, Math.round(28 - Math.pow(t, 0.85) * 24));
+}
+
+export const AUTO_SCROLL_SPEED_OPTIONS: ReadonlyArray<{
+  key: AutoScrollSpeedKey;
+  label: string;
+  pxPerSec: number;
+}> = [
+  { key: 'slow', label: '慢', pxPerSec: 26 },
+  { key: 'normal', label: '适中', pxPerSec: 44 },
+  { key: 'fast', label: '快', pxPerSec: 72 },
+  { key: 'turbo', label: '极快', pxPerSec: 112 },
+];
+
+export const AUTO_PAGE_SECONDS_OPTIONS: ReadonlyArray<{
+  value: AutoPageSeconds;
+  label: string;
+}> = [
+  { value: 6, label: '6s' },
+  { value: 10, label: '10s' },
+  { value: 15, label: '15s' },
+  { value: 22, label: '22s' },
+];
+
 export interface ReaderVisualPrefs {
   dayPaperTheme: WeReadDayTheme;
   nightPaperTheme: WeReadNightTheme;
@@ -463,6 +537,11 @@ export interface ReaderVisualPrefs {
   customColors: CustomThemeColors;
   desktopLayout: DesktopReaderLayout;
   mobileFlow: MobileReaderFlow;
+  pageTurnMode: PageTurnMode;
+  autoReadMode: AutoReadMode;
+  autoReadSpeed: number; // 1..20 细腻速度档位
+  autoScrollSpeed: AutoScrollSpeedKey;
+  autoPageSeconds: AutoPageSeconds;
   brightness: number;
   indent: boolean;
   useKaiFont: boolean;
@@ -486,6 +565,11 @@ export const DEFAULT_READER_VISUAL_PREFS: ReaderVisualPrefs = {
   },
   desktopLayout: 'spread',
   mobileFlow: 'paginated',
+  pageTurnMode: 'slide',
+  autoReadMode: 'sweep',
+  autoReadSpeed: DEFAULT_AUTO_READ_SPEED,
+  autoScrollSpeed: 'normal',
+  autoPageSeconds: 10,
   brightness: 100,
   indent: true,
   useKaiFont: false,
@@ -548,6 +632,22 @@ function isMobileFlow(v: unknown): v is MobileReaderFlow {
   return v === 'paginated' || v === 'scrolled';
 }
 
+function isPageTurnMode(v: unknown): v is PageTurnMode {
+  return v === 'slide' || v === 'cover' || v === 'curl' || v === 'none';
+}
+
+function isAutoReadMode(v: unknown): v is AutoReadMode {
+  return v === 'sweep' || v === 'paged';
+}
+
+function isAutoScrollSpeedKey(v: unknown): v is AutoScrollSpeedKey {
+  return v === 'slow' || v === 'normal' || v === 'fast' || v === 'turbo';
+}
+
+function isAutoPageSeconds(v: unknown): v is AutoPageSeconds {
+  return v === 6 || v === 10 || v === 15 || v === 22;
+}
+
 function isHlColor(v: unknown): v is HighlightColorKey {
   return v === 'amber' || v === 'pink' || v === 'mint' || v === 'blue';
 }
@@ -592,6 +692,22 @@ export function loadReaderVisualPrefs(): ReaderVisualPrefs {
       mobileFlow: isMobileFlow(parsed.mobileFlow)
         ? parsed.mobileFlow
         : DEFAULT_READER_VISUAL_PREFS.mobileFlow,
+      pageTurnMode: isPageTurnMode(parsed.pageTurnMode)
+        ? parsed.pageTurnMode
+        : DEFAULT_READER_VISUAL_PREFS.pageTurnMode,
+      autoReadMode: isAutoReadMode(parsed.autoReadMode)
+        ? parsed.autoReadMode
+        : DEFAULT_READER_VISUAL_PREFS.autoReadMode,
+      autoReadSpeed:
+        typeof parsed.autoReadSpeed === 'number' && Number.isFinite(parsed.autoReadSpeed)
+          ? clampAutoReadSpeed(parsed.autoReadSpeed)
+          : DEFAULT_READER_VISUAL_PREFS.autoReadSpeed,
+      autoScrollSpeed: isAutoScrollSpeedKey(parsed.autoScrollSpeed)
+        ? parsed.autoScrollSpeed
+        : DEFAULT_READER_VISUAL_PREFS.autoScrollSpeed,
+      autoPageSeconds: isAutoPageSeconds(parsed.autoPageSeconds)
+        ? parsed.autoPageSeconds
+        : DEFAULT_READER_VISUAL_PREFS.autoPageSeconds,
       brightness:
         typeof parsed.brightness === 'number' && Number.isFinite(parsed.brightness)
           ? Math.max(45, Math.min(100, Math.round(parsed.brightness)))

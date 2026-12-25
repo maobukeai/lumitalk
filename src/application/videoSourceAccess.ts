@@ -80,6 +80,10 @@ export function isCuratedChineseAnimationSource(source: SavedVideoSource): boole
   return source.mediaKind === 'video' && (categoryId === 'video_cn_animation' || categoryId === 'video_jp_animation');
 }
 
+export function supportsVideoCatalogSortModes(catalogUrl: string | null | undefined): boolean {
+  return Boolean(catalogUrl && isFanqieOfficialManjuCatalogUrl(catalogUrl));
+}
+
 export function hasPlayableVideoItems(items: readonly MacCmsVideo[]): boolean {
   return items.some((item) => item.lines.some((line) => line.episodes.length > 0));
 }
@@ -107,6 +111,9 @@ export function filterDramaCategories(
   const safeCategories = categories.filter(
     (cat) => !cat.adult && !UNSAFE_DRAMA_CATEGORY_RE.test(cat.label)
   );
+  if (isFanqieOfficialManjuCatalogUrl(catalogUrl)) {
+    return safeCategories;
+  }
   const directChildren = pinnedT
     ? safeCategories.filter((cat) => cat.parentId === pinnedT)
     : [];

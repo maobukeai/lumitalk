@@ -78,7 +78,12 @@ function isCompactSurface(kind: FrostedBackdropKind): boolean {
   return kind === 'pill' || kind === 'orb' || kind === 'corner';
 }
 
-function resolveDefaultIntensity(kind: FrostedBackdropKind): number {
+function resolveDefaultIntensity(kind: FrostedBackdropKind, variant?: FrostedBackdropVariant): number {
+  if (variant === 'cinema') {
+    if (isDeepSurface(kind)) return 60;
+    if (isCompactSurface(kind)) return 44;
+    return 48;
+  }
   if (isDeepSurface(kind)) return 80;
   if (isCompactSurface(kind)) return 64;
   return 72;
@@ -117,9 +122,9 @@ function resolveTintScrim(
     return 'rgba(38, 44, 52, 0.50)';
   }
   if (variant === 'cinema') {
-    if (isDeepSurface(kind)) return 'rgba(14, 19, 24, 0.56)';
-    if (isCompactSurface(kind)) return 'rgba(18, 25, 31, 0.38)';
-    return 'rgba(16, 22, 28, 0.46)';
+    if (isDeepSurface(kind)) return 'rgba(14, 20, 26, 0.50)';
+    if (isCompactSurface(kind)) return 'rgba(16, 23, 30, 0.28)';
+    return 'rgba(16, 23, 30, 0.36)';
   }
   if (isDeepSurface(kind)) return 'rgba(18, 24, 30, 0.56)';
   if (isCompactSurface(kind)) return 'rgba(18, 24, 30, 0.46)';
@@ -227,7 +232,7 @@ export function FrostedGlassBackdrop({
 
   const canBlurAndroid = Platform.OS === 'android' && Boolean(resolvedTarget);
   const canBlurNative = Platform.OS === 'ios' || canBlurAndroid;
-  const resolvedIntensity = intensity ?? resolveDefaultIntensity(kind);
+  const resolvedIntensity = intensity ?? resolveDefaultIntensity(kind, variant);
   const scrimColor = resolveTintScrim(variant, kind, canBlurNative, tintColor);
   const rimColor = resolveSpecularColor(variant);
 

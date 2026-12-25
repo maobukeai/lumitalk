@@ -1,4 +1,10 @@
 export { VideoPlayer } from './VideoPlayer';
+export {
+  VideoLoadingOverlay,
+  type VideoLoadingOverlayProps,
+  type VideoLoadingTone,
+  type VideoLoadingVariant,
+} from './VideoLoadingOverlay';
 export { VideoSuggestions } from './VideoSuggestions';
 export type { VideoFrameResolution, VideoPlayerDisplayControls, VideoPlayerProps } from './videoPlayerTypes';
 

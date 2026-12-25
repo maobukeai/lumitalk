@@ -246,6 +246,7 @@ export interface ScreenShellProps {
   fillContent?: boolean;
   safeEdges?: readonly Edge[];
   footer?: React.ReactNode;
+  footerTransparent?: boolean;
   refreshControl?: React.ReactElement<RefreshControlProps>;
   onScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
   scrollEventThrottle?: number;
@@ -261,6 +262,7 @@ export function ScreenShell({
   fillContent = false,
   safeEdges = ['top', 'left', 'right'],
   footer,
+  footerTransparent = false,
   refreshControl,
   onScroll,
   scrollEventThrottle,
@@ -341,7 +343,12 @@ export function ScreenShell({
         </View>
       )}
       {footer ? (
-        <View style={[styles.footerWrap, { backgroundColor: palette.canvas }]}>
+        <View
+          style={[
+            styles.footerWrap,
+            { backgroundColor: footerTransparent ? 'transparent' : palette.canvas },
+          ]}
+        >
           {footer}
         </View>
       ) : null}
@@ -1258,16 +1265,36 @@ function SheetModalContent({
     if (!visible || !keepHeightOnFilter) setRetainedHeight(0);
   }, [visible, keepHeightOnFilter]);
   const useNativeDriver = Platform.OS !== 'web';
+  const isWeb = Platform.OS === 'web';
+  const startOffsetY = isWide ? 32 : 128;
 
   const backdropOpacity = useRef(new Animated.Value(0)).current;
-  const panelTranslateY = useRef(new Animated.Value(360)).current;
+  const panelTranslateY = useRef(new Animated.Value(startOffsetY)).current;
+  const [webEntered, setWebEntered] = useState(() => !isWeb || reduceMotion);
 
   useEffect(() => {
+    if (isWeb) {
+      if (!visible || reduceMotion) {
+        setWebEntered(reduceMotion && visible);
+        return;
+      }
+      setWebEntered(false);
+      let rafInner = 0;
+      const rafOuter = requestAnimationFrame(() => {
+        rafInner = requestAnimationFrame(() => {
+          setWebEntered(true);
+        });
+      });
+      return () => {
+        cancelAnimationFrame(rafOuter);
+        if (rafInner) cancelAnimationFrame(rafInner);
+      };
+    }
     backdropOpacity.stopAnimation();
     panelTranslateY.stopAnimation();
     if (!visible) {
       backdropOpacity.setValue(0);
-      panelTranslateY.setValue(reduceMotion ? 0 : 360);
+      panelTranslateY.setValue(reduceMotion ? 0 : startOffsetY);
       return;
     }
     if (reduceMotion) {
@@ -1276,23 +1303,23 @@ function SheetModalContent({
       return;
     }
     backdropOpacity.setValue(0);
-    panelTranslateY.setValue(320);
+    panelTranslateY.setValue(startOffsetY);
     Animated.parallel([
       Animated.timing(backdropOpacity, {
         toValue: 1,
-        duration: 240,
+        duration: 180,
         easing: Easing.out(Easing.cubic),
         useNativeDriver,
       }),
       Animated.spring(panelTranslateY, {
         toValue: 0,
-        damping: 22,
-        stiffness: 240,
-        mass: 0.78,
+        damping: 28,
+        stiffness: 360,
+        mass: 0.72,
         useNativeDriver,
       }),
     ]).start();
-  }, [backdropOpacity, panelTranslateY, reduceMotion, useNativeDriver, visible]);
+  }, [backdropOpacity, isWeb, panelTranslateY, reduceMotion, startOffsetY, useNativeDriver, visible]);
 
   const sheetPalette = effectiveNightMode ? obsidianPalette : dawnPalette;
 
@@ -1302,14 +1329,16 @@ function SheetModalContent({
         styles.sheetBackdrop,
         effectiveNightMode && styles.sheetBackdropDark,
         isWide ? styles.sheetBackdropWide : styles.sheetBackdropNarrow,
-        !isWide && Platform.OS !== 'web' && { paddingTop: (insets?.top ?? 0) + 8 },
-        { opacity: backdropOpacity },
-        Platform.OS === 'web'
+        !isWide && !isWeb && { paddingTop: (insets?.top ?? 0) + 8 },
+        isWeb
           ? ({
-              backdropFilter: 'blur(12px) saturate(140%)',
-              WebkitBackdropFilter: 'blur(12px) saturate(140%)',
-            } as Record<string, unknown>)
-          : null,
+              opacity: webEntered ? 1 : 0,
+              willChange: 'opacity',
+              transition: reduceMotion
+                ? 'none'
+                : 'opacity 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+            } as unknown as ViewStyle)
+          : { opacity: backdropOpacity },
       ]}
       testID={testID}
     >
@@ -1328,11 +1357,15 @@ function SheetModalContent({
           isWide ? styles.sheetPanelWide : styles.sheetPanelNarrow,
           keepHeightOnFilter && { minHeight: Math.min(retainedHeight, maxPanelHeight) },
           !isWide && bottom > 12 && { paddingBottom: bottom + 12 },
-          Platform.OS === 'web' || Platform.OS === 'ios'
+          Platform.OS === 'ios'
             ? { backgroundColor: 'transparent' }
-            : effectiveNightMode
-              ? { backgroundColor: 'rgba(18, 22, 30, 0.96)' }
-              : { backgroundColor: 'rgba(252, 250, 246, 0.96)' },
+            : isWeb
+              ? effectiveNightMode
+                ? { backgroundColor: 'rgba(18, 22, 30, 0.90)' }
+                : { backgroundColor: 'rgba(252, 250, 246, 0.92)' }
+              : effectiveNightMode
+                ? { backgroundColor: 'rgba(18, 22, 30, 0.96)' }
+                : { backgroundColor: 'rgba(252, 250, 246, 0.96)' },
           {
             borderColor: effectiveNightMode
               ? sheetPalette.hairlineStrong
@@ -1347,7 +1380,19 @@ function SheetModalContent({
             : null,
           {
             maxHeight: maxPanelHeight,
-            transform: [{ translateY: panelTranslateY }],
+            ...(isWeb
+              ? ({
+                  transform: [
+                    { translateY: webEntered ? 0 : isWide ? 28 : 96 },
+                  ],
+                  willChange: 'transform',
+                  transition: reduceMotion
+                    ? 'none'
+                    : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+                } as unknown as ViewStyle)
+              : {
+                  transform: [{ translateY: panelTranslateY }],
+                }),
           },
         ]}
       >
@@ -1791,10 +1836,10 @@ const styles = StyleSheet.create({
   },
   sheetBackdrop: {
     flex: 1,
-    backgroundColor: Platform.OS === 'android' ? 'rgba(14, 20, 17, 0.42)' : 'rgba(18, 22, 19, 0.28)',
+    backgroundColor: Platform.OS === 'android' ? 'rgba(14, 20, 17, 0.42)' : 'rgba(18, 22, 19, 0.34)',
   },
   sheetBackdropDark: {
-    backgroundColor: Platform.OS === 'android' ? 'rgba(4, 6, 10, 0.70)' : 'rgba(4, 6, 10, 0.58)',
+    backgroundColor: Platform.OS === 'android' ? 'rgba(4, 6, 10, 0.70)' : 'rgba(4, 6, 10, 0.62)',
   },
   sheetSpecularRim: {
     position: 'absolute',

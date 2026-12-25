@@ -36,6 +36,8 @@ export interface VideoPlayerProps {
   skipIntroSec?: number;
   skipOutroSec?: number;
   aspectMode?: 'contain' | 'cover';
+  /** Android 12+ / iOS 退回桌面自动进入画中画 */
+  autoPipOnBackground?: boolean;
   integratedControls?: boolean;
   showToolbar?: boolean;
   hasPrevEpisode?: boolean;

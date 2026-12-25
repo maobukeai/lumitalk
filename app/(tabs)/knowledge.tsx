@@ -1,4 +1,10 @@
 import { ReadingNoteEditor } from '../../src/components/ReadingNoteEditor';
+import {
+  HIGHLIGHT_COLORS,
+  loadNoteHighlightStyles,
+  type NoteHighlightAppearance,
+} from '../../src/components/reader/readerVisualPrefs';
+import Svg, { Path } from 'react-native-svg';
 import { ReviewSchedule } from '../../src/components/ReviewSchedule';
 import { buildReviewSchedule } from '../../src/domain/knowledgeEngine';
 import { matchingEdition, selectImportSections } from '../../src/application/importSelection';
@@ -12,6 +18,54 @@ import {
   isComicBook,
   resolveComicImageUrlForWeb,
 } from '../../src/components/reader/comicManifest';
+import {
+  OnlineComicReader,
+  type OnlineComicProgressPayload,
+} from '../../src/components/reader/OnlineComicReader';
+import { ComicPosterCover } from '../../src/components/store/ComicPosterCard';
+import {
+  ShortDramaPlayerSheet,
+  VideoDetailSheet,
+  VideoPosterCover,
+  warmVideoPlaybackTarget,
+  type VideoSeriesPrefsPatch,
+  type VideoWatchProgressPayload,
+} from '../../src/components/video';
+import {
+  buildFollowedComicEntries,
+  resolveBookItemFromComicRecord,
+  type FollowedComicEntry,
+} from '../../src/application/followedComics';
+import {
+  buildFollowedMediaEntries,
+  resolveVideoItemFromFavorite,
+  type FollowedMediaEntry,
+} from '../../src/application/followedMedia';
+import {
+  buildDramaSearchCatalogUrl,
+  getVideoSourceAccess,
+} from '../../src/application/videoSourceAccess';
+import {
+  loadComicWatchHistory,
+  saveComicWatchRecord,
+  toggleComicFollow,
+  type ComicWatchRecord,
+} from '../../src/infrastructure/bookSource/comicWatchHistory';
+import {
+  loadMediaFavorites,
+  removeMediaFavorite,
+  type MediaFavoriteKind,
+  type MediaFavoriteRecord,
+} from '../../src/infrastructure/video/dramaFavorites';
+import { fetchVideoSourceCatalog } from '../../src/infrastructure/video/m3uPlaylistClient';
+import type { MacCmsVideo } from '../../src/infrastructure/video/macCmsClient';
+import {
+  loadVideoWatchHistory,
+  saveVideoWatchRecord,
+  updateVideoSeriesPrefs,
+  type VideoWatchRecord,
+} from '../../src/infrastructure/video/videoWatchHistory';
+import { getSourceDisplayName } from '../../src/content/curatedBookSources';
 import { prepareSpokenReading } from '../../src/state/prepareSpokenReading';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -39,6 +93,7 @@ import {
   Badge,
   BookCover,
   BookIcon,
+  BookRibbonMark,
   BookmarkIcon,
   CheckIcon,
   ChevronIcon,
@@ -46,10 +101,8 @@ import {
   GhostButton,
   LockIcon,
   MicIcon,
-  PaperCard,
   PlusIcon,
   PrimaryButton,
-  RefreshIcon,
   ScreenShell,
   SearchIcon,
   SecondaryButton,
@@ -58,9 +111,15 @@ import {
   useReduceMotion,
   useResponsiveLayout,
 } from '../../src/components';
-import { SCENARIOS } from '../../src/content/scenarios';
+import {
+  PracticeStudioView,
+} from '../../src/components/knowledge/PracticeStudioView';
+import {
+  SCENARIOS,
+} from '../../src/content/scenarios';
 import {
   DIMENSION_META,
+  type BookSourceBookItem,
   type Dimension,
   type KnowledgeItem,
 } from '../../src/domain/types';
@@ -85,7 +144,23 @@ const DAWN_SERIF_WEB_ATTR =
     ? ({ dataSet: { dawnSerif: '1' } } as Record<string, unknown>)
     : {};
 
-const DAWN_SHELF_CSS_ID = 'lumitalk-dawn-shelf-3b1-css';
+const DAWN_SHELF_CSS_ID = 'lumitalk-dawn-shelf-plan-a-css';
+const DAWN_NOTES_CSS_ID = 'lumitalk-dawn-notes-plan-a-css';
+
+function NoteEditGlyph({ color, size = 12.5 }: { color: string; size?: number }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M15.232 5.232l3.536 3.536M4 20h4.243a1.5 1.5 0 0 0 1.06-.44L19.485 9.379a1.8 1.8 0 0 0 0-2.546l-2.318-2.318a1.8 1.8 0 0 0-2.546 0L4.44 14.697a1.5 1.5 0 0 0-.44 1.06V20z"
+        stroke={color}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+
 function ensureWebDawnShelfCss(): void {
   if (Platform.OS !== 'web') return;
   const doc = (globalThis as { document?: Document }).document;
@@ -100,17 +175,22 @@ function ensureWebDawnShelfCss(): void {
 `;
     doc.head.appendChild(serifEl);
   }
-  if (doc.getElementById(DAWN_SHELF_CSS_ID)) return;
-  const styleEl = doc.createElement('style');
-  styleEl.id = DAWN_SHELF_CSS_ID;
-  styleEl.textContent = `
+  if (!doc.getElementById(DAWN_SHELF_CSS_ID)) {
+    const styleEl = doc.createElement('style');
+    styleEl.id = DAWN_SHELF_CSS_ID;
+    styleEl.textContent = `
 @keyframes dawn3b1DotBreath {
-  0%, 100% { transform: scale(1); opacity: 0.92; }
+  0%, 100% { transform: scale(1); opacity: 0.96; }
   50% { transform: scale(1.38); opacity: 0.45; }
+}
+@keyframes dawn3b1HeroIn {
+  0% { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.975); }
+  65% { opacity: 1; transform: translate3d(0, -1.5px, 0) scale(1.004); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 @keyframes dawn3b1HeroSheen {
   0% { transform: translateX(-140%) skewX(-18deg); opacity: 0; }
-  16% { opacity: 0.48; }
+  16% { opacity: 0.44; }
   40% { transform: translateX(220%) skewX(-18deg); opacity: 0; }
   100% { transform: translateX(220%) skewX(-18deg); opacity: 0; }
 }
@@ -120,20 +200,75 @@ function ensureWebDawnShelfCss(): void {
   72% { transform: rotate(1.35deg); }
 }
 @keyframes dawn3b1CardRise {
-  from { opacity: 0; transform: translateY(12px) scale(0.96); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  0% { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.955); }
+  70% { opacity: 1; transform: translate3d(0, -1px, 0) scale(1.005); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes dawn3b1TabSwap {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes dawn3b1PillPop {
+  0% { transform: scale(0.92); }
+  58% { transform: scale(1.055); }
+  100% { transform: scale(1); }
+}
+@keyframes dawn3b1ProgShimmer {
+  0% { background-position: -160% 0; }
+  100% { background-position: 160% 0; }
 }
 [data-dawn3b1-dot="1"] {
-  animation: dawn3b1DotBreath 2.6s ease-in-out infinite;
+  animation: dawn3b1DotBreath 2.5s ease-in-out infinite;
+}
+[data-dawn3b1-hero="1"] {
+  animation: dawn3b1HeroIn 0.42s cubic-bezier(0.22, 1.15, 0.36, 1) both;
+  transition: transform 0.28s cubic-bezier(0.22, 1.15, 0.36, 1), box-shadow 0.28s ease;
+}
+[data-dawn3b1-hero="1"]:hover {
+  transform: translateY(-2px);
 }
 [data-dawn3b1-sheen="1"] {
-  animation: dawn3b1HeroSheen 6.8s ease-in-out infinite;
+  animation: dawn3b1HeroSheen 6.6s ease-in-out infinite;
 }
 [data-dawn3b1-wiggle="1"] {
   animation: dawn3b1Wiggle 0.41s ease-in-out 1;
 }
 [data-dawn3b1-stagger="1"] {
-  animation: dawn3b1CardRise 0.42s cubic-bezier(0.22, 1.12, 0.36, 1) both;
+  animation: dawn3b1CardRise 0.42s cubic-bezier(0.22, 1.14, 0.36, 1) both;
+}
+[data-dawn3b1-tab-body="1"] {
+  animation: dawn3b1TabSwap 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+[data-dawn3b1-pill="active"] {
+  animation: dawn3b1PillPop 0.24s cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+[data-dawn3b1-prog="1"] {
+  background-image: linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.34) 50%, rgba(255,255,255,0) 100%);
+  background-size: 200% 100%;
+  animation: dawn3b1ProgShimmer 2.8s ease-in-out infinite;
+  transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-dawn3b1-cta="1"] {
+  transition: transform 0.18s cubic-bezier(0.22, 1.35, 0.36, 1), filter 0.16s ease, box-shadow 0.22s ease, background-color 0.18s ease;
+}
+[data-dawn3b1-cta="1"]:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.04);
+}
+[data-dawn3b1-cta="1"]:active {
+  transform: scale(0.955);
+}
+[data-dawn3b1-slot="1"] {
+  transition: transform 0.24s cubic-bezier(0.22, 1.28, 0.36, 1), border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.24s ease;
+}
+[data-dawn3b1-slot="1"]:hover {
+  transform: translateY(-4px);
+}
+[data-dawn3b1-slot="1"]:hover [data-dawn3b1-slot-icon="1"] {
+  transform: scale(1.14);
+}
+[data-dawn3b1-slot-icon="1"] {
+  transition: transform 0.22s cubic-bezier(0.22, 1.36, 0.36, 1);
 }
 [data-dawn3b1-book="1"] [data-dawn3b1-3d="angled"] {
   transform: perspective(380px) rotateY(-10deg) rotateX(1.2deg);
@@ -146,16 +281,235 @@ function ensureWebDawnShelfCss(): void {
   transform: scaleX(0.84);
   opacity: 0.52;
 }
+@keyframes practiceHeroSwap {
+  0% { opacity: 0.25; transform: translateY(8px) scale(0.985); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes practiceCardEnter {
+  0% { opacity: 0; transform: translateY(10px) scale(0.985); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes practiceCtaSheen {
+  0%, 72% { transform: translateX(-140%) skewX(-18deg); opacity: 0; }
+  82% { opacity: 0.44; }
+  100% { transform: translateX(220%) skewX(-18deg); opacity: 0; }
+}
+[data-practice-hero-swap="1"] {
+  animation: practiceHeroSwap 0.32s cubic-bezier(0.22, 1.18, 0.36, 1) both;
+}
+[data-practice-card-enter="1"] {
+  animation: practiceCardEnter 0.30s cubic-bezier(0.22, 1.18, 0.36, 1) both;
+}
+[data-practice-card="1"] {
+  transition: transform 0.22s cubic-bezier(0.22, 1.24, 0.36, 1), box-shadow 0.22s ease, border-color 0.22s ease;
+}
+[data-practice-card="1"]:hover {
+  transform: translateY(-2px);
+}
+[data-practice-chevron="1"] {
+  transition: transform 0.2s cubic-bezier(0.22, 1.28, 0.36, 1);
+}
+[data-practice-card="1"]:hover [data-practice-chevron="1"] {
+  transform: translateX(2.5px);
+}
+[data-practice-cta="1"] {
+  transition: transform 0.2s cubic-bezier(0.22, 1.32, 0.36, 1), box-shadow 0.2s ease, opacity 0.2s ease;
+}
+[data-practice-cta="1"]:hover {
+  transform: translateY(-1px) scale(1.015);
+}
+[data-practice-cta="1"]:active {
+  transform: scale(0.96);
+}
+[data-practice-shimmer="1"] {
+  position: relative;
+  overflow: hidden;
+}
+[data-practice-shimmer="1"]::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 44%;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.52), transparent);
+  animation: practiceCtaSheen 4.4s ease-in-out infinite;
+}
 @media (prefers-reduced-motion: reduce) {
   [data-dawn3b1-dot="1"],
+  [data-dawn3b1-hero="1"],
   [data-dawn3b1-sheen="1"],
   [data-dawn3b1-wiggle="1"],
-  [data-dawn3b1-stagger="1"] {
+  [data-dawn3b1-stagger="1"],
+  [data-dawn3b1-tab-body="1"],
+  [data-dawn3b1-pill="active"],
+  [data-dawn3b1-prog="1"],
+  [data-practice-hero-swap="1"],
+  [data-practice-card-enter="1"],
+  [data-practice-shimmer="1"]::after {
     animation: none !important;
+  }
+  [data-dawn3b1-hero="1"],
+  [data-dawn3b1-cta="1"],
+  [data-dawn3b1-slot="1"],
+  [data-dawn3b1-slot-icon="1"],
+  [data-practice-card="1"],
+  [data-practice-chevron="1"],
+  [data-practice-cta="1"] {
+    transition: none !important;
   }
 }
 `;
-  doc.head.appendChild(styleEl);
+    doc.head.appendChild(styleEl);
+  }
+  if (!doc.getElementById(DAWN_NOTES_CSS_ID)) {
+    const notesStyleEl = doc.createElement('style');
+    notesStyleEl.id = DAWN_NOTES_CSS_ID;
+    notesStyleEl.textContent = `
+@keyframes ltNotesChipSpring {
+  0% { transform: scale(0.92); }
+  58% { transform: scale(1.055); }
+  100% { transform: scale(1); }
+}
+@keyframes ltNotesViewSwap {
+  0% { opacity: 0; transform: translate3d(0, 9px, 0); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes ltNotesCardCascade {
+  0% { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.972); }
+  68% { opacity: 1; transform: translate3d(0, -1.5px, 0) scale(1.004); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes ltNotesDotGlow {
+  0%, 100% { transform: scale(1); opacity: 0.96; }
+  50% { transform: scale(1.32); opacity: 0.62; }
+}
+@keyframes ltNotesUpdatedPulse {
+  0% { transform: scale(0.985); filter: brightness(1.08); }
+  45% { transform: scale(1.014); filter: brightness(1.04); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+[data-notes-chip-btn="1"] {
+  transition: transform 0.18s cubic-bezier(0.22, 1.35, 0.36, 1), background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.22s ease, color 0.18s ease;
+}
+[data-notes-chip-btn="1"]:hover {
+  transform: translateY(-1px);
+}
+[data-notes-chip-btn="1"]:active {
+  transform: scale(0.955);
+}
+[data-notes-chip="active"] {
+  animation: ltNotesChipSpring 0.26s cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+[data-notes-view="1"] {
+  animation: ltNotesViewSwap 0.28s cubic-bezier(0.22, 1.12, 0.36, 1) both;
+}
+[data-notes-card-enter="1"] {
+  animation: ltNotesCardCascade 0.38s cubic-bezier(0.22, 1.15, 0.36, 1) both;
+}
+[data-notes-card="1"] {
+  transition: transform 0.24s cubic-bezier(0.22, 1.24, 0.36, 1), box-shadow 0.24s ease, border-color 0.22s ease;
+}
+[data-notes-card="1"]:hover {
+  transform: translateY(-2.5px);
+}
+[data-notes-card="1"]:hover [data-notes-quote-bar="1"] {
+  filter: brightness(1.16);
+  transform: scaleY(1.03);
+}
+[data-notes-quote-bar="1"] {
+  transition: transform 0.22s cubic-bezier(0.22, 1.24, 0.36, 1), filter 0.22s ease;
+}
+[data-notes-dot="1"] {
+  animation: ltNotesDotGlow 2.8s ease-in-out infinite;
+}
+[data-notes-updated="1"] {
+  animation: ltNotesUpdatedPulse 0.56s cubic-bezier(0.22, 1.28, 0.36, 1) !important;
+}
+[data-notes-jump="1"] {
+  transition: transform 0.18s cubic-bezier(0.22, 1.35, 0.36, 1), filter 0.16s ease, background-color 0.18s ease;
+}
+[data-notes-jump="1"]:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.04);
+}
+[data-notes-jump="1"]:active {
+  transform: scale(0.955);
+}
+[data-notes-arrow="1"] {
+  transition: transform 0.2s cubic-bezier(0.22, 1.32, 0.36, 1);
+}
+[data-notes-jump="1"]:hover [data-notes-arrow="1"] {
+  transform: translateX(3px);
+}
+[data-notes-edit="1"] {
+  transition: transform 0.18s cubic-bezier(0.22, 1.35, 0.36, 1), background-color 0.18s ease;
+}
+[data-notes-edit="1"]:hover {
+  transform: translateY(-1px);
+}
+[data-notes-edit="1"]:active {
+  transform: scale(0.95);
+}
+[data-notes-pencil="1"] {
+  transition: transform 0.22s cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+[data-notes-edit="1"]:hover [data-notes-pencil="1"] {
+  transform: rotate(-10deg) scale(1.1);
+}
+[data-notes-quote-press="1"] {
+  transition: transform 0.2s cubic-bezier(0.22, 1.24, 0.36, 1), filter 0.18s ease;
+}
+[data-notes-quote-press="1"]:hover {
+  filter: brightness(0.985);
+}
+[data-notes-quote-press="1"]:active {
+  transform: scale(0.988);
+}
+[data-notes-bm-row="1"] {
+  transition: background-color 0.18s ease, transform 0.18s cubic-bezier(0.22, 1.24, 0.36, 1);
+}
+[data-notes-bm-badge="1"] {
+  transition: transform 0.22s cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+[data-notes-bm-row="1"]:hover [data-notes-bm-badge="1"] {
+  transform: scale(1.08) rotate(-4deg);
+}
+[data-notes-remove="1"] {
+  transition: transform 0.16s cubic-bezier(0.22, 1.35, 0.36, 1), background-color 0.18s ease, color 0.18s ease;
+}
+[data-notes-remove="1"]:hover {
+  transform: translateY(-0.5px);
+}
+[data-notes-remove="1"]:active {
+  transform: scale(0.94);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-notes-chip="active"],
+  [data-notes-view="1"],
+  [data-notes-card-enter="1"],
+  [data-notes-dot="1"],
+  [data-notes-updated="1"] {
+    animation: none !important;
+  }
+  [data-notes-chip-btn="1"],
+  [data-notes-card="1"],
+  [data-notes-quote-bar="1"],
+  [data-notes-jump="1"],
+  [data-notes-arrow="1"],
+  [data-notes-edit="1"],
+  [data-notes-pencil="1"],
+  [data-notes-quote-press="1"],
+  [data-notes-bm-row="1"],
+  [data-notes-bm-badge="1"],
+  [data-notes-remove="1"] {
+    transition: none !important;
+  }
+}
+`;
+    doc.head.appendChild(notesStyleEl);
+  }
 }
 
 function hexToRgba(hex: string, alpha: number): string {
@@ -338,18 +692,9 @@ function Study3DBookCover({
         </View>
 
         {showRibbon ? (
-          <View
-            pointerEvents="none"
-            style={[
-              studyBookStyles.studyBookRibbon,
-              Platform.OS === 'web'
-                ? ({
-                    backgroundImage: 'linear-gradient(180deg, #F0C77E 0%, #B87B28 100%)',
-                    clipPath: 'polygon(0 0, 100% 0, 100% 100%, 50% 72%, 0 100%)',
-                  } as unknown as ViewStyle)
-                : null,
-            ]}
-          />
+          <View pointerEvents="none" style={studyBookStyles.studyBookRibbon}>
+            <BookRibbonMark width={5} height={10} />
+          </View>
         ) : null}
 
         {manageBadge ? (
@@ -653,9 +998,8 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
   const styles = useMemo(() => createStyles(activePalette, isObsidianTheme), [activePalette, isObsidianTheme]);
   const shelfColumns = width >= 1120 ? 5 : width >= 760 ? 4 : 3;
 
-  // 3B1 动效：3 段滑块指示条 + 抽屉景深缩放
+  // 3B1 动效：3 段滑块指示条
   const segIndexAnim = useRef(new Animated.Value(0)).current;
-  const surfaceDepthAnim = useRef(new Animated.Value(0)).current;
   const [segTrackWidth, setSegTrackWidth] = useState<number>(0);
 
   useEffect(() => {
@@ -668,6 +1012,17 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
   const todayDate = useAppStore((s) => s.todayDate);
 
   const bookShelf = useAppStore((s) => s.bookShelf);
+  const savedBookSources = useAppStore((s) => s.bookSources);
+  const bookSources = useMemo(
+    () =>
+      savedBookSources.map((source) => {
+        const name = getSourceDisplayName(source);
+        return name === source.name ? source : { ...source, name };
+      }),
+    [savedBookSources]
+  );
+  const bookSourceCatalogs = useAppStore((s) => s.bookSourceCatalogs);
+  const loadBookSources = useAppStore((s) => s.loadBookSources);
   const readingProgressByBook = useAppStore((s) => s.readingProgressByBook);
   const readingNotes = useAppStore((s) => s.readingNotes);
   const favoriteReplies = useAppStore((s) => s.favoriteReplies);
@@ -676,6 +1031,12 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
   const curriculumProgress = useAppStore((s) => s.curriculumProgress);
 
   const [editingNote, setEditingNote] = useState<(typeof readingNotes)[number] | null>(null);
+  const [noteHighlightStyles, setNoteHighlightStyles] = useState<
+    Record<string, NoteHighlightAppearance>
+  >(() => loadNoteHighlightStyles());
+  const [recentlyUpdatedNoteId, setRecentlyUpdatedNoteId] = useState<string | null>(null);
+  const noteUpdatedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const notesFilterAnim = useRef(new Animated.Value(1)).current;
   const toggleBookCardBookmark = useAppStore((s) => s.toggleBookCardBookmark);
   const saveBookReadingPosition = useAppStore((s) => s.saveBookReadingPosition);
   const deleteBookFromShelf = useAppStore((s) => s.deleteBookFromShelf);
@@ -712,6 +1073,31 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
   );
   const [actionMenuBook, setActionMenuBook] =
     useState<EnhancedBookShelfItem | null>(null);
+  const [comicWatchHistory, setComicWatchHistory] = useState<ComicWatchRecord[]>(() =>
+    loadComicWatchHistory()
+  );
+  const [mediaFavorites, setMediaFavorites] = useState<MediaFavoriteRecord[]>(() =>
+    loadMediaFavorites()
+  );
+  const [videoWatchHistory, setVideoWatchHistory] = useState<VideoWatchRecord[]>(() =>
+    loadVideoWatchHistory()
+  );
+  const [mediaShelfFilter, setMediaShelfFilter] = useState<'all' | MediaFavoriteKind>('all');
+  const [openingShelfMediaKey, setOpeningShelfMediaKey] = useState<string | null>(null);
+  const [shelfMediaSession, setShelfMediaSession] = useState<{
+    video: MacCmsVideo;
+    sourceId: string;
+    sourceName: string;
+    kind: MediaFavoriteKind;
+  } | null>(null);
+  const shelfMediaAbortRef = useRef<AbortController | null>(null);
+  const [onlineComicSession, setOnlineComicSession] = useState<{
+    book: BookSourceBookItem;
+    sourceId: string;
+    initialChapterIndex: number;
+    initialChapterId?: string;
+    initialPageIndex: number;
+  } | null>(null);
   const [editingCover, setEditingCover] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleteBookNotes, setDeleteBookNotes] = useState(true);
@@ -751,12 +1137,52 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
   const importJob = useRef<AbortController | null>(null);
   const reopenAfterSettings = useRef(false);
   useFocusEffect(React.useCallback(() => {
+    setComicWatchHistory(loadComicWatchHistory());
+    setMediaFavorites(loadMediaFavorites());
+    setVideoWatchHistory(loadVideoWatchHistory());
+    setNoteHighlightStyles(loadNoteHighlightStyles());
+    if (savedBookSources.length === 0) {
+      void loadBookSources();
+    }
     if (reopenAfterSettings.current) {
       reopenAfterSettings.current = false;
       setImportOpen(true);
     }
-    return () => { importJob.current?.abort(); };
-  }, []));
+    return () => {
+      importJob.current?.abort();
+      shelfMediaAbortRef.current?.abort();
+      shelfMediaAbortRef.current = null;
+    };
+  }, [savedBookSources.length, loadBookSources]));
+
+  useEffect(() => {
+    if (mainTab === 'notes') {
+      setNoteHighlightStyles(loadNoteHighlightStyles());
+    }
+  }, [mainTab, readingNotes.length]);
+
+  useEffect(() => {
+    if (reduceMotion) {
+      notesFilterAnim.setValue(1);
+      return;
+    }
+    notesFilterAnim.setValue(0);
+    Animated.timing(notesFilterAnim, {
+      toValue: 1,
+      duration: 240,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: Platform.OS !== 'web',
+    }).start();
+  }, [noteView, reduceMotion, notesFilterAnim]);
+
+  useEffect(
+    () => () => {
+      if (noteUpdatedTimerRef.current) {
+        clearTimeout(noteUpdatedTimerRef.current);
+      }
+    },
+    []
+  );
   const [localOnlyLockedByRisk, setLocalOnlyLockedByRisk] = useState(false);
   const [pickingFile, setPickingFile] = useState(false);
   const [previewing, setPreviewing] = useState(false);
@@ -816,6 +1242,211 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     [allUserBooks, hiddenBookIdSet]
   );
 
+  // 跨漫源在线追漫列表（与书城/阅读器右上角「+ 追漫」实时共用同一本机持久化记录）
+  const followedComicEntries = useMemo<FollowedComicEntry[]>(
+    () =>
+      buildFollowedComicEntries({
+        records: comicWatchHistory,
+        sources: bookSources,
+        query: shelfSearch,
+      }),
+    [comicWatchHistory, bookSources, shelfSearch]
+  );
+
+  const totalFollowedComicsCount = useMemo(
+    () => comicWatchHistory.filter((rec) => rec.followed).length,
+    [comicWatchHistory]
+  );
+
+  // 跨源在线追剧 & 影视收藏列表（与短剧播放器「追剧」、影视详情页「收藏」实时同步）
+  const followedMediaEntries = useMemo<FollowedMediaEntry[]>(
+    () =>
+      buildFollowedMediaEntries({
+        favorites: mediaFavorites,
+        watchRecords: videoWatchHistory,
+        sources: bookSources,
+        query: shelfSearch,
+      }),
+    [mediaFavorites, videoWatchHistory, bookSources, shelfSearch]
+  );
+
+  const followedDramaCount = useMemo(
+    () => followedMediaEntries.filter((e) => e.kind === 'drama').length,
+    [followedMediaEntries]
+  );
+  const followedVideoCount = useMemo(
+    () => followedMediaEntries.filter((e) => e.kind === 'video').length,
+    [followedMediaEntries]
+  );
+  const effectiveMediaShelfFilter: 'all' | MediaFavoriteKind =
+    followedDramaCount > 0 && followedVideoCount > 0 ? mediaShelfFilter : 'all';
+  const displayedFollowedMediaEntries = useMemo(
+    () =>
+      effectiveMediaShelfFilter === 'all'
+        ? followedMediaEntries
+        : followedMediaEntries.filter((e) => e.kind === effectiveMediaShelfFilter),
+    [followedMediaEntries, effectiveMediaShelfFilter]
+  );
+  const totalFollowedMediaCount = mediaFavorites.length;
+
+  const handleOpenFollowedMedia = async (entry: FollowedMediaEntry) => {
+    const isDramaItem = entry.kind === 'drama';
+    const src = bookSources.find(
+      (s) => s.id === entry.record.sourceId && s.enabled !== false
+    );
+    if (!src) {
+      showToast(
+        isDramaItem
+          ? '该短剧所属剧源已移除或停用，请先在书城重新启用后再续看。'
+          : '该影片所属片源已移除或停用，请先在书城重新启用后再续看。',
+        'warning'
+      );
+      return;
+    }
+    const existingWatch =
+      videoWatchHistory.find((rec) => rec.key === entry.key) ?? null;
+    const directVideo = resolveVideoItemFromFavorite(entry.record);
+    if (directVideo) {
+      warmVideoPlaybackTarget(directVideo, existingWatch, { isWeb: Platform.OS === 'web' });
+      setShelfMediaSession({
+        video: directVideo,
+        sourceId: src.id,
+        sourceName: src.name,
+        kind: entry.kind,
+      });
+      return;
+    }
+    if (shelfMediaAbortRef.current) return;
+    const controller = new AbortController();
+    shelfMediaAbortRef.current = controller;
+    setOpeningShelfMediaKey(entry.key);
+    try {
+      const res = await fetchVideoSourceCatalog({
+        catalogUrl: isDramaItem
+          ? buildDramaSearchCatalogUrl(src.catalogUrl)
+          : src.catalogUrl,
+        page: 1,
+        query: entry.record.title,
+        adultSource: getVideoSourceAccess(src).adult,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      const hit =
+        res.items.find((video) => video.id === entry.record.videoId) ??
+        res.items.find((video) => video.title === entry.record.title);
+      if (hit) {
+        warmVideoPlaybackTarget(hit, existingWatch, { isWeb: Platform.OS === 'web' });
+        setShelfMediaSession({
+          video: hit,
+          sourceId: src.id,
+          sourceName: src.name,
+          kind: entry.kind,
+        });
+        return;
+      }
+      showToast(
+        isDramaItem
+          ? '未能从剧源重新定位该短剧，请去书城重新选择。'
+          : '未能从片源重新定位该影片，请去书城重新选择。',
+        'warning'
+      );
+    } catch {
+      if (!controller.signal.aborted) {
+        showToast('片源连接失败，请稍后重试。', 'error');
+      }
+    } finally {
+      if (shelfMediaAbortRef.current === controller) {
+        shelfMediaAbortRef.current = null;
+        setOpeningShelfMediaKey(null);
+      }
+    }
+  };
+
+  const handleRemoveFollowedMedia = (entry: FollowedMediaEntry) => {
+    removeMediaFavorite(entry.record.sourceId, entry.record.videoId);
+    setMediaFavorites(loadMediaFavorites());
+    showToast(
+      entry.kind === 'drama'
+        ? `已取消追剧《${entry.record.title}》`
+        : `已取消收藏《${entry.record.title}》`,
+      'info'
+    );
+  };
+
+  const handleSaveShelfVideoProgress = (payload: VideoWatchProgressPayload) => {
+    saveVideoWatchRecord(payload);
+    setVideoWatchHistory(loadVideoWatchHistory());
+  };
+
+  const handleUpdateShelfVideoSeriesPrefs = (prefs: VideoSeriesPrefsPatch) => {
+    if (!shelfMediaSession) return;
+    updateVideoSeriesPrefs(shelfMediaSession.sourceId, shelfMediaSession.video.id, prefs, {
+      title: shelfMediaSession.video.title,
+      posterUrl: shelfMediaSession.video.posterUrl,
+      rating: shelfMediaSession.video.rating,
+    });
+    setVideoWatchHistory(loadVideoWatchHistory());
+  };
+
+  const handleOpenFollowedComic = (entry: FollowedComicEntry) => {
+    const comicSrc = bookSources.find(
+      (s) => s.id === entry.record.sourceId && s.enabled !== false
+    );
+    if (!comicSrc) {
+      showToast('该漫画所属漫源已移除或停用，请先在书城重新启用后再续看。', 'warning');
+      return;
+    }
+    const catalog = bookSourceCatalogs[entry.record.sourceId]?.catalog ?? null;
+    const book = resolveBookItemFromComicRecord(entry.record, catalog);
+    setOnlineComicSession({
+      book,
+      sourceId: entry.record.sourceId,
+      initialChapterIndex: entry.record.chapterIndex,
+      initialChapterId: entry.record.chapterId || undefined,
+      initialPageIndex: entry.record.pageIndex,
+    });
+  };
+
+  const handleToggleFollowedComic = (entry: FollowedComicEntry) => {
+    const updated = toggleComicFollow({
+      sourceId: entry.record.sourceId,
+      bookId: entry.record.bookId,
+      title: entry.record.title,
+      author: entry.record.author,
+      coverUrl: entry.record.coverUrl,
+      protocol: entry.record.protocol,
+      comicReadingHint: entry.record.comicReadingHint,
+      downloadUrl: entry.record.downloadUrl,
+    });
+    setComicWatchHistory(loadComicWatchHistory());
+    showToast(
+      updated.followed ? `已追漫《${entry.record.title}》` : `已取消追漫《${entry.record.title}》`,
+      'info'
+    );
+  };
+
+  const handleSaveOnlineComicProgress = (payload: OnlineComicProgressPayload) => {
+    if (!onlineComicSession) return;
+    const { book, sourceId } = onlineComicSession;
+    const catalog = bookSourceCatalogs[sourceId]?.catalog ?? null;
+    saveComicWatchRecord({
+      sourceId,
+      bookId: book.id,
+      title: book.title,
+      author: book.author,
+      coverUrl: book.coverUrl ?? null,
+      chapterId: payload.chapterId,
+      chapterTitle: payload.chapterTitle,
+      chapterIndex: payload.chapterIndex,
+      pageIndex: payload.pageIndex,
+      totalPages: payload.totalPages,
+      protocol: catalog?.protocol,
+      comicReadingHint: book.comicReadingHint,
+      downloadUrl: book.downloadUrl,
+    });
+    setComicWatchHistory(loadComicWatchHistory());
+  };
+
   // 1. 我的书架：仅展示用户真实下载/导入且未移出的图书，支持最近阅读 / 阅读进度 / 书名排序
   const userBooks = useMemo(() => {
     const list = allUserBooks.filter((b) => !hiddenBookIdSet.has(b.id));
@@ -867,12 +1498,33 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
 
   const shelfLedgeBooks = useMemo(() => {
     if (!activeHeroBook) return userBooks;
+    if (userBooks.length === 1) return userBooks;
     return userBooks.filter((b) => b.id !== activeHeroBook.id);
   }, [userBooks, activeHeroBook]);
 
-  const shelfBookRows = useMemo(
-    () => chunkIntoRows(shelfLedgeBooks, shelfColumns),
-    [shelfLedgeBooks, shelfColumns]
+  type ShelfLedgeSlot =
+    | { kind: 'book'; book: EnhancedBookShelfItem }
+    | { kind: 'store_slot' }
+    | { kind: 'import_slot' };
+
+  const shelfLedgeSlots = useMemo<ShelfLedgeSlot[]>(() => {
+    const items: ShelfLedgeSlot[] = shelfLedgeBooks.map((book) => ({
+      kind: 'book',
+      book,
+    }));
+    if (shelfManageMode || shelfSearch.trim().length > 0 || userBooks.length === 0) {
+      return items;
+    }
+    items.push({ kind: 'store_slot' });
+    if (userBooks.length === 1) {
+      items.push({ kind: 'import_slot' });
+    }
+    return items;
+  }, [shelfLedgeBooks, shelfManageMode, shelfSearch, userBooks.length]);
+
+  const shelfSlotRows = useMemo(
+    () => chunkIntoRows(shelfLedgeSlots, shelfColumns),
+    [shelfLedgeSlots, shelfColumns]
   );
 
   const selectedManageBookIdSet = useMemo(
@@ -888,7 +1540,6 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
   const allVisibleBooksSelected =
     userBooks.length > 0 && selectedManageBooks.length === userBooks.length;
 
-  const isAnySheetOpen = actionMenuBook !== null || importOpen || batchDeleteOpen;
   const mainTabIndex = mainTab === 'shelf' ? 0 : mainTab === 'notes' ? 1 : 2;
 
   useEffect(() => {
@@ -906,21 +1557,6 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     anim.start();
     return () => anim.stop();
   }, [mainTabIndex, reduceMotion, segIndexAnim]);
-
-  useEffect(() => {
-    if (reduceMotion) {
-      surfaceDepthAnim.setValue(isAnySheetOpen ? 1 : 0);
-      return;
-    }
-    const anim = Animated.timing(surfaceDepthAnim, {
-      toValue: isAnySheetOpen ? 1 : 0,
-      duration: 380,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: Platform.OS !== 'web',
-    });
-    anim.start();
-    return () => anim.stop();
-  }, [isAnySheetOpen, reduceMotion, surfaceDepthAnim]);
 
   const quizCandidateCards = useMemo(() => {
     const seen = new Set<string>();
@@ -1511,11 +2147,375 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
       localOnlyLockedByRisk
   );
 
-  const isCompletelyEmptyShelf = allUserBooks.length === 0;
+  const isCompletelyEmptyShelf =
+    allUserBooks.length === 0 &&
+    totalFollowedComicsCount === 0 &&
+    totalFollowedMediaCount === 0;
 
   // ---------------------------------------------------------------------------
   // 渲染 3 个主分段视图
   // ---------------------------------------------------------------------------
+
+  const renderFollowedComicsSection = () => {
+    if (followedComicEntries.length === 0) return null;
+    const isSingleFollowed = followedComicEntries.length === 1;
+    const renderCard = (entry: FollowedComicEntry) => (
+      <View
+        key={entry.key}
+        testID={`shelf-followed-comic-${entry.record.bookId}`}
+        style={[
+          styles.followedComicCard,
+          isSingleFollowed && styles.followedComicCardFull,
+        ]}
+      >
+        <View style={styles.followedComicCardMain}>
+          <Pressable
+            onPress={() => handleOpenFollowedComic(entry)}
+            accessibilityRole="button"
+            accessibilityLabel={`${entry.actionLabel}《${entry.record.title}》，${entry.progressLabel}`}
+            style={({ pressed }) => [
+              styles.followedComicCoverHit,
+              pressed && styles.tactilePressed,
+            ]}
+          >
+            <ComicPosterCover
+              width={isSingleFollowed ? 60 : 54}
+              height={isSingleFollowed ? 80 : 72}
+              coverUri={entry.record.coverUrl}
+              title={entry.record.title}
+              readingHint={entry.record.comicReadingHint}
+              borderRadius={9}
+              compact
+            />
+          </Pressable>
+
+          <View style={styles.followedComicCopy}>
+            <Pressable
+              onPress={() => handleOpenFollowedComic(entry)}
+              accessibilityRole="button"
+              accessibilityLabel={`${entry.actionLabel}《${entry.record.title}》`}
+              style={({ pressed }) => [
+                styles.followedComicTextHit,
+                pressed && styles.tactilePressed,
+              ]}
+            >
+              <Text style={styles.followedComicBookTitle} numberOfLines={1}>
+                {entry.record.title}
+              </Text>
+              <Text style={styles.followedComicSource} numberOfLines={1}>
+                {entry.sourceName}
+                {!entry.sourceAvailable ? ' · 已停用' : ''}
+              </Text>
+              <Text style={styles.followedComicProgress} numberOfLines={1}>
+                {entry.progressLabel}
+              </Text>
+            </Pressable>
+
+            <View style={styles.followedComicFooterRow}>
+              <Pressable
+                onPress={() => handleOpenFollowedComic(entry)}
+                hitSlop={resolveTouchHitSlop(28)}
+                accessibilityRole="button"
+                accessibilityLabel={`${entry.actionLabel}《${entry.record.title}》`}
+                style={({ pressed }) => [
+                  styles.followedComicActionPill,
+                  pressed && styles.tactilePressed,
+                ]}
+              >
+                <Text style={[styles.followedComicActionText, WEB_NOWRAP_STYLE]}>
+                  {entry.actionLabel}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => handleToggleFollowedComic(entry)}
+                hitSlop={resolveTouchHitSlop(28)}
+                accessibilityRole="button"
+                accessibilityLabel={`取消追漫《${entry.record.title}》`}
+                style={({ pressed }) => [
+                  styles.followedComicRemoveBtn,
+                  pressed && styles.tactilePressed,
+                ]}
+              >
+                <Text style={[styles.followedComicRemoveText, WEB_NOWRAP_STYLE]}>
+                  移除
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </View>
+    );
+
+    return (
+      <View style={styles.followedComicSection} testID="shelf-followed-comics-section">
+        <View style={styles.followedComicHeader}>
+          <View style={styles.followedComicTitleRow}>
+            <View style={styles.followedComicDot} />
+            <Text {...DAWN_SERIF_WEB_ATTR} style={styles.followedComicTitle}>
+              在线追漫
+            </Text>
+            <View style={styles.followedComicCountPill}>
+              <Text style={styles.followedComicCountText}>
+                {followedComicEntries.length} 部
+              </Text>
+            </View>
+          </View>
+          <Pressable
+            onPress={() => router.navigate('/(tabs)/store' as Href)}
+            hitSlop={resolveTouchHitSlop(32)}
+            accessibilityRole="button"
+            accessibilityLabel="去书城发现更多漫画"
+            style={({ pressed }) => [
+              styles.followedComicMoreBtn,
+              pressed && styles.tactilePressed,
+            ]}
+          >
+            <Text style={[styles.followedComicMoreText, WEB_NOWRAP_STYLE]}>
+              找漫
+            </Text>
+            <ChevronIcon size={10.5} color={activePalette.pine} />
+          </Pressable>
+        </View>
+
+        {isSingleFollowed ? (
+          renderCard(followedComicEntries[0]!)
+        ) : (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.followedComicRow}
+          >
+            {followedComicEntries.map(renderCard)}
+          </ScrollView>
+        )}
+      </View>
+    );
+  };
+
+  const renderFollowedMediaSection = () => {
+    if (followedMediaEntries.length === 0) return null;
+    const isSingle = displayedFollowedMediaEntries.length === 1;
+    const showFilterPills = followedDramaCount > 0 && followedVideoCount > 0;
+    const renderCard = (entry: FollowedMediaEntry) => {
+      const isDramaItem = entry.kind === 'drama';
+      const isBusy = openingShelfMediaKey === entry.key;
+      return (
+        <View
+          key={entry.key}
+          testID={`shelf-followed-media-${entry.record.videoId}`}
+          style={[
+            styles.followedComicCard,
+            isWide && !isSingle && styles.followedComicCardWide,
+            isSingle && styles.followedComicCardFull,
+          ]}
+        >
+          <View style={styles.followedComicCardMain}>
+            <Pressable
+              onPress={() => void handleOpenFollowedMedia(entry)}
+              disabled={isBusy}
+              accessibilityRole="button"
+              accessibilityLabel={`${entry.actionLabel}《${entry.record.title}》，${entry.progressLabel}`}
+              style={({ pressed }) => [
+                styles.followedComicCoverHit,
+                pressed && styles.tactilePressed,
+              ]}
+            >
+              <VideoPosterCover
+                width={isSingle ? 60 : 54}
+                height={isSingle ? 80 : 72}
+                title={entry.record.title}
+                posterUrl={entry.record.posterUrl}
+                rating={entry.record.rating}
+                borderRadius={9}
+                compact
+              />
+            </Pressable>
+
+            <View style={styles.followedComicCopy}>
+              <Pressable
+                onPress={() => void handleOpenFollowedMedia(entry)}
+                disabled={isBusy}
+                accessibilityRole="button"
+                accessibilityLabel={`${entry.actionLabel}《${entry.record.title}》`}
+                style={({ pressed }) => [
+                  styles.followedComicTextHit,
+                  pressed && styles.tactilePressed,
+                ]}
+              >
+                <View style={styles.followedMediaTitleRow}>
+                  <View
+                    style={[
+                      styles.followedMediaKindPill,
+                      isDramaItem
+                        ? styles.followedMediaKindDrama
+                        : styles.followedMediaKindVideo,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.followedMediaKindText,
+                        isDramaItem
+                          ? styles.followedMediaKindTextDrama
+                          : styles.followedMediaKindTextVideo,
+                      ]}
+                    >
+                      {entry.kindLabel}
+                    </Text>
+                  </View>
+                  <Text style={styles.followedComicBookTitle} numberOfLines={1}>
+                    {entry.record.title}
+                  </Text>
+                </View>
+                <Text
+                  style={[
+                    styles.followedComicSource,
+                    isDramaItem && styles.followedMediaSourceDrama,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {entry.sourceName}
+                  {!entry.sourceAvailable ? ' · 已停用' : ''}
+                </Text>
+                <Text style={styles.followedComicProgress} numberOfLines={1}>
+                  {entry.progressLabel}
+                </Text>
+              </Pressable>
+
+              <View style={styles.followedComicFooterRow}>
+                <Pressable
+                  onPress={() => void handleOpenFollowedMedia(entry)}
+                  disabled={isBusy}
+                  hitSlop={resolveTouchHitSlop(28)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${entry.actionLabel}《${entry.record.title}》`}
+                  style={({ pressed }) => [
+                    styles.followedComicActionPill,
+                    isDramaItem && styles.followedMediaActionDrama,
+                    pressed && styles.tactilePressed,
+                  ]}
+                >
+                  {isBusy ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text
+                      style={[
+                        styles.followedComicActionText,
+                        isDramaItem && { color: '#FFFFFF' },
+                        WEB_NOWRAP_STYLE,
+                      ]}
+                    >
+                      {entry.actionLabel}
+                    </Text>
+                  )}
+                </Pressable>
+                <Pressable
+                  onPress={() => handleRemoveFollowedMedia(entry)}
+                  hitSlop={resolveTouchHitSlop(28)}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    isDramaItem
+                      ? `取消追剧《${entry.record.title}》`
+                      : `取消收藏《${entry.record.title}》`
+                  }
+                  style={({ pressed }) => [
+                    styles.followedComicRemoveBtn,
+                    pressed && styles.tactilePressed,
+                  ]}
+                >
+                  <Text style={[styles.followedComicRemoveText, WEB_NOWRAP_STYLE]}>
+                    移除
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        </View>
+      );
+    };
+
+    return (
+      <View style={styles.followedComicSection} testID="shelf-followed-media-section">
+        <View style={styles.followedComicHeader}>
+          <View style={styles.followedComicTitleRow}>
+            <View style={styles.followedMediaDot} />
+            <Text {...DAWN_SERIF_WEB_ATTR} style={styles.followedComicTitle}>
+              追剧与收藏
+            </Text>
+            <View style={styles.followedMediaCountPill}>
+              <Text style={styles.followedMediaCountText}>
+                {followedMediaEntries.length} 部
+              </Text>
+            </View>
+          </View>
+          <Pressable
+            onPress={() => router.navigate('/(tabs)/store' as Href)}
+            hitSlop={resolveTouchHitSlop(32)}
+            accessibilityRole="button"
+            accessibilityLabel="去书城发现更多影视与短剧"
+            style={({ pressed }) => [
+              styles.followedMediaMoreBtn,
+              pressed && styles.tactilePressed,
+            ]}
+          >
+            <Text style={[styles.followedMediaMoreText, WEB_NOWRAP_STYLE]}>
+              找片
+            </Text>
+            <ChevronIcon size={10.5} color={isObsidianTheme ? '#FFB299' : '#C9471E'} />
+          </Pressable>
+        </View>
+
+        {showFilterPills ? (
+          <View style={styles.followedMediaFilterRow}>
+            {(
+              [
+                { id: 'all', label: `全部 (${followedMediaEntries.length})` },
+                { id: 'drama', label: `短剧 (${followedDramaCount})` },
+                { id: 'video', label: `影视 (${followedVideoCount})` },
+              ] as const
+            ).map((tab) => {
+              const active = effectiveMediaShelfFilter === tab.id;
+              return (
+                <Pressable
+                  key={tab.id}
+                  testID={`shelf-media-filter-${tab.id}`}
+                  onPress={() => setMediaShelfFilter(tab.id)}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                  style={({ pressed }) => [
+                    styles.followedMediaFilterPill,
+                    active && styles.followedMediaFilterPillActive,
+                    pressed && styles.tactilePressed,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.followedMediaFilterText,
+                      active && styles.followedMediaFilterTextActive,
+                      WEB_NOWRAP_STYLE,
+                    ]}
+                  >
+                    {tab.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
+
+        {isSingle ? (
+          renderCard(displayedFollowedMediaEntries[0]!)
+        ) : (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.followedComicRow}
+          >
+            {displayedFollowedMediaEntries.map(renderCard)}
+          </ScrollView>
+        )}
+      </View>
+    );
+  };
 
   const renderShelfTab = () => {
     const heroTarget = activeHeroBook
@@ -1532,11 +2532,23 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     if (isCompletelyEmptyShelf && !shelfSearch.trim()) return start;
     return (
       <View style={styles.sectionStack}>
-        {/* 3B1 正在精读主卡（左 3D 书封 + 右标题/进度条/继续阅读 & 开口练双钮，与下方搁板零重复） */}
+        {/* 跨源在线追漫分区：点击阅读器或详情页「+ 追漫」后实时直达此处，零下载一键续看 */}
+        {renderFollowedComicsSection()}
+
+        {/* 跨源追剧与影视收藏分区：短剧「追剧」与影视「收藏」统一归档至此，一键续播 */}
+        {renderFollowedMediaSection()}
+
+        {/* 方案 A · 清透冰玻「正在精读」主卡（左 3D 书封 + 右标题/柔光进度条 + 松绿主读 / 柔暖轻练双钮） */}
         {activeHeroBook && heroTarget ? (
           <View
+            testID="shelf-hero-card"
             {...(Platform.OS === 'web'
-              ? ({ dataSet: { dawn3b1Book: '1', cardLift: '1' } } as Record<string, unknown>)
+              ? ({
+                  dataSet: {
+                    dawn3b1Book: '1',
+                    ...(reduceMotion ? {} : { dawn3b1Hero: '1' }),
+                  },
+                } as Record<string, unknown>)
               : {})}
             style={styles.heroReadingCard}
           >
@@ -1546,7 +2558,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                 style={[
                   StyleSheet.absoluteFill,
                   {
-                    backgroundImage: `radial-gradient(circle at 14% 20%, ${hexToRgba(activeHeroBook.coverColor, 0.13)}, transparent 66%)`,
+                    backgroundImage: `radial-gradient(circle at 14% 20%, ${hexToRgba(activeHeroBook.coverColor, isObsidianTheme ? 0.16 : 0.11)}, transparent 64%)`,
                   } as unknown as ViewStyle,
                 ]}
               />
@@ -1574,8 +2586,8 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                 ]}
               >
                 <Study3DBookCover
-                  width={isWide ? 126 : isCompact ? 72 : 91}
-                  height={isWide ? 178 : isCompact ? 101 : 128}
+                  width={isWide ? 116 : isCompact ? 74 : 86}
+                  height={isWide ? 162 : isCompact ? 104 : 120}
                   coverUri={activeHeroBook.coverUri}
                   coverColor={activeHeroBook.coverColor}
                   coverAccent={activeHeroBook.coverAccent}
@@ -1599,10 +2611,19 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                       {...(Platform.OS === 'web'
                         ? ({ dataSet: { dawn3b1Dot: '1' } } as Record<string, unknown>)
                         : {})}
-                      style={styles.heroBreathDot}
+                      style={[
+                        styles.heroBreathDot,
+                        Platform.OS === 'web'
+                          ? ({
+                              boxShadow: isObsidianTheme
+                                ? '0 0 8px rgba(53,211,148,0.62)'
+                                : '0 0 8px rgba(25,94,71,0.44)',
+                            } as unknown as ViewStyle)
+                          : null,
+                      ]}
                     />
                     <Text style={styles.heroLiveKickerText}>
-                      {readingProgressByBook[activeHeroBook.id] ? '最近阅读' : '从这里开始'}
+                      {readingProgressByBook[activeHeroBook.id] ? '正在精读' : '从这里开始'}
                     </Text>
                   </View>
                   <Text style={styles.heroPctText}>
@@ -1629,13 +2650,16 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
 
                 <View style={styles.heroProgressTrack}>
                   <View
+                    {...(Platform.OS === 'web' && !reduceMotion
+                      ? ({ dataSet: { dawn3b1Prog: '1' } } as Record<string, unknown>)
+                      : {})}
                     style={[
                       styles.progressFillGreen,
                       {
                         width: `${
                           activeHeroBook.readProgressPercent > 0
                             ? Math.max(
-                                6,
+                                8,
                                 Math.min(100, activeHeroBook.readProgressPercent)
                               )
                             : 0
@@ -1647,11 +2671,15 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
 
                 <View style={styles.heroActionsRow}>
                   <Pressable
+                    testID="shelf-hero-read-btn"
                     onPress={() =>
                       openBookAtCard(activeHeroBook.id, heroTarget.cardId)
                     }
                     accessibilityRole="button"
                     accessibilityLabel={`继续阅读《${activeHeroBook.title}》`}
+                    {...(Platform.OS === 'web'
+                      ? ({ dataSet: { dawn3b1Cta: '1' } } as Record<string, unknown>)
+                      : {})}
                     style={({ pressed }) => [
                       styles.heroReadBtn,
                       pressed && styles.tactilePressed,
@@ -1663,17 +2691,21 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                   </Pressable>
 
                   <Pressable
+                    testID="shelf-hero-speak-btn"
                     onPress={() =>
                       void handleOpenVoicePracticeForBook(activeHeroBook)
                     }
                     accessibilityRole="button"
                     accessibilityLabel={`用《${activeHeroBook.title}》开口练`}
+                    {...(Platform.OS === 'web'
+                      ? ({ dataSet: { dawn3b1Cta: '1' } } as Record<string, unknown>)
+                      : {})}
                     style={({ pressed }) => [
                       styles.heroSpeakBtn,
                       pressed && styles.tactilePressed,
                     ]}
                   >
-                    <MicIcon size={10} color="#FFFFFF" />
+                    <MicIcon size={12.5} color={isObsidianTheme ? '#F4C078' : '#B44F22'} />
                     <Text style={[styles.heroSpeakBtnText, WEB_NOWRAP_STYLE]}>
                       开口练
                     </Text>
@@ -1684,8 +2716,8 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
           </View>
         ) : null}
 
-        {/* 空书架时隐藏排序条；有书时展示「最近 / 进度 / 书名」+「去书城 ›」轻条 */}
-        {!isCompletelyEmptyShelf ? (
+        {/* 空书架时隐藏排序条；有本地图书时展示「最近 / 进度 / 书名」+「去书城 ›」轻条 */}
+        {allUserBooks.length > 0 ? (
           <View style={styles.shelfToolbarRow}>
             <ScrollView
               horizontal
@@ -1702,6 +2734,14 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                     accessibilityRole="button"
                     accessibilityState={{ selected: active }}
                     accessibilityLabel={`按${opt.label}排序`}
+                    {...(Platform.OS === 'web'
+                      ? ({
+                          dataSet: {
+                            dawn3b1Cta: '1',
+                            ...(active ? { dawn3b1Pill: 'active' } : {}),
+                          },
+                        } as Record<string, unknown>)
+                      : {})}
                     style={({ pressed }) => [
                       styles.sortPill,
                       active && styles.sortPillActive,
@@ -1726,6 +2766,9 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
               onPress={() => router.navigate('/(tabs)/store' as Href)}
               accessibilityRole="button"
               accessibilityLabel="去书城挑书"
+              {...(Platform.OS === 'web'
+                ? ({ dataSet: { dawn3b1Cta: '1' } } as Record<string, unknown>)
+                : {})}
               style={({ pressed }) => [
                 styles.goStoreCompactBtn,
                 pressed && styles.tactilePressed,
@@ -1734,7 +2777,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
               <Text style={[styles.goStoreCompactText, WEB_NOWRAP_STYLE]}>
                 去书城
               </Text>
-              <ChevronIcon size={10.5} color={activePalette.pine} />
+              <ChevronIcon size={11} color={activePalette.pine} />
             </Pressable>
           </View>
         ) : null}
@@ -1874,6 +2917,9 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
         ) : null}
 
         {userBooks.length === 0 ? (
+          followedComicEntries.length > 0 && !shelfSearch.trim() && hiddenUserBooksCount === 0 ? (
+            start
+          ) : (
           <View style={styles.emptyCard}>
             <View style={styles.emptyIconBox}>
               <BookIcon size={24} color={activePalette.pine} />
@@ -1931,22 +2977,97 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
               )}
             </View>
           </View>
-        ) : shelfLedgeBooks.length === 0 ? (
+          )
+        ) : shelfSlotRows.length === 0 ? (
           start
         ) : (
-          <View style={styles.shelfLedgeStack}>
-            {shelfBookRows.map((row, rowIdx) => (
+          <View style={styles.shelfLedgeStack} testID="shelf-ledge-grid">
+            {shelfSlotRows.map((row, rowIdx) => (
               <View key={`shelf-row-${rowIdx}`} style={styles.shelfLedgeGroup}>
-                {/* 3D 精装立体书立于柔纸细檐搁板之上 */}
+                {/* 方案 A · 3D 精装立体书 + 虚线「+ 挑本新书 / 导入书籍」卡位立于柔纸细檐搁板之上 */}
                 <View style={styles.shelfLedgeBooksRow}>
-                  {row.map((book, colIdx) => {
+                  {row.map((slot, colIdx) => {
+                    const itemIndex = rowIdx * shelfColumns + colIdx;
+
+                    if (slot.kind === 'store_slot' || slot.kind === 'import_slot') {
+                      const isStoreSlot = slot.kind === 'store_slot';
+                      return (
+                        <Pressable
+                          key={`slot-${slot.kind}`}
+                          testID={isStoreSlot ? 'shelf-add-store-slot' : 'shelf-add-import-slot'}
+                          onPress={
+                            isStoreSlot
+                              ? () => router.navigate('/(tabs)/store' as Href)
+                              : handleOpenImportModal
+                          }
+                          accessibilityRole="button"
+                          accessibilityLabel={
+                            isStoreSlot ? '去书城挑本新书' : '导入本地电子书'
+                          }
+                          {...(Platform.OS === 'web'
+                            ? ({
+                                dataSet: {
+                                  dawn3b1Slot: '1',
+                                  ...(reduceMotion ? {} : { dawn3b1Stagger: '1' }),
+                                },
+                              } as Record<string, unknown>)
+                            : {})}
+                          style={({ pressed }) => [
+                            styles.shelfLedgeBookCell,
+                            Platform.OS === 'web' && !reduceMotion
+                              ? ({
+                                  animationDelay: `${Math.min(itemIndex, 8) * 42}ms`,
+                                } as unknown as ViewStyle)
+                              : null,
+                            pressed && styles.tactilePressed,
+                          ]}
+                        >
+                          <View
+                            style={[
+                              styles.shelfAddBookCard,
+                              isStoreSlot
+                                ? styles.shelfAddBookCardStore
+                                : styles.shelfAddBookCardImport,
+                            ]}
+                          >
+                            <View
+                              {...(Platform.OS === 'web'
+                                ? ({ dataSet: { dawn3b1SlotIcon: '1' } } as Record<string, unknown>)
+                                : {})}
+                              style={[
+                                styles.shelfAddIconBadge,
+                                isStoreSlot
+                                  ? styles.shelfAddIconBadgeStore
+                                  : styles.shelfAddIconBadgeImport,
+                              ]}
+                            >
+                              {isStoreSlot ? (
+                                <PlusIcon size={15} color={activePalette.pine} />
+                              ) : (
+                                <BookIcon size={14} color={activePalette.muted} />
+                              )}
+                            </View>
+                            <Text
+                              style={[
+                                styles.shelfAddBookCaption,
+                                { color: isStoreSlot ? activePalette.pine : activePalette.muted },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {isStoreSlot ? '挑本新书' : '导入书籍'}
+                            </Text>
+                          </View>
+                        </Pressable>
+                      );
+                    }
+
+                    const book = slot.book;
                     const { cardId: targetCardId } = resolveBookTargetCard(book);
                     const originMeta = getShelfBookOriginMeta(book);
                     const showPrivacyLock =
                       originMeta.kind !== 'booksource' &&
                       originMeta.kind !== 'builtin' &&
                       book.privacyScope !== 'public';
-                    const itemIndex = rowIdx * shelfColumns + colIdx;
                     const webCardAttrs =
                       Platform.OS === 'web'
                         ? ({
@@ -1992,7 +3113,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                           !shelfManageMode &&
                           !reduceMotion
                             ? ({
-                                animationDelay: `${Math.min(itemIndex, 8) * 38}ms`,
+                                animationDelay: `${Math.min(itemIndex, 8) * 42}ms`,
                               } as unknown as ViewStyle)
                             : null,
                           Platform.OS === 'web' &&
@@ -2006,8 +3127,8 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                         ]}
                       >
                         <Study3DBookCover
-                          width={68}
-                          height={92}
+                          width={74}
+                          height={102}
                           coverUri={book.coverUri}
                           coverColor={book.coverColor}
                           coverAccent={book.coverAccent}
@@ -2037,25 +3158,51 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                     : null}
                 </View>
 
-                {/* 3B1 柔纸细檐搁板（强化 6px 渐隐立体投影） */}
+                {/* 方案 A · 日夜自适应柔光搁板 */}
                 <View
                   pointerEvents="none"
                   style={[
                     styles.paperLedgeBar,
                     Platform.OS === 'web'
                       ? ({
-                          backgroundImage:
-                            'linear-gradient(180deg, rgba(235,227,214,0.96) 0%, rgba(212,200,180,0.68) 56%, rgba(232,224,210,0.16) 100%)',
-                          boxShadow:
-                            '0 6px 14px rgba(72,58,42,0.16), inset 0 1px 0 rgba(255,255,255,0.85)',
+                          backgroundImage: isObsidianTheme
+                            ? 'linear-gradient(180deg, rgba(255,255,255,0.10) 0%, rgba(255,255,255,0.03) 65%, transparent 100%)'
+                            : 'linear-gradient(180deg, rgba(226,216,198,0.92) 0%, rgba(204,191,170,0.58) 58%, rgba(232,224,210,0.12) 100%)',
+                          boxShadow: isObsidianTheme
+                            ? '0 5px 12px rgba(0,0,0,0.38), inset 0 1px 0 rgba(255,255,255,0.10)'
+                            : '0 5px 12px rgba(68,54,36,0.12), inset 0 1px 0 rgba(255,255,255,0.88)',
                         } as unknown as ViewStyle)
                       : null,
                   ]}
                 />
 
-                {/* 搁板下方对齐书名 + 来源微胶囊 + 阅读百分比 */}
+                {/* 搁板下方对齐书名 + 进度 / 卡位副标题 */}
                 <View style={styles.shelfLedgeLabelsRow}>
-                  {row.map((book) => {
+                  {row.map((slot) => {
+                    if (slot.kind === 'store_slot' || slot.kind === 'import_slot') {
+                      const isStoreSlot = slot.kind === 'store_slot';
+                      return (
+                        <View
+                          key={`label-${slot.kind}`}
+                          style={styles.shelfLedgeLabelCell}
+                        >
+                          <Text
+                            style={styles.shelfSlotLabelTitle}
+                            numberOfLines={1}
+                          >
+                            {isStoreSlot ? '去书城' : '本地导入'}
+                          </Text>
+                          <Text
+                            style={styles.shelfSlotLabelSub}
+                            numberOfLines={1}
+                          >
+                            {isStoreSlot ? '发现好书' : 'EPUB / PDF'}
+                          </Text>
+                        </View>
+                      );
+                    }
+
+                    const book = slot.book;
                     const originMeta = getShelfBookOriginMeta(book);
                     const isComic = isComicBook(book);
                     const shortOrigin = isComic
@@ -2131,480 +3278,644 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     );
   };
 
-  const renderNotesTab = () => (
-    <View style={styles.sectionStack}>
-      <View style={styles.notesSummaryRow}>
-        {([
-          ['notes', '划线笔记', readingNotes.length],
-          ['bookmarks', '章节书签', resolvedBookmarks.length],
-          ['saved', 'AI 收藏', favoriteReplies.length],
-          ['review', '复习计划', reviewCount],
-        ] as const).map(([key, title, count]) => {
-          const selected = noteView === key;
-          return <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected }}
-            accessibilityLabel={title + '，' + count + ' 项'}
-            accessibilityHint={selected ? '再点一次查看全部' : '仅查看这一类'}
-            onPress={() => setNoteView(selected ? 'all' : key)}
-            style={({ pressed }) => [styles.notesSummaryPill, selected && styles.notesSelected, pressed && styles.pressed]}>
-            <Text style={[styles.notesSummaryValue, key === 'review' && styles.notesSummaryWarm,
-              selected && styles.notesOn]}>{count}</Text>
-            <Text style={[styles.notesSummaryLabel, selected && styles.notesOn]}>{title}</Text>
-          </Pressable>;
-        })}
-      </View>
-      {noteView !== 'all' ? (
-        <Pressable accessibilityRole="button" accessibilityLabel="查看全部记录" onPress={() => setNoteView('all')} hitSlop={6}
-          style={styles.clearNoteView}><Text style={styles.clearNoteText}>查看全部记录</Text></Pressable>
-      ) : null}
+  const renderNotesTab = () => {
+    const totalAllCount = noteCount + reviewCount;
+    const filterChips: ReadonlyArray<{
+      key: 'all' | 'notes' | 'bookmarks' | 'saved' | 'review';
+      label: string;
+      count: number;
+      warmDot?: boolean;
+    }> = [
+      { key: 'all', label: '全部', count: totalAllCount },
+      { key: 'notes', label: '划线笔记', count: readingNotes.length },
+      { key: 'bookmarks', label: '书签', count: resolvedBookmarks.length },
+      { key: 'saved', label: 'AI 收藏', count: favoriteReplies.length },
+      ...(reviewCount > 0 || noteView === 'review'
+        ? [{ key: 'review' as const, label: '复习计划', count: reviewCount, warmDot: reviewCount > 0 }]
+        : []),
+    ];
 
-      {(noteView === 'review' || (noteView === 'all' && reviewCount > 0)) && (
-        <ReviewSchedule due={reviewPlan.due} upcoming={reviewPlan.upcoming} today={todayDate}
-          onOpen={item => router.push({ pathname: '/knowledge/[id]', params: { id: item.id } } as Href)}
-          onQuiz={item => {
-            selectKnowledge(item.id);
-            router.push({ pathname: '/quiz', params: { kbId: item.id } } as Href);
-          }}
-          onSpeak={item => void handleOpenVoicePracticeForCard(item)} />
-      )}
+    const showReviewSection = noteView === 'review' || (noteView === 'all' && reviewCount > 0);
+    const showNotesSection =
+      noteView === 'notes' ||
+      (noteView === 'all' && (readingNotes.length > 0 || (noteCount === 0 && reviewCount === 0)));
+    const showBookmarksSection =
+      noteView === 'bookmarks' || (noteView === 'all' && resolvedBookmarks.length > 0);
+    const showSavedSection =
+      noteView === 'saved' || (noteView === 'all' && favoriteReplies.length > 0);
 
-      {(noteView === 'notes' || (noteView === 'all' && (readingNotes.length > 0 || !noteCount))) && (
-        <View style={styles.subSectionBlock}>
-          <View style={styles.subSectionHead}>
-            <Text style={styles.subSectionTitle}>划线笔记</Text>
-            <Text style={styles.subSectionMeta}>
-              原文与想法
-            </Text>
-          </View>
+    const animatedBodyStyle =
+      Platform.OS === 'web' || reduceMotion
+        ? undefined
+        : {
+            opacity: notesFilterAnim.interpolate({
+              inputRange: [0, 1],
+              outputRange: [0.35, 1],
+            }),
+            transform: [
+              {
+                translateY: notesFilterAnim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [10, 0],
+                }),
+              },
+            ],
+          };
 
-          {readingNotes.length === 0 ? (
-            <PaperCard style={styles.compactEmptyCard}>
-              <Text style={styles.compactEmptyText}>
-                在书里选一段话，记下你的想法。点这里的笔记，就能回到原文。
-              </Text>
-            </PaperCard>
-          ) : (
-            <View style={styles.cardsStack}>
-              {readingNotes.map((note) => (
-                <PaperCard key={note.id} style={styles.noteCard}>
-                  <View style={styles.noteHeaderRow}>
-                    <Text style={styles.noteBookMeta} numberOfLines={1}>
-                      《{note.bookTitle}》 · {note.chapterTitle}
-                    </Text>
-                    <Text style={styles.noteTime}>
-                      {formatShortDate(note.createdAt)}
-                    </Text>
-                  </View>
-
-                  <View style={styles.passageQuoteBox}>
-                    <Text style={styles.passageQuoteText} numberOfLines={4}>
-                      “{note.passage}”
-                    </Text>
-                  </View>
-
-                  {note.note.trim().length > 0 ? (
-                    <Text style={styles.noteBodyText}>{note.note}</Text>
-                  ) : null}
-
-                  <View style={styles.noteActionsRow}>
-                    <Pressable
-                      onPress={() => openBookAtCard(note.bookId, note.cardId)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`跳回《${note.bookTitle}》${note.chapterTitle}`}
-                      style={({ pressed }) => [
-                        styles.noteJumpBtn,
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <Text style={styles.noteJumpBtnText}>跳回原章节 ›</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => setEditingNote(note)}
-                      accessibilityRole="button"
-                      accessibilityLabel="编辑这条划线笔记"
-                      style={({ pressed }) => [
-                        styles.noteDeleteBtn,
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <Text style={styles.noteEditText}>编辑笔记</Text>
-                    </Pressable>
-                  </View>
-                </PaperCard>
-              ))}
-            </View>
-          )}
-        </View>
-
-      )}
-      {(noteView === 'bookmarks' || (noteView === 'all' && resolvedBookmarks.length > 0)) && (
-        <View style={styles.subSectionBlock}>
-          <View style={styles.subSectionHead}>
-            <Text style={styles.subSectionTitle}>章节书签</Text>
-            <Text style={styles.subSectionMeta}>
-              已收藏 {resolvedBookmarks.length} 处
-            </Text>
-          </View>
-
-          {resolvedBookmarks.length === 0 ? (
-            <PaperCard style={styles.compactEmptyCard}>
-              <Text style={styles.compactEmptyText}>
-                暂无章节书签，阅读时点击右上角书签图标即可标记重点小节。
-              </Text>
-            </PaperCard>
-          ) : (
-            <PaperCard padded={false} style={styles.listPaper}>
-              {resolvedBookmarks.map((bm, idx) => (
-                <View
-                  key={bm.key}
-                  style={[styles.listRow, idx > 0 && styles.listRowBorder]}
-                >
-                  <Pressable
-                    onPress={() => openBookAtCard(bm.bookId, bm.cardId)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`打开书签：《${bm.bookTitle}》${bm.sectionTitle}`}
-                    style={({ pressed }) => [
-                      styles.listRowMain,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <BookmarkIcon size={15} filled color={activePalette.warm} />
-                    <View style={styles.listRowCopy}>
-                      <Text style={styles.listRowTitle} numberOfLines={1}>
-                        {bm.sectionTitle}
-                      </Text>
-                      <Text style={styles.listRowSub} numberOfLines={1}>
-                        《{bm.bookTitle}》 · {bm.chapterTitle}
-                      </Text>
-                    </View>
-                    <ChevronIcon size={15} color={activePalette.muted} />
-                  </Pressable>
-                  <Pressable
-                    onPress={() =>
-                      void toggleBookCardBookmark(bm.bookId, bm.cardId)
-                    }
-                    accessibilityRole="button"
-                    accessibilityLabel={`取消《${bm.bookTitle}》书签`}
-                    style={styles.inlineRemoveBtn}
-                  >
-                    <Text style={styles.inlineRemoveText}>移除</Text>
-                  </Pressable>
-                </View>
-              ))}
-            </PaperCard>
-          )}
-        </View>
-
-      )}
-      {(noteView === 'saved' || (noteView === 'all' && favoriteReplies.length > 0)) ? (
-        <View style={styles.subSectionBlock}>
-          <View style={styles.subSectionHead}>
-            <Text style={styles.subSectionTitle}>AI 收藏</Text>
-            <Text style={styles.subSectionMeta}>
-              喜欢的回复和示范
-            </Text>
-          </View>
-
-          <View style={styles.cardsStack}>
-            {!favoriteReplies.length && <PaperCard style={styles.compactEmptyCard}>
-              <Text style={styles.compactEmptyText}>在对话或复盘中点收藏，就能把喜欢的表达留在这里。</Text>
-            </PaperCard>}
-            {favoriteReplies.map((fav) => (
-              <PaperCard key={fav.id} style={styles.noteCard}>
-                <View style={styles.noteHeaderRow}>
-                  <View style={styles.favSourceRow}>
-                    <Badge
-                      label={
-                        fav.source === 'voice'
-                          ? '语音对话'
-                          : fav.source === 'advisor'
-                            ? '回复建议'
-                            : '文字对练'
-                      }
-                      tone={fav.source === 'advisor' ? 'warm' : 'sage'}
-                    />
-                    <Text style={styles.noteBookMeta} numberOfLines={1}>
-                      {fav.topicLabel}
-                    </Text>
-                  </View>
-                  <Text style={styles.noteTime}>
-                    {formatShortDate(fav.savedAt)}
-                  </Text>
-                </View>
-
-                <Text style={styles.noteBodyText}>{fav.text}</Text>
-
-                <View style={styles.noteActionsRow}>
-                  <Pressable
-                    onPress={() => void handleCopyFavoriteReply(fav.text)}
-                    accessibilityRole="button"
-                    accessibilityLabel="复制这条收藏回复"
-                    style={({ pressed }) => [
-                      styles.noteJumpBtn,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <CopyIcon size={13} color={activePalette.pine} />
-                    <Text style={styles.noteJumpBtnText}>复制表达</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => removeFavoriteReply(fav.id)}
-                    accessibilityRole="button"
-                    accessibilityLabel="移除这条收藏回复"
-                    style={({ pressed }) => [
-                      styles.noteDeleteBtn,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <Text style={styles.noteDeleteText}>移除</Text>
-                  </Pressable>
-                </View>
-              </PaperCard>
-            ))}
-          </View>
-        </View>
-      ) : null}
-
-    </View>
-  );
-
-  const renderGuidesTab = () => (
-    <View style={styles.sectionStack}>
-      {/* 子分段切换：读书问答 / 情景闯关 */}
-      <View style={styles.guidesSubBar}>
-        {(
-          [
-            ['quiz', '读书问答'],
-            ['scenarios', `情景闯关 (${SCENARIOS.length})`],
-          ] as const
-        ).map(([key, label]) => {
-          const active = guidesSubTab === key;
-          return (
-            <Pressable
-              key={key}
-              onPress={() => setGuidesSubTab(key)}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: active }}
-              style={[
-                styles.guidesSubPill,
-                active && styles.guidesSubPillActive,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.guidesSubPillText,
-                  active && styles.guidesSubPillTextActive,
-                  WEB_NOWRAP_STYLE,
-                ]}
-              >
-                {label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-
-      {guidesSubTab === 'quiz' ? (
-        <View style={styles.sectionStack}>
-          {/* 今日快捷抽查卡片 */}
-          {primaryGuideQuizCard ? (
-            <PaperCard variant="warm" style={styles.quickQuizBanner}>
-              <View style={styles.quickQuizBannerHead}>
-                <View style={styles.quickQuizBannerCopy}>
-                  <Text style={styles.quickQuizBannerKicker}>
-                    今日话题 · 开口说说你的理解
-                  </Text>
-                  <Text style={styles.quickQuizBannerTitle} numberOfLines={2}>
-                    {primaryGuideQuizCard.title}
-                  </Text>
-                </View>
-                <Pressable
-                  onPress={async () => {
-                    if (shufflingStudy) return;
-                    setShufflingStudy(true);
-                    try {
-                      await shuffleTodayStudyCard();
-                    } finally {
-                      setShufflingStudy(false);
-                    }
-                  }}
-                  disabled={shufflingStudy}
-                  accessibilityRole="button"
-                  accessibilityLabel="换一道推荐抽查题"
-                  style={({ pressed }) => [
-                    styles.shuffleMiniBtn,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <RefreshIcon size={13} color={activePalette.warm} />
-                  <Text style={styles.shuffleMiniText}>
-                    {shufflingStudy ? '切换中…' : '换一题'}
-                  </Text>
-                </Pressable>
-              </View>
-              <View style={styles.quickQuizBannerActions}>
-                <PrimaryButton
-                  label="语音问答"
-                  icon={<MicIcon size={16} color="#FFFFFF" />}
-                  fullWidth={false}
-                  style={styles.bannerBtn}
-                  onPress={() => void handleOpenVoicePracticeForCard(primaryGuideQuizCard)}
-                />
-                <SecondaryButton
-                  label="文字自测"
-                  fullWidth={false}
-                  style={styles.bannerBtn}
-                  onPress={() => {
-                    selectKnowledge(primaryGuideQuizCard.id);
-                    router.push({
-                      pathname: '/quiz',
-                      params: { kbId: primaryGuideQuizCard.id },
-                    } as unknown as Href);
-                  }}
-                />
-              </View>
-            </PaperCard>
-          ) : null}
-
-          {quizCandidateCards.length > 0 ? (
-            <PaperCard padded={false} style={styles.listPaper}>
-              {quizCandidateCards.map((item, index) => {
-                const firstQuizMeta =
-                  getFirstQuizPreviewMeta(item.id, {
-                    attemptIndex: 0,
-                  }) ??
-                  resolveFirstQuizQuestionMeta(item, { attemptIndex: 0 });
-                return (
-                  <Pressable
-                    key={item.id}
-                    onPress={() =>
-                      router.push({
-                        pathname: '/quiz',
-                        params: { kbId: item.id },
-                      } as unknown as Href)
-                    }
-                    accessibilityRole="button"
-                    accessibilityLabel={`开始抽查：${item.title}`}
-                    style={({ pressed }) => [
-                      styles.guideEntryRow,
-                      index > 0 && styles.listRowBorder,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <Text style={styles.guideEntryNum}>
-                      {String(index + 1).padStart(2, '0')}
-                    </Text>
-                    <View style={styles.guideEntryCopy}>
-                      <View style={styles.guideEntryMeta}>
-                        <Text style={styles.guideEntryDim}>
-                          {item.bookTitle?.trim() || DIMENSION_META[item.dimension].label}
-                        </Text>
-                        <Badge
-                          label={`${firstQuizMeta.typeLabel} · ${firstQuizMeta.tag}`}
-                          tone={firstQuizMeta.type === 'choice' ? 'warm' : 'sage'}
-                        />
-                      </View>
-                      <Text style={styles.guideEntryTitle}>
-                        {item.title}
-                      </Text>
-                      <Text style={styles.guideEntrySub} numberOfLines={2}>
-                        {item.summary || item.chapterTitle || '基于你的书中章节动态生成问答'}
-                      </Text>
-                    </View>
-                    <ChevronIcon size={16} color={activePalette.muted} />
-                  </Pressable>
-                );
-              })}
-            </PaperCard>
-          ) : (
-            <View style={styles.emptyCard}>
-              <View style={styles.emptyIconBox}>
-                <BookIcon size={24} color={activePalette.pine} />
-              </View>
-              <Text {...DAWN_SERIF_WEB_ATTR} style={styles.emptyTitle}>
-                还没有可用于出题的书籍
-              </Text>
-              <Text style={styles.emptySub}>
-                导入本地电子书或到书城配置书源并下载图书后，这里会自动为你生成读书问答。
-              </Text>
-              <View style={styles.emptyActionsRow}>
-                <PrimaryButton
-                  label="导入本地图书"
-                  fullWidth={false}
-                  style={styles.emptyBtnPad}
-                  onPress={handleOpenImportModal}
-                />
-                <SecondaryButton
-                  label="去书城"
-                  fullWidth={false}
-                  style={styles.emptyBtnPad}
-                  onPress={() => router.navigate('/(tabs)/store' as Href)}
-                />
-              </View>
-            </View>
-          )}
-        </View>
-      ) : (
-        <PaperCard padded={false} style={styles.listPaper}>
-          {SCENARIOS.map((sc, index) => {
-            const prog = scenarioProgressMap.get(sc.id);
-            const attempts = prog?.attempts ?? 0;
-            const completed = prog?.completed ?? false;
+    return (
+      <View style={styles.sectionStack}>
+        {/* 方案 A · 单排清透冰玻筛选微胶囊（告别 4 块大号 0 统计方盒） */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.notesFilterRail}
+          accessibilityRole="tablist"
+        >
+          {filterChips.map((chip) => {
+            const active = noteView === chip.key;
+            const chipWebProps =
+              Platform.OS === 'web'
+                ? ({
+                    dataSet: {
+                      notesChipBtn: '1',
+                      ...(active && !reduceMotion ? { notesChip: 'active' } : {}),
+                    },
+                  } as Record<string, unknown>)
+                : {};
             return (
               <Pressable
-                key={sc.id}
-                onPress={() => router.push(`/scenario/${sc.id}` as Href)}
-                accessibilityRole="button"
-                accessibilityLabel={`进入情景闯关：${sc.title}`}
+                key={chip.key}
+                {...chipWebProps}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={`${chip.label}，${chip.count} 项`}
+                hitSlop={resolveTouchHitSlop(36)}
+                onPress={() => setNoteView(chip.key)}
                 style={({ pressed }) => [
-                  styles.guideEntryRow,
-                  index > 0 && styles.listRowBorder,
-                  pressed && styles.pressed,
+                  styles.notesFilterChip,
+                  active && styles.notesFilterChipActive,
+                  pressed && styles.tactilePressed,
                 ]}
               >
-                <Text style={styles.guideEntryNum}>
-                  {String(index + 1).padStart(2, '0')}
+                {chip.warmDot && !active ? (
+                  <View
+                    style={styles.notesWarmPulseDot}
+                    {...(Platform.OS === 'web' && !reduceMotion
+                      ? ({ dataSet: { notesDot: '1' } } as Record<string, unknown>)
+                      : {})}
+                  />
+                ) : null}
+                <Text
+                  style={[
+                    styles.notesFilterChipText,
+                    active && styles.notesFilterChipTextActive,
+                    WEB_NOWRAP_STYLE,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {chip.label}
                 </Text>
-                <View style={styles.guideEntryCopy}>
-                  <View style={styles.guideEntryMeta}>
-                    <Text style={styles.guideEntryDim}>
-                      {DIMENSION_META[sc.dimension].label}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.guideEntryDim,
-                        completed && styles.completedText,
-                      ]}
-                    >
-                      约 {sc.estimatedMinutes} 分钟 ·{' '}
-                      {completed ? `通关 ${attempts} 次` : '未开始'}
-                    </Text>
-                  </View>
-                  <Text style={styles.guideEntryTitle}>{sc.title}</Text>
-                  <Text style={styles.guideEntrySub} numberOfLines={2}>
-                    {sc.subtitle}
-                  </Text>
-                </View>
-                <ChevronIcon size={16} color={activePalette.muted} />
+                <Text
+                  style={[
+                    styles.notesFilterChipCount,
+                    chip.count === 0 && !active && styles.notesFilterChipCountZero,
+                    active && styles.notesFilterChipCountActive,
+                  ]}
+                >
+                  {chip.count}
+                </Text>
               </Pressable>
             );
           })}
-        </PaperCard>
-      )}
-    </View>
+        </ScrollView>
+
+        <Animated.View
+          key={`notes-view-${noteView}`}
+          style={[styles.notesFeedStack, animatedBodyStyle]}
+          {...(Platform.OS === 'web' && !reduceMotion
+            ? ({ dataSet: { notesView: '1' } } as Record<string, unknown>)
+            : {})}
+        >
+          {showReviewSection ? (
+            <View
+              {...(Platform.OS === 'web' && !reduceMotion
+                ? ({ dataSet: { notesCardEnter: '1' } } as Record<string, unknown>)
+                : {})}
+            >
+              <ReviewSchedule
+                due={reviewPlan.due}
+                upcoming={reviewPlan.upcoming}
+                today={todayDate}
+                onOpen={(item) =>
+                  router.push({ pathname: '/knowledge/[id]', params: { id: item.id } } as Href)
+                }
+                onQuiz={(item) => {
+                  selectKnowledge(item.id);
+                  router.push({ pathname: '/quiz', params: { kbId: item.id } } as Href);
+                }}
+                onSpeak={(item) => void handleOpenVoicePracticeForCard(item)}
+              />
+            </View>
+          ) : null}
+
+          {showNotesSection ? (
+            <View style={styles.subSectionBlock}>
+              <View style={styles.subSectionHead}>
+                <Text style={styles.subSectionTitle} {...DAWN_SERIF_WEB_ATTR}>
+                  划线笔记
+                </Text>
+                <Text style={styles.subSectionMeta}>
+                  {readingNotes.length > 0 ? `${readingNotes.length} 条 · 按时间倒序` : '原文与想法'}
+                </Text>
+              </View>
+
+              {readingNotes.length === 0 ? (
+                <View
+                  style={styles.notesEmptyGlassCard}
+                  {...(Platform.OS === 'web' && !reduceMotion
+                    ? ({ dataSet: { notesCardEnter: '1' } } as Record<string, unknown>)
+                    : {})}
+                >
+                  <View style={styles.notesEmptyIconMedallion}>
+                    <BookIcon size={16} color={isObsidianTheme ? '#6FF0BC' : activePalette.pine} />
+                  </View>
+                  <Text style={styles.compactEmptyText}>
+                    在书里选一段话，记下你的想法。点这里的笔记，就能直接回到原文。
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.cardsStack}>
+                  {readingNotes.map((note, idx) => {
+                    const hlKey = noteHighlightStyles[note.id]?.color ?? 'amber';
+                    const hlHex = HIGHLIGHT_COLORS[hlKey]?.hex ?? HIGHLIGHT_COLORS.amber.hex;
+                    const isJustUpdated = recentlyUpdatedNoteId === note.id;
+                    const trimmedChapter = note.chapterTitle?.trim() ?? '';
+                    const noteMetaLabel =
+                      trimmedChapter && trimmedChapter !== note.bookTitle
+                        ? `《${note.bookTitle}》 · ${trimmedChapter}`
+                        : `《${note.bookTitle}》`;
+                    const trimmedPassage = note.passage.trim();
+                    const trimmedThought = note.note.trim();
+
+                    return (
+                      <View
+                        key={note.id}
+                        style={[
+                          styles.noteGlassCard,
+                          isJustUpdated && {
+                            borderColor: hexToRgba(hlHex, isObsidianTheme ? 0.56 : 0.45),
+                          },
+                          Platform.OS === 'web' && !reduceMotion
+                            ? ({ animationDelay: `${Math.min(idx, 6) * 55}ms` } as unknown as ViewStyle)
+                            : undefined,
+                        ]}
+                        {...(Platform.OS === 'web'
+                          ? ({
+                              dataSet: {
+                                notesCard: '1',
+                                ...(!reduceMotion ? { notesCardEnter: '1' } : {}),
+                                ...(isJustUpdated && !reduceMotion ? { notesUpdated: '1' } : {}),
+                              },
+                            } as Record<string, unknown>)
+                          : {})}
+                      >
+                        {/* 顶部：真实荧光色点 + 书名章节 + 时间 */}
+                        <View style={styles.noteHeaderRow}>
+                          <View style={styles.noteMetaLead}>
+                            <View
+                              style={[
+                                styles.noteColorDot,
+                                {
+                                  backgroundColor: hlHex,
+                                  ...(Platform.OS === 'web'
+                                    ? ({
+                                        boxShadow: `0 0 8px ${hexToRgba(hlHex, isObsidianTheme ? 0.68 : 0.52)}`,
+                                      } as unknown as ViewStyle)
+                                    : {}),
+                                },
+                              ]}
+                              {...(Platform.OS === 'web' && !reduceMotion
+                                ? ({ dataSet: { notesDot: '1' } } as Record<string, unknown>)
+                                : {})}
+                            />
+                            <Text style={styles.noteBookMeta} numberOfLines={1}>
+                              {noteMetaLabel}
+                            </Text>
+                          </View>
+                          <Text style={styles.noteTime}>
+                            {formatShortDate(note.createdAt)}
+                          </Text>
+                        </View>
+
+                        {/* 联动划线真色标的浅色冰玻原文条（点击直达原段落） */}
+                        {trimmedPassage.length > 0 ? (
+                          <Pressable
+                            onPress={() => openBookAtCard(note.bookId, note.cardId)}
+                            accessibilityRole="button"
+                            accessibilityLabel={`查看原文：《${note.bookTitle}》${trimmedChapter}`}
+                            {...(Platform.OS === 'web'
+                              ? ({ dataSet: { notesQuotePress: '1' } } as Record<string, unknown>)
+                              : {})}
+                            style={({ pressed }) => [
+                              styles.noteQuoteStrip,
+                              {
+                                backgroundColor: hexToRgba(
+                                  hlHex,
+                                  isObsidianTheme ? 0.11 : 0.068
+                                ),
+                                borderColor: hexToRgba(
+                                  hlHex,
+                                  isObsidianTheme ? 0.22 : 0.15
+                                ),
+                              },
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <View
+                              style={[styles.noteQuoteBar, { backgroundColor: hlHex }]}
+                              {...(Platform.OS === 'web'
+                                ? ({ dataSet: { notesQuoteBar: '1' } } as Record<string, unknown>)
+                                : {})}
+                            />
+                            <Text
+                              style={styles.passageQuoteText}
+                              numberOfLines={3}
+                              {...DAWN_SERIF_WEB_ATTR}
+                            >
+                              {trimmedPassage}
+                            </Text>
+                          </Pressable>
+                        ) : null}
+
+                        {/* 用户的想法：醒目、清透、主墨色 */}
+                        {trimmedThought.length > 0 ? (
+                          <Text style={styles.noteBodyText}>{trimmedThought}</Text>
+                        ) : null}
+
+                        {/* 轻盈细线底栏：跳回原文 + 铅笔编辑 */}
+                        <View style={styles.noteActionsRow}>
+                          <Pressable
+                            onPress={() => openBookAtCard(note.bookId, note.cardId)}
+                            accessibilityRole="button"
+                            accessibilityLabel={`跳回《${note.bookTitle}》${trimmedChapter}`}
+                            hitSlop={resolveTouchHitSlop(34)}
+                            {...(Platform.OS === 'web'
+                              ? ({ dataSet: { notesJump: '1' } } as Record<string, unknown>)
+                              : {})}
+                            style={({ pressed }) => [
+                              styles.noteJumpBtn,
+                              pressed && styles.tactilePressed,
+                            ]}
+                          >
+                            <Text style={styles.noteJumpBtnText}>跳回原文</Text>
+                            <View
+                              {...(Platform.OS === 'web'
+                                ? ({ dataSet: { notesArrow: '1' } } as Record<string, unknown>)
+                                : {})}
+                            >
+                              <ChevronIcon
+                                size={12.5}
+                                color={isObsidianTheme ? '#6FF0BC' : activePalette.pine}
+                              />
+                            </View>
+                          </Pressable>
+
+                          <Pressable
+                            onPress={() => setEditingNote(note)}
+                            accessibilityRole="button"
+                            accessibilityLabel="编辑这条划线笔记"
+                            hitSlop={resolveTouchHitSlop(34)}
+                            {...(Platform.OS === 'web'
+                              ? ({ dataSet: { notesEdit: '1' } } as Record<string, unknown>)
+                              : {})}
+                            style={({ pressed }) => [
+                              styles.noteEditBtn,
+                              pressed && styles.tactilePressed,
+                            ]}
+                          >
+                            <View
+                              {...(Platform.OS === 'web'
+                                ? ({ dataSet: { notesPencil: '1' } } as Record<string, unknown>)
+                                : {})}
+                            >
+                              <NoteEditGlyph
+                                size={12.5}
+                                color={activePalette.muted}
+                              />
+                            </View>
+                            <Text style={styles.noteEditText}>编辑</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+            </View>
+          ) : null}
+
+          {showBookmarksSection ? (
+            <View style={styles.subSectionBlock}>
+              <View style={styles.subSectionHead}>
+                <Text style={styles.subSectionTitle} {...DAWN_SERIF_WEB_ATTR}>
+                  章节书签
+                </Text>
+                <Text style={styles.subSectionMeta}>
+                  已收藏 {resolvedBookmarks.length} 处
+                </Text>
+              </View>
+
+              {resolvedBookmarks.length === 0 ? (
+                <View
+                  style={styles.notesEmptyGlassCard}
+                  {...(Platform.OS === 'web' && !reduceMotion
+                    ? ({ dataSet: { notesCardEnter: '1' } } as Record<string, unknown>)
+                    : {})}
+                >
+                  <View style={styles.bookmarkMedallion}>
+                    <BookmarkIcon
+                      size={15}
+                      filled
+                      color={isObsidianTheme ? '#F4C078' : '#C86D24'}
+                    />
+                  </View>
+                  <Text style={styles.compactEmptyText}>
+                    暂无章节书签，阅读时点击右上角书签图标即可标记重点小节。
+                  </Text>
+                </View>
+              ) : (
+                <View
+                  style={[
+                    styles.bookmarkGlassCard,
+                    Platform.OS === 'web' && !reduceMotion
+                      ? ({
+                          animationDelay: `${Math.min(readingNotes.length, 4) * 50 + 40}ms`,
+                        } as unknown as ViewStyle)
+                      : undefined,
+                  ]}
+                  {...(Platform.OS === 'web'
+                    ? ({
+                        dataSet: {
+                          notesCard: '1',
+                          ...(!reduceMotion ? { notesCardEnter: '1' } : {}),
+                        },
+                      } as Record<string, unknown>)
+                    : {})}
+                >
+                  {resolvedBookmarks.map((bm, idx) => {
+                    const bmChapter = bm.chapterTitle?.trim() ?? '';
+                    const bmSection = bm.sectionTitle?.trim() ?? '';
+                    const showBmChapter =
+                      Boolean(bmChapter) &&
+                      bmChapter !== bmSection &&
+                      bmChapter !== '章节书签';
+                    const bmSubtitle = showBmChapter
+                      ? `《${bm.bookTitle}》 · ${bmChapter}`
+                      : `《${bm.bookTitle}》`;
+                    return (
+                      <View
+                        key={bm.key}
+                        style={[styles.bookmarkRow, idx > 0 && styles.listRowBorder]}
+                      >
+                        <Pressable
+                          onPress={() => openBookAtCard(bm.bookId, bm.cardId)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`打开书签：《${bm.bookTitle}》${bm.sectionTitle}`}
+                          {...(Platform.OS === 'web'
+                            ? ({ dataSet: { notesBmRow: '1' } } as Record<string, unknown>)
+                            : {})}
+                          style={({ pressed }) => [
+                            styles.bookmarkRowMain,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <View
+                            style={styles.bookmarkMedallion}
+                            {...(Platform.OS === 'web'
+                              ? ({ dataSet: { notesBmBadge: '1' } } as Record<string, unknown>)
+                              : {})}
+                          >
+                            <BookmarkIcon
+                              size={15}
+                              filled
+                              color={isObsidianTheme ? '#F4C078' : '#C86D24'}
+                            />
+                          </View>
+                          <View style={styles.listRowCopy}>
+                            <Text style={styles.listRowTitle} numberOfLines={1}>
+                              {bm.sectionTitle}
+                            </Text>
+                            <Text style={styles.listRowSub} numberOfLines={1}>
+                              {bmSubtitle}
+                            </Text>
+                          </View>
+                        </Pressable>
+
+                        <Pressable
+                          onPress={() =>
+                            void toggleBookCardBookmark(bm.bookId, bm.cardId)
+                          }
+                          accessibilityRole="button"
+                          accessibilityLabel={`取消《${bm.bookTitle}》书签`}
+                          hitSlop={resolveTouchHitSlop(32)}
+                          {...(Platform.OS === 'web'
+                            ? ({ dataSet: { notesRemove: '1' } } as Record<string, unknown>)
+                            : {})}
+                          style={({ pressed }) => [
+                            styles.inlineRemoveBtn,
+                            pressed && styles.tactilePressed,
+                          ]}
+                        >
+                          <Text style={styles.inlineRemoveText}>移除</Text>
+                        </Pressable>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+            </View>
+          ) : null}
+
+          {showSavedSection ? (
+            <View style={styles.subSectionBlock}>
+              <View style={styles.subSectionHead}>
+                <Text style={styles.subSectionTitle} {...DAWN_SERIF_WEB_ATTR}>
+                  AI 收藏
+                </Text>
+                <Text style={styles.subSectionMeta}>
+                  {favoriteReplies.length > 0
+                    ? `${favoriteReplies.length} 条金句示范`
+                    : '喜欢的回复和示范'}
+                </Text>
+              </View>
+
+              {favoriteReplies.length === 0 ? (
+                <View
+                  style={styles.notesEmptyGlassCard}
+                  {...(Platform.OS === 'web' && !reduceMotion
+                    ? ({ dataSet: { notesCardEnter: '1' } } as Record<string, unknown>)
+                    : {})}
+                >
+                  <View style={styles.notesEmptyIconMedallion}>
+                    <SparkIcon size={15} color={isObsidianTheme ? '#6FF0BC' : activePalette.pine} />
+                  </View>
+                  <Text style={styles.compactEmptyText}>
+                    在对话或复盘中点收藏，就能把喜欢的表达留在这里。
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.cardsStack}>
+                  {favoriteReplies.map((fav, idx) => {
+                    const sourceLabel =
+                      fav.source === 'voice'
+                        ? '语音对话'
+                        : fav.source === 'advisor'
+                          ? '回复建议'
+                          : '文字对练';
+                    const isAdvisor = fav.source === 'advisor';
+                    return (
+                      <View
+                        key={fav.id}
+                        style={[
+                          styles.noteGlassCard,
+                          Platform.OS === 'web' && !reduceMotion
+                            ? ({
+                                animationDelay: `${Math.min(idx, 6) * 55 + 40}ms`,
+                              } as unknown as ViewStyle)
+                            : undefined,
+                        ]}
+                        {...(Platform.OS === 'web'
+                          ? ({
+                              dataSet: {
+                                notesCard: '1',
+                                ...(!reduceMotion ? { notesCardEnter: '1' } : {}),
+                              },
+                            } as Record<string, unknown>)
+                          : {})}
+                      >
+                        <View style={styles.noteHeaderRow}>
+                          <View
+                            style={[
+                              styles.favSourceChip,
+                              isAdvisor && styles.favSourceChipWarm,
+                            ]}
+                          >
+                            <SparkIcon
+                              size={11}
+                              color={
+                                isAdvisor
+                                  ? isObsidianTheme
+                                    ? '#F4C078'
+                                    : '#B44F22'
+                                  : isObsidianTheme
+                                    ? '#6FF0BC'
+                                    : activePalette.pine
+                              }
+                            />
+                            <Text
+                              style={[
+                                styles.favSourceChipText,
+                                isAdvisor && styles.favSourceChipTextWarm,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {fav.topicLabel ? `${sourceLabel} · ${fav.topicLabel}` : sourceLabel}
+                            </Text>
+                          </View>
+                          <Text style={styles.noteTime}>
+                            {formatShortDate(fav.savedAt)}
+                          </Text>
+                        </View>
+
+                        <Text style={styles.noteBodyText}>{fav.text}</Text>
+
+                        <View style={styles.noteActionsRow}>
+                          <Pressable
+                            onPress={() => void handleCopyFavoriteReply(fav.text)}
+                            accessibilityRole="button"
+                            accessibilityLabel="复制这条收藏回复"
+                            hitSlop={resolveTouchHitSlop(34)}
+                            {...(Platform.OS === 'web'
+                              ? ({ dataSet: { notesJump: '1' } } as Record<string, unknown>)
+                              : {})}
+                            style={({ pressed }) => [
+                              styles.noteJumpBtn,
+                              pressed && styles.tactilePressed,
+                            ]}
+                          >
+                            <CopyIcon
+                              size={12.5}
+                              color={isObsidianTheme ? '#6FF0BC' : activePalette.pine}
+                            />
+                            <Text style={styles.noteJumpBtnText}>复制表达</Text>
+                          </Pressable>
+
+                          <Pressable
+                            onPress={() => removeFavoriteReply(fav.id)}
+                            accessibilityRole="button"
+                            accessibilityLabel="移除这条收藏回复"
+                            hitSlop={resolveTouchHitSlop(34)}
+                            {...(Platform.OS === 'web'
+                              ? ({ dataSet: { notesRemove: '1' } } as Record<string, unknown>)
+                              : {})}
+                            style={({ pressed }) => [
+                              styles.inlineRemoveBtn,
+                              pressed && styles.tactilePressed,
+                            ]}
+                          >
+                            <Text style={styles.inlineRemoveText}>移除</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+            </View>
+          ) : null}
+        </Animated.View>
+      </View>
+    );
+  };
+
+  const renderGuidesTab = () => (
+    <PracticeStudioView
+      subTab={guidesSubTab}
+      onChangeSubTab={setGuidesSubTab}
+      primaryCard={primaryGuideQuizCard}
+      quizCards={quizCandidateCards}
+      resolveQuizMeta={(item) =>
+        getFirstQuizPreviewMeta(item.id, { attemptIndex: 0 }) ??
+        resolveFirstQuizQuestionMeta(item, { attemptIndex: 0 })
+      }
+      shuffling={shufflingStudy}
+      onShuffleTopic={() => {
+        if (shufflingStudy) return;
+        setShufflingStudy(true);
+        void shuffleTodayStudyCard().finally(() => {
+          setShufflingStudy(false);
+        });
+      }}
+      onVoicePractice={(item) => void handleOpenVoicePracticeForCard(item)}
+      onTextQuiz={(item) => {
+        selectKnowledge(item.id);
+        router.push({
+          pathname: '/quiz',
+          params: { kbId: item.id },
+        } as unknown as Href);
+      }}
+      onOpenImport={handleOpenImportModal}
+      onOpenStore={() => router.navigate('/(tabs)/store' as Href)}
+      scenarios={SCENARIOS}
+      scenarioProgressMap={scenarioProgressMap}
+      onOpenScenario={(sc) => router.push(`/scenario/${sc.id}` as Href)}
+    />
   );
 
   const heroAuraRgba = activeHeroBook
     ? hexToRgba(activeHeroBook.coverColor, 0.12)
     : 'rgba(25, 94, 71, 0.11)';
-  const surfaceDepthScale = surfaceDepthAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [1, 0.955],
-  });
-  const surfaceDepthY = surfaceDepthAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0, 8],
-  });
-  const segItemWidth = segTrackWidth > 10 ? (segTrackWidth - 10) / 3 : 0;
+  const segItemWidth = segTrackWidth > 8 ? (segTrackWidth - 8) / 3 : 0;
   const segTranslateX = segIndexAnim.interpolate({
     inputRange: [0, 1, 2],
     outputRange: [0, segItemWidth, segItemWidth * 2],
@@ -2642,18 +3953,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
         />
       ) : null}
 
-      <Animated.View
-        style={[
-          styles.surfaceDepthWrap,
-          {
-            transform: [
-              { scale: surfaceDepthScale },
-              { translateY: surfaceDepthY },
-            ],
-          },
-          isAnySheetOpen && styles.surfaceDepthWrapOpen,
-        ]}
-      >
+      <View style={styles.surfaceDepthWrap}>
         <ScreenShell
           safeEdges={isWide ? ['left', 'right'] : ['top', 'left', 'right']}
           style={styles.shellBg}
@@ -2671,7 +3971,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
               </Text>
               <View style={styles.bookCountPill}>
                 <Text style={styles.bookCountPillText}>
-                  {userBooks.length} 本
+                  {userBooks.length + totalFollowedComicsCount} 本
                 </Text>
               </View>
             </View>
@@ -2692,6 +3992,9 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                   accessibilityLabel={
                     shelfManageMode ? '完成书架管理' : '管理书架'
                   }
+                  {...(Platform.OS === 'web'
+                    ? ({ dataSet: { dawn3b1Cta: '1' } } as Record<string, unknown>)
+                    : {})}
                   style={({ pressed }) => [
                     styles.headerManageBtn,
                     shelfManageMode && styles.headerManageBtnActive,
@@ -2717,12 +4020,15 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                   hitSlop={resolveTouchHitSlop(36)}
                   accessibilityRole="button"
                   accessibilityLabel="导入图书，支持 TXT、Markdown、DOCX、PDF、EPUB"
+                  {...(Platform.OS === 'web'
+                    ? ({ dataSet: { dawn3b1Cta: '1' } } as Record<string, unknown>)
+                    : {})}
                   style={({ pressed }) => [
                     styles.headerImportPrimaryBtn,
                     pressed && styles.tactilePressed,
                   ]}
                 >
-                  <PlusIcon size={12.5} color="#FFFFFF" />
+                  <PlusIcon size={12.5} color={isObsidianTheme ? '#081C14' : '#FFFFFF'} />
                   <Text
                     style={[styles.headerImportPrimaryText, WEB_NOWRAP_STYLE]}
                   >
@@ -2805,16 +4111,39 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
             })}
           </View>
 
-          {mainTab === 'shelf'
-            ? renderShelfTab()
-            : mainTab === 'notes'
-              ? renderNotesTab()
-              : renderGuidesTab()}
+          <View
+            key={`tab-pane-${mainTab}`}
+            {...(Platform.OS === 'web' && !reduceMotion
+              ? ({ dataSet: { dawn3b1TabBody: '1' } } as Record<string, unknown>)
+              : {})}
+          >
+            {mainTab === 'shelf'
+              ? renderShelfTab()
+              : mainTab === 'notes'
+                ? renderNotesTab()
+                : renderGuidesTab()}
+          </View>
         </ScreenShell>
-      </Animated.View>
+      </View>
 
-      {editingNote ? <ReadingNoteEditor key={editingNote.id} item={editingNote}
-        onClose={() => setEditingNote(null)} /> : null}
+      {editingNote ? (
+        <ReadingNoteEditor
+          key={editingNote.id}
+          item={editingNote}
+          onClose={() => {
+            const editedId = editingNote.id;
+            setEditingNote(null);
+            setNoteHighlightStyles(loadNoteHighlightStyles());
+            setRecentlyUpdatedNoteId(editedId);
+            if (noteUpdatedTimerRef.current) {
+              clearTimeout(noteUpdatedTimerRef.current);
+            }
+            noteUpdatedTimerRef.current = setTimeout(() => {
+              setRecentlyUpdatedNoteId(null);
+            }, 950);
+          }}
+        />
+      ) : null}
 
       {/* 批量彻底删除二次确认弹窗 */}
       <SheetModal
@@ -3733,6 +5062,113 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
           </View>
         )}
       </SheetModal>
+
+      {/* 在线追漫阅读器：从书架「在线追漫」卡片直接秒开续读 */}
+      <OnlineComicReader
+        visible={onlineComicSession !== null}
+        book={onlineComicSession?.book ?? null}
+        source={
+          onlineComicSession
+            ? (bookSources.find((s) => s.id === onlineComicSession.sourceId) ?? null)
+            : null
+        }
+        catalog={
+          onlineComicSession
+            ? (bookSourceCatalogs[onlineComicSession.sourceId]?.catalog ?? null)
+            : null
+        }
+        initialChapterIndex={onlineComicSession?.initialChapterIndex ?? 0}
+        initialChapterId={onlineComicSession?.initialChapterId}
+        initialPageIndex={onlineComicSession?.initialPageIndex ?? 0}
+        followed={
+          onlineComicSession
+            ? Boolean(
+                comicWatchHistory.find(
+                  (rec) =>
+                    rec.key ===
+                    `${onlineComicSession.sourceId}::${onlineComicSession.book.id}`
+                )?.followed
+              )
+            : false
+        }
+        onToggleFollow={
+          onlineComicSession
+            ? () => {
+                const { book, sourceId } = onlineComicSession;
+                const catalog = bookSourceCatalogs[sourceId]?.catalog ?? null;
+                const updated = toggleComicFollow({
+                  sourceId,
+                  bookId: book.id,
+                  title: book.title,
+                  author: book.author,
+                  coverUrl: book.coverUrl ?? null,
+                  protocol: catalog?.protocol,
+                  comicReadingHint: book.comicReadingHint,
+                  downloadUrl: book.downloadUrl,
+                });
+                setComicWatchHistory(loadComicWatchHistory());
+                showToast(
+                  updated.followed ? `已追漫《${book.title}》` : `已取消追漫《${book.title}》`,
+                  'info'
+                );
+              }
+            : undefined
+        }
+        onSaveProgress={handleSaveOnlineComicProgress}
+        onClose={() => {
+          setComicWatchHistory(loadComicWatchHistory());
+          setOnlineComicSession(null);
+        }}
+      />
+
+      {/* 书架直达播放：已追短剧打开全屏沉浸播放器，已收藏影视打开剧院详情播放器 */}
+      {shelfMediaSession?.kind === 'drama' ? (
+        <ShortDramaPlayerSheet
+          visible
+          video={shelfMediaSession.video}
+          sourceName={shelfMediaSession.sourceName}
+          sourceId={shelfMediaSession.sourceId}
+          enforceHd={false}
+          watchRecord={
+            videoWatchHistory.find(
+              (rec) =>
+                rec.key === `${shelfMediaSession.sourceId}::${shelfMediaSession.video.id}`
+            ) ?? null
+          }
+          onSaveWatchProgress={handleSaveShelfVideoProgress}
+          onUpdateSeriesPrefs={handleUpdateShelfVideoSeriesPrefs}
+          onFavoriteChange={() => setMediaFavorites(loadMediaFavorites())}
+          onClose={() => {
+            setVideoWatchHistory(loadVideoWatchHistory());
+            setMediaFavorites(loadMediaFavorites());
+            setShelfMediaSession(null);
+          }}
+        />
+      ) : null}
+
+      {shelfMediaSession?.kind === 'video' ? (
+        <VideoDetailSheet
+          visible
+          video={shelfMediaSession.video}
+          sourceName={shelfMediaSession.sourceName}
+          sourceId={shelfMediaSession.sourceId}
+          enforceHd={false}
+          watchRecord={
+            videoWatchHistory.find(
+              (rec) =>
+                rec.key === `${shelfMediaSession.sourceId}::${shelfMediaSession.video.id}`
+            ) ?? null
+          }
+          onSaveWatchProgress={handleSaveShelfVideoProgress}
+          onUpdateSeriesPrefs={handleUpdateShelfVideoSeriesPrefs}
+          onFavoriteChange={() => setMediaFavorites(loadMediaFavorites())}
+          onClose={() => {
+            setVideoWatchHistory(loadVideoWatchHistory());
+            setMediaFavorites(loadMediaFavorites());
+            setShelfMediaSession(null);
+          }}
+        />
+      ) : null}
     </View>
   );
 }
@@ -3802,7 +5238,6 @@ const studyBookStyles = StyleSheet.create({
     right: 7,
     width: 5,
     height: 10,
-    backgroundColor: '#D6A254',
     zIndex: 2,
   },
   studyManageCheckBadge: {
@@ -3903,10 +5338,6 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       flex: 1,
       minHeight: 0,
     },
-    surfaceDepthWrapOpen: {
-      borderRadius: 26,
-      overflow: 'hidden',
-    },
     shellBg: {
       backgroundColor: 'transparent',
     },
@@ -3971,13 +5402,13 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       flexShrink: 0,
     },
     headerManageBtn: {
-      minHeight: 40,
-      paddingHorizontal: 14,
-      paddingVertical: 8,
-      borderRadius: 20,
-      backgroundColor: palette.glassPillBg,
+      minHeight: 36,
+      paddingHorizontal: 13,
+      paddingVertical: 6,
+      borderRadius: 18,
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.84)',
       borderWidth: 1,
-      borderColor: isDark ? palette.hairlineStrong : palette.hairline,
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(25, 94, 71, 0.12)',
       alignItems: 'center',
       justifyContent: 'center',
       ...pillShadow,
@@ -3995,56 +5426,56 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       color: '#FFFFFF',
     },
     headerImportPrimaryBtn: {
-      minHeight: 40,
+      minHeight: 36,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
       gap: 4,
-      paddingHorizontal: 14,
-      paddingVertical: 8,
-      borderRadius: 20,
-      backgroundColor: pineSolid,
+      paddingHorizontal: 13,
+      paddingVertical: 6,
+      borderRadius: 18,
+      backgroundColor: isDark ? '#35D394' : pineSolid,
       flexShrink: 0,
       ...(Platform.OS === 'web'
-        ? ({ boxShadow: isDark ? '0 4px 14px rgba(76,224,168,0.22)' : '0 4px 12px rgba(25,94,71,0.20)' } as unknown as ViewStyle)
+        ? ({ boxShadow: isDark ? '0 5px 14px rgba(53,211,148,0.26)' : '0 5px 14px rgba(25,94,71,0.22)' } as unknown as ViewStyle)
         : {}),
     },
     headerImportPrimaryText: {
       fontSize: 12.5,
-      fontWeight: '600',
-      color: '#FFFFFF',
+      fontWeight: '700',
+      color: isDark ? '#081C14' : '#FFFFFF',
     },
 
-    // 3B1 顶部 3 段丝绒弹簧滑块
+    // 方案 A · 轻透冰玻 3 段滑块
     segmentWrap: {
       position: 'relative',
       flexDirection: 'row',
       alignItems: 'center',
-      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(25, 74, 59, 0.065)',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(25, 94, 71, 0.06)',
       borderWidth: 1,
-      borderColor: palette.hairline,
-      borderRadius: radius.pill,
-      padding: 4,
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(25, 94, 71, 0.10)',
+      borderRadius: 16,
+      padding: 3,
       marginBottom: 14,
     },
     segmentSlidingThumb: {
       position: 'absolute',
-      top: 4,
-      bottom: 4,
-      left: 4,
-      borderRadius: radius.pill,
-      backgroundColor: isDark ? palette.surfaceElevated : '#FFFFFF',
+      top: 3,
+      bottom: 3,
+      left: 3,
+      borderRadius: 13,
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.13)' : '#FFFFFF',
       borderWidth: isDark ? 1 : 0,
-      borderColor: isDark ? palette.hairlineStrong : 'transparent',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.14)' : 'transparent',
       ...(Platform.OS === 'web'
         ? ({
             boxShadow: isDark
-              ? '0 4px 14px rgba(0,0,0,0.40), inset 0 1px 0 rgba(255,255,255,0.18)'
-              : '0 3px 10px rgba(24,36,30,0.08), 0 1px 2px rgba(24,36,30,0.04)',
+              ? '0 4px 12px rgba(0,0,0,0.34), inset 0 1px 0 rgba(255,255,255,0.16)'
+              : '0 3px 10px rgba(24,36,30,0.07), 0 1px 2px rgba(24,36,30,0.04)',
           } as unknown as ViewStyle)
         : {
             shadowColor: '#18241E',
-            shadowOpacity: isDark ? 0.3 : 0.08,
+            shadowOpacity: isDark ? 0.28 : 0.08,
             shadowRadius: 6,
             shadowOffset: { width: 0, height: 2 },
             elevation: 2,
@@ -4052,52 +5483,64 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     segmentBtn: {
       flex: 1,
-      minHeight: 40,
+      minHeight: 34,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
       gap: 4,
-      paddingVertical: 8,
+      paddingVertical: 6,
       paddingHorizontal: 8,
-      borderRadius: radius.pill,
+      borderRadius: 13,
       zIndex: 1,
     },
     segmentLabel: {
       fontSize: 12.5,
-      fontWeight: '500',
+      fontWeight: '600',
       color: palette.muted,
     },
     segmentLabelActive: {
-      color: palette.pine,
+      color: isDark ? '#6FF0BC' : palette.pine,
       fontWeight: '700',
     },
     segmentCountInline: {
-      fontSize: 12,
+      fontSize: 11.5,
       fontWeight: '600',
       color: palette.subtle,
+      fontVariant: ['tabular-nums'],
     },
     segmentCountInlineActive: {
-      color: palette.pine,
-      opacity: 0.9,
+      color: isDark ? '#6FF0BC' : palette.pine,
+      opacity: 0.78,
     },
 
     sectionStack: {
-      gap: 16,
+      gap: 14,
       paddingBottom: 16,
     },
 
-    // 3B1 正在精读主卡（左书右文 + 暖光扫过 + 双钮）
+    // 方案 A · 清透冰玻「正在精读」主卡
     heroReadingCard: {
-      minHeight: 169,
+      minHeight: 158,
       justifyContent: 'center',
-      backgroundColor: cardSurface,
+      backgroundColor: isDark ? 'rgba(28, 34, 31, 0.92)' : 'rgba(254, 252, 247, 0.94)',
       borderWidth: 1,
-      borderColor: palette.hairline,
-      borderRadius: 22,
-      padding: 14,
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(25, 94, 71, 0.12)',
+      borderRadius: 20,
+      padding: 15,
       position: 'relative',
       overflow: 'hidden',
-      ...glassShadow,
+      ...(Platform.OS === 'web'
+        ? ({
+            backgroundImage: isDark
+              ? 'linear-gradient(180deg, rgba(31,38,35,0.92) 0%, rgba(23,29,26,0.96) 100%)'
+              : 'linear-gradient(180deg, rgba(255,253,249,0.94) 0%, rgba(249,246,238,0.97) 100%)',
+            backdropFilter: 'blur(22px) saturate(148%)',
+            WebkitBackdropFilter: 'blur(22px) saturate(148%)',
+            boxShadow: isDark
+              ? '0 14px 34px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
+              : '0 10px 26px rgba(24, 36, 28, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.94)',
+          } as unknown as ViewStyle)
+        : glassShadow),
     },
     heroSheenOverlay: {
       position: 'absolute',
@@ -4107,8 +5550,8 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       ...(Platform.OS === 'web'
         ? ({
             backgroundImage: isDark
-              ? 'linear-gradient(90deg, transparent, rgba(255,255,255,0.08), transparent)'
-              : 'linear-gradient(90deg, transparent, rgba(255,255,255,0.42), transparent)',
+              ? 'linear-gradient(90deg, transparent, rgba(255,255,255,0.07), transparent)'
+              : 'linear-gradient(90deg, transparent, rgba(255,255,255,0.44), transparent)',
           } as unknown as ViewStyle)
         : {}),
     },
@@ -4139,35 +5582,37 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       gap: 6,
     },
     heroBreathDot: {
-      width: 6,
-      height: 6,
-      borderRadius: 3,
-      backgroundColor: palette.warm,
+      width: 6.5,
+      height: 6.5,
+      borderRadius: 3.5,
+      backgroundColor: isDark ? '#35D394' : palette.pine,
     },
     heroLiveKickerText: {
-      fontSize: 12,
-      fontWeight: '600',
-      color: palette.pine,
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: isDark ? '#6FF0BC' : palette.pine,
     },
     heroPctText: {
-      fontSize: 12,
+      fontSize: 11.5,
+      fontWeight: '600',
       color: palette.muted,
+      fontVariant: ['tabular-nums'],
     },
     heroBookTitle: {
-      fontSize: 17,
+      fontSize: 16.5,
       fontWeight: '700',
       color: palette.ink,
       lineHeight: 22,
     },
     heroChapterText: {
-      fontSize: 13,
-      lineHeight: 21,
+      fontSize: 12.5,
+      lineHeight: 19,
       color: palette.muted,
     },
     heroProgressTrack: {
-      height: 4,
+      height: 5,
       borderRadius: radius.pill,
-      backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.06)',
+      backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(25,94,71,0.10)',
       overflow: 'hidden',
       marginTop: 2,
     },
@@ -4178,47 +5623,42 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       marginTop: 4,
     },
     heroReadBtn: {
-      minHeight: 44,
-      minWidth: 76,
-      maxWidth: 148,
-      flex: 1,
-      paddingHorizontal: 8,
+      minHeight: 38,
+      minWidth: 84,
+      maxWidth: 156,
+      flex: 1.15,
+      paddingHorizontal: 14,
       borderRadius: radius.pill,
-      backgroundColor: pineSolid,
+      backgroundColor: isDark ? '#35D394' : pineSolid,
       alignItems: 'center',
       justifyContent: 'center',
       ...(Platform.OS === 'web'
-        ? ({ boxShadow: isDark ? '0 4px 12px rgba(76,224,168,0.22)' : '0 4px 10px rgba(25,94,71,0.20)' } as unknown as ViewStyle)
+        ? ({ boxShadow: isDark ? '0 6px 16px rgba(53,211,148,0.26)' : '0 6px 14px rgba(25,94,71,0.22)' } as unknown as ViewStyle)
         : {}),
     },
     heroReadBtnText: {
       fontSize: 13,
-      fontWeight: '600',
-      color: '#FFFFFF',
+      fontWeight: '700',
+      color: isDark ? '#081C14' : '#FFFFFF',
     },
     heroSpeakBtn: {
-      minHeight: 44,
-      minWidth: 74,
-      maxWidth: 148,
-      flex: 1,
-      paddingHorizontal: 8,
+      minHeight: 38,
+      minWidth: 84,
+      paddingHorizontal: 14,
       borderRadius: radius.pill,
-      backgroundColor: '#B15327',
+      backgroundColor: isDark ? 'rgba(232, 150, 59, 0.16)' : 'rgba(217, 119, 66, 0.11)',
+      borderWidth: 1,
+      borderColor: isDark ? 'rgba(244, 192, 120, 0.24)' : 'rgba(180, 79, 34, 0.18)',
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
-      gap: 4,
-      ...(Platform.OS === 'web'
-        ? ({
-            backgroundImage: 'linear-gradient(135deg, #C85F29, #AB4420)',
-            boxShadow: '0 3px 10px rgba(238,120,66,0.24)',
-          } as unknown as ViewStyle)
-        : {}),
+      gap: 5,
+      flexShrink: 0,
     },
     heroSpeakBtnText: {
-      fontSize: 13,
-      fontWeight: '600',
-      color: '#FFFFFF',
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: isDark ? '#F4C078' : '#B44F22',
     },
 
     // 轻排序条 + 去书城 ›
@@ -4228,6 +5668,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       justifyContent: 'space-between',
       gap: 8,
       paddingHorizontal: 2,
+      paddingTop: 2,
     },
     sortScrollFlex: {
       flex: 1,
@@ -4236,31 +5677,28 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     sortPillRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 6,
+      gap: 4,
       paddingVertical: 2,
     },
     sortPill: {
-      minHeight: 34,
+      minHeight: 30,
       justifyContent: 'center',
-      paddingHorizontal: 12,
-      paddingVertical: 6,
+      paddingHorizontal: 11,
+      paddingVertical: 5,
       borderRadius: radius.pill,
-      backgroundColor: palette.glassPillBg,
-      borderWidth: 1,
-      borderColor: palette.hairline,
+      backgroundColor: 'transparent',
     },
     sortPillActive: {
-      backgroundColor: pineSolid,
-      borderColor: isDark ? palette.pineBorder : pineSolid,
+      backgroundColor: isDark ? '#35D394' : pineSolid,
     },
     sortPillText: {
       fontSize: 12,
-      fontWeight: '500',
+      fontWeight: '600',
       color: palette.muted,
     },
     sortPillTextActive: {
-      color: '#FFFFFF',
-      fontWeight: '600',
+      color: isDark ? '#081C14' : '#FFFFFF',
+      fontWeight: '700',
     },
     goStoreCompactBtn: {
       minHeight: 34,
@@ -4411,10 +5849,58 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingTop: 4,
     },
     paperLedgeBar: {
-      height: 6,
+      height: 8,
       borderRadius: 999,
-      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.12)' : '#E5DCCB',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.09)' : '#E5DCCB',
       marginTop: 0,
+    },
+    shelfAddBookCard: {
+      width: 74,
+      height: 102,
+      borderRadius: 10,
+      borderWidth: 1.25,
+      borderStyle: 'dashed',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      paddingHorizontal: 6,
+    },
+    shelfAddBookCardStore: {
+      borderColor: isDark ? 'rgba(53, 211, 148, 0.30)' : 'rgba(25, 94, 71, 0.26)',
+      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.06)' : 'rgba(25, 94, 71, 0.038)',
+    },
+    shelfAddBookCardImport: {
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(27, 38, 33, 0.17)',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.03)' : 'rgba(255, 255, 255, 0.62)',
+    },
+    shelfAddIconBadge: {
+      width: 28,
+      height: 28,
+      borderRadius: 14,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    shelfAddIconBadgeStore: {
+      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.16)' : 'rgba(25, 94, 71, 0.10)',
+    },
+    shelfAddIconBadgeImport: {
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(27, 38, 33, 0.06)',
+    },
+    shelfAddBookCaption: {
+      fontSize: 11,
+      fontWeight: '700',
+      textAlign: 'center',
+    },
+    shelfSlotLabelTitle: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.muted,
+      textAlign: 'center',
+    },
+    shelfSlotLabelSub: {
+      fontSize: 11,
+      color: palette.subtle,
+      textAlign: 'center',
     },
     shelfLedgeLabelsRow: {
       flexDirection: 'row',
@@ -4726,33 +6212,85 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 16,
     },
 
-    // 笔记书签分段
-    notesSummaryRow: {
+    // 方案 A · 笔记页：清透冰玻筛选微胶囊 + 真色标书摘卡流
+    notesFilterRail: {
       flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: 8,
-    },
-    notesSummaryPill: {
-      flexGrow: 1,
-      flexBasis: 64,
-      backgroundColor: isDark ? palette.surfaceSubtle : '#EDF1EB',
-      borderWidth: isDark ? 1 : 0,
-      borderColor: palette.hairline,
-      borderRadius: 16,
-      paddingVertical: 12,
-      paddingHorizontal: 4,
       alignItems: 'center',
-      gap: 4,
+      gap: 7,
+      paddingVertical: 2,
+      paddingHorizontal: 1,
     },
-    notesSummaryValue: { fontSize: 19, fontWeight: '700', color: palette.pine },
-    notesSummaryWarm: { color: warmAccent },
-    notesSummaryLabel: { fontSize: 12, fontWeight: '500', color: palette.muted, textAlign: 'center' },
-    notesSelected: { backgroundColor: pineSolid, borderColor: palette.pineBorder },
-    notesOn: { color: '#FFFFFF' },
-    clearNoteView: { alignSelf: 'flex-end', minHeight: 40, justifyContent: 'center' },
-    clearNoteText: { color: palette.pine, fontWeight: '600', fontSize: 13 },
+    notesFilterChip: {
+      minHeight: 34,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: 13,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(255, 253, 249, 0.86)',
+      borderWidth: 1,
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(25, 94, 71, 0.11)',
+      ...(Platform.OS === 'web'
+        ? ({
+            backdropFilter: 'blur(14px) saturate(145%)',
+            WebkitBackdropFilter: 'blur(14px) saturate(145%)',
+            boxShadow: isDark
+              ? '0 3px 10px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
+              : '0 2px 8px rgba(24, 36, 30, 0.035), inset 0 1px 0 rgba(255, 255, 255, 0.90)',
+          } as unknown as ViewStyle)
+        : {}),
+    },
+    notesFilterChipActive: {
+      backgroundColor: isDark ? '#35D394' : pineSolid,
+      borderColor: isDark ? '#35D394' : pineSolid,
+      ...(Platform.OS === 'web'
+        ? ({
+            boxShadow: isDark
+              ? '0 5px 14px rgba(53, 211, 148, 0.28)'
+              : '0 5px 14px rgba(25, 94, 71, 0.22)',
+          } as unknown as ViewStyle)
+        : {
+            shadowColor: '#195E47',
+            shadowOpacity: 0.2,
+            shadowRadius: 6,
+            shadowOffset: { width: 0, height: 2 },
+            elevation: 2,
+          }),
+    },
+    notesFilterChipText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    notesFilterChipTextActive: {
+      color: isDark ? '#081C14' : '#FFFFFF',
+      fontWeight: '700',
+    },
+    notesFilterChipCount: {
+      fontSize: 11.5,
+      fontWeight: '600',
+      color: palette.subtle,
+      fontVariant: ['tabular-nums'],
+    },
+    notesFilterChipCountZero: {
+      opacity: 0.52,
+    },
+    notesFilterChipCountActive: {
+      color: isDark ? '#081C14' : '#FFFFFF',
+      opacity: 0.84,
+    },
+    notesWarmPulseDot: {
+      width: 6,
+      height: 6,
+      borderRadius: 3,
+      backgroundColor: '#E8963B',
+    },
+    notesFeedStack: {
+      gap: 16,
+    },
     subSectionBlock: {
-      gap: 8,
+      gap: 9,
     },
     subSectionHead: {
       flexDirection: 'row',
@@ -4764,293 +6302,261 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     subSectionTitle: {
       fontFamily: DAWN_SERIF,
-      fontSize: 15,
+      fontSize: 14.5,
       fontWeight: '700',
       color: palette.ink,
     },
     subSectionMeta: {
-      fontSize: 12,
+      fontSize: 11.5,
       color: palette.muted,
     },
-    compactEmptyCard: {
-      backgroundColor: cardSurface,
-      borderColor: palette.hairline,
-      borderRadius: 16,
+    notesEmptyGlassCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      backgroundColor: isDark ? 'rgba(28, 34, 31, 0.86)' : 'rgba(255, 253, 249, 0.90)',
+      borderWidth: 1,
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(25, 94, 71, 0.10)',
+      borderRadius: 18,
+      paddingHorizontal: 14,
       paddingVertical: 14,
       ...glassShadow,
     },
+    notesEmptyIconMedallion: {
+      width: 34,
+      height: 34,
+      borderRadius: 11,
+      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.14)' : 'rgba(25, 94, 71, 0.08)',
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
     compactEmptyText: {
+      flex: 1,
       fontSize: 12.5,
       color: palette.muted,
       lineHeight: 19,
     },
     cardsStack: {
-      gap: 10,
+      gap: 12,
     },
-    noteCard: {
-      backgroundColor: cardSurface,
-      borderColor: palette.hairline,
-      borderRadius: 18,
-      gap: 8,
-      ...glassShadow,
+    noteGlassCard: {
+      backgroundColor: isDark ? 'rgba(28, 34, 31, 0.92)' : 'rgba(255, 253, 249, 0.94)',
+      borderWidth: 1,
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(25, 94, 71, 0.11)',
+      borderRadius: 20,
+      paddingHorizontal: 15,
+      paddingVertical: 14,
+      gap: 11,
+      ...(Platform.OS === 'web'
+        ? ({
+            backgroundImage: isDark
+              ? 'linear-gradient(180deg, rgba(31, 38, 35, 0.92) 0%, rgba(23, 29, 26, 0.96) 100%)'
+              : 'linear-gradient(180deg, rgba(255, 253, 249, 0.95) 0%, rgba(249, 246, 238, 0.98) 100%)',
+            backdropFilter: 'blur(20px) saturate(150%)',
+            WebkitBackdropFilter: 'blur(20px) saturate(150%)',
+            boxShadow: isDark
+              ? '0 12px 28px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.09)'
+              : '0 8px 22px rgba(24, 36, 28, 0.055), inset 0 1px 0 rgba(255, 255, 255, 0.94)',
+          } as unknown as ViewStyle)
+        : glassShadow),
     },
     noteHeaderRow: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      gap: 8,
+      gap: 10,
     },
-    favSourceRow: {
+    noteMetaLead: {
       flex: 1,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 6,
+      gap: 8,
       minWidth: 0,
+    },
+    noteColorDot: {
+      width: 8,
+      height: 8,
+      borderRadius: 4,
+      flexShrink: 0,
     },
     noteBookMeta: {
       flex: 1,
       fontSize: 12,
-      fontWeight: '600',
-      color: palette.pine,
+      fontWeight: '700',
+      color: isDark ? '#6FF0BC' : palette.pine,
     },
     noteTime: {
-      fontSize: 12,
+      fontSize: 11,
       color: palette.subtle,
       flexShrink: 0,
+      fontVariant: ['tabular-nums'],
     },
-    passageQuoteBox: {
-      borderLeftWidth: 2,
-      borderLeftColor: palette.pineBorder,
-      paddingLeft: 10,
-      paddingVertical: 2,
+    noteQuoteStrip: {
+      flexDirection: 'row',
+      alignItems: 'stretch',
+      gap: 10,
+      borderRadius: 13,
+      borderWidth: 1,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+    },
+    noteQuoteBar: {
+      width: 3,
+      borderRadius: 2,
+      flexShrink: 0,
     },
     passageQuoteText: {
+      flex: 1,
       fontFamily: DAWN_SERIF,
-      fontSize: 13,
-      color: palette.ink,
+      fontSize: 12.5,
+      color: isDark ? 'rgba(235, 241, 237, 0.82)' : 'rgba(29, 37, 32, 0.78)',
       lineHeight: 20,
     },
     noteBodyText: {
-      fontSize: 12.5,
-      color: palette.muted,
-      lineHeight: 19,
+      fontSize: 14.5,
+      fontWeight: '500',
+      color: palette.ink,
+      lineHeight: 22.5,
+      paddingHorizontal: 2,
     },
     noteActionsRow: {
       flexDirection: 'row',
-      flexWrap: 'wrap',
       alignItems: 'center',
       justifyContent: 'space-between',
-      gap: 8,
+      gap: 10,
+      paddingTop: 10,
+      borderTopWidth: 1,
+      borderTopColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(27, 38, 33, 0.07)',
     },
     noteJumpBtn: {
-      minHeight: 34,
+      minHeight: 32,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 4,
       paddingHorizontal: 12,
-      paddingVertical: 6,
+      paddingVertical: 5,
       borderRadius: radius.pill,
-      backgroundColor: palette.pineSoft,
+      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.13)' : 'rgba(25, 94, 71, 0.08)',
     },
     noteJumpBtnText: {
       fontSize: 12,
-      fontWeight: '600',
-      color: palette.pine,
+      fontWeight: '700',
+      color: isDark ? '#6FF0BC' : palette.pine,
     },
-    noteEditText: { fontSize: 12.5, color: palette.pine, fontWeight: '600' },
-    noteDeleteBtn: {
-      minHeight: 36,
-      justifyContent: 'center',
-      paddingHorizontal: 10,
-      paddingVertical: 8,
+    noteEditBtn: {
+      minHeight: 32,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      paddingHorizontal: 11,
+      paddingVertical: 5,
       borderRadius: radius.pill,
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(27, 38, 33, 0.045)',
     },
-    noteDeleteText: {
+    noteEditText: {
       fontSize: 12,
       color: palette.muted,
       fontWeight: '600',
     },
-
-    listPaper: {
-      backgroundColor: cardSurface,
-      borderColor: palette.hairline,
-      borderRadius: 18,
-      overflow: 'hidden',
-      ...glassShadow,
-    },
-    listRow: {
+    favSourceChip: {
+      flexShrink: 1,
       flexDirection: 'row',
       alignItems: 'center',
-      minHeight: 52,
+      gap: 5,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: radius.pill,
+      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.13)' : 'rgba(25, 94, 71, 0.08)',
+    },
+    favSourceChipWarm: {
+      backgroundColor: isDark ? 'rgba(232, 150, 59, 0.16)' : 'rgba(232, 150, 59, 0.12)',
+    },
+    favSourceChipText: {
+      flexShrink: 1,
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: isDark ? '#6FF0BC' : palette.pine,
+    },
+    favSourceChipTextWarm: {
+      color: isDark ? '#F4C078' : '#B44F22',
+    },
+    bookmarkGlassCard: {
+      backgroundColor: isDark ? 'rgba(28, 34, 31, 0.92)' : 'rgba(255, 253, 249, 0.94)',
+      borderWidth: 1,
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(25, 94, 71, 0.11)',
+      borderRadius: 20,
+      overflow: 'hidden',
+      ...(Platform.OS === 'web'
+        ? ({
+            backgroundImage: isDark
+              ? 'linear-gradient(180deg, rgba(31, 38, 35, 0.92) 0%, rgba(23, 29, 26, 0.96) 100%)'
+              : 'linear-gradient(180deg, rgba(255, 253, 249, 0.95) 0%, rgba(249, 246, 238, 0.98) 100%)',
+            backdropFilter: 'blur(20px) saturate(150%)',
+            WebkitBackdropFilter: 'blur(20px) saturate(150%)',
+            boxShadow: isDark
+              ? '0 12px 28px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.09)'
+              : '0 8px 22px rgba(24, 36, 28, 0.055), inset 0 1px 0 rgba(255, 255, 255, 0.94)',
+          } as unknown as ViewStyle)
+        : glassShadow),
+    },
+    bookmarkRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      minHeight: 58,
       paddingHorizontal: 14,
-      paddingVertical: 10,
+      paddingVertical: 11,
       gap: 10,
     },
     listRowBorder: {
       borderTopWidth: 1,
-      borderTopColor: palette.hairline,
+      borderTopColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(27, 38, 33, 0.07)',
     },
-    listRowMain: {
+    bookmarkRowMain: {
       flex: 1,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 10,
+      gap: 11,
       minWidth: 0,
+    },
+    bookmarkMedallion: {
+      width: 34,
+      height: 34,
+      borderRadius: 11,
+      backgroundColor: isDark ? 'rgba(232, 150, 59, 0.16)' : 'rgba(232, 150, 59, 0.12)',
+      borderWidth: 1,
+      borderColor: isDark ? 'rgba(232, 150, 59, 0.24)' : 'rgba(232, 150, 59, 0.18)',
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
     },
     listRowCopy: {
       flex: 1,
       minWidth: 0,
-      gap: 2,
+      gap: 2.5,
     },
     listRowTitle: {
-      fontSize: 13,
-      fontWeight: '600',
+      fontSize: 13.5,
+      fontWeight: '700',
       color: palette.ink,
     },
     listRowSub: {
-      fontSize: 12,
+      fontSize: 11.5,
       color: palette.muted,
     },
     inlineRemoveBtn: {
-      minHeight: 34,
+      minHeight: 30,
       justifyContent: 'center',
-      paddingHorizontal: 10,
-      paddingVertical: 5,
+      paddingHorizontal: 11,
+      paddingVertical: 4,
       borderRadius: radius.pill,
-      backgroundColor: palette.surfaceSubtle,
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(27, 38, 33, 0.05)',
+      flexShrink: 0,
     },
     inlineRemoveText: {
-      fontSize: 12,
+      fontSize: 11.5,
       color: palette.muted,
       fontWeight: '600',
-    },
-
-    // 精选讲解分段
-    guidesSubBar: {
-      flexDirection: 'row',
-      gap: 8,
-    },
-    guidesSubPill: {
-      flex: 1,
-      minHeight: 40,
-      justifyContent: 'center',
-      paddingVertical: 8,
-      paddingHorizontal: 10,
-      borderRadius: radius.pill,
-      backgroundColor: palette.glassPillBg,
-      borderWidth: 1,
-      borderColor: palette.hairline,
-      alignItems: 'center',
-    },
-    guidesSubPillActive: {
-      backgroundColor: pineSolid,
-      borderColor: isDark ? palette.pineBorder : pineSolid,
-    },
-    guidesSubPillText: {
-      fontSize: 12.5,
-      fontWeight: '600',
-      color: palette.muted,
-    },
-    guidesSubPillTextActive: {
-      color: '#FFFFFF',
-    },
-    quickQuizBanner: {
-      gap: 10,
-      borderRadius: 20,
-      ...glassShadow,
-    },
-    quickQuizBannerHead: {
-      flexDirection: 'row',
-      alignItems: 'flex-start',
-      justifyContent: 'space-between',
-      gap: 8,
-    },
-    quickQuizBannerCopy: {
-      flex: 1,
-      minWidth: 0,
-      gap: 4,
-    },
-    quickQuizBannerKicker: {
-      fontSize: 12,
-      fontWeight: '600',
-      color: warmAccent,
-    },
-    quickQuizBannerTitle: {
-      fontFamily: DAWN_SERIF,
-      fontSize: 15.5,
-      fontWeight: '700',
-      color: palette.ink,
-    },
-    shuffleMiniBtn: {
-      minHeight: 34,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 4,
-      paddingHorizontal: 10,
-      paddingVertical: 6,
-      borderRadius: radius.pill,
-      backgroundColor: palette.glassPillBg,
-      borderWidth: isDark ? 1 : 0,
-      borderColor: palette.hairline,
-    },
-    shuffleMiniText: {
-      fontSize: 12,
-      fontWeight: '600',
-      color: warmAccent,
-    },
-    quickQuizBannerActions: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: 8,
-    },
-    bannerBtn: {
-      paddingHorizontal: 14,
-    },
-    guideEntryRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      minHeight: 56,
-      paddingHorizontal: 14,
-      paddingVertical: 12,
-      gap: 10,
-    },
-    guideEntryNum: {
-      fontFamily: DAWN_SERIF,
-      fontSize: 13.5,
-      fontWeight: '700',
-      color: palette.subtle,
-      width: 24,
-    },
-    guideEntryCopy: {
-      flex: 1,
-      minWidth: 0,
-      gap: 4,
-    },
-    guideEntryMeta: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      flexWrap: 'wrap',
-      gap: 6,
-    },
-    guideEntryDim: {
-      fontSize: 12,
-      color: palette.muted,
-    },
-    completedText: {
-      color: palette.pine,
-      fontWeight: '600',
-    },
-    guideEntryTitle: {
-      fontFamily: DAWN_SERIF,
-      fontSize: 14.5,
-      fontWeight: '700',
-      color: palette.ink,
-    },
-    guideEntrySub: {
-      fontSize: 12,
-      color: palette.muted,
-      lineHeight: 18,
     },
 
     // 本地导入弹窗
@@ -5382,6 +6888,239 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       fontSize: 12.5,
       color: palette.muted,
       textAlign: 'center',
+    },
+    followedComicSection: {
+      gap: 10,
+    },
+    followedComicHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    followedComicTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 7,
+    },
+    followedComicDot: {
+      width: 7,
+      height: 7,
+      borderRadius: 4,
+      backgroundColor: palette.pine,
+    },
+    followedComicTitle: {
+      fontFamily: DAWN_SERIF,
+      fontSize: 16,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    followedComicCountPill: {
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+      borderRadius: 999,
+      backgroundColor: palette.pineSoft,
+      borderWidth: 1,
+      borderColor: palette.pineBorder,
+    },
+    followedComicCountText: {
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: palette.pine,
+    },
+    followedComicMoreBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 3,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 999,
+      backgroundColor: palette.pineSoft,
+    },
+    followedComicMoreText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.pine,
+    },
+    followedComicRow: {
+      gap: 10,
+      paddingRight: 6,
+    },
+    followedComicCard: {
+      width: 244,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      backgroundColor: palette.surfaceTranslucent,
+      padding: 10,
+      ...(Platform.OS === 'web'
+        ? ({
+            boxShadow: isDark
+              ? `0 8px 20px rgba(0, 0, 0, 0.34), inset 0 1px 0 ${palette.specularRim}`
+              : `0 6px 16px rgba(24, 38, 32, 0.06), inset 0 1px 0 ${palette.specularRim}`,
+          } as unknown as ViewStyle)
+        : {}),
+    },
+    followedComicCardFull: {
+      width: '100%',
+      padding: 12,
+    },
+    followedComicCardWide: {
+      width: 288,
+    },
+    followedComicCardMain: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 11,
+    },
+    followedComicCoverHit: {
+      flexShrink: 0,
+    },
+    followedComicTextHit: {
+      gap: 3,
+    },
+    followedComicCopy: {
+      flex: 1,
+      minWidth: 0,
+      gap: 3,
+    },
+    followedComicBookTitle: {
+      fontSize: 13.5,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    followedComicSource: {
+      fontSize: 11.5,
+      color: palette.pine,
+      fontWeight: '600',
+    },
+    followedComicProgress: {
+      fontSize: 11.5,
+      color: palette.muted,
+    },
+    followedComicFooterRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      marginTop: 4,
+    },
+    followedComicActionPill: {
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: 999,
+      backgroundColor: palette.pine,
+    },
+    followedComicActionText: {
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: isDark ? '#081611' : '#FFFFFF',
+    },
+    followedComicRemoveBtn: {
+      paddingHorizontal: 8,
+      paddingVertical: 4,
+      borderRadius: 999,
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+    },
+    followedComicRemoveText: {
+      fontSize: 11.5,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    followedMediaDot: {
+      width: 7,
+      height: 7,
+      borderRadius: 4,
+      backgroundColor: '#FF6B3D',
+    },
+    followedMediaCountPill: {
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+      borderRadius: 999,
+      backgroundColor: isDark ? 'rgba(255, 107, 61, 0.20)' : 'rgba(255, 107, 61, 0.12)',
+      borderWidth: 1,
+      borderColor: isDark ? 'rgba(255, 134, 96, 0.44)' : 'rgba(255, 107, 61, 0.28)',
+    },
+    followedMediaCountText: {
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: isDark ? '#FFB299' : '#C9471E',
+    },
+    followedMediaMoreBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 3,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 999,
+      backgroundColor: isDark ? 'rgba(255, 107, 61, 0.18)' : 'rgba(255, 107, 61, 0.10)',
+    },
+    followedMediaMoreText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: isDark ? '#FFB299' : '#C9471E',
+    },
+    followedMediaFilterRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      flexWrap: 'wrap',
+    },
+    followedMediaFilterPill: {
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: 999,
+      backgroundColor: palette.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+    },
+    followedMediaFilterPillActive: {
+      backgroundColor: isDark ? 'rgba(255, 107, 61, 0.22)' : 'rgba(255, 107, 61, 0.12)',
+      borderColor: isDark ? 'rgba(255, 134, 96, 0.48)' : 'rgba(255, 107, 61, 0.34)',
+    },
+    followedMediaFilterText: {
+      fontSize: 11.5,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    followedMediaFilterTextActive: {
+      color: isDark ? '#FFB299' : '#C9471E',
+      fontWeight: '700',
+    },
+    followedMediaTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      minWidth: 0,
+    },
+    followedMediaKindPill: {
+      paddingHorizontal: 5,
+      paddingVertical: 1.5,
+      borderRadius: 5,
+      flexShrink: 0,
+    },
+    followedMediaKindDrama: {
+      backgroundColor: isDark ? 'rgba(255, 107, 61, 0.22)' : 'rgba(255, 107, 61, 0.13)',
+    },
+    followedMediaKindVideo: {
+      backgroundColor: palette.pineSoft,
+    },
+    followedMediaKindText: {
+      fontSize: 10,
+      fontWeight: '700',
+    },
+    followedMediaKindTextDrama: {
+      color: isDark ? '#FFB299' : '#C9471E',
+    },
+    followedMediaKindTextVideo: {
+      color: palette.pine,
+    },
+    followedMediaSourceDrama: {
+      color: isDark ? '#FFB299' : '#C9471E',
+    },
+    followedMediaActionDrama: {
+      backgroundColor: '#FF6B3D',
     },
   });
 }

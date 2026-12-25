@@ -4,6 +4,8 @@ import { getCuratedVideoQuality, getVideoSourceAccess, hasPlayableVideoItems } f
 import { fetchVideoSourceCatalog } from '../src/infrastructure/video/m3uPlaylistClient';
 import { hasCallContent, countVoiceSessionAudios } from '../src/domain/practiceHistory';
 import { DataPrivacy } from '../src/components/DataPrivacy';
+import { SettingsDataVaultCard } from '../src/components/SettingsDataVaultCard';
+import { SettingsTextServiceCard } from '../src/components/SettingsTextServiceCard';
 import { backupFileName, backupSizeInBytes, saveMobileBackup } from '../src/platform/backupFile';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -44,9 +46,12 @@ import {
   BackIcon,
   Badge,
   BookIcon,
+  BookmarkIcon,
   CheckIcon,
   ChevronIcon,
+  CompassIcon,
   CopyIcon,
+  FlameIcon,
   GhostButton,
   LockIcon,
   MOBILE_WEB_FRAME_BREAKPOINT,
@@ -57,7 +62,7 @@ import {
   SecondaryButton,
   SheetModal,
   ShieldIcon,
-  SoundWaveIcon,
+  SparkIcon,
   VoiceOrb,
   useReduceMotion,
   useResponsiveLayout,
@@ -91,7 +96,6 @@ import type {
   BookSourceMediaKind,
 } from '../src/domain/types';
 import {
-  MEDIA_KIND_TABS,
   getCuratedPresetsByMediaKind,
   getSourceCatalogKey,
   getSourceDisplayName,
@@ -121,10 +125,96 @@ const GEMINI_LIVE_TEMPLATE: AIProviderTemplate =
   AI_PROVIDER_TEMPLATES[0]!;
 
 const REALTIME_VOICE_PROVIDERS = [
-  { id: 'google', label: 'Google Gemini Live' },
-  { id: 'openai', label: 'OpenAI Realtime' },
+  { id: 'google', label: 'Google Gemini Live', shortTitle: 'Gemini Live', sub: 'Google 官方' },
+  { id: 'openai', label: 'OpenAI Realtime', shortTitle: 'OpenAI Realtime', sub: '密钥 / 中转' },
 ] as const;
 type RealtimeVoiceProvider = (typeof REALTIME_VOICE_PROVIDERS)[number]['id'];
+
+const VOICE_EQ_BAR_HEIGHTS = [10, 15, 8, 13] as const;
+const VOICE_EQ_BAR_DELAYS = ['0s', '0.18s', '0.34s', '0.12s'] as const;
+
+function VoiceMiniEqBars({
+  color,
+  reduceMotion,
+}: {
+  color: string;
+  reduceMotion: boolean;
+}): React.JSX.Element {
+  const anims = useRef(VOICE_EQ_BAR_HEIGHTS.map(() => new Animated.Value(0.62))).current;
+
+  useEffect(() => {
+    if (Platform.OS === 'web' || reduceMotion) {
+      anims.forEach((a) => a.setValue(0.76));
+      return;
+    }
+    const loops = anims.map((anim, i) =>
+      Animated.loop(
+        Animated.sequence([
+          Animated.delay(i * 110),
+          Animated.timing(anim, {
+            toValue: 1,
+            duration: 520 + i * 70,
+            easing: Easing.inOut(Easing.sin),
+            useNativeDriver: true,
+          }),
+          Animated.timing(anim, {
+            toValue: 0.36,
+            duration: 520 + i * 70,
+            easing: Easing.inOut(Easing.sin),
+            useNativeDriver: true,
+          }),
+        ])
+      )
+    );
+    loops.forEach((l) => l.start());
+    return () => loops.forEach((l) => l.stop());
+  }, [anims, reduceMotion]);
+
+  return (
+    <View
+      pointerEvents="none"
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 2.5,
+        height: 16,
+      }}
+    >
+      {VOICE_EQ_BAR_HEIGHTS.map((h, i) =>
+        Platform.OS === 'web' ? (
+          <View
+            key={i}
+            style={[
+              {
+                width: 2.5,
+                height: h,
+                borderRadius: 2,
+                backgroundColor: color,
+              },
+              !reduceMotion
+                ? ({ animationDelay: VOICE_EQ_BAR_DELAYS[i] } as unknown as ViewStyle)
+                : null,
+            ]}
+            {...(!reduceMotion
+              ? ({ dataSet: { voiceEqBar: '1' } } as Record<string, unknown>)
+              : {})}
+          />
+        ) : (
+          <Animated.View
+            key={i}
+            style={{
+              width: 2.5,
+              height: h,
+              borderRadius: 2,
+              backgroundColor: color,
+              transform: [{ scaleY: anims[i]! }],
+            }}
+          />
+        )
+      )}
+    </View>
+  );
+}
 
 const PINE_GREEN = dawnPalette.pine;
 const PINE_DARK = dawnPalette.pineDark;
@@ -182,6 +272,113 @@ function formatBookSourceSyncTime(
   const hours = String(parsed.getHours()).padStart(2, '0');
   const minutes = String(parsed.getMinutes()).padStart(2, '0');
   return `${month}-${day} ${hours}:${minutes}`;
+}
+
+const SOURCE_MEDIA_ORDER: readonly BookSourceMediaKind[] = [
+  'book',
+  'comic',
+  'video',
+  'drama',
+];
+
+interface SourceMediaVisual {
+  shortLabel: string;
+  goLabel: string;
+  marketSubtitle: string;
+  customSubtitle: string;
+  emptySubtitle: string;
+  unit: string;
+  lightAccent: string;
+  lightSoft: string;
+  lightBorder: string;
+  lightWash: string;
+  darkAccent: string;
+  darkSoft: string;
+  darkBorder: string;
+  darkWash: string;
+}
+
+const SOURCE_MEDIA_VISUALS: Record<BookSourceMediaKind, SourceMediaVisual> = {
+  book: {
+    shortLabel: '书籍',
+    goLabel: '去逛书城',
+    marketSubtitle: '一键导入中文书源',
+    customSubtitle: 'Calibre · OPDS · 自建',
+    emptySubtitle: '从精选书源市场一键挑一个，马上就能阅读与查书',
+    unit: '本',
+    lightAccent: '#1F5F46',
+    lightSoft: 'rgba(31, 95, 70, 0.11)',
+    lightBorder: 'rgba(31, 95, 70, 0.28)',
+    lightWash: 'rgba(31, 95, 70, 0.14)',
+    darkAccent: '#3DD19A',
+    darkSoft: 'rgba(61, 209, 154, 0.16)',
+    darkBorder: 'rgba(61, 209, 154, 0.34)',
+    darkWash: 'rgba(61, 209, 154, 0.20)',
+  },
+  comic: {
+    shortLabel: '漫画',
+    goLabel: '去挑漫',
+    marketSubtitle: '双模条漫与日漫源',
+    customSubtitle: 'Komga · Kavita · RSS',
+    emptySubtitle: '从精选漫画市场挑一个源，支持无间隙条漫与双页阅读',
+    unit: '部',
+    lightAccent: '#C46F3E',
+    lightSoft: 'rgba(196, 111, 62, 0.12)',
+    lightBorder: 'rgba(196, 111, 62, 0.28)',
+    lightWash: 'rgba(217, 130, 82, 0.15)',
+    darkAccent: '#F0A36B',
+    darkSoft: 'rgba(240, 163, 107, 0.16)',
+    darkBorder: 'rgba(240, 163, 107, 0.34)',
+    darkWash: 'rgba(240, 163, 107, 0.18)',
+  },
+  video: {
+    shortLabel: '影视',
+    goLabel: '看片单',
+    marketSubtitle: '高清点播与直播线路',
+    customSubtitle: 'MacCMS · M3U · 自建',
+    emptySubtitle: '从精选影视市场一键添加高清片源，打开片单即可播放',
+    unit: '部',
+    lightAccent: '#356192',
+    lightSoft: 'rgba(53, 97, 146, 0.11)',
+    lightBorder: 'rgba(53, 97, 146, 0.28)',
+    lightWash: 'rgba(53, 97, 146, 0.14)',
+    darkAccent: '#75A8E8',
+    darkSoft: 'rgba(117, 168, 232, 0.16)',
+    darkBorder: 'rgba(117, 168, 232, 0.34)',
+    darkWash: 'rgba(117, 168, 232, 0.18)',
+  },
+  drama: {
+    shortLabel: '短剧',
+    goLabel: '看短剧',
+    marketSubtitle: '热门短剧与 AI 漫剧',
+    customSubtitle: 'MacCMS · 短剧接口',
+    emptySubtitle: '从精选短剧市场一键挑一个，马上就能竖屏连刷短剧',
+    unit: '部',
+    lightAccent: '#7B4E93',
+    lightSoft: 'rgba(123, 78, 147, 0.11)',
+    lightBorder: 'rgba(123, 78, 147, 0.28)',
+    lightWash: 'rgba(123, 78, 147, 0.14)',
+    darkAccent: '#C18EE0',
+    darkSoft: 'rgba(193, 142, 224, 0.16)',
+    darkBorder: 'rgba(193, 142, 224, 0.34)',
+    darkWash: 'rgba(193, 142, 224, 0.18)',
+  },
+};
+
+function formatSourceHostLabel(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '本地源';
+  try {
+    const parsed = new URL(trimmed);
+    const cleanHost = parsed.hostname.replace(/^www\./i, '');
+    const parts = cleanHost.split('.');
+    if (cleanHost.length > 26 && parts.length >= 3) {
+      return parts.slice(-2).join('.');
+    }
+    return cleanHost || trimmed;
+  } catch {
+    return trimmed.slice(0, 28);
+  }
 }
 
 function extractBookSourceOriginSafe(rawUrl: string): string | null {
@@ -477,10 +674,8 @@ export default function SettingsScreen(): React.JSX.Element {
   const secretLocation = credentialStorageNotice(getAppRuntime().secretStore).label;
   const router = useRouter();
   const { isWide, horizontalPadding } = useResponsiveLayout();
-  const { theme: uiTheme, isDark: isObsidianTheme, density: uiDensity, palette: activePalette, setTheme: setUiTheme, setDensity: setUiDensity } = useAppTheme();
+  const { theme: uiTheme, isDark: isObsidianTheme, palette: activePalette, setTheme: setUiTheme } = useAppTheme();
   const styles = useMemo(() => createStyles(activePalette, isObsidianTheme), [activePalette, isObsidianTheme]);
-  const webCardLiftAttr =
-    Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>) : {};
   const iconPineColor = activePalette.pine;
   const iconMutedColor = activePalette.muted;
   const switchFalseTrack = isObsidianTheme ? 'rgba(255, 255, 255, 0.16)' : 'rgba(31,38,34,0.16)';
@@ -652,6 +847,8 @@ export default function SettingsScreen(): React.JSX.Element {
     if (market === '1') setSourceMarketOpen(true);
   }, [requestedSourceKind, market]);
   const [customSourceFormOpen, setCustomSourceFormOpen] = useState<boolean>(false);
+  const [expandedSourceMenuId, setExpandedSourceMenuId] = useState<string | null>(null);
+  const [heroPulseSeq, setHeroPulseSeq] = useState<number>(0);
   const [addingPresetId, setAddingPresetId] = useState<string | null>(null);
   const [batchAddingMarket, setBatchAddingMarket] = useState<{ done: number; total: number } | null>(null);
   const [editingBookSourceId, setEditingBookSourceId] = useState<string | null>(
@@ -1026,6 +1223,26 @@ export default function SettingsScreen(): React.JSX.Element {
     setOpenAIDirectKey('');
     setShowOpenAIDirectKey(false);
     setOpenAIStatus(null);
+    if (!reduceMotion) {
+      voiceEngineSwapOpacity.stopAnimation();
+      voiceEngineSwapY.stopAnimation();
+      voiceEngineSwapOpacity.setValue(0.25);
+      voiceEngineSwapY.setValue(6);
+      Animated.parallel([
+        Animated.timing(voiceEngineSwapOpacity, {
+          toValue: 1,
+          duration: 230,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver,
+        }),
+        Animated.timing(voiceEngineSwapY, {
+          toValue: 0,
+          duration: 240,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver,
+        }),
+      ]).start();
+    }
   };
 
   const checkOpenAIConnection = async () => {
@@ -1552,30 +1769,43 @@ export default function SettingsScreen(): React.JSX.Element {
   const autoMatchRoleVoice = voicePreferences.autoMatchRoleVoice === true;
   const autoSpeakReplies = voicePreferences.autoSpeakReplies !== false;
   const selectedTtsRate = normalizeTtsRate(voicePreferences.ttsRate);
-  const speechSettingsSummary = useMemo(() => {
+  const voiceStageMeta = useMemo(() => {
     const rateLabel =
       selectedTtsRate === 1
-        ? '1.0x'
-        : `${Number(selectedTtsRate.toFixed(2))}x`;
-    const activeVoiceLabel = openAIEndpoint
-      ? `${selectedOpenAIVoiceLabel}（${selectedOpenAIVoiceOption.tone} · OpenAI）`
+        ? '1.0× 自然语速'
+        : selectedTtsRate <= 0.86
+          ? '0.85× 舒缓语速'
+          : selectedTtsRate >= 1.28
+            ? '1.3× 高效语速'
+            : selectedTtsRate >= 1.12
+              ? '1.15× 明快语速'
+              : `${Number(selectedTtsRate.toFixed(2))}× 语速`;
+    const activeVoiceTitle = openAIEndpoint
+      ? `${selectedOpenAIVoiceLabel} · ${selectedOpenAIVoiceOption.tone}`
       : selectedCustomLiveVoiceId
-        ? `${selectedCustomLiveVoiceId}（${getVoicePaletteEntry(selectedCustomLiveVoiceId)[0]}）`
-        : GEMINI_LIVE_VOICE_OPTIONS.find(voice => voice.id === selectedGeminiVoiceName)?.label ??
-          '默认音色';
-    const parts = [
-      activeVoiceLabel,
+        ? `${selectedCustomLiveVoiceId} · ${getVoicePaletteEntry(selectedCustomLiveVoiceId)[0]}`
+        : `${selectedGeminiVoiceName} · ${
+            GEMINI_LIVE_VOICE_OPTIONS.find((voice) => voice.id === selectedGeminiVoiceName)?.label ??
+            '默认音色'
+          }`;
+    const detailParts = [
       rateLabel,
       autoMatchRoleVoice ? '自动匹配角色' : '固定音色',
     ];
     if (!autoSpeakReplies) {
-      parts.push('已静音');
+      detailParts.push('已静音');
     }
-    return parts.join('  ·  ');
+    const detailLine = detailParts.join(' · ');
+    return {
+      title: activeVoiceTitle,
+      detail: detailLine,
+      summary: `${activeVoiceTitle}，${detailLine}`,
+    };
   }, [
     selectedCustomLiveVoiceId,
     selectedGeminiVoiceName,
     selectedOpenAIVoiceLabel,
+    selectedOpenAIVoiceOption.tone,
     selectedTtsRate,
     openAIEndpoint,
     autoMatchRoleVoice,
@@ -1586,6 +1816,7 @@ export default function SettingsScreen(): React.JSX.Element {
 
   const handleSelectBookSourceForEdit = (source: BookSourceSummary) => {
     clearBookSourceTestStatus();
+    setExpandedSourceMenuId(null);
     setSourceMediaTab(resolveSourceMediaKind(source));
     setEditingBookSourceId(source.id);
     setBookSourceName(source.name);
@@ -1770,6 +2001,19 @@ export default function SettingsScreen(): React.JSX.Element {
       if (!saved) return;
     }
     selectBookSource(source.id);
+    setExpandedSourceMenuId(null);
+    setHeroPulseSeq((prev) => prev + 1);
+    if (!reduceMotion) {
+      heroSwapScale.stopAnimation();
+      heroSwapScale.setValue(0.968);
+      Animated.spring(heroSwapScale, {
+        toValue: 1,
+        damping: 15,
+        stiffness: 290,
+        mass: 0.72,
+        useNativeDriver,
+      }).start();
+    }
     showToast(`已设为当前启用书源：「${source.name}」`, 'success');
   };
 
@@ -1905,6 +2149,7 @@ export default function SettingsScreen(): React.JSX.Element {
       const ok = await deleteBookSource(target.id);
       if (ok) {
         setDeleteTargetBookSource(null);
+        setExpandedSourceMenuId(null);
         if (editingBookSourceId === target.id) {
           handleStartNewBookSource();
         } else {
@@ -2240,26 +2485,322 @@ export default function SettingsScreen(): React.JSX.Element {
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const depthScale = useRef(new Animated.Value(1)).current;
   const depthTranslateY = useRef(new Animated.Value(0)).current;
+  const mediaSwapOpacity = useRef(new Animated.Value(1)).current;
+  const mediaSwapY = useRef(new Animated.Value(0)).current;
+  const heroSwapScale = useRef(new Animated.Value(1)).current;
+  const refreshSpinAnim = useRef(new Animated.Value(0)).current;
+  const voiceOrbPopScale = useRef(new Animated.Value(1)).current;
+  const voiceEngineSwapOpacity = useRef(new Animated.Value(1)).current;
+  const voiceEngineSwapY = useRef(new Animated.Value(0)).current;
+  const prevVoiceOrbStyleRef = useRef(voiceOrbStyle);
 
-  const anySheetOpen =
-    deleteTargetBookSource !== null || exportOpen || importOpen || setup || orbStyleOpen || confirmVoice || confirmText;
+  useEffect(() => {
+    if (prevVoiceOrbStyleRef.current === voiceOrbStyle) return;
+    prevVoiceOrbStyleRef.current = voiceOrbStyle;
+    if (reduceMotion) return;
+    voiceOrbPopScale.stopAnimation();
+    voiceOrbPopScale.setValue(0.88);
+    Animated.spring(voiceOrbPopScale, {
+      toValue: 1,
+      damping: 12,
+      stiffness: 280,
+      mass: 0.68,
+      useNativeDriver,
+    }).start();
+  }, [voiceOrbStyle, voiceOrbPopScale, reduceMotion, useNativeDriver]);
 
   const isCurrentServiceConfigured = activeCabin === 0
-    ? configured : activeCabin === 1 && Boolean(channelDiagnostics?.text.ready);
+    ? configured
+    : activeCabin === 1
+      ? Boolean(channelDiagnostics?.text.ready)
+      : activeCabin === 2 && bookSources.length > 0;
 
-  // Web 端隐藏滚动条与默认蓝色聚焦外框，保持手机画框纯粹质感
+  // Web 端隐藏滚动条 + 方案 A 清透冰玻源库动效样式
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
     const styleId = 'lumitalk-settings-8b-style';
-    if (document.getElementById(styleId)) return;
-    const el = document.createElement('style');
-    el.id = styleId;
-    el.textContent = `
+    const css = `
       [data-settings-scroll="1"] { scrollbar-width: none !important; -ms-overflow-style: none !important; }
       [data-settings-scroll="1"]::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
+      @keyframes ltSourceCardIn {
+        0% { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.985); }
+        100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+      }
+      @keyframes ltSourceHeroSwap {
+        0% { transform: scale(0.974); }
+        55% { transform: scale(1.012); }
+        100% { transform: scale(1); }
+      }
+      @keyframes ltSourceSheen {
+        0%, 66% { transform: translateX(-140%) skewX(-18deg); opacity: 0; }
+        80% { opacity: 0.34; }
+        100% { transform: translateX(240%) skewX(-18deg); opacity: 0; }
+      }
+      @keyframes ltSourceDotPulse {
+        0%, 100% { transform: scale(1); opacity: 1; }
+        50% { transform: scale(1.42); opacity: 0.45; }
+      }
+      @keyframes ltSourceSpin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+      @keyframes ltSourceReveal {
+        0% { opacity: 0; transform: translate3d(0, -6px, 0); }
+        100% { opacity: 1; transform: translate3d(0, 0, 0); }
+      }
+      @keyframes ltSourcePop {
+        0% { transform: scale(0.84); }
+        58% { transform: scale(1.10); }
+        100% { transform: scale(1); }
+      }
+      @keyframes ltSourceChipSelect {
+        0% { transform: scale(0.93); }
+        56% { transform: scale(1.045); }
+        100% { transform: scale(1); }
+      }
+      @keyframes ltVoiceEq {
+        0%, 100% { transform: scaleY(0.36); }
+        46% { transform: scaleY(1.06); }
+        76% { transform: scaleY(0.55); }
+      }
+      @keyframes ltVoiceHaloPulse {
+        0%, 100% { transform: scale(0.96); opacity: 0.56; }
+        50% { transform: scale(1.08); opacity: 0.92; }
+      }
+      @keyframes ltVoiceStageIn {
+        0% { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.985); }
+        100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+      }
+      @keyframes ltVoiceEnginePop {
+        0% { transform: scale(0.95); }
+        58% { transform: scale(1.028); }
+        100% { transform: scale(1); }
+      }
+      [data-voice-stage="1"] {
+        animation: ltVoiceStageIn 0.34s cubic-bezier(0.22, 1.15, 0.36, 1) both;
+        transition: transform 0.24s cubic-bezier(0.22, 1.2, 0.36, 1), border-color 0.24s ease, box-shadow 0.24s ease;
+      }
+      [data-voice-stage="1"]:hover {
+        transform: translateY(-1.5px);
+      }
+      [data-voice-orb-halo="1"] {
+        animation: ltVoiceHaloPulse 3.4s ease-in-out infinite;
+      }
+      [data-voice-orb-trigger="1"] {
+        outline: none !important;
+        transition: transform 0.24s cubic-bezier(0.22, 1.32, 0.36, 1);
+      }
+      [data-voice-orb-trigger="1"]:hover {
+        transform: scale(1.07);
+      }
+      [data-voice-orb-trigger="1"]:active {
+        transform: scale(0.93);
+      }
+      [data-voice-eq-bar="1"] {
+        transform-origin: center;
+        animation: ltVoiceEq 1.25s ease-in-out infinite;
+      }
+      [data-voice-engine="1"] {
+        outline: none !important;
+        transition: transform 0.19s cubic-bezier(0.22, 1.28, 0.36, 1), background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+      }
+      [data-voice-engine="1"]:hover {
+        transform: translateY(-1.5px);
+      }
+      [data-voice-engine="1"]:active {
+        transform: scale(0.965);
+      }
+      [data-voice-engine-active="1"] {
+        animation: ltVoiceEnginePop 0.28s cubic-bezier(0.22, 1.32, 0.36, 1) both;
+      }
+      [data-voice-btn="1"] {
+        outline: none !important;
+        transition: transform 0.18s cubic-bezier(0.22, 1.3, 0.36, 1), filter 0.18s ease, background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+      }
+      [data-voice-btn="1"]:hover {
+        transform: translateY(-1.5px);
+        filter: brightness(1.03);
+      }
+      [data-voice-btn="1"]:active {
+        transform: scale(0.965);
+      }
+      [data-voice-pref-row="1"] {
+        outline: none !important;
+        transition: background-color 0.18s ease;
+      }
+      [data-voice-pref-row="1"]:hover {
+        background-color: rgba(128, 146, 136, 0.08);
+      }
+      [data-voice-orb-trigger="1"]:focus,
+      [data-voice-engine="1"]:focus,
+      [data-voice-btn="1"]:focus,
+      [data-voice-pref-row="1"]:focus {
+        outline: none !important;
+      }
+      [data-source-media-tab] {
+        outline: none !important;
+        transition: transform 0.18s cubic-bezier(0.22, 1.3, 0.36, 1), background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+      }
+      [data-source-media-tab]:hover {
+        transform: translateY(-1.5px);
+      }
+      [data-source-media-tab]:active {
+        transform: scale(0.95);
+      }
+      [data-source-media-tab]:focus,
+      [data-source-media-tab]:focus-visible,
+      [data-source-pill="1"]:focus,
+      [data-source-action="1"]:focus {
+        outline: none !important;
+      }
+      [data-source-chip-active="1"] {
+        animation: ltSourceChipSelect 0.28s cubic-bezier(0.22, 1.32, 0.36, 1) both;
+      }
+      [data-source-panel="1"] {
+        animation: ltSourceCardIn 0.28s cubic-bezier(0.22, 1.15, 0.36, 1) both;
+      }
+      [data-source-hero="1"] {
+        transition: transform 0.22s cubic-bezier(0.22, 1.2, 0.36, 1), border-color 0.24s ease, box-shadow 0.24s ease;
+      }
+      [data-source-hero="1"]:hover {
+        transform: translateY(-1.5px);
+      }
+      [data-source-hero-swap="1"] {
+        animation: ltSourceHeroSwap 0.34s cubic-bezier(0.22, 1.25, 0.36, 1) both;
+      }
+      [data-source-sheen="1"] {
+        animation: ltSourceSheen 6.4s ease-in-out infinite;
+      }
+      [data-source-dot="1"] {
+        animation: ltSourceDotPulse 2.2s ease-in-out infinite;
+      }
+      [data-source-spin="1"] {
+        animation: ltSourceSpin 0.78s linear infinite;
+      }
+      [data-source-reveal="1"] {
+        animation: ltSourceReveal 0.22s cubic-bezier(0.22, 1.15, 0.36, 1) both;
+      }
+      [data-source-count-pop="1"] {
+        animation: ltSourcePop 0.28s cubic-bezier(0.22, 1.35, 0.36, 1) both;
+      }
+      [data-source-row="1"] {
+        transition: transform 0.19s cubic-bezier(0.22, 1.24, 0.36, 1), background-color 0.18s ease, border-color 0.18s ease;
+      }
+      [data-source-row="1"]:hover {
+        transform: translateY(-1.5px);
+      }
+      [data-source-action="1"] {
+        transition: transform 0.2s cubic-bezier(0.22, 1.24, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease;
+      }
+      [data-source-action="1"]:hover {
+        transform: translateY(-2px);
+      }
+      [data-source-action="1"]:active {
+        transform: scale(0.975);
+      }
+      [data-source-pill="1"] {
+        transition: transform 0.16s cubic-bezier(0.22, 1.32, 0.36, 1), filter 0.16s ease, background-color 0.18s ease, border-color 0.18s ease;
+      }
+      [data-source-pill="1"]:hover {
+        transform: translateY(-1px);
+        filter: brightness(1.03);
+      }
+      [data-source-pill="1"]:active {
+        transform: scale(0.95);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        [data-source-panel="1"],
+        [data-source-hero-swap="1"],
+        [data-source-sheen="1"],
+        [data-source-dot="1"],
+        [data-source-spin="1"],
+        [data-source-reveal="1"],
+        [data-source-count-pop="1"],
+        [data-source-chip-active="1"],
+        [data-voice-stage="1"],
+        [data-voice-orb-halo="1"],
+        [data-voice-eq-bar="1"],
+        [data-voice-engine-active="1"] {
+          animation: none !important;
+        }
+        [data-source-media-tab],
+        [data-source-hero="1"],
+        [data-source-row="1"],
+        [data-source-action="1"],
+        [data-source-pill="1"],
+        [data-voice-stage="1"],
+        [data-voice-orb-trigger="1"],
+        [data-voice-engine="1"],
+        [data-voice-btn="1"],
+        [data-voice-pref-row="1"] {
+          transition: none !important;
+          transform: none !important;
+        }
+      }
     `;
-    document.head.appendChild(el);
+    let el = document.getElementById(styleId) as HTMLStyleElement | null;
+    if (!el) {
+      el = document.createElement('style');
+      el.id = styleId;
+      document.head.appendChild(el);
+    }
+    el.textContent = css;
   }, []);
+
+  // 刷新目录时旋转图标（原生与 Web 通用）
+  useEffect(() => {
+    if (!refreshingSourceId || reduceMotion) {
+      refreshSpinAnim.stopAnimation();
+      refreshSpinAnim.setValue(0);
+      return;
+    }
+    refreshSpinAnim.setValue(0);
+    const loop = Animated.loop(
+      Animated.timing(refreshSpinAnim, {
+        toValue: 1,
+        duration: 760,
+        easing: Easing.linear,
+        useNativeDriver,
+      })
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [refreshingSourceId, refreshSpinAnim, reduceMotion, useNativeDriver]);
+
+  const handleSwitchSourceMediaTab = (next: BookSourceMediaKind) => {
+    if (next === sourceMediaTab) return;
+    setSourceMediaTab(next);
+    setExpandedSourceMenuId(null);
+    setPresetCategoryFilter('all');
+    setPresetSearchQuery('');
+    setCustomSourceFormOpen(false);
+    handleStartNewBookSource(next);
+    if (!reduceMotion) {
+      mediaSwapOpacity.stopAnimation();
+      mediaSwapY.stopAnimation();
+      mediaSwapOpacity.setValue(0.15);
+      mediaSwapY.setValue(8);
+      Animated.parallel([
+        Animated.timing(mediaSwapOpacity, {
+          toValue: 1,
+          duration: 240,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver,
+        }),
+        Animated.timing(mediaSwapY, {
+          toValue: 0,
+          duration: 260,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver,
+        }),
+      ]).start();
+    }
+  };
+
+  const refreshSpinRotate = refreshSpinAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0deg', '360deg'],
+  });
 
   // 顶部状态绿点轻柔呼吸
   useEffect(() => {
@@ -2287,32 +2828,11 @@ export default function SettingsScreen(): React.JSX.Element {
     return () => loop.stop();
   }, [isCurrentServiceConfigured, pulseAnim, reduceMotion, useNativeDriver]);
 
-  // 抽屉打开时主屏 scale(0.955) 景深退后
+  // 弹窗打开时保持背景平稳不后退（与全局弹窗流畅体验保持一致）
   useEffect(() => {
-    depthScale.stopAnimation();
-    depthTranslateY.stopAnimation();
-    if (reduceMotion) {
-      depthScale.setValue(anySheetOpen ? 0.985 : 1);
-      depthTranslateY.setValue(0);
-      return;
-    }
-    Animated.parallel([
-      Animated.spring(depthScale, {
-        toValue: anySheetOpen ? 0.955 : 1,
-        damping: 22,
-        stiffness: 240,
-        mass: 0.8,
-        useNativeDriver,
-      }),
-      Animated.spring(depthTranslateY, {
-        toValue: anySheetOpen ? 4 : 0,
-        damping: 22,
-        stiffness: 240,
-        mass: 0.8,
-        useNativeDriver,
-      }),
-    ]).start();
-  }, [anySheetOpen, depthScale, depthTranslateY, reduceMotion, useNativeDriver]);
+    depthScale.setValue(1);
+    depthTranslateY.setValue(0);
+  }, [depthScale, depthTranslateY]);
 
   const handleSelectCabin = (next: 0 | 1 | 2 | 3) => {
     if (next === activeCabin) return;
@@ -2389,389 +2909,343 @@ export default function SettingsScreen(): React.JSX.Element {
   const textMatchesSaved = isEditingSavedTextEndpoint && !apiKeyDraft.trim();
   const textReady = Boolean(textMatchesSaved && channelDiagnostics?.text.ready &&
     !busyText && visibleConnectionTestResult?.ok !== false);
-  const textStatusLabel = busyText ? (savingText ? '保存中' : '检查中')
-    : visibleConnectionTestResult?.ok === false ? '未通过'
-    : visibleConnectionTestResult?.ok ? `${visibleConnectionTestResult.latencyMs} ms`
-    : !textMatchesSaved ? (activeEndpoint || apiKeyDraft ? '未保存' : '待连接')
-    : textReady ? '已配置' : '待填密钥';
 
   const topPillLabel = activeCabin === 1
     ? (channelDiagnostics?.text.ready ? '文字已配置' : '文字待连接')
-    : activeCabin === 0 ? (configured ? '语音已配置' : '语音待连接') : '';
+    : activeCabin === 0
+      ? (configured ? '语音已配置' : '语音待连接')
+      : activeCabin === 2 && bookSources.length > 0
+        ? `共 ${bookSources.length} 个已配源`
+        : '';
 
-  // ---- 舱 0：模型（文字服务） ----
+  // ---- 舱 0：模型（方案 A · 朝霞冰透极速连接台） ----
   const renderModelCabin = () => (
     <View style={styles.cabinStack}>
-      <View style={styles.silkCard}>
-        <View style={styles.cardHeadRow}>
-          <View style={styles.cardTitleGroup}>
-            <Text style={styles.cardTitle}>文字服务</Text>
-            <Text style={styles.cardSubtitle}>
-              用于打字练习、问答和复盘，语音单独设置
-            </Text>
-          </View>
-          <View
-            style={[
-              styles.miniStatusPill,
-              textReady
-                ? styles.miniStatusPillPine
-                : styles.miniStatusPillMuted,
-            ]}
-          >
-            <View
-              style={[
-                styles.miniStatusDot,
-                {
-                  backgroundColor: textReady
-                    ? PINE_GREEN
-                    : '#838C86',
-                },
-              ]}
-            />
-            <Text
-              style={[
-                styles.miniStatusText,
-                textReady
-                  ? styles.miniStatusTextPine
-                  : styles.miniStatusTextMuted,
-              ]}
-            >
-              {textStatusLabel}
-            </Text>
-          </View>
-        </View>
-
-        <View style={styles.chipRow}>
-          {AI_PROVIDER_TEMPLATES.map(tpl => {
-            const active = providerId === tpl.id;
-            const label = tpl.id === 'gemini-live' ? 'Gemini' : tpl.name;
-            return (
-              <Pressable key={tpl.id} accessibilityRole="button"
-                accessibilityLabel={`选择文字服务，${label}`} accessibilityState={{ selected: active }}
-                disabled={busyText} onPress={() => handleSelectTextTemplate(tpl)}
-                style={({ pressed }) => [styles.providerChip, active && styles.providerChipActive,
-                  pressed && styles.btnDisabled]}>
-                <Text style={[styles.providerChipText, active && styles.providerChipTextActive]}>
-                  {label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        <View style={styles.formField}>
-          <View style={styles.fieldLabelRow}>
-            <Text style={styles.formLabel}>服务名称</Text>
-            <Text style={styles.fieldHintPine}>OpenAI 兼容</Text>
-          </View>
-          <TextInput
-            value={endpointName}
-            editable={!busyText}
-            accessibilityLabel="文字服务名称"
-            onChangeText={(text) => {
-              setEndpointName(text);
-              clearConnectionTestStatus();
-            }}
-            autoCorrect={false}
-            placeholder={activeTemplate.name}
-            placeholderTextColor={activePalette.subtle}
-            style={[styles.textInput, webInputNoOutline]}
-          />
-        </View>
-
-        <View style={styles.formField}>
-          <Text style={styles.formLabel}>接口地址（Base URL）</Text>
-          <TextInput
-            keyboardType="url" inputMode="url"
-            value={baseUrl}
-            editable={!busyText}
-            accessibilityLabel="文字接口地址"
-            onChangeText={(text) => {
-              setBaseUrl(text);
-              setApiKeyDraft('');
-              setShowKey(false);
-              clearConnectionTestStatus();
-            }}
-            autoCapitalize="none"
-            autoCorrect={false}
-            placeholder="https://api.deepseek.com/v1"
-            placeholderTextColor={activePalette.subtle}
-            style={[styles.textInput, styles.monoInput, webInputNoOutline]}
-          />
-        </View>
-
-        <View style={styles.formField}>
-          <View style={styles.fieldLabelRow}>
-            <Text style={styles.formLabel}>文字模型名称</Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="获取可用文字模型"
-              disabled={busyText}
-              onPress={openTextFormModelPicker}
-              style={({ pressed }) => [
-                styles.modelFetchChip,
-                busyText && styles.btnDisabled,
-                pressed && { opacity: 0.78 },
-              ]}
-            >
-              <RefreshIcon size={12} color={iconPineColor} />
-              <Text style={styles.modelFetchChipText}>获取可用模型</Text>
-            </Pressable>
-          </View>
-          <TextInput
-            value={modelName}
-            editable={!busyText}
-            accessibilityLabel="文字模型名称"
-            onChangeText={(text) => {
-              setModelName(text);
-              clearConnectionTestStatus();
-            }}
-            autoCapitalize="none"
-            autoCorrect={false}
-            placeholder="例如 deepseek-chat / qwen-plus / gpt-4o-mini"
-            placeholderTextColor={activePalette.subtle}
-            style={[styles.textInput, styles.monoInput, webInputNoOutline]}
-          />
-        </View>
-
-        <View style={styles.formField}>
-          <View style={styles.keyLabelRow}>
-            <Text style={styles.formLabel}>API 密钥（{secretLocation}）</Text>
-            {canReuseTextKey ? (
-              <Badge
-                label="已保存密钥"
-                tone="sage"
-                icon={<LockIcon size={12} color={iconPineColor} />}
-              />
-            ) : (
-              <Text style={styles.fieldHintMuted}>不随备份导出</Text>
-            )}
-          </View>
-          <View style={styles.keyInputRow}>
-            <TextInput
-              value={apiKeyDraft}
-              editable={!busyText}
-              autoComplete="off" textContentType="none" importantForAutofill="noExcludeDescendants"
-              accessibilityLabel="文字服务密钥"
-              onChangeText={(text) => {
-                setApiKeyDraft(text);
-                clearConnectionTestStatus();
-              }}
-              secureTextEntry={!showKey}
-              autoCapitalize="none"
-              autoCorrect={false}
-              placeholder={
-                !requiresApiKey
-                  ? '本地免密端点可留空'
-                  : canReuseTextKey
-                    ? '留空可沿用当前密钥'
-                    : '粘贴该服务的 API 密钥'
-              }
-              placeholderTextColor={activePalette.subtle}
-              style={[
-                styles.textInput,
-                styles.monoInput,
-                styles.keyInputFlex,
-                webInputNoOutline,
-              ]}
-            />
-            <Pressable
-              onPress={() => setShowKey((prev) => !prev)}
-              accessibilityRole="button"
-              style={({ pressed }) => [
-                styles.toggleKeyBtn,
-                pressed && { opacity: 0.72 },
-              ]}
-            >
-              <Text style={styles.toggleKeyText}>
-                {showKey ? '隐藏' : '显示'}
-              </Text>
-            </Pressable>
-          </View>
-          {canReuseTextKey && !busyText ? (
-            <View style={styles.clearKeyRow}>
-              <GhostButton
-                label="清除文字密钥"
-                tone="neutral"
-                onPress={() => {
-                  setConfirmText(true);
-                }}
-              />
-            </View>
-          ) : null}
-        </View>
-
-        {visibleConnectionTestResult ? (
-          <View
-            style={[
-              styles.probeBanner,
-              visibleConnectionTestResult.ok
-                ? styles.probeBannerOk
-                : styles.probeBannerErr,
-            ]}
-          >
-            <Text
-              style={[
-                styles.probeText,
-                visibleConnectionTestResult.ok
-                  ? styles.probeTextOk
-                  : styles.probeTextErr,
-              ]}
-            >
-              {visibleConnectionTestResult.ok
-                ? `连接正常 · ${visibleConnectionTestResult.latencyMs} ms，已保存`
-                : `未保存更改。${visibleConnectionTestResult.message}`}
-            </Text>
-          </View>
-        ) : (
-          <View style={styles.noticeBox}>
-            <Text style={styles.noticeText}>
-              {Platform.OS === 'web' ? '网页预览密钥保存在当前浏览器中，刷新不丢失，随时可清除。' : '密钥保存在设备安全存储中。'}连接测试只发送固定短句，验证通过后保存。备份不含密钥。
-            </Text>
-          </View>
-        )}
-
-        {providerId === GEMINI_LIVE_TEMPLATE.id && <GoogleServiceNotice/>}
-        <View style={styles.actionRow}>
-          <Pressable
-            onPress={() => void submitText(true)}
-            disabled={savingText || testingText}
-            accessibilityRole="button"
-            style={({ pressed }) => [
-              styles.pineBtn,
-              styles.flex1,
-              (savingText || testingText) && styles.btnDisabled,
-              pressed && { transform: [{ scale: 0.97 }] },
-            ]}
-          >
-            <Text style={styles.pineBtnText}>
-              {testingText ? '正在测试连接…' : '验证并保存'}
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => void submitText(false)}
-            disabled={savingText || testingText}
-            accessibilityRole="button"
-            style={({ pressed }) => [
-              styles.silkBtn,
-              (savingText || testingText) && styles.btnDisabled,
-              pressed && { transform: [{ scale: 0.97 }] },
-            ]}
-          >
-            <Text style={styles.silkBtnText}>
-              {savingText ? '保存中…' : '仅保存'}
-            </Text>
-          </Pressable>
-        </View>
-      </View>
+      <SettingsTextServiceCard
+        templates={AI_PROVIDER_TEMPLATES}
+        providerId={providerId}
+        activeTemplate={activeTemplate}
+        textReady={textReady}
+        endpointName={endpointName}
+        baseUrl={baseUrl}
+        modelName={modelName}
+        apiKeyDraft={apiKeyDraft}
+        showKey={showKey}
+        requiresApiKey={requiresApiKey}
+        canReuseTextKey={canReuseTextKey}
+        secretLocation={secretLocation}
+        busyText={busyText}
+        savingText={savingText}
+        testingText={testingText}
+        connectionTestResult={visibleConnectionTestResult}
+        googleNoticeSlot={
+          providerId === GEMINI_LIVE_TEMPLATE.id ? <GoogleServiceNotice /> : undefined
+        }
+        onSelectTemplate={handleSelectTextTemplate}
+        onChangeEndpointName={(text) => {
+          setEndpointName(text);
+          clearConnectionTestStatus();
+        }}
+        onChangeBaseUrl={(text) => {
+          setBaseUrl(text);
+          setApiKeyDraft('');
+          setShowKey(false);
+          clearConnectionTestStatus();
+        }}
+        onChangeModelName={(text) => {
+          setModelName(text);
+          clearConnectionTestStatus();
+        }}
+        onChangeApiKeyDraft={(text) => {
+          setApiKeyDraft(text);
+          clearConnectionTestStatus();
+        }}
+        onToggleShowKey={() => setShowKey((prev) => !prev)}
+        onOpenModelPicker={openTextFormModelPicker}
+        onRequestClearKey={() => setConfirmText(true)}
+        onVerifyAndSave={() => void submitText(true)}
+        onSaveOnly={() => void submitText(false)}
+      />
     </View>
   );
 
-  // ---- 舱 1：语音（发音入口 + 实时语音通道 + 隐私开关） ----
-  const renderVoiceCabin = () => (
+  // ---- 舱 1：语音（方案 B · 暖阳声境一体化舞台 + 加强动效） ----
+  const renderVoiceCabin = () => {
+    const isGoogleSelected = selectedVoiceProvider === 'google';
+    const providerAccent = isGoogleSelected
+      ? activePalette.pine
+      : isObsidianTheme
+        ? '#75A8E8'
+        : '#356192';
+    const providerSoft = isGoogleSelected
+      ? activePalette.pineSoft
+      : isObsidianTheme
+        ? 'rgba(117, 168, 232, 0.16)'
+        : 'rgba(53, 97, 146, 0.11)';
+    const providerBorder = isGoogleSelected
+      ? activePalette.pineBorder
+      : isObsidianTheme
+        ? 'rgba(117, 168, 232, 0.36)'
+        : 'rgba(53, 97, 146, 0.28)';
+    const warmAccentColor = isObsidianTheme ? '#F4A66C' : '#C86A36';
+    const stageWarmWash =
+      Platform.OS === 'web'
+        ? ({
+            backgroundImage: isObsidianTheme
+              ? 'radial-gradient(280px 190px at 14% 42%, rgba(244, 166, 108, 0.22) 0%, transparent 68%)'
+              : 'radial-gradient(280px 190px at 14% 42%, rgba(232, 135, 84, 0.20) 0%, transparent 68%)',
+          } as unknown as ViewStyle)
+        : null;
+    const channelGlowWash =
+      Platform.OS === 'web'
+        ? ({
+            backgroundImage: isGoogleSelected
+              ? isObsidianTheme
+                ? 'radial-gradient(240px 160px at 92% 4%, rgba(61, 209, 154, 0.14) 0%, transparent 66%)'
+                : 'radial-gradient(240px 160px at 92% 4%, rgba(31, 95, 70, 0.10) 0%, transparent 66%)'
+              : isObsidianTheme
+                ? 'radial-gradient(240px 160px at 92% 4%, rgba(117, 168, 232, 0.16) 0%, transparent 66%)'
+                : 'radial-gradient(240px 160px at 92% 4%, rgba(53, 97, 146, 0.10) 0%, transparent 66%)',
+          } as unknown as ViewStyle)
+        : null;
+    const webVoiceBtnAttr =
+      Platform.OS === 'web' ? ({ dataSet: { voiceBtn: '1' } } as Record<string, unknown>) : {};
+    const webVoiceRevealAttr =
+      Platform.OS === 'web' ? ({ dataSet: { sourceReveal: '1' } } as Record<string, unknown>) : {};
+    const openAIConfiguredSummary = openAIEndpoint
+      ? (() => {
+          let host = '';
+          try {
+            host = new URL(openAIEndpoint.wsBaseUrl?.trim() || openAIEndpoint.baseUrl.trim()).host;
+          } catch {
+            host = '';
+          }
+          const modeTag = openAIEndpointIsDirect
+            ? openAIEndpoint.wsBaseUrl?.trim() ? '中转直连' : '密钥直连'
+            : '凭证服务';
+          return host ? `${modeTag} · ${host}` : modeTag;
+        })()
+      : '密钥 / 中转';
+
+    return (
     <View style={styles.cabinStack}>
-      {/* 声音与朗读独立页入口卡（朝霞渐变高亮 / 暗夜暖琥珀玻璃） */}
-      <Pressable
-        {...webCardLiftAttr}
-        onPress={() => router.push('/speech-settings' as Href)}
-        accessibilityRole="button"
-        accessibilityLabel="声音与朗读"
-        style={({ pressed }) => [
-          styles.speechFeatureCard,
-          Platform.OS === 'web'
-            ? ({
-                backgroundImage: isObsidianTheme
-                  ? 'linear-gradient(120deg, rgba(255, 138, 76, 0.16), rgba(20, 24, 33, 0.86))'
-                  : 'linear-gradient(120deg, rgba(251, 240, 232, 0.94), rgba(255, 255, 255, 0.96))',
-              } as unknown as ViewStyle)
-            : null,
-          pressed && { transform: [{ scale: 0.98 }] },
-        ]}
+      {/* 1. 顶部“暖阳声境”一体化舞台（动态语音球 + 当前音色与双快捷入口合二为一） */}
+      <View
+        style={[styles.voiceStageCard, stageWarmWash]}
+        {...(Platform.OS === 'web'
+          ? ({ dataSet: { voiceStage: '1' } } as Record<string, unknown>)
+          : {})}
       >
-        <View
-          style={[
-            styles.speechOrb,
-            Platform.OS === 'web'
-              ? ({
-                  backgroundImage:
-                    'radial-gradient(circle at 32% 28%, #FFD8BC, #E88754 62%, #D46535 100%)',
-                } as unknown as ViewStyle)
-              : null,
-          ]}
-        >
-          <View style={styles.speechOrbIconWrap}>
-            <SoundWaveIcon size={17} color="#FFFFFF" />
-          </View>
-        </View>
-        <View style={styles.speechFeatureCopy}>
-          <View style={styles.speechTitleRow}>
-            <Text style={styles.speechFeatureTitle}>声音与朗读</Text>
-            <View style={styles.dawnTinyTag}>
-              <Text style={styles.dawnTinyTagText}>音色 · 试听</Text>
-            </View>
-          </View>
-          <Text
-            style={styles.speechFeatureSub}
-            numberOfLines={2}
-            ellipsizeMode="tail"
+        {Platform.OS === 'web' && !reduceMotion ? (
+          <View
+            pointerEvents="none"
+            style={styles.sourceHeroSheen}
+            {...({ dataSet: { sourceSheen: '1' } } as Record<string, unknown>)}
+          />
+        ) : null}
+
+        <View style={styles.voiceStageTopRow}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`语音球样式，当前为${VOICE_ORB_STYLE_LABELS[voiceOrbStyle]}，点击更换`}
+            accessibilityValue={{ text: VOICE_ORB_STYLE_LABELS[voiceOrbStyle] }}
+            onPress={() => setOrbStyleOpen(true)}
+            style={({ pressed }) => [
+              styles.voiceOrbStageBtn,
+              webInputNoOutline,
+              pressed && { transform: [{ scale: 0.94 }] },
+            ]}
+            {...(Platform.OS === 'web'
+              ? ({ dataSet: { voiceOrbTrigger: '1' } } as Record<string, unknown>)
+              : {})}
           >
-            {speechSettingsSummary}
-          </Text>
-        </View>
-        <ChevronIcon size={15} color={iconMutedColor} />
-      </Pressable>
+            <View
+              pointerEvents="none"
+              style={styles.voiceOrbHalo}
+              {...(Platform.OS === 'web' && !reduceMotion
+                ? ({ dataSet: { voiceOrbHalo: '1' } } as Record<string, unknown>)
+                : {})}
+            />
+            <Animated.View
+              pointerEvents="none"
+              style={{ transform: [{ scale: voiceOrbPopScale }] }}
+            >
+              <VoiceOrb
+                state={configured ? 'listening' : 'idle'}
+                diameter={50}
+                orbStyle={voiceOrbStyle}
+                reduceMotion={reduceMotion}
+                statusLabel=""
+              />
+            </Animated.View>
+          </Pressable>
 
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="语音球样式"
-        accessibilityValue={{ text: VOICE_ORB_STYLE_LABELS[voiceOrbStyle] }}
-        onPress={() => setOrbStyleOpen(true)}
-        style={({ pressed }) => [styles.silkCard, styles.switchRow, pressed && { opacity: 0.8 }]}
-      >
-        <View pointerEvents="none" aria-hidden style={{ width: 56 }}>
-          <VoiceOrb state="idle" diameter={32} orbStyle={voiceOrbStyle} reduceMotion statusLabel="" />
-        </View>
-        <View style={styles.switchCopy}>
-          <Text style={styles.fieldHintPine}>个性化</Text>
-          <Text style={styles.speechFeatureTitle}>语音球样式</Text>
-        </View>
-        <Text style={styles.cardSubtitle}>{VOICE_ORB_STYLE_LABELS[voiceOrbStyle]}</Text>
-        <ChevronIcon size={15} color={iconMutedColor} />
-      </Pressable>
-
-      <View style={styles.silkCard}>
-        <View style={styles.cardHeadRow}>
-          <View style={styles.cardTitleGroup}>
-            <View style={styles.voiceTitleRow}>
-              <MicIcon size={18} color={iconPineColor} />
-              <Text style={styles.cardTitle}>实时语音通话</Text>
+          <View style={styles.voiceStageCopy}>
+            <View style={styles.voiceStageEyebrowRow}>
+              <View
+                style={[styles.voiceStageLiveDot, { backgroundColor: warmAccentColor }]}
+                {...(Platform.OS === 'web' && !reduceMotion
+                  ? ({ dataSet: { sourceDot: '1' } } as Record<string, unknown>)
+                  : {})}
+              />
+              <Text style={[styles.voiceStageEyebrow, { color: warmAccentColor }]} numberOfLines={1}>
+                当前声境 · {VOICE_ORB_STYLE_LABELS[voiceOrbStyle]}
+              </Text>
             </View>
-            <Text style={styles.cardSubtitle}>
-              {openAIEndpoint
-                ? configured
-                  ? (() => {
-                      let host = '';
-                      try {
-                        host = new URL(openAIEndpoint.wsBaseUrl?.trim() || openAIEndpoint.baseUrl.trim()).host;
-                      } catch {
-                        host = '';
-                      }
-                      const modeTag = openAIEndpointIsDirect
-                        ? openAIEndpoint.wsBaseUrl?.trim() ? '中转直连' : '密钥直连'
-                        : '凭证服务';
-                      return `当前服务 OpenAI Realtime（${modeTag}${host ? ` · ${host}` : ''}）`;
-                    })()
-                  : 'OpenAI Realtime 待连接'
-                : configured
-                  ? `当前服务 ${officialGoogleVoiceEndpoint ? 'Google Gemini Live' : voiceEndpoint?.name || 'Gemini Live'}`
-                  : '选择用于通话的语音服务。'}
+            <Text style={styles.voiceStageTitle} numberOfLines={1} ellipsizeMode="tail">
+              {voiceStageMeta.title}
+            </Text>
+            <Text style={styles.voiceStageSub} numberOfLines={1} ellipsizeMode="tail">
+              {voiceStageMeta.detail}
             </Text>
           </View>
-          <Badge label={configured ? '已配置' : '待连接'} tone={configured ? 'sage' : 'neutral'} />
         </View>
-        <View style={styles.chipRow}>
-          {REALTIME_VOICE_PROVIDERS.map(({ id, label }) => {
+
+        <View style={styles.voiceStageActionsRow}>
+          <Pressable
+            onPress={() => router.push('/speech-settings' as Href)}
+            accessibilityRole="button"
+            accessibilityLabel={`声音与朗读，${voiceStageMeta.summary}`}
+            style={({ pressed }) => [
+              styles.voiceStageActionPrimary,
+              webInputNoOutline,
+              pressed && { transform: [{ scale: 0.96 }] },
+            ]}
+            {...webVoiceBtnAttr}
+          >
+            <VoiceMiniEqBars color={warmAccentColor} reduceMotion={reduceMotion} />
+            <Text style={styles.voiceStageActionPrimaryText} numberOfLines={1}>
+              音色与试听
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => setOrbStyleOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel="切换语音球样式"
+            accessibilityValue={{ text: VOICE_ORB_STYLE_LABELS[voiceOrbStyle] }}
+            style={({ pressed }) => [
+              styles.voiceStageActionSecondary,
+              webInputNoOutline,
+              pressed && { transform: [{ scale: 0.96 }] },
+            ]}
+            {...webVoiceBtnAttr}
+          >
+            <Text style={styles.voiceStageActionSecondaryText} numberOfLines={1}>
+              切换语音球样式
+            </Text>
+            <ChevronIcon size={13} color={iconMutedColor} />
+          </Pressable>
+        </View>
+      </View>
+
+      {/* 2. 实时通话通道 · 冰玻双卡引擎选择（消除双大深绿按钮打架与悬空高级文字链） */}
+      <View
+        style={[styles.voiceChannelCard, channelGlowWash]}
+        {...(Platform.OS === 'web'
+          ? ({ dataSet: { voiceChannel: '1' } } as Record<string, unknown>)
+          : {})}
+      >
+        <View style={styles.voiceChannelHead}>
+          <View style={styles.voiceChannelTitleRow}>
+            <View
+              style={[
+                styles.voiceChannelIconBox,
+                { backgroundColor: providerSoft, borderColor: providerBorder },
+              ]}
+            >
+              <MicIcon size={15} color={providerAccent} />
+            </View>
+            <View style={styles.voiceChannelTitleCol}>
+              <Text style={styles.cardTitle}>实时通话通道</Text>
+              <Text style={styles.voiceChannelSub} numberOfLines={1}>
+                {openAIEndpoint
+                  ? configured
+                    ? `OpenAI Realtime · ${openAIConfiguredSummary}`
+                    : 'OpenAI Realtime 待连接'
+                  : configured
+                    ? officialGoogleVoiceEndpoint
+                      ? 'Google Gemini Live · 官方直连'
+                      : `${voiceEndpoint?.name || 'Gemini Live'} · 已就绪`
+                    : '语音与文字模型支持独立配置'}
+              </Text>
+            </View>
+          </View>
+
+          {(selectedVoiceProvider === 'google' || (selectedVoiceProvider === 'openai' && openAIAvailable)) && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={advanced ? '收起高级设置' : '高级设置'}
+              accessibilityState={{ expanded: advanced }}
+              disabled={voiceBusy}
+              onPress={() => {
+                setAdvanced((value) => !value);
+                setShowVoiceKey(false);
+                setShowOpenAIDirectKey(false);
+                setOpenAIStatus(null);
+              }}
+              hitSlop={resolveTouchHitSlop(34)}
+              style={({ pressed }) => [
+                styles.voiceAdvPill,
+                advanced && {
+                  backgroundColor: providerSoft,
+                  borderColor: providerBorder,
+                },
+                webInputNoOutline,
+                (voiceBusy || pressed) && { opacity: 0.78 },
+              ]}
+              {...webVoiceBtnAttr}
+            >
+              <Text
+                style={[
+                  styles.voiceAdvPillText,
+                  advanced && { color: providerAccent },
+                ]}
+              >
+                {advanced ? '收起中转' : '高级中转'}
+              </Text>
+              <View
+                style={
+                  advanced
+                    ? { transform: [{ rotate: '90deg' }] }
+                    : undefined
+                }
+              >
+                <ChevronIcon
+                  size={12}
+                  color={advanced ? providerAccent : iconPineColor}
+                />
+              </View>
+            </Pressable>
+          )}
+        </View>
+
+        {/* 双卡引擎选择器 */}
+        <View style={styles.voiceEngineGrid}>
+          {REALTIME_VOICE_PROVIDERS.map(({ id, label, shortTitle, sub }) => {
             const selected = selectedVoiceProvider === id;
+            const isItemGoogle = id === 'google';
+            const itemAccent = isItemGoogle
+              ? activePalette.pine
+              : isObsidianTheme
+                ? '#75A8E8'
+                : '#356192';
+            const itemSoft = isItemGoogle
+              ? activePalette.pineSoft
+              : isObsidianTheme
+                ? 'rgba(117, 168, 232, 0.16)'
+                : 'rgba(53, 97, 146, 0.11)';
+            const itemBorder = isItemGoogle
+              ? activePalette.pineBorder
+              : isObsidianTheme
+                ? 'rgba(117, 168, 232, 0.38)'
+                : 'rgba(53, 97, 146, 0.32)';
+            const itemConnected = isItemGoogle ? googleReady : openAIReady;
+            const itemSubLine =
+              itemConnected && voiceEndpoint
+                ? voiceEndpoint.model
+                : sub;
+
             return (
               <Pressable
                 key={id}
@@ -2780,111 +3254,226 @@ export default function SettingsScreen(): React.JSX.Element {
                 accessibilityState={{ selected, disabled: voiceBusy }}
                 disabled={voiceBusy}
                 onPress={() => selectVoiceProvider(id)}
-                style={({ pressed }) => [styles.providerChip, selected && styles.providerChipActive,
-                  (pressed || voiceBusy) && styles.btnDisabled]}
+                style={({ pressed }) => [
+                  styles.voiceEngineCard,
+                  selected && {
+                    backgroundColor: itemSoft,
+                    borderColor: itemBorder,
+                    borderWidth: 1.5,
+                  },
+                  webInputNoOutline,
+                  (pressed || voiceBusy) && styles.btnDisabled,
+                ]}
+                {...(Platform.OS === 'web'
+                  ? ({
+                      dataSet: {
+                        voiceEngine: '1',
+                        voiceProviderId: id,
+                        ...(selected ? { voiceEngineActive: '1' } : {}),
+                      },
+                    } as Record<string, unknown>)
+                  : {})}
               >
-                <Text style={[styles.providerChipText, selected && styles.providerChipTextActive]}>{label}</Text>
+                <View style={styles.voiceEngineTop}>
+                  <Text
+                    style={[
+                      styles.voiceEngineTitle,
+                      selected && { color: itemAccent },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {shortTitle}
+                  </Text>
+                  <View
+                    style={[
+                      styles.voiceEngineDot,
+                      selected
+                        ? { backgroundColor: itemAccent }
+                        : {
+                            backgroundColor: 'transparent',
+                            borderWidth: 1.5,
+                            borderColor: activePalette.hairlineStrong,
+                          },
+                    ]}
+                    {...(Platform.OS === 'web' && itemConnected && selected
+                      ? ({ dataSet: { sourceDot: '1' } } as Record<string, unknown>)
+                      : {})}
+                  />
+                </View>
+                <Text
+                  style={[
+                    styles.voiceEngineMeta,
+                    itemConnected && selected && { color: itemAccent },
+                  ]}
+                  numberOfLines={1}
+                  ellipsizeMode="middle"
+                >
+                  {itemSubLine}
+                </Text>
               </Pressable>
             );
           })}
         </View>
-        {selectedVoiceProvider === 'openai' && !openAIAvailable && (
-          <Text style={styles.cardSubtitle}>
-            OpenAI Realtime 目前支持网页端与 Android 端，iOS 端敬请期待。
-          </Text>
-        )}
-        {configured && voiceEndpoint ? (
-          <View style={styles.modelBar}>
-            <View style={styles.modelBarCopy}>
-              <Text style={styles.modelBarLabel}>
-                {openAIEndpoint ? '当前生效模型（OpenAI）' : '当前生效模型（Google）'}
-              </Text>
-              <Text style={styles.modelBarValue} numberOfLines={1} ellipsizeMode="middle">
-                {voiceEndpoint.model}
-              </Text>
+
+        {/* 随引擎切换平滑淡入的通道详情与主动作 */}
+        <Animated.View
+          style={{
+            gap: 10,
+            opacity: voiceEngineSwapOpacity,
+            transform: [{ translateY: voiceEngineSwapY }],
+          }}
+        >
+          {selectedVoiceProvider === 'openai' && !openAIAvailable && (
+            <Text style={styles.cardSubtitle}>
+              OpenAI Realtime 目前支持网页端与 Android 端，iOS 端敬请期待。
+            </Text>
+          )}
+
+          {configured && voiceEndpoint ? (
+            <View style={styles.voiceModelStrip}>
+              <View style={styles.modelBarCopy}>
+                <Text style={styles.modelBarLabel}>
+                  {openAIEndpoint ? '当前生效模型（OpenAI）' : '当前生效模型（Google）'}
+                </Text>
+                <Text style={styles.modelBarValue} numberOfLines={1} ellipsizeMode="middle">
+                  {voiceEndpoint.model}
+                </Text>
+              </View>
+              {((!openAIEndpoint && selectedVoiceProvider === 'google') ||
+                (openAIEndpoint && openAIEndpointIsDirect && selectedVoiceProvider === 'openai')) && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="获取可用实时语音模型并切换"
+                  disabled={voiceBusy}
+                  onPress={openVoiceQuickModelPicker}
+                  style={({ pressed }) => [
+                    styles.voiceModelSwitchPill,
+                    { borderColor: providerBorder, backgroundColor: providerSoft },
+                    webInputNoOutline,
+                    (voiceBusy || pressed) && styles.btnDisabled,
+                  ]}
+                  {...webVoiceBtnAttr}
+                >
+                  <RefreshIcon size={12} color={providerAccent} />
+                  <Text style={[styles.voiceModelSwitchText, { color: providerAccent }]}>
+                    换模型
+                  </Text>
+                </Pressable>
+              )}
             </View>
-            {((!openAIEndpoint && selectedVoiceProvider === 'google') ||
-              (openAIEndpoint && openAIEndpointIsDirect && selectedVoiceProvider === 'openai')) && (
+          ) : null}
+
+          {selectedVoiceProvider === 'google' ? (
+            <>
+              <Text style={styles.voiceChannelHint}>
+                {configured && !openAIEndpoint
+                  ? `通话会发送麦克风声音和你选中的书摘，检查连接不打开麦克风。${activeVoiceDestination?.host ? ` 当前地址 ${activeVoiceDestination.host}。` : ''}`
+                  : '使用自己的 Google API 密钥。语音与文字服务互不影响。'}
+              </Text>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="获取可用实时语音模型并切换"
                 disabled={voiceBusy}
-                onPress={openVoiceQuickModelPicker}
-                style={({ pressed }) => [styles.modelFetchChip, (voiceBusy || pressed) && styles.btnDisabled]}
+                onPress={() => (googleReady ? void probeConnection() : setSetup(true))}
+                style={({ pressed }) => [
+                  styles.voicePrimaryCta,
+                  webInputNoOutline,
+                  (voiceBusy || pressed) && styles.btnDisabled,
+                  pressed && { transform: [{ scale: 0.975 }] },
+                ]}
+                {...webVoiceBtnAttr}
               >
-                <RefreshIcon size={12} color={iconPineColor} />
-                <Text style={styles.modelFetchChipText}>获取并切换</Text>
+                <Text style={styles.voicePrimaryCtaText}>
+                  {checking ? '正在检查…' : googleReady ? '检查语音连接' : '配置 Google 语音密钥'}
+                </Text>
               </Pressable>
-            )}
-          </View>
-        ) : null}
-        {selectedVoiceProvider === 'google' ? (
-          <>
-            <Text style={styles.cardSubtitle}>
-              {configured && !openAIEndpoint
-                ? `通话会发送麦克风声音和你选中的书摘。检查连接时不会打开麦克风。${activeVoiceDestination?.host ? ` 当前地址 ${activeVoiceDestination.host}。` : ''}`
-                : '使用自己的 Google API 密钥。语音和文字可以分开配置。'}
-            </Text>
-            <Pressable accessibilityRole="button" disabled={voiceBusy}
-              onPress={() => googleReady ? void probeConnection() : setSetup(true)}
-              style={({ pressed }) => [styles.pineBtn, (voiceBusy || pressed) && styles.btnDisabled]}>
-              <Text style={styles.pineBtnText}>{checking ? '正在检查…' : googleReady ? '检查语音连接' : '连接 Google 语音'}</Text>
-            </Pressable>
-          </>
-        ) : openAIAvailable ? (
-          <>
-            <Text style={styles.cardSubtitle}>
-              {openAIReady
-                ? `通话会发送麦克风声音和你选中的书摘。检查连接时不会打开麦克风。${activeOpenAIHost ? ` 当前地址 ${activeOpenAIHost}。` : ''}`
-                : '使用自己的 OpenAI API 密钥。语音和文字可以分开配置。'}
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              disabled={voiceBusy}
-              onPress={() => (openAIReady ? void probeOpenAIConnection() : setOpenAISetup(true))}
-              style={({ pressed }) => [styles.pineBtn, (voiceBusy || pressed) && styles.btnDisabled]}
-            >
-              <Text style={styles.pineBtnText}>
-                {checking ? '正在检查…' : openAIReady ? '检查语音连接' : '连接 OpenAI 语音'}
+            </>
+          ) : openAIAvailable ? (
+            <>
+              <Text style={styles.voiceChannelHint}>
+                {openAIReady
+                  ? `通话会发送麦克风声音和你选中的书摘，检查连接不打开麦克风。${activeOpenAIHost ? ` 当前地址 ${activeOpenAIHost}。` : ''}`
+                  : '使用自己的 OpenAI API 密钥或中转地址，语音与文字可分开配置。'}
               </Text>
-            </Pressable>
-          </>
-        ) : null}
-        {(selectedVoiceProvider === 'google' || (selectedVoiceProvider === 'openai' && openAIAvailable) || voiceEndpoint) && (
-          <View style={styles.actionRow}>
-            {selectedVoiceProvider === 'google' && (
-              <>
-                {googleReady && <Pressable accessibilityRole="button" disabled={voiceBusy}
-                  onPress={() => setSetup(true)} style={styles.actionLink}>
-                  <Text style={styles.actionText}>更换密钥</Text>
-                </Pressable>}
-                <Pressable accessibilityRole="button" accessibilityState={{ expanded: advanced }} disabled={voiceBusy}
-                  onPress={() => { setAdvanced(value => !value); setShowVoiceKey(false); }} style={styles.actionLink}>
-                  <Text style={styles.actionText}>{advanced ? '收起高级设置' : '高级设置'}</Text>
+              <Pressable
+                accessibilityRole="button"
+                disabled={voiceBusy}
+                onPress={() => (openAIReady ? void probeOpenAIConnection() : setOpenAISetup(true))}
+                style={({ pressed }) => [
+                  styles.voicePrimaryCta,
+                  webInputNoOutline,
+                  (voiceBusy || pressed) && styles.btnDisabled,
+                  pressed && { transform: [{ scale: 0.975 }] },
+                ]}
+                {...webVoiceBtnAttr}
+              >
+                <Text style={styles.voicePrimaryCtaText}>
+                  {checking ? '正在检查…' : openAIReady ? '检查语音连接' : '配置 OpenAI 语音密钥'}
+                </Text>
+              </Pressable>
+            </>
+          ) : null}
+
+          {((selectedVoiceProvider === 'google' && googleReady) ||
+            (selectedVoiceProvider === 'openai' && openAIAvailable && openAIReady && openAIEndpointIsDirect) ||
+            Boolean(voiceEndpoint)) && (
+            <View style={styles.voiceSecondaryRow}>
+              {selectedVoiceProvider === 'google' && googleReady && (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={voiceBusy}
+                  onPress={() => setSetup(true)}
+                  hitSlop={resolveTouchHitSlop(36)}
+                  style={({ pressed }) => [
+                    styles.voiceSecondaryChip,
+                    webInputNoOutline,
+                    pressed && { opacity: 0.78 },
+                  ]}
+                  {...webVoiceBtnAttr}
+                >
+                  <Text style={styles.voiceSecondaryChipText}>更换密钥</Text>
                 </Pressable>
-              </>
-            )}
-            {selectedVoiceProvider === 'openai' && openAIAvailable && (
-              <>
-                {openAIReady && openAIEndpointIsDirect && <Pressable accessibilityRole="button" disabled={voiceBusy}
-                  onPress={() => setOpenAISetup(true)} style={styles.actionLink}>
-                  <Text style={styles.actionText}>更换密钥</Text>
-                </Pressable>}
-                <Pressable accessibilityRole="button" accessibilityState={{ expanded: advanced }} disabled={voiceBusy}
-                  onPress={() => { setAdvanced(value => !value); setShowOpenAIDirectKey(false); setOpenAIStatus(null); }} style={styles.actionLink}>
-                  <Text style={styles.actionText}>{advanced ? '收起高级设置' : '高级设置'}</Text>
+              )}
+              {selectedVoiceProvider === 'openai' && openAIAvailable && openAIReady && openAIEndpointIsDirect && (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={voiceBusy}
+                  onPress={() => setOpenAISetup(true)}
+                  hitSlop={resolveTouchHitSlop(36)}
+                  style={({ pressed }) => [
+                    styles.voiceSecondaryChip,
+                    webInputNoOutline,
+                    pressed && { opacity: 0.78 },
+                  ]}
+                  {...webVoiceBtnAttr}
+                >
+                  <Text style={styles.voiceSecondaryChipText}>更换密钥</Text>
                 </Pressable>
-              </>
-            )}
-            {voiceEndpoint && <Pressable accessibilityRole="button" disabled={voiceBusy}
-              onPress={() => setConfirmVoice(true)} style={styles.actionLink}>
-              <Text style={[styles.actionText, { color: '#AB3827' }]} numberOfLines={1}>移除语音</Text>
-            </Pressable>}
-          </View>
-        )}
+              )}
+              {voiceEndpoint && (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={voiceBusy}
+                  onPress={() => setConfirmVoice(true)}
+                  hitSlop={resolveTouchHitSlop(36)}
+                  style={({ pressed }) => [
+                    styles.voiceSecondaryDangerChip,
+                    webInputNoOutline,
+                    pressed && { opacity: 0.78 },
+                  ]}
+                  {...webVoiceBtnAttr}
+                >
+                  <Text style={styles.voiceSecondaryDangerText} numberOfLines={1}>
+                    移除语音
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+          )}
+        </Animated.View>
       </View>
+
       {advanced && selectedVoiceProvider === 'openai' && openAIAvailable ? (
-        <View style={styles.silkCard}>
+        <View style={styles.sourceFormGlassCard} {...webVoiceRevealAttr}>
           <Text style={styles.cardTitle}>自定义 OpenAI Realtime 服务</Text>
           <Text style={styles.cardSubtitle}>
             支持填写中转站地址、切换实时语音模型，或改用自建 HTTPS 凭证服务。请确认地址可信。
@@ -3163,8 +3752,9 @@ export default function SettingsScreen(): React.JSX.Element {
           )}
         </View>
       ) : null}
-      {advanced && selectedVoiceProvider === 'google' ? <View style={styles.silkCard}>
-        <Text style={styles.cardTitle}>自定义 Gemini Live 服务</Text>
+      {advanced && selectedVoiceProvider === 'google' ? (
+        <View style={styles.sourceFormGlassCard} {...webVoiceRevealAttr}>
+          <Text style={styles.cardTitle}>自定义 Gemini Live 服务</Text>
         <Text style={styles.cardSubtitle}>请确认地址可信。密钥与通话内容会发送到此地址，建议优先使用 Google 官方服务。</Text>
         <View style={styles.formField}>
           <Text style={styles.formLabel}>Gemini Live Base URL</Text>
@@ -3303,13 +3893,20 @@ export default function SettingsScreen(): React.JSX.Element {
             </Text>
           </Pressable>
         </View>
-      </View> : null}
+      </View>
+      ) : null}
 
       {openAIAndroidCheckEnabled && (
         <Pressable
           accessibilityRole="button"
           onPress={() => router.push('/openai-voice-check' as Href)}
-          style={({ pressed }) => [styles.silkCard, styles.switchRow, pressed && { opacity: 0.8 }]}
+          style={({ pressed }) => [
+            styles.voiceChannelCard,
+            styles.switchRow,
+            webInputNoOutline,
+            pressed && { opacity: 0.8 },
+          ]}
+          {...webVoiceBtnAttr}
         >
           <View style={styles.switchCopy}>
             <Text style={styles.speechFeatureTitle}>OpenAI 通话验证工具</Text>
@@ -3319,15 +3916,25 @@ export default function SettingsScreen(): React.JSX.Element {
         </Pressable>
       )}
 
-      {/* 伴读与隐私开关独立丝绸卡 */}
-      <View style={[styles.silkCard, styles.switchCard]}>
+      {/* 3. 轻盈无框“伴读与隐私”开关分组（方案 B 标志性极简呼吸感） */}
+      <View
+        style={styles.voicePrefsSection}
+        {...(Platform.OS === 'web'
+          ? ({ dataSet: { voicePrefs: '1' } } as Record<string, unknown>)
+          : {})}
+      >
+        <Text style={styles.voicePrefsKicker}>伴读与隐私</Text>
+
         <Pressable
           onPress={() =>
             void setVoiceLiveCoachingEnabled(!voiceLiveCoachingEnabled)
           }
           accessibilityRole="switch"
           accessibilityState={{ checked: voiceLiveCoachingEnabled }}
-          style={styles.switchRow}
+          style={[styles.voicePrefRow, webInputNoOutline]}
+          {...(Platform.OS === 'web'
+            ? ({ dataSet: { voicePrefRow: '1' } } as Record<string, unknown>)
+            : {})}
         >
           <View style={styles.switchCopy}>
             <Text style={styles.switchTitle}>实时纠正提示</Text>
@@ -3343,13 +3950,16 @@ export default function SettingsScreen(): React.JSX.Element {
           />
         </Pressable>
 
-        <View style={styles.hairlineDivider} />
+        <View style={styles.voicePrefDivider} />
 
         <Pressable
           onPress={() => handleToggleAllowUserNote(!allowUserNoteInVoiceTools)}
           accessibilityRole="switch"
           accessibilityState={{ checked: allowUserNoteInVoiceTools }}
-          style={styles.switchRow}
+          style={[styles.voicePrefRow, webInputNoOutline]}
+          {...(Platform.OS === 'web'
+            ? ({ dataSet: { voicePrefRow: '1' } } as Record<string, unknown>)
+            : {})}
         >
           <View style={styles.switchCopy}>
             <Text style={styles.switchTitle}>允许 AI 使用读书批注</Text>
@@ -3368,362 +3978,821 @@ export default function SettingsScreen(): React.JSX.Element {
         </Pressable>
       </View>
     </View>
-  );
+    );
+  };
 
-  // ---- 舱 2：书源（书籍 / 漫画 / 影视 / 短剧四大主源 + 精选公开源库 + 自定义表单） ----
+  // ---- 舱 2：书源（方案 A · 清透冰玻源库工作台 + 加强动效） ----
+  const renderMediaKindIcon = (kind: BookSourceMediaKind, size: number, color: string) => {
+    switch (kind) {
+      case 'comic':
+        return <BookmarkIcon size={size} color={color} />;
+      case 'video':
+        return <CompassIcon size={size} color={color} />;
+      case 'drama':
+        return <FlameIcon size={size} color={color} />;
+      case 'book':
+      default:
+        return <BookIcon size={size} color={color} />;
+    }
+  };
+
   const renderBookSourceCabin = () => {
     const isComic = sourceMediaTab === 'comic';
     const isStreamTab = sourceMediaTab === 'video' || sourceMediaTab === 'drama';
-    const activeTabMeta =
-      MEDIA_KIND_TABS.find((t) => t.key === sourceMediaTab) ?? MEDIA_KIND_TABS[0]!;
+    const visual = SOURCE_MEDIA_VISUALS[sourceMediaTab];
+    const mediaAccent = isObsidianTheme ? visual.darkAccent : visual.lightAccent;
+    const mediaSoft = isObsidianTheme ? visual.darkSoft : visual.lightSoft;
+    const mediaBorder = isObsidianTheme ? visual.darkBorder : visual.lightBorder;
+    const mediaWash = isObsidianTheme ? visual.darkWash : visual.lightWash;
+
     const configuredInTab = bookSources.filter(
       (s) => resolveSourceMediaKind(s) === sourceMediaTab
     );
     const tabPresets = getCuratedPresetsByMediaKind(sourceMediaTab);
-    const premiumBookKeys = new Set(tabPresets
-      .filter((preset) => preset.bookQuality === 'premium')
-      .map(getSourceCatalogKey));
-    const sourceKindLabel = sourceMediaTab === 'drama' ? '短剧源' : sourceMediaTab === 'video' ? '影视源' : sourceMediaTab === 'comic' ? '漫画源' : '书源';
-    const bookCountTotal = bookSources.filter(
-      (s) => resolveSourceMediaKind(s) === 'book'
-    ).length;
-    const comicCountTotal = bookSources.filter(
-      (s) => resolveSourceMediaKind(s) === 'comic'
-    ).length;
-    const videoCountTotal = bookSources.filter(
-      (s) => resolveSourceMediaKind(s) === 'video'
-    ).length;
-    const dramaCountTotal = bookSources.filter(
-      (s) => resolveSourceMediaKind(s) === 'drama'
-    ).length;
+    const premiumBookKeys = new Set(
+      tabPresets
+        .filter((preset) => preset.bookQuality === 'premium')
+        .map(getSourceCatalogKey)
+    );
+    const sourceKindLabel =
+      sourceMediaTab === 'drama'
+        ? '短剧源'
+        : sourceMediaTab === 'video'
+          ? '影视源'
+          : sourceMediaTab === 'comic'
+            ? '漫画源'
+            : '书源';
+    const countsByMedia: Record<BookSourceMediaKind, number> = {
+      book: bookSources.filter((s) => resolveSourceMediaKind(s) === 'book').length,
+      comic: bookSources.filter((s) => resolveSourceMediaKind(s) === 'comic').length,
+      video: bookSources.filter((s) => resolveSourceMediaKind(s) === 'video').length,
+      drama: bookSources.filter((s) => resolveSourceMediaKind(s) === 'drama').length,
+    };
+
+    const activeMatchingSource = !isStreamTab
+      ? configuredInTab.find(
+          (s) => s.id === activeBookSourceId && !isUnavailableCuratedSource(s)
+        ) ?? null
+      : null;
+    const heroSource =
+      activeMatchingSource ??
+      (isStreamTab
+        ? configuredInTab.find((s) => getVideoSourceAccess(s).canBrowse) ?? configuredInTab[0] ?? null
+        : configuredInTab.find((s) => !isUnavailableCuratedSource(s)) ?? configuredInTab[0] ?? null);
+    const secondarySources = heroSource
+      ? configuredInTab.filter((s) => s.id !== heroSource.id)
+      : [];
+
+    const buildSourceMetaLine = (source: BookSourceSummary) => {
+      const host = formatSourceHostLabel(source.catalogUrl);
+      const videoAccess = getVideoSourceAccess(source);
+      const matchedCovers = countMatchedCoversForSource(source.id);
+      const syncTime = formatBookSourceSyncTime(source.lastSyncedAt);
+      const bookCount = sourceMediaTab === 'book' ? source.lastBookCount : undefined;
+      const parts: string[] = [host];
+      if (isStreamTab) {
+        parts.push(
+          videoAccess.canBrowse
+            ? sourceMediaTab === 'drama'
+              ? '可浏览剧单'
+              : '可浏览片单'
+            : '仅收藏'
+        );
+      } else {
+        if (typeof bookCount === 'number') {
+          parts.push(`${bookCount} ${visual.unit}`);
+        }
+        if (sourceMediaTab === 'book' && matchedCovers > 0) {
+          parts.push(`书封 ${matchedCovers}`);
+        }
+        parts.push(syncTime ?? '尚未同步');
+      }
+      return parts.join(' · ');
+    };
+
+    const handleOpenCurrentMediaDestination = (targetSource?: BookSourceSummary | null) => {
+      if (sourceMediaTab === 'video') {
+        if (targetSource && getVideoSourceAccess(targetSource).canBrowse) {
+          router.push({ pathname: '/video', params: { sourceId: targetSource.id } } as Href);
+        } else {
+          router.push('/video' as Href);
+        }
+        return;
+      }
+      if (sourceMediaTab === 'drama') {
+        router.push('/store?channel=drama' as Href);
+        return;
+      }
+      handleOpenOnlineLibrary();
+    };
+
+    const webHeroBgStyle =
+      Platform.OS === 'web'
+        ? ({
+            backgroundImage: `radial-gradient(280px 180px at 8% 0%, ${mediaWash} 0%, transparent 66%)`,
+          } as unknown as ViewStyle)
+        : null;
+    const webMarketTileBgStyle =
+      Platform.OS === 'web'
+        ? ({
+            backgroundImage: `linear-gradient(135deg, ${mediaSoft} 0%, transparent 72%)`,
+          } as unknown as ViewStyle)
+        : null;
+    const webPillAttr =
+      Platform.OS === 'web' ? ({ dataSet: { sourcePill: '1' } } as Record<string, unknown>) : {};
+    const webRowAttr =
+      Platform.OS === 'web' ? ({ dataSet: { sourceRow: '1' } } as Record<string, unknown>) : {};
+    const webActionAttr =
+      Platform.OS === 'web' ? ({ dataSet: { sourceAction: '1' } } as Record<string, unknown>) : {};
+    const webRevealAttr =
+      Platform.OS === 'web' ? ({ dataSet: { sourceReveal: '1' } } as Record<string, unknown>) : {};
 
     return (
-    <View style={styles.cabinStack}>
-      <View style={styles.silkCard}>
-        <View style={styles.cardHeadRow}>
-          <View style={styles.cardTitleGroup}>
-            <View style={styles.voiceTitleRow}>
-              <BookIcon size={16} color={iconPineColor} />
-              <Text style={styles.cardTitle}>内容主源库</Text>
-            </View>
-            <Text style={styles.cardSubtitle}>
-              管理书籍、漫画、影视和短剧源，可从源市场添加，也可填写自定义地址。
-            </Text>
-          </View>
-          {!isComic ? (
-            <View
-              style={[
-                styles.miniStatusPill,
-                bookSources.length > 0
-                  ? styles.miniStatusPillPine
-                  : styles.miniStatusPillMuted,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.miniStatusText,
-                  bookSources.length > 0
-                    ? styles.miniStatusTextPine
-                    : styles.miniStatusTextMuted,
-                ]}
-              >
-                {bookSources.length > 0
-                  ? `书 ${bookCountTotal} · 漫 ${comicCountTotal} · 影 ${videoCountTotal} · 剧 ${dramaCountTotal}`
-                  : '未配置'}
-              </Text>
-            </View>
-          ) : null}
-        </View>
-
-        {/* 书籍、漫画和影视源切换 */}
-        <View style={styles.mediaKindTabRow}>
-          {MEDIA_KIND_TABS.map((tab) => {
-            const active = sourceMediaTab === tab.key;
-            const count = tab.key === 'comic' ? undefined : getCuratedPresetsByMediaKind(tab.key).length;
+      <View style={styles.cabinStack}>
+        {/* 1. 顶部 4 颗独立清透媒体小胶囊（去掉外层灰底轨道，与上方白滑块主导航一眼分出层级） */}
+        <View
+          style={[
+            styles.sourceMediaChipRow,
+            isWide && styles.sourceMediaChipRowWide,
+          ]}
+          accessibilityRole="tablist"
+        >
+          {SOURCE_MEDIA_ORDER.map((kind) => {
+            const active = sourceMediaTab === kind;
+            const kindVisual = SOURCE_MEDIA_VISUALS[kind];
+            const kindAccent = isObsidianTheme ? kindVisual.darkAccent : kindVisual.lightAccent;
+            const kindSoft = isObsidianTheme ? kindVisual.darkSoft : kindVisual.lightSoft;
+            const kindBorder = isObsidianTheme ? kindVisual.darkBorder : kindVisual.lightBorder;
+            const count = countsByMedia[kind];
             return (
               <Pressable
-                key={tab.key}
+                key={kind}
                 accessibilityRole="tab"
+                accessibilityLabel={`${kindVisual.shortLabel}源，已配 ${count} 个`}
                 accessibilityState={{ selected: active }}
-                onPress={() => {
-                  setSourceMediaTab(tab.key);
-                  setPresetCategoryFilter('all');
-                  setPresetSearchQuery('');
-                  setCustomSourceFormOpen(false);
-                  if (tab.key !== sourceMediaTab) handleStartNewBookSource(tab.key);
-                }}
+                onPress={() => handleSwitchSourceMediaTab(kind)}
                 style={({ pressed }) => [
-                  styles.mediaKindTabBtn,
-                  active && styles.mediaKindTabBtnActive,
-                  pressed && { opacity: 0.85 },
+                  styles.sourceMediaChip,
+                  isWide && styles.sourceMediaChipWide,
+                  active && {
+                    backgroundColor: kindSoft,
+                    borderColor: kindBorder,
+                  },
+                  webInputNoOutline,
+                  pressed && { transform: [{ scale: 0.95 }] },
                 ]}
+                {...(Platform.OS === 'web'
+                  ? ({
+                      dataSet: {
+                        sourceMediaTab: kind,
+                        ...(active ? { sourceChipActive: '1' } : {}),
+                      },
+                    } as Record<string, unknown>)
+                  : {})}
               >
                 <Text
+                  numberOfLines={1}
                   style={[
-                    styles.mediaKindTabLabel,
-                    active && styles.mediaKindTabLabelActive,
+                    styles.sourceMediaChipLabel,
+                    active && { color: kindAccent, fontWeight: '700' },
                   ]}
                 >
-                  {tab.label}
+                  {kindVisual.shortLabel}
                 </Text>
-                <Text
+                <View
+                  key={`${kind}-${active ? 'on' : 'off'}-${count}`}
                   style={[
-                    styles.mediaKindTabMeta,
-                    active && styles.mediaKindTabMetaActive,
+                    styles.sourceMediaChipCount,
+                    active && { backgroundColor: kindAccent },
                   ]}
+                  {...(Platform.OS === 'web' && active
+                    ? ({ dataSet: { sourceCountPop: '1' } } as Record<string, unknown>)
+                    : {})}
                 >
-                  {count ? `${count} 精选` : tab.badge}
-                </Text>
+                  <Text
+                    style={[
+                      styles.sourceMediaChipCountText,
+                      active && {
+                        color: isObsidianTheme ? '#081510' : '#FFFFFF',
+                        fontWeight: '700',
+                      },
+                    ]}
+                  >
+                    {count}
+                  </Text>
+                </View>
               </Pressable>
             );
           })}
         </View>
 
-        {/* 当前主源说明横幅 */}
-        <View
+        {/* 切换媒体时的平滑淡入上浮容器 */}
+        <Animated.View
+          key={`source-panel-${sourceMediaTab}`}
           style={[
-            styles.mediaKindBanner,
-            sourceMediaTab === 'book' || sourceMediaTab === 'comic'
-              ? styles.mediaKindBannerBook
-              : styles.mediaKindBannerFuture,
+            styles.sourcePanelStack,
+            {
+              opacity: mediaSwapOpacity,
+              transform: [{ translateY: mediaSwapY }],
+            },
           ]}
+          {...(Platform.OS === 'web'
+            ? ({ dataSet: { sourcePanel: '1' } } as Record<string, unknown>)
+            : {})}
         >
-          <View style={styles.mediaKindBannerTop}>
-            <Text
-              style={[
-                styles.mediaKindBannerTitle,
-                sourceMediaTab === 'book' || sourceMediaTab === 'comic'
-                  ? styles.mediaKindBannerTitleBook
-                  : styles.mediaKindBannerTitleFuture,
-              ]}
-            >
-              {activeTabMeta.label} · {activeTabMeta.badge}
-            </Text>
-            {!isComic ? (
-              <Text style={styles.mediaKindBannerStat}>
-                {isStreamTab ? '已收藏' : '已配'} {configuredInTab.length} 个
-              </Text>
-            ) : null}
-          </View>
-          <Text style={styles.mediaKindBannerDesc}>{activeTabMeta.subtitle}</Text>
-        </View>
+          {/* 2. 当前主力源冰玻 Hero 卡（含氛围光晕、流光扫过、刷新与直达入口） */}
+          {heroSource ? (() => {
+            const heroName = getSourceDisplayName(heroSource);
+            const heroAccess = getVideoSourceAccess(heroSource);
+            const heroQuality = getCuratedVideoQuality(heroSource);
+            const heroPremium = premiumBookKeys.has(getSourceCatalogKey(heroSource));
+            const heroRetired = isUnavailableCuratedSource(heroSource);
+            const heroLimited =
+              resolveSourceMediaKind(heroSource) === 'book' &&
+              isChapterLimitedNovelCatalogUrl(heroSource.catalogUrl);
+            const heroCanUse = !isStreamTab && !heroRetired;
+            const heroIsActive = heroCanUse && heroSource.id === activeBookSourceId;
+            const heroIsEditing = heroSource.id === editingBookSource?.id;
+            const heroIsRefreshing = refreshingSourceId === heroSource.id;
+            const heroMenuOpen = expandedSourceMenuId === heroSource.id;
+            const heroNeedsActivate = !isStreamTab && heroCanUse && !heroIsActive;
+            const heroCanBrowse = isStreamTab ? heroAccess.canBrowse : true;
+            const heroCtaLabel = heroNeedsActivate
+              ? '设为启用'
+              : heroCanBrowse
+                ? visual.goLabel
+                : '逛市场';
 
-        {/* 已配置源列表（按当前主源过滤：书籍 / 漫画 / 影视均支持收藏与管理） */}
-        {configuredInTab.length > 0 ? (
-          <View style={styles.bookSourceList}>
-            {configuredInTab.map((source) => {
-              const sourceName = getSourceDisplayName(source);
-              const videoAccess = getVideoSourceAccess(source);
-              const quality = getCuratedVideoQuality(source);
-              const isPremiumBook = premiumBookKeys.has(getSourceCatalogKey(source));
-              const isRetired = isUnavailableCuratedSource(source);
-              const isChapterLimited = resolveSourceMediaKind(source) === 'book' &&
-                isChapterLimitedNovelCatalogUrl(source.catalogUrl);
-              const canUseBookSource = !isStreamTab && !isRetired;
-              const isActive = canUseBookSource && source.id === activeBookSourceId;
-              const isEditing = source.id === editingBookSource?.id;
-              const isRefreshing = refreshingSourceId === source.id;
-              const matchedCovers = countMatchedCoversForSource(source.id);
-              const syncTime = formatBookSourceSyncTime(source.lastSyncedAt);
-              const bookCount = sourceMediaTab === 'book' ? source.lastBookCount : undefined;
-              const syncSummary =
-                isStreamTab
-                  ? videoAccess.canBrowse
-                    ? sourceMediaTab === 'drama' ? '可浏览剧单' : '可浏览片单'
-                    : '仅收藏'
-                  : typeof bookCount === 'number'
-                    ? `${bookCount} 本${syncTime ? ` · ${syncTime}` : ''}`
-                    : syncTime ? `同步 ${syncTime}` : '尚未同步';
+            return (
+              <Animated.View
+                key={`hero-${heroSource.id}-${heroPulseSeq}`}
+                style={[
+                  styles.sourceHeroCard,
+                  { borderColor: heroIsEditing ? activePalette.warmBorder : mediaBorder },
+                  webHeroBgStyle,
+                  { transform: [{ scale: heroSwapScale }] },
+                ]}
+                {...(Platform.OS === 'web'
+                  ? ({
+                      dataSet: {
+                        sourceHero: '1',
+                        ...(heroPulseSeq > 0 ? { sourceHeroSwap: '1' } : {}),
+                      },
+                    } as Record<string, unknown>)
+                  : {})}
+              >
+                {/* 冰玻流光扫过层（纯装饰，不拦截事件） */}
+                {Platform.OS === 'web' && !reduceMotion ? (
+                  <View
+                    pointerEvents="none"
+                    style={styles.sourceHeroSheen}
+                    {...({ dataSet: { sourceSheen: '1' } } as Record<string, unknown>)}
+                  />
+                ) : null}
 
-              return (
-                <View
-                  key={source.id}
-                  style={[
-                    styles.bookSourceItem,
-                    isActive && styles.bookSourceItemActive,
-                    isEditing && styles.bookSourceItemEditing,
-                  ]}
-                >
-                  <Pressable
-                    onPress={() => handleSelectBookSourceForEdit(source)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`编辑源 ${sourceName}${isPremiumBook ? '，优质书源' : ''}`}
-                    style={styles.bookSourceItemHeader}
-                  >
-                    <View style={styles.bookSourceTitleRow}>
-                      <Text
-                        style={styles.bookSourceName}
-                        numberOfLines={1}
-                        ellipsizeMode="tail"
-                      >
-                        {sourceName}
-                      </Text>
-                      <View style={styles.bookSourceStatusRow}>
-                        {sourceMediaTab === 'comic' ? (
-                          <View style={styles.amberTinyTag}>
-                            <Text style={styles.amberTinyTagText}>漫画源</Text>
-                          </View>
-                        ) : sourceMediaTab === 'video' ? (
-                          <View style={styles.amberTinyTag}>
-                            <Text style={styles.amberTinyTagText}>影视源</Text>
-                          </View>
-                        ) : sourceMediaTab === 'drama' ? (
-                          <View style={styles.amberTinyTag}>
-                            <Text style={styles.amberTinyTagText}>短剧源</Text>
-                          </View>
-                        ) : null}
-                        {quality ? (
-                          <View style={styles.pineTinyTag}>
-                            <Text style={styles.pineTinyTagText}>
-                              {quality === 'premium' ? '优质' : '高清'}
+                {/* 顶行：媒体图标 + 标题 + 主 CTA */}
+                <View style={styles.sourceHeroTopRow}>
+                  <View style={styles.sourceHeroIdentity}>
+                    <View
+                      style={[
+                        styles.sourceHeroIconBox,
+                        { backgroundColor: mediaSoft, borderColor: mediaBorder },
+                      ]}
+                    >
+                      {renderMediaKindIcon(sourceMediaTab, 18, mediaAccent)}
+                    </View>
+                    <View style={styles.sourceHeroTitleCol}>
+                      <View style={styles.sourceHeroEyebrowRow}>
+                        <View
+                          style={[
+                            styles.sourceHeroLiveDot,
+                            { backgroundColor: heroRetired ? activePalette.subtle : mediaAccent },
+                          ]}
+                          {...(Platform.OS === 'web' && !heroRetired
+                            ? ({ dataSet: { sourceDot: '1' } } as Record<string, unknown>)
+                            : {})}
+                        />
+                        <Text
+                          style={[
+                            styles.sourceHeroEyebrow,
+                            { color: heroRetired ? activePalette.muted : mediaAccent },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {heroNeedsActivate
+                            ? `已配${visual.shortLabel}源 · 未启用`
+                            : `当前主力${visual.shortLabel}源`}
+                        </Text>
+                        {heroQuality ? (
+                          <View style={[styles.sourceMicroPill, { backgroundColor: mediaSoft }]}>
+                            <Text style={[styles.sourceMicroPillText, { color: mediaAccent }]}>
+                              {heroQuality === 'premium' ? '优质' : '高清'}
                             </Text>
                           </View>
                         ) : null}
-                        {isPremiumBook ? <PremiumSourceBadge /> : null}
-                        {isRetired ? (
-                        <View style={styles.neutralTinyTag}>
-                          <Text style={styles.neutralTinyTagText}>{isChapterLimited ? '已下架' : '当前端不可用'}</Text>
+                        {heroPremium ? <PremiumSourceBadge /> : null}
+                        {heroRetired ? (
+                          <View style={styles.neutralTinyTag}>
+                            <Text style={styles.neutralTinyTagText}>
+                              {heroLimited ? '已下架' : '当前端不可用'}
+                            </Text>
                           </View>
                         ) : null}
-                        {videoAccess.adult || isAdultCuratedSource(source) ? (
+                        {heroAccess.adult || isAdultCuratedSource(heroSource) ? (
                           <View style={styles.amberTinyTag}>
                             <Text style={styles.amberTinyTagText}>18+</Text>
                           </View>
                         ) : null}
-                        {isActive ? (
-                          <View style={styles.pineTinyTag}>
-                            <Text style={styles.pineTinyTagText}>当前启用</Text>
-                          </View>
-                        ) : null}
-                        {isEditing ? (
+                        {heroIsEditing ? (
                           <View style={styles.dawnTinyTag}>
                             <Text style={styles.dawnTinyTagText}>编辑中</Text>
                           </View>
                         ) : null}
                       </View>
+                      <Text
+                        style={styles.sourceHeroName}
+                        numberOfLines={2}
+                        ellipsizeMode="tail"
+                      >
+                        {heroName}
+                      </Text>
                     </View>
+                  </View>
 
-                    <Text
-                      style={styles.bookSourceUrl}
-                      numberOfLines={1}
-                      ellipsizeMode="middle"
-                    >
-                      {source.catalogUrl}
-                    </Text>
-
-                    <View style={styles.bookSourceMetaRow}>
-                      <View style={styles.neutralTinyTag}>
-                        <Text style={styles.neutralTinyTagText}>
-                          {getBookSourceAuthBadgeLabel(source.authType)}
-                        </Text>
-                      </View>
-                      {source.hasSecret ? (
-                        <View style={styles.pineTinyTag}>
-                          <Text style={styles.pineTinyTagText}>已存密钥</Text>
-                        </View>
-                      ) : source.authType !== 'none' ? (
-                        <View style={styles.amberTinyTag}>
-                          <Text style={styles.amberTinyTagText}>未填密钥</Text>
-                        </View>
-                      ) : null}
-                      {sourceMediaTab === 'book' && matchedCovers > 0 ? (
-                        <View style={styles.pineTinyTag}>
-                          <Text style={styles.pineTinyTagText}>
-                            书封 {matchedCovers}
-                          </Text>
-                        </View>
-                      ) : null}
-                      <View style={styles.neutralTinyTag}>
-                        <Text style={styles.neutralTinyTagText}>
-                          {syncSummary}
-                        </Text>
-                      </View>
-                    </View>
+                  <Pressable
+                    onPress={() => {
+                      if (heroNeedsActivate) {
+                        void handleActivateBookSource(heroSource);
+                      } else if (heroCanBrowse) {
+                        handleOpenCurrentMediaDestination(heroSource);
+                      } else {
+                        setPresetCategoryFilter('all');
+                        setPresetSearchQuery('');
+                        setSourceMarketOpen(true);
+                      }
+                    }}
+                    hitSlop={resolveTouchHitSlop(36)}
+                    accessibilityRole="button"
+                    accessibilityLabel={heroCtaLabel}
+                    style={({ pressed }) => [
+                      styles.sourceHeroCtaPill,
+                      pressed && { transform: [{ scale: 0.95 }] },
+                    ]}
+                    {...webPillAttr}
+                  >
+                    <Text style={styles.sourceHeroCtaText}>{heroCtaLabel}</Text>
+                    <ChevronIcon
+                      size={13}
+                      color={isObsidianTheme ? '#081510' : '#FFFFFF'}
+                    />
                   </Pressable>
+                </View>
 
-                  <View style={styles.bookSourceItemActions}>
-                    {videoAccess.canBrowse ? (
-                      <Pressable
-                        onPress={() => router.push({ pathname: '/video', params: { sourceId: source.id } } as Href)}
-                        hitSlop={resolveTouchHitSlop(36)}
-                        accessibilityRole="button"
-                        accessibilityLabel={`浏览 ${source.name} 的片单`}
-                        style={styles.xsPineBtn}
-                      >
-                        <Text style={styles.xsPineBtnText}>看片单</Text>
-                      </Pressable>
+                {/* 底栏：清爽域名摘要 + 刷新与更多 */}
+                <View style={styles.sourceHeroFooter}>
+                  <View style={styles.sourceHeroMetaWrap}>
+                    <Text
+                      style={styles.sourceHeroMetaText}
+                      numberOfLines={1}
+                      ellipsizeMode="tail"
+                    >
+                      {buildSourceMetaLine(heroSource)}
+                    </Text>
+                    {heroSource.hasSecret ? (
+                      <View style={styles.pineTinyTag}>
+                        <Text style={styles.pineTinyTagText}>已存密钥</Text>
+                      </View>
+                    ) : heroSource.authType !== 'none' ? (
+                      <View style={styles.amberTinyTag}>
+                        <Text style={styles.amberTinyTagText}>未填密钥</Text>
+                      </View>
                     ) : null}
-                    {canUseBookSource ? (
+                  </View>
+
+                  <View style={styles.sourceHeroFooterActions}>
+                    {heroCanUse ? (
                       <Pressable
-                        onPress={() => void handleRefreshBookSourceCatalog(source)}
-                        disabled={isRefreshing || bookSourceLoading}
-                        hitSlop={resolveTouchHitSlop(36)}
+                        onPress={() => void handleRefreshBookSourceCatalog(heroSource)}
+                        disabled={heroIsRefreshing || bookSourceLoading}
+                        hitSlop={resolveTouchHitSlop(32)}
                         accessibilityRole="button"
+                        accessibilityLabel={`刷新 ${heroName} 目录`}
                         style={({ pressed }) => [
-                          styles.xsSilkBtn,
-                          pressed && { opacity: 0.72 },
+                          styles.sourceMiniGlassBtn,
+                          pressed && { transform: [{ scale: 0.95 }] },
                         ]}
+                        {...webPillAttr}
                       >
-                        <RefreshIcon size={12} color={iconPineColor} />
-                        <Text style={styles.xsSilkBtnText}>
-                          {isRefreshing ? '刷新中…' : '刷新目录'}
+                        <Animated.View
+                          style={
+                            heroIsRefreshing && Platform.OS !== 'web'
+                              ? { transform: [{ rotate: refreshSpinRotate }] }
+                              : undefined
+                          }
+                          {...(Platform.OS === 'web' && heroIsRefreshing
+                            ? ({ dataSet: { sourceSpin: '1' } } as Record<string, unknown>)
+                            : {})}
+                        >
+                          <RefreshIcon size={12} color={iconPineColor} />
+                        </Animated.View>
+                        <Text style={styles.sourceMiniGlassBtnText}>
+                          {heroIsRefreshing ? '刷新中' : '刷新'}
                         </Text>
                       </Pressable>
                     ) : null}
                     <Pressable
-                      onPress={() => handleSelectBookSourceForEdit(source)}
-                      hitSlop={resolveTouchHitSlop(36)}
+                      onPress={() =>
+                        setExpandedSourceMenuId((prev) =>
+                          prev === heroSource.id ? null : heroSource.id
+                        )
+                      }
+                      hitSlop={resolveTouchHitSlop(32)}
                       accessibilityRole="button"
+                      accessibilityLabel={`更多操作：${heroName}`}
+                      accessibilityState={{ expanded: heroMenuOpen }}
                       style={({ pressed }) => [
-                        styles.xsSilkBtn,
-                        isEditing && styles.xsWarmBtn,
-                        pressed && { opacity: 0.72 },
+                        styles.sourceMoreBtn,
+                        heroMenuOpen && {
+                          backgroundColor: mediaSoft,
+                          borderColor: mediaBorder,
+                        },
+                        pressed && { transform: [{ scale: 0.94 }] },
                       ]}
+                      {...webPillAttr}
                     >
                       <Text
                         style={[
-                          styles.xsSilkBtnText,
-                          isEditing && styles.xsWarmBtnText,
+                          styles.sourceMoreBtnDots,
+                          heroMenuOpen && { color: mediaAccent },
                         ]}
                       >
-                        {isEditing ? '正在编辑' : '编辑'}
+                        ···
                       </Text>
-                    </Pressable>
-                    {canUseBookSource && !isActive ? (
-                      <Pressable
-                        onPress={() => void handleActivateBookSource(source)}
-                        hitSlop={resolveTouchHitSlop(36)}
-                        accessibilityRole="button"
-                        style={({ pressed }) => [
-                          styles.xsPineBtn,
-                          pressed && { opacity: 0.8 },
-                        ]}
-                      >
-                        <Text style={styles.xsPineBtnText}>设为启用</Text>
-                      </Pressable>
-                    ) : null}
-                    <Pressable
-                      onPress={() => setDeleteTargetBookSource(source)}
-                      hitSlop={resolveTouchHitSlop(36)}
-                      accessibilityRole="button"
-                      style={({ pressed }) => [
-                        styles.xsDangerBtn,
-                        pressed && { opacity: 0.72 },
-                      ]}
-                    >
-                      <Text style={styles.xsDangerBtnText}>删除</Text>
                     </Pressable>
                   </View>
                 </View>
-              );
-            })}
-          </View>
-        ) : null}
 
-        {/* 方案 A：源市场入口卡 + 手动自定义添加折叠卡（书籍 / 漫画 / 影视三主源统一体验） */}
-        <>
-          <View style={styles.formSectionDivider} />
-          <View style={styles.sourceActionCardsRow}>
+                {/* 展开快捷抽屉：完整 URL + 鉴权 + 编辑/移除（避免赤裸红按钮误触） */}
+                {heroMenuOpen ? (
+                  <View style={styles.sourceDrawer} {...webRevealAttr}>
+                    <View style={styles.sourceDrawerUrlCol}>
+                      <View style={styles.sourceDrawerBadgeRow}>
+                        <View style={styles.neutralTinyTag}>
+                          <Text style={styles.neutralTinyTagText}>
+                            {getBookSourceAuthBadgeLabel(heroSource.authType)}
+                          </Text>
+                        </View>
+                        <Text
+                          style={styles.sourceDrawerUrlText}
+                          numberOfLines={1}
+                          ellipsizeMode="middle"
+                        >
+                          {heroSource.catalogUrl}
+                        </Text>
+                      </View>
+                    </View>
+                    <View style={styles.sourceDrawerBtnRow}>
+                      <Pressable
+                        onPress={() => handleSelectBookSourceForEdit(heroSource)}
+                        hitSlop={resolveTouchHitSlop(32)}
+                        accessibilityRole="button"
+                        style={({ pressed }) => [
+                          styles.sourceDrawerActionBtn,
+                          heroIsEditing && styles.xsWarmBtn,
+                          pressed && { opacity: 0.78 },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.sourceDrawerActionText,
+                            heroIsEditing && styles.xsWarmBtnText,
+                          ]}
+                        >
+                          {heroIsEditing ? '正在编辑' : '编辑'}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => setDeleteTargetBookSource(heroSource)}
+                        hitSlop={resolveTouchHitSlop(32)}
+                        accessibilityRole="button"
+                        style={({ pressed }) => [
+                          styles.sourceDrawerDangerBtn,
+                          pressed && { opacity: 0.78 },
+                        ]}
+                      >
+                        <Text style={styles.sourceDrawerDangerText}>移除</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ) : null}
+              </Animated.View>
+            );
+          })() : (
+            /* 当前类目暂无已配源时的清透冰玻引导卡 */
+            <View
+              style={[
+                styles.sourceEmptyHeroCard,
+                { borderColor: mediaBorder },
+                webHeroBgStyle,
+              ]}
+              {...(Platform.OS === 'web'
+                ? ({ dataSet: { sourceHero: '1' } } as Record<string, unknown>)
+                : {})}
+            >
+              <View
+                style={[
+                  styles.sourceEmptyIconBox,
+                  { backgroundColor: mediaSoft, borderColor: mediaBorder },
+                ]}
+              >
+                {renderMediaKindIcon(sourceMediaTab, 20, mediaAccent)}
+              </View>
+              <Text style={styles.sourceEmptyTitle}>
+                还没有配置{visual.shortLabel}源
+              </Text>
+              <Text style={styles.sourceEmptySub}>{visual.emptySubtitle}</Text>
+              <Pressable
+                onPress={() => {
+                  setPresetCategoryFilter('all');
+                  setPresetSearchQuery('');
+                  setSourceMarketOpen(true);
+                }}
+                hitSlop={resolveTouchHitSlop(40)}
+                accessibilityRole="button"
+                accessibilityLabel={`打开精选${visual.shortLabel}源市场`}
+                style={({ pressed }) => [
+                  styles.sourceEmptyCtaBtn,
+                  pressed && { transform: [{ scale: 0.96 }] },
+                ]}
+                {...webPillAttr}
+              >
+                <SparkIcon
+                  size={14}
+                  color={isObsidianTheme ? '#081510' : '#FFFFFF'}
+                />
+                <Text style={styles.sourceEmptyCtaText}>
+                  {isComic
+                    ? '去精选漫画市场'
+                    : `去精选${visual.shortLabel}市场（${tabPresets.length} 个）`}
+                </Text>
+              </Pressable>
+            </View>
+          )}
+
+          {/* 3. 备用 / 其余源精简冰玻列表卡 */}
+          {secondarySources.length > 0 ? (
+            <View style={styles.sourceSecondaryCard}>
+              <View style={styles.sourceSecondaryHead}>
+                <Text style={styles.sourceSecondaryTitle}>
+                  {isStreamTab
+                    ? `更多${visual.shortLabel}源（${secondarySources.length}）`
+                    : `备用${visual.shortLabel}源（${secondarySources.length}）`}
+                </Text>
+                <Text style={styles.sourceSecondaryHint}>
+                  {isStreamTab ? '点「看片单」直达' : '点「切换」即刻生效'}
+                </Text>
+              </View>
+
+              <View style={styles.sourceSecondaryList}>
+                {secondarySources.map((source) => {
+                  const sourceName = getSourceDisplayName(source);
+                  const videoAccess = getVideoSourceAccess(source);
+                  const quality = getCuratedVideoQuality(source);
+                  const isPremiumBook = premiumBookKeys.has(getSourceCatalogKey(source));
+                  const isRetired = isUnavailableCuratedSource(source);
+                  const isChapterLimited =
+                    resolveSourceMediaKind(source) === 'book' &&
+                    isChapterLimitedNovelCatalogUrl(source.catalogUrl);
+                  const canUseBookSource = !isStreamTab && !isRetired;
+                  const isEditing = source.id === editingBookSource?.id;
+                  const isRefreshing = refreshingSourceId === source.id;
+                  const menuOpen = expandedSourceMenuId === source.id;
+
+                  return (
+                    <View
+                      key={source.id}
+                      style={[
+                        styles.sourceSecondaryRow,
+                        isEditing && { borderColor: activePalette.warmBorder },
+                      ]}
+                      {...webRowAttr}
+                    >
+                      <View style={styles.sourceSecondaryRowMain}>
+                        <Pressable
+                          onPress={() =>
+                            setExpandedSourceMenuId((prev) =>
+                              prev === source.id ? null : source.id
+                            )
+                          }
+                          accessibilityRole="button"
+                          accessibilityLabel={`展开 ${sourceName} 详情与操作`}
+                          style={styles.sourceSecondaryCopy}
+                        >
+                          <View style={styles.sourceSecondaryNameRow}>
+                            <Text
+                              style={styles.sourceSecondaryName}
+                              numberOfLines={1}
+                              ellipsizeMode="tail"
+                            >
+                              {sourceName}
+                            </Text>
+                            {quality ? (
+                              <View style={[styles.sourceMicroPill, { backgroundColor: mediaSoft }]}>
+                                <Text style={[styles.sourceMicroPillText, { color: mediaAccent }]}>
+                                  {quality === 'premium' ? '优质' : '高清'}
+                                </Text>
+                              </View>
+                            ) : null}
+                            {isPremiumBook ? <PremiumSourceBadge /> : null}
+                            {isRetired ? (
+                              <View style={styles.neutralTinyTag}>
+                                <Text style={styles.neutralTinyTagText}>
+                                  {isChapterLimited ? '已下架' : '不可用'}
+                                </Text>
+                              </View>
+                            ) : null}
+                            {videoAccess.adult || isAdultCuratedSource(source) ? (
+                              <View style={styles.amberTinyTag}>
+                                <Text style={styles.amberTinyTagText}>18+</Text>
+                              </View>
+                            ) : null}
+                            {isEditing ? (
+                              <View style={styles.dawnTinyTag}>
+                                <Text style={styles.dawnTinyTagText}>编辑中</Text>
+                              </View>
+                            ) : null}
+                          </View>
+                          <Text
+                            style={styles.sourceSecondarySub}
+                            numberOfLines={1}
+                            ellipsizeMode="tail"
+                          >
+                            {buildSourceMetaLine(source)}
+                          </Text>
+                        </Pressable>
+
+                        <View style={styles.sourceSecondaryRowActions}>
+                          {videoAccess.canBrowse ? (
+                            <Pressable
+                              onPress={() =>
+                                router.push({
+                                  pathname: '/video',
+                                  params: { sourceId: source.id },
+                                } as Href)
+                              }
+                              hitSlop={resolveTouchHitSlop(34)}
+                              accessibilityRole="button"
+                              accessibilityLabel={`浏览 ${sourceName} 的片单`}
+                              style={({ pressed }) => [
+                                styles.sourceSwitchPill,
+                                { backgroundColor: mediaSoft, borderColor: mediaBorder },
+                                pressed && { transform: [{ scale: 0.95 }] },
+                              ]}
+                              {...webPillAttr}
+                            >
+                              <Text style={[styles.sourceSwitchPillText, { color: mediaAccent }]}>
+                                看片单
+                              </Text>
+                            </Pressable>
+                          ) : canUseBookSource ? (
+                            <Pressable
+                              onPress={() => void handleActivateBookSource(source)}
+                              hitSlop={resolveTouchHitSlop(34)}
+                              accessibilityRole="button"
+                              accessibilityLabel={`切换并启用 ${sourceName}`}
+                              style={({ pressed }) => [
+                                styles.sourceSwitchPill,
+                                { backgroundColor: mediaSoft, borderColor: mediaBorder },
+                                pressed && { transform: [{ scale: 0.95 }] },
+                              ]}
+                              {...webPillAttr}
+                            >
+                              <Text style={[styles.sourceSwitchPillText, { color: mediaAccent }]}>
+                                切换
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                          <Pressable
+                            onPress={() =>
+                              setExpandedSourceMenuId((prev) =>
+                                prev === source.id ? null : source.id
+                              )
+                            }
+                            hitSlop={resolveTouchHitSlop(32)}
+                            accessibilityRole="button"
+                            accessibilityLabel={`更多操作：${sourceName}`}
+                            accessibilityState={{ expanded: menuOpen }}
+                            style={({ pressed }) => [
+                              styles.sourceMoreBtn,
+                              menuOpen && {
+                                backgroundColor: mediaSoft,
+                                borderColor: mediaBorder,
+                              },
+                              pressed && { transform: [{ scale: 0.94 }] },
+                            ]}
+                            {...webPillAttr}
+                          >
+                            <Text
+                              style={[
+                                styles.sourceMoreBtnDots,
+                                menuOpen && { color: mediaAccent },
+                              ]}
+                            >
+                              ···
+                            </Text>
+                          </Pressable>
+                        </View>
+                      </View>
+
+                      {menuOpen ? (
+                        <View style={styles.sourceDrawer} {...webRevealAttr}>
+                          <View style={styles.sourceDrawerUrlCol}>
+                            <View style={styles.sourceDrawerBadgeRow}>
+                              <View style={styles.neutralTinyTag}>
+                                <Text style={styles.neutralTinyTagText}>
+                                  {getBookSourceAuthBadgeLabel(source.authType)}
+                                </Text>
+                              </View>
+                              <Text
+                                style={styles.sourceDrawerUrlText}
+                                numberOfLines={1}
+                                ellipsizeMode="middle"
+                              >
+                                {source.catalogUrl}
+                              </Text>
+                            </View>
+                          </View>
+                          <View style={styles.sourceDrawerBtnRow}>
+                            {canUseBookSource ? (
+                              <Pressable
+                                onPress={() => void handleRefreshBookSourceCatalog(source)}
+                                disabled={isRefreshing || bookSourceLoading}
+                                hitSlop={resolveTouchHitSlop(32)}
+                                accessibilityRole="button"
+                                style={({ pressed }) => [
+                                  styles.sourceDrawerActionBtn,
+                                  pressed && { opacity: 0.78 },
+                                ]}
+                              >
+                                <Animated.View
+                                  style={
+                                    isRefreshing && Platform.OS !== 'web'
+                                      ? { transform: [{ rotate: refreshSpinRotate }] }
+                                      : undefined
+                                  }
+                                  {...(Platform.OS === 'web' && isRefreshing
+                                    ? ({ dataSet: { sourceSpin: '1' } } as Record<string, unknown>)
+                                    : {})}
+                                >
+                                  <RefreshIcon size={11} color={iconPineColor} />
+                                </Animated.View>
+                                <Text style={styles.sourceDrawerActionText}>
+                                  {isRefreshing ? '刷新中' : '刷新'}
+                                </Text>
+                              </Pressable>
+                            ) : null}
+                            <Pressable
+                              onPress={() => handleSelectBookSourceForEdit(source)}
+                              hitSlop={resolveTouchHitSlop(32)}
+                              accessibilityRole="button"
+                              style={({ pressed }) => [
+                                styles.sourceDrawerActionBtn,
+                                isEditing && styles.xsWarmBtn,
+                                pressed && { opacity: 0.78 },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.sourceDrawerActionText,
+                                  isEditing && styles.xsWarmBtnText,
+                                ]}
+                              >
+                                {isEditing ? '正在编辑' : '编辑'}
+                              </Text>
+                            </Pressable>
+                            <Pressable
+                              onPress={() => setDeleteTargetBookSource(source)}
+                              hitSlop={resolveTouchHitSlop(32)}
+                              accessibilityRole="button"
+                              style={({ pressed }) => [
+                                styles.sourceDrawerDangerBtn,
+                                pressed && { opacity: 0.78 },
+                              ]}
+                            >
+                              <Text style={styles.sourceDrawerDangerText}>删除</Text>
+                            </Pressable>
+                          </View>
+                        </View>
+                      ) : null}
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
+
+          {/* 4. 底部双拼轻动作冰玻卡（精选源市场 + 自定义 / NAS） */}
+          <View style={styles.sourceActionGrid}>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={
@@ -3741,33 +4810,35 @@ export default function SettingsScreen(): React.JSX.Element {
                 setSourceMarketOpen(true);
               }}
               style={({ pressed }) => [
-                styles.sourceEntryCard,
-                styles.sourceEntryCardPrimary,
-                pressed && { opacity: 0.85 },
+                styles.sourceActionTile,
+                { borderColor: mediaBorder },
+                webMarketTileBgStyle,
+                pressed && { transform: [{ scale: 0.975 }] },
               ]}
+              {...webActionAttr}
             >
-              <View style={styles.sourceEntryCardCopy}>
-                <Text style={styles.sourceEntryCardTitle} numberOfLines={1}>
-                  {isComic
-                    ? '浏览精选漫画源市场'
-                    : sourceMediaTab === 'drama'
-                      ? `浏览精选短剧源市场（${tabPresets.length} 个）`
-                      : sourceMediaTab === 'video'
-                        ? `浏览精选影视源市场（${tabPresets.length} 个）`
-                        : `浏览精选书籍源市场（${tabPresets.length} 个）`}
-                </Text>
-                <Text style={styles.sourceEntryCardDesc} numberOfLines={1}>
-                  {sourceMediaTab === 'comic'
-                    ? '精选可在晴语内预览和阅读的中文漫画源'
-                    : sourceMediaTab === 'drama'
-                      ? '精选可在晴语内播放的中文短剧和漫剧'
-                      : sourceMediaTab === 'video'
-                        ? '精选可在晴语内播放的高清点播和直播'
-                        : '精选可在晴语内阅读的中文书源'}
-                </Text>
+              <View style={styles.sourceActionTileTop}>
+                <View
+                  style={[
+                    styles.sourceActionIconBadge,
+                    { backgroundColor: mediaSoft },
+                  ]}
+                >
+                  <SparkIcon size={15} color={mediaAccent} />
+                </View>
+                <View style={styles.sourceActionCountPill}>
+                  <Text style={[styles.sourceActionCountText, { color: mediaAccent }]}>
+                    {isComic ? '双模精选' : `${tabPresets.length} 精选`}
+                  </Text>
+                </View>
               </View>
-              <View style={styles.sourceEntryCtaPill}>
-                <Text style={styles.sourceEntryCtaPillText}>去挑选</Text>
+              <View style={styles.sourceActionCopy}>
+                <Text style={styles.sourceActionTitle} numberOfLines={1}>
+                  精选源市场
+                </Text>
+                <Text style={styles.sourceActionSub} numberOfLines={1}>
+                  {visual.marketSubtitle}
+                </Text>
               </View>
             </Pressable>
 
@@ -3787,37 +4858,56 @@ export default function SettingsScreen(): React.JSX.Element {
                 }
               }}
               style={({ pressed }) => [
-                styles.sourceEntryCard,
-                (customSourceFormOpen || Boolean(editingBookSource)) &&
-                  styles.sourceEntryCardActive,
-                pressed && { opacity: 0.85 },
+                styles.sourceActionTile,
+                (customSourceFormOpen || Boolean(editingBookSource)) && {
+                  borderColor: mediaBorder,
+                },
+                pressed && { transform: [{ scale: 0.975 }] },
               ]}
+              {...webActionAttr}
             >
-              <View style={styles.sourceEntryCardCopy}>
-                <Text style={styles.sourceEntryCardTitle} numberOfLines={1}>
+              <View style={styles.sourceActionTileTop}>
+                <View style={styles.sourceActionIconNeutral}>
+                  <PlusIcon
+                    size={15}
+                    color={
+                      customSourceFormOpen || editingBookSource
+                        ? mediaAccent
+                        : activePalette.ink
+                    }
+                  />
+                </View>
+                <Text
+                  style={[
+                    styles.sourceActionToggleText,
+                    (customSourceFormOpen || editingBookSource) && {
+                      color: mediaAccent,
+                    },
+                  ]}
+                >
                   {editingBookSource
-                    ? `正在编辑：${editingBookSource.name}`
-                    : '手动添加自定义源 / NAS 自建'}
-                </Text>
-                <Text style={styles.sourceEntryCardDesc} numberOfLines={1}>
-                  {sourceMediaTab === 'comic'
-                    ? '支持 Komga / Kavita / OPDS CBZ / MangaDex / RSS'
-                    : isStreamTab
-                      ? '可浏览公开 MacCMS，也可收藏其他格式'
-                      : '支持 Calibre-Web / Kavita / OPDS / catalog.json'}
+                    ? '编辑中'
+                    : customSourceFormOpen
+                      ? '收起'
+                      : '展开'}
                 </Text>
               </View>
-              <Text style={styles.sourceEntryToggleText}>
-                {customSourceFormOpen || editingBookSource ? '收起' : '展开'}
-              </Text>
+              <View style={styles.sourceActionCopy}>
+                <Text style={styles.sourceActionTitle} numberOfLines={1}>
+                  {editingBookSource
+                    ? editingBookSource.name
+                    : '自定义 / NAS'}
+                </Text>
+                <Text style={styles.sourceActionSub} numberOfLines={1}>
+                  {visual.customSubtitle}
+                </Text>
+              </View>
             </Pressable>
           </View>
-        </>
 
-        {/* 添加 / 编辑自定义源表单（默认折叠，点「手动添加」或「编辑」时展开） */}
-        {customSourceFormOpen || Boolean(editingBookSource) ? (
-        <>
-        <View style={styles.formSectionDivider} />
+          {/* 5. 添加 / 编辑自定义源冰玻表单（默认折叠，点击「自定义 / NAS」或「编辑」平滑展开） */}
+          {customSourceFormOpen || Boolean(editingBookSource) ? (
+            <View style={styles.sourceFormGlassCard} {...webRevealAttr}>
 
         <View style={styles.bookSourceFormHead}>
           <Text style={styles.bookSourceFormTitle}>
@@ -4147,217 +5237,48 @@ export default function SettingsScreen(): React.JSX.Element {
                 : '支持晴语 catalog.json、标准 OPDS 1.2/2.0 与 arXiv Atom PDF 流。仅添加有权使用的内容，访问凭证不写入备份。'}
           </Text>
         </View>
-        </>
-        ) : null}
-
-        {sourceMediaTab === 'video' ? (
-          <Pressable
-            onPress={() => router.push('/video' as Href)}
-            accessibilityRole="button"
-            style={styles.bookSourceShortcutBar}
-          >
-            <View style={styles.bookSourceShortcutCopy}>
-              <Text style={styles.bookSourceShortcutTitle}>打开影视片单</Text>
             </View>
-            <ChevronIcon size={15} color={iconPineColor} />
-          </Pressable>
-        ) : sourceMediaTab === 'drama' ? (
-          <Pressable
-            onPress={() => router.push('/store?channel=drama' as Href)}
-            accessibilityRole="button"
-            style={styles.bookSourceShortcutBar}
-          >
-            <View style={styles.bookSourceShortcutCopy}>
-              <Text style={styles.bookSourceShortcutTitle}>打开短剧频道</Text>
-            </View>
-            <ChevronIcon size={15} color={iconPineColor} />
-          </Pressable>
-        ) : (
-          <Pressable
-            onPress={handleOpenOnlineLibrary}
-            accessibilityRole="button"
-            accessibilityLabel={sourceMediaTab === 'comic' ? '去书城看漫' : '去逛书城'}
-            style={({ pressed }) => [
-              styles.bookSourceShortcutBar,
-              pressed && { transform: [{ scale: 0.98 }] },
-            ]}
-          >
-            <View style={styles.bookSourceShortcutCopy}>
-              <Text style={styles.bookSourceShortcutTitle}>
-                {sourceMediaTab === 'comic' ? '去书城挑漫' : '去逛书城'}
-              </Text>
-              <Text style={styles.bookSourceShortcutSub}>
-                {sourceMediaTab === 'comic'
-                  ? '浏览已启用的漫画源，一键导入双模看漫'
-                  : '挑一本书开始阅读或语音对话'}
-              </Text>
-            </View>
-            <ChevronIcon size={15} color={iconPineColor} />
-          </Pressable>
-        )}
+          ) : null}
+        </Animated.View>
       </View>
-    </View>
     );
   };
 
-  // ---- 舱 3：备份（本地 11 表 + 阅读数据备份与恢复） ----
+  // ---- 舱 3：备份（方案 A · 朝霞冰透数据金库 + 隐私安全分组） ----
   const renderBackupCabin = () => (
     <View style={styles.cabinStack}>
-      <View style={styles.silkCard}>
-        <View style={styles.cardHeadRow}>
-          <View style={styles.cardTitleGroup}>
-            <View style={styles.voiceTitleRow}>
-              <ShieldIcon size={16} color={iconPineColor} />
-              <Text style={styles.cardTitle}>本地数据备份与恢复</Text>
-            </View>
-            <Text style={styles.cardSubtitle}>
-              带走你的对话、书籍与阅读记录
-            </Text>
-          </View>
-          <View style={styles.pineTinyTag}>
-            <Text style={styles.pineTinyTagText}>
-              Schema v{LATEST_BACKUP_SCHEMA_VERSION}
-            </Text>
-          </View>
-        </View>
-
-        {/* 3 列宋体计数条 */}
-        <View style={styles.miniStatsRow}>
-          <View style={styles.miniStatCell}>
-            <Text style={styles.miniStatNum}>{knowledgeItems.length}</Text>
-            <Text style={styles.miniStatLbl}>知识卡片</Text>
-          </View>
-          <View style={styles.miniStatCell}>
-            <Text style={styles.miniStatNum}>{careProfiles.length}</Text>
-            <Text style={styles.miniStatLbl}>人际档案</Text>
-          </View>
-          <View style={styles.miniStatCell}>
-            <Text style={styles.miniStatNum}>{voiceSessions.filter(hasCallContent).length}</Text>
-            <Text style={styles.miniStatLbl}>语音记录</Text>
-          </View>
-        </View>
-
-        {/* 音频隐私与密钥隔离提醒 */}
-        <View
-          style={[
-            styles.noticeBox,
-            includeRecordings && currentBackupAudioCounts.embeddedAudioCount > 0 &&
-              styles.amberNoticeBox,
-          ]}
-        >
-          {currentBackupAudioCounts.embeddedAudioCount + currentBackupAudioCounts.localOnlyAudioCount > 0 && (
-            <View style={styles.switchRow}>
-              <View style={styles.switchCopy}>
-                <Text style={styles.switchTitle}>备份包含通话录音</Text>
-                <Text style={styles.switchSub}>
-                  {audioSizeHint}{includeRecordings
-                    ? (currentBackupAudioCounts.preferLight ? '文件较大，建议选择轻量备份。' : '关闭可减小文件体积。')
-                    : currentBackupAudioCounts.preferLight && recordingChoice === null
-                      ? '已默认选轻量备份。要迁移原声，请打开此项。'
-                      : '仅导出文字和学习数据，本机录音不变。'}
-                </Text>
-              </View>
-              <Switch accessibilityLabel="备份包含通话录音" value={includeRecordings}
-                onValueChange={setIncludeRecordings} disabled={exporting || writingBackup || exportOpen}
-                trackColor={{ false: switchFalseTrack, true: isObsidianTheme ? activePalette.pineDark : PINE_GREEN }} thumbColor="#FFFFFF" />
-            </View>
-          )}
-          {includeRecordings && <View style={styles.audioCountRow}>
-            <View style={styles.audioCountChip}>
-              <Text style={styles.audioCountLbl}>随文件迁移的录音</Text>
-              <Text style={styles.audioCountVal}>
-                {currentBackupAudioCounts.embeddedAudioCount} 条
-              </Text>
-            </View>
-            <View style={styles.audioCountChip}>
-              <Text style={styles.audioCountLbl}>仅原设备可用</Text>
-              <Text style={styles.audioCountVal}>
-                {currentBackupAudioCounts.localOnlyAudioCount} 条
-              </Text>
-            </View>
-          </View>}
-          <Text
-            style={[
-              styles.noticeText,
-              includeRecordings && currentBackupAudioCounts.embeddedAudioCount > 0 &&
-                styles.amberNoticeText,
-            ]}
-          >
-            {includeRecordings ? BACKUP_AUDIO_PRIVACY_REMINDER : LIGHT_BACKUP_NOTICE}
-          </Text>
-        </View>
-
-        {/* 阅读、兴趣与书封明细 2x3 格子 */}
-        <View style={styles.breakdownGrid}>
-          <View style={styles.breakdownCell}>
-            <Text style={styles.breakdownLbl}>阅读进度</Text>
-            <Text style={styles.breakdownVal}>
-              {currentReadingStats.books} 本
-            </Text>
-          </View>
-          <View style={styles.breakdownCell}>
-            <Text style={styles.breakdownLbl}>章节书签</Text>
-            <Text style={styles.breakdownVal}>
-              {currentReadingStats.bookmarks} 处
-            </Text>
-          </View>
-          <View style={styles.breakdownCell}>
-            <Text style={styles.breakdownLbl}>划线笔记</Text>
-            <Text style={styles.breakdownVal}>
-              {currentReadingStats.notes} 条
-            </Text>
-          </View>
-          <View style={styles.breakdownCell}>
-            <Text style={styles.breakdownLbl}>收藏回复</Text>
-            <Text style={styles.breakdownVal}>
-              {currentReadingStats.favorites} 条
-            </Text>
-          </View>
-          <View style={styles.breakdownCell}>
-            <Text style={styles.breakdownLbl}>兴趣偏好</Text>
-            <Text style={styles.breakdownVal}>{currentInterestsCount} 项</Text>
-          </View>
-          <View style={styles.breakdownCell}>
-            <Text style={styles.breakdownLbl}>已保存封面</Text>
-            <Text style={styles.breakdownVal}>
-              {currentBookCoversCount} 本
-            </Text>
-          </View>
-        </View>
-
-        <View style={styles.actionRow}>
-          <Pressable
-            onPress={() => void handleOpenExport()}
-            accessibilityRole="button"
-            style={({ pressed }) => [
-              styles.pineBtn,
-              styles.flex1,
-              pressed && { transform: [{ scale: 0.97 }] },
-            ]}
-          >
-            <Text style={styles.pineBtnText}>导出 JSON</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => {
-              importRawJsonRef.current = '';
-              setImportInputKey((k) => k + 1);
-              setImportSelectedFileMeta(null);
-              setImportError(null);
-              setImportIssues([]);
-              setImportPreview(null);
-              setImportOpen(true);
-            }}
-            accessibilityRole="button"
-            style={({ pressed }) => [
-              styles.silkBtn,
-              styles.flex1,
-              pressed && { transform: [{ scale: 0.97 }] },
-            ]}
-          >
-            <Text style={styles.silkBtnText}>导入恢复</Text>
-          </Pressable>
-        </View>
-      </View>
+      <SettingsDataVaultCard
+        knowledgeCount={knowledgeItems.length}
+        careProfileCount={careProfiles.length}
+        voiceCount={voiceSessions.filter(hasCallContent).length}
+        readingStats={{
+          books: currentReadingStats.books,
+          bookmarks: currentReadingStats.bookmarks,
+          notes: currentReadingStats.notes,
+          favorites: currentReadingStats.favorites,
+          interests: currentInterestsCount,
+          covers: currentBookCoversCount,
+        }}
+        audioCounts={currentBackupAudioCounts}
+        includeRecordings={includeRecordings}
+        recordingChoice={recordingChoice}
+        audioSizeHint={audioSizeHint}
+        audioSwitchDisabled={exporting || writingBackup || exportOpen}
+        onToggleIncludeRecordings={setIncludeRecordings}
+        privacyNotice={
+          includeRecordings ? BACKUP_AUDIO_PRIVACY_REMINDER : LIGHT_BACKUP_NOTICE
+        }
+        onExportBackup={() => void handleOpenExport()}
+        onImportBackup={() => {
+          importRawJsonRef.current = '';
+          setImportInputKey((k) => k + 1);
+          setImportSelectedFileMeta(null);
+          setImportError(null);
+          setImportIssues([]);
+          setImportPreview(null);
+          setImportOpen(true);
+        }}
+      />
       <DataPrivacy onCleared={() => {
         setExportResult(null);
         setImportPreview(null);
@@ -4512,13 +5433,19 @@ export default function SettingsScreen(): React.JSX.Element {
                   return (
                     <Pressable
                       key={tab.key}
+                      testID={`settings-cabin-tab-${tab.key}`}
                       onPress={() => handleSelectCabin(tab.key)}
                       accessibilityRole="tab"
                       accessibilityLabel={
                         showUpdateDot ? `${tab.label}，有新版本可更新` : tab.label
                       }
                       accessibilityState={{ selected: active }}
-                      style={styles.segBtn}
+                      style={[
+                        styles.segBtn,
+                        Platform.OS === 'web'
+                          ? ({ outlineStyle: 'none' } as unknown as ViewStyle)
+                          : null,
+                      ]}
                     >
                       <View style={styles.segLabelWrap}>
                         <Text
@@ -4556,6 +5483,7 @@ export default function SettingsScreen(): React.JSX.Element {
                   return (
                     <Pressable
                       key={tab.key}
+                      testID={`settings-wide-tab-${tab.key}`}
                       onPress={() => handleSelectCabin(tab.key)}
                       accessibilityRole="tab"
                       accessibilityLabel={
@@ -4565,6 +5493,9 @@ export default function SettingsScreen(): React.JSX.Element {
                       style={({ pressed }) => [
                         styles.wideSidebarItem,
                         active && styles.wideSidebarItemActive,
+                        Platform.OS === 'web'
+                          ? ({ outlineStyle: 'none' } as unknown as ViewStyle)
+                          : null,
                         pressed && { opacity: 0.85 },
                       ]}
                     >
@@ -4632,46 +5563,6 @@ export default function SettingsScreen(): React.JSX.Element {
                       ]}
                     >
                       暗夜琉璃
-                    </Text>
-                  </Pressable>
-                </View>
-                <View style={styles.wideSidebarToggleRow}>
-                  <Pressable
-                    onPress={() => void setUiDensity('compact')}
-                    hitSlop={resolveTouchHitSlop(40)}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: uiDensity === 'compact' }}
-                    style={[
-                      styles.wideSidebarPill,
-                      uiDensity === 'compact' && { backgroundColor: activePalette.pineSoft, borderColor: activePalette.pineBorder },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.wideSidebarPillText,
-                        { color: uiDensity === 'compact' ? activePalette.pine : activePalette.ink },
-                      ]}
-                    >
-                      紧凑 8px
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => void setUiDensity('comfortable')}
-                    hitSlop={resolveTouchHitSlop(40)}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: uiDensity === 'comfortable' }}
-                    style={[
-                      styles.wideSidebarPill,
-                      uiDensity === 'comfortable' && { backgroundColor: activePalette.pineSoft, borderColor: activePalette.pineBorder },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.wideSidebarPillText,
-                        { color: uiDensity === 'comfortable' ? activePalette.pine : activePalette.ink },
-                      ]}
-                    >
-                      舒展 16px
                     </Text>
                   </Pressable>
                 </View>
@@ -5481,14 +6372,32 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
   const amberBorder = isDark ? 'rgba(255, 184, 76, 0.34)' : 'rgba(202, 138, 4, 0.24)';
   const amberText = isDark ? '#FFC46B' : '#8E5B13';
   const glassWebShadow: ViewStyle =
-    isDark && Platform.OS === 'web'
-      ? ({
-          backdropFilter: 'blur(22px) saturate(165%)',
-          WebkitBackdropFilter: 'blur(22px) saturate(165%)',
-          boxShadow:
-            '0 12px 32px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.14)',
-        } as unknown as ViewStyle)
+    Platform.OS === 'web'
+      ? isDark
+        ? ({
+            backdropFilter: 'blur(22px) saturate(165%)',
+            WebkitBackdropFilter: 'blur(22px) saturate(165%)',
+            boxShadow:
+              '0 14px 34px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.12)',
+          } as unknown as ViewStyle)
+        : ({
+            backdropFilter: 'blur(18px) saturate(155%)',
+            WebkitBackdropFilter: 'blur(18px) saturate(155%)',
+            boxShadow:
+              '0 10px 28px -12px rgba(24, 48, 38, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.78)',
+          } as unknown as ViewStyle)
       : {};
+  const frostedCardBg = isDark
+    ? palette.surfaceTranslucent
+    : Platform.OS === 'android'
+      ? '#FFFEFC'
+      : 'rgba(255, 255, 255, 0.74)';
+  const frostedElevatedBg = isDark
+    ? 'rgba(34, 48, 42, 0.92)'
+    : 'rgba(255, 255, 255, 0.90)';
+  const frostedSoftBg = isDark
+    ? 'rgba(255, 255, 255, 0.045)'
+    : 'rgba(255, 255, 255, 0.54)';
 
   return StyleSheet.create({
     root: {
@@ -7132,6 +8041,856 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       fontSize: 12,
       color: palette.muted,
       fontWeight: '500',
+    },
+
+    /* 方案 A · 清透冰玻源库工作台 */
+    sourceMediaChipRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    sourceMediaChipRowWide: {
+      justifyContent: 'flex-start',
+    },
+    sourceMediaChip: {
+      flex: 1,
+      minHeight: 38,
+      paddingHorizontal: 8,
+      paddingVertical: 8,
+      borderRadius: 999,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 5,
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(255, 255, 255, 0.56)',
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      ...(Platform.OS === 'web'
+        ? ({
+            backdropFilter: 'blur(14px) saturate(140%)',
+            WebkitBackdropFilter: 'blur(14px) saturate(140%)',
+          } as unknown as ViewStyle)
+        : {}),
+    },
+    sourceMediaChipWide: {
+      flexGrow: 0,
+      flexShrink: 0,
+      flexBasis: 'auto',
+      paddingHorizontal: 14,
+    },
+    sourceMediaChipLabel: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    sourceMediaChipCount: {
+      minWidth: 18,
+      height: 18,
+      paddingHorizontal: 5,
+      borderRadius: 9,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(28, 38, 33, 0.07)',
+    },
+    sourceMediaChipCountText: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: palette.subtle,
+    },
+    sourcePanelStack: {
+      gap: 12,
+    },
+    sourceHeroCard: {
+      position: 'relative',
+      overflow: 'hidden',
+      borderRadius: 22,
+      padding: 16,
+      gap: 12,
+      backgroundColor: frostedCardBg,
+      borderWidth: 1,
+      shadowColor: '#183026',
+      shadowOpacity: isDark ? 0.42 : 0.08,
+      shadowRadius: 20,
+      shadowOffset: { width: 0, height: 8 },
+      elevation: 3,
+      ...glassWebShadow,
+    },
+    sourceHeroSheen: {
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      left: 0,
+      width: '40%',
+      ...(Platform.OS === 'web'
+        ? ({
+            backgroundImage: isDark
+              ? 'linear-gradient(90deg, transparent, rgba(255,255,255,0.08), transparent)'
+              : 'linear-gradient(90deg, transparent, rgba(255,255,255,0.52), transparent)',
+          } as unknown as ViewStyle)
+        : {}),
+    },
+    sourceHeroTopRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      justifyContent: 'space-between',
+      gap: 10,
+    },
+    sourceHeroIdentity: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+    },
+    sourceHeroIconBox: {
+      width: 42,
+      height: 42,
+      borderRadius: 14,
+      borderWidth: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    sourceHeroTitleCol: {
+      flex: 1,
+      minWidth: 0,
+      gap: 3,
+    },
+    sourceHeroEyebrowRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: 6,
+    },
+    sourceHeroLiveDot: {
+      width: 7,
+      height: 7,
+      borderRadius: 3.5,
+    },
+    sourceHeroEyebrow: {
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    sourceHeroName: {
+      fontFamily: DAWN_TITLE_FONT,
+      fontSize: 17,
+      fontWeight: '700',
+      color: palette.ink,
+      lineHeight: 23,
+    },
+    sourceHeroCtaPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      minHeight: 36,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: 999,
+      backgroundColor: isDark ? palette.pine : pineSolid,
+      flexShrink: 0,
+    },
+    sourceHeroCtaText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: isDark ? '#081510' : '#FFFFFF',
+    },
+    sourceHeroFooter: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      paddingTop: 12,
+      borderTopWidth: 1,
+      borderTopColor: palette.hairline,
+    },
+    sourceHeroMetaWrap: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: 6,
+    },
+    sourceHeroMetaText: {
+      fontSize: 12,
+      color: palette.muted,
+      flexShrink: 1,
+    },
+    sourceHeroFooterActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      flexShrink: 0,
+    },
+    sourceMiniGlassBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      minHeight: 32,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 999,
+      backgroundColor: frostedElevatedBg,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+    },
+    sourceMiniGlassBtnText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    sourceMoreBtn: {
+      width: 32,
+      height: 32,
+      borderRadius: 16,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: frostedElevatedBg,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+    },
+    sourceMoreBtnDots: {
+      fontSize: 13,
+      fontWeight: '800',
+      color: palette.muted,
+      letterSpacing: 1,
+      marginTop: -2,
+    },
+    sourceMicroPill: {
+      paddingHorizontal: 6,
+      paddingVertical: 2,
+      borderRadius: 6,
+    },
+    sourceMicroPillText: {
+      fontSize: 11,
+      fontWeight: '700',
+    },
+    sourceDrawer: {
+      paddingTop: 10,
+      borderTopWidth: 1,
+      borderTopColor: palette.hairline,
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    sourceDrawerUrlCol: {
+      flex: 1,
+      minWidth: 150,
+    },
+    sourceDrawerBadgeRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      minWidth: 0,
+    },
+    sourceDrawerUrlText: {
+      fontFamily: DAWN_MONO_FONT,
+      fontSize: 11.5,
+      color: palette.subtle,
+      flex: 1,
+      minWidth: 0,
+    },
+    sourceDrawerBtnRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      flexShrink: 0,
+    },
+    sourceDrawerActionBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      minHeight: 30,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 10,
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(28, 38, 33, 0.06)',
+    },
+    sourceDrawerActionText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    sourceDrawerDangerBtn: {
+      minHeight: 30,
+      justifyContent: 'center',
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 10,
+      backgroundColor: dangerBg,
+      borderWidth: 1,
+      borderColor: dangerBorder,
+    },
+    sourceDrawerDangerText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: dangerText,
+    },
+    sourceEmptyHeroCard: {
+      borderRadius: 22,
+      paddingHorizontal: 20,
+      paddingVertical: 24,
+      alignItems: 'center',
+      gap: 10,
+      backgroundColor: frostedCardBg,
+      borderWidth: 1,
+      shadowColor: '#183026',
+      shadowOpacity: isDark ? 0.36 : 0.06,
+      shadowRadius: 18,
+      shadowOffset: { width: 0, height: 6 },
+      elevation: 2,
+      ...glassWebShadow,
+    },
+    sourceEmptyIconBox: {
+      width: 46,
+      height: 46,
+      borderRadius: 16,
+      borderWidth: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    sourceEmptyTitle: {
+      fontFamily: DAWN_TITLE_FONT,
+      fontSize: 16,
+      fontWeight: '700',
+      color: palette.ink,
+      textAlign: 'center',
+    },
+    sourceEmptySub: {
+      fontSize: 12.5,
+      color: palette.muted,
+      textAlign: 'center',
+      lineHeight: 19,
+      maxWidth: 300,
+    },
+    sourceEmptyCtaBtn: {
+      marginTop: 4,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      minHeight: 40,
+      paddingHorizontal: 16,
+      paddingVertical: 10,
+      borderRadius: 999,
+      backgroundColor: isDark ? palette.pine : pineSolid,
+    },
+    sourceEmptyCtaText: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: isDark ? '#081510' : '#FFFFFF',
+    },
+    sourceSecondaryCard: {
+      borderRadius: 22,
+      padding: 12,
+      gap: 10,
+      backgroundColor: frostedCardBg,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      shadowColor: '#183026',
+      shadowOpacity: isDark ? 0.34 : 0.055,
+      shadowRadius: 18,
+      shadowOffset: { width: 0, height: 6 },
+      elevation: 2,
+      ...glassWebShadow,
+    },
+    sourceSecondaryHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: 4,
+    },
+    sourceSecondaryTitle: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: palette.muted,
+    },
+    sourceSecondaryHint: {
+      fontSize: 11.5,
+      color: palette.subtle,
+    },
+    sourceSecondaryList: {
+      gap: 8,
+    },
+    sourceSecondaryRow: {
+      borderRadius: 16,
+      padding: 12,
+      gap: 8,
+      backgroundColor: frostedSoftBg,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+    },
+    sourceSecondaryRowMain: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+    },
+    sourceSecondaryCopy: {
+      flex: 1,
+      minWidth: 0,
+      gap: 4,
+    },
+    sourceSecondaryNameRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: 6,
+    },
+    sourceSecondaryName: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: palette.ink,
+      flexShrink: 1,
+    },
+    sourceSecondarySub: {
+      fontSize: 12,
+      color: palette.subtle,
+    },
+    sourceSecondaryRowActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      flexShrink: 0,
+    },
+    sourceSwitchPill: {
+      minHeight: 34,
+      justifyContent: 'center',
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 999,
+      borderWidth: 1,
+    },
+    sourceSwitchPillText: {
+      fontSize: 12.5,
+      fontWeight: '700',
+    },
+    sourceActionGrid: {
+      flexDirection: 'row',
+      gap: 10,
+    },
+    sourceActionTile: {
+      flex: 1,
+      minWidth: 0,
+      minHeight: 96,
+      borderRadius: 20,
+      padding: 14,
+      justifyContent: 'space-between',
+      gap: 10,
+      backgroundColor: frostedCardBg,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      shadowColor: '#183026',
+      shadowOpacity: isDark ? 0.34 : 0.055,
+      shadowRadius: 16,
+      shadowOffset: { width: 0, height: 6 },
+      elevation: 2,
+      ...glassWebShadow,
+    },
+    sourceActionTileTop: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 6,
+    },
+    sourceActionIconBadge: {
+      width: 30,
+      height: 30,
+      borderRadius: 10,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    sourceActionIconNeutral: {
+      width: 30,
+      height: 30,
+      borderRadius: 10,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(28, 38, 33, 0.06)',
+    },
+    sourceActionCountPill: {
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: 999,
+      backgroundColor: frostedElevatedBg,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+    },
+    sourceActionCountText: {
+      fontSize: 11,
+      fontWeight: '700',
+    },
+    sourceActionToggleText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.subtle,
+    },
+    sourceActionCopy: {
+      gap: 2,
+    },
+    sourceActionTitle: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    sourceActionSub: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    sourceFormGlassCard: {
+      borderRadius: 22,
+      padding: 16,
+      gap: 14,
+      backgroundColor: frostedCardBg,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+      shadowColor: '#183026',
+      shadowOpacity: isDark ? 0.38 : 0.07,
+      shadowRadius: 20,
+      shadowOffset: { width: 0, height: 8 },
+      elevation: 3,
+      ...glassWebShadow,
+    },
+
+    /* 方案 B · 语音舱暖阳声境一体化舞台 */
+    voiceStageCard: {
+      position: 'relative',
+      overflow: 'hidden',
+      borderRadius: 24,
+      padding: 16,
+      gap: 14,
+      backgroundColor: frostedCardBg,
+      borderWidth: 1,
+      borderColor: palette.warmBorder,
+      shadowColor: isDark ? '#000000' : '#C86A36',
+      shadowOpacity: isDark ? 0.42 : 0.1,
+      shadowRadius: 22,
+      shadowOffset: { width: 0, height: 8 },
+      elevation: 3,
+      ...glassWebShadow,
+    },
+    voiceStageTopRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 14,
+    },
+    voiceOrbStageBtn: {
+      width: 72,
+      height: 72,
+      borderRadius: 36,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+      position: 'relative',
+    },
+    voiceOrbHalo: {
+      position: 'absolute',
+      top: 2,
+      right: 2,
+      bottom: 2,
+      left: 2,
+      borderRadius: 34,
+      backgroundColor: isDark ? 'rgba(244, 166, 108, 0.14)' : 'rgba(232, 135, 84, 0.14)',
+      ...(Platform.OS === 'web'
+        ? ({
+            filter: 'blur(8px)',
+          } as unknown as ViewStyle)
+        : {}),
+    },
+    voiceStageCopy: {
+      flex: 1,
+      minWidth: 0,
+      gap: 3,
+    },
+    voiceStageEyebrowRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    voiceStageLiveDot: {
+      width: 6,
+      height: 6,
+      borderRadius: 3,
+    },
+    voiceStageEyebrow: {
+      fontSize: 12,
+      fontWeight: '700',
+    },
+    voiceStageTitle: {
+      fontFamily: DAWN_TITLE_FONT,
+      fontSize: 18,
+      fontWeight: '700',
+      color: palette.ink,
+      lineHeight: 24,
+    },
+    voiceStageSub: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    voiceStageActionsRow: {
+      flexDirection: 'row',
+      gap: 10,
+      paddingTop: 12,
+      borderTopWidth: 1,
+      borderTopColor: palette.hairline,
+    },
+    voiceStageActionPrimary: {
+      flex: 1,
+      minHeight: 40,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      borderRadius: 14,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 8,
+      backgroundColor: frostedElevatedBg,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+    },
+    voiceStageActionPrimaryText: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    voiceStageActionSecondary: {
+      flex: 1,
+      minHeight: 40,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      borderRadius: 14,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 4,
+      backgroundColor: frostedSoftBg,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+    },
+    voiceStageActionSecondaryText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: palette.muted,
+    },
+    voiceChannelCard: {
+      borderRadius: 22,
+      padding: 16,
+      gap: 14,
+      backgroundColor: frostedCardBg,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      shadowColor: '#183026',
+      shadowOpacity: isDark ? 0.38 : 0.065,
+      shadowRadius: 20,
+      shadowOffset: { width: 0, height: 8 },
+      elevation: 2,
+      ...glassWebShadow,
+    },
+    voiceChannelHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+    },
+    voiceChannelTitleRow: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+    },
+    voiceChannelIconBox: {
+      width: 34,
+      height: 34,
+      borderRadius: 12,
+      borderWidth: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    voiceChannelTitleCol: {
+      flex: 1,
+      minWidth: 0,
+      gap: 1,
+    },
+    voiceChannelSub: {
+      fontSize: 12,
+      color: palette.muted,
+    },
+    voiceAdvPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 3,
+      minHeight: 32,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 999,
+      backgroundColor: frostedSoftBg,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+      flexShrink: 0,
+    },
+    voiceAdvPillText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: palette.pine,
+    },
+    voiceEngineGrid: {
+      flexDirection: 'row',
+      gap: 10,
+    },
+    voiceEngineCard: {
+      flex: 1,
+      minWidth: 0,
+      minHeight: 68,
+      borderRadius: 16,
+      paddingHorizontal: 12,
+      paddingVertical: 11,
+      justifyContent: 'space-between',
+      gap: 6,
+      backgroundColor: frostedSoftBg,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+    },
+    voiceEngineTop: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 6,
+    },
+    voiceEngineTitle: {
+      fontSize: 13.5,
+      fontWeight: '700',
+      color: palette.ink,
+      flexShrink: 1,
+    },
+    voiceEngineDot: {
+      width: 8,
+      height: 8,
+      borderRadius: 4,
+      flexShrink: 0,
+    },
+    voiceEngineMeta: {
+      fontFamily: DAWN_MONO_FONT,
+      fontSize: 11.5,
+      color: palette.subtle,
+    },
+    voiceModelStrip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+      borderRadius: 14,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      backgroundColor: frostedSoftBg,
+      borderWidth: 1,
+      borderColor: palette.hairline,
+    },
+    voiceModelSwitchPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      minHeight: 32,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 999,
+      borderWidth: 1,
+      flexShrink: 0,
+    },
+    voiceModelSwitchText: {
+      fontSize: 12,
+      fontWeight: '700',
+    },
+    voiceChannelHint: {
+      fontSize: 12,
+      color: palette.muted,
+      lineHeight: 18,
+    },
+    voicePrimaryCta: {
+      minHeight: 44,
+      borderRadius: 14,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 16,
+      paddingVertical: 11,
+      backgroundColor: isDark ? palette.pine : pineSolid,
+      shadowColor: isDark ? '#3DD19A' : '#1F5F46',
+      shadowOpacity: isDark ? 0.24 : 0.16,
+      shadowRadius: 12,
+      shadowOffset: { width: 0, height: 4 },
+      elevation: 2,
+    },
+    voicePrimaryCtaText: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: isDark ? '#081510' : '#FFFFFF',
+    },
+    voiceSecondaryRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'flex-end',
+      gap: 8,
+      paddingTop: 2,
+    },
+    voiceSecondaryChip: {
+      minHeight: 32,
+      justifyContent: 'center',
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 999,
+      backgroundColor: frostedSoftBg,
+      borderWidth: 1,
+      borderColor: palette.hairlineStrong,
+    },
+    voiceSecondaryChipText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: palette.ink,
+    },
+    voiceSecondaryDangerChip: {
+      minHeight: 32,
+      justifyContent: 'center',
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 999,
+      backgroundColor: dangerBg,
+      borderWidth: 1,
+      borderColor: dangerBorder,
+    },
+    voiceSecondaryDangerText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: dangerText,
+    },
+    voicePrefsSection: {
+      paddingHorizontal: 4,
+      paddingTop: 2,
+      gap: 2,
+    },
+    voicePrefsKicker: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: palette.subtle,
+      letterSpacing: 0.6,
+      paddingHorizontal: 8,
+      paddingBottom: 6,
+    },
+    voicePrefRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 12,
+      minHeight: 58,
+      paddingHorizontal: 8,
+      paddingVertical: 10,
+      borderRadius: 14,
+    },
+    voicePrefDivider: {
+      height: 1,
+      marginHorizontal: 8,
+      backgroundColor: palette.hairline,
     },
   });
 }

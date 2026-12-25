@@ -4,6 +4,7 @@ import {
   formatPlaybackRateLabel,
   formatSkipSummary,
   getCinemaGlassStyle,
+  getCinemaNativeBackdropProps,
   getVideoCanvasAmbientStyle,
   getVideoFrostedCardStyle,
   resolveVideoGlassTokens,
@@ -66,5 +67,15 @@ describe('video frosted glass theme system', () => {
       const nativeCinema = getCinemaGlassStyle(kind, false) as Record<string, string>;
       expect(nativeCinema.backgroundColor).toMatch(/^rgba\(/);
     }
+
+    const webPill = getCinemaGlassStyle('pill', true) as Record<string, string>;
+    const webDock = getCinemaGlassStyle('dock', true) as Record<string, string>;
+    expect(webPill.backdropFilter).toContain('blur(14px)');
+    expect(webDock.backdropFilter).toContain('blur(16px)');
+
+    const nativePillProps = getCinemaNativeBackdropProps('pill');
+    const nativeDockProps = getCinemaNativeBackdropProps('dock');
+    expect(nativePillProps.intensity).toBeLessThanOrEqual(50);
+    expect(nativeDockProps.tintColor).toMatch(/^rgba\(/);
   });
 });

@@ -15,6 +15,7 @@ import {
   APP_AUTHOR,
   buildAcceleratedDownloadCandidates,
   checkForGitHubUpdate,
+  clearUpdateApiCacheForTests,
   compareVersions,
   downloadAndInstallAndroidApk,
   extractReleaseNotesFromHtml,
@@ -43,6 +44,7 @@ import {
 } from '../../src/state/useAppStore';
 
 afterEach(async () => {
+  clearUpdateApiCacheForTests();
   vi.unstubAllGlobals();
   setAppPreferencesStorageForTests(null);
   resetAppStoreForTests();
@@ -863,5 +865,89 @@ describe('useAppStore update workflow & persistence', () => {
       expect(result.release.apkAsset?.name).toBe('LumiTalk-5.13.0-arm64-v8a.apk');
       expect(result.release.checksumAsset?.name).toBe('SHA256SUMS.txt');
     }
+  });
+
+  it('uses CORS static latest.json mirror first in browser DOM to avoid GitHub API 60/hr rate limits', async () => {
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('document', {});
+    const calledUrls: string[] = [];
+    const fetchMock = vi.fn(async (url: string) => {
+      calledUrls.push(url);
+      if (url.includes('latest.json') && url.startsWith('https://gh-proxy.com/')) {
+        return makeMockResponse(200, makeReleasePayload({ tag_name: 'v5.16.1' }));
+      }
+      throw new Error(`Should not hit rate-limited GitHub API: ${url}`);
+    });
+
+    const result = await checkForGitHubUpdate({
+      currentVersion: '5.16.0',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    expect(result.status).toBe('available');
+    if (result.status === 'available') {
+      expect(result.release.version).toBe('5.16.1');
+    }
+    expect(calledUrls).toHaveLength(1);
+    expect(calledUrls[0]).toBe(`https://gh-proxy.com/${GITHUB_LATEST_MANIFEST_URL}`);
+  });
+
+  it('sends If-None-Match ETag and handles 304 Not Modified without consuming GitHub API quota', async () => {
+    const etag = 'W/"lumitalk-test-etag"';
+    let apiCalls = 0;
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('latest.json')) {
+        return makeMockResponse(404, {});
+      }
+      apiCalls += 1;
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      if (apiCalls === 1) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: (k: string) => (k.toLowerCase() === 'etag' ? etag : null) },
+          json: async () => makeReleasePayload({ tag_name: 'v5.16.2' }),
+        } as unknown as Response;
+      }
+      expect(headers['If-None-Match']).toBe(etag);
+      return {
+        ok: false,
+        status: 304,
+        headers: { get: () => null },
+        json: async () => ({}),
+      } as unknown as Response;
+    });
+
+    const first = await checkForGitHubUpdate({
+      currentVersion: '5.16.0',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    expect(first.status).toBe('available');
+
+    const second = await checkForGitHubUpdate({
+      currentVersion: '5.16.0',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    expect(second.status).toBe('available');
+    if (second.status === 'available') {
+      expect(second.release.version).toBe('5.16.2');
+    }
+    expect(apiCalls).toBe(2);
+  });
+
+  it('prefers desktopFallback before calling GitHub REST API on Tauri desktop', async () => {
+    const fetchMock = vi.fn(async () => {
+      throw new Error('Desktop should use native static manifest first');
+    });
+    const fallbackMock = vi.fn(async () =>
+      makeReleasePayload({ tag_name: 'v5.17.0' })
+    );
+    const result = await checkForGitHubUpdate({
+      currentVersion: '5.16.0',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      desktopFallback: fallbackMock,
+    });
+    expect(fallbackMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.status).toBe('available');
   });
 });

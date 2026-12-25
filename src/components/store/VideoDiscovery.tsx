@@ -3,7 +3,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { buildVideoCategoryGroups, findVideoCategoryGroupId } from '../../application/videoCategoryGroups';
-import type { MacCmsCategory, MacCmsVideo } from '../../infrastructure/video/macCmsClient';
+import type { MacCmsCategory, MacCmsVideo, VideoCatalogSortMode } from '../../infrastructure/video/macCmsClient';
 import type { VideoWatchRecord } from '../../infrastructure/video/videoWatchHistory';
 import { ChevronIcon, ClockIcon, SettingsIcon } from '../Icons';
 import { useAppTheme } from '../useAppTheme';
@@ -63,8 +63,7 @@ export function VideoBrowseModes({ mode, onMode, compact }: {
       style={[
         styles.modeTrack,
         {
-          backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : '#EEEDE6',
-          borderColor: palette.hairline,
+          backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(25, 42, 35, 0.045)',
         },
       ]}
       accessibilityRole="tablist"
@@ -218,8 +217,22 @@ export function VideoResumeStrip({ record, sourceName, busy, onPress }: {
   );
 }
 
-function Choice({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
-  const { isDark, palette } = useAppTheme();
+function Choice({
+  label,
+  active,
+  onPress,
+  accentColor,
+  accentSoft,
+}: {
+  label: string;
+  active: boolean;
+  onPress: () => void;
+  accentColor?: string;
+  accentSoft?: string;
+}) {
+  const { palette } = useAppTheme();
+  const activeColor = accentColor ?? palette.pine;
+  const activeBg = accentSoft ?? palette.pineSoft;
   return (
     <Pressable
       accessibilityRole="button"
@@ -229,12 +242,8 @@ function Choice({ label, active, onPress }: { label: string; active: boolean; on
       style={({ pressed }) => [
         styles.choice,
         {
-          backgroundColor: active
-            ? palette.pineSoft
-            : isDark
-              ? 'rgba(255, 255, 255, 0.06)'
-              : '#EFEEE8',
-          borderColor: active ? palette.pineBorder : 'transparent',
+          backgroundColor: active ? activeBg : 'transparent',
+          borderColor: 'transparent',
         },
         WEB_NO_OUTLINE_STYLE,
         pressed && styles.pressed,
@@ -244,7 +253,7 @@ function Choice({ label, active, onPress }: { label: string; active: boolean; on
         numberOfLines={1}
         style={[
           styles.choiceText,
-          { color: active ? palette.pine : palette.muted },
+          { color: active ? activeColor : palette.muted },
           WEB_NOWRAP_TEXT,
           active && styles.choiceActiveTextWeight,
         ]}
@@ -255,14 +264,20 @@ function Choice({ label, active, onPress }: { label: string; active: boolean; on
   );
 }
 
-export function VideoCatalogTools({ live, drama, chineseAnimation, compact, categories, categoryId, onCategory, years, filters, onFilters, viewMode, onViewMode }: {
+export function VideoCatalogTools({ live, drama, compact, browseMode, onBrowseMode, showBrowseModes, categories, categoryId, onCategory, sortMode, onSortMode, updatedHint, years, filters, onFilters, viewMode, onViewMode }: {
   live: boolean;
   drama?: boolean;
   chineseAnimation?: boolean;
   compact: boolean;
+  browseMode?: VideoBrowseMode;
+  onBrowseMode?: (mode: VideoBrowseMode) => void;
+  showBrowseModes?: boolean;
   categories: MacCmsCategory[];
   categoryId: string | null;
   onCategory: (id: string | null) => void;
+  sortMode?: VideoCatalogSortMode;
+  onSortMode?: (mode: VideoCatalogSortMode) => void;
+  updatedHint?: string | null;
   years: string[];
   filters: VideoFilterState;
   onFilters: (filter: VideoFilterState) => void;
@@ -369,7 +384,18 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
     return () => clearTimeout(timer);
   }, [categoryId, selectedGroupId, showLinkedSubStrip, scrollChipIntoView]);
 
-  const activePrimaryTextColor = isDark ? '#081611' : '#FFFFFF';
+  const activePrimaryTextColor = drama ? '#FFFFFF' : isDark ? '#081611' : '#FFFFFF';
+  const catAccent = drama ? (isDark ? '#FF8C66' : '#E0532C') : palette.pine;
+  const catAccentSoft = drama
+    ? isDark
+      ? 'rgba(255, 107, 61, 0.20)'
+      : 'rgba(255, 107, 61, 0.12)'
+    : palette.pineSoft;
+  const catAccentBorder = drama
+    ? isDark
+      ? 'rgba(255, 134, 96, 0.42)'
+      : 'rgba(255, 107, 61, 0.28)'
+    : palette.pineBorder;
   const glassSurfaceShadow =
     Platform.OS === 'web'
       ? ({
@@ -379,55 +405,43 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
         } as unknown as ViewStyle)
       : null;
 
+  const activeSortMode: VideoCatalogSortMode = sortMode ?? 'hot';
+  const hasLeadingMode = Boolean((showBrowseModes && browseMode && onBrowseMode) || onSortMode);
+  const filterTrigger = (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="筛选与排序"
+      accessibilityState={{ expanded }}
+      hitSlop={resolveTouchHitSlop(36)}
+      onPress={() => {
+        setExpanded((prev) => {
+          const next = !prev;
+          if (next) setShowCategories(false);
+          return next;
+        });
+      }}
+      style={({ pressed }) => [
+        styles.filterBtn,
+        {
+          backgroundColor: expanded || filtered ? catAccentSoft : palette.surfaceSubtle,
+          borderColor: expanded || filtered ? catAccentBorder : 'transparent',
+        },
+        WEB_NO_OUTLINE_STYLE,
+        pressed && styles.pressed,
+      ]}
+    >
+      <SettingsIcon size={13} color={expanded || filtered ? catAccent : palette.muted} strokeWidth={1.9} />
+      <Text style={[styles.filterButtonText, { color: expanded || filtered ? catAccent : palette.muted }]}>
+        {filtered ? '已筛选' : '筛选'}
+      </Text>
+    </Pressable>
+  );
+
   return (
     <View style={styles.catalogTools}>
-      <View style={styles.catalogHead}>
-        <Text accessibilityRole="header" style={[styles.catalogTitle, compact && styles.catalogTitleCompact, { color: palette.ink }]}>{live ? '直播频道' : drama ? '热门短剧' : chineseAnimation ? '国漫片库' : '影视片库'}</Text>
-        <View style={styles.catalogActions}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="筛选与排序"
-            accessibilityState={{ expanded }}
-            hitSlop={resolveTouchHitSlop(36)}
-            onPress={() => {
-              setExpanded((prev) => {
-                const next = !prev;
-                if (next) setShowCategories(false);
-                return next;
-              });
-            }}
-            style={({ pressed }) => [
-              styles.filterBtn,
-              {
-                backgroundColor: expanded || filtered ? palette.pineSoft : palette.surfaceTranslucent,
-                borderColor: expanded || filtered ? palette.pineBorder : palette.hairline,
-              },
-              WEB_NO_OUTLINE_STYLE,
-              pressed && styles.pressed,
-            ]}
-          >
-            <SettingsIcon size={15} color={palette.pine} strokeWidth={1.8} />
-            <Text style={[styles.filterButtonText, { color: palette.pine }]}>{filtered ? '已筛选' : '筛选'}</Text>
-          </Pressable>
-          <View
-            style={[
-              styles.viewToggle,
-              {
-                backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : '#EEEDE6',
-                borderColor: palette.hairline,
-              },
-            ]}
-            accessibilityLabel="显示方式"
-          >
-            <Choice label={live ? '频道卡片' : '海报'} active={viewMode === 'grid'} onPress={() => onViewMode('grid')} />
-            <Choice label="列表" active={viewMode === 'list'} onPress={() => onViewMode('list')} />
-          </View>
-        </View>
-      </View>
-
+      {/* AC-2 第 1 行：无边框极简分类横滑流 + 全览（与图书/漫画 100% 视觉同构） */}
       {categories.length > 0 ? (
         <View style={styles.categoryWrap}>
-          {/* 第 1 行：一级大类（或少量分类直排） + 右侧渐隐 + 全览切换按钮 */}
           <View style={styles.categoryBarRow}>
             <ScrollView
               ref={primaryScrollRef}
@@ -457,8 +471,8 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
                 style={({ pressed }) => [
                   styles.primaryTabPill,
                   {
-                    backgroundColor: categoryId === null ? palette.pine : palette.surfaceTranslucent,
-                    borderColor: categoryId === null ? palette.pine : palette.hairline,
+                    backgroundColor: categoryId === null ? catAccentSoft : 'transparent',
+                    borderWidth: 0,
                   },
                   WEB_NO_OUTLINE_STYLE,
                   pressed && styles.pressed,
@@ -468,12 +482,12 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
                   numberOfLines={1}
                   style={[
                     styles.primaryTabText,
-                    { color: categoryId === null ? activePrimaryTextColor : palette.muted },
+                    { color: categoryId === null ? catAccent : palette.muted },
                     WEB_NOWRAP_TEXT,
                     categoryId === null && styles.primaryTabTextActiveWeight,
                   ]}
                 >
-                  全部分类
+                  全部
                 </Text>
               </Pressable>
 
@@ -501,8 +515,8 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
                         style={({ pressed }) => [
                           styles.primaryTabPill,
                           {
-                            backgroundColor: active ? palette.pine : palette.surfaceTranslucent,
-                            borderColor: active ? palette.pine : palette.hairline,
+                            backgroundColor: active ? catAccentSoft : 'transparent',
+                            borderWidth: 0,
                           },
                           WEB_NO_OUTLINE_STYLE,
                           pressed && styles.pressed,
@@ -512,7 +526,7 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
                           numberOfLines={1}
                           style={[
                             styles.primaryTabText,
-                            { color: active ? activePrimaryTextColor : palette.muted },
+                            { color: active ? catAccent : palette.muted },
                             WEB_NOWRAP_TEXT,
                             active && styles.primaryTabTextActiveWeight,
                           ]}
@@ -543,8 +557,8 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
                         style={({ pressed }) => [
                           styles.primaryTabPill,
                           {
-                            backgroundColor: active ? palette.pine : palette.surfaceTranslucent,
-                            borderColor: active ? palette.pine : palette.hairline,
+                            backgroundColor: active ? catAccentSoft : 'transparent',
+                            borderWidth: 0,
                           },
                           WEB_NO_OUTLINE_STYLE,
                           pressed && styles.pressed,
@@ -554,7 +568,7 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
                           numberOfLines={1}
                           style={[
                             styles.primaryTabText,
-                            { color: active ? activePrimaryTextColor : palette.muted },
+                            { color: active ? catAccent : palette.muted },
                             WEB_NOWRAP_TEXT,
                             active && styles.primaryTabTextActiveWeight,
                           ]}
@@ -585,8 +599,8 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
                 style={({ pressed }) => [
                   styles.categoryExpandBtn,
                   {
-                    backgroundColor: showCategories ? palette.pine : palette.surfaceTranslucent,
-                    borderColor: showCategories ? palette.pine : palette.pineBorder,
+                    backgroundColor: showCategories ? catAccentSoft : palette.surfaceSubtle,
+                    borderWidth: 0,
                   },
                   WEB_NO_OUTLINE_STYLE,
                   pressed && styles.pressed,
@@ -596,11 +610,11 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
                   numberOfLines={1}
                   style={[
                     styles.categoryExpandBtnText,
-                    { color: showCategories ? activePrimaryTextColor : palette.pine },
+                    { color: showCategories ? catAccent : palette.muted },
                     WEB_NOWRAP_TEXT,
                   ]}
                 >
-                  {showCategories ? '收起 ▴' : grouping.useGroups ? '全览 ▾' : `全部(${categories.length}) ▾`}
+                  {showCategories ? '收起 ▴' : '全览 ▾'}
                 </Text>
               </Pressable>
             ) : null}
@@ -652,7 +666,7 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
                       style={({ pressed }) => [
                         styles.subChip,
                         WEB_NO_OUTLINE_STYLE,
-                        active && { backgroundColor: palette.pineSoft },
+                        active && { backgroundColor: catAccentSoft },
                         pressed && styles.pressed,
                       ]}
                     >
@@ -660,7 +674,7 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
                         numberOfLines={1}
                         style={[
                           styles.subChipText,
-                          { color: active ? palette.pine : palette.muted },
+                          { color: active ? catAccent : palette.muted },
                           WEB_NOWRAP_TEXT,
                           active && styles.primaryTabTextActiveWeight,
                         ]}
@@ -713,7 +727,7 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
                     style={({ pressed }) => [
                       styles.splitRailItem,
                       WEB_NO_OUTLINE_STYLE,
-                      categoryId === null && { backgroundColor: palette.pineSoft },
+                      categoryId === null && { backgroundColor: catAccentSoft },
                       pressed && styles.pressed,
                     ]}
                   >
@@ -721,13 +735,13 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
                       numberOfLines={1}
                       style={[
                         styles.splitRailText,
-                        { color: categoryId === null ? palette.pine : palette.muted },
+                        { color: categoryId === null ? catAccent : palette.muted },
                         categoryId === null && styles.splitRailTextActiveWeight,
                       ]}
                     >
                       全部
                     </Text>
-                    <Text style={[styles.splitRailCount, { color: categoryId === null ? palette.pine : palette.subtle }]}>{categories.length}</Text>
+                    <Text style={[styles.splitRailCount, { color: categoryId === null ? catAccent : palette.subtle }]}>{categories.length}</Text>
                   </Pressable>
 
                   {grouping.groups.map((group) => {
@@ -746,18 +760,18 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
                           pressed && styles.pressed,
                         ]}
                       >
-                        {active ? <View style={[styles.splitRailBar, { backgroundColor: palette.pine }]} /> : null}
+                        {active ? <View style={[styles.splitRailBar, { backgroundColor: catAccent }]} /> : null}
                         <Text
                           numberOfLines={1}
                           style={[
                             styles.splitRailText,
-                            { color: active || containsSelected ? palette.pine : palette.muted },
+                            { color: active || containsSelected ? catAccent : palette.muted },
                             (active || containsSelected) && styles.splitRailTextActiveWeight,
                           ]}
                         >
                           {group.label}
                         </Text>
-                        <Text style={[styles.splitRailCount, { color: active ? palette.pine : palette.subtle }]}>
+                        <Text style={[styles.splitRailCount, { color: active ? catAccent : palette.subtle }]}>
                           {group.items.length}
                         </Text>
                       </Pressable>
@@ -794,11 +808,11 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
                             compact ? styles.splitTileMobile : styles.splitTileWide,
                             {
                               backgroundColor: active
-                                ? palette.pine
+                                ? catAccent
                                 : isDark
                                   ? 'rgba(255, 255, 255, 0.06)'
                                   : palette.surfaceSubtle,
-                              borderColor: active ? palette.pine : palette.hairline,
+                              borderColor: active ? catAccent : palette.hairline,
                             },
                             WEB_NO_OUTLINE_STYLE,
                             pressed && styles.pressed,
@@ -846,11 +860,11 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
                     compact ? styles.splitTileMobile : styles.splitTileWide,
                     {
                       backgroundColor: categoryId === null
-                        ? palette.pine
+                        ? catAccent
                         : isDark
                           ? 'rgba(255, 255, 255, 0.06)'
                           : palette.surfaceSubtle,
-                      borderColor: categoryId === null ? palette.pine : palette.hairline,
+                      borderColor: categoryId === null ? catAccent : palette.hairline,
                     },
                     WEB_NO_OUTLINE_STYLE,
                     pressed && styles.pressed,
@@ -883,11 +897,11 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
                         compact ? styles.splitTileMobile : styles.splitTileWide,
                         {
                           backgroundColor: active
-                            ? palette.pine
+                            ? catAccent
                             : isDark
                               ? 'rgba(255, 255, 255, 0.06)'
                               : palette.surfaceSubtle,
-                          borderColor: active ? palette.pine : palette.hairline,
+                          borderColor: active ? catAccent : palette.hairline,
                         },
                         WEB_NO_OUTLINE_STYLE,
                         pressed && styles.pressed,
@@ -911,6 +925,107 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
           ) : null}
         </View>
       ) : null}
+
+      {/* AC-2 精简工具行：左放点播/直播或短剧排序（无排序源时直接轻放筛选钮，零冗余大标题占位），右放视图切换 */}
+      <View style={styles.catalogHead}>
+        {showBrowseModes && browseMode && onBrowseMode ? (
+          <VideoBrowseModes mode={browseMode} onMode={onBrowseMode} compact={compact} />
+        ) : onSortMode ? (
+          <View
+            testID="video-sort-mode-bar"
+            accessibilityRole="tablist"
+            accessibilityLabel="短剧排序方式"
+            style={[
+              styles.sortTrack,
+              {
+                backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(25, 42, 35, 0.045)',
+              },
+            ]}
+          >
+            {(
+              [
+                { id: 'hot' as const, label: '最热' },
+                { id: 'new_rank' as const, label: '新剧榜' },
+                { id: 'latest' as const, label: '最新' },
+              ] as const
+            ).map((opt) => {
+              const active = activeSortMode === opt.id;
+              return (
+                <Pressable
+                  key={opt.id}
+                  testID={`video-sort-mode-${opt.id}`}
+                  accessibilityRole="tab"
+                  accessibilityLabel={opt.label}
+                  accessibilityState={{ selected: active }}
+                  hitSlop={resolveTouchHitSlop(34)}
+                  onPress={() => onSortMode(opt.id)}
+                  style={({ pressed }) => [
+                    styles.sortPill,
+                    active && { backgroundColor: catAccent },
+                    WEB_NO_OUTLINE_STYLE,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.sortPillText,
+                      WEB_NOWRAP_TEXT,
+                      { color: active ? activePrimaryTextColor : palette.muted },
+                      active && styles.primaryTabTextActiveWeight,
+                    ]}
+                  >
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : (
+          filterTrigger
+        )}
+
+        <View style={styles.catalogActions}>
+          {hasLeadingMode ? filterTrigger : null}
+          <View
+            style={[
+              styles.viewToggle,
+              {
+                backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(25, 42, 35, 0.045)',
+              },
+            ]}
+            accessibilityLabel="显示方式"
+          >
+            <Choice
+              label={live ? '频道' : '海报'}
+              active={viewMode === 'grid'}
+              onPress={() => onViewMode('grid')}
+              accentColor={catAccent}
+              accentSoft={catAccentSoft}
+            />
+            <Choice
+              label="列表"
+              active={viewMode === 'list'}
+              onPress={() => onViewMode('list')}
+              accentColor={catAccent}
+              accentSoft={catAccentSoft}
+            />
+          </View>
+        </View>
+      </View>
+
+      {onSortMode && updatedHint ? (
+        <View style={styles.updatedHintRow} testID="video-sort-updated-hint">
+          <View style={[styles.updatedLiveDot, { backgroundColor: catAccent }]} />
+          <Text
+            numberOfLines={1}
+            style={[styles.updatedHintText, { color: palette.subtle }]}
+          >
+            {updatedHint}
+          </Text>
+        </View>
+      ) : null}
+
       {expanded ? (
         <View
           style={[
@@ -924,27 +1039,27 @@ export function VideoCatalogTools({ live, drama, chineseAnimation, compact, cate
         >
           <View style={styles.filterGroup}>
             <Text style={[styles.filterLabel, { color: palette.muted }]}>排序</Text>
-            <Choice label="默认" active={filters.sortBy === 'default'} onPress={() => onFilters({ ...filters, sortBy: 'default' })} />
-            {!live ? <Choice label="年份" active={filters.sortBy === 'year'} onPress={() => onFilters({ ...filters, sortBy: 'year' })} /> : null}
-            <Choice label={live ? '频道名' : '片名'} active={filters.sortBy === 'title'} onPress={() => onFilters({ ...filters, sortBy: 'title' })} />
-            <Choice label={live ? '仅有台标' : '仅有海报'} active={filters.hasPosterOnly} onPress={() => onFilters({ ...filters, hasPosterOnly: !filters.hasPosterOnly })} />
+            <Choice label="默认" active={filters.sortBy === 'default'} onPress={() => onFilters({ ...filters, sortBy: 'default' })} accentColor={catAccent} accentSoft={catAccentSoft} />
+            {!live ? <Choice label="年份" active={filters.sortBy === 'year'} onPress={() => onFilters({ ...filters, sortBy: 'year' })} accentColor={catAccent} accentSoft={catAccentSoft} /> : null}
+            <Choice label={live ? '频道名' : '片名'} active={filters.sortBy === 'title'} onPress={() => onFilters({ ...filters, sortBy: 'title' })} accentColor={catAccent} accentSoft={catAccentSoft} />
+            <Choice label={live ? '仅有台标' : '仅有海报'} active={filters.hasPosterOnly} onPress={() => onFilters({ ...filters, hasPosterOnly: !filters.hasPosterOnly })} accentColor={catAccent} accentSoft={catAccentSoft} />
           </View>
           {!live ? (
             <View style={styles.filterGroup}>
               <Text style={[styles.filterLabel, { color: palette.muted }]}>状态</Text>
-              <Choice label="全部" active={filters.remarksMode === 'all'} onPress={() => onFilters({ ...filters, remarksMode: 'all' })} />
-              <Choice label="标注高清" active={filters.remarksMode === 'hd'} onPress={() => onFilters({ ...filters, remarksMode: 'hd' })} />
-              <Choice label="更新中" active={filters.remarksMode === 'updating'} onPress={() => onFilters({ ...filters, remarksMode: 'updating' })} />
+              <Choice label="全部" active={filters.remarksMode === 'all'} onPress={() => onFilters({ ...filters, remarksMode: 'all' })} accentColor={catAccent} accentSoft={catAccentSoft} />
+              <Choice label="标注高清" active={filters.remarksMode === 'hd'} onPress={() => onFilters({ ...filters, remarksMode: 'hd' })} accentColor={catAccent} accentSoft={catAccentSoft} />
+              <Choice label="更新中" active={filters.remarksMode === 'updating'} onPress={() => onFilters({ ...filters, remarksMode: 'updating' })} accentColor={catAccent} accentSoft={catAccentSoft} />
             </View>
           ) : null}
           {!live && years.length > 0 ? (
             <View style={styles.filterGroup}>
               <Text style={[styles.filterLabel, { color: palette.muted }]}>年份</Text>
-              <Choice label="不限" active={filters.year === 'all'} onPress={() => onFilters({ ...filters, year: 'all' })} />
-              {years.map((year) => <Choice key={year} label={year} active={filters.year === year} onPress={() => onFilters({ ...filters, year })} />)}
+              <Choice label="不限" active={filters.year === 'all'} onPress={() => onFilters({ ...filters, year: 'all' })} accentColor={catAccent} accentSoft={catAccentSoft} />
+              {years.map((year) => <Choice key={year} label={year} active={filters.year === year} onPress={() => onFilters({ ...filters, year })} accentColor={catAccent} accentSoft={catAccentSoft} />)}
             </View>
           ) : null}
-          {filtered ? <Choice label="重置筛选" active={false} onPress={() => onFilters(DEFAULT_VIDEO_FILTER_STATE)} /> : null}
+          {filtered ? <Choice label="重置筛选" active={false} onPress={() => onFilters(DEFAULT_VIDEO_FILTER_STATE)} accentColor={catAccent} accentSoft={catAccentSoft} /> : null}
         </View>
       ) : null}
     </View>
@@ -1024,15 +1139,14 @@ const styles = StyleSheet.create({
     flexShrink: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 4,
-    borderRadius: 12,
-    borderWidth: 1,
-    gap: 4,
-    backgroundColor: '#EEEDE6',
+    padding: 3,
+    borderRadius: 999,
+    gap: 2,
+    backgroundColor: 'rgba(25, 42, 35, 0.045)',
   },
-  modeBtn: { minHeight: 36, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12, borderRadius: 10 },
-  compactMode: { paddingHorizontal: 10, minWidth: 44 },
-  modeText: { color: MUTED, fontSize: 13, fontWeight: '700' },
+  modeBtn: { minHeight: 28, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 11, borderRadius: 999 },
+  compactMode: { paddingHorizontal: 10, minWidth: 42 },
+  modeText: { color: MUTED, fontSize: 12.5, fontWeight: '700' },
   liveDot: { backgroundColor: '#E8683C', width: 6, height: 6, borderRadius: 3 },
   spotlight: {
     flexDirection: 'row',
@@ -1087,24 +1201,67 @@ const styles = StyleSheet.create({
   resumeProgress: { height: 4, borderRadius: 2, marginTop: 2, backgroundColor: '#E8ECE4', maxWidth: 360, overflow: 'hidden' },
   resumeProgressFill: { height: 4, backgroundColor: '#4B946E', borderRadius: 2 },
   resumePlay: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: '#E8F3EB' },
-  catalogTools: { gap: 8 },
-  catalogHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 },
+  catalogTools: { gap: 7 },
+  catalogHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 },
   catalogTitle: { color: INK, fontSize: 20, lineHeight: 28, fontWeight: '800' },
   catalogTitleCompact: { fontSize: 18, lineHeight: 24 },
-  catalogActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  categoryWrap: { gap: 8 },
-  categoryBarRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  catalogTitleSubtle: { fontSize: 12.5, fontWeight: '700', letterSpacing: 0.2 },
+  catalogActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  sortModeBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  sortTrack: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 3,
+    borderRadius: 999,
+    gap: 2,
+    flexShrink: 0,
+  },
+  sortPill: {
+    minHeight: 28,
+    paddingHorizontal: 11,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sortPillText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  updatedHintRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  updatedLiveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    opacity: 0.85,
+  },
+  updatedHintText: {
+    fontSize: 11.5,
+    lineHeight: 16,
+    flexShrink: 1,
+  },
+  categoryWrap: { gap: 6 },
+  categoryBarRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   categoryScroll: { flex: 1, minWidth: 0 },
-  categoryScrollContent: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingRight: 16 },
+  categoryScrollContent: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingRight: 16 },
   primaryTabPill: {
-    minHeight: 34,
-    paddingHorizontal: 12,
+    minHeight: 30,
+    paddingHorizontal: 10,
     borderRadius: 999,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.88)',
-    borderWidth: 1,
-    borderColor: BORDER,
+    backgroundColor: 'transparent',
   },
   primaryTabText: {
     color: '#46544B',
@@ -1112,17 +1269,14 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   primaryTabTextActiveWeight: {
-    fontWeight: '700',
+    fontWeight: '800',
   },
   categoryExpandBtn: {
-    minHeight: 34,
-    paddingHorizontal: 12,
-    borderRadius: 12,
+    minHeight: 28,
+    paddingHorizontal: 10,
+    borderRadius: 999,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: '#FFFCF7',
-    borderWidth: 1,
-    borderColor: '#D6DFD8',
     flexShrink: 0,
   },
   categoryExpandBtnText: {
@@ -1276,31 +1430,30 @@ const styles = StyleSheet.create({
   filterBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 36,
-    borderRadius: 12,
-    paddingHorizontal: 10,
-    gap: 6,
-    borderWidth: 1,
-    borderColor: BORDER,
-    backgroundColor: '#FFFCF7',
+    minHeight: 32,
+    borderRadius: 999,
+    paddingHorizontal: 11,
+    gap: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'transparent',
+    backgroundColor: 'rgba(25, 42, 35, 0.045)',
   },
   filterButtonText: { color: GREEN, fontSize: 12, fontWeight: '700' },
   viewToggle: {
     flexDirection: 'row',
-    gap: 4,
+    gap: 2,
     padding: 3,
-    borderRadius: 12,
-    borderWidth: 1,
-    backgroundColor: '#EEEDE6',
+    borderRadius: 999,
+    backgroundColor: 'rgba(25, 42, 35, 0.045)',
   },
   choice: {
-    minHeight: 32,
+    minHeight: 28,
     paddingHorizontal: 10,
-    borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    borderWidth: 0,
     justifyContent: 'center',
     alignSelf: 'flex-start',
-    backgroundColor: '#EFEEE8',
+    backgroundColor: 'transparent',
   },
   choiceText: { color: '#4C5A51', fontSize: 12, fontWeight: '600' },
   choiceActiveTextWeight: { fontWeight: '800' },

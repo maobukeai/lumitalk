@@ -6,12 +6,17 @@ import {
   computeLongPressBoostRate,
   computeScrubSecondsFromDelta,
   computeVideoSuggestionLayout,
+  formatVideoQualityLabel,
   LONG_PRESS_BOOST_DELAY_MS,
   MAX_HLS_MEDIA_RECOVERIES,
   MAX_HLS_NETWORK_RECOVERIES,
   NEXT_EPISODE_PREFETCH_RATIO,
+  resolveOverlaySafeInsets,
+  resolveRotatedCanvasDimensions,
   resolveVideoLayoutMode,
+  resolveVideoLoadingPresentation,
   shouldShowAmbientPoster,
+  VIDEO_BUFFERING_DEBOUNCE_MS,
 } from '../../src/components/video/videoPlaybackTuning';
 
 describe('videoPlaybackTuning', () => {
@@ -185,5 +190,180 @@ describe('videoPlaybackTuning', () => {
         rotated: true,
       }),
     ).toBeCloseTo(400, 5);
+  });
+
+  it('maps physical safe-area insets into rotated 90deg and real landscape coordinates cleanly', () => {
+    // Non-fullscreen always zeroes overlay insets
+    expect(
+      resolveOverlaySafeInsets({
+        fullScreen: false,
+        rotated: true,
+        safeInsets: { top: 44, bottom: 24, left: 0, right: 0 },
+      }),
+    ).toEqual({ top: 0, bottom: 0, left: 0, right: 0 });
+
+    // Portrait Android/iOS rotated +90deg clockwise:
+    // physical top (notch/camera 44) -> overlay left; physical bottom (gesture bar 24) -> overlay right;
+    // physical left/right (0) -> overlay bottom/top (0, no huge gap above top bar or below bottom dock!)
+    expect(
+      resolveOverlaySafeInsets({
+        fullScreen: true,
+        rotated: true,
+        safeInsets: { top: 44, bottom: 24, left: 0, right: 0 },
+      }),
+    ).toEqual({ top: 0, bottom: 0, left: 44, right: 24 });
+
+    // Rotated +90deg with 3-button nav hidden (bottom=0): keeps 12dp rounded-corner cushion on right
+    expect(
+      resolveOverlaySafeInsets({
+        fullScreen: true,
+        rotated: true,
+        safeInsets: { top: 38, bottom: 0, left: 0, right: 0 },
+      }),
+    ).toEqual({ top: 0, bottom: 0, left: 38, right: 12 });
+
+    // Real hardware landscape with left notch (44) and bottom gesture bar (21)
+    expect(
+      resolveOverlaySafeInsets({
+        fullScreen: true,
+        rotated: false,
+        safeInsets: { top: 0, bottom: 21, left: 44, right: 0 },
+      }),
+    ).toEqual({ top: 0, bottom: 21, left: 44, right: 12 });
+
+    // Desktop / Web fullscreen with zero insets stays zero
+    expect(
+      resolveOverlaySafeInsets({
+        fullScreen: true,
+        rotated: false,
+        safeInsets: { top: 0, bottom: 0, left: 0, right: 0 },
+      }),
+    ).toEqual({ top: 0, bottom: 0, left: 0, right: 0 });
+  });
+
+  it('prefers full-bleed stage layout dimensions for rotated Android fullscreen canvas', () => {
+    // Android translucent Modal stage is taller (915) than windowHeight (840) -> uses exact 915x412
+    expect(
+      resolveRotatedCanvasDimensions({
+        rotateCanvas: true,
+        windowWidth: 412,
+        windowHeight: 840,
+        stageWidth: 412,
+        stageHeight: 915,
+      }),
+    ).toEqual({ width: 915, height: 412 });
+
+    // Before fullscreen onLayout settles (still holds portrait 16:9 stage 412x232) -> falls back to window dims
+    expect(
+      resolveRotatedCanvasDimensions({
+        rotateCanvas: true,
+        windowWidth: 412,
+        windowHeight: 840,
+        stageWidth: 412,
+        stageHeight: 232,
+      }),
+    ).toEqual({ width: 840, height: 412 });
+  });
+
+  it('resolves unified video loading and buffering overlay states cleanly across lifecycle stages', () => {
+    expect(VIDEO_BUFFERING_DEBOUNCE_MS).toBeGreaterThanOrEqual(200);
+    expect(VIDEO_BUFFERING_DEBOUNCE_MS).toBeLessThanOrEqual(400);
+
+    // Initial load: full A+B+C fused emerald initial overlay
+    expect(
+      resolveVideoLoadingPresentation({
+        isError: false,
+        isLoading: true,
+        hasFirstFrame: false,
+        autoPlay: true,
+        buffering: false,
+      }),
+    ).toEqual({
+      visible: true,
+      variant: 'initial',
+      tone: 'emerald',
+      title: '正在加载视频',
+      subtitle: '高清首帧',
+    });
+
+    // Metadata loaded (isLoading=false) but first video frame not yet decoded while autoPlaying -> keep initial overlay!
+    expect(
+      resolveVideoLoadingPresentation({
+        isError: false,
+        isLoading: false,
+        hasFirstFrame: false,
+        autoPlay: true,
+        buffering: false,
+      }),
+    ).toMatchObject({ visible: true, variant: 'initial', tone: 'emerald' });
+
+    // Proxy retry switches halo ring to warm amber
+    expect(
+      resolveVideoLoadingPresentation({
+        isError: false,
+        isLoading: true,
+        hasFirstFrame: false,
+        autoPlay: true,
+        buffering: false,
+        useProxy: true,
+      }),
+    ).toEqual({
+      visible: true,
+      variant: 'initial',
+      tone: 'amber',
+      title: '正在加速切线',
+      subtitle: '本地代理拉流',
+    });
+
+    // Mid-playback network stall -> compact lightweight buffering capsule
+    expect(
+      resolveVideoLoadingPresentation({
+        isError: false,
+        isLoading: false,
+        hasFirstFrame: true,
+        autoPlay: true,
+        buffering: true,
+      }),
+    ).toEqual({
+      visible: true,
+      variant: 'buffering',
+      tone: 'emerald',
+      title: '正在缓冲',
+      subtitle: null,
+    });
+
+    // Playing steadily -> completely hidden
+    expect(
+      resolveVideoLoadingPresentation({
+        isError: false,
+        isLoading: false,
+        hasFirstFrame: true,
+        autoPlay: true,
+        buffering: false,
+      }).visible,
+    ).toBe(false);
+
+    // Error state -> loading hidden so error retry panel shows cleanly
+    expect(
+      resolveVideoLoadingPresentation({
+        isError: true,
+        isLoading: true,
+        hasFirstFrame: false,
+        autoPlay: true,
+        buffering: true,
+      }).visible,
+    ).toBe(false);
+  });
+
+  it('normalizes cinema widescreen and portrait resolutions into standard quality labels', () => {
+    expect(formatVideoQualityLabel({ width: 1920, height: 818 })).toBe('1080P');
+    expect(formatVideoQualityLabel({ width: 1920, height: 804 })).toBe('1080P');
+    expect(formatVideoQualityLabel({ width: 1920, height: 1080 })).toBe('1080P');
+    expect(formatVideoQualityLabel({ width: 1080, height: 1920 })).toBe('1080P');
+    expect(formatVideoQualityLabel({ width: 3840, height: 1600 })).toBe('4K');
+    expect(formatVideoQualityLabel({ width: 2560, height: 1080 })).toBe('2K');
+    expect(formatVideoQualityLabel({ width: 1280, height: 544 })).toBe('720P');
+    expect(formatVideoQualityLabel({ width: 854, height: 480 })).toBe('480P');
+    expect(formatVideoQualityLabel(null)).toBeNull();
   });
 });

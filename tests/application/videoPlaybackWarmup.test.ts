@@ -57,7 +57,7 @@ describe('videoPlaybackWarmup 播放全链路预热调度', () => {
     ).toBe('v1-ep-2');
   });
 
-  it('warmVideoPlaybackTarget 在点击影片瞬间立刻发起目标集 m3u8 与首片预热', async () => {
+  it('warmVideoPlaybackTarget 在点击影片瞬间立刻发起目标集 m3u8 预热且不提前阻塞拉取切片 body', async () => {
     const video = makeVodItem('vod-1', [
       'https://cdn.example.com/ep1/index.m3u8',
       'https://cdn.example.com/ep2/index.m3u8',
@@ -77,11 +77,7 @@ describe('videoPlaybackWarmup 播放全链路预热调度', () => {
     await new Promise((r) => setTimeout(r, 30));
 
     const called = fetchMock.mock.calls.map((c) => String(c[0]));
-    expect(called).toEqual([
-      'https://cdn.example.com/ep2/index.m3u8',
-      'https://cdn.example.com/ep2/seg0.ts',
-      'https://cdn.example.com/ep2/seg1.ts',
-    ]);
+    expect(called).toEqual(['https://cdn.example.com/ep2/index.m3u8']);
   });
 
   it('warmNextDramaCandidate 对下一部普通短剧仅预热 m3u8 清单而不下载分片，节省带宽', async () => {

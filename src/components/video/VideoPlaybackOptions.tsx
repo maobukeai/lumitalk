@@ -25,6 +25,8 @@ export interface VideoPlaybackOptionsProps {
   getTime: () => { currentSec: number; durationSec: number };
   onTogglePip?: () => void;
   pipActive?: boolean;
+  autoPipOnBackground?: boolean;
+  onAutoPipOnBackground?: (enabled: boolean) => void;
   /** 'popover' = 桌面底栏悬浮微窗；'cinema' = 深色视频侧栏；'sheet' = 移动端磨砂抽屉 */
   surfaceTone?: 'popover' | 'cinema' | 'sheet';
 }
@@ -61,6 +63,8 @@ export function VideoPlaybackOptions({
   getTime,
   onTogglePip,
   pipActive,
+  autoPipOnBackground = false,
+  onAutoPipOnBackground,
   surfaceTone = 'popover',
 }: VideoPlaybackOptionsProps): React.JSX.Element {
   const glass = useVideoGlassTokens();
@@ -433,7 +437,7 @@ export function VideoPlaybackOptions({
         </View>
       </View>
 
-      {/* 6. 画中画悬浮窗（仅在移动端抽屉/侧栏展示，桌面底栏已有独立图标） */}
+      {/* 6. 画中画悬浮窗与切后台自动小窗（移动端抽屉/侧栏展示） */}
       {onTogglePip && !isPopover ? (
         <Pressable
           accessibilityRole="button"
@@ -465,6 +469,37 @@ export function VideoPlaybackOptions({
           >
             {pipActive ? '退出' : '开启'}
           </Text>
+        </Pressable>
+      ) : null}
+
+      {onAutoPipOnBackground && !isLive && Platform.OS !== 'web' ? (
+        <Pressable
+          accessibilityRole="switch"
+          accessibilityLabel="切后台自动开启画中画"
+          accessibilityState={{ checked: autoPipOnBackground }}
+          onPress={() => onAutoPipOnBackground(!autoPipOnBackground)}
+          style={({ pressed }) => [
+            styles.cardRow,
+            isPopover && styles.cardRowCompact,
+            { backgroundColor: palette.cardBg, borderColor: palette.border },
+            pressed && styles.pressed,
+          ]}
+        >
+          <View style={styles.cardCopy}>
+            <Text style={[styles.cardTitle, { color: palette.ink }]}>切后台自动画中画</Text>
+            {!isPopover ? (
+              <Text style={[styles.cardSub, { color: palette.muted }]}>返回桌面时自动缩成悬浮小窗继续播</Text>
+            ) : null}
+          </View>
+          <View
+            style={[
+              styles.switchTrack,
+              { backgroundColor: autoPipOnBackground ? palette.accent : palette.trackOff },
+              autoPipOnBackground && styles.switchTrackOn,
+            ]}
+          >
+            <View style={styles.switchKnob} />
+          </View>
         </Pressable>
       ) : null}
     </ScrollView>

@@ -1,15 +1,23 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  buildDramaBottomMetaLine,
+  computeLandscapeSeekTarget,
+  computeLandscapeVerticalLevel,
   cycleDramaPlaybackRate,
+  formatDramaCompactTopBadge,
   formatDramaEpisodeBadge,
   isDramaFavorite,
   isLandscapeVideoResolution,
   loadDramaFavoriteKeys,
+  mapDramaGestureDelta,
   resetDramaFavoritesForTest,
   resolveDramaAspectMode,
   resolveDramaInitialPlayback,
   resolveDramaStageLayout,
   resolveDramaSwipeAction,
+  resolveDramaVisualPoint,
+  resolveLandscapeGestureAxis,
+  resolveLandscapeTapZone,
   toggleDramaFavorite,
 } from '../../src/components/video/shortDramaPlayerLogic';
 import type { VideoItemLike } from '../../src/components/video/VideoPosterCard';
@@ -303,5 +311,150 @@ describe('短剧沉浸式竖屏播放器逻辑（shortDramaPlayerLogic）', () =
       stageHeight: 1366,
       rotateCanvas: false,
     });
+  });
+
+  it('formatDramaCompactTopBadge 与 buildDramaBottomMetaLine 精炼方案 B+ 顶栏与底部文案', () => {
+    // 多集短剧：直接保留清晰集数进度
+    expect(
+      formatDramaCompactTopBadge({
+        episodeBadge: '第 1 / 72 集',
+        remarks: '全72集',
+        episodeCount: 72,
+      })
+    ).toBe('第 1 / 72 集');
+
+    // 单集合集且有简短完结备注：自动拼接且不重复
+    expect(
+      formatDramaCompactTopBadge({
+        episodeBadge: '合全集',
+        remarks: '全集完结',
+        episodeCount: 1,
+      })
+    ).toBe('合全集 · 全集完结');
+
+    // 单集备注包含同样词或过长时：去重保洁
+    expect(
+      formatDramaCompactTopBadge({
+        episodeBadge: '合全集',
+        remarks: '合全集高清版',
+        episodeCount: 1,
+      })
+    ).toBe('合全集');
+    expect(
+      formatDramaCompactTopBadge({
+        episodeBadge: '全集',
+        remarks: '这是一段超过八个字的特别长的状态备注信息',
+        episodeCount: 1,
+      })
+    ).toBe('全集');
+
+    // 底部标签与副文案：单集合集显示「上滑切剧」，多集显示「上滑切集」，无下一部时提示倍速
+    expect(
+      buildDramaBottomMetaLine({
+        category: 'AI漫剧',
+        sourceName: '光速漫剧 & 短剧',
+        hasNextAction: true,
+        isSingleEpisode: true,
+      })
+    ).toEqual({
+      tag: 'AI漫剧',
+      subline: '光速漫剧 & 短剧 · 上滑切剧',
+    });
+
+    expect(
+      buildDramaBottomMetaLine({
+        category: '甜宠逆袭',
+        sourceName: '红果精选',
+        hasNextAction: true,
+        isSingleEpisode: false,
+      })
+    ).toEqual({
+      tag: '甜宠逆袭',
+      subline: '红果精选 · 上滑切集',
+    });
+
+    expect(
+      buildDramaBottomMetaLine({
+        category: '  ',
+        sourceName: '',
+        hasNextAction: false,
+        isSingleEpisode: true,
+      })
+    ).toEqual({
+      tag: null,
+      subline: '长按 2.0x 倍速',
+    });
+  });
+
+  it('横屏旋转坐标映射、三分区双击、进度拖动与亮度/音量调节纯函数计算精准', () => {
+    // 未旋转（桌面/真横屏）与 90° 顺时针旋转手机（物理向下=视觉向右，物理向右=视觉向上）
+    expect(mapDramaGestureDelta({ dx: 40, dy: -20, rotated: false })).toEqual({
+      visualDx: 40,
+      visualDy: -20,
+    });
+    expect(mapDramaGestureDelta({ dx: 30, dy: 80, rotated: true })).toEqual({
+      visualDx: 80,
+      visualDy: -30,
+    });
+
+    // 意图锁定：微小抖动 -> none；水平滑 -> seek；左半屏竖滑 -> brightness；右半屏竖滑 -> volume
+    expect(
+      resolveLandscapeGestureAxis({ visualDx: 5, visualDy: 4, startX: 100, stageWidth: 800 })
+    ).toBe('none');
+    expect(
+      resolveLandscapeGestureAxis({ visualDx: 42, visualDy: 8, startX: 100, stageWidth: 800 })
+    ).toBe('seek');
+    expect(
+      resolveLandscapeGestureAxis({ visualDx: 6, visualDy: -36, startX: 220, stageWidth: 800 })
+    ).toBe('brightness');
+    expect(
+      resolveLandscapeGestureAxis({ visualDx: 4, visualDy: 40, startX: 620, stageWidth: 800 })
+    ).toBe('volume');
+
+    // 进度拖动：180s 短剧 span=108s，右滑 1/4 屏约 +27s；边界严格夹紧 [0, duration]
+    expect(
+      computeLandscapeSeekTarget({ startSec: 30, durationSec: 180, visualDx: 200, stageWidth: 800 })
+    ).toEqual({ targetSec: 57, deltaSec: 27 });
+    expect(
+      computeLandscapeSeekTarget({ startSec: 10, durationSec: 180, visualDx: -500, stageWidth: 800 })
+    ).toEqual({ targetSec: 0, deltaSec: -10 });
+
+    // 亮度/音量上下滑：向上滑增大，向下滑减小，严格夹紧 [min, max]
+    expect(
+      computeLandscapeVerticalLevel({ startLevel: 0.6, visualDy: -100, stageHeight: 400, min: 0.25, max: 1 })
+    ).toBeGreaterThan(0.8);
+    expect(
+      computeLandscapeVerticalLevel({ startLevel: 0.4, visualDy: 500, stageHeight: 400, min: 0.25, max: 1 })
+    ).toBe(0.25);
+    expect(
+      computeLandscapeVerticalLevel({ startLevel: 0.5, visualDy: -500, stageHeight: 400, min: 0, max: 1 })
+    ).toBe(1);
+
+    // 三分区双击判定
+    expect(resolveLandscapeTapZone({ tapX: 120, stageWidth: 800 })).toBe('left');
+    expect(resolveLandscapeTapZone({ tapX: 400, stageWidth: 800 })).toBe('center');
+    expect(resolveLandscapeTapZone({ tapX: 680, stageWidth: 800 })).toBe('right');
+
+    // Web 端 90° 顺时针旋转画布：物理 locationY 映射为视觉 visualX，物理 locationX 映射为视觉底→顶
+    expect(
+      resolveDramaVisualPoint({
+        locationX: 195,
+        locationY: 720,
+        stageWidth: 844,
+        stageHeight: 390,
+        rotated: true,
+        isWeb: true,
+      })
+    ).toEqual({ visualX: 720, visualY: 195 });
+    expect(
+      resolveDramaVisualPoint({
+        locationX: 120,
+        locationY: 200,
+        stageWidth: 844,
+        stageHeight: 390,
+        rotated: true,
+        isWeb: false,
+      })
+    ).toEqual({ visualX: 120, visualY: 200 });
   });
 });

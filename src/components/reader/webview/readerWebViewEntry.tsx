@@ -368,9 +368,24 @@ function ReaderWebViewHost(): React.JSX.Element {
       onSpeakingVisibilityChange={(inView) =>
         sendHostEvent('speakingVisibilityChange', { inView })
       }
-      onSetFontSize={(size) => sendHostEvent('setFontSize', { size })}
-      onSetLineHeight={(preset) => sendHostEvent('setLineHeight', { preset })}
-      onSetFontFamily={(preset) => sendHostEvent('setFontFamily', { preset })}
+      onSetFontSize={(size) => {
+        setState((prev) =>
+          prev.dyn ? { ...prev, dyn: { ...prev.dyn, readerFontSize: size } } : prev
+        );
+        sendHostEvent('setFontSize', { size });
+      }}
+      onSetLineHeight={(preset) => {
+        setState((prev) =>
+          prev.dyn ? { ...prev, dyn: { ...prev.dyn, readerLineHeight: preset } } : prev
+        );
+        sendHostEvent('setLineHeight', { preset });
+      }}
+      onSetFontFamily={(preset) => {
+        setState((prev) =>
+          prev.dyn ? { ...prev, dyn: { ...prev.dyn, readerFontFamily: preset } } : prev
+        );
+        sendHostEvent('setFontFamily', { preset });
+      }}
       onToggleNightMode={() => sendHostEvent('toggleNightMode')}
       onToggleBookmark={() => sendHostEvent('toggleBookmark')}
       onOpenSearch={() => sendHostEvent('openSearch')}

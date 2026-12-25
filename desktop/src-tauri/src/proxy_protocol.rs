@@ -1,7 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use http::{header, Method, Request, Response, StatusCode};
 use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
@@ -16,14 +16,170 @@ const MAX_REDIRECTS: usize = 5;
 const MAX_HLS_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PROXY_BYTES: usize = 200 * 1024 * 1024;
 const MAX_POST_BODY_BYTES: usize = 1024;
-const MAX_DIRECT_PREFERRED_HOSTS: usize = 200;
+const MAX_ROUTE_CACHE_HOSTS: usize = 200;
+const ROUTE_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const ROUTE_RACE_DELAY: Duration = Duration::from_millis(550);
+const ROUTE_PRIMARY_TIMEOUT: Duration = Duration::from_secs(6);
+const ROUTE_FALLBACK_TIMEOUT: Duration = Duration::from_secs(12);
+const SLOW_SEGMENT_MIN_BYTES: usize = 128 * 1024;
+const SLOW_SEGMENT_MIN_ELAPSED_MS: u128 = 800;
+const SLOW_SEGMENT_MIN_BPS: u64 = 130 * 1024;
+const ROUTE_FLIP_COOLDOWN: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RouteEntry {
+    prefer_direct: bool,
+    updated_at: Instant,
+    last_bps: u64,
+    flipped_at: Option<Instant>,
+    locked_until: Option<Instant>,
+}
 
 static CLIENT_DEFAULT: OnceLock<Result<Client, String>> = OnceLock::new();
 static CLIENT_DIRECT: OnceLock<Result<Client, String>> = OnceLock::new();
-static DIRECT_PREFERRED_HOSTS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static PREFERRED_ROUTES: OnceLock<Mutex<HashMap<String, RouteEntry>>> = OnceLock::new();
 
-fn direct_preferred_hosts() -> &'static Mutex<HashSet<String>> {
-    DIRECT_PREFERRED_HOSTS.get_or_init(|| Mutex::new(HashSet::new()))
+fn preferred_routes() -> &'static Mutex<HashMap<String, RouteEntry>> {
+    PREFERRED_ROUTES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn get_cached_route(host: &str, now: Instant) -> Option<bool> {
+    let mut map = preferred_routes().lock().ok()?;
+    let entry = *map.get(host)?;
+    if now.duration_since(entry.updated_at) > ROUTE_CACHE_TTL {
+        map.remove(host);
+        return None;
+    }
+    Some(entry.prefer_direct)
+}
+
+fn remember_route_winner(host: &str, used_direct: bool, now: Instant) {
+    let Ok(mut map) = preferred_routes().lock() else {
+        return;
+    };
+    if let Some(entry) = map.get_mut(host) {
+        if entry.prefer_direct != used_direct {
+            entry.prefer_direct = used_direct;
+            entry.last_bps = 0;
+            entry.flipped_at = Some(now);
+            entry.locked_until = None;
+        }
+        entry.updated_at = now;
+        return;
+    }
+    if map.len() >= MAX_ROUTE_CACHE_HOSTS {
+        if let Some(oldest_key) = map
+            .iter()
+            .min_by_key(|(_, v)| v.updated_at)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_key);
+        }
+    }
+    map.insert(
+        host.to_string(),
+        RouteEntry {
+            prefer_direct: used_direct,
+            updated_at: now,
+            last_bps: 0,
+            flipped_at: None,
+            locked_until: None,
+        },
+    );
+}
+
+fn is_large_media_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".ts")
+        || lower.ends_with(".m4s")
+        || lower.ends_with(".mp4")
+        || lower.ends_with(".mkv")
+        || lower.ends_with(".avi")
+        || lower.ends_with(".flv")
+        || lower.ends_with(".webm")
+}
+
+/// 纯函数：根据大切片实际下载吞吐决定保留当前路由、尝试翻转到备用路由，或回退并锁定更快的旧路由。
+fn apply_segment_throughput_feedback(
+    existing: Option<RouteEntry>,
+    used_direct: bool,
+    bytes: usize,
+    elapsed_ms: u128,
+    now: Instant,
+) -> RouteEntry {
+    let bps = if elapsed_ms > 0 {
+        ((bytes as u128).saturating_mul(1000) / elapsed_ms) as u64
+    } else {
+        u64::MAX
+    };
+
+    let mut entry = existing.unwrap_or(RouteEntry {
+        prefer_direct: used_direct,
+        updated_at: now,
+        last_bps: 0,
+        flipped_at: None,
+        locked_until: None,
+    });
+    entry.updated_at = now;
+
+    if bytes < SLOW_SEGMENT_MIN_BYTES || elapsed_ms < SLOW_SEGMENT_MIN_ELAPSED_MS {
+        if entry.prefer_direct == used_direct && bps > entry.last_bps {
+            entry.last_bps = bps;
+        }
+        return entry;
+    }
+
+    // 如果之前刚翻转过且本次是在新通道测得的吞吐，对比旧通道：更慢则回切并锁定 30 分钟，避免来回抖动
+    if let (Some(flipped_at), true) = (entry.flipped_at, entry.prefer_direct == used_direct) {
+        if entry.last_bps > 0 && now.duration_since(flipped_at) < Duration::from_secs(120) {
+            if bps < entry.last_bps {
+                entry.prefer_direct = !used_direct;
+                entry.locked_until = Some(now + ROUTE_CACHE_TTL);
+                entry.flipped_at = None;
+                return entry;
+            }
+            // 新通道确实更快，更新基准并锁定
+            entry.last_bps = bps;
+            entry.locked_until = Some(now + ROUTE_CACHE_TTL);
+            entry.flipped_at = None;
+            return entry;
+        }
+    }
+
+    let is_locked = entry.locked_until.map(|until| now < until).unwrap_or(false);
+    let in_cooldown = entry
+        .flipped_at
+        .map(|t| now.duration_since(t) < ROUTE_FLIP_COOLDOWN)
+        .unwrap_or(false);
+
+    if bps < SLOW_SEGMENT_MIN_BPS && !is_locked && !in_cooldown && entry.prefer_direct == used_direct
+    {
+        entry.last_bps = bps;
+        entry.prefer_direct = !used_direct;
+        entry.flipped_at = Some(now);
+    } else if entry.prefer_direct == used_direct {
+        entry.last_bps = bps;
+    }
+    entry
+}
+
+fn record_segment_throughput(host: &str, used_direct: bool, bytes: usize, elapsed_ms: u128) {
+    let now = Instant::now();
+    let Ok(mut map) = preferred_routes().lock() else {
+        return;
+    };
+    let existing = map.get(host).copied();
+    let updated = apply_segment_throughput_feedback(existing, used_direct, bytes, elapsed_ms, now);
+    if !map.contains_key(host) && map.len() >= MAX_ROUTE_CACHE_HOSTS {
+        if let Some(oldest_key) = map
+            .iter()
+            .min_by_key(|(_, v)| v.updated_at)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_key);
+        }
+    }
+    map.insert(host.to_string(), updated);
 }
 
 fn has_env_proxy() -> bool {
@@ -433,9 +589,9 @@ async fn handle_proxy_async(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
     upstream_headers.insert(
         "user-agent".to_string(),
         if is_mangadex {
-            "LumiTalk/5.16.0".to_string()
+            "LumiTalk/5.17.0".to_string()
         } else {
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.16.0".to_string()
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.17.0".to_string()
         },
     );
     let default_referer = cdn_referer_override(&target_host)
@@ -499,102 +655,227 @@ async fn handle_proxy_async(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
         }
     }
 
-    // 环境变量代理或 Windows 系统代理开启时，允许主通道 4.5s 超时/失败后自动切换直连或回切代理并记忆主机
-    let can_switch_route = has_env_proxy() || cfg!(windows);
-    let prefer_direct = can_switch_route
-        && direct_preferred_hosts()
-            .lock()
-            .map(|s| s.contains(&target_host))
-            .unwrap_or(false);
-    let primary_client = match get_client(prefer_direct) {
-        Ok(c) => c,
-        Err(e) => {
-            return cors_response(
-                StatusCode::BAD_GATEWAY,
-                "text/plain; charset=utf-8",
-                e.into_bytes(),
-            );
+fn is_usable_route_response(
+    target_host: &str,
+    res: &Result<(reqwest::Response, Url), (u16, String, bool)>,
+) -> bool {
+    match res {
+        Ok((resp, final_url)) => {
+            resp.status().is_success()
+                && !is_direct_fallback_status(resp.status().as_u16())
+                && !is_suspicious_proxy_redirect(target_host, final_url)
         }
+        Err(_) => false,
+    }
+}
+
+async fn fetch_route_attempt(
+    used_direct: bool,
+    method: Method,
+    target: Url,
+    headers: HashMap<String, String>,
+    post_body: Option<Vec<u8>>,
+    reject_redirects: bool,
+    timeout: Duration,
+) -> (bool, Result<(reqwest::Response, Url), (u16, String, bool)>) {
+    let client = match get_client(used_direct) {
+        Ok(c) => c,
+        Err(e) => return (used_direct, Err((502, e, false))),
     };
-    let post_body = if method == Method::POST {
-        Some(req.body().as_slice())
+    let res = match tokio::time::timeout(
+        timeout,
+        fetch_with_safe_redirects(
+            client,
+            &method,
+            &target,
+            &headers,
+            post_body.as_deref(),
+            reject_redirects,
+        ),
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(_) => Err((504, "Upstream route timed out".to_string(), false)),
+    };
+    (used_direct, res)
+}
+
+    // 环境变量代理或 Windows 系统代理开启时，支持按主机记忆最优通道、550ms 错峰双通道竞速（Happy Eyeballs）以及失败自动切换
+    let can_switch_route = has_env_proxy() || cfg!(windows);
+    let now = Instant::now();
+    let cached_route = if can_switch_route {
+        get_cached_route(&target_host, now)
     } else {
         None
     };
-
-    let mut result = if can_switch_route {
-        match tokio::time::timeout(
-            Duration::from_millis(4500),
-            fetch_with_safe_redirects(
-                primary_client,
-                &method,
-                &parsed_target,
-                &upstream_headers,
-                post_body,
-                reject_redirects,
-            ),
-        )
-        .await
-        {
-            Ok(res) => res,
-            Err(_) => Err((504, "Primary route timed out".to_string(), false)),
-        }
+    let prefer_direct = cached_route.unwrap_or(false);
+    let is_large_media = is_large_media_path(parsed_target.path());
+    let post_body_owned = if method == Method::POST {
+        Some(req.body().clone())
     } else {
-        fetch_with_safe_redirects(
-            primary_client,
-            &method,
-            &parsed_target,
-            &upstream_headers,
-            post_body,
+        None
+    };
+    let should_race_headers = can_switch_route
+        && method == Method::GET
+        && (cached_route.is_none() || (!is_large_media && rewrite_hls));
+
+    let (mut used_direct, result) = if !can_switch_route {
+        fetch_route_attempt(
+            false,
+            method.clone(),
+            parsed_target.clone(),
+            upstream_headers.clone(),
+            post_body_owned.clone(),
             reject_redirects,
+            Duration::from_secs(180),
         )
         .await
-    };
+    } else if should_race_headers {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        let tx1 = tx.clone();
+        let method1 = method.clone();
+        let target1 = parsed_target.clone();
+        let headers1 = upstream_headers.clone();
+        let body1 = post_body_owned.clone();
+        let h1 = tokio::spawn(async move {
+            let out = fetch_route_attempt(
+                prefer_direct,
+                method1,
+                target1,
+                headers1,
+                body1,
+                reject_redirects,
+                ROUTE_PRIMARY_TIMEOUT,
+            )
+            .await;
+            let _ = tx1.send(out).await;
+        });
 
-    let should_fallback = can_switch_route
-        && match &result {
-            Err((_, _, blocked)) => !blocked,
-            Ok((resp, final_url)) => {
-                is_direct_fallback_status(resp.status().as_u16())
-                    || is_suspicious_proxy_redirect(&target_host, final_url)
+        let mut secondary_handle = None;
+        let first_attempt = match tokio::time::timeout(ROUTE_RACE_DELAY, rx.recv()).await {
+            Ok(Some(res)) => Some(res),
+            Ok(None) => None,
+            Err(_) => {
+                // 主通道 550ms 尚未返回响应头，立刻并发拉起备用通道竞速（不浪费已完成响应的快域名）
+                let tx2 = tx.clone();
+                let alt_direct = !prefer_direct;
+                let method2 = method.clone();
+                let target2 = parsed_target.clone();
+                let headers2 = upstream_headers.clone();
+                let body2 = post_body_owned.clone();
+                secondary_handle = Some(tokio::spawn(async move {
+                    let out = fetch_route_attempt(
+                        alt_direct,
+                        method2,
+                        target2,
+                        headers2,
+                        body2,
+                        reject_redirects,
+                        ROUTE_FALLBACK_TIMEOUT,
+                    )
+                    .await;
+                    let _ = tx2.send(out).await;
+                }));
+                None
             }
         };
 
-    if should_fallback {
-        if let Ok(secondary_client) = get_client(!prefer_direct) {
-            if let Ok((fb_resp, fb_url)) = fetch_with_safe_redirects(
-                secondary_client,
-                &method,
-                &parsed_target,
-                &upstream_headers,
-                post_body,
-                reject_redirects,
-            )
-            .await
+        let mut chosen: Option<(bool, Result<(reqwest::Response, Url), (u16, String, bool)>)> = None;
+        if let Some(first) = first_attempt {
+            if is_usable_route_response(&target_host, &first.1)
+                || matches!(&first.1, Err((_, _, true)))
             {
-                let should_use = match &result {
-                    Err(_) => true,
-                    Ok((orig_resp, _)) => fb_resp.status().is_success() || !orig_resp.status().is_success(),
+                chosen = Some(first);
+            } else {
+                // 主通道失败或被拦（403/502/跳转 google），立刻改走备用通道
+                let alt_out = fetch_route_attempt(
+                    !prefer_direct,
+                    method.clone(),
+                    parsed_target.clone(),
+                    upstream_headers.clone(),
+                    post_body_owned.clone(),
+                    reject_redirects,
+                    ROUTE_FALLBACK_TIMEOUT,
+                )
+                .await;
+                chosen = if is_usable_route_response(&target_host, &alt_out.1)
+                    || first.1.is_err()
+                {
+                    Some(alt_out)
+                } else {
+                    Some(first)
                 };
-                if should_use {
-                    if fb_resp.status().is_success() {
-                        if let Ok(mut hosts) = direct_preferred_hosts().lock() {
-                            if !prefer_direct {
-                                if hosts.len() >= MAX_DIRECT_PREFERRED_HOSTS {
-                                    if let Some(first) = hosts.iter().next().cloned() {
-                                        hosts.remove(&first);
-                                    }
-                                }
-                                hosts.insert(target_host.clone());
-                            } else {
-                                hosts.remove(&target_host);
-                            }
-                        }
-                    }
-                    result = Ok((fb_resp, fb_url));
+            }
+        } else {
+            // 正在双通道竞速：接收先到者，若先到者可用立即返回并取消慢的一方
+            let first_race = rx.recv().await;
+            if let Some(first) = first_race {
+                if is_usable_route_response(&target_host, &first.1)
+                    || matches!(&first.1, Err((_, _, true)))
+                {
+                    chosen = Some(first);
+                } else if let Some(second) = rx.recv().await {
+                    chosen = if is_usable_route_response(&target_host, &second.1)
+                        || first.1.is_err()
+                    {
+                        Some(second)
+                    } else {
+                        Some(first)
+                    };
+                } else {
+                    chosen = Some(first);
                 }
             }
         }
+
+        h1.abort();
+        if let Some(h2) = secondary_handle {
+            h2.abort();
+        }
+        chosen.unwrap_or_else(|| {
+            (
+                prefer_direct,
+                Err((502, "Upstream request failed".to_string(), false)),
+            )
+        })
+    } else {
+        // 已知最优通道的大体积切片/POST：先直达记忆通道（零双倍流量），异常或超时再切备用通道
+        let first = fetch_route_attempt(
+            prefer_direct,
+            method.clone(),
+            parsed_target.clone(),
+            upstream_headers.clone(),
+            post_body_owned.clone(),
+            reject_redirects,
+            ROUTE_PRIMARY_TIMEOUT,
+        )
+        .await;
+        if is_usable_route_response(&target_host, &first.1)
+            || matches!(&first.1, Err((_, _, true)))
+        {
+            first
+        } else {
+            let alt = fetch_route_attempt(
+                !prefer_direct,
+                method.clone(),
+                parsed_target.clone(),
+                upstream_headers.clone(),
+                post_body_owned.clone(),
+                reject_redirects,
+                ROUTE_FALLBACK_TIMEOUT,
+            )
+            .await;
+            if is_usable_route_response(&target_host, &alt.1) || first.1.is_err() {
+                alt
+            } else {
+                first
+            }
+        }
+    };
+
+    if can_switch_route && is_usable_route_response(&target_host, &result) && !is_large_media {
+        remember_route_winner(&target_host, used_direct, Instant::now());
     }
 
     let (mut resp, final_url) = match result {
@@ -681,6 +962,7 @@ async fn handle_proxy_async(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
         }
     }
 
+    let body_start = Instant::now();
     let mut body = Vec::new();
     while let Ok(Some(chunk)) = resp.chunk().await {
         if body.len() + chunk.len() > MAX_PROXY_BYTES {
@@ -692,6 +974,15 @@ async fn handle_proxy_async(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
         }
         body.extend_from_slice(&chunk);
     }
+    if can_switch_route && is_large_media && status.is_success() {
+        record_segment_throughput(
+            &target_host,
+            used_direct,
+            body.len(),
+            body_start.elapsed().as_millis(),
+        );
+    }
+    let _ = &mut used_direct;
     out_builder = out_builder.header(header::CONTENT_LENGTH, body.len().to_string());
     out_builder
         .body(body)
@@ -732,5 +1023,27 @@ mod tests {
         assert!(out.contains("http://qingyu-proxy.localhost/__dev_opds_proxy?url="));
         assert!(out.contains("&rewrite=hls"));
         assert!(out.contains("seg01.ts"));
+    }
+
+    #[test]
+    fn segment_throughput_feedback_flips_slow_route_and_locks_faster_route() {
+        let t0 = Instant::now();
+        // 首次直连 114 KB/s (< 130 KB/s) -> 翻转到代理
+        let flipped = apply_segment_throughput_feedback(None, true, 570 * 1024, 5000, t0);
+        assert!(!flipped.prefer_direct);
+        assert!(flipped.flipped_at.is_some());
+
+        // 翻转后代理跑出 252 KB/s -> 确认并锁定代理
+        let t1 = t0 + Duration::from_secs(5);
+        let locked_proxy =
+            apply_segment_throughput_feedback(Some(flipped), false, 1008 * 1024, 4000, t1);
+        assert!(!locked_proxy.prefer_direct);
+        assert!(locked_proxy.locked_until.is_some());
+
+        // 若翻转后备用通道反而更慢 (60 KB/s < 114 KB/s) -> 自动回切旧通道并锁定
+        let reverted =
+            apply_segment_throughput_feedback(Some(flipped), false, 240 * 1024, 4000, t1);
+        assert!(reverted.prefer_direct);
+        assert!(reverted.locked_until.is_some());
     }
 }

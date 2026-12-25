@@ -20,6 +20,7 @@ import android.os.Looper
 import android.os.Process
 import android.provider.Settings
 import android.util.Base64
+import android.view.WindowManager
 import androidx.core.content.FileProvider
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -65,6 +66,51 @@ class QingyuVoiceModule : Module() {
     }
     Function("stopLocalReading") { id: String -> reader.stop(id) }
     Function("supportedAbis") { Build.SUPPORTED_ABIS.toList() }
+    AsyncFunction("getWindowBrightness") { promise: expo.modules.kotlin.Promise ->
+      main.post {
+        val result = runCatching {
+          val activity = appContext.currentActivity
+          val winBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
+          if (winBrightness in 0.0f..1.0f) {
+            winBrightness.toDouble()
+          } else {
+            val ctx = appContext.reactContext
+            val sysRaw = if (ctx != null) {
+              Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 180)
+            } else {
+              180
+            }
+            (sysRaw.toDouble() / 255.0).coerceIn(0.08, 1.0)
+          }
+        }.getOrDefault(0.72)
+        promise.resolve(result)
+      }
+    }
+    AsyncFunction("setWindowBrightness") { value: Double, promise: expo.modules.kotlin.Promise ->
+      val clamped = value.toFloat().coerceIn(0.08f, 1.0f)
+      main.post {
+        val ok = runCatching {
+          val win = appContext.currentActivity?.window ?: return@runCatching false
+          val lp = win.attributes
+          lp.screenBrightness = clamped
+          win.attributes = lp
+          true
+        }.getOrDefault(false)
+        promise.resolve(ok)
+      }
+    }
+    AsyncFunction("resetWindowBrightness") { promise: expo.modules.kotlin.Promise ->
+      main.post {
+        val ok = runCatching {
+          val win = appContext.currentActivity?.window ?: return@runCatching false
+          val lp = win.attributes
+          lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+          win.attributes = lp
+          true
+        }.getOrDefault(false)
+        promise.resolve(ok)
+      }
+    }
     Function("canRequestPackageInstalls") {
       if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) true
       else runCatching {

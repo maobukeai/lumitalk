@@ -4,12 +4,15 @@ import type { VoiceBookScope } from '../domain/voiceSessionEngine';
 import type { VoiceOrbStyle } from '../domain/types';
 import {
   Animated,
+  Easing,
+  PanResponder,
   Platform,
   Pressable,
   StyleSheet,
   Text,
   View,
   type LayoutChangeEvent,
+  type ViewStyle,
 } from 'react-native';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import Svg, { Path } from 'react-native-svg';
@@ -337,25 +340,439 @@ export function CallDock(p: DockProps) {
 export function CallHome(p: Props) {
   const { palette, isDark } = useAppTheme();
   const { width, height, isWide } = useResponsiveLayout();
+  const sysReduceMotion = useReduceMotion();
+  const reduceMotion = p.reduceMotion || sysReduceMotion;
   const tiny = height < 715 || width < 350;
   const condensed = height < 790 || p.compact;
   // Reserve the prompt and dial controls first. Long quotes and larger font
   // scales can then use more space without clipping the connection hint.
+  // Match OrbArtwork's real canvas ratio (native 1.31 / web 1.32) so extra
+  // transparent vertical box padding doesn't shrink the orb unnecessarily.
+  const orbHeightRatio = 1.32;
   const [space, setSpace] = React.useState(0);
   const desired = Math.floor(Math.min(width * .5, tiny ? 117 : condensed ? 152 : height > 890 ? 193 : 178));
-  const size = isWide ? 212 : Math.min(desired, space > 0 ? Math.max(46, Math.floor((space - 8) / 1.54)) : desired);
+  const size = isWide ? 212 : Math.min(desired, space > 0 ? Math.max(46, Math.floor((space - 4) / orbHeightRatio)) : desired);
   const state = p.busy ? 'connecting' : 'idle';
+  const hasAiSceneAction = p.exercise === 'scene' && Boolean(p.onGenerateScenarios);
+
+  // 模式切换弹性滑动指示条 + 移动端全屏跟手左右滑动切页（含防误触拨号保护）
+  const EXERCISE_MARKER_WIDTH = 24;
+  const activeExerciseIndex = Math.max(
+    0,
+    spokenExercises.findIndex((item) => item.id === p.exercise)
+  );
+  const [practiceTrackWidth, setPracticeTrackWidth] = React.useState(0);
+  const [webTabRects, setWebTabRects] = React.useState<
+    Partial<Record<SpokenExercise, { x: number; width: number }>>
+  >({});
+  const tabNodeRefs = React.useRef<Partial<Record<SpokenExercise, unknown>>>({});
+  const swipeStageNodeRef = React.useRef<unknown>(null);
+  const [indicatorReadyAnimate, setIndicatorReadyAnimate] = React.useState(false);
+  const [liveIndicatorOffsetX, setLiveIndicatorOffsetX] = React.useState(0);
+  const [isDraggingExercise, setIsDraggingExercise] = React.useState(false);
+  const indicatorInitializedRef = React.useRef(false);
+  const suppressClickUntilRef = React.useRef(0);
+  const exerciseIndicatorX = React.useRef(new Animated.Value(0)).current;
+  const promptSlideX = React.useRef(new Animated.Value(0)).current;
+  const promptSlideOpacity = React.useRef(new Animated.Value(1)).current;
+  const prevExerciseIndexRef = React.useRef(activeExerciseIndex);
+  const exerciseStateRef = React.useRef({
+    activeIndex: activeExerciseIndex,
+    busy: p.busy,
+    onExercise: p.onExercise,
+    reduceMotion,
+    stageWidth: Math.max(260, width),
+    slotWidth: practiceTrackWidth > 0 ? practiceTrackWidth / spokenExercises.length : 84,
+  });
+  exerciseStateRef.current = {
+    activeIndex: activeExerciseIndex,
+    busy: p.busy,
+    onExercise: p.onExercise,
+    reduceMotion,
+    stageWidth: Math.max(260, width),
+    slotWidth: practiceTrackWidth > 0 ? practiceTrackWidth / spokenExercises.length : 84,
+  };
+
+  const computeDampedSwipeOffset = React.useCallback((rawDx: number, activeIdx: number) => {
+    const atLeftEdge = activeIdx === 0 && rawDx > 0;
+    const atRightEdge = activeIdx === spokenExercises.length - 1 && rawDx < 0;
+    if (atLeftEdge || atRightEdge) {
+      return Math.max(-34, Math.min(34, rawDx * 0.25));
+    }
+    return Math.max(-110, Math.min(110, rawDx * 0.72));
+  }, []);
+
+  const applyLiveSwipeMove = React.useCallback(
+    (rawDx: number) => {
+      const { activeIndex, reduceMotion: reduced, stageWidth, slotWidth } = exerciseStateRef.current;
+      const dampedDx = computeDampedSwipeOffset(rawDx, activeIndex);
+      if (!reduced) {
+        promptSlideX.stopAnimation();
+        promptSlideOpacity.stopAnimation();
+        promptSlideX.setValue(dampedDx);
+        promptSlideOpacity.setValue(Math.max(0.62, 1 - Math.abs(dampedDx) / 260));
+        const indicatorShift = (-dampedDx / Math.max(240, stageWidth)) * slotWidth;
+        if (Platform.OS === 'web') {
+          setIsDraggingExercise(true);
+          setLiveIndicatorOffsetX(indicatorShift);
+        }
+      }
+    },
+    [computeDampedSwipeOffset, promptSlideX, promptSlideOpacity]
+  );
+
+  const settleSwipeGesture = React.useCallback(
+    (rawDx: number, velocityX: number, didDrag: boolean) => {
+      const { activeIndex, busy, onExercise, reduceMotion: reduced } = exerciseStateRef.current;
+      if (Platform.OS === 'web') {
+        setIsDraggingExercise(false);
+        setLiveIndicatorOffsetX(0);
+      }
+      if (didDrag) {
+        suppressClickUntilRef.current = Date.now() + 360;
+      }
+
+      const goNext =
+        !busy &&
+        activeIndex < spokenExercises.length - 1 &&
+        (rawDx <= -36 || (velocityX <= -0.3 && rawDx <= -16));
+      const goPrev =
+        !busy &&
+        activeIndex > 0 &&
+        (rawDx >= 36 || (velocityX >= 0.3 && rawDx >= 16));
+
+      if (goNext) {
+        onExercise(spokenExercises[activeIndex + 1]!.id);
+        return;
+      }
+      if (goPrev) {
+        onExercise(spokenExercises[activeIndex - 1]!.id);
+        return;
+      }
+
+      if (didDrag) {
+        if (reduced) {
+          promptSlideX.setValue(0);
+          promptSlideOpacity.setValue(1);
+          return;
+        }
+        const useNative = Platform.OS !== 'web';
+        Animated.parallel([
+          Animated.spring(promptSlideX, {
+            toValue: 0,
+            damping: 22,
+            stiffness: 300,
+            mass: 0.72,
+            useNativeDriver: useNative,
+          }),
+          Animated.timing(promptSlideOpacity, {
+            toValue: 1,
+            duration: 180,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: useNative,
+          }),
+        ]).start();
+      }
+    },
+    [promptSlideX, promptSlideOpacity]
+  );
+
+  // Web 端（含真机手机浏览器）直接挂载原生 touchstart/touchmove/touchend + mouse 监听：
+  // 哪怕手指按在中央语音球上左右滑动也能 100% 跟手切页，并精准拦截滑动后的误触点击。
+  React.useEffect(() => {
+    if (Platform.OS !== 'web') return undefined;
+    const node = swipeStageNodeRef.current as HTMLElement | null | undefined;
+    if (!node || typeof node.addEventListener !== 'function') return undefined;
+
+    let active = false;
+    let axis: 'x' | 'y' | null = null;
+    let startX = 0;
+    let startY = 0;
+    let lastX = 0;
+    let startTime = 0;
+    let lastTime = 0;
+    let isTouchSource = false;
+
+    const begin = (x: number, y: number, fromTouch: boolean) => {
+      if (exerciseStateRef.current.busy) return;
+      active = true;
+      axis = null;
+      startX = x;
+      startY = y;
+      lastX = x;
+      startTime = Date.now();
+      lastTime = startTime;
+      isTouchSource = fromTouch;
+    };
+
+    const move = (x: number, y: number, ev?: Event) => {
+      if (!active) return;
+      const dx = x - startX;
+      const dy = y - startY;
+      if (!axis) {
+        if (Math.abs(dx) < 9 && Math.abs(dy) < 9) return;
+        if (Math.abs(dx) > Math.abs(dy) * 1.2) {
+          axis = 'x';
+        } else {
+          axis = 'y';
+          active = false;
+          return;
+        }
+      }
+      if (axis === 'x') {
+        if (ev && ev.cancelable) ev.preventDefault();
+        lastX = x;
+        lastTime = Date.now();
+        applyLiveSwipeMove(dx);
+      }
+    };
+
+    const finish = (cancelled = false) => {
+      if (!active && axis !== 'x') return;
+      const didDrag = axis === 'x';
+      const dx = cancelled ? 0 : lastX - startX;
+      const dt = Math.max(16, lastTime - startTime);
+      const vx = cancelled ? 0 : dx / dt;
+      active = false;
+      axis = null;
+      isTouchSource = false;
+      settleSwipeGesture(dx, vx, didDrag);
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const t = e.touches[0]!;
+      begin(t.clientX, t.clientY, true);
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (!isTouchSource || e.touches.length !== 1) return;
+      const t = e.touches[0]!;
+      move(t.clientX, t.clientY, e);
+    };
+    const onTouchEnd = () => {
+      if (!isTouchSource) return;
+      finish(false);
+    };
+    const onTouchCancel = () => {
+      if (!isTouchSource) return;
+      finish(true);
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0 || isTouchSource) return;
+      begin(e.clientX, e.clientY, false);
+    };
+    const onMouseMove = (e: MouseEvent) => {
+      if (!active || isTouchSource) return;
+      if ((e.buttons & 1) === 0) {
+        finish(false);
+        return;
+      }
+      move(e.clientX, e.clientY, e);
+    };
+    const onMouseUp = () => {
+      if (!active || isTouchSource) return;
+      finish(false);
+    };
+    const onClickCapture = (e: MouseEvent) => {
+      if (Date.now() < suppressClickUntilRef.current) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    };
+
+    node.addEventListener('touchstart', onTouchStart, { passive: true });
+    node.addEventListener('touchmove', onTouchMove, { passive: false });
+    node.addEventListener('touchend', onTouchEnd, { passive: true });
+    node.addEventListener('touchcancel', onTouchCancel, { passive: true });
+    node.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    node.addEventListener('click', onClickCapture, true);
+
+    return () => {
+      node.removeEventListener('touchstart', onTouchStart);
+      node.removeEventListener('touchmove', onTouchMove);
+      node.removeEventListener('touchend', onTouchEnd);
+      node.removeEventListener('touchcancel', onTouchCancel);
+      node.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      node.removeEventListener('click', onClickCapture, true);
+    };
+  }, [isWide, applyLiveSwipeMove, settleSwipeGesture]);
+
+  const measureWebExerciseTabs = React.useCallback(() => {
+    if (Platform.OS !== 'web') return;
+    const next: Partial<Record<SpokenExercise, { x: number; width: number }>> = {};
+    let changed = false;
+    for (const item of spokenExercises) {
+      const node = tabNodeRefs.current[item.id] as
+        | { offsetLeft?: number; offsetWidth?: number }
+        | null
+        | undefined;
+      if (
+        node &&
+        typeof node.offsetLeft === 'number' &&
+        typeof node.offsetWidth === 'number' &&
+        node.offsetWidth > 0
+      ) {
+        next[item.id] = { x: node.offsetLeft, width: node.offsetWidth };
+      }
+    }
+    if (Object.keys(next).length === 0) return;
+    setWebTabRects((prev) => {
+      for (const item of spokenExercises) {
+        const a = prev[item.id];
+        const b = next[item.id];
+        if (!a || !b || Math.abs(a.x - b.x) >= 0.5 || Math.abs(a.width - b.width) >= 0.5) {
+          changed = true;
+          break;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  React.useEffect(() => {
+    if (Platform.OS !== 'web') return undefined;
+    measureWebExerciseTabs();
+    const raf = requestAnimationFrame(measureWebExerciseTabs);
+    return () => cancelAnimationFrame(raf);
+  }, [width, isWide, tiny, measureWebExerciseTabs]);
+
+  const activeIndicatorX = React.useMemo(() => {
+    const webRect = Platform.OS === 'web' ? webTabRects[p.exercise] : undefined;
+    if (webRect && webRect.width > 0) {
+      return webRect.x + Math.max(0, (webRect.width - EXERCISE_MARKER_WIDTH) / 2);
+    }
+    if (practiceTrackWidth <= 0) return null;
+    const slotW = practiceTrackWidth / spokenExercises.length;
+    return activeExerciseIndex * slotW + Math.max(0, (slotW - EXERCISE_MARKER_WIDTH) / 2);
+  }, [p.exercise, webTabRects, practiceTrackWidth, activeExerciseIndex]);
+
+  React.useEffect(() => {
+    if (activeIndicatorX === null) return undefined;
+    if (!indicatorInitializedRef.current) {
+      indicatorInitializedRef.current = true;
+      exerciseIndicatorX.setValue(activeIndicatorX);
+      if (Platform.OS === 'web') {
+        const raf = requestAnimationFrame(() => setIndicatorReadyAnimate(true));
+        return () => cancelAnimationFrame(raf);
+      }
+      return undefined;
+    }
+    if (Platform.OS === 'web') return undefined;
+    if (reduceMotion) {
+      exerciseIndicatorX.setValue(activeIndicatorX);
+      return undefined;
+    }
+    const anim = Animated.spring(exerciseIndicatorX, {
+      toValue: activeIndicatorX,
+      damping: 18,
+      stiffness: 260,
+      mass: 0.72,
+      useNativeDriver: true,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [activeIndicatorX, reduceMotion, exerciseIndicatorX]);
+
+  // 切换模式时，话题区顺着切换方向弹性滑入
+  React.useEffect(() => {
+    const prevIdx = prevExerciseIndexRef.current;
+    if (prevIdx === activeExerciseIndex) return undefined;
+    prevExerciseIndexRef.current = activeExerciseIndex;
+    if (reduceMotion) {
+      promptSlideX.setValue(0);
+      promptSlideOpacity.setValue(1);
+      return undefined;
+    }
+    const direction = activeExerciseIndex > prevIdx ? 1 : -1;
+    const useNative = Platform.OS !== 'web';
+    promptSlideX.stopAnimation();
+    promptSlideOpacity.stopAnimation();
+    promptSlideX.setValue(direction * 30);
+    promptSlideOpacity.setValue(0.32);
+    const anim = Animated.parallel([
+      Animated.spring(promptSlideX, {
+        toValue: 0,
+        damping: 22,
+        stiffness: 280,
+        mass: 0.75,
+        useNativeDriver: useNative,
+      }),
+      Animated.timing(promptSlideOpacity, {
+        toValue: 1,
+        duration: 210,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: useNative,
+      }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [activeExerciseIndex, reduceMotion, promptSlideX, promptSlideOpacity]);
+
+  // 原生 Android / iOS 全屏跟手左右滑动切换相邻模式（Web 端由上方原生 DOM 触控监听器接管）
+  const exerciseSwipeResponder = React.useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_evt, gestureState) =>
+          Platform.OS !== 'web' &&
+          !exerciseStateRef.current.busy &&
+          Math.abs(gestureState.dx) > 10 &&
+          Math.abs(gestureState.dx) > Math.abs(gestureState.dy) * 1.25,
+        onPanResponderMove: (_evt, gestureState) => {
+          applyLiveSwipeMove(gestureState.dx);
+        },
+        onPanResponderRelease: (_evt, gestureState) => {
+          settleSwipeGesture(gestureState.dx, gestureState.vx, true);
+        },
+        onPanResponderTerminate: () => {
+          settleSwipeGesture(0, 0, true);
+        },
+      }),
+    [applyLiveSwipeMove, settleSwipeGesture]
+  );
+
+  const warmGlow = isDark ? 'rgba(255, 166, 94, 0.45)' : 'rgba(224, 114, 56, 0.36)';
   const controls = <CallDock {...p} />;
   const practice = (
-    <View accessibilityRole="tablist" style={[s.practice, isWide && { alignSelf: 'flex-start' }]}>
+    <View
+      testID="callhome-exercise-tabs"
+      accessibilityRole="tablist"
+      onLayout={(e: LayoutChangeEvent) => {
+        const w = e.nativeEvent.layout.width;
+        if (w > 0) setPracticeTrackWidth((prev) => (Math.abs(prev - w) < 0.5 ? prev : w));
+        measureWebExerciseTabs();
+      }}
+      style={[s.practice, isWide && { alignSelf: 'flex-start' }]}
+    >
       {spokenExercises.map(item => {
         const selected = item.id === p.exercise;
         return (
-          <Pressable key={item.id} onPress={() => p.onExercise(item.id)}
+          <Pressable
+            key={item.id}
+            ref={(node) => {
+              tabNodeRefs.current[item.id] = node;
+            }}
+            testID={`callhome-exercise-tab-${item.id}`}
+            onPress={() => {
+              if (Date.now() < suppressClickUntilRef.current) return;
+              p.onExercise(item.id);
+            }}
             disabled={p.busy}
-            accessibilityRole="tab" accessibilityState={{ selected, disabled: p.busy }}
+            accessibilityRole="tab"
+            accessibilityState={{ selected, disabled: p.busy }}
             accessibilityLabel={item.label}
-            style={({ pressed }) => [s.tab, pressed && s.pressed]}>
+            style={({ pressed }) => [
+              s.tab,
+              Platform.OS === 'web'
+                ? ({ outlineStyle: 'none', cursor: p.busy ? 'default' : 'pointer' } as unknown as ViewStyle)
+                : null,
+              pressed && s.pressed,
+            ]}
+          >
             <Text
               numberOfLines={1}
               adjustsFontSizeToFit
@@ -364,51 +781,132 @@ export function CallHome(p: Props) {
                 { color: palette.muted },
                 tiny && { fontSize: 13 },
                 selected && { fontWeight: '700', color: palette.ink },
+                Platform.OS === 'web' && !reduceMotion
+                  ? ({ transition: 'color 200ms ease, transform 220ms cubic-bezier(0.22, 1.24, 0.36, 1)' } as unknown as ViewStyle)
+                  : null,
               ]}
             >
               {item.label}
             </Text>
-            <View style={[s.marker, selected && { backgroundColor: palette.warm }]} />
           </Pressable>
         );
       })}
+
+      {activeIndicatorX !== null ? (
+        Platform.OS === 'web' ? (
+          <View
+            pointerEvents="none"
+            testID="callhome-exercise-indicator"
+            style={[
+              s.slidingMarker,
+              {
+                width: EXERCISE_MARKER_WIDTH,
+                backgroundColor: palette.warm,
+                transform: [{ translateX: activeIndicatorX + liveIndicatorOffsetX }],
+                boxShadow: `0 2px 10px ${warmGlow}`,
+              } as unknown as ViewStyle,
+              indicatorReadyAnimate && !reduceMotion && !isDraggingExercise
+                ? ({
+                    transition:
+                      'transform 320ms cubic-bezier(0.22, 1.26, 0.36, 1), background-color 200ms ease',
+                    willChange: 'transform',
+                  } as unknown as ViewStyle)
+                : null,
+            ]}
+          />
+        ) : (
+          <Animated.View
+            pointerEvents="none"
+            testID="callhome-exercise-indicator"
+            style={[
+              s.slidingMarker,
+              {
+                width: EXERCISE_MARKER_WIDTH,
+                backgroundColor: palette.warm,
+                transform: [{ translateX: exerciseIndicatorX }],
+              },
+            ]}
+          />
+        )
+      ) : null}
     </View>
   );
   const prompt = (
-    <Animated.View style={[s.prompt, tiny && { paddingTop: 0, gap: 4 }, isWide && s.widePrompt,
-      { opacity: p.fade, transform: [{ translateY: p.offset }, { scale: p.sceneScale }] }]}>
-      <View style={[s.roleRow, isWide && { justifyContent: 'flex-start' }]}>
-        <Text style={[s.role, { color: palette.pine }]} numberOfLines={1}>{p.scenarioRole || '今日话题'}</Text>
-        {p.exercise === 'scene' && p.isCustomScenario ? (
+    <Animated.View
+      testID="callhome-prompt-stage"
+      style={[
+        s.prompt,
+        tiny && { paddingTop: 0, gap: 4 },
+        isWide && s.widePrompt,
+        {
+          opacity: Animated.multiply(p.fade, promptSlideOpacity),
+          transform: [
+            { translateX: promptSlideX },
+            { translateY: p.offset },
+            { scale: p.sceneScale },
+          ],
+        },
+      ]}
+    >
+      <View
+        style={[
+          s.roleRow,
+          hasAiSceneAction && !isWide && s.roleRowStacked,
+          isWide && { justifyContent: 'flex-start' },
+        ]}
+      >
+        <View
+          style={[
+            s.roleMetaGroup,
+            isWide && { justifyContent: 'flex-start' },
+          ]}
+        >
+          <Text style={[s.role, { color: palette.pine }]} numberOfLines={1}>
+            {p.scenarioRole || '今日话题'}
+          </Text>
+          {p.exercise === 'scene' && p.isCustomScenario ? (
+            <View
+              style={[
+                s.customTag,
+                {
+                  backgroundColor: palette.pineSoft,
+                  borderColor: isDark ? 'rgba(62, 207, 158, 0.26)' : 'rgba(17, 105, 84, 0.18)',
+                },
+              ]}
+            >
+              <Text style={[s.customTagText, { color: palette.pine }]}>本章定制</Text>
+            </View>
+          ) : null}
+        </View>
+        {hasAiSceneAction ? (
           <View
             style={[
-              s.customTag,
-              {
-                backgroundColor: palette.pineSoft,
-                borderColor: isDark ? 'rgba(62, 207, 158, 0.26)' : 'rgba(17, 105, 84, 0.18)',
-              },
+              s.scenarioActionsGroup,
+              isWide && { justifyContent: 'flex-start' },
             ]}
           >
-            <Text style={[s.customTagText, { color: palette.pine }]}>本章定制</Text>
-          </View>
-        ) : null}
-        <View style={[s.separator, { backgroundColor: palette.hairline }]} />
-        <Pressable
-          disabled={p.busy || p.generatingScenarios}
-          onPress={p.onShuffle}
-          accessibilityRole="button"
-          hitSlop={resolveTouchHitSlop(36)}
-          accessibilityLabel={p.exercise === 'scene' ? '换个场景，保持当前书籍不变' : '换个练习角度，保持当前书籍不变'}
-          style={({ pressed }) => [s.change, pressed && s.pressed]}
-        >
-          <ShuffleIcon size={14} color={palette.muted} strokeWidth={2} />
-          <Text style={[s.changeLabel, { color: palette.muted }]}>
-            {p.exercise === 'scene' ? '换场景' : p.exercise === 'recite' ? '换重点' : '换角度'}
-          </Text>
-        </Pressable>
-        {p.exercise === 'scene' && p.onGenerateScenarios ? (
-          <>
-            <View style={[s.separator, { backgroundColor: palette.hairline }]} />
+            <Pressable
+              disabled={p.busy || p.generatingScenarios}
+              onPress={p.onShuffle}
+              accessibilityRole="button"
+              hitSlop={resolveTouchHitSlop(36)}
+              accessibilityLabel="换个场景，保持当前书籍不变"
+              style={({ pressed }) => [
+                s.change,
+                s.scenePillBtn,
+                {
+                  backgroundColor: palette.surfaceTranslucent,
+                  borderColor: palette.hairline,
+                },
+                (p.busy || p.generatingScenarios) && { opacity: 0.55 },
+                pressed && s.pressed,
+              ]}
+            >
+              <ShuffleIcon size={13} color={palette.muted} strokeWidth={2} />
+              <Text style={[s.changeLabel, s.scenePillLabel, { color: palette.muted }]}>
+                换场景
+              </Text>
+            </Pressable>
             <Pressable
               disabled={p.busy || p.generatingScenarios}
               onPress={p.onGenerateScenarios}
@@ -431,8 +929,25 @@ export function CallHome(p: Props) {
                 {p.generatingScenarios ? '生成中…' : p.isCustomScenario ? '重编场景' : 'AI 编场景'}
               </Text>
             </Pressable>
-          </>
-        ) : null}
+          </View>
+        ) : (
+          <View style={s.singleActionGroup}>
+            <View style={[s.separator, { backgroundColor: palette.hairline }]} />
+            <Pressable
+              disabled={p.busy || p.generatingScenarios}
+              onPress={p.onShuffle}
+              accessibilityRole="button"
+              hitSlop={resolveTouchHitSlop(36)}
+              accessibilityLabel={p.exercise === 'scene' ? '换个场景，保持当前书籍不变' : '换个练习角度，保持当前书籍不变'}
+              style={({ pressed }) => [s.change, pressed && s.pressed]}
+            >
+              <ShuffleIcon size={14} color={palette.muted} strokeWidth={2} />
+              <Text style={[s.changeLabel, { color: palette.muted }]}>
+                {p.exercise === 'scene' ? '换场景' : p.exercise === 'recite' ? '换重点' : '换角度'}
+              </Text>
+            </Pressable>
+          </View>
+        )}
       </View>
       <Text
         textBreakStrategy="balanced"
@@ -453,9 +968,19 @@ export function CallHome(p: Props) {
     <View style={[s.center, { minHeight: isWide ? 350 : tiny ? 82 : 111 }]}
       onLayout={isWide ? undefined : e => setSpace(Math.floor(e.nativeEvent.layout.height))}>
       <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, s.orb]}>
-        <Pressable onPress={p.onDial} disabled={p.busy} onPressIn={p.onPressIn} onPressOut={p.onPressOut}
-          accessibilityRole="button" accessibilityLabel={p.busy ? '正在连接语音服务' : '开始对话'}
-          accessibilityHint={p.privateSection ? '设置本节权限' : p.connected ? '开始语音对话' : '连接语音 AI'} style={[s.orb, { height: size * 1.54, width: size * 1.9, overflow: 'visible' }]}>
+        <Pressable
+          onPress={() => {
+            if (Date.now() < suppressClickUntilRef.current) return;
+            p.onDial();
+          }}
+          disabled={p.busy}
+          onPressIn={p.onPressIn}
+          onPressOut={p.onPressOut}
+          accessibilityRole="button"
+          accessibilityLabel={p.busy ? '正在连接语音服务' : '开始对话'}
+          accessibilityHint={p.privateSection ? '设置本节权限' : p.connected ? '开始语音对话' : '连接语音 AI'}
+          style={[s.orb, { height: size * orbHeightRatio, width: size * 1.9, overflow: 'visible' }]}
+        >
           <Animated.View pointerEvents="none" style={{ transform: [{ scale: p.scale }], overflow: 'visible' }}>
             <VoiceOrb orbStyle={p.orbStyle} state={state} diameter={size} reduceMotion={p.reduceMotion} />
           </Animated.View>
@@ -464,7 +989,16 @@ export function CallHome(p: Props) {
     </View>
   );
   const caption = p.caption && !p.busy ? (
-    <View style={[s.goal, isWide && { alignSelf: 'flex-start' }]}>
+    <Animated.View
+      style={[
+        s.goal,
+        isWide && { alignSelf: 'flex-start' },
+        {
+          opacity: promptSlideOpacity,
+          transform: [{ translateX: promptSlideX }],
+        },
+      ]}
+    >
       <Text
         textBreakStrategy="balanced"
         style={[
@@ -477,16 +1011,37 @@ export function CallHome(p: Props) {
       >
         {p.caption}
       </Text>
-    </View>
+    </Animated.View>
   ) : null;
   if (isWide) return (
     <View style={s.desktop}>
-      <View style={s.left}>{p.book}{practice}{p.notices}{prompt}{caption}</View>
+      <View
+        ref={(node) => {
+          swipeStageNodeRef.current = node;
+        }}
+        style={[
+          s.left,
+          Platform.OS === 'web' ? ({ touchAction: 'pan-y' } as unknown as ViewStyle) : null,
+        ]}
+      >
+        {p.book}{practice}{p.notices}{prompt}{caption}
+      </View>
       <View style={s.right}>{sphere}{controls}</View>
     </View>
   );
   return (
-    <View style={[s.wrap, tiny && { gap: 4 }]}>
+    <View
+      testID="callhome-mobile-stage"
+      ref={(node) => {
+        swipeStageNodeRef.current = node;
+      }}
+      style={[
+        s.wrap,
+        tiny && { gap: 4 },
+        Platform.OS === 'web' ? ({ touchAction: 'pan-y' } as unknown as ViewStyle) : null,
+      ]}
+      {...(Platform.OS !== 'web' ? exerciseSwipeResponder.panHandlers : {})}
+    >
       {p.book}
       {practice}
       {p.notices}
@@ -502,20 +1057,26 @@ const s = StyleSheet.create({
   desktop: { flexGrow: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', gap: 48, paddingBottom: 64 },
   left: { flex: 1, maxWidth: 512, gap: 20 },
   right: { flex: 1, maxWidth: 456, gap: 32 },
-  practice: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', width: '100%', maxWidth: 368 },
-  tab: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', gap: 6, paddingTop: 6 },
+  practice: { position: 'relative', alignSelf: 'center', flexDirection: 'row', alignItems: 'center', width: '100%', maxWidth: 368, paddingBottom: 7 },
+  tab: { flex: 1, minHeight: 40, alignItems: 'center', justifyContent: 'center', paddingTop: 6, paddingBottom: 4 },
   tabLabel: { color: '#60726A', fontSize: 14, fontWeight: '500' },
-  marker: { height: 3, width: 24, borderRadius: 2, backgroundColor: 'transparent' },
+  slidingMarker: { position: 'absolute', left: 0, bottom: 2, height: 3, width: 24, borderRadius: 999 },
   prompt: { paddingTop: 4, paddingHorizontal: 4, alignItems: 'center', gap: 6 },
   widePrompt: { paddingTop: 12, alignItems: 'flex-start', paddingHorizontal: 0, gap: 12 },
-  roleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', columnGap: 10, rowGap: 4, width: '100%' },
-  role: { color: '#116954', fontSize: 14, fontWeight: '700', flexShrink: 1, lineHeight: 20 },
-  customTag: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: '#E5F3EC', borderWidth: 1, borderColor: 'rgba(17,105,84,0.18)' },
+  roleRow: { flexDirection: 'row', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', columnGap: 10, rowGap: 6, width: '100%' },
+  roleRowStacked: { flexDirection: 'column', alignItems: 'center', gap: 6 },
+  roleMetaGroup: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, maxWidth: '100%', flexShrink: 1, minWidth: 0 },
+  scenarioActionsGroup: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, flexShrink: 0 },
+  singleActionGroup: { flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 0 },
+  role: { color: '#116954', fontSize: 14, fontWeight: '700', flexShrink: 1, minWidth: 0, lineHeight: 20 },
+  customTag: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: '#E5F3EC', borderWidth: 1, borderColor: 'rgba(17,105,84,0.18)', flexShrink: 0 },
   customTagText: { color: '#116954', fontSize: 12, fontWeight: '700', lineHeight: 16 },
-  separator: { height: 14, width: 1, backgroundColor: '#BACCC1' },
-  change: { flexDirection: 'row', gap: 4, alignItems: 'center', minHeight: 36 },
+  separator: { height: 14, width: 1, backgroundColor: '#BACCC1', flexShrink: 0 },
+  change: { flexDirection: 'row', gap: 4, alignItems: 'center', minHeight: 32, flexShrink: 0 },
   changeLabel: { color: '#4A675F', fontWeight: '500', fontSize: 13 },
-  aiSceneBtn: { paddingHorizontal: 10, borderRadius: 999, borderWidth: 1, backgroundColor: 'rgba(17,105,84,0.08)' },
+  scenePillBtn: { minHeight: 30, paddingHorizontal: 10, borderRadius: 999, borderWidth: 1 },
+  scenePillLabel: { fontSize: 12.5, fontWeight: '600' },
+  aiSceneBtn: { minHeight: 30, paddingHorizontal: 10, borderRadius: 999, borderWidth: 1, backgroundColor: 'rgba(17,105,84,0.08)' },
   aiSceneLabel: { color: '#116954', fontWeight: '600', fontSize: 12.5 },
   quote: { color: '#202F29', textAlign: 'center', fontSize: 21, fontWeight: '700', lineHeight: 32, letterSpacing: 0.3, maxWidth: 460, ...({ textWrap: 'balance' } as object) },
   wideQuote: { fontSize: 32, lineHeight: 48, textAlign: 'left' },

@@ -26,7 +26,12 @@ import {
   type IconProps,
 } from '../../src/components';
 import { useSoftKeyboardVisible } from '../../src/components/useSoftKeyboardVisible';
-import { FrostedGlassBackdrop } from '../../src/components/FrostedGlassBackdrop';
+import {
+  FrostedBlurTarget,
+  FrostedBlurTargetContext,
+  FrostedGlassBackdrop,
+  useNativeGlassContainerBg,
+} from '../../src/components/FrostedGlassBackdrop';
 import {
   DesktopDragSpacer,
   DesktopWindowButtons,
@@ -372,6 +377,9 @@ function MobileBottomTabBar({
   const activeIndex = getTabIndex(activeTab);
   const bottomPad = Math.max(insets.bottom, 12);
   const useNativeDriver = Platform.OS !== 'web';
+  const nativePillBg = useNativeGlassContainerBg(
+    isDark ? 'rgba(20, 26, 24, 0.88)' : 'rgba(255, 253, 249, 0.90)'
+  );
 
   const [trackWidth, setTrackWidth] = useState(0);
   const indicatorX = useRef(new Animated.Value(0)).current;
@@ -410,32 +418,37 @@ function MobileBottomTabBar({
 
   return (
     <View
+      testID="mobile-bottom-tab-bar"
+      pointerEvents="box-none"
       style={[
         styles.bottomOuter,
-        { backgroundColor: palette.canvas },
         isCompact && styles.bottomOuterCompact,
         { paddingBottom: bottomPad },
       ]}
     >
       <View
+        testID="mobile-bottom-tab-pill"
         style={[
           styles.bottomPill,
           {
-            backgroundColor: isDark
-              ? 'rgba(20, 24, 34, 0.84)'
-              : Platform.OS === 'android'
-                ? 'rgba(255, 254, 252, 0.95)'
-                : 'rgba(255, 255, 255, 0.84)',
-            borderColor: isDark ? palette.hairlineStrong : palette.hairline,
+            backgroundColor:
+              Platform.OS === 'web'
+                ? isDark
+                  ? 'rgba(18, 24, 22, 0.56)'
+                  : 'rgba(255, 253, 249, 0.56)'
+                : nativePillBg,
+            borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.72)',
           },
-          Platform.OS === 'ios' && { backgroundColor: 'transparent' },
           Platform.OS === 'web'
             ? ({
-                backdropFilter: 'blur(28px) saturate(200%)',
-                WebkitBackdropFilter: 'blur(28px) saturate(200%)',
+                backgroundImage: isDark
+                  ? 'linear-gradient(180deg, rgba(30, 38, 34, 0.64) 0%, rgba(16, 21, 19, 0.48) 100%)'
+                  : 'linear-gradient(180deg, rgba(255, 255, 255, 0.66) 0%, rgba(250, 247, 240, 0.46) 100%)',
+                backdropFilter: 'blur(26px) saturate(190%)',
+                WebkitBackdropFilter: 'blur(26px) saturate(190%)',
                 boxShadow: isDark
-                  ? '0 12px 34px rgba(0, 0, 0, 0.55), 0 0 24px rgba(76, 224, 168, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.24)'
-                  : '0 8px 26px rgba(24, 36, 30, 0.07), 0 1px 2px rgba(24, 36, 30, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.92)',
+                  ? '0 12px 34px rgba(0, 0, 0, 0.50), 0 0 22px rgba(53, 211, 148, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.22)'
+                  : '0 10px 30px rgba(24, 36, 30, 0.08), 0 0 0 0.75px rgba(25, 94, 71, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.94)',
               } as Record<string, unknown>)
             : null,
         ]}
@@ -528,46 +541,45 @@ function MobileBottomTabBar({
 export default function TabsLayout(): React.JSX.Element {
   const { isWide } = useResponsiveLayout();
   const { palette } = useAppTheme();
+  const pathname = usePathname();
   const keyboardVisible = useSoftKeyboardVisible();
   const datasetEpoch = useAppStore(s => s.datasetEpoch);
   const inCall = useAppStore(s => !!s.activeVoiceSessionId && isRealtimeVoiceTransport(s.voiceTransport)
     && !s.voiceQuietTextMode && s.voiceScreenFocused);
   const router = useRouter();
+  const tabsBlurTargetRef = useRef<React.ComponentRef<typeof View> | null>(null);
+  const activeTab = resolveActiveTab(pathname);
+  const showMobileBottomBar = !isWide && !inCall && !keyboardVisible;
 
   return (
     <View style={[styles.container, { backgroundColor: palette.canvas }]}>
       {isWide && !inCall ? <WideTopHeader /> : null}
       <View style={styles.tabsFlex}>
-        <Tabs
-          key={datasetEpoch}
-          screenOptions={{
-            headerShown: false,
-            freezeOnBlur: true,
-            sceneStyle: { backgroundColor: palette.canvas },
-          }}
-          tabBar={(props) => {
-            if (isWide || inCall || keyboardVisible) return null;
-            const currentRoute = props.state.routes[props.state.index]?.name;
-            const activeTab: TabRouteName =
-              currentRoute === 'store' ||
-              currentRoute === 'knowledge' ||
-              currentRoute === 'care'
-                ? currentRoute
-                : 'index';
-            return (
-              <MobileBottomTabBar
-                activeTab={activeTab}
-                onSelect={(href) => router.navigate(href)}
-              />
-            );
-          }}
-        >
-          <Tabs.Screen name="index" options={{ title: '对话' }} />
-          <Tabs.Screen name="store" options={{ title: '书城' }} />
-          <Tabs.Screen name="knowledge" options={{ title: '书架' }} />
-          <Tabs.Screen name="care" options={{ title: '我的' }} />
-          <Tabs.Screen name="speak" options={{ href: null, title: '对话' }} />
-        </Tabs>
+        <FrostedBlurTarget targetRef={tabsBlurTargetRef} style={styles.tabsFlex}>
+          <Tabs
+            key={datasetEpoch}
+            screenOptions={{
+              headerShown: false,
+              freezeOnBlur: true,
+              sceneStyle: { backgroundColor: palette.canvas },
+            }}
+            tabBar={() => null}
+          >
+            <Tabs.Screen name="index" options={{ title: '对话' }} />
+            <Tabs.Screen name="store" options={{ title: '书城' }} />
+            <Tabs.Screen name="knowledge" options={{ title: '书架' }} />
+            <Tabs.Screen name="care" options={{ title: '我的' }} />
+            <Tabs.Screen name="speak" options={{ href: null, title: '对话' }} />
+          </Tabs>
+        </FrostedBlurTarget>
+        {showMobileBottomBar ? (
+          <FrostedBlurTargetContext.Provider value={tabsBlurTargetRef}>
+            <MobileBottomTabBar
+              activeTab={activeTab}
+              onSelect={(href) => router.navigate(href)}
+            />
+          </FrostedBlurTargetContext.Provider>
+        ) : null}
       </View>
     </View>
   );
@@ -580,6 +592,7 @@ const styles = StyleSheet.create({
   },
   tabsFlex: {
     flex: 1,
+    position: 'relative',
   },
   topHeader: {
     height: 72,
@@ -744,9 +757,14 @@ const styles = StyleSheet.create({
     borderColor: '#FFFFFF',
   },
   bottomOuter: {
-    backgroundColor: DAWN_BG,
-    paddingTop: 4,
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'transparent',
+    paddingTop: 0,
     paddingHorizontal: 16,
+    zIndex: 40,
   },
   bottomOuterCompact: {
     paddingHorizontal: 16,
@@ -758,17 +776,17 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     borderRadius: 999,
     overflow: 'hidden',
-    backgroundColor: Platform.OS === 'android' ? 'rgba(255, 254, 252, 0.95)' : 'rgba(255, 255, 255, 0.82)',
-    borderWidth: 0.5,
-    borderColor: 'rgba(25, 74, 59, 0.08)',
+    backgroundColor: 'rgba(255, 253, 249, 0.56)',
+    borderWidth: 0.75,
+    borderColor: 'rgba(255, 255, 255, 0.72)',
     padding: 4,
     ...(Platform.OS !== 'web'
       ? {
           shadowColor: '#18241E',
-          shadowOpacity: 0.045,
-          shadowRadius: 18,
-          shadowOffset: { width: 0, height: 6 },
-          elevation: 2,
+          shadowOpacity: 0.08,
+          shadowRadius: 20,
+          shadowOffset: { width: 0, height: 8 },
+          elevation: 4,
         }
       : null),
   },

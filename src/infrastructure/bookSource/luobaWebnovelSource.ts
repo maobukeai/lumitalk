@@ -166,7 +166,10 @@ function parseNextChapterPageUrl(html: string, url: URL): URL | undefined {
 export const luobaWebnovelSource = {
   label: NAME,
   supportsChapterContinuation: true,
-  chapterFetchConcurrency: 2,
+  chapterFetchConcurrency: 1,
+  htmlFetchRetryDelaysMs: [600, 1500, 3000, 5000],
+  chapterRetryDelayMs: 1800,
+  pageRequestDelayMs: 150,
   searchUrlTemplate: SEARCH_TEMPLATE,
   matchesCatalogUrl, matchesBookUrl, matchesChapterCatalogPageUrl, matchesChapterUrl,
   resolveChapterCatalogPageUrl, parseCatalog, parseBook, parseChapterBody, parseNextChapterPageUrl,

@@ -25,6 +25,7 @@ export interface VideoCatalogSnapshot {
   nextPage: number | null;
   loadedAt: number;
   unavailableSections?: string[];
+  updatedHint?: string;
 }
 
 type SnapshotMap = Record<string, VideoCatalogSnapshot>;
@@ -173,6 +174,7 @@ export function saveVideoCatalogSnapshot(snapshot: VideoCatalogSnapshot): void {
     nextPage: snapshot.nextPage,
     loadedAt: snapshot.loadedAt || now,
     ...(snapshot.unavailableSections ? { unavailableSections: snapshot.unavailableSections } : {}),
+    ...(snapshot.updatedHint ? { updatedHint: snapshot.updatedHint } : {}),
   };
   persistSnapshots(map);
 }

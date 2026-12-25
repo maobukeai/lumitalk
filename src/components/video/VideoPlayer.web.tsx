@@ -1,9 +1,10 @@
 import type HlsType from 'hls.js';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { colors, radius, resolveTouchHitSlop, spacing, typography } from '../../theme/tokens';
 import { classifyVideoDimensions, HD_QUALITY_ERROR, selectBestHlsLevel, selectHdHlsLevels } from '../../infrastructure/video/videoResolution';
 import type { VideoFrameResolution, VideoPlayerProps } from './videoPlayerTypes';
+import { VideoLoadingOverlay } from './VideoLoadingOverlay';
 import {
   buildHlsTuningConfig,
   buildLocalStreamProxyUrl,
@@ -18,9 +19,13 @@ import {
   prefetchNextEpisodeManifest,
   preloadHlsModule,
   rememberProxyPreferredHost,
+  resolveVideoLoadingPresentation,
   resolveWebPrefetchUrl,
   shouldPreferProxyForUrl,
   shouldShowAmbientPoster,
+  shouldSwitchSlowDirectToProxy,
+  SLOW_DIRECT_STALL_MS,
+  VIDEO_BUFFERING_DEBOUNCE_MS,
 } from './videoPlaybackTuning';
 
 export type { VideoPlayerDisplayControls, VideoPlayerProps } from './videoPlayerTypes';
@@ -124,6 +129,8 @@ function WebPlaybackSession({
   const [useProxy, setUseProxy] = useState(() => canProxy && shouldPreferProxyForUrl(mediaUrl));
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [hasFirstFrame, setHasFirstFrame] = useState(false);
+  const [buffering, setBuffering] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(initialMuted);
   const [volume, setVolumeState] = useState(() => Number.isFinite(initialVolume)
@@ -161,6 +168,8 @@ function WebPlaybackSession({
   const hasSeekedInitialRef = useRef(false);
   const hasAutoSkippedOutroRef = useRef(false);
   const outroCountdownActiveRef = useRef(false);
+  const hasTriedSlowProxyRef = useRef(false);
+  const slowSwitchFromDirectRef = useRef(false);
   const lastProgressSentAtRef = useRef(0);
   const lastSnapshotSentAtRef = useRef(0);
   const lastKnownTimeRef = useRef(0);
@@ -358,10 +367,61 @@ function WebPlaybackSession({
     let qualityRejected = false;
     let qualityVerified = false;
     let qualityTimeout: ReturnType<typeof setTimeout> | null = null;
+    let bufferingTimer: ReturnType<typeof setTimeout> | null = null;
+    let slowDirectStallTimer: ReturnType<typeof setTimeout> | null = null;
+    let firstFrameSeen = false;
+    let firstFragLoadedBytes = 0;
+    let switchingSlowRoute = false;
     let autoplayAttempted = false;
+
+    const clearSlowDirectStallTimer = () => {
+      if (slowDirectStallTimer !== null) {
+        clearTimeout(slowDirectStallTimer);
+        slowDirectStallTimer = null;
+      }
+    };
+
+    const switchSlowDirectToProxy = () => {
+      if (cancelled || failed || switchingSlowRoute || firstFrameSeen || useProxy || !canProxy) return;
+      if (hasTriedSlowProxyRef.current) return;
+      switchingSlowRoute = true;
+      hasTriedSlowProxyRef.current = true;
+      slowSwitchFromDirectRef.current = true;
+      clearSlowDirectStallTimer();
+      rememberProxyPreferredHost(mediaUrl);
+      if (hlsInstance) {
+        try {
+          hlsInstance.destroy();
+        } catch {
+          // ignore destroy error
+        }
+        hlsInstance = null;
+      }
+      setUseProxy(true);
+    };
+
+    const clearBufferingIndicator = () => {
+      if (bufferingTimer !== null) {
+        clearTimeout(bufferingTimer);
+        bufferingTimer = null;
+      }
+      if (!cancelled) setBuffering(false);
+    };
+
+    const scheduleBufferingIndicator = () => {
+      if (cancelled || failed || video.paused || bufferingTimer !== null) return;
+      bufferingTimer = setTimeout(() => {
+        bufferingTimer = null;
+        if (!cancelled && !failed && !video.paused && video.readyState < video.HAVE_FUTURE_DATA) {
+          setBuffering(true);
+        }
+      }, VIDEO_BUFFERING_DEBOUNCE_MS);
+    };
 
     hasSeekedInitialRef.current = false;
     setStatus('loading');
+    setHasFirstFrame(false);
+    setBuffering(false);
     setPlaying(false);
     setErrorMessage(null);
     setResolution(undefined);
@@ -369,6 +429,7 @@ function WebPlaybackSession({
     const failPlayback = (message: string) => {
       failed = true;
       if (qualityTimeout !== null) clearTimeout(qualityTimeout);
+      clearBufferingIndicator();
       video.pause();
       setStatus('error');
       setErrorMessage(message);
@@ -473,6 +534,11 @@ function WebPlaybackSession({
 
     const handleLoadedData = () => {
       if (cancelled || !confirmHd()) return;
+      firstFrameSeen = true;
+      slowSwitchFromDirectRef.current = false;
+      clearSlowDirectStallTimer();
+      setHasFirstFrame(true);
+      clearBufferingIndicator();
       if (!hasSeekedInitialRef.current) {
         applyInitialSeekAndRate();
       } else {
@@ -484,6 +550,13 @@ function WebPlaybackSession({
 
     const handleCanPlay = () => {
       if (cancelled || !confirmHd()) return;
+      if (video.readyState >= video.HAVE_CURRENT_DATA) {
+        firstFrameSeen = true;
+        slowSwitchFromDirectRef.current = false;
+        clearSlowDirectStallTimer();
+        setHasFirstFrame(true);
+      }
+      clearBufferingIndicator();
       if (!hasSeekedInitialRef.current) {
         applyInitialSeekAndRate();
       } else {
@@ -504,6 +577,21 @@ function WebPlaybackSession({
       if (!cancelled && !failed) setPlaying(!video.paused);
     };
 
+    const handlePlaying = () => {
+      if (cancelled || failed) return;
+      firstFrameSeen = true;
+      slowSwitchFromDirectRef.current = false;
+      clearSlowDirectStallTimer();
+      setHasFirstFrame(true);
+      clearBufferingIndicator();
+      setPlaying(!video.paused);
+    };
+
+    const handleWaiting = () => {
+      if (cancelled || failed || video.paused) return;
+      scheduleBufferingIndicator();
+    };
+
     const handleSeeked = () => {
       if (cancelled || failed || isLiveRef.current || (enforceHd && !qualityVerified) || qualityRejected) return;
       emitProgress(true);
@@ -516,6 +604,10 @@ function WebPlaybackSession({
 
     const handleTimeUpdate = () => {
       if (cancelled || failed || (enforceHd && !qualityVerified) || qualityRejected || hasAutoSkippedOutroRef.current) return;
+      if (video.readyState >= video.HAVE_CURRENT_DATA) {
+        setHasFirstFrame(true);
+        clearBufferingIndicator();
+      }
       emitProgress(false);
 
       const duration = video.duration;
@@ -562,6 +654,7 @@ function WebPlaybackSession({
     };
 
     const handlePause = () => {
+      clearBufferingIndicator();
       if (!cancelled) setPlaying(false);
       if (cancelled || (enforceHd && !qualityVerified) || qualityRejected || hasAutoSkippedOutroRef.current) return;
       if (outroCountdownActiveRef.current) {
@@ -574,6 +667,7 @@ function WebPlaybackSession({
     };
 
     const handleEnded = () => {
+      clearBufferingIndicator();
       if (!cancelled) setPlaying(false);
       if (cancelled || (enforceHd && !qualityVerified) || qualityRejected || hasAutoSkippedOutroRef.current) return;
       outroCountdownActiveRef.current = false;
@@ -623,6 +717,9 @@ function WebPlaybackSession({
     video.addEventListener('resize', handleResize);
     video.addEventListener('timeupdate', handleTimeUpdate);
     video.addEventListener('play', handlePlay);
+    video.addEventListener('playing', handlePlaying);
+    video.addEventListener('waiting', handleWaiting);
+    video.addEventListener('stalled', handleWaiting);
     video.addEventListener('seeked', handleSeeked);
     video.addEventListener('durationchange', handleDurationChange);
     video.addEventListener('pause', handlePause);
@@ -665,9 +762,39 @@ function WebPlaybackSession({
         setUsingHlsJs(true);
         const hls = new Hls({
           ...buildHlsTuningConfig(Boolean(isLive)),
-          loader: createPrefetchAwareHlsLoader(Hls.DefaultConfig.loader),
+          loader: createPrefetchAwareHlsLoader(Hls.DefaultConfig.loader, {
+            onMediaLoadProgress: ({ elapsedMs, loadedBytes, totalBytes }) => {
+              if (cancelled || failed || firstFrameSeen || useProxy || !canProxy || hasTriedSlowProxyRef.current) {
+                return;
+              }
+              if (loadedBytes > firstFragLoadedBytes) {
+                firstFragLoadedBytes = loadedBytes;
+              }
+              if (shouldSwitchSlowDirectToProxy({ elapsedMs, loadedBytes, totalBytes })) {
+                switchSlowDirectToProxy();
+              }
+            },
+          }),
         });
         hlsInstance = hls;
+
+        hls.on(Hls.Events.FRAG_LOADING, () => {
+          if (cancelled || failed || firstFrameSeen || useProxy || !canProxy || hasTriedSlowProxyRef.current) {
+            return;
+          }
+          if (slowDirectStallTimer !== null) return;
+          firstFragLoadedBytes = 0;
+          slowDirectStallTimer = setTimeout(() => {
+            slowDirectStallTimer = null;
+            if (shouldSwitchSlowDirectToProxy({ elapsedMs: SLOW_DIRECT_STALL_MS, loadedBytes: firstFragLoadedBytes })) {
+              switchSlowDirectToProxy();
+            }
+          }, SLOW_DIRECT_STALL_MS);
+        });
+
+        hls.on(Hls.Events.FRAG_LOADED, () => {
+          clearSlowDirectStallTimer();
+        });
 
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (cancelled || qualityRejected) return;
@@ -706,6 +833,15 @@ function WebPlaybackSession({
               hls.destroy();
               hlsInstance = null;
               setUseProxy(true);
+              return;
+            }
+            if (useProxy && slowSwitchFromDirectRef.current) {
+              // 若因直连偏慢切到代理后，代理反而失败（如直连专用 CDN），自动无感回切直连并撤销记忆
+              slowSwitchFromDirectRef.current = false;
+              forgetProxyPreferredHost(mediaUrl);
+              hls.destroy();
+              hlsInstance = null;
+              setUseProxy(false);
               return;
             }
             if (httpStatus === 401 || httpStatus === 403 || httpStatus === 429 || httpStatus === 451) {
@@ -762,6 +898,7 @@ function WebPlaybackSession({
 
     return () => {
       cancelled = true;
+      clearSlowDirectStallTimer();
       if (qualityTimeout !== null) clearTimeout(qualityTimeout);
       const finalDur =
         Number.isFinite(video.duration) && video.duration > 0
@@ -782,6 +919,13 @@ function WebPlaybackSession({
       video.removeEventListener('resize', handleResize);
       video.removeEventListener('timeupdate', handleTimeUpdate);
       video.removeEventListener('play', handlePlay);
+      if (bufferingTimer !== null) {
+        clearTimeout(bufferingTimer);
+        bufferingTimer = null;
+      }
+      video.removeEventListener('playing', handlePlaying);
+      video.removeEventListener('waiting', handleWaiting);
+      video.removeEventListener('stalled', handleWaiting);
       video.removeEventListener('seeked', handleSeeked);
       video.removeEventListener('durationchange', handleDurationChange);
       video.removeEventListener('pause', handlePause);
@@ -967,6 +1111,8 @@ function WebPlaybackSession({
   }, [integratedControls, enterFullscreen, togglePlayback, seekTo, toggleMute, setVolume]);
 
   const handleRetry = useCallback(() => {
+    hasTriedSlowProxyRef.current = false;
+    slowSwitchFromDirectRef.current = false;
     setUseProxy(false);
     setAttempt((count) => count + 1);
   }, []);
@@ -1072,14 +1218,17 @@ function WebPlaybackSession({
           </View>
         ) : null}
 
-        {status === 'loading' && (
-          <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.loadingOverlay]}>
-            <ActivityIndicator color={colors.bg.surface} />
-            <Text accessibilityLiveRegion="polite" style={styles.statusText}>
-              {useProxy ? '正在通过本地代理重试加载' : '正在加载视频'}
-            </Text>
-          </View>
-        )}
+        <VideoLoadingOverlay
+          {...resolveVideoLoadingPresentation({
+            isError: status === 'error',
+            isLoading: status === 'loading',
+            hasFirstFrame,
+            autoPlay,
+            buffering,
+            useProxy,
+            isLive,
+          })}
+        />
 
         {status === 'error' && (
           <View style={[StyleSheet.absoluteFill, styles.errorOverlay]}>
@@ -1216,6 +1365,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: spacing.md,
     left: spacing.md,
+    zIndex: 8,
     backgroundColor: 'rgba(15, 18, 24, 0.84)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.16)',
@@ -1232,6 +1382,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: spacing.md,
     bottom: 58,
+    zIndex: 8,
     backgroundColor: 'rgba(15, 18, 24, 0.92)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.18)',
@@ -1278,24 +1429,13 @@ const styles = StyleSheet.create({
     fontSize: typography.size.xs,
     fontWeight: '600',
   },
-  loadingOverlay: {
-    backgroundColor: 'rgba(11, 13, 16, 0.62)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: spacing.lg,
-    gap: spacing.sm,
-  },
   errorOverlay: {
+    zIndex: 12,
     backgroundColor: 'rgba(11, 13, 16, 0.9)',
     alignItems: 'center',
     justifyContent: 'center',
     padding: spacing.lg,
     gap: spacing.md,
-  },
-  statusText: {
-    color: colors.bg.surface,
-    fontSize: typography.size.sm,
-    textAlign: 'center',
   },
   errorTitle: {
     color: colors.bg.surface,

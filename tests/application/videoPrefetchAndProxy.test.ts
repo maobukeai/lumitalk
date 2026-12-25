@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearPrefetchCacheForTest,
+  forgetProxyPreferredHost,
   isHlsStreamLikeUrl,
   isMp4StreamLikeUrl,
   lookupPrefetchedHlsResource,
   prefetchNextEpisodeManifest,
   rememberProxyPreferredHost,
   resolveWebPrefetchUrl,
+  shouldPreferProxyForUrl,
+  shouldSwitchSlowDirectToProxy,
 } from '../../src/components/video/videoPlaybackTuning';
 import { getComicImageHeaders } from '../../src/components/reader/comicManifest';
 
@@ -160,5 +163,79 @@ describe('videoPlaybackTuning 短剧预加载与代理缓存键一致性', () =>
     // 两次取出的是独立 ArrayBuffer 副本，Worker 转移所有权不会污染缓存
     expect(segHit1?.data).not.toBe(segHit2?.data);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('在途大体积切片被播放器接管时主动取消非流式预热，交给 hls.js 原生 progressive 流式下载', async () => {
+    const segUrl = 'https://bf.modujx17.com/demo/slow_seg0.ts';
+    const m3u8Url = 'https://play.modujx17.com/demo/slow_ep.m3u8';
+    let aborted = false;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === m3u8Url) {
+        return Promise.resolve({
+          ok: true,
+          url,
+          text: async () => `#EXTM3U\n#EXTINF:4,\n${segUrl}\n`,
+        });
+      }
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          aborted = true;
+          reject(new Error('aborted'));
+        });
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    prefetchNextEpisodeManifest(m3u8Url);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(lookupPrefetchedHlsResource(segUrl, 'arraybuffer')).toBeNull();
+    expect(aborted).toBe(true);
+  });
+
+  it('点击预热模式 preconnectOnlySegments 仅预拉清单与密钥，不发整段切片 arrayBuffer 请求', async () => {
+    const m3u8Url = 'https://play.modujx17.com/click/index.m3u8';
+    const keyUrl = 'https://play.modujx17.com/click/enc.key';
+    const segUrl = 'https://bf.modujx17.com/click/seg0.ts';
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === m3u8Url) {
+        return {
+          ok: true,
+          url,
+          text: async () => `#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="${keyUrl}"\n#EXTINF:4,\n${segUrl}\n`,
+        };
+      }
+      return { ok: true, url, arrayBuffer: async () => new ArrayBuffer(16) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    prefetchNextEpisodeManifest(m3u8Url, { preconnectOnlySegments: true });
+    await new Promise((r) => setTimeout(r, 30));
+    const called = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(called).toEqual([m3u8Url, keyUrl]);
+  });
+
+  it('持久化代理偏好主机并正确判定首帧直连过慢切换', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    });
+
+    const url = 'https://play.modujx17.com/20261224/ep1/index.m3u8';
+    rememberProxyPreferredHost(url);
+    expect(shouldPreferProxyForUrl(url)).toBe(true);
+    expect(store.size).toBe(1);
+    forgetProxyPreferredHost(url);
+    expect(shouldPreferProxyForUrl(url)).toBe(false);
+
+    // 3.2s 无任何字节 -> 切代理
+    expect(shouldSwitchSlowDirectToProxy({ elapsedMs: 3200, loadedBytes: 0 })).toBe(true);
+    // 2.2s 仅下载 180KB (约 82 KB/s) 且总长 1MB -> 切代理
+    expect(shouldSwitchSlowDirectToProxy({ elapsedMs: 2200, loadedBytes: 180 * 1024, totalBytes: 1024 * 1024 })).toBe(true);
+    // 2.2s 已下载 600KB (约 272 KB/s) -> 保持直连
+    expect(shouldSwitchSlowDirectToProxy({ elapsedMs: 2200, loadedBytes: 600 * 1024, totalBytes: 1024 * 1024 })).toBe(false);
+    // 2.2s 已经下完 -> 保持直连
+    expect(shouldSwitchSlowDirectToProxy({ elapsedMs: 2200, loadedBytes: 126 * 1024, totalBytes: 126 * 1024 })).toBe(false);
   });
 });

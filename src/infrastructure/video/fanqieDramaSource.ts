@@ -12,7 +12,14 @@
  *   - Web 本地预览：继续通过 `metro.config.js` 的 `/__fqapi` 代理转发至本地 `fqapi-server`（127.0.0.1:18921）。
  */
 
-import type { MacCmsCatalogPage, MacCmsCatalogParams, MacCmsEpisode, MacCmsVideo } from './macCmsClient';
+import type {
+  MacCmsCatalogPage,
+  MacCmsCatalogParams,
+  MacCmsCategory,
+  MacCmsEpisode,
+  MacCmsVideo,
+  VideoCatalogSortMode,
+} from './macCmsClient';
 import { buildDevProxyUrl, cleanVideoText, getWebDevProxyOrigin } from './macCmsClient';
 import { tryLoadNativeFqapi } from '../../platform/nativeFqapi';
 import { checkDramaAbort, runDramaRequest } from './dramaRequest';
@@ -36,6 +43,7 @@ type HongguoCategorySlug = 'real-drama' | 'comic-drama' | 'ai-drama';
 
 interface TargetChannelConfig {
   slug: HongguoCategorySlug;
+  rpcContentType: 1 | 3 | 4;
   tabType: number;
   fallbackCellId: string;
   defaultCategory: string;
@@ -101,6 +109,7 @@ function getTargetTabConfig(catalogUrl: string): TargetChannelConfig {
   if (/\/category\/real-drama(?:\/catalog\.json)?\/?$/i.test(catalogUrl)) {
     return {
       slug: 'real-drama',
+      rpcContentType: 1,
       tabType: REAL_DRAMA_TAB_TYPE,
       fallbackCellId: REAL_DRAMA_CELL_FALLBACK,
       defaultCategory: '真人短剧',
@@ -110,6 +119,7 @@ function getTargetTabConfig(catalogUrl: string): TargetChannelConfig {
   if (/\/category\/ai-drama(?:\/catalog\.json)?\/?$/i.test(catalogUrl)) {
     return {
       slug: 'ai-drama',
+      rpcContentType: 4,
       tabType: MANJU_TAB_TYPE,
       fallbackCellId: MANJU_CELL_FALLBACK,
       defaultCategory: 'AI漫剧',
@@ -118,11 +128,33 @@ function getTargetTabConfig(catalogUrl: string): TargetChannelConfig {
   }
   return {
     slug: 'comic-drama',
+    rpcContentType: 3,
     tabType: MANJU_TAB_TYPE,
     fallbackCellId: MANJU_CELL_FALLBACK,
     defaultCategory: '漫剧',
     lineLabel: '红果官方（1080p）',
   };
+}
+
+export function parseHongguoCategoryToken(categoryId?: string): {
+  topicSlug: string;
+  categoryJsonId: string;
+} {
+  const trimmed = categoryId?.trim() ?? '';
+  if (!trimmed) return { topicSlug: '', categoryJsonId: '' };
+  const parts = trimmed.split('::');
+  if (parts.length === 2) {
+    const slug = /^[a-z0-9-]+$/i.test(parts[0]!) ? parts[0]! : '';
+    const jsonId = /^\d{1,12}$/.test(parts[1]!) ? parts[1]! : '';
+    return { topicSlug: slug, categoryJsonId: jsonId };
+  }
+  if (/^\d{1,12}$/.test(trimmed)) {
+    return { topicSlug: '', categoryJsonId: trimmed };
+  }
+  if (/^[a-z0-9-]+$/i.test(trimmed)) {
+    return { topicSlug: trimmed, categoryJsonId: '' };
+  }
+  return { topicSlug: '', categoryJsonId: '' };
 }
 
 /**
@@ -246,6 +278,25 @@ export function parseHongguoSsrCategoryHtml(
     if (mapped) items.push(mapped);
   }
 
+  const categories: MacCmsCategory[] = [];
+  const rawSelectors = Array.isArray(payload.selectorList) ? payload.selectorList : [];
+  const primarySelector = asRecord(rawSelectors[0]);
+  const selectorItems = Array.isArray(primarySelector?.items) ? primarySelector.items : [];
+  const seenCatIds = new Set<string>();
+  for (const rawItem of selectorItems) {
+    const item = asRecord(rawItem);
+    if (!item) continue;
+    const slug = cleanVideoText(item.selector_item_id, 40) ?? '';
+    const label = cleanVideoText(item.show_name, 30) ?? '';
+    if (!label || !/^[a-z0-9-]+$/i.test(slug)) continue;
+    const jsonIds = Array.isArray(item.category_json_ids) ? item.category_json_ids : [];
+    const firstJsonId = cleanVideoText(jsonIds[0], 20) ?? '';
+    const token = /^\d{1,12}$/.test(firstJsonId) ? `${slug}::${firstJsonId}` : slug;
+    if (seenCatIds.has(token)) continue;
+    seenCatIds.add(token);
+    categories.push({ id: token, label, parentId: '0', adult: false });
+  }
+
   const pag = asRecord(payload.pagination);
   const pageNum = Math.max(1, Number(pag?.pageNum ?? requestedPage) || requestedPage);
   const totalPages = Math.max(pageNum, Number(pag?.totalPages ?? pageNum) || pageNum);
@@ -258,7 +309,122 @@ export function parseHongguoSsrCategoryHtml(
     pageCount: totalPages,
     total,
     nextPage: pageNum < totalPages && items.length > 0 ? pageNum + 1 : null,
+    categories,
+    updatedHint: '按综合热度排序 · 官方实时更新',
+  };
+}
+
+/**
+ * 解析红果官网每日更新榜单 SSR（如 `/rank/new-real-drama`、`/rank/new-comic-drama`、`/rank/new-ai-drama`），
+ * 对应官方「近 3 天上架新剧热榜」（每日更新，5 页 × 20 部 = 100 部）。
+ */
+export function parseHongguoRankHtml(
+  html: string,
+  config: Pick<TargetChannelConfig, 'defaultCategory' | 'lineLabel'>,
+  requestedPage: number
+): MacCmsCatalogPage | null {
+  const marker = '_ROUTER_DATA = ';
+  const start = html.indexOf(marker);
+  if (start < 0) return null;
+  const end = html.indexOf('</script>', start);
+  if (end < 0) return null;
+  const slice = html.slice(start + marker.length, end).trim();
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  let jsonEnd = -1;
+  for (let i = 0; i < slice.length; i += 1) {
+    const ch = slice[i]!;
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+    } else if (ch === '"') {
+      inStr = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        jsonEnd = i + 1;
+        break;
+      }
+    }
+  }
+  if (jsonEnd < 0) return null;
+
+  let parsed: Record<string, unknown>;
+  try {
+    const value = parseJsonWithBigInts(slice.slice(0, jsonEnd));
+    parsed = asRecord(value) ?? {};
+  } catch {
+    return null;
+  }
+
+  const loaderData = asRecord(parsed.loaderData);
+  if (!loaderData) return null;
+  const pageData = Object.values(loaderData)
+    .map(asRecord)
+    .find((entry) => entry && asRecord(entry.content) && Array.isArray(asRecord(entry.content)?.rankList));
+  if (!pageData) return null;
+
+  const content = asRecord(pageData.content);
+  const rawList = Array.isArray(content?.rankList) ? content.rankList : [];
+  const seen = new Set<string>();
+  const items: MacCmsVideo[] = [];
+  for (const row of rawList) {
+    const entry = asRecord(row);
+    if (!entry) continue;
+    const seriesId = cleanVideoText(entry.seriesId ?? entry.id, 40);
+    const title = cleanVideoText(entry.title, 200);
+    if (!seriesId || !/^\d{6,24}$/.test(seriesId) || !title || seen.has(seriesId)) continue;
+    seen.add(seriesId);
+
+    const epCount = Math.max(
+      1,
+      Math.min(MAX_EPISODE_COUNT, Number(entry.episodeCount ?? entry.openEpisodeCount ?? 1) || 1)
+    );
+    const cover = cleanVideoText(entry.cover, 1024);
+    const posterUrl = cover && cover.startsWith('https://') ? cover : null;
+    const tags = Array.isArray(entry.tags) ? entry.tags : [];
+    const primaryTag = cleanVideoText(tags[0], 30);
+    const category = primaryTag || config.defaultCategory;
+    const metric = cleanVideoText(entry.primaryMetricText ?? entry.heatText, 40);
+    const remarks = [metric, `全${epCount}集`].filter(Boolean).join(' · ') || `共 ${epCount} 集`;
+
+    items.push({
+      id: seriesId,
+      title,
+      category,
+      rating: 'general',
+      posterUrl,
+      description: cleanVideoText(entry.description, 800),
+      updatedAt: null,
+      remarks,
+      year: null,
+      lines: [
+        {
+          id: 'fanqie-official',
+          label: config.lineLabel,
+          episodes: buildEpisodePlaceholders(seriesId, epCount),
+        },
+      ],
+    });
+  }
+
+  const pag = asRecord(content?.pagination);
+  const pageNum = Math.max(1, Number(pag?.pageNum ?? requestedPage) || requestedPage);
+  const totalPages = Math.max(pageNum, Number(pag?.totalPages ?? pageNum) || pageNum);
+  const rawUpdated = cleanVideoText(pageData.updatedText, 80) ?? '每日更新 · 上架3天内新剧热榜';
+
+  return {
+    items,
+    page: pageNum,
+    pageCount: totalPages,
+    total: totalPages * 20,
+    nextPage: pageNum < totalPages && items.length > 0 ? pageNum + 1 : null,
     categories: [],
+    updatedHint: rawUpdated,
   };
 }
 
@@ -371,11 +537,10 @@ async function fetchHongguoSsrCatalogPage(
     fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
   }
 ): Promise<MacCmsCatalogPage | null> {
-  const topicSlug = options.categoryId?.trim() ?? '';
-  const path =
-    topicSlug && /^[a-z0-9-]+$/i.test(topicSlug)
-      ? `/category/${config.slug}/${encodeURIComponent(topicSlug)}`
-      : `/category/${config.slug}`;
+  const { topicSlug } = parseHongguoCategoryToken(options.categoryId);
+  const path = topicSlug
+    ? `/category/${config.slug}/${encodeURIComponent(topicSlug)}`
+    : `/category/${config.slug}`;
   const targetUrl = `https://hongguoduanju.com${path}${page > 1 ? `?page=${page}` : ''}`;
   const proxyOrigin = options.fetchImpl ? null : getWebDevProxyOrigin();
   const requestUrl = proxyOrigin ? buildDevProxyUrl(proxyOrigin, targetUrl) : targetUrl;
@@ -398,6 +563,129 @@ async function fetchHongguoSsrCatalogPage(
     const html = await resp.text();
     if (!html || !html.includes('_ROUTER_DATA')) return null;
     return parseHongguoSsrCategoryHtml(html, config, page);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+    options.signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+async function fetchHongguoRankCatalogPage(
+  config: TargetChannelConfig,
+  page: number,
+  options: {
+    signal?: AbortSignal;
+    fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
+  }
+): Promise<MacCmsCatalogPage | null> {
+  const targetUrl = `https://hongguoduanju.com/rank/new-${config.slug}${page > 1 ? `?page=${page}` : ''}`;
+  const proxyOrigin = options.fetchImpl ? null : getWebDevProxyOrigin();
+  const requestUrl = proxyOrigin ? buildDevProxyUrl(proxyOrigin, targetUrl) : targetUrl;
+  const fetchFn = options.fetchImpl ?? fetch;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), SSR_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  options.signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    const resp = await fetchFn(requestUrl, {
+      headers: {
+        Accept: 'text/html,application/xhtml+xml',
+        ...(proxyOrigin ? {} : { 'User-Agent': SSR_BROWSER_UA }),
+      },
+      signal: controller.signal,
+    });
+    if (!resp.ok || typeof resp.text !== 'function') return null;
+    const html = await resp.text();
+    if (!html || !html.includes('_ROUTER_DATA')) return null;
+    return parseHongguoRankHtml(html, config, page);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+    options.signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+async function fetchHongguoCategoryApiPage(
+  config: TargetChannelConfig,
+  page: number,
+  options: {
+    sortType: 1 | 2;
+    categoryId?: string;
+    signal?: AbortSignal;
+    fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
+  }
+): Promise<MacCmsCatalogPage | null> {
+  const { categoryJsonId } = parseHongguoCategoryToken(options.categoryId);
+  const qs = new URLSearchParams({
+    content_type: String(config.rpcContentType),
+    page_num: String(page),
+    sort_type: String(options.sortType),
+    tab: '1',
+    gender: '2',
+    min_first_visible_time: '0',
+  });
+  if (categoryJsonId) {
+    qs.set('category_json_ids', categoryJsonId);
+  }
+  const targetUrl = `https://hongguoduanju.com/api/category/page/?${qs.toString()}`;
+  const proxyOrigin = options.fetchImpl ? null : getWebDevProxyOrigin();
+  const requestUrl = proxyOrigin ? buildDevProxyUrl(proxyOrigin, targetUrl) : targetUrl;
+  const fetchFn = options.fetchImpl ?? fetch;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), SSR_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  options.signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    const resp = await fetchFn(requestUrl, {
+      headers: {
+        Accept: 'application/json',
+        ...(proxyOrigin
+          ? {}
+          : {
+              'User-Agent': SSR_BROWSER_UA,
+              Referer: `https://hongguoduanju.com/category/${config.slug}`,
+            }),
+      },
+      signal: controller.signal,
+    });
+    if (!resp.ok || typeof resp.text !== 'function') return null;
+    const raw = await resp.text();
+    if (!raw) return null;
+    const parsed = asRecord(parseJsonWithBigInts(raw));
+    if (!parsed || parsed.isSuccess === false) return null;
+    const rawList = Array.isArray(parsed.recommendList) ? parsed.recommendList : [];
+    const seen = new Set<string>();
+    const items: MacCmsVideo[] = [];
+    for (const row of rawList) {
+      const mapped = mapSsrVideoEntry(row, seen, config);
+      if (mapped) items.push(mapped);
+    }
+    if (items.length === 0) return null;
+    const pageNum = Math.max(1, Number(parsed.pageNum ?? page) || page);
+    const pageSize = Math.max(1, Number(parsed.pageSize ?? 24) || 24);
+    const rawTotal = Number(parsed.total);
+    const total = Number.isFinite(rawTotal) && rawTotal >= 0 ? rawTotal : null;
+    const hasMore = parsed.hasMore === true;
+    const computedPages = total !== null ? Math.max(pageNum, Math.ceil(total / pageSize)) : hasMore ? pageNum + 1 : pageNum;
+
+    return {
+      items,
+      page: pageNum,
+      pageCount: computedPages,
+      total,
+      nextPage: hasMore ? pageNum + 1 : null,
+      categories: [],
+      updatedHint:
+        options.sortType === 2
+          ? '按最新上架时间排序 · 新剧实时置顶'
+          : '按综合热度排序 · 官方实时更新',
+    };
   } catch {
     return null;
   } finally {
@@ -557,7 +845,42 @@ export async function fetchFanqieManjuCatalog(params: MacCmsCatalogParams): Prom
     };
   }
 
-  // 主通道：红果官网分类页 SSR（每页 24 部 × 34 页 = 800 部，分类纯净、零重复）
+  const sortMode: VideoCatalogSortMode = params.sortMode ?? 'hot';
+
+  // 新剧榜通道：每日更新·近 3 天上架新剧热榜（/rank/new-{slug}，5 页 × 20 部 = 100 部）
+  if (sortMode === 'new_rank') {
+    const rankPage = await fetchHongguoRankCatalogPage(tabConfig, page, {
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (rankPage && rankPage.items.length > 0) {
+      return rankPage;
+    }
+    const latestFallback = await fetchHongguoCategoryApiPage(tabConfig, page, {
+      sortType: 2,
+      categoryId: params.categoryId,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (latestFallback && latestFallback.items.length > 0) {
+      return latestFallback;
+    }
+  }
+
+  // 最新上线通道：官方分类实时 JSON 接口（sort_type=2 按上架时间倒序，支持全部 25 个题材分类与翻页）
+  if (sortMode === 'latest') {
+    const latestPage = await fetchHongguoCategoryApiPage(tabConfig, page, {
+      sortType: 2,
+      categoryId: params.categoryId,
+      signal: params.signal,
+      fetchImpl: params.fetchImpl,
+    });
+    if (latestPage && latestPage.items.length > 0) {
+      return latestPage;
+    }
+  }
+
+  // 主通道（最热）：红果官网分类页 SSR（每页 24 部 × 34 页 = 800 部，带 25 个官方题材分类）
   const ssrPage = await fetchHongguoSsrCatalogPage(tabConfig, page, {
     categoryId: params.categoryId,
     signal: params.signal,

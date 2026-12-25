@@ -25,9 +25,16 @@ export interface DramaInitialPlayback {
 
 export {
   clearDramaFavorites as resetDramaFavoritesForTest,
+  clearMediaFavorites,
   isDramaFavorite,
+  isMediaFavorite,
   loadDramaFavoriteKeys,
+  loadMediaFavorites,
+  removeMediaFavorite,
   toggleDramaFavorite,
+  toggleMediaFavorite,
+  type MediaFavoriteKind,
+  type MediaFavoriteRecord,
 } from '../../infrastructure/video/dramaFavorites';
 
 export function cycleDramaPlaybackRate(current: number): number {
@@ -235,4 +242,208 @@ export function formatDramaEpisodeBadge(
   }
   const safeIndex = Math.max(0, Math.min(safeTotal - 1, episodeIndex));
   return `第 ${safeIndex + 1} / ${safeTotal} 集`;
+}
+
+/**
+ * 方案 B+ 左上极简冰透集数微标：不重复剧名，精炼展示当前集数或完结状态。
+ */
+export function formatDramaCompactTopBadge(params: {
+  readonly episodeBadge: string;
+  readonly remarks?: string | null;
+  readonly episodeCount: number;
+}): string {
+  const badge = params.episodeBadge.trim() || '全集';
+  const remarks = (params.remarks ?? '').trim();
+  if (params.episodeCount <= 1 && remarks && !remarks.includes(badge) && remarks.length <= 8) {
+    return `${badge} · ${remarks}`;
+  }
+  return badge;
+}
+
+export interface DramaBottomMetaDisplay {
+  readonly tag: string | null;
+  readonly subline: string;
+}
+
+/**
+ * 方案 B+ 左下角精炼标签与副文案：提取单一类别轻标 + 来源/上滑引导，彻底去重。
+ */
+export function buildDramaBottomMetaLine(params: {
+  readonly category?: string | null;
+  readonly sourceName?: string | null;
+  readonly hasNextAction: boolean;
+  readonly isSingleEpisode: boolean;
+}): DramaBottomMetaDisplay {
+  const cleanTag = (params.category ?? '').trim();
+  const cleanSource = (params.sourceName ?? '').trim();
+  const swipeCopy = params.hasNextAction
+    ? params.isSingleEpisode
+      ? '上滑切剧'
+      : '上滑切集'
+    : '长按 2.0x 倍速';
+  const subline = [cleanSource, swipeCopy].filter(Boolean).join(' · ');
+  return {
+    tag: cleanTag && cleanTag.length <= 12 ? cleanTag : null,
+    subline,
+  };
+}
+
+export type LandscapeGestureAxis = 'none' | 'seek' | 'brightness' | 'volume';
+export type LandscapeTapZone = 'left' | 'center' | 'right';
+
+/**
+ * 将 PanResponder 屏幕坐标系位移 (dx, dy) 映射为短剧横屏画布的视觉位移 (visualDx, visualDy)：
+ * - 未旋转（桌面宽屏 / 真横屏）：visualDx = dx（右滑为正），visualDy = dy（下滑为正）；
+ * - 手机顺时针旋转 90° 伪横屏：物理向下(+dy) 对应视觉向右(+visualDx)，物理向左(-dx) 对应视觉向下(+visualDy)。
+ */
+export function mapDramaGestureDelta(params: {
+  dx: number;
+  dy: number;
+  rotated: boolean;
+}): { visualDx: number; visualDy: number } {
+  const safeDx = Number.isFinite(params.dx) ? params.dx : 0;
+  const safeDy = Number.isFinite(params.dy) ? params.dy : 0;
+  if (!params.rotated) {
+    return { visualDx: safeDx, visualDy: safeDy };
+  }
+  return {
+    visualDx: safeDy,
+    visualDy: -safeDx,
+  };
+}
+
+/**
+ * 将点击事件中的 (locationX, locationY) 还原为画布本地视觉坐标 (visualX, visualY)：
+ * - 原生端（iOS/Android）或未旋转画布：locationX / locationY 已经是本地视觉坐标；
+ * - Web 端 90° 顺时针旋转画布（react-native-web 使用旋转后物理 boundingClientRect 计算）：
+ *   物理 locationY（从屏顶到屏底）对应视觉左→右 visualX，物理 locationX（从屏左到屏右）对应视觉底→顶，
+ *   因此 visualX = locationY，visualY = stageHeight - locationX。
+ */
+export function resolveDramaVisualPoint(params: {
+  locationX?: number;
+  locationY?: number;
+  pageX?: number;
+  pageY?: number;
+  stageWidth: number;
+  stageHeight: number;
+  rotated: boolean;
+  isWeb: boolean;
+}): { visualX: number; visualY: number } {
+  const w = Number.isFinite(params.stageWidth) && params.stageWidth > 0 ? params.stageWidth : 1;
+  const h = Number.isFinite(params.stageHeight) && params.stageHeight > 0 ? params.stageHeight : 1;
+  const clamp = (val: number, max: number) => Math.max(0, Math.min(max, val));
+
+  if (params.rotated && params.isWeb) {
+    const rawPhysY =
+      typeof params.locationY === 'number' && Number.isFinite(params.locationY)
+        ? params.locationY
+        : typeof params.pageY === 'number' && Number.isFinite(params.pageY)
+          ? params.pageY
+          : w / 2;
+    const rawPhysX =
+      typeof params.locationX === 'number' && Number.isFinite(params.locationX)
+        ? params.locationX
+        : typeof params.pageX === 'number' && Number.isFinite(params.pageX)
+          ? params.pageX
+          : h / 2;
+    return {
+      visualX: clamp(rawPhysY, w),
+      visualY: clamp(h - rawPhysX, h),
+    };
+  }
+
+  const rawX =
+    typeof params.locationX === 'number' && Number.isFinite(params.locationX)
+      ? params.locationX
+      : typeof params.pageX === 'number' && Number.isFinite(params.pageX)
+        ? params.pageX
+        : w / 2;
+  const rawY =
+    typeof params.locationY === 'number' && Number.isFinite(params.locationY)
+      ? params.locationY
+      : typeof params.pageY === 'number' && Number.isFinite(params.pageY)
+        ? params.pageY
+        : h / 2;
+  return {
+    visualX: clamp(rawX, w),
+    visualY: clamp(rawY, h),
+  };
+}
+
+/**
+ * 锁定横屏滑动手势意图：水平为主 → 快进快退；左半屏垂直 → 调亮度；右半屏垂直 → 调音量。
+ */
+export function resolveLandscapeGestureAxis(params: {
+  visualDx: number;
+  visualDy: number;
+  startX: number;
+  stageWidth: number;
+  threshold?: number;
+}): LandscapeGestureAxis {
+  const threshold = params.threshold ?? 14;
+  const absX = Math.abs(params.visualDx);
+  const absY = Math.abs(params.visualDy);
+  if (Math.hypot(absX, absY) < threshold) return 'none';
+  if (absX >= absY * 1.15) return 'seek';
+  if (absY >= absX * 1.15) {
+    const safeWidth = params.stageWidth > 0 ? params.stageWidth : 1;
+    return params.startX < safeWidth * 0.5 ? 'brightness' : 'volume';
+  }
+  return 'none';
+}
+
+/**
+ * 计算横屏左右滑动快进/快退的目标秒数与相对偏移量（自适应剧集总时长，避免短片拖过头或长片拖不动）。
+ */
+export function computeLandscapeSeekTarget(params: {
+  startSec: number;
+  durationSec: number;
+  visualDx: number;
+  stageWidth: number;
+}): { targetSec: number; deltaSec: number } {
+  const duration =
+    Number.isFinite(params.durationSec) && params.durationSec > 0 ? params.durationSec : 0;
+  if (duration <= 0) return { targetSec: 0, deltaSec: 0 };
+  const safeStart = Math.max(0, Math.min(duration, Number.isFinite(params.startSec) ? params.startSec : 0));
+  const safeWidth = Number.isFinite(params.stageWidth) && params.stageWidth > 0 ? params.stageWidth : 640;
+  const spanSec = Math.min(duration, Math.max(45, Math.min(180, duration * 0.6)));
+  const rawDelta = (params.visualDx / safeWidth) * spanSec;
+  const targetSec = Math.max(0, Math.min(duration, safeStart + rawDelta));
+  return {
+    targetSec: Math.round(targetSec * 10) / 10,
+    deltaSec: Math.round(targetSec - safeStart),
+  };
+}
+
+/**
+ * 计算横屏左/右半屏上下滑动的目标亮度或音量（向上滑增大，向下滑减小）。
+ */
+export function computeLandscapeVerticalLevel(params: {
+  startLevel: number;
+  visualDy: number;
+  stageHeight: number;
+  min: number;
+  max: number;
+}): number {
+  const min = Math.min(params.min, params.max);
+  const max = Math.max(params.min, params.max);
+  const safeStart = Math.max(min, Math.min(max, Number.isFinite(params.startLevel) ? params.startLevel : max));
+  const travel = Math.max(140, (Number.isFinite(params.stageHeight) && params.stageHeight > 0 ? params.stageHeight : 390) * 0.62);
+  const deltaRatio = -params.visualDy / travel;
+  const next = Math.max(min, Math.min(max, safeStart + deltaRatio * (max - min)));
+  return Math.round(next * 100) / 100;
+}
+
+/**
+ * 将横屏点击横坐标划分为三区：左区快退、中区暂停/播放、右区快进。
+ */
+export function resolveLandscapeTapZone(params: {
+  tapX: number;
+  stageWidth: number;
+}): LandscapeTapZone {
+  const safeWidth = Number.isFinite(params.stageWidth) && params.stageWidth > 0 ? params.stageWidth : 1;
+  const ratio = Math.max(0, Math.min(1, params.tapX / safeWidth));
+  if (ratio < 0.32) return 'left';
+  if (ratio > 0.68) return 'right';
+  return 'center';
 }

@@ -267,3 +267,80 @@ export function IconRefresh({ size = 16, strokeWidth = 1.8, style }: IconProps) 
     </svg>
   );
 }
+
+export function IconPlay({ size = 15, style }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      style={{ display: 'block', flexShrink: 0, ...style }}
+      aria-hidden="true"
+    >
+      <path d="M7.5 5.4c0-1.05 1.15-1.69 2.04-1.14l9.6 5.95a1.34 1.34 0 0 1 0 2.28l-9.6 5.95c-.89.55-2.04-.09-2.04-1.14V5.4z" />
+    </svg>
+  );
+}
+
+export function IconPause({ size = 15, style }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      style={{ display: 'block', flexShrink: 0, ...style }}
+      aria-hidden="true"
+    >
+      <rect x="6.5" y="4.8" width="4" height="14.4" rx="1.4" />
+      <rect x="13.5" y="4.8" width="4" height="14.4" rx="1.4" />
+    </svg>
+  );
+}
+
+export function IconAutoPlay({ size = 18, strokeWidth = 1.75, style }: IconProps) {
+  return (
+    <svg {...baseProps(size, strokeWidth, style)}>
+      <circle cx="12" cy="12" r="8.2" />
+      <path d="M10.2 8.7l5.4 3.3-5.4 3.3V8.7z" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function IconCopy({ size = 15, strokeWidth = 1.9, style }: IconProps) {
+  return (
+    <svg {...baseProps(size, strokeWidth, style)}>
+      <rect x="9" y="9" width="12" height="12" rx="2.4" />
+      <path d="M5.5 15H4.8A2.3 2.3 0 0 1 2.5 12.7V4.8A2.3 2.3 0 0 1 4.8 2.5h7.9A2.3 2.3 0 0 1 15 4.8v.7" />
+    </svg>
+  );
+}
+
+export function IconHighlightPen({ size = 15, strokeWidth = 1.9, style }: IconProps) {
+  return (
+    <svg {...baseProps(size, strokeWidth, style)}>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
+}
+
+export function IconTrash({ size = 15, strokeWidth = 1.9, style }: IconProps) {
+  return (
+    <svg {...baseProps(size, strokeWidth, style)}>
+      <path d="M3.5 6h17" />
+      <path d="M18.5 6l-.9 13.2a2 2 0 0 1-2 1.8H8.4a2 2 0 0 1-2-1.8L5.5 6" />
+      <path d="M9.5 6V4.2A1.2 1.2 0 0 1 10.7 3h2.6a1.2 1.2 0 0 1 1.2 1.2V6" />
+      <path d="M10 11v5.5M14 11v5.5" />
+    </svg>
+  );
+}
+
+export function IconThought({ size = 15, strokeWidth = 1.9, style }: IconProps) {
+  return (
+    <svg {...baseProps(size, strokeWidth, style)}>
+      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+    </svg>
+  );
+}

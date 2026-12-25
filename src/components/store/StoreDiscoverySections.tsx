@@ -345,32 +345,18 @@ function StoreHeroCarouselImpl({
               (item.author ? `${item.author} · 点击立即探讨或阅读详情` : '点击进入详情或直接语音对话');
 
             return (
-              <Pressable
+              <View
                 key={item.id}
-                onPress={() => {
-                  if (isFocused && Date.now() - lastFocusChangeAtRef.current > 220) {
-                    onDetailPress(item);
-                  } else if (!isFocused) {
-                    lastFocusChangeAtRef.current = Date.now();
-                    setFocusedColIdx(idx);
-                  }
-                }}
-                onHoverIn={
-                  Platform.OS === 'web'
-                    ? () => {
+                {...(Platform.OS === 'web'
+                  ? ({
+                      dataSet: { grid24Card: '1' },
+                      onMouseEnter: () => {
                         if (focusedColIdx !== idx) {
                           lastFocusChangeAtRef.current = Date.now();
                           setFocusedColIdx(idx);
                         }
-                      }
-                    : undefined
-                }
-                accessibilityRole="button"
-                accessibilityLabel={
-                  isFocused ? `查看精选 ${item.title} 详情` : `聚焦精选卡片 ${item.title}`
-                }
-                {...(Platform.OS === 'web'
-                  ? ({ dataSet: { grid24Card: '1' } } as Record<string, unknown>)
+                      },
+                    } as Record<string, unknown>)
                   : null)}
                 style={[
                   styles.grid24Card,
@@ -393,6 +379,21 @@ function StoreHeroCarouselImpl({
                     : null,
                 ]}
               >
+                <Pressable
+                  onPress={() => {
+                    if (isFocused && Date.now() - lastFocusChangeAtRef.current > 220) {
+                      onDetailPress(item);
+                    } else if (!isFocused) {
+                      lastFocusChangeAtRef.current = Date.now();
+                      setFocusedColIdx(idx);
+                    }
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    isFocused ? `查看精选 ${item.title} 详情` : `聚焦精选卡片 ${item.title}`
+                  }
+                  style={StyleSheet.absoluteFill}
+                />
                 <View
                   pointerEvents="none"
                   style={[
@@ -406,8 +407,8 @@ function StoreHeroCarouselImpl({
                 />
 
                 {isFocused ? (
-                  <View style={styles.grid24FocusedInner}>
-                    <View style={styles.grid24FocusedCopy}>
+                  <View pointerEvents="box-none" style={styles.grid24FocusedInner}>
+                    <View pointerEvents="box-none" style={styles.grid24FocusedCopy}>
                       <View style={styles.grid24MetaRow}>
                         <View
                           style={[
@@ -533,7 +534,7 @@ function StoreHeroCarouselImpl({
                       </View>
                     </View>
 
-                    <View style={styles.grid24FocusedCover}>
+                    <View pointerEvents="none" style={styles.grid24FocusedCover}>
                       {isComic ? (
                         <ComicPosterCover
                           width={108}
@@ -565,8 +566,8 @@ function StoreHeroCarouselImpl({
                     </View>
                   </View>
                 ) : (
-                  <View style={styles.grid24CompactInner}>
-                    <View style={styles.grid24CompactCoverRow}>
+                  <View pointerEvents="box-none" style={styles.grid24CompactInner}>
+                    <View pointerEvents="none" style={styles.grid24CompactCoverRow}>
                       {isComic ? (
                         <ComicPosterCover
                           width={64}
@@ -594,8 +595,8 @@ function StoreHeroCarouselImpl({
                       )}
                     </View>
 
-                    <View style={styles.grid24CompactBottom}>
-                      <View style={styles.grid24CompactCopy}>
+                    <View pointerEvents="box-none" style={styles.grid24CompactBottom}>
+                      <View pointerEvents="none" style={styles.grid24CompactCopy}>
                         <Text
                           style={[
                             styles.grid24TitleCompact,
@@ -651,7 +652,7 @@ function StoreHeroCarouselImpl({
                     </View>
                   </View>
                 )}
-              </Pressable>
+              </View>
             );
           })}
         </View>
@@ -1601,6 +1602,7 @@ export interface StoreFilterBarState {
 
 export interface StoreFilterSortBarProps {
   variant: 'book' | 'comic';
+  minimal?: boolean;
   filter: StoreFilterBarState;
   onChangeFilter: (next: StoreFilterBarState) => void;
   viewMode: StoreViewMode;
@@ -1638,6 +1640,7 @@ const SORT_OPTIONS: readonly { key: StoreSortBy; label: string }[] = [
 
 function StoreFilterSortBarImpl({
   variant,
+  minimal = false,
   filter,
   onChangeFilter,
   viewMode,
@@ -1693,19 +1696,21 @@ function StoreFilterSortBarImpl({
     <View
       style={[
         styles.filterBarRoot,
-        {
-          backgroundColor: palette.surfaceTranslucent,
-          borderColor: palette.specularRim,
-          ...(Platform.OS === 'web'
-            ? ({
-                backdropFilter: 'blur(18px) saturate(140%)',
-                WebkitBackdropFilter: 'blur(18px) saturate(140%)',
-                boxShadow: isDark
-                  ? '0 8px 22px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
-                  : '0 4px 16px rgba(25, 74, 59, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.85)',
-              } as object)
-            : {}),
-        },
+        minimal
+          ? styles.filterBarRootMinimal
+          : {
+              backgroundColor: palette.surfaceTranslucent,
+              borderColor: palette.specularRim,
+              ...(Platform.OS === 'web'
+                ? ({
+                    backdropFilter: 'blur(18px) saturate(140%)',
+                    WebkitBackdropFilter: 'blur(18px) saturate(140%)',
+                    boxShadow: isDark
+                      ? '0 8px 22px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
+                      : '0 4px 16px rgba(25, 74, 59, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.85)',
+                  } as object)
+                : {}),
+            },
         style,
       ]}
       testID={testID}
@@ -2638,6 +2643,13 @@ const styles = StyleSheet.create({
     borderColor: CARD_BORDER,
     paddingHorizontal: 10,
     paddingVertical: 8,
+  },
+  filterBarRootMinimal: {
+    backgroundColor: 'transparent',
+    borderWidth: 0,
+    borderRadius: 0,
+    paddingHorizontal: 0,
+    paddingVertical: 2,
   },
   filterToggleTrigger: {
     flexDirection: 'row',

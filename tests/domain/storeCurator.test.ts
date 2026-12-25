@@ -995,6 +995,21 @@ describe('comicPreviewClient', () => {
       'https://img.example.com/b.png',
       'https://img.example.com/c.png',
     ]);
+    // Unsupported protocol reuses same cached pages regardless of dataSaver flag (no spurious refetch)
+    const rssPagesWithSaver = await resolveOnlineComicChapterPages({
+      protocol: 'comic_rss',
+      book: makeBook({
+        id: 'rss-col',
+        format: 'comic',
+        downloadUrl: 'https://xkcd.com/rss.xml?lumitalk_rss_mode=all',
+      }),
+      source: { id: 'rss', catalogUrl: 'https://xkcd.com/rss.xml' },
+      chapter: { index: 1, id: 'strip-2', title: 'Second' },
+      dataSaver: true,
+      fetchImpl: rssFetch,
+    });
+    expect(rssPagesWithSaver.map((p) => p.src)).toEqual(rssPages.map((p) => p.src));
+    expect(rssFetch).toHaveBeenCalledTimes(1);
   });
 });
 

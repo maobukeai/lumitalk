@@ -26,6 +26,7 @@ import {
 import { useAppStore } from '../src/state/useAppStore';
 import { useAppTheme } from '../src/components/useAppTheme';
 import { DesktopFloatingTitlebar } from '../src/components/DesktopWindowControls';
+import { RootOverlayPortalProvider } from '../src/components/RootOverlayPortal';
 import { isRealtimeVoiceTransport } from '../src/domain/types';
 import { isTauriDesktop } from '../src/platform/desktopRuntime';
 
@@ -286,28 +287,30 @@ export default function RootLayout(): React.JSX.Element {
         useFramedWebMobile && styles.webPhoneScreen,
       ]}
     >
-      <AppStatusBar />
-      <DesktopTitlebar />
-      <Stack
-        screenOptions={{
-          headerShown: false,
-          contentStyle: { backgroundColor: palette.canvas },
-        }}
-      >
-        <Stack.Screen name="index" />
-        <Stack.Screen name="(tabs)" />
-        <Stack.Screen name="thought" />
-        <Stack.Screen name="knowledge/[id]" />
-        <Stack.Screen name="quiz/index" />
-        <Stack.Screen name="scenario/[id]" />
-        <Stack.Screen name="coach/session" />
-        <Stack.Screen name="care/[id]" />
-        <Stack.Screen name="settings" />
-        <Stack.Screen name="video" />
-        <Stack.Screen name="comic-discovery" />
-        <Stack.Screen name="speech-settings" />
-      </Stack>
-      {useFramedWebMobile ? <WebPhoneStatusBar /> : null}
+      <RootOverlayPortalProvider>
+        <AppStatusBar />
+        <DesktopTitlebar />
+        <Stack
+          screenOptions={{
+            headerShown: false,
+            contentStyle: { backgroundColor: palette.canvas },
+          }}
+        >
+          <Stack.Screen name="index" />
+          <Stack.Screen name="(tabs)" />
+          <Stack.Screen name="thought" />
+          <Stack.Screen name="knowledge/[id]" />
+          <Stack.Screen name="quiz/index" />
+          <Stack.Screen name="scenario/[id]" />
+          <Stack.Screen name="coach/session" />
+          <Stack.Screen name="care/[id]" />
+          <Stack.Screen name="settings" />
+          <Stack.Screen name="video" />
+          <Stack.Screen name="comic-discovery" />
+          <Stack.Screen name="speech-settings" />
+        </Stack>
+        {useFramedWebMobile ? <WebPhoneStatusBar /> : null}
+      </RootOverlayPortalProvider>
       <GlobalToastHost />
       <AppUpdateModal />
     </View>

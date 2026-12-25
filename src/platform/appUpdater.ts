@@ -16,6 +16,56 @@ export const GITHUB_DOWNLOAD_MIRROR_PREFIXES: readonly string[] = [
 ];
 
 const DEFAULT_UPDATE_TIMEOUT_MS = 12_000;
+const MIRROR_MANIFEST_TIMEOUT_MS = 5_000;
+
+interface CachedApiReleaseEntry {
+  etag: string;
+  release: GitHubReleaseInfo;
+}
+
+const cachedApiReleaseByUrl = new Map<string, CachedApiReleaseEntry>();
+
+/** 仅供单元测试重置 GitHub API ETag 缓存 */
+export function clearUpdateApiCacheForTests(): void {
+  cachedApiReleaseByUrl.clear();
+}
+
+function buildMirrorManifestUrls(manifestUrl: string): string[] {
+  if (!isTrustedGitHubUrl(manifestUrl)) return [];
+  const trimmed = manifestUrl.trim();
+  const isOfficialManifest = new RegExp(
+    `^https://github\\.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/`,
+    'i'
+  ).test(trimmed);
+  if (!isOfficialManifest) return [];
+  return GITHUB_DOWNLOAD_MIRROR_PREFIXES.map((prefix) => `${prefix}${trimmed}`);
+}
+
+async function fetchJsonWithSubTimeout(
+  fetchFn: typeof fetch,
+  url: string,
+  outerSignal: AbortSignal,
+  subTimeoutMs: number
+): Promise<Response> {
+  const subController = new AbortController();
+  const onOuterAbort = () => subController.abort();
+  if (outerSignal.aborted) {
+    subController.abort();
+  } else {
+    outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+  }
+  const subTimer = setTimeout(() => subController.abort(), Math.max(1000, subTimeoutMs));
+  try {
+    return await fetchFn(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: subController.signal,
+    });
+  } finally {
+    clearTimeout(subTimer);
+    outerSignal.removeEventListener('abort', onOuterAbort);
+  }
+}
 
 export interface ParsedSemver {
   major: number;
@@ -812,16 +862,73 @@ export async function checkForGitHubUpdate(
         ? options.supportedAbis
         : getAndroidSupportedAbis();
 
-    // 1. 优先读取随 Release 发布的静态 latest.json（无 GitHub API 60 次/小时匿名限流，且自带完整更新日志与 SHA-256 摘要）
+    const toReleaseResult = (release: GitHubReleaseInfo): UpdateCheckResult =>
+      isNewerVersion(release.version, currentVersion)
+        ? { status: 'available', currentVersion, release, checkedAt }
+        : { status: 'up_to_date', currentVersion, release, checkedAt };
+
+    const isDefaultOfficialApi = apiUrl === GITHUB_LATEST_RELEASE_API_URL;
+    const isBrowserDom =
+      typeof window !== 'undefined' && typeof document !== 'undefined';
+
+    // 0. Tauri 桌面端优先走 Rust 原生通道直连官方静态 latest.json（无 CORS 限制、完全不消耗 GitHub API 60次/小时配额）
+    let desktopAttempted = false;
+    if (typeof options.desktopFallback === 'function' && isDefaultOfficialApi) {
+      desktopAttempted = true;
+      try {
+        const fallbackPayload = await options.desktopFallback();
+        const release = parseGitHubRelease(fallbackPayload, {
+          supportedAbis: resolvedAbis,
+        });
+        if (release) {
+          return toReleaseResult(release);
+        }
+      } catch {
+        // Rust 通道暂不可用时自动继续走下方 HTTP 路径
+      }
+    }
+
+    // 1. 优先读取随 Release 发布的静态 latest.json（零 GitHub API 匿名限流，且自带完整更新日志与 SHA-256 摘要）
     const manifestUrl =
       options.manifestUrl ??
-      (apiUrl === GITHUB_LATEST_RELEASE_API_URL
-        ? GITHUB_LATEST_MANIFEST_URL
-        : null);
+      (isDefaultOfficialApi ? GITHUB_LATEST_MANIFEST_URL : null);
+    const triedMirrorManifestUrls = new Set<string>();
+
+    const tryMirrorManifests = async (): Promise<GitHubReleaseInfo | null> => {
+      if (!manifestUrl) return null;
+      const mirrorUrls = buildMirrorManifestUrls(manifestUrl);
+      const perAttemptMs = Math.min(
+        MIRROR_MANIFEST_TIMEOUT_MS,
+        Math.max(2000, Math.floor(timeoutMs * 0.5))
+      );
+      for (const mirrorUrl of mirrorUrls) {
+        if (controller.signal.aborted) break;
+        if (triedMirrorManifestUrls.has(mirrorUrl)) continue;
+        triedMirrorManifestUrls.add(mirrorUrl);
+        try {
+          const mirrorRes = await fetchJsonWithSubTimeout(
+            fetchFn,
+            mirrorUrl,
+            controller.signal,
+            perAttemptMs
+          );
+          if (mirrorRes.ok && typeof mirrorRes.json === 'function') {
+            const payload: unknown = await mirrorRes.json();
+            // parseGitHubRelease 仍强制要求所有下载链接与 htmlUrl 通过 isTrustedGitHubUrl 校验
+            const release = parseGitHubRelease(payload, {
+              supportedAbis: resolvedAbis,
+            });
+            if (release) return release;
+          }
+        } catch {
+          // 当前加速镜像超时或不可用，顺延下一候选
+        }
+      }
+      return null;
+    };
+
     if (manifestUrl && isTrustedGitHubUrl(manifestUrl)) {
-      const isBrowserDom =
-        typeof window !== 'undefined' && typeof document !== 'undefined';
-      // 浏览器 DOM 环境下 github.com 静态文件可能无 CORS 头；桌面端/Android/Node 环境下直连零限流
+      // 1a. 非浏览器端（Android / iOS / Node）或显式指定 manifestUrl：直连官方静态 latest.json，零限流
       if (!isBrowserDom || options.manifestUrl) {
         try {
           const manifestRes = await fetchFn(manifestUrl, {
@@ -837,34 +944,39 @@ export async function checkForGitHubUpdate(
               supportedAbis: resolvedAbis,
             });
             if (manifestRelease) {
-              return isNewerVersion(manifestRelease.version, currentVersion)
-                ? {
-                    status: 'available',
-                    currentVersion,
-                    release: manifestRelease,
-                    checkedAt,
-                  }
-                : {
-                    status: 'up_to_date',
-                    currentVersion,
-                    release: manifestRelease,
-                    checkedAt,
-                  };
+              return toReleaseResult(manifestRelease);
             }
           }
         } catch {
-          // latest.json 暂不可用（如旧版本未附带或网络抖动），自动回退到 GitHub API
+          // latest.json 暂不可用（如旧版本未附带或网络抖动），自动继续回退
+        }
+      } else {
+        // 1b. Web 浏览器端：优先走支持 CORS 的静态 latest.json 镜像通道，绕开 api.github.com 60次/小时匿名限流
+        const mirrorRelease = await tryMirrorManifests();
+        if (mirrorRelease) {
+          return toReleaseResult(mirrorRelease);
         }
       }
     }
 
+    // 2. 回退到 GitHub REST API，并附带 If-None-Match ETag（命中 304 Not Modified 时 GitHub 不扣减限流配额）
+    const cachedApiEntry = cachedApiReleaseByUrl.get(apiUrl);
+    const apiHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+    };
+    if (cachedApiEntry?.etag) {
+      apiHeaders['If-None-Match'] = cachedApiEntry.etag;
+    }
+
     const response = await fetchFn(apiUrl, {
       method: 'GET',
-      headers: {
-        Accept: 'application/vnd.github+json',
-      },
+      headers: apiHeaders,
       signal: controller.signal,
     });
+
+    if (response.status === 304 && cachedApiEntry) {
+      return toReleaseResult(cachedApiEntry.release);
+    }
 
     if (response.status === 404) {
       return {
@@ -876,26 +988,22 @@ export async function checkForGitHubUpdate(
     }
 
     if (response.status === 403 || response.status === 429) {
-      // GitHub API 匿名限流时：桌面端优先走 Rust 静态 manifest / 发布页抓取（无 CORS 限制）
-      if (typeof options.desktopFallback === 'function') {
+      // GitHub API 匿名限流时：桌面端若尚未尝试过 Rust 兜底，再尝试一次
+      if (typeof options.desktopFallback === 'function' && !desktopAttempted) {
         try {
           const fallbackPayload = await options.desktopFallback();
           const release = parseGitHubRelease(fallbackPayload, {
             supportedAbis: resolvedAbis,
           });
           if (release) {
-            return isNewerVersion(release.version, currentVersion)
-              ? { status: 'available', currentVersion, release, checkedAt }
-              : { status: 'up_to_date', currentVersion, release, checkedAt };
+            return toReleaseResult(release);
           }
         } catch {
-          // fallback failed, continue to generic rateLimited result
+          // fallback failed, continue to next fallback
         }
       }
       // 非桌面原生/Node 环境回退探测 releases/latest 跳转页（网页端因 GitHub HTML 无 CORS 头跳过，避免控制台跨域报错）
-      const isBrowserDom =
-        typeof window !== 'undefined' && typeof document !== 'undefined';
-      if (apiUrl === GITHUB_LATEST_RELEASE_API_URL && !isBrowserDom) {
+      if (isDefaultOfficialApi && !isBrowserDom) {
         try {
           const webRes = await fetchFn(GITHUB_LATEST_RELEASE_URL, {
             method: 'GET',
@@ -953,14 +1061,17 @@ export async function checkForGitHubUpdate(
                 windowsAsset: pickWindowsInstallerAsset(fallbackAssets),
                 checksumAsset: pickChecksumAsset(fallbackAssets),
               };
-              return isNewerVersion(release.version, currentVersion)
-                ? { status: 'available', currentVersion, release, checkedAt }
-                : { status: 'up_to_date', currentVersion, release, checkedAt };
+              return toReleaseResult(release);
             }
           }
         } catch {
-          // fallback failed, surface rateLimited cleanly
+          // fallback failed, continue to mirror manifest fallback
         }
+      }
+      // 最后兜底：若尚有未尝试的静态 latest.json 镜像线路，再试一次避免触发限流提示
+      const mirrorFallbackRelease = await tryMirrorManifests();
+      if (mirrorFallbackRelease) {
+        return toReleaseResult(mirrorFallbackRelease);
       }
       return {
         status: 'error',
@@ -991,21 +1102,12 @@ export async function checkForGitHubUpdate(
       };
     }
 
-    if (isNewerVersion(release.version, currentVersion)) {
-      return {
-        status: 'available',
-        currentVersion,
-        release,
-        checkedAt,
-      };
+    const responseEtag = response.headers?.get?.('etag')?.trim() ?? '';
+    if (responseEtag) {
+      cachedApiReleaseByUrl.set(apiUrl, { etag: responseEtag, release });
     }
 
-    return {
-      status: 'up_to_date',
-      currentVersion,
-      release,
-      checkedAt,
-    };
+    return toReleaseResult(release);
   } catch (error) {
     if (timedOut) {
       return {

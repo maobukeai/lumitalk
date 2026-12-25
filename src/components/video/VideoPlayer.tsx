@@ -1,15 +1,18 @@
 import { useEvent, useEventListener } from 'expo';
 import { isPictureInPictureSupported, useVideoPlayer, VideoView, type VideoTrack } from 'expo-video';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { classifyVideoDimensions, HD_QUALITY_ERROR } from '../../infrastructure/video/videoResolution';
 import { colors, radius, resolveTouchHitSlop, spacing, typography } from '../../theme/tokens';
 import type { VideoFrameResolution, VideoPlayerProps } from './videoPlayerTypes';
+import { VideoLoadingOverlay } from './VideoLoadingOverlay';
 import {
   buildNativeBufferOptions,
   buildNativeSeekTolerance,
   prefetchNextEpisodeManifest,
+  resolveVideoLoadingPresentation,
   shouldShowAmbientPoster,
+  VIDEO_BUFFERING_DEBOUNCE_MS,
 } from './videoPlaybackTuning';
 
 export type { VideoPlayerDisplayControls, VideoPlayerProps } from './videoPlayerTypes';
@@ -84,6 +87,7 @@ function PlaybackAttempt({
   skipIntroSec = 0,
   skipOutroSec = 0,
   aspectMode = 'contain',
+  autoPipOnBackground = false,
   integratedControls = false,
   hasNextEpisode = false,
   nextEpisodeUrl = null,
@@ -185,12 +189,24 @@ function PlaybackAttempt({
   const { muted } = useEvent(player, 'mutedChange', { muted: player.muted });
   const { volume } = useEvent(player, 'volumeChange', { volume: player.volume });
   const [hasBeenReady, setHasBeenReady] = useState(false);
+  const [hadFirstFrame, setHadFirstFrame] = useState(false);
+  const [buffering, setBuffering] = useState(false);
   useEffect(() => {
     setHasBeenReady(false);
+    setHadFirstFrame(false);
+    setBuffering(false);
   }, [mediaUrl]);
   useEffect(() => {
     if (status === 'readyToPlay') setHasBeenReady(true);
   }, [status]);
+  useEffect(() => {
+    if (!hasBeenReady || status !== 'loading') {
+      setBuffering(false);
+      return;
+    }
+    const timer = setTimeout(() => setBuffering(true), VIDEO_BUFFERING_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [hasBeenReady, status]);
   const playbackError = status === 'error';
   const ready =
     hdGate === 'verified' &&
@@ -596,6 +612,9 @@ function PlaybackAttempt({
         player={player}
         nativeControls={!integratedControls && !checkingHd}
         allowsPictureInPicture={supportsPip && !checkingHd}
+        startsPictureInPictureAutomatically={Boolean(
+          autoPipOnBackground && supportsPip && !checkingHd && !isLive
+        )}
         onPictureInPictureStart={() => setPipActive(true)}
         onPictureInPictureStop={() => setPipActive(false)}
         fullscreenOptions={{ enable: !integratedControls && !checkingHd }}
@@ -606,6 +625,7 @@ function PlaybackAttempt({
         surfaceType={(integratedControls || enforceHd) && Platform.OS === 'android' ? 'textureView' : undefined}
         onFirstFrameRender={() => {
           hadVideoFrameRef.current = true;
+          setHadFirstFrame(true);
           verifyHdTrack(player.videoTrack, player.availableVideoTracks);
         }}
         style={[styles.video, checkingHd && styles.hiddenVideo]}
@@ -652,14 +672,17 @@ function PlaybackAttempt({
         </View>
       ) : null}
 
-      {(checkingHd || status === 'idle' || status === 'loading') && (
-        <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.loadingOverlay]}>
-          <ActivityIndicator color={colors.bg.surface} />
-          <Text accessibilityLiveRegion="polite" style={styles.statusText}>
-            {checkingHd && status === 'readyToPlay' ? '正在确认高清画质' : '正在加载视频'}
-          </Text>
-        </View>
-      )}
+      <VideoLoadingOverlay
+        {...resolveVideoLoadingPresentation({
+          isError: playbackError || blockedByHd,
+          isLoading: !hasBeenReady && (status === 'idle' || status === 'loading'),
+          hasFirstFrame: hadFirstFrame || (hasBeenReady && status === 'readyToPlay'),
+          autoPlay,
+          buffering,
+          checkingHd,
+          isLive,
+        })}
+      />
     </View>
   );
 }
@@ -685,13 +708,6 @@ const styles = StyleSheet.create({
   },
   hiddenVideo: {
     opacity: 0,
-  },
-  loadingOverlay: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: spacing.lg,
-    gap: spacing.sm,
-    backgroundColor: 'rgba(11, 13, 16, 0.56)',
   },
   ambientPosterBackdrop: {
     opacity: 0.42,
@@ -745,6 +761,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: spacing.sm,
     left: spacing.sm,
+    zIndex: 8,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
@@ -769,6 +786,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: spacing.md,
     left: spacing.md,
+    zIndex: 8,
     backgroundColor: 'rgba(15, 18, 24, 0.84)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.16)',
@@ -785,6 +803,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: spacing.md,
     bottom: 54,
+    zIndex: 8,
     backgroundColor: 'rgba(15, 18, 24, 0.92)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.18)',

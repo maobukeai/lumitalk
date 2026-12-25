@@ -1,6 +1,8 @@
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Image,
   Modal,
   Platform,
@@ -8,7 +10,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
   type LayoutChangeEvent,
   type NativeScrollEvent,
@@ -21,6 +22,8 @@ import type {
   BookSourceCatalog,
   BookSourceConfig,
 } from '../../domain/types';
+import { supportsComicDataSaverQuality } from '../../domain/comicSourceMetadata';
+import { isTauriDesktop } from '../../platform/desktopRuntime';
 import { getNativePrefsStorage } from '../../infrastructure/storage/nativePrefsStorage';
 import {
   DesktopFloatingTitlebar,
@@ -40,17 +43,19 @@ import {
   ChevronIcon,
   PlusIcon,
   RefreshIcon,
-  SearchIcon,
 } from '../Icons';
 import {
   FrostedBlurTarget,
   FrostedBlurTargetContext,
   FrostedGlassBackdrop,
 } from '../FrostedGlassBackdrop';
-import { useResponsiveLayout } from '../ScreenShell';
+import { useReduceMotion, useResponsiveLayout } from '../ScreenShell';
 import { useAppTheme } from '../useAppTheme';
 import { resolveTouchHitSlop } from '../../theme/tokens';
 import { ComicPageNavigator } from './ComicPageNavigator';
+import { BrightnessPillarSheet } from './BrightnessPillarSheet';
+import { ReaderSettingsBentoSheet } from './ReaderSettingsBentoSheet';
+import { ComicTocFloatingSheet } from './ComicTocFloatingSheet';
 import {
   buildComicSpreads,
   clampComicPageIndex,
@@ -65,7 +70,6 @@ import {
   type ComicReadingMode,
 } from './comicManifest';
 import {
-  buildTocRangeBuckets,
   clampComicBrightness,
   clampComicEyeCare,
   COMIC_ATMOSPHERE_PRESETS,
@@ -75,6 +79,10 @@ import {
   FROSTED_GLASS_GRAIN_DATA_URI,
   FROSTED_GLASS_SHARED_CSS,
   FROSTED_GLASS_THEMES,
+  getFloatingIslandGlassStyle,
+  getFloatingIslandInnerChipBg,
+  getFloatingIslandNativeBackdropProps,
+  getFloatingIslandRimColor,
   getFrostedSurfaceStyle,
   type ComicAtmospherePresetKey,
   type FrostedGlassTokens,
@@ -135,17 +143,569 @@ const CANVAS_THEMES: Record<ComicCanvasTheme, OnlineComicTheme> = {
   dark: buildCanvasTheme('dark'),
 };
 
-const WEBTOON_WIDTH_PRESETS = [
-  { key: 'compact', label: '紧凑', value: 720, boxWidth: 10 },
-  { key: 'comfort', label: '适中', value: 860, boxWidth: 15 },
-  { key: 'full', label: '铺满', value: 0, boxWidth: 20 },
+const AUTO_SCROLL_SPEEDS = [
+  { label: '慢速', mult: '0.6x', value: 0.6, ringDurationMs: 7200, pulseDurationMs: 2200, dotDurationMs: 1120 },
+  { label: '适中', mult: '1.0x', value: 1.3, ringDurationMs: 4200, pulseDurationMs: 1450, dotDurationMs: 760 },
+  { label: '快速', mult: '1.8x', value: 2.4, ringDurationMs: 2050, pulseDurationMs: 920, dotDurationMs: 460 },
 ] as const;
 
-const AUTO_SCROLL_SPEEDS = [
-  { label: '慢速', value: 0.6 },
-  { label: '适中', value: 1.3 },
-  { label: '快速', value: 2.4 },
-] as const;
+type AutoScrollSpeedValue = (typeof AUTO_SCROLL_SPEEDS)[number]['value'];
+
+interface AutoScrollThumbPillProps {
+  visible: boolean;
+  baseBottom: number;
+  chromeVisible: boolean;
+  dockClearance: number;
+  paused: boolean;
+  speed: AutoScrollSpeedValue;
+  glass: FrostedGlassTokens;
+  islandRim: string;
+  isWeb: boolean;
+  reduceMotion: boolean;
+  onTogglePause: () => void;
+  onCycleSpeed: () => void;
+  onClose: () => void;
+}
+
+/** 方案 1（冰透液态玻璃）× 方案 B（靠右拇指单键胶囊）：弹性进出场 / 跟随底栏平滑升降 / 闲置轻隐 / 呼吸光晕环 / 变速旋转弧 / 切速涟漪弹跳 / 三点波浪 / 高光掠过 */
+function AutoScrollThumbPill({
+  visible,
+  baseBottom,
+  chromeVisible,
+  dockClearance,
+  paused,
+  speed,
+  glass,
+  islandRim,
+  isWeb,
+  reduceMotion,
+  onTogglePause,
+  onCycleSpeed,
+  onClose,
+}: AutoScrollThumbPillProps): React.JSX.Element | null {
+  const [mounted, setMounted] = useState(visible);
+  const [hovered, setHovered] = useState(false);
+  const [interactionTick, setInteractionTick] = useState(0);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const mountedRef = useRef(mounted);
+  mountedRef.current = mounted;
+  const prevVisibleRef = useRef(visible);
+  const useNativeDriver = Platform.OS !== 'web';
+
+  const speedIdx = Math.max(
+    0,
+    AUTO_SCROLL_SPEEDS.findIndex((item) => item.value === speed)
+  );
+  const speedMeta = AUTO_SCROLL_SPEEDS[speedIdx] ?? AUTO_SCROLL_SPEEDS[1];
+  const rolling = visible && !paused;
+
+  const enterAnim = useRef(new Animated.Value(visible ? 1 : 0)).current;
+  const liftAnim = useRef(new Animated.Value(chromeVisible ? -dockClearance : 0)).current;
+  const ghostAnim = useRef(new Animated.Value(1)).current;
+  const spinAnim = useRef(new Animated.Value(0)).current;
+  const pulseAnim = useRef(new Animated.Value(0)).current;
+  const dotWaveAnim = useRef(new Animated.Value(0)).current;
+  const pauseBounceAnim = useRef(new Animated.Value(1)).current;
+  const speedFlipAnim = useRef(new Animated.Value(1)).current;
+  const speedBurstAnim = useRef(new Animated.Value(0)).current;
+  const sheenAnim = useRef(new Animated.Value(0)).current;
+  const prevSpeedRef = useRef(speed);
+
+  const webCtrlProps = isWeb ? ({ dataSet: { autoscrollCtrl: '1' } } as object) : {};
+  const webIslandProps = isWeb ? ({ dataSet: { liquidIsland: '1' } } as object) : {};
+  const nativeBackdrop = getFloatingIslandNativeBackdropProps(glass, 'pill');
+
+  const wakePill = useCallback(() => {
+    setInteractionTick((t) => t + 1);
+  }, []);
+
+  // 1. 弹性入场 / 丝滑退场
+  useEffect(() => {
+    const wasVisible = prevVisibleRef.current;
+    prevVisibleRef.current = visible;
+    if (visible && !wasVisible) {
+      setMounted(true);
+      setInteractionTick((t) => t + 1);
+      if (reduceMotion) {
+        enterAnim.setValue(1);
+        return;
+      }
+      enterAnim.stopAnimation();
+      enterAnim.setValue(0);
+      Animated.spring(enterAnim, {
+        toValue: 1,
+        damping: 14,
+        stiffness: 290,
+        mass: 0.72,
+        useNativeDriver,
+      }).start();
+      sheenAnim.stopAnimation();
+      sheenAnim.setValue(0);
+      Animated.timing(sheenAnim, {
+        toValue: 1,
+        duration: 720,
+        delay: 140,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver,
+      }).start();
+      return;
+    }
+    if (!visible && wasVisible && mountedRef.current) {
+      if (reduceMotion) {
+        setMounted(false);
+        return;
+      }
+      enterAnim.stopAnimation();
+      Animated.timing(enterAnim, {
+        toValue: 0,
+        duration: 190,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver,
+      }).start(({ finished }) => {
+        if (finished && !visibleRef.current) setMounted(false);
+      });
+    }
+  }, [visible, reduceMotion, enterAnim, sheenAnim, useNativeDriver]);
+
+  // 1.5 随悬浮底栏显隐平滑弹簧升降（绝不与底栏贴边重叠）
+  useEffect(() => {
+    const targetY = chromeVisible ? -dockClearance : 0;
+    if (reduceMotion) {
+      liftAnim.setValue(targetY);
+      return;
+    }
+    Animated.spring(liftAnim, {
+      toValue: targetY,
+      damping: 19,
+      stiffness: 270,
+      mass: 0.78,
+      useNativeDriver,
+    }).start();
+  }, [chromeVisible, dockClearance, reduceMotion, liftAnim, useNativeDriver]);
+
+  // 1.8 清屏自动滚动闲置 2.6s 后自动轻隐，交互/悬停/暂停/开菜单即瞬醒
+  useEffect(() => {
+    if (!visible || paused || chromeVisible || hovered) {
+      if (reduceMotion) {
+        ghostAnim.setValue(1);
+      } else {
+        Animated.spring(ghostAnim, {
+          toValue: 1,
+          damping: 18,
+          stiffness: 320,
+          mass: 0.7,
+          useNativeDriver,
+        }).start();
+      }
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      if (reduceMotion) {
+        ghostAnim.setValue(0);
+      } else {
+        Animated.timing(ghostAnim, {
+          toValue: 0,
+          duration: 420,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver,
+        }).start();
+      }
+    }, 2600);
+    return () => clearTimeout(timer);
+  }, [visible, paused, chromeVisible, hovered, interactionTick, reduceMotion, ghostAnim, useNativeDriver]);
+
+  // 2. 进度弧环旋转（转速随倍速实时联动）
+  useEffect(() => {
+    if (!rolling || reduceMotion) {
+      spinAnim.stopAnimation();
+      return;
+    }
+    spinAnim.setValue(0);
+    const loop = Animated.loop(
+      Animated.timing(spinAnim, {
+        toValue: 1,
+        duration: speedMeta.ringDurationMs,
+        easing: Easing.linear,
+        isInteraction: false,
+        useNativeDriver,
+      })
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [rolling, reduceMotion, speedMeta.ringDurationMs, spinAnim, useNativeDriver]);
+
+  // 3. 主按钮外圈呼吸光晕涟漪（节奏随倍速实时联动）
+  useEffect(() => {
+    if (!rolling || reduceMotion) {
+      pulseAnim.stopAnimation();
+      pulseAnim.setValue(0);
+      return;
+    }
+    pulseAnim.setValue(0);
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, {
+          toValue: 1,
+          duration: speedMeta.pulseDurationMs,
+          easing: Easing.out(Easing.quad),
+          isInteraction: false,
+          useNativeDriver,
+        }),
+        Animated.timing(pulseAnim, {
+          toValue: 0,
+          duration: 0,
+          useNativeDriver,
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [rolling, reduceMotion, speedMeta.pulseDurationMs, pulseAnim, useNativeDriver]);
+
+  // 4. 三点速度波浪律动
+  useEffect(() => {
+    if (!rolling || reduceMotion) {
+      dotWaveAnim.stopAnimation();
+      dotWaveAnim.setValue(0);
+      return;
+    }
+    dotWaveAnim.setValue(0);
+    const loop = Animated.loop(
+      Animated.timing(dotWaveAnim, {
+        toValue: 1,
+        duration: speedMeta.dotDurationMs * 1.5,
+        easing: Easing.linear,
+        isInteraction: false,
+        useNativeDriver,
+      })
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [rolling, reduceMotion, speedMeta.dotDurationMs, dotWaveAnim, useNativeDriver]);
+
+  // 5. 切速翻滚弹跳 + 切速光环扩散 + 胶囊微光掠过
+  useEffect(() => {
+    if (prevSpeedRef.current === speed) return;
+    prevSpeedRef.current = speed;
+    if (reduceMotion) {
+      speedFlipAnim.setValue(1);
+      return;
+    }
+    speedFlipAnim.setValue(0);
+    Animated.spring(speedFlipAnim, {
+      toValue: 1,
+      damping: 12,
+      stiffness: 340,
+      mass: 0.6,
+      useNativeDriver,
+    }).start();
+
+    speedBurstAnim.stopAnimation();
+    speedBurstAnim.setValue(0);
+    Animated.timing(speedBurstAnim, {
+      toValue: 1,
+      duration: 460,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver,
+    }).start();
+
+    sheenAnim.stopAnimation();
+    sheenAnim.setValue(0);
+    Animated.timing(sheenAnim, {
+      toValue: 1,
+      duration: 560,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver,
+    }).start();
+  }, [speed, reduceMotion, speedFlipAnim, speedBurstAnim, sheenAnim, useNativeDriver]);
+
+  if (!mounted) return null;
+
+  const statusColor = paused ? glass.amber : glass.accent;
+  const statusIconColor = paused && glass.isDark ? '#1A1409' : '#FFFFFF';
+  const inactiveDotColor = glass.isDark ? 'rgba(255,255,255,0.28)' : 'rgba(24,52,40,0.24)';
+  const dividerColor = glass.isDark ? 'rgba(255,255,255,0.24)' : 'rgba(24,52,40,0.20)';
+
+  const containerScale = enterAnim.interpolate({ inputRange: [0, 1], outputRange: [0.76, 1] });
+  const containerY = enterAnim.interpolate({ inputRange: [0, 1], outputRange: [18, 0] });
+  const ghostOpacity = ghostAnim.interpolate({ inputRange: [0, 1], outputRange: [0.56, 1] });
+  const ghostScale = ghostAnim.interpolate({ inputRange: [0, 1], outputRange: [0.95, 1] });
+  const ringRotate = spinAnim.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
+  const haloScale = pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1.28] });
+  const haloOpacity = pulseAnim.interpolate({ inputRange: [0, 0.25, 1], outputRange: [0.48, 0.34, 0] });
+  const labelY = speedFlipAnim.interpolate({ inputRange: [0, 1], outputRange: [9, 0] });
+  const labelScale = speedFlipAnim.interpolate({ inputRange: [0, 0.65, 1], outputRange: [0.84, 1.12, 1] });
+  const labelOpacity = speedFlipAnim.interpolate({ inputRange: [0, 0.35, 1], outputRange: [0.2, 0.92, 1] });
+  const speedBurstScale = speedBurstAnim.interpolate({ inputRange: [0, 1], outputRange: [0.65, 1.45] });
+  const speedBurstOpacity = speedBurstAnim.interpolate({ inputRange: [0, 0.25, 1], outputRange: [0, 0.36, 0] });
+  const sheenX = sheenAnim.interpolate({ inputRange: [0, 1], outputRange: [-90, 210] });
+  const sheenOpacity = sheenAnim.interpolate({ inputRange: [0, 0.2, 0.8, 1], outputRange: [0, 0.44, 0.32, 0] });
+
+  const handlePausePress = () => {
+    wakePill();
+    if (!reduceMotion) {
+      pauseBounceAnim.setValue(0.8);
+      Animated.spring(pauseBounceAnim, {
+        toValue: 1,
+        damping: 10,
+        stiffness: 360,
+        mass: 0.55,
+        useNativeDriver,
+      }).start();
+    }
+    onTogglePause();
+  };
+
+  const handleCyclePress = () => {
+    wakePill();
+    onCycleSpeed();
+  };
+
+  const webHoverProps = isWeb
+    ? ({
+        onMouseEnter: () => setHovered(true),
+        onMouseLeave: () => setHovered(false),
+      } as object)
+    : {};
+
+  return (
+    <View
+      style={[styles.autoScrollWrap, { bottom: baseBottom }]}
+      pointerEvents="box-none"
+    >
+      <Animated.View style={{ transform: [{ translateY: liftAnim }] }} pointerEvents="box-none">
+        <Animated.View
+          style={{
+            opacity: enterAnim,
+            transform: [{ translateY: containerY }, { scale: containerScale }],
+          }}
+        >
+          <Animated.View
+            {...webHoverProps}
+            style={{
+              opacity: ghostOpacity,
+              transform: [{ scale: ghostScale }],
+            }}
+          >
+            <View
+              {...webIslandProps}
+              style={[
+                styles.autoScrollPill,
+                getFloatingIslandGlassStyle(glass, 'pill', isWeb) as object,
+                {
+                  borderColor: islandRim,
+                  overflow: 'hidden',
+                },
+              ]}
+            >
+              <FrostedGlassBackdrop
+                variant={glass.key}
+                kind="pill"
+                borderRadius={999}
+                intensity={nativeBackdrop.intensity}
+                tintColor={nativeBackdrop.tintColor}
+                webStyleHandled
+              />
+              <FrostedGrainOverlay />
+
+              {/* 微光扫过层（入场 / 切速触发） */}
+              {!reduceMotion ? (
+                <Animated.View
+                  pointerEvents="none"
+                  style={[
+                    styles.autoScrollSheen,
+                    {
+                      backgroundColor: glass.isDark
+                        ? 'rgba(255, 255, 255, 0.24)'
+                        : 'rgba(255, 255, 255, 0.78)',
+                      opacity: sheenOpacity,
+                      transform: [{ translateX: sheenX }, { skewX: '-22deg' }],
+                    },
+                  ]}
+                />
+              ) : null}
+
+              {/* 左侧：呼吸光晕环 + 转速联动旋转弧 + 实心暂停/播放键 */}
+              <View style={styles.autoScrollOrbSlot}>
+                {rolling && !reduceMotion ? (
+                  <Animated.View
+                    pointerEvents="none"
+                    style={[
+                      styles.autoScrollHaloRing,
+                      {
+                        borderColor: statusColor,
+                        opacity: haloOpacity,
+                        transform: [{ scale: haloScale }],
+                      },
+                    ]}
+                  />
+                ) : null}
+
+                <Animated.View
+                  pointerEvents="none"
+                  style={[
+                    styles.autoScrollArcWrap,
+                    !reduceMotion && rolling ? { transform: [{ rotate: ringRotate }] } : null,
+                  ]}
+                >
+                  <Svg width={44} height={44} viewBox="0 0 44 44" fill="none">
+                    <Circle
+                      cx="22"
+                      cy="22"
+                      r="20.5"
+                      stroke={statusColor}
+                      strokeOpacity={paused ? 0.28 : 0.18}
+                      strokeWidth="1.8"
+                    />
+                    {!paused ? (
+                      <Path
+                        d="M22 1.5 A20.5 20.5 0 0 1 42.5 22"
+                        stroke={statusColor}
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                      />
+                    ) : null}
+                  </Svg>
+                </Animated.View>
+
+                <Animated.View style={{ transform: [{ scale: pauseBounceAnim }] }}>
+                  <Pressable
+                    {...webCtrlProps}
+                    onPress={handlePausePress}
+                    accessibilityRole="button"
+                    accessibilityLabel={paused ? '继续自动滚动' : '暂停自动滚动'}
+                    hitSlop={resolveTouchHitSlop(40)}
+                    style={({ pressed }) => [
+                      styles.autoScrollMainOrbBtn,
+                      { backgroundColor: statusColor },
+                      isWeb &&
+                        ({
+                          boxShadow: paused
+                            ? '0 4px 14px rgba(201, 125, 27, 0.34), inset 0 1px 0 rgba(255,255,255,0.28)'
+                            : glass.isDark
+                              ? '0 4px 16px rgba(46, 164, 120, 0.42), inset 0 1px 0 rgba(255,255,255,0.26)'
+                              : '0 4px 14px rgba(27, 118, 85, 0.32), inset 0 1px 0 rgba(255,255,255,0.28)',
+                          transition: 'background-color 220ms ease, transform 140ms ease',
+                        } as unknown as object),
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    {paused ? (
+                      <PlayGlyphIcon color={statusIconColor} />
+                    ) : (
+                      <PauseGlyphIcon color={statusIconColor} />
+                    )}
+                  </Pressable>
+                </Animated.View>
+              </View>
+
+              {/* 中间：单键循环倍速（切速光环 + 弹跳数值 + 三点波浪刻度） */}
+              <Pressable
+                {...webCtrlProps}
+                onPress={handleCyclePress}
+                accessibilityRole="button"
+                accessibilityLabel={`自动滚动速度：${speedMeta.label} ${speedMeta.mult}，轻点切换速度`}
+                hitSlop={resolveTouchHitSlop(40)}
+                style={({ pressed }) => [
+                  styles.autoScrollCycleBtn,
+                  pressed && { backgroundColor: glass.recessedBg, transform: [{ scale: 0.94 }] },
+                ]}
+              >
+                {!reduceMotion ? (
+                  <Animated.View
+                    pointerEvents="none"
+                    style={[
+                      styles.autoScrollSpeedBurst,
+                      {
+                        borderColor: statusColor,
+                        opacity: speedBurstOpacity,
+                        transform: [{ scale: speedBurstScale }],
+                      },
+                    ]}
+                  />
+                ) : null}
+                <Animated.Text
+                  numberOfLines={1}
+                  style={[
+                    styles.autoScrollMultText,
+                    { color: glass.ink },
+                    isWeb && ({ whiteSpace: 'nowrap' } as unknown as object),
+                    {
+                      opacity: labelOpacity,
+                      transform: [{ translateY: labelY }, { scale: labelScale }],
+                    },
+                  ]}
+                >
+                  {speedMeta.mult}
+                </Animated.Text>
+                <View style={styles.autoScrollWaveDots}>
+                  {[0, 1, 2].map((idx) => {
+                    const active = idx <= speedIdx;
+                    const phase = idx * 0.16;
+                    const dotY = dotWaveAnim.interpolate({
+                      inputRange: [
+                        0,
+                        Math.min(0.99, phase + 0.18),
+                        Math.min(0.995, phase + 0.36),
+                        1,
+                      ],
+                      outputRange: [0, -2.5, 0, 0],
+                      extrapolate: 'clamp',
+                    });
+                    const dotScale = dotWaveAnim.interpolate({
+                      inputRange: [
+                        0,
+                        Math.min(0.99, phase + 0.18),
+                        Math.min(0.995, phase + 0.36),
+                        1,
+                      ],
+                      outputRange: [1, 1.32, 1, 1],
+                      extrapolate: 'clamp',
+                    });
+                    return (
+                      <Animated.View
+                        key={idx}
+                        style={[
+                          styles.autoScrollWaveDot,
+                          {
+                            backgroundColor: active ? statusColor : inactiveDotColor,
+                            transform:
+                              active && rolling && !reduceMotion
+                                ? [{ translateY: dotY }, { scale: dotScale }]
+                                : undefined,
+                          },
+                        ]}
+                      />
+                    );
+                  })}
+                </View>
+              </Pressable>
+
+              {/* 极细分隔线 */}
+              <View style={[styles.autoScrollHairline, { backgroundColor: dividerColor }]} />
+
+              {/* 右侧：关闭按钮 */}
+              <Pressable
+                {...webCtrlProps}
+                onPress={onClose}
+                accessibilityRole="button"
+                accessibilityLabel="关闭自动滚动"
+                hitSlop={resolveTouchHitSlop(40)}
+                style={({ pressed }) => [
+                  styles.autoScrollCloseBtn,
+                  pressed && { backgroundColor: glass.recessedBg, transform: [{ scale: 0.92 }] },
+                ]}
+              >
+                <CloseIcon size={14} color={glass.ink2} />
+              </Pressable>
+            </View>
+          </Animated.View>
+        </Animated.View>
+      </Animated.View>
+    </View>
+  );
+}
 
 function ensureOnlineComicCss(): void {
   if (Platform.OS !== 'web' || typeof document === 'undefined') return;
@@ -192,24 +752,6 @@ function TocListIcon({ size = 16, color }: { size?: number; color: string }): Re
   );
 }
 
-function SortIcon({ order, color }: { order: 'asc' | 'desc'; color: string }): React.JSX.Element {
-  return (
-    <Svg width={13} height={13} viewBox="0 0 24 24" fill="none">
-      <Path
-        d={
-          order === 'asc'
-            ? 'M7 4v16m0 0-3.5-3.5M7 20l3.5-3.5M14 7h6M14 12h4M14 17h2'
-            : 'M7 20V4m0 0L3.5 7.5M7 4l3.5 3.5M14 7h2M14 12h4M14 17h6'
-        }
-        stroke={color}
-        strokeWidth={2}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </Svg>
-  );
-}
-
 function CloseIcon({ size = 16, color }: { size?: number; color: string }): React.JSX.Element {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
@@ -245,63 +787,10 @@ function SunGlyphIcon({ size = 18, color }: { size?: number; color: string }): R
   );
 }
 
-function MoonGlyphIcon({ size = 16, color }: { size?: number; color: string }): React.JSX.Element {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" stroke={color} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" />
-    </Svg>
-  );
-}
-
-function ShieldGlyphIcon({ size = 16, color }: { size?: number; color: string }): React.JSX.Element {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" stroke={color} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" />
-    </Svg>
-  );
-}
-
 function SlidersGlyphIcon({ size = 19, color }: { size?: number; color: string }): React.JSX.Element {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
       <Path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1.5 14h5M9.5 8h5M17.5 16h5" stroke={color} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" />
-    </Svg>
-  );
-}
-
-function ModeWebtoonIcon({ color }: { color: string }): React.JSX.Element {
-  return (
-    <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
-      <Rect x="6" y="2.5" width="12" height="7" rx="1.5" stroke={color} strokeWidth={1.75} />
-      <Rect x="6" y="11.5" width="12" height="7" rx="1.5" stroke={color} strokeWidth={1.75} />
-      <Path d="M12 20v2m-2-1 2 1.5 2-1.5" stroke={color} strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" />
-    </Svg>
-  );
-}
-
-function ModeRtlIcon({ color }: { color: string }): React.JSX.Element {
-  return (
-    <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
-      <Rect x="4" y="3.5" width="16" height="17" rx="2" stroke={color} strokeWidth={1.75} />
-      <Path d="M15 12H9m0 0 2.5-2.5M9 12l2.5 2.5" stroke={color} strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" />
-    </Svg>
-  );
-}
-
-function ModeLtrIcon({ color }: { color: string }): React.JSX.Element {
-  return (
-    <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
-      <Rect x="4" y="3.5" width="16" height="17" rx="2" stroke={color} strokeWidth={1.75} />
-      <Path d="M9 12h6m0 0-2.5-2.5M15 12l-2.5 2.5" stroke={color} strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" />
-    </Svg>
-  );
-}
-
-function ModeSpreadIcon({ color }: { color: string }): React.JSX.Element {
-  return (
-    <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
-      <Rect x="2.5" y="4" width="8.5" height="16" rx="1.5" stroke={color} strokeWidth={1.75} />
-      <Rect x="13" y="4" width="8.5" height="16" rx="1.5" stroke={color} strokeWidth={1.75} />
     </Svg>
   );
 }
@@ -323,23 +812,6 @@ function PlayGlyphIcon({ color }: { color: string }): React.JSX.Element {
   );
 }
 
-function PageGridIcon({ color }: { color: string }): React.JSX.Element {
-  return (
-    <Svg width={15} height={15} viewBox="0 0 24 24" fill="none">
-      <Path d="M4 4h6v6H4zm10 0h6v6h-6zM4 14h6v6H4zm10 0h6v6h-6z" stroke={color} strokeWidth={1.8} strokeLinejoin="round" />
-    </Svg>
-  );
-}
-
-function BookEmblemIcon({ color }: { color: string }): React.JSX.Element {
-  return (
-    <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
-      <Path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" stroke={color} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" />
-      <Path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" stroke={color} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" />
-    </Svg>
-  );
-}
-
 function FrostedGrainOverlay(): React.JSX.Element | null {
   if (Platform.OS !== 'web') return null;
   return (
@@ -354,39 +826,6 @@ function FrostedGrainOverlay(): React.JSX.Element | null {
         } as unknown as object,
       ]}
     />
-  );
-}
-
-function FrostedSwitch({
-  value,
-  onToggle,
-  accessibilityLabel,
-  glass,
-}: {
-  value: boolean;
-  onToggle: () => void;
-  accessibilityLabel: string;
-  glass: FrostedGlassTokens;
-}): React.JSX.Element {
-  return (
-    <Pressable
-      onPress={onToggle}
-      accessibilityRole="switch"
-      accessibilityState={{ checked: value }}
-      accessibilityLabel={accessibilityLabel}
-      hitSlop={resolveTouchHitSlop(24)}
-      style={[
-        styles.frostedSwitch,
-        { backgroundColor: value ? glass.accent : glass.track },
-      ]}
-    >
-      <View
-        style={[
-          styles.frostedSwitchKnob,
-          value && styles.frostedSwitchKnobOn,
-        ]}
-      />
-    </Pressable>
   );
 }
 
@@ -896,30 +1335,46 @@ function OnlineComicSession({
 }: OnlineComicReaderProps): React.JSX.Element {
   const insets = useContext(SafeAreaInsetsContext);
   const { width, height } = useResponsiveLayout();
+  const reduceMotion = useReduceMotion();
   const isWide = width >= 760;
   const previewProtocol = book && source ? detectComicPreviewProtocol(book, source, catalog) ?? undefined : undefined;
+  const supportsQualityToggle = supportsComicDataSaverQuality(previewProtocol);
+  const hasTopRightControls =
+    supportsQualityToggle || Boolean(onToggleFollow) || (Platform.OS === 'web' && isTauriDesktop());
 
   const [prefs, setPrefs] = useState<OnlineComicPrefs>(() =>
     loadSavedOnlineComicPrefs(book?.comicReadingHint, isWide)
   );
+  const prefsRef = useRef<OnlineComicPrefs>(prefs);
+  prefsRef.current = prefs;
+  const effectiveDataSaver = supportsQualityToggle ? prefs.dataSaver : false;
   const [chromeVisible, setChromeVisible] = useState(true);
+  const [chromeMounted, setChromeMounted] = useState(true);
+  const [bottomDockHeight, setBottomDockHeight] = useState(118);
+  const [bottomDockWidth, setBottomDockWidth] = useState(680);
+  const chromeVisibleRef = useRef(chromeVisible);
+  chromeVisibleRef.current = chromeVisible;
+  const chromeAnim = useRef(new Animated.Value(1)).current;
+  const chromeRightAnim = useRef(new Animated.Value(1)).current;
+  const chromeSheenAnim = useRef(new Animated.Value(0)).current;
+  const followBounceAnim = useRef(new Animated.Value(1)).current;
+  const qualityBounceAnim = useRef(new Animated.Value(1)).current;
+  const cornerAnim = useRef(new Animated.Value(0)).current;
+  const [cornerMounted, setCornerMounted] = useState(false);
+  const cornerVisibleRef = useRef(false);
+  const useChromeNativeDriver = Platform.OS !== 'web';
   const [activePanel, setActivePanel] = useState<
     'chapters' | 'brightness' | 'settings' | 'pages' | null
   >(null);
   const [pagedAreaHeight, setPagedAreaHeight] = useState(0);
-  const [tocOrder, setTocOrder] = useState<'asc' | 'desc'>('asc');
-  const [tocSearch, setTocSearch] = useState('');
-  const [tocViewMode, setTocViewMode] = useState<'grid' | 'list'>('grid');
-  const [tocRangeKey, setTocRangeKey] = useState<string>('all');
   const [autoScrollActive, setAutoScrollActive] = useState(false);
   const [autoScrollPaused, setAutoScrollPaused] = useState(false);
-  const [autoScrollSpeed, setAutoScrollSpeed] = useState<0.6 | 1.3 | 2.4>(1.3);
+  const [autoScrollSpeed, setAutoScrollSpeed] = useState<AutoScrollSpeedValue>(1.3);
   const [scrubbing, setScrubbing] = useState(false);
   const [clockLabel, setClockLabel] = useState(() => formatClockHHMM());
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollOffsetRef = useRef(0);
-  const tocScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
 
   const flashToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -946,6 +1401,113 @@ function OnlineComicSession({
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
+
+  // 悬浮冰透顶栏双岛 + 悬浮底栏：弹性进场 / 丝滑退场 + 入场掠光动效
+  useEffect(() => {
+    if (chromeVisible) {
+      setChromeMounted(true);
+      if (reduceMotion) {
+        chromeAnim.setValue(1);
+        chromeRightAnim.setValue(1);
+        return;
+      }
+      chromeAnim.stopAnimation();
+      chromeRightAnim.stopAnimation();
+      chromeSheenAnim.stopAnimation();
+      chromeSheenAnim.setValue(0);
+      Animated.parallel([
+        Animated.spring(chromeAnim, {
+          toValue: 1,
+          damping: 16,
+          stiffness: 270,
+          mass: 0.72,
+          useNativeDriver: useChromeNativeDriver,
+        }),
+        Animated.sequence([
+          Animated.delay(40),
+          Animated.spring(chromeRightAnim, {
+            toValue: 1,
+            damping: 15,
+            stiffness: 290,
+            mass: 0.68,
+            useNativeDriver: useChromeNativeDriver,
+          }),
+        ]),
+        Animated.timing(chromeSheenAnim, {
+          toValue: 1,
+          duration: 760,
+          delay: 120,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: useChromeNativeDriver,
+        }),
+      ]).start();
+      return;
+    }
+    if (reduceMotion) {
+      chromeAnim.setValue(0);
+      chromeRightAnim.setValue(0);
+      setChromeMounted(false);
+      return;
+    }
+    chromeAnim.stopAnimation();
+    chromeRightAnim.stopAnimation();
+    Animated.parallel([
+      Animated.timing(chromeAnim, {
+        toValue: 0,
+        duration: 185,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: useChromeNativeDriver,
+      }),
+      Animated.timing(chromeRightAnim, {
+        toValue: 0,
+        duration: 165,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: useChromeNativeDriver,
+      }),
+    ]).start(({ finished }) => {
+      if (finished && !chromeVisibleRef.current) {
+        setChromeMounted(false);
+      }
+    });
+  }, [chromeVisible, reduceMotion, chromeAnim, chromeRightAnim, chromeSheenAnim, useChromeNativeDriver]);
+
+  // 清屏态右下角冰透角标胶囊平滑显隐
+  const cornerHudVisible = !chromeVisible && prefs.showCornerHud && !autoScrollActive;
+  cornerVisibleRef.current = cornerHudVisible;
+  useEffect(() => {
+    if (cornerHudVisible) {
+      setCornerMounted(true);
+      if (reduceMotion) {
+        cornerAnim.setValue(1);
+        return;
+      }
+      cornerAnim.stopAnimation();
+      Animated.spring(cornerAnim, {
+        toValue: 1,
+        damping: 17,
+        stiffness: 280,
+        mass: 0.72,
+        useNativeDriver: useChromeNativeDriver,
+      }).start();
+      return;
+    }
+    if (reduceMotion) {
+      cornerAnim.setValue(0);
+      setCornerMounted(false);
+      return;
+    }
+    cornerAnim.stopAnimation();
+    Animated.timing(cornerAnim, {
+      toValue: 0,
+      duration: 150,
+      easing: Easing.in(Easing.quad),
+      useNativeDriver: useChromeNativeDriver,
+    }).start(({ finished }) => {
+      if (finished && !cornerVisibleRef.current) {
+        setCornerMounted(false);
+      }
+    });
+  }, [cornerHudVisible, reduceMotion, cornerAnim, useChromeNativeDriver]);
 
   // Chapter list state
   const [chapters, setChapters] = useState<ComicPreviewChapter[]>([]);
@@ -1009,17 +1571,30 @@ function OnlineComicSession({
     scrollView.scrollTo({ y, animated: false });
   }, []);
 
-  const updatePrefs = useCallback((patch: Partial<OnlineComicPrefs>) => {
-    const next = { ...prefs, ...patch };
-    if (next.mode === 'webtoon' && prefs.mode !== 'webtoon') {
-      pagePositionsRef.current = [];
-      webtoonColumnWidthRef.current = 0;
-      webtoonScrollTargetRef.current = null;
-      restoreWebtoonPageRef.current = readingPageRef.current > 0 ? readingPageRef.current : null;
-    }
-    saveOnlineComicPrefs(next);
-    setPrefs(next);
-  }, [prefs]);
+  const updatePrefs = useCallback(
+    (
+      patchOrUpdater:
+        | Partial<OnlineComicPrefs>
+        | ((prev: OnlineComicPrefs) => Partial<OnlineComicPrefs>)
+    ): OnlineComicPrefs => {
+      const prev = prefsRef.current;
+      const patch =
+        typeof patchOrUpdater === 'function' ? patchOrUpdater(prev) : patchOrUpdater;
+      const next: OnlineComicPrefs = { ...prev, ...patch };
+      if (next.mode === 'webtoon' && prev.mode !== 'webtoon') {
+        pagePositionsRef.current = [];
+        webtoonColumnWidthRef.current = 0;
+        webtoonScrollTargetRef.current = null;
+        restoreWebtoonPageRef.current =
+          readingPageRef.current > 0 ? readingPageRef.current : null;
+      }
+      prefsRef.current = next;
+      saveOnlineComicPrefs(next);
+      setPrefs(next);
+      return next;
+    },
+    []
+  );
 
   useEffect(() => () => {
     chapterPageRequest.current?.abort();
@@ -1163,7 +1738,7 @@ function OnlineComicSession({
     if (!visible || !book || !source || !activeChapter) return;
     const forceRefresh = refreshChapterPages.current;
     refreshChapterPages.current = false;
-    const cacheKey = `${activeChapter.id}::${prefs.dataSaver ? 'saver' : 'hd'}`;
+    const cacheKey = `${activeChapter.id}::${effectiveDataSaver ? 'saver' : 'hd'}`;
     const showPages = (chapterPages: ComicPageRef[]) => {
       const previousPage = readingPageRef.current;
       const startPage = clampComicPageIndex(previousPage, chapterPages.length);
@@ -1208,7 +1783,7 @@ function OnlineComicSession({
       book,
       source,
       chapter: activeChapter,
-      dataSaver: prefs.dataSaver,
+      dataSaver: effectiveDataSaver,
       signal: controller.signal,
       forceRefresh,
     })
@@ -1234,7 +1809,7 @@ function OnlineComicSession({
       cancelled = true;
       controller.abort();
     };
-  }, [visible, book, source, previewProtocol, activeChapter, prefs.dataSaver, pagesReloadTick, scrollWebtoonToOffset, setReadingPage]);
+  }, [visible, book, source, previewProtocol, activeChapter, effectiveDataSaver, pagesReloadTick, scrollWebtoonToOffset, setReadingPage]);
 
   // 3. Resolve the next chapter near its end without competing for current page image bandwidth.
   useEffect(() => {
@@ -1249,7 +1824,7 @@ function OnlineComicSession({
     ) {
       const nextChapter = chapters[activeChapterIdx + 1];
       if (!nextChapter) return;
-      const nextKey = `${nextChapter.id}::${prefs.dataSaver ? 'saver' : 'hd'}`;
+      const nextKey = `${nextChapter.id}::${effectiveDataSaver ? 'saver' : 'hd'}`;
       const existingNext = prefetchedPagesRef.current.get(nextKey);
       const nextStillFresh =
         existingNext &&
@@ -1264,7 +1839,7 @@ function OnlineComicSession({
         book,
         source,
         chapter: nextChapter,
-        dataSaver: prefs.dataSaver,
+        dataSaver: effectiveDataSaver,
         signal: controller.signal,
       })
         .then((nextPages) => {
@@ -1300,7 +1875,7 @@ function OnlineComicSession({
     hasNextChapter,
     currentPageIndex,
     pages,
-    prefs.dataSaver,
+    effectiveDataSaver,
     prefs.autoNextChapter,
   ]);
 
@@ -1623,49 +2198,42 @@ function OnlineComicSession({
     setChromeVisible((prev) => !prev);
   }, [activePanel]);
 
-  const tocRangeBuckets = useMemo(
-    () => buildTocRangeBuckets(chapters.length),
-    [chapters.length]
-  );
-
-  const filteredTocChapters = useMemo(() => {
-    const q = tocSearch.trim().toLowerCase();
-    const bucket = tocRangeBuckets.find((b) => b.key === tocRangeKey);
-    const list = chapters
-      .map((ch, idx) => ({ chapter: ch, idx }))
-      .filter(({ chapter, idx }) => {
-        if (!q && bucket && bucket.key !== 'all') {
-          if (idx < bucket.start || idx >= bucket.end) return false;
-        }
-        if (!q) return true;
-        return (
-          chapter.title.toLowerCase().includes(q) ||
-          (chapter.chapterNumber ?? '').toLowerCase().includes(q) ||
-          String(idx + 1).includes(q)
-        );
-      });
-    return tocOrder === 'desc' ? list.reverse() : list;
-  }, [chapters, tocSearch, tocOrder, tocRangeBuckets, tocRangeKey]);
-
-  const locateCurrentChapter = useCallback(() => {
-    setTocSearch('');
-    setTocRangeKey('all');
-    const approxRowH = tocViewMode === 'grid' ? 18 : 50;
-    const visualIdx =
-      tocOrder === 'desc'
-        ? Math.max(0, chapters.length - 1 - activeChapterIdx)
-        : activeChapterIdx;
-    const targetY = Math.max(0, visualIdx * approxRowH - 80);
-    tocScrollRef.current?.scrollTo({ y: targetY, animated: true });
-    flashToast(`已定位至 ${formatChapterName(activeChapter)}`);
-  }, [activeChapterIdx, activeChapter, chapters.length, tocOrder, tocViewMode, flashToast]);
-
   const { isDark: appIsDark, palette: appPalette } = useAppTheme();
   const isWeb = Platform.OS === 'web';
   const canvasGlass = theme.glass;
   const chromeDark = appIsDark || canvasGlass.isDark;
   const glass = chromeDark && !canvasGlass.isDark ? FROSTED_GLASS_THEMES.dark : canvasGlass;
   const chromeRim = chromeDark ? appPalette.specularRim : appPalette.hairlineStrong;
+  const islandRim = getFloatingIslandRimColor(glass);
+  const islandInnerChipBg = getFloatingIslandInnerChipBg(glass);
+  const islandNativeBackdrop = getFloatingIslandNativeBackdropProps(glass, 'island');
+  const dockNativeBackdrop = getFloatingIslandNativeBackdropProps(glass, 'dock');
+  const cornerNativeBackdrop = getFloatingIslandNativeBackdropProps(glass, 'corner');
+  const webIslandProps = isWeb ? ({ dataSet: { liquidIsland: '1' } } as object) : {};
+  const webDockTabProps = isWeb ? ({ dataSet: { dockTab: '1' } } as object) : {};
+  const webCtrlCleanProps = isWeb ? ({ dataSet: { autoscrollCtrl: '1' } } as object) : {};
+  const topLeftSlideY = chromeAnim.interpolate({ inputRange: [0, 1], outputRange: [-24, 0] });
+  const topLeftScale = chromeAnim.interpolate({ inputRange: [0, 1], outputRange: [0.93, 1] });
+  const topRightSlideY = chromeRightAnim.interpolate({ inputRange: [0, 1], outputRange: [-24, 0] });
+  const topRightSlideX = chromeRightAnim.interpolate({ inputRange: [0, 1], outputRange: [12, 0] });
+  const topRightScale = chromeRightAnim.interpolate({ inputRange: [0, 1], outputRange: [0.9, 1] });
+  const bottomDockSlideY = chromeAnim.interpolate({ inputRange: [0, 1], outputRange: [34, 0] });
+  const bottomDockScale = chromeAnim.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] });
+  const chromeSheenX = chromeSheenAnim.interpolate({ inputRange: [0, 1], outputRange: [-120, 440] });
+  const chromeSheenOpacity = chromeSheenAnim.interpolate({ inputRange: [0, 0.22, 0.78, 1], outputRange: [0, 0.34, 0.22, 0] });
+  const cornerSlideY = cornerAnim.interpolate({ inputRange: [0, 1], outputRange: [12, 0] });
+  const cornerScale = cornerAnim.interpolate({ inputRange: [0, 1], outputRange: [0.88, 1] });
+  const triggerControlBounce = (anim: Animated.Value) => {
+    if (reduceMotion) return;
+    anim.setValue(0.84);
+    Animated.spring(anim, {
+      toValue: 1,
+      damping: 11,
+      stiffness: 360,
+      mass: 0.55,
+      useNativeDriver: useChromeNativeDriver,
+    }).start();
+  };
   const webGlassBlur = isWeb
     ? ({
         backdropFilter: 'blur(20px) saturate(160%)',
@@ -1683,17 +2251,11 @@ function OnlineComicSession({
   const pagePosition = pages.length > 0 ? `${currentPageIndex + 1}/${pages.length}` : '跳页';
   const dimmerOpacity = computeComicDimmerOpacity(prefs.brightness);
   const eyeCareOpacity = computeComicEyeCareOpacity(prefs.eyeCare);
-  const activeAtmosphereKey: ComicAtmospherePresetKey | null =
-    prefs.canvasTheme === 'paper' && prefs.brightness === 100 && prefs.eyeCare === 0
-      ? 'day'
-      : prefs.canvasTheme === 'paper' && prefs.brightness === 88 && prefs.eyeCare === 22
-        ? 'warm'
-        : prefs.canvasTheme === 'dark' && prefs.brightness === 68 && prefs.eyeCare === 12
-          ? 'night'
-          : null;
   const webNowrap = isWeb ? ({ whiteSpace: 'nowrap' } as unknown as object) : undefined;
   const comicBlurTargetRef = useRef<React.ComponentRef<typeof View> | null>(null);
-  const nativeGlassBg = !isWeb ? ({ backgroundColor: 'transparent' } as object) : undefined;
+
+  const isFloatingSheetOpen =
+    activePanel === 'brightness' || activePanel === 'settings' || activePanel === 'chapters';
 
   const renderChapterEndBar = () => {
     if (!activeChapter || pages.length === 0) return null;
@@ -1701,11 +2263,12 @@ function OnlineComicSession({
     const nextCh = hasNextChapter ? chapters[activeChapterIdx + 1] : null;
     return (
       <View
+        pointerEvents={isFloatingSheetOpen ? 'none' : 'auto'}
         style={[
           styles.endChapterBar,
           getFrostedSurfaceStyle(glass, 'pill', isWeb) as object,
           webGlassBlur,
-          { borderColor: chromeRim },
+          { borderColor: chromeRim, opacity: isFloatingSheetOpen ? 0 : 1 },
         ]}
       >
         <FrostedGrainOverlay />
@@ -2145,304 +2708,316 @@ function OnlineComicSession({
             </FrostedBlurTarget>
 
             <FrostedBlurTargetContext.Provider value={comicBlurTargetRef}>
-            {/* 1. Flush Edge-to-Edge Frosted Top Bar */}
-            {chromeVisible ? (
+            {/* 1. Scheme 1: Floating Liquid Glass Top Islands (Split Left Title + Right Actions) */}
+            {chromeMounted ? (
               <View
-                style={[
-                  styles.topChrome,
-                  getFrostedSurfaceStyle(glass, 'bar', isWeb) as object,
-                  webGlassBlur,
-                  nativeGlassBg,
-                  {
-                    borderBottomColor: chromeRim,
-                    paddingTop: topSafePad,
-                    overflow: 'hidden',
-                  },
-                ]}
+                pointerEvents={chromeVisible ? 'box-none' : 'none'}
+                style={[styles.topIslandsWrap, { paddingTop: topSafePad + 8 }]}
               >
-                <FrostedGlassBackdrop variant={glass.key} kind="bar" webStyleHandled />
-                <FrostedGrainOverlay />
-                <View style={styles.topChromeRow}>
-                  <Pressable
-                    onPress={onClose}
-                    accessibilityRole="button"
-                    accessibilityLabel="退出在线漫画阅读"
-                    style={({ pressed }) => [
-                      styles.topBackCircle,
-                      pressed && { backgroundColor: glass.recessedBg },
+                <View style={styles.topIslandsRow} pointerEvents="box-none">
+                  {/* Left Island: Back + Title + Chapter Progress */}
+                  <Animated.View
+                    style={[
+                      styles.topLeftIslandAnim,
+                      {
+                        opacity: chromeAnim,
+                        transform: [{ translateY: topLeftSlideY }, { scale: topLeftScale }],
+                      },
                     ]}
                   >
-                    <BackIcon size={19} color={glass.ink} strokeWidth={2.1} />
-                  </Pressable>
-
-                  <View style={styles.topCenterCopy}>
-                    <Text style={[styles.topBookTitle, { color: glass.ink }]} numberOfLines={1}>
-                      {book.title}
-                    </Text>
-                    <View style={styles.topSubtitleRow}>
-                      <Text style={[styles.topChapterSub, { color: glass.muted }]} numberOfLines={1}>
-                        {activeChapter ? formatChapterName(activeChapter) : '正在加载章节…'}
-                      </Text>
-                      {pages.length > 0 ? (
-                        <Text style={[styles.topPageMini, { color: glass.muted }]} numberOfLines={1}>
-                          · {pagePosition}
-                        </Text>
+                    <View
+                      {...webIslandProps}
+                      style={[
+                        styles.topLeftIsland,
+                        getFloatingIslandGlassStyle(glass, 'island', isWeb) as object,
+                        { borderColor: islandRim },
+                      ]}
+                    >
+                      <FrostedGlassBackdrop
+                        variant={glass.key}
+                        kind="pill"
+                        borderRadius={999}
+                        intensity={islandNativeBackdrop.intensity}
+                        tintColor={islandNativeBackdrop.tintColor}
+                        webStyleHandled
+                      />
+                      <FrostedGrainOverlay />
+                      {!reduceMotion ? (
+                        <Animated.View
+                          pointerEvents="none"
+                          style={[
+                            styles.islandSheenStrip,
+                            {
+                              backgroundColor: glass.isDark
+                                ? 'rgba(255, 255, 255, 0.20)'
+                                : 'rgba(255, 255, 255, 0.72)',
+                              opacity: chromeSheenOpacity,
+                              transform: [{ translateX: chromeSheenX }, { skewX: '-22deg' }],
+                            },
+                          ]}
+                        />
                       ) : null}
-                    </View>
-                    {mangaDexCredit ? (
-                      <Text style={[styles.topCredit, { color: glass.muted }]} numberOfLines={1}>
-                        {mangaDexCredit}
-                      </Text>
-                    ) : null}
-                  </View>
 
-                  <View style={styles.topActionsRight}>
-                    <Pressable
-                      onPress={() => {
-                        const nextSaver = !prefs.dataSaver;
-                        updatePrefs({ dataSaver: nextSaver });
-                        flashToast(nextSaver ? '已切省流加速画质' : '已切高清原画');
-                      }}
-                      accessibilityRole="button"
-                      accessibilityLabel={prefs.dataSaver ? '当前省流画质，点击切高清' : '当前高清画质，点击切省流'}
-                      style={({ pressed }) => [
-                        styles.qualityPillBtn,
-                        { backgroundColor: glass.cardBg, borderColor: glass.border },
-                        pressed && styles.pressed,
+                      <Pressable
+                        {...webCtrlCleanProps}
+                        onPress={onClose}
+                        hitSlop={resolveTouchHitSlop(40)}
+                        accessibilityRole="button"
+                        accessibilityLabel="退出在线漫画阅读"
+                        style={({ pressed }) => [
+                          styles.topIslandBackBtn,
+                          pressed && { backgroundColor: glass.recessedBg, transform: [{ scale: 0.92 }] },
+                        ]}
+                      >
+                        <BackIcon size={18} color={glass.ink} strokeWidth={2.2} />
+                      </Pressable>
+
+                      <View style={styles.topCenterCopy}>
+                        <Text style={[styles.topBookTitle, { color: glass.ink }]} numberOfLines={1}>
+                          {book.title}
+                        </Text>
+                        <View style={styles.topSubtitleRow}>
+                          <Text style={[styles.topChapterSub, { color: glass.muted }]} numberOfLines={1}>
+                            {activeChapter ? formatChapterName(activeChapter) : '正在加载章节…'}
+                          </Text>
+                          {pages.length > 0 ? (
+                            <Text style={[styles.topPageMini, { color: glass.muted }]} numberOfLines={1}>
+                              · {pagePosition}
+                            </Text>
+                          ) : null}
+                        </View>
+                        {mangaDexCredit ? (
+                          <Text style={[styles.topCredit, { color: glass.muted }]} numberOfLines={1}>
+                            {mangaDexCredit}
+                          </Text>
+                        ) : null}
+                      </View>
+                    </View>
+                  </Animated.View>
+
+                  {/* Right Island: Quality (when source supports dual tiers) + Follow + Desktop Window Buttons */}
+                  {hasTopRightControls ? (
+                    <Animated.View
+                      style={[
+                        styles.topRightIslandAnim,
+                        {
+                          opacity: chromeRightAnim,
+                          transform: [
+                            { translateY: topRightSlideY },
+                            { translateX: topRightSlideX },
+                            { scale: topRightScale },
+                          ],
+                        },
                       ]}
                     >
                       <View
+                        {...webIslandProps}
                         style={[
-                          styles.qualityDot,
-                          { backgroundColor: prefs.dataSaver ? glass.amber : glass.accent },
-                        ]}
-                      />
-                      <Text style={[styles.qualityPillText, { color: glass.ink2 }, webNowrap]}>
-                        {prefs.dataSaver ? '省流' : '高清'}
-                      </Text>
-                    </Pressable>
-
-                    {onToggleFollow ? (
-                      <Pressable
-                        onPress={() => {
-                          onToggleFollow();
-                          flashToast(followed ? '已取消追漫' : '已加入追漫书架');
-                        }}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: followed }}
-                        accessibilityLabel={followed ? '已追漫，点击取消' : '加入追漫'}
-                        style={({ pressed }) => [
-                          styles.followBtn,
-                          followed
-                            ? {
-                                backgroundColor: glass.cardBg,
-                                borderColor: glass.accentBorder,
-                                borderWidth: 1,
-                              }
-                            : [
-                                { backgroundColor: glass.accent, borderWidth: 0 },
-                                isWeb &&
-                                  ({
-                                    backgroundImage: glass.followGradient,
-                                    boxShadow:
-                                      '0 4px 12px rgba(27,118,85,0.28), inset 0 1px 0 rgba(255,255,255,0.35)',
-                                  } as unknown as object),
-                              ],
-                          pressed && styles.pressed,
+                          styles.topRightIsland,
+                          getFloatingIslandGlassStyle(glass, 'island', isWeb) as object,
+                          { borderColor: islandRim },
                         ]}
                       >
-                        {followed ? (
-                          <CheckIcon size={13} color={glass.accentBright} strokeWidth={2.4} />
-                        ) : (
-                          <PlusIcon size={13} color="#FFFFFF" strokeWidth={2.4} />
-                        )}
-                        <Text
-                          style={[
-                            styles.followBtnText,
-                            { color: followed ? glass.accentBright : '#FFFFFF' },
-                            webNowrap,
-                          ]}
-                        >
-                          {followed ? '已追漫' : '追漫'}
-                        </Text>
-                      </Pressable>
-                    ) : null}
-                    <DesktopWindowButtons dark={glass.isDark} />
-                  </View>
+                        <FrostedGlassBackdrop
+                          variant={glass.key}
+                          kind="pill"
+                          borderRadius={999}
+                          intensity={islandNativeBackdrop.intensity}
+                          tintColor={islandNativeBackdrop.tintColor}
+                          webStyleHandled
+                        />
+                        <FrostedGrainOverlay />
+
+                        {supportsQualityToggle ? (
+                          <Animated.View style={{ transform: [{ scale: qualityBounceAnim }], zIndex: 1 }}>
+                            <Pressable
+                              {...webCtrlCleanProps}
+                              testID="comic-topbar-quality-pill"
+                              hitSlop={resolveTouchHitSlop(36)}
+                              onPress={() => {
+                                triggerControlBounce(qualityBounceAnim);
+                                const nextSaver = !prefs.dataSaver;
+                                updatePrefs({ dataSaver: nextSaver });
+                                flashToast(nextSaver ? '已切省流加速画质' : '已切高清原画');
+                              }}
+                              accessibilityRole="button"
+                              accessibilityLabel={prefs.dataSaver ? '当前省流画质，点击切高清' : '当前高清画质，点击切省流'}
+                              style={({ pressed }) => [
+                                styles.qualityPillBtn,
+                                { backgroundColor: islandInnerChipBg, borderColor: glass.border },
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              <View
+                                style={[
+                                  styles.qualityDot,
+                                  { backgroundColor: prefs.dataSaver ? glass.amber : glass.accent },
+                                ]}
+                              />
+                              <Text style={[styles.qualityPillText, { color: glass.ink }, webNowrap]}>
+                                {prefs.dataSaver ? '省流' : '高清'}
+                              </Text>
+                            </Pressable>
+                          </Animated.View>
+                        ) : null}
+
+                        {onToggleFollow ? (
+                          <Animated.View style={{ transform: [{ scale: followBounceAnim }], zIndex: 1 }}>
+                            <Pressable
+                              {...webCtrlCleanProps}
+                              hitSlop={resolveTouchHitSlop(36)}
+                              onPress={() => {
+                                triggerControlBounce(followBounceAnim);
+                                onToggleFollow();
+                                flashToast(followed ? '已取消追漫' : '已加入「追漫」与底部书架');
+                              }}
+                              accessibilityRole="button"
+                              accessibilityState={{ selected: followed }}
+                              accessibilityLabel={followed ? '已追漫，点击取消' : '加入追漫'}
+                              style={({ pressed }) => [
+                                styles.followBtn,
+                                followed
+                                  ? {
+                                      backgroundColor: islandInnerChipBg,
+                                      borderColor: glass.accentBorder,
+                                      borderWidth: 1,
+                                    }
+                                  : [
+                                      { backgroundColor: glass.accent, borderWidth: 0 },
+                                      isWeb &&
+                                        ({
+                                          backgroundImage: glass.followGradient,
+                                          boxShadow:
+                                            '0 4px 12px rgba(27,118,85,0.28), inset 0 1px 0 rgba(255,255,255,0.35)',
+                                        } as unknown as object),
+                                    ],
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              {followed ? (
+                                <CheckIcon size={13} color={glass.accentBright} strokeWidth={2.4} />
+                              ) : (
+                                <PlusIcon size={13} color="#FFFFFF" strokeWidth={2.4} />
+                              )}
+                              <Text
+                                style={[
+                                  styles.followBtnText,
+                                  { color: followed ? glass.accentBright : '#FFFFFF' },
+                                  webNowrap,
+                                ]}
+                              >
+                                {followed ? '已追漫' : '追漫'}
+                              </Text>
+                            </Pressable>
+                          </Animated.View>
+                        ) : null}
+                        <DesktopWindowButtons dark={glass.isDark} />
+                      </View>
+                    </Animated.View>
+                  ) : null}
                 </View>
               </View>
-            ) : (
-              <DesktopFloatingTitlebar dark={glass.isDark} overlay />
-            )}
+            ) : null}
+            {!chromeVisible ? <DesktopFloatingTitlebar dark={glass.isDark} overlay /> : null}
 
-            {/* 2. Pure Immersive Frosted Corner HUD Pill */}
-            {!chromeVisible && prefs.showCornerHud && !autoScrollActive ? (
-              <Pressable
-                onPress={() => setChromeVisible(true)}
-                accessibilityRole="button"
-                accessibilityLabel="呼出阅读工具栏"
-                style={({ pressed }) => [
-                  styles.cornerHudPill,
-                  getFrostedSurfaceStyle(glass, 'corner', isWeb) as object,
-                  webGlassBlur,
-                  nativeGlassBg,
+            {/* 2. Pure Immersive Translucent Corner HUD Pill */}
+            {cornerMounted ? (
+              <Animated.View
+                pointerEvents={cornerHudVisible ? 'box-none' : 'none'}
+                style={[
+                  styles.cornerHudWrap,
                   {
                     bottom: bottomSafePad + 14,
-                    borderColor: chromeRim,
-                    overflow: 'hidden',
+                    opacity: cornerAnim,
+                    transform: [{ translateY: cornerSlideY }, { scale: cornerScale }],
                   },
-                  pressed && styles.pressed,
                 ]}
               >
-                <FrostedGlassBackdrop variant={glass.key} kind="corner" borderRadius={999} webStyleHandled />
-                <Text
-                  numberOfLines={1}
-                  style={[styles.cornerHudText, { color: glass.cornerInk, zIndex: 1 }, webNowrap]}
-                >
-                  {activeChapter ? formatChapterName(activeChapter) : book.title}
-                  {pages.length > 0 ? ` · ${pagePosition}` : ''}
-                </Text>
-                <Text style={[styles.cornerHudSep, { color: glass.cornerInk, zIndex: 1 }]}>|</Text>
-                <Text style={[styles.cornerHudClock, { color: glass.cornerInk, zIndex: 1 }, webNowrap]}>
-                  {clockLabel}
-                </Text>
-              </Pressable>
-            ) : null}
-
-            {/* 3. Frosted Auto-Scroll Remote Pill Bar (Zero-Wrap!) */}
-            {autoScrollActive ? (
-              <View
-                style={[
-                  styles.autoScrollWrap,
-                  { bottom: chromeVisible ? bottomSafePad + 124 : bottomSafePad + 18 },
-                ]}
-                pointerEvents="box-none"
-              >
-                <View
-                  style={[
-                    styles.autoScrollPill,
-                    getFrostedSurfaceStyle(glass, 'pill', isWeb) as object,
-                    webGlassBlur,
-                    nativeGlassBg,
-                    { borderColor: chromeRim, overflow: 'hidden' },
+                <Pressable
+                  {...webIslandProps}
+                  {...webCtrlCleanProps}
+                  onPress={() => setChromeVisible(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel="呼出阅读工具栏"
+                  style={({ pressed }) => [
+                    styles.cornerHudPill,
+                    getFloatingIslandGlassStyle(glass, 'corner', isWeb) as object,
+                    {
+                      borderColor: islandRim,
+                      overflow: 'hidden',
+                    },
+                    pressed && styles.pressed,
                   ]}
                 >
-                  <FrostedGlassBackdrop variant={glass.key} kind="pill" borderRadius={999} webStyleHandled />
-                  <FrostedGrainOverlay />
-                  <View style={styles.autoScrollLead}>
-                    <View
-                      style={[
-                        styles.autoScrollDot,
-                        { backgroundColor: autoScrollPaused ? glass.amber : glass.accent },
-                      ]}
-                    />
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.autoScrollTitle, { color: glass.ink }, webNowrap]}
-                    >
-                      自动滚
-                    </Text>
-                  </View>
-
-                  <View
-                    style={[
-                      styles.autoScrollSpeedTrack,
-                      { backgroundColor: glass.recessedBg, borderColor: glass.border },
-                    ]}
+                  <FrostedGlassBackdrop
+                    variant={glass.key}
+                    kind="corner"
+                    borderRadius={999}
+                    intensity={cornerNativeBackdrop.intensity}
+                    tintColor={cornerNativeBackdrop.tintColor}
+                    webStyleHandled
+                  />
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.cornerHudText, { color: glass.cornerInk, zIndex: 1 }, webNowrap]}
                   >
-                    {AUTO_SCROLL_SPEEDS.map((sp) => {
-                      const active = autoScrollSpeed === sp.value;
-                      return (
-                        <Pressable
-                          key={sp.label}
-                          onPress={() => {
-                            setAutoScrollSpeed(sp.value);
-                            setAutoScrollPaused(false);
-                          }}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: active }}
-                          hitSlop={resolveTouchHitSlop(34)}
-                          style={[
-                            styles.autoScrollSpeedBtn,
-                            active && {
-                              backgroundColor: glass.segActiveBg,
-                            },
-                            active &&
-                              isWeb &&
-                              ({ boxShadow: glass.segActiveShadow } as unknown as object),
-                          ]}
-                        >
-                          <Text
-                            numberOfLines={1}
-                            style={[
-                              styles.autoScrollSpeedText,
-                              {
-                                color: active ? glass.segActiveInk : glass.muted,
-                                fontWeight: active ? '700' : '500',
-                              },
-                              webNowrap,
-                            ]}
-                          >
-                            {sp.label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-
-                  <Pressable
-                    onPress={() => setAutoScrollPaused((p) => !p)}
-                    accessibilityRole="button"
-                    accessibilityLabel={autoScrollPaused ? '继续自动滚动' : '暂停自动滚动'}
-                    hitSlop={resolveTouchHitSlop(36)}
-                    style={({ pressed }) => [
-                      styles.autoScrollIconBtn,
-                      { backgroundColor: glass.cardBg, borderColor: appPalette.hairline },
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    {autoScrollPaused ? (
-                      <PlayGlyphIcon color={glass.ink} />
-                    ) : (
-                      <PauseGlyphIcon color={glass.ink} />
-                    )}
-                  </Pressable>
-
-                  <Pressable
-                    onPress={() => {
-                      setAutoScrollActive(false);
-                      setAutoScrollPaused(false);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel="关闭自动滚动"
-                    hitSlop={resolveTouchHitSlop(36)}
-                    style={({ pressed }) => [
-                      styles.autoScrollCloseBtn,
-                      pressed && { backgroundColor: glass.recessedBg },
-                    ]}
-                  >
-                    <CloseIcon size={14} color={glass.muted} />
-                  </Pressable>
-                </View>
-              </View>
+                    {activeChapter ? formatChapterName(activeChapter) : book.title}
+                    {pages.length > 0 ? ` · ${pagePosition}` : ''}
+                  </Text>
+                  <Text style={[styles.cornerHudSep, { color: glass.cornerInk, zIndex: 1 }]}>|</Text>
+                  <Text style={[styles.cornerHudClock, { color: glass.cornerInk, zIndex: 1 }, webNowrap]}>
+                    {clockLabel}
+                  </Text>
+                </Pressable>
+              </Animated.View>
             ) : null}
 
-            {/* Frosted Toast Pill */}
+            {/* 3. Scheme 1 × Scheme B: Crystal translucent right-docked thumb pill with smooth glide & ghost dim */}
+            <AutoScrollThumbPill
+              visible={autoScrollActive}
+              baseBottom={bottomSafePad + 16}
+              chromeVisible={chromeVisible}
+              dockClearance={bottomDockHeight + 8}
+              paused={autoScrollPaused}
+              speed={autoScrollSpeed}
+              glass={glass}
+              islandRim={islandRim}
+              isWeb={isWeb}
+              reduceMotion={reduceMotion}
+              onTogglePause={() => setAutoScrollPaused((p) => !p)}
+              onCycleSpeed={() => {
+                const idx = AUTO_SCROLL_SPEEDS.findIndex((item) => item.value === autoScrollSpeed);
+                const next = AUTO_SCROLL_SPEEDS[(idx + 1) % AUTO_SCROLL_SPEEDS.length] ?? AUTO_SCROLL_SPEEDS[1];
+                setAutoScrollSpeed(next.value);
+                setAutoScrollPaused(false);
+              }}
+              onClose={() => {
+                setAutoScrollActive(false);
+                setAutoScrollPaused(false);
+              }}
+            />
+
+            {/* Translucent Toast Pill */}
             {toastMessage ? (
               <View
                 pointerEvents="none"
-                style={[styles.toastWrap, { top: topSafePad + 68 }]}
+                style={[styles.toastWrap, { top: topSafePad + 66 }]}
               >
                 <View
                   style={[
                     styles.toastPill,
-                    getFrostedSurfaceStyle(glass, 'pill', isWeb) as object,
-                    webGlassBlur,
-                    nativeGlassBg,
-                    { borderColor: chromeRim, overflow: 'hidden' },
+                    getFloatingIslandGlassStyle(glass, 'pill', isWeb) as object,
+                    { borderColor: islandRim, overflow: 'hidden' },
                   ]}
                 >
-                  <FrostedGlassBackdrop variant={glass.key} kind="pill" borderRadius={999} webStyleHandled />
+                  <FrostedGlassBackdrop
+                    variant={glass.key}
+                    kind="pill"
+                    borderRadius={999}
+                    intensity={islandNativeBackdrop.intensity}
+                    tintColor={islandNativeBackdrop.tintColor}
+                    webStyleHandled
+                  />
                   <Text style={[styles.toastText, { color: glass.ink, zIndex: 1 }, webNowrap]}>
                     {toastMessage}
                   </Text>
@@ -2450,21 +3025,36 @@ function OnlineComicSession({
               </View>
             ) : null}
 
-            {/* 4. Flush Edge-to-Edge Frosted Bottom Dock + Elevated Scrub Preview Card */}
-            {chromeVisible ? (
-              <View style={styles.bottomDockWrap} pointerEvents="box-none">
+            {/* 4. Scheme 1: Floating Rounded Liquid Glass Bottom Dock + Elevated Scrub Preview Card */}
+            {chromeMounted && !(!isWide && isFloatingSheetOpen) ? (
+              <Animated.View
+                style={[
+                  styles.bottomDockWrap,
+                  {
+                    paddingBottom: bottomSafePad + 10,
+                    opacity: chromeAnim,
+                    transform: [{ translateY: bottomDockSlideY }, { scale: bottomDockScale }],
+                  },
+                ]}
+                pointerEvents={chromeVisible ? 'box-none' : 'none'}
+              >
                 {scrubbing && pages.length > 0 ? (
                   <View style={styles.scrubPreviewWrap} pointerEvents="none">
                     <View
                       style={[
                         styles.scrubPreviewCard,
-                        getFrostedSurfaceStyle(glass, 'pill', isWeb) as object,
-                        webGlassBlur,
-                        nativeGlassBg,
-                        { borderColor: chromeRim, overflow: 'hidden' },
+                        getFloatingIslandGlassStyle(glass, 'pill', isWeb) as object,
+                        { borderColor: islandRim, overflow: 'hidden' },
                       ]}
                     >
-                      <FrostedGlassBackdrop variant={glass.key} kind="pill" borderRadius={18} webStyleHandled />
+                      <FrostedGlassBackdrop
+                        variant={glass.key}
+                        kind="pill"
+                        borderRadius={18}
+                        intensity={islandNativeBackdrop.intensity}
+                        tintColor={islandNativeBackdrop.tintColor}
+                        webStyleHandled
+                      />
                       <FrostedGrainOverlay />
                       <View
                         style={[
@@ -2490,32 +3080,64 @@ function OnlineComicSession({
                 ) : null}
 
                 <View
+                  onLayout={(ev: LayoutChangeEvent) => {
+                    const nextH = Math.ceil(ev.nativeEvent.layout.height);
+                    const nextW = Math.ceil(ev.nativeEvent.layout.width);
+                    if (nextH > 60 && Math.abs(nextH - bottomDockHeight) > 1) {
+                      setBottomDockHeight(nextH);
+                    }
+                    if (nextW > 200 && Math.abs(nextW - bottomDockWidth) > 2) {
+                      setBottomDockWidth(nextW);
+                    }
+                  }}
                   style={[
-                    styles.bottomChrome,
-                    getFrostedSurfaceStyle(glass, 'bottom', isWeb) as object,
-                    webGlassBlur,
-                    nativeGlassBg,
+                    styles.bottomFloatingDock,
+                    getFloatingIslandGlassStyle(glass, 'dock', isWeb) as object,
                     {
-                      borderTopColor: chromeRim,
-                      paddingBottom: bottomSafePad + 10,
+                      borderColor: islandRim,
                       overflow: 'hidden',
                     },
                   ]}
                 >
-                  <FrostedGlassBackdrop variant={glass.key} kind="bottom" webStyleHandled />
+                  <FrostedGlassBackdrop
+                    variant={glass.key}
+                    kind="bottom"
+                    borderRadius={24}
+                    intensity={dockNativeBackdrop.intensity}
+                    tintColor={dockNativeBackdrop.tintColor}
+                    webStyleHandled
+                  />
                   <FrostedGrainOverlay />
+                  {!reduceMotion ? (
+                    <Animated.View
+                      pointerEvents="none"
+                      style={[
+                        styles.dockSheenStrip,
+                        {
+                          backgroundColor: glass.isDark
+                            ? 'rgba(255, 255, 255, 0.18)'
+                            : 'rgba(255, 255, 255, 0.68)',
+                          opacity: chromeSheenOpacity,
+                          transform: [{ translateX: chromeSheenX }, { skewX: '-22deg' }],
+                        },
+                      ]}
+                    />
+                  ) : null}
+
                   <View style={styles.bottomChromeInner}>
                     {/* Row 1: Chapter Skip + Precision Glass Progress Track + Page Pill */}
                     <View style={styles.progressRow}>
                       <Pressable
+                        {...webCtrlCleanProps}
                         onPress={() => hasPrevChapter && goToChapter(activeChapterIdx - 1)}
                         disabled={!hasPrevChapter}
+                        hitSlop={resolveTouchHitSlop(36)}
                         accessibilityRole="button"
                         accessibilityLabel="上一话"
                         style={({ pressed }) => [
                           styles.chapterSkipBtn,
                           !hasPrevChapter && styles.inactive,
-                          pressed && hasPrevChapter && { backgroundColor: glass.recessedBg },
+                          pressed && hasPrevChapter && { backgroundColor: glass.recessedBg, transform: [{ scale: 0.94 }] },
                         ]}
                       >
                         <BackIcon size={13} color={glass.ink2} strokeWidth={2.1} />
@@ -2536,8 +3158,10 @@ function OnlineComicSession({
                           onChange: (val) => goToPage(val - 1),
                         })}
                         <Pressable
+                          {...webCtrlCleanProps}
                           onPress={() => setActivePanel('pages')}
                           disabled={pagesLoading || pages.length === 0}
+                          hitSlop={resolveTouchHitSlop(36)}
                           accessibilityRole="button"
                           accessibilityLabel={
                             pages.length > 0
@@ -2546,7 +3170,7 @@ function OnlineComicSession({
                           }
                           style={({ pressed }) => [
                             styles.pageReadoutPill,
-                            { backgroundColor: glass.cardBg, borderColor: glass.border },
+                            { backgroundColor: islandInnerChipBg, borderColor: glass.border },
                             pressed && styles.pressed,
                           ]}
                         >
@@ -2557,14 +3181,16 @@ function OnlineComicSession({
                       </View>
 
                       <Pressable
+                        {...webCtrlCleanProps}
                         onPress={() => hasNextChapter && goToChapter(activeChapterIdx + 1)}
                         disabled={!hasNextChapter}
+                        hitSlop={resolveTouchHitSlop(36)}
                         accessibilityRole="button"
                         accessibilityLabel="下一话"
                         style={({ pressed }) => [
                           styles.chapterSkipBtn,
                           !hasNextChapter && styles.inactive,
-                          pressed && hasNextChapter && { backgroundColor: glass.recessedBg },
+                          pressed && hasNextChapter && { backgroundColor: glass.recessedBg, transform: [{ scale: 0.94 }] },
                         ]}
                       >
                         <Text style={[styles.chapterSkipText, { color: glass.ink2 }, webNowrap]}>
@@ -2574,7 +3200,7 @@ function OnlineComicSession({
                       </Pressable>
                     </View>
 
-                    {/* Row 2: 4 Balanced Frosted Action Tabs */}
+                    {/* Row 2: 4 Balanced Translucent Action Tabs */}
                     <View style={styles.readingDock}>
                       {[
                         {
@@ -2617,14 +3243,21 @@ function OnlineComicSession({
                         return (
                           <Pressable
                             key={tab.key}
+                            {...webDockTabProps}
+                            {...webCtrlCleanProps}
                             onPress={tab.onPress}
                             accessibilityRole="button"
                             accessibilityState={{ selected: tab.selected }}
                             accessibilityLabel={tab.accessibilityLabel}
                             style={({ pressed }) => [
                               styles.dockTab,
-                              tab.selected && { backgroundColor: glass.accentSoft },
+                              tab.selected && {
+                                backgroundColor: glass.accentSoft,
+                                borderColor: glass.accentBorder,
+                                borderWidth: StyleSheet.hairlineWidth,
+                              },
                               pressed && !tab.selected && { backgroundColor: glass.recessedBg },
+                              pressed && { transform: [{ scale: 0.93 }] },
                             ]}
                           >
                             {tab.icon(fg)}
@@ -2644,952 +3277,85 @@ function OnlineComicSession({
                     </View>
                   </View>
                 </View>
-              </View>
+              </Animated.View>
             ) : null}
 
-            {/* 5. Frosted Glass TOC Drawer */}
-            {activePanel === 'chapters' ? (
-              <View style={[styles.drawerBackdropWrap, isWide && styles.drawerBackdropSide]}>
-                <Pressable
-                  onPress={() => setActivePanel(null)}
-                  accessibilityRole="button"
-                  accessibilityLabel="关闭章节目录"
-                  style={[StyleSheet.absoluteFill, { backgroundColor: glass.backdrop }]}
-                />
-                <View
-                  accessibilityViewIsModal
-                  style={[
-                    styles.frostedDrawerSheet,
-                    isWide ? styles.frostedDrawerSide : styles.frostedDrawerBottom,
-                    getFrostedSurfaceStyle(glass, isWide ? 'sideDrawer' : 'drawer', isWeb) as object,
-                    webGlassBlur,
-                    nativeGlassBg,
-                    {
-                      borderColor: chromeRim,
-                      paddingTop: isWide ? topSafePad + 16 : 12,
-                      paddingBottom: bottomSafePad + 16,
-                    },
-                  ]}
-                >
-                  <FrostedGlassBackdrop
-                    variant={glass.key}
-                    kind={isWide ? 'sideDrawer' : 'drawer'}
-                    borderTopLeftRadius={isWide ? 24 : 28}
-                    borderTopRightRadius={isWide ? 0 : 28}
-                    borderBottomLeftRadius={isWide ? 24 : 0}
-                    webStyleHandled
-                  />
-                  <FrostedGrainOverlay />
-                  {!isWide ? (
-                    <View style={[styles.drawerHandle, { backgroundColor: glass.ink }]} />
-                  ) : null}
+            {/* 5. Scheme A · Ice-Translucent Dual-Column Floating TOC Island */}
+            <ComicTocFloatingSheet
+              visible={activePanel === 'chapters'}
+              isWide={isWide}
+              viewportHeight={height}
+              glass={glass}
+              bookTitle={book.title}
+              bookCoverUrl={book.coverUrl}
+              chapters={chapters}
+              activeChapterIdx={activeChapterIdx}
+              chaptersLoading={chaptersLoading}
+              hasMoreChapters={hasMoreChapters}
+              loadingMoreChapters={loadingMoreChapters}
+              loadMoreChaptersError={loadMoreChaptersError}
+              topSafePad={topSafePad}
+              bottomSafePad={bottomSafePad}
+              desktopBottomOffset={Math.max(142, bottomDockHeight + bottomSafePad + 24)}
+              desktopLeftOffset={Math.max(18, Math.round((width - bottomDockWidth) / 2))}
+              onSelectChapter={goToChapter}
+              onLoadMoreChapters={() => {
+                void handleLoadMoreChapters();
+              }}
+              onLocateToast={(label) => flashToast(`已定位至 ${label}`)}
+              onClose={() => setActivePanel(null)}
+            />
 
-                  <View style={styles.tocHeader}>
-                    <View style={styles.tocHeaderLead}>
-                      <View
-                        style={[
-                          styles.tocCoverThumb,
-                          { borderColor: glass.border, backgroundColor: glass.accent },
-                          isWeb &&
-                            ({
-                              backgroundImage:
-                                'linear-gradient(145deg, #25916A 0%, #E7A857 100%)',
-                            } as unknown as object),
-                        ]}
-                      >
-                        {book.coverUrl ? (
-                          <Image
-                            source={(() => {
-                              const uri = isWeb
-                                ? resolveComicImageUrlForWeb(book.coverUrl) || book.coverUrl
-                                : book.coverUrl;
-                              const headers = isWeb ? undefined : getComicImageHeaders(book.coverUrl);
-                              return headers ? { uri, headers } : { uri };
-                            })()}
-                            resizeMode="cover"
-                            style={StyleSheet.absoluteFill}
-                          />
-                        ) : (
-                          <BookEmblemIcon color="#FFFFFF" />
-                        )}
-                      </View>
-                      <View style={styles.tocTitleWrap}>
-                        <View style={styles.tocTitleLine}>
-                          <Text numberOfLines={1} style={[styles.tocTitle, { color: glass.ink }]}>
-                            {book.title}
-                          </Text>
-                          <View style={[styles.tocStatusPill, { backgroundColor: glass.accentSoft }]}>
-                            <Text style={[styles.tocStatusPillText, { color: glass.accentBright }, webNowrap]}>
-                              流式在线
-                            </Text>
-                          </View>
-                        </View>
-                        <Text numberOfLines={1} style={[styles.tocSubline, { color: glass.muted }]}>
-                          共 {chapters.length} 话{hasMoreChapters ? '+' : ''} · 在线按需加载，零本地占用
-                        </Text>
-                      </View>
-                    </View>
+            {/* 6. Scheme B · Vertical Dual Light Pillar Ice-Glass Floating Sheet */}
+            <BrightnessPillarSheet
+              visible={activePanel === 'brightness'}
+              isWide={isWide}
+              glass={glass}
+              brightness={prefs.brightness}
+              eyeCare={prefs.eyeCare}
+              canvasTheme={prefs.canvasTheme}
+              bottomSafePad={bottomSafePad}
+              desktopBottomOffset={Math.max(142, bottomDockHeight + bottomSafePad + 24)}
+              desktopRightOffset={Math.max(18, Math.round((width - bottomDockWidth) / 2))}
+              onChangeBrightness={(val) => updatePrefs({ brightness: val })}
+              onChangeEyeCare={(val) => updatePrefs({ eyeCare: val })}
+              onChangeCanvasTheme={(theme) => updatePrefs({ canvasTheme: theme })}
+              onApplyPreset={applyAtmospherePreset}
+              onClose={() => setActivePanel(null)}
+            />
 
-                    <Pressable
-                      onPress={() => setActivePanel(null)}
-                      accessibilityRole="button"
-                      accessibilityLabel="关闭目录"
-                      style={({ pressed }) => [
-                        styles.drawerCloseCircle,
-                        { backgroundColor: glass.cardBg, borderColor: glass.border },
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <CloseIcon size={15} color={glass.ink} />
-                    </Pressable>
-                  </View>
-
-                  {/* Search + Order + Grid/List View Toggle */}
-                  <View style={styles.tocControlsRow}>
-                    <View
-                      style={[
-                        styles.tocSearchBox,
-                        { backgroundColor: glass.recessedBg, borderColor: glass.border },
-                      ]}
-                    >
-                      <SearchIcon size={14} color={glass.muted} strokeWidth={2} />
-                      <TextInput
-                        value={tocSearch}
-                        onChangeText={setTocSearch}
-                        placeholder="搜索话数或标题…"
-                        placeholderTextColor={glass.muted}
-                        style={[styles.tocSearchInput, { color: glass.ink }]}
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                      />
-                      {tocSearch.length > 0 ? (
-                        <Pressable onPress={() => setTocSearch('')} hitSlop={6} accessibilityRole="button">
-                          <Text style={[styles.tocClearText, { color: glass.muted }]}>清空</Text>
-                        </Pressable>
-                      ) : null}
-                    </View>
-
-                    <Pressable
-                      onPress={() => setTocOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
-                      accessibilityRole="button"
-                      accessibilityLabel={tocOrder === 'asc' ? '切换倒序' : '切换正序'}
-                      style={({ pressed }) => [
-                        styles.tocToolBtn,
-                        { backgroundColor: glass.cardBg, borderColor: glass.border },
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <SortIcon order={tocOrder} color={glass.ink2} />
-                      <Text style={[styles.tocToolBtnText, { color: glass.ink2 }, webNowrap]}>
-                        {tocOrder === 'asc' ? '正序' : '倒序'}
-                      </Text>
-                    </Pressable>
-
-                    <Pressable
-                      onPress={() => setTocViewMode((v) => (v === 'grid' ? 'list' : 'grid'))}
-                      accessibilityRole="button"
-                      accessibilityLabel={tocViewMode === 'grid' ? '切换列表视图' : '切换宫格视图'}
-                      style={({ pressed }) => [
-                        styles.tocIconSquareBtn,
-                        { backgroundColor: glass.cardBg, borderColor: glass.border },
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      {tocViewMode === 'grid' ? (
-                        <TocListIcon size={15} color={glass.ink2} />
-                      ) : (
-                        <PageGridIcon color={glass.ink2} />
-                      )}
-                    </Pressable>
-                  </View>
-
-                  {/* Range Filter Chips + Locate Current */}
-                  {tocRangeBuckets.length > 0 ? (
-                    <View style={styles.tocRangeRow}>
-                      <ScrollView
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        contentContainerStyle={styles.tocRangeScroll}
-                        style={styles.tocRangeFlex}
-                      >
-                        {tocRangeBuckets.map((bucket) => {
-                          const active = tocRangeKey === bucket.key;
-                          return (
-                            <Pressable
-                              key={bucket.key}
-                              onPress={() => setTocRangeKey(bucket.key)}
-                              accessibilityRole="button"
-                              accessibilityState={{ selected: active }}
-                              style={[
-                                styles.tocRangeChip,
-                                active
-                                  ? {
-                                      backgroundColor: glass.accentSoft,
-                                      borderColor: glass.accentBorder,
-                                    }
-                                  : {
-                                      backgroundColor: glass.cardBg,
-                                      borderColor: glass.border,
-                                    },
-                              ]}
-                            >
-                              <Text
-                                style={[
-                                  styles.tocRangeChipText,
-                                  {
-                                    color: active ? glass.accentBright : glass.ink2,
-                                    fontWeight: active ? '700' : '500',
-                                  },
-                                  webNowrap,
-                                ]}
-                              >
-                                {bucket.label}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </ScrollView>
-
-                      <Pressable
-                        onPress={locateCurrentChapter}
-                        accessibilityRole="button"
-                        style={({ pressed }) => [styles.locateBtn, pressed && styles.pressed]}
-                      >
-                        <Text style={[styles.locateBtnText, { color: glass.accentBright }, webNowrap]}>
-                          定位当前
-                        </Text>
-                      </Pressable>
-                    </View>
-                  ) : null}
-
-                  <ScrollView
-                    ref={tocScrollRef}
-                    style={styles.tocList}
-                    contentContainerStyle={[
-                      styles.tocListContent,
-                      tocViewMode === 'grid' && styles.tocGridWrap,
-                    ]}
-                    showsVerticalScrollIndicator={false}
-                    keyboardShouldPersistTaps="handled"
-                  >
-                    {filteredTocChapters.length === 0 ? (
-                      <Text style={[styles.statusSub, { color: glass.muted, width: '100%', paddingVertical: 20 }]}>
-                        {chaptersLoading
-                          ? '正在加载章节…'
-                          : tocSearch.trim()
-                            ? '没有匹配的已载入章节'
-                            : '暂无可读章节'}
-                      </Text>
-                    ) : null}
-
-                    {filteredTocChapters.map(({ chapter, idx }) => {
-                      const isCurrent = idx === activeChapterIdx;
-                      const label = formatChapterName(chapter);
-                      if (tocViewMode === 'grid') {
-                        return (
-                          <Pressable
-                            key={`${chapter.id}-${idx}`}
-                            onPress={() => goToChapter(idx)}
-                            accessibilityRole="button"
-                            accessibilityState={{ selected: isCurrent }}
-                            style={({ pressed }) => [
-                              styles.tocGridCell,
-                              isCurrent
-                                ? {
-                                    backgroundColor: glass.accentSoft,
-                                    borderColor: glass.accentBorder,
-                                    borderWidth: 1.5,
-                                  }
-                                : {
-                                    backgroundColor: glass.cardBg,
-                                    borderColor: glass.border,
-                                    borderWidth: 1,
-                                  },
-                              pressed && { opacity: 0.78 },
-                            ]}
-                          >
-                            <Text
-                              numberOfLines={1}
-                              style={[
-                                styles.tocGridCellText,
-                                {
-                                  color: isCurrent ? glass.accentBright : glass.ink,
-                                  fontWeight: isCurrent ? '700' : '500',
-                                },
-                              ]}
-                            >
-                              {label}
-                            </Text>
-                          </Pressable>
-                        );
-                      }
-                      return (
-                        <Pressable
-                          key={`${chapter.id}-${idx}`}
-                          onPress={() => goToChapter(idx)}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: isCurrent }}
-                          style={({ pressed }) => [
-                            styles.tocRow,
-                            isCurrent
-                              ? {
-                                  backgroundColor: glass.accentSoft,
-                                  borderColor: glass.accentBorder,
-                                  borderWidth: 1.5,
-                                }
-                              : {
-                                  backgroundColor: glass.cardBg,
-                                  borderColor: glass.border,
-                                  borderWidth: 1,
-                                },
-                            pressed && { opacity: 0.78 },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.tocRowTitle,
-                              {
-                                color: isCurrent ? glass.accentBright : glass.ink,
-                                fontWeight: isCurrent ? '700' : '500',
-                              },
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {label}
-                          </Text>
-                          {isCurrent ? (
-                            <CheckIcon size={15} color={glass.accentBright} strokeWidth={2.4} />
-                          ) : null}
-                        </Pressable>
-                      );
-                    })}
-
-                    {loadMoreChaptersError ? (
-                      <Text
-                        accessibilityRole="alert"
-                        style={[styles.statusSub, { color: glass.amber, width: '100%' }]}
-                      >
-                        {loadMoreChaptersError}
-                      </Text>
-                    ) : null}
-
-                    {hasMoreChapters ? (
-                      <Pressable
-                        onPress={() => {
-                          void handleLoadMoreChapters();
-                        }}
-                        disabled={loadingMoreChapters}
-                        accessibilityRole="button"
-                        accessibilityLabel="加载更多章节"
-                        style={({ pressed }) => [
-                          styles.loadMoreChaptersBtn,
-                          { borderColor: glass.border, backgroundColor: glass.cardBg },
-                          pressed && { opacity: 0.75 },
-                        ]}
-                      >
-                        {loadingMoreChapters ? (
-                          <ActivityIndicator size="small" color={glass.accent} />
-                        ) : (
-                          <Text style={[styles.loadMoreChaptersText, { color: glass.accentBright }]}>
-                            {loadMoreChaptersError ? '重试加载后续章节' : '加载更多章节'}
-                          </Text>
-                        )}
-                      </Pressable>
-                    ) : null}
-                  </ScrollView>
-                </View>
-              </View>
-            ) : null}
-
-            {/* 6. Frosted Glass Brightness & Eye-Care Drawer */}
-            {activePanel === 'brightness' ? (
-              <View style={[styles.drawerBackdropWrap, isWide && styles.drawerBackdropSide]}>
-                <Pressable
-                  onPress={() => setActivePanel(null)}
-                  accessibilityRole="button"
-                  accessibilityLabel="关闭亮度与护眼面板"
-                  style={[StyleSheet.absoluteFill, { backgroundColor: glass.backdrop }]}
-                />
-                <View
-                  accessibilityViewIsModal
-                  style={[
-                    styles.frostedDrawerSheet,
-                    isWide ? styles.frostedDrawerSideCompact : styles.frostedDrawerBottomAuto,
-                    getFrostedSurfaceStyle(glass, isWide ? 'sideDrawer' : 'drawer', isWeb) as object,
-                    webGlassBlur,
-                    nativeGlassBg,
-                    {
-                      borderColor: chromeRim,
-                      paddingTop: isWide ? topSafePad + 16 : 12,
-                      paddingBottom: bottomSafePad + 20,
-                    },
-                  ]}
-                >
-                  <FrostedGlassBackdrop
-                    variant={glass.key}
-                    kind={isWide ? 'sideDrawer' : 'drawer'}
-                    borderTopLeftRadius={isWide ? 24 : 28}
-                    borderTopRightRadius={isWide ? 0 : 28}
-                    borderBottomLeftRadius={isWide ? 24 : 0}
-                    webStyleHandled
-                  />
-                  <FrostedGrainOverlay />
-                  {!isWide ? (
-                    <View style={[styles.drawerHandle, { backgroundColor: glass.ink }]} />
-                  ) : null}
-
-                  <View style={styles.drawerHeader}>
-                    <View style={styles.drawerHeaderCopy}>
-                      <Text style={[styles.drawerTitle, { color: glass.ink }]}>亮度与磨砂画布</Text>
-                      <Text style={[styles.drawerSub, { color: glass.muted }]}>
-                        默认朝霞浅色磨砂，随时一键切暖纸或暗夜
-                      </Text>
-                    </View>
-                    <Pressable
-                      onPress={() => setActivePanel(null)}
-                      accessibilityRole="button"
-                      accessibilityLabel="关闭亮度设置"
-                      style={({ pressed }) => [
-                        styles.drawerCloseCircle,
-                        { backgroundColor: glass.cardBg, borderColor: glass.border },
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <CloseIcon size={15} color={glass.ink} />
-                    </Pressable>
-                  </View>
-
-                  {/* 3 Atmosphere Preset Buttons */}
-                  <ScrollView
-                    showsVerticalScrollIndicator={false}
-                    contentContainerStyle={{ gap: 14 }}
-                  >
-                  <View style={styles.presetGrid3}>
-                    {(
-                      [
-                        {
-                          key: 'day',
-                          label: '朝霞浅白',
-                          icon: (c: string) => <SunGlyphIcon size={14} color={c} />,
-                        },
-                        {
-                          key: 'warm',
-                          label: '暖纸护眼',
-                          icon: (c: string) => <ShieldGlyphIcon size={14} color={c} />,
-                        },
-                        {
-                          key: 'night',
-                          label: '暗夜防眩',
-                          icon: (c: string) => <MoonGlyphIcon size={14} color={c} />,
-                        },
-                      ] as const
-                    ).map((preset) => {
-                      const active = activeAtmosphereKey === preset.key;
-                      const fg = active ? glass.accentBright : glass.ink2;
-                      return (
-                        <Pressable
-                          key={preset.key}
-                          onPress={() => applyAtmospherePreset(preset.key)}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: active }}
-                          style={({ pressed }) => [
-                            styles.atmosphereBtn,
-                            active
-                              ? {
-                                  backgroundColor: glass.accentSoft,
-                                  borderColor: glass.accentBorder,
-                                  borderWidth: 1.5,
-                                }
-                              : {
-                                  backgroundColor: glass.cardBg,
-                                  borderColor: glass.border,
-                                  borderWidth: 1,
-                                },
-                            pressed && styles.pressed,
-                          ]}
-                        >
-                          {preset.icon(fg)}
-                          <Text
-                            numberOfLines={1}
-                            style={[
-                              styles.atmosphereBtnText,
-                              { color: fg, fontWeight: active ? '700' : '600' },
-                              webNowrap,
-                            ]}
-                          >
-                            {preset.label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-
-                  {/* Frosted Sliders Well */}
-                  <View
-                    style={[
-                      styles.frostedWellCard,
-                      { backgroundColor: glass.cardBg, borderColor: glass.border },
-                    ]}
-                  >
-                    <View style={styles.sliderSection}>
-                      <View style={styles.sliderLabelRow}>
-                        <Text style={[styles.sliderLabel, { color: glass.ink2 }]}>画面亮度</Text>
-                        <Text style={[styles.sliderVal, { color: glass.ink }]}>
-                          {prefs.brightness}%
-                        </Text>
-                      </View>
-                      <View style={styles.sliderInputRow}>
-                        <MoonGlyphIcon size={15} color={glass.muted} />
-                        {renderRangeSlider({
-                          value: prefs.brightness,
-                          min: 40,
-                          max: 100,
-                          accentColor: glass.accent,
-                          accessibilityLabel: '画面亮度',
-                          onChange: (val) => updatePrefs({ brightness: clampComicBrightness(val) }),
-                        })}
-                        <SunGlyphIcon size={16} color={glass.ink} />
-                      </View>
-                    </View>
-
-                    <View style={[styles.wellDivider, { backgroundColor: glass.border }]} />
-
-                    <View style={styles.sliderSection}>
-                      <View style={styles.sliderLabelRow}>
-                        <Text style={[styles.sliderLabel, { color: glass.ink2 }]}>暖黄滤蓝光</Text>
-                        <Text style={[styles.sliderVal, { color: glass.amber }]}>
-                          {prefs.eyeCare}%
-                        </Text>
-                      </View>
-                      <View style={styles.sliderInputRow}>
-                        <ShieldGlyphIcon size={15} color={glass.muted} />
-                        {renderRangeSlider({
-                          value: prefs.eyeCare,
-                          min: 0,
-                          max: 45,
-                          accentColor: glass.amber,
-                          accessibilityLabel: '暖黄滤蓝光强度',
-                          onChange: (val) => updatePrefs({ eyeCare: clampComicEyeCare(val) }),
-                        })}
-                        <ShieldGlyphIcon size={16} color={glass.amber} />
-                      </View>
-                    </View>
-                  </View>
-
-                  {/* Visual 3-Swatch Canvas Theme Cards (Light First!) */}
-                  <View style={styles.drawerSection}>
-                    <Text style={[styles.sectionEyebrow, { color: glass.muted }]}>
-                      磨砂玻璃与画布主题
-                    </Text>
-                    <View style={styles.presetGrid3}>
-                      {(
-                        [
-                          {
-                            key: 'paper',
-                            label: '朝霞浅白',
-                            swatchBg: '#FAF8F2',
-                            swatchBorder: 'rgba(0,0,0,0.10)',
-                            bar1: 'rgba(30,58,47,0.26)',
-                            bar2: 'rgba(27,118,85,0.82)',
-                          },
-                          {
-                            key: 'gray',
-                            label: '影灰磨砂',
-                            swatchBg: '#272D35',
-                            swatchBorder: 'rgba(255,255,255,0.16)',
-                            bar1: 'rgba(255,255,255,0.32)',
-                            bar2: 'rgba(255,255,255,0.20)',
-                          },
-                          {
-                            key: 'dark',
-                            label: '暗夜磨砂',
-                            swatchBg: '#0A0D10',
-                            swatchBorder: 'rgba(255,255,255,0.16)',
-                            bar1: 'rgba(255,255,255,0.26)',
-                            bar2: 'rgba(46,164,120,0.85)',
-                          },
-                        ] as const
-                      ).map((sw) => {
-                        const active = prefs.canvasTheme === sw.key;
-                        return (
-                          <Pressable
-                            key={sw.key}
-                            onPress={() => updatePrefs({ canvasTheme: sw.key })}
-                            accessibilityRole="button"
-                            accessibilityState={{ selected: active }}
-                            style={({ pressed }) => [
-                              styles.themeSwatchCard,
-                              active
-                                ? {
-                                    backgroundColor: glass.accentSoft,
-                                    borderColor: glass.accentBorder,
-                                    borderWidth: 1.5,
-                                  }
-                                : {
-                                    backgroundColor: glass.cardBg,
-                                    borderColor: glass.border,
-                                    borderWidth: 1,
-                                  },
-                              pressed && styles.pressed,
-                            ]}
-                          >
-                            <View
-                              style={[
-                                styles.themeSwatchPreview,
-                                { backgroundColor: sw.swatchBg, borderColor: sw.swatchBorder },
-                              ]}
-                            >
-                              <View style={[styles.swatchBarLong, { backgroundColor: sw.bar1 }]} />
-                              <View style={[styles.swatchBarShort, { backgroundColor: sw.bar2 }]} />
-                            </View>
-                            <Text
-                              style={[
-                                styles.themeSwatchLabel,
-                                {
-                                  color: active ? glass.accentBright : glass.ink,
-                                  fontWeight: active ? '700' : '500',
-                                },
-                              ]}
-                            >
-                              {sw.label}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-                  </View>
-                  </ScrollView>
-                </View>
-              </View>
-            ) : null}
-
-            {/* 7. Frosted Glass Reader Settings Drawer (outer View hosts real blur; ScrollView scrolls cleanly inside!) */}
-            {activePanel === 'settings' ? (
-              <View style={[styles.drawerBackdropWrap, isWide && styles.drawerBackdropSide]}>
-                <Pressable
-                  onPress={() => setActivePanel(null)}
-                  accessibilityRole="button"
-                  accessibilityLabel="收起阅读设置"
-                  style={[StyleSheet.absoluteFill, { backgroundColor: glass.backdrop }]}
-                />
-                <View
-                  accessibilityViewIsModal
-                  style={[
-                    styles.frostedDrawerSheet,
-                    styles.settingsDrawerOuter,
-                    isWide ? styles.frostedDrawerSideCompact : styles.frostedDrawerBottomAuto,
-                    getFrostedSurfaceStyle(glass, isWide ? 'sideDrawer' : 'drawer', isWeb) as object,
-                    webGlassBlur,
-                    nativeGlassBg,
-                    { borderColor: chromeRim },
-                  ]}
-                >
-                  <FrostedGlassBackdrop
-                    variant={glass.key}
-                    kind={isWide ? 'sideDrawer' : 'drawer'}
-                    borderTopLeftRadius={isWide ? 24 : 28}
-                    borderTopRightRadius={isWide ? 0 : 28}
-                    borderBottomLeftRadius={isWide ? 24 : 0}
-                    webStyleHandled
-                  />
-                  <FrostedGrainOverlay />
-                  <ScrollView
-                    style={styles.settingsScrollFlex}
-                    keyboardShouldPersistTaps="handled"
-                    showsVerticalScrollIndicator={false}
-                    contentContainerStyle={[
-                      styles.settingsScrollContent,
-                      {
-                        paddingTop: isWide ? topSafePad + 16 : 12,
-                        paddingBottom: bottomSafePad + 20,
-                      },
-                    ]}
-                  >
-                    {!isWide ? (
-                      <View style={[styles.drawerHandle, { backgroundColor: glass.ink }]} />
-                    ) : null}
-
-                  <View style={styles.drawerHeader}>
-                    <View style={styles.drawerHeaderCopy}>
-                      <Text style={[styles.drawerTitle, { color: glass.ink }]}>阅读模式与偏好</Text>
-                      <Text style={[styles.drawerSub, { color: glass.muted }]}>
-                        按漫画类型自由切换条漫 / 日漫翻页
-                      </Text>
-                    </View>
-                    <Pressable
-                      onPress={() => setActivePanel(null)}
-                      accessibilityRole="button"
-                      accessibilityLabel="关闭设置"
-                      style={({ pressed }) => [
-                        styles.drawerCloseCircle,
-                        { backgroundColor: glass.cardBg, borderColor: glass.border },
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <CloseIcon size={15} color={glass.ink} />
-                    </Pressable>
-                  </View>
-
-                  {/* 4 Visual Schematic Mode Cards */}
-                  <View style={styles.drawerSection}>
-                    <Text style={[styles.sectionEyebrow, { color: glass.muted }]}>阅读模式</Text>
-                    <View style={styles.modeGrid4}>
-                      {[
-                        {
-                          key: 'webtoon',
-                          label: '条漫',
-                          active: prefs.mode === 'webtoon',
-                          icon: (c: string) => <ModeWebtoonIcon color={c} />,
-                          onPress: () => updatePrefs({ mode: 'webtoon' }),
-                        },
-                        {
-                          key: 'rtl',
-                          label: '日漫 RTL',
-                          active: prefs.mode === 'single' && prefs.direction === 'rtl',
-                          icon: (c: string) => <ModeRtlIcon color={c} />,
-                          onPress: () => updatePrefs({ mode: 'single', direction: 'rtl' }),
-                        },
-                        {
-                          key: 'ltr',
-                          label: '单页 LTR',
-                          active: prefs.mode === 'single' && prefs.direction === 'ltr',
-                          icon: (c: string) => <ModeLtrIcon color={c} />,
-                          onPress: () => updatePrefs({ mode: 'single', direction: 'ltr' }),
-                        },
-                        {
-                          key: 'spread',
-                          label: '双页',
-                          active: prefs.mode === 'spread',
-                          icon: (c: string) => <ModeSpreadIcon color={c} />,
-                          onPress: () => {
-                            if (!isWide) {
-                              flashToast('宽屏或横屏时自动展开双页对开');
-                            }
-                            updatePrefs({ mode: 'spread' });
-                          },
-                        },
-                      ].map((opt) => {
-                        const fg = opt.active ? glass.accentBright : glass.ink2;
-                        return (
-                          <Pressable
-                            key={opt.key}
-                            onPress={opt.onPress}
-                            accessibilityRole="button"
-                            accessibilityState={{ selected: opt.active }}
-                            style={({ pressed }) => [
-                              styles.modeCard,
-                              opt.active
-                                ? {
-                                    backgroundColor: glass.accentSoft,
-                                    borderColor: glass.accentBorder,
-                                    borderWidth: 1.5,
-                                  }
-                                : {
-                                    backgroundColor: glass.cardBg,
-                                    borderColor: glass.border,
-                                    borderWidth: 1,
-                                  },
-                              pressed && styles.pressed,
-                            ]}
-                          >
-                            {opt.icon(fg)}
-                            <Text
-                              numberOfLines={1}
-                              style={[
-                                styles.modeCardLabel,
-                                { color: fg, fontWeight: opt.active ? '700' : '500' },
-                                webNowrap,
-                              ]}
-                            >
-                              {opt.label}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-                  </View>
-
-                  {/* Strip Width Crystal-White iOS Segmented Control */}
-                  {effectiveMode === 'webtoon' ? (
-                    <View style={styles.drawerSection}>
-                      <Text style={[styles.sectionEyebrow, { color: glass.muted }]}>
-                        条漫版面宽度
-                      </Text>
-                      <View
-                        style={[
-                          styles.segTrack3,
-                          { backgroundColor: glass.recessedBg, borderColor: glass.border },
-                        ]}
-                      >
-                        {WEBTOON_WIDTH_PRESETS.map((preset) => {
-                          const active =
-                            preset.value === 0
-                              ? prefs.webtoonMaxWidth === 0
-                              : preset.key === 'compact'
-                                ? prefs.webtoonMaxWidth > 0 && prefs.webtoonMaxWidth <= 760
-                                : prefs.webtoonMaxWidth > 760;
-                          return (
-                            <Pressable
-                              key={preset.key}
-                              onPress={() => updatePrefs({ webtoonMaxWidth: preset.value })}
-                              accessibilityRole="button"
-                              accessibilityState={{ selected: active }}
-                              style={[
-                                styles.segBtn3,
-                                active && { backgroundColor: glass.segActiveBg },
-                                active &&
-                                  isWeb &&
-                                  ({ boxShadow: glass.segActiveShadow } as unknown as object),
-                              ]}
-                            >
-                              <View
-                                style={[
-                                  styles.widthSchematicBox,
-                                  {
-                                    width: preset.boxWidth,
-                                    borderColor: active ? glass.segActiveInk : glass.muted,
-                                  },
-                                ]}
-                              />
-                              <Text
-                                numberOfLines={1}
-                                style={[
-                                  styles.segBtnText,
-                                  {
-                                    color: active ? glass.segActiveInk : glass.muted,
-                                    fontWeight: active ? '700' : '500',
-                                  },
-                                  webNowrap,
-                                ]}
-                              >
-                                {preset.label}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
-                    </View>
-                  ) : null}
-
-                  {/* Grouped Frosted Preference Card */}
-                  <View
-                    style={[
-                      styles.frostedWellCard,
-                      { backgroundColor: glass.cardBg, borderColor: glass.border, padding: 0 },
-                    ]}
-                  >
-                    <View style={styles.prefRow}>
-                      <View style={styles.prefCopy}>
-                        <Text style={[styles.prefTitle, { color: glass.ink }]}>图片画质</Text>
-                        <Text style={[styles.prefSub, { color: glass.muted }]}>
-                          弱网可切换省流，首图秒开
-                        </Text>
-                      </View>
-                      <View
-                        style={[
-                          styles.miniSegTrack,
-                          { backgroundColor: glass.recessedBg, borderColor: glass.border },
-                        ]}
-                      >
-                        <Pressable
-                          onPress={() => updatePrefs({ dataSaver: false })}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: !prefs.dataSaver }}
-                          style={[
-                            styles.miniSegBtn,
-                            !prefs.dataSaver && { backgroundColor: glass.segActiveBg },
-                            !prefs.dataSaver &&
-                              isWeb &&
-                              ({ boxShadow: glass.segActiveShadow } as unknown as object),
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.miniSegText,
-                              {
-                                color: !prefs.dataSaver ? glass.segActiveInk : glass.muted,
-                                fontWeight: !prefs.dataSaver ? '700' : '500',
-                              },
-                              webNowrap,
-                            ]}
-                          >
-                            高清
-                          </Text>
-                        </Pressable>
-                        <Pressable
-                          onPress={() => updatePrefs({ dataSaver: true })}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: prefs.dataSaver }}
-                          style={[
-                            styles.miniSegBtn,
-                            prefs.dataSaver && { backgroundColor: glass.segActiveBg },
-                            prefs.dataSaver &&
-                              isWeb &&
-                              ({ boxShadow: glass.segActiveShadow } as unknown as object),
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.miniSegText,
-                              {
-                                color: prefs.dataSaver ? glass.segActiveInk : glass.muted,
-                                fontWeight: prefs.dataSaver ? '700' : '500',
-                              },
-                              webNowrap,
-                            ]}
-                          >
-                            省流
-                          </Text>
-                        </Pressable>
-                      </View>
-                    </View>
-
-                    <View style={[styles.wellDivider, { backgroundColor: glass.border }]} />
-
-                    <View style={styles.prefRow}>
-                      <View style={styles.prefCopy}>
-                        <Text style={[styles.prefTitle, { color: glass.ink }]}>
-                          自动预热下一话
-                        </Text>
-                        <Text style={[styles.prefSub, { color: glass.muted }]}>
-                          滑到话末 70% 时静默预载下一话图链
-                        </Text>
-                      </View>
-                      <FrostedSwitch
-                        value={prefs.autoNextChapter}
-                        onToggle={() =>
-                          updatePrefs({ autoNextChapter: !prefs.autoNextChapter })
-                        }
-                        accessibilityLabel="自动预热下一话"
-                        glass={glass}
-                      />
-                    </View>
-
-                    <View style={[styles.wellDivider, { backgroundColor: glass.border }]} />
-
-                    <View style={styles.prefRow}>
-                      <View style={styles.prefCopy}>
-                        <Text style={[styles.prefTitle, { color: glass.ink }]}>
-                          沉浸态显示右下角微标
-                        </Text>
-                        <Text style={[styles.prefSub, { color: glass.muted }]}>
-                          隐藏栏位后仅留一颗磨砂微浮标
-                        </Text>
-                      </View>
-                      <FrostedSwitch
-                        value={prefs.showCornerHud}
-                        onToggle={() =>
-                          updatePrefs({ showCornerHud: !prefs.showCornerHud })
-                        }
-                        accessibilityLabel="沉浸态显示右下角微标"
-                        glass={glass}
-                      />
-                    </View>
-                  </View>
-                  </ScrollView>
-                </View>
-              </View>
-            ) : null}
+            {/* 7. Scheme A · Control Center Bento Ice-Glass Floating Settings Sheet */}
+            <ReaderSettingsBentoSheet
+              visible={activePanel === 'settings'}
+              isWide={isWide}
+              glass={glass}
+              mode={prefs.mode}
+              effectiveMode={effectiveMode}
+              direction={prefs.direction}
+              webtoonMaxWidth={prefs.webtoonMaxWidth}
+              dataSaver={prefs.dataSaver}
+              supportsDataSaverQuality={supportsQualityToggle}
+              autoNextChapter={prefs.autoNextChapter}
+              showCornerHud={prefs.showCornerHud}
+              bottomSafePad={bottomSafePad}
+              desktopBottomOffset={Math.max(142, bottomDockHeight + bottomSafePad + 24)}
+              desktopRightOffset={Math.max(18, Math.round((width - bottomDockWidth) / 2))}
+              onSelectMode={(patch) => updatePrefs(patch)}
+              onSelectWebtoonWidth={(val) => updatePrefs({ webtoonMaxWidth: val })}
+              onToggleDataSaver={() => {
+                if (!supportsQualityToggle) return;
+                const next = updatePrefs((prev) => ({ dataSaver: !prev.dataSaver }));
+                flashToast(next.dataSaver ? '已切换为省流画质' : '已切换为高清原图');
+              }}
+              onToggleAutoNextChapter={() =>
+                updatePrefs((prev) => ({ autoNextChapter: !prev.autoNextChapter }))
+              }
+              onToggleShowCornerHud={() =>
+                updatePrefs((prev) => ({ showCornerHud: !prev.showCornerHud }))
+              }
+              onSpreadNarrowHint={() => flashToast('宽屏或横屏时自动展开双页对开')}
+              onClose={() => setActivePanel(null)}
+            />
 
             {/* 8. Frosted Page Thumbnail Navigator */}
             {activePanel === 'pages' && pages.length > 0 ? (
@@ -3866,42 +3632,89 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
 
-  // 1. Flush Frosted Top Bar
-  topChrome: {
+  // 1. Scheme 1: Floating Liquid Glass Top Islands
+  topIslandsWrap: {
     position: 'absolute',
     top: 0,
     left: 0,
     right: 0,
     zIndex: 30,
-    borderBottomWidth: 1,
     alignItems: 'center',
-    overflow: 'hidden',
+    paddingHorizontal: 10,
   },
-  topChromeRow: {
+  topIslandsRow: {
     width: '100%',
     maxWidth: 1120,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 6,
-    paddingHorizontal: 8,
-    paddingVertical: 9,
+    gap: 8,
   },
-  topBackCircle: {
-    width: 44,
-    height: 44,
+  topLeftIslandAnim: {
+    flex: 1,
+    minWidth: 0,
+  },
+  topLeftIsland: {
+    position: 'relative',
+    minHeight: 50,
     borderRadius: 999,
+    borderWidth: 1,
+    paddingLeft: 4,
+    paddingRight: 14,
+    paddingVertical: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    overflow: 'hidden',
+  },
+  topIslandBackBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
+    zIndex: 1,
+  },
+  topRightIslandAnim: {
+    flexShrink: 0,
+  },
+  topRightIsland: {
+    position: 'relative',
+    minHeight: 50,
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 5,
+    paddingVertical: 5,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    overflow: 'hidden',
+  },
+  islandSheenStrip: {
+    position: 'absolute',
+    top: -8,
+    bottom: -8,
+    left: 0,
+    width: 46,
+    zIndex: 0,
+  },
+  dockSheenStrip: {
+    position: 'absolute',
+    top: -12,
+    bottom: -12,
+    left: 0,
+    width: 64,
+    zIndex: 0,
   },
   topCenterCopy: {
     flex: 1,
     minWidth: 0,
     gap: 1,
+    zIndex: 1,
   },
   topBookTitle: {
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '700',
     letterSpacing: -0.2,
   },
@@ -3911,28 +3724,22 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   topChapterSub: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '500',
     flexShrink: 1,
   },
   topPageMini: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '500',
     fontVariant: ['tabular-nums'],
     flexShrink: 0,
   },
   topCredit: {
-    fontSize: 12,
-    lineHeight: 16,
-  },
-  topActionsRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    flexShrink: 0,
+    fontSize: 11,
+    lineHeight: 14,
   },
   qualityPillBtn: {
-    minHeight: 44,
+    minHeight: 38,
     minWidth: 44,
     paddingHorizontal: 9,
     borderRadius: 999,
@@ -3952,9 +3759,9 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   followBtn: {
-    minHeight: 44,
+    minHeight: 38,
     minWidth: 44,
-    paddingHorizontal: 10,
+    paddingHorizontal: 11,
     borderRadius: 999,
     flexDirection: 'row',
     alignItems: 'center',
@@ -3966,17 +3773,19 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
 
-  // 2. Immersive Frosted Corner HUD Pill
-  cornerHudPill: {
+  // 2. Immersive Translucent Corner HUD Pill
+  cornerHudWrap: {
     position: 'absolute',
     right: 12,
     zIndex: 25,
     maxWidth: '78%',
-    minHeight: 44,
+  },
+  cornerHudPill: {
+    minHeight: 40,
     borderRadius: 999,
     borderWidth: 1,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -4001,78 +3810,117 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
 
-  // 3. Auto-Scroll Frosted Remote Pill (Zero Wrap)
+  // 3. Scheme B: Ultra-compact right-docked Auto-Scroll Thumb Pill
   autoScrollWrap: {
     position: 'absolute',
     left: 0,
     right: 0,
     zIndex: 34,
-    alignItems: 'center',
-    paddingHorizontal: 10,
+    alignItems: 'flex-end',
+    paddingHorizontal: 14,
   },
   autoScrollPill: {
+    position: 'relative',
+    height: 52,
     borderRadius: 999,
     borderWidth: 1,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
+    padding: 4,
+    paddingRight: 5,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    maxWidth: '100%',
+    gap: 2,
     overflow: 'hidden',
   },
-  autoScrollLead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingLeft: 4,
-    flexShrink: 0,
+  autoScrollSheen: {
+    position: 'absolute',
+    top: -6,
+    bottom: -6,
+    left: 0,
+    width: 34,
+    zIndex: 0,
   },
-  autoScrollDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  autoScrollTitle: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  autoScrollSpeedTrack: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderRadius: 999,
-    borderWidth: 1,
-    padding: 2,
-    flexShrink: 0,
-  },
-  autoScrollSpeedBtn: {
-    minHeight: 34,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    borderRadius: 999,
+  autoScrollOrbSlot: {
+    width: 44,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
+    position: 'relative',
     flexShrink: 0,
+    zIndex: 1,
   },
-  autoScrollSpeedText: {
-    fontSize: 12,
-  },
-  autoScrollIconBtn: {
+  autoScrollHaloRing: {
+    position: 'absolute',
     width: 36,
     height: 36,
-    borderRadius: 999,
-    borderWidth: 1,
+    borderRadius: 18,
+    borderWidth: 1.5,
+  },
+  autoScrollArcWrap: {
+    position: 'absolute',
+    width: 44,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  autoScrollMainOrbBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  autoScrollCycleBtn: {
+    position: 'relative',
+    minWidth: 50,
+    height: 40,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
     flexShrink: 0,
+    zIndex: 1,
+  },
+  autoScrollSpeedBurst: {
+    position: 'absolute',
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: 1.5,
+  },
+  autoScrollMultText: {
+    fontSize: 12.5,
+    lineHeight: 14,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  autoScrollWaveDots: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3.5,
+    height: 6,
+  },
+  autoScrollWaveDot: {
+    width: 4,
+    height: 4,
+    borderRadius: 2,
+  },
+  autoScrollHairline: {
+    width: 1,
+    height: 16,
+    marginHorizontal: 1,
+    flexShrink: 0,
+    zIndex: 1,
   },
   autoScrollCloseBtn: {
-    width: 36,
-    height: 36,
+    width: 34,
+    height: 38,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
+    zIndex: 1,
   },
 
   // Frosted Toast Pill
@@ -4094,12 +3942,14 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
 
-  // 4. Flush Frosted Bottom Dock + Scrub Preview
+  // 4. Scheme 1: Floating Rounded Liquid Glass Bottom Dock + Scrub Preview
   bottomDockWrap: {
     position: 'absolute',
     left: 0,
     right: 0,
     bottom: 0,
+    paddingHorizontal: 10,
+    alignItems: 'center',
     zIndex: 30,
   },
   scrubPreviewWrap: {
@@ -4107,7 +3957,7 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
   },
   scrubPreviewCard: {
-    borderRadius: 16,
+    borderRadius: 18,
     borderWidth: 1,
     paddingHorizontal: 14,
     paddingVertical: 8,
@@ -4137,27 +3987,31 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     fontVariant: ['tabular-nums'],
   },
-  bottomChrome: {
-    borderTopWidth: 1,
-    alignItems: 'center',
-    paddingHorizontal: 14,
-    paddingTop: 10,
+  bottomFloatingDock: {
+    position: 'relative',
+    width: '100%',
+    maxWidth: 680,
+    borderRadius: 24,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingTop: 8,
+    paddingBottom: 8,
     overflow: 'hidden',
   },
   bottomChromeInner: {
     width: '100%',
-    maxWidth: 780,
-    gap: 8,
+    gap: 6,
+    zIndex: 1,
   },
   progressRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 4,
   },
   chapterSkipBtn: {
-    minHeight: 44,
+    minHeight: 38,
     minWidth: 44,
-    paddingHorizontal: 10,
+    paddingHorizontal: 7,
     borderRadius: 10,
     flexDirection: 'row',
     alignItems: 'center',
@@ -4174,14 +4028,14 @@ const styles = StyleSheet.create({
     minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
     paddingHorizontal: 2,
   },
   pageReadoutPill: {
-    minHeight: 44,
-    minWidth: 44,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    minHeight: 34,
+    minWidth: 38,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
     borderRadius: 999,
     borderWidth: 1,
     alignItems: 'center',
@@ -4190,14 +4044,14 @@ const styles = StyleSheet.create({
   },
   pageReadoutText: {
     fontSize: 12,
-    lineHeight: 16,
+    lineHeight: 15,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
   scrubTrackHit: {
     flex: 1,
     minWidth: 24,
-    minHeight: 44,
+    minHeight: 38,
     justifyContent: 'center',
   },
   scrubTrackBg: {
@@ -4226,12 +4080,12 @@ const styles = StyleSheet.create({
   dockTab: {
     flex: 1,
     minWidth: 44,
-    minHeight: 48,
-    paddingVertical: 6,
-    borderRadius: 12,
+    minHeight: 46,
+    paddingVertical: 5,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 4,
+    gap: 3,
   },
   dockTabLabel: {
     fontSize: 12,

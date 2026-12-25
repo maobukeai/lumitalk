@@ -5,7 +5,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Animated,
-  Easing,
   Platform,
   Pressable,
   ScrollView,
@@ -20,6 +19,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import Svg, { Path } from 'react-native-svg';
 import { getAppRuntime } from '../../src/bootstrap';
 import {
   buildDramaSearchCatalogUrl,
@@ -29,33 +29,37 @@ import {
   getVideoSourceAccess,
   hasPlayableVideoItems,
   isCuratedChineseAnimationSource,
+  supportsVideoCatalogSortModes,
   type VideoSourceProtocol,
 } from '../../src/application/videoSourceAccess';
 import {
   BOOK_COVER_PALETTE,
   BookIcon,
+  BookRibbonMark,
   CheckIcon,
   ChevronIcon,
   ClockIcon,
-  CompassIcon,
   MicIcon,
   PaperCard,
-  PlusIcon,
   PrimaryButton,
   RefreshIcon,
   ScreenShell,
   SearchIcon,
   SecondaryButton,
+  SettingsIcon,
   SheetModal,
-  SparkIcon,
   useReduceMotion,
   useResponsiveLayout,
 } from '../../src/components';
 import {
-  ComicChapterPreviewList,
+  BookDetailHeroSheetContent,
+  ComicDetailHeroSheetContent,
   ComicPosterCard,
   ComicPosterCover,
+  FollowedComicsSheet,
+  FollowedMediaSheet,
   SourceMarketSheet,
+  StoreChannelOnboardingCard,
   StoreFilterSortBar,
   StoreHeroCarousel,
   StoreHistorySheet,
@@ -73,14 +77,16 @@ import {
 } from '../../src/components/store';
 import {
   DEFAULT_VIDEO_FILTER_STATE,
-  VideoBrowseModes,
   VideoCatalogTools,
   VideoLiveChannelCard,
-  VideoSpotlight,
   type VideoBrowseMode,
   type VideoFilterState,
 } from '../../src/components/store/VideoDiscovery';
-import { SourcePreviewCard, type SourcePreviewContent } from '../../src/components/store/SourcePreviewCard';
+import {
+  formatCompactStoreSourceLabel,
+  isCoralChannelAccent,
+} from '../../src/components/store/storeHeaderLogic';
+import type { SourcePreviewContent } from '../../src/components/store/SourcePreviewCard';
 import {
   ShortDramaPlayerSheet,
   VideoDetailSheet,
@@ -103,8 +109,6 @@ import {
   isRemoteEpubCoverEligibleUrl,
 } from '../../src/infrastructure/bookSource/remoteEpubCoverExtractor';
 import {
-  getComicQuickStartPresets,
-  getCuratedPresetsByMediaKind,
   getSourceCatalogKey,
   getSourceDisplayName,
   isAdultCuratedSource,
@@ -112,6 +116,14 @@ import {
   resolveSourceMediaKind,
   type CuratedSourcePreset,
 } from '../../src/content/curatedBookSources';
+import {
+  getCachedSourceProbe,
+  getSmartOnboardingCandidates,
+  probeOnboardingChannelPresets,
+  rankSmartOnboardingRecommendations,
+  type SmartRecommendChannel,
+  type SourceProbeResult,
+} from '../../src/application/sourceRecommendationEngine';
 import { isMainlandComicProtocol } from '../../src/domain/comicSourceMetadata';
 import {
   loadStoreSourceSelectionPrefs,
@@ -164,10 +176,27 @@ import {
   type ComicWatchRecord,
 } from '../../src/infrastructure/bookSource/comicWatchHistory';
 import {
+  buildFollowedComicEntries,
+  resolveBookItemFromComicRecord,
+  type FollowedComicEntry,
+} from '../../src/application/followedComics';
+import {
+  buildFollowedMediaEntries,
+  resolveVideoItemFromFavorite,
+  type FollowedMediaEntry,
+} from '../../src/application/followedMedia';
+import {
+  loadMediaFavorites,
+  removeMediaFavorite,
+  type MediaFavoriteKind,
+  type MediaFavoriteRecord,
+} from '../../src/infrastructure/video/dramaFavorites';
+import {
   fetchMacCmsCategories,
   isMacCmsCatalogUrl,
   type MacCmsCategory,
   type MacCmsVideo,
+  type VideoCatalogSortMode,
 } from '../../src/infrastructure/video/macCmsClient';
 import { fetchVideoSourceCatalog } from '../../src/infrastructure/video/m3uPlaylistClient';
 import {
@@ -279,14 +308,125 @@ function ensureWebDawnStoreCss(): void {
   transform: scaleX(0.86);
   opacity: 0.65;
 }
+[data-ac2-tab="1"] {
+  transition: transform 0.24s cubic-bezier(0.22, 1.28, 0.36, 1), color 0.2s ease, font-size 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-ac2-tab="1"]:hover {
+  transform: translateY(-1px);
+}
+[data-ac2-island="1"] {
+  transition: transform 0.26s cubic-bezier(0.22, 1.24, 0.36, 1), box-shadow 0.26s ease, border-color 0.24s ease;
+}
+[data-ac2-island="1"]:hover {
+  transform: translateY(-1px);
+}
+[data-ac2-cat="1"] {
+  transition: transform 0.22s cubic-bezier(0.22, 1.25, 0.36, 1), background-color 0.2s ease, color 0.2s ease;
+}
+[data-ac2-cat="1"]:hover {
+  transform: translateY(-0.5px);
+}
+[data-onboard-row="1"] {
+  transition: transform 0.24s cubic-bezier(0.22, 1.24, 0.36, 1), box-shadow 0.24s ease, border-color 0.24s ease;
+}
+[data-onboard-row="1"]:hover {
+  transform: translateY(-2px);
+}
+[data-onboard-cta="1"] {
+  transition: transform 0.2s cubic-bezier(0.22, 1.32, 0.36, 1), box-shadow 0.2s ease, opacity 0.2s ease;
+}
+[data-onboard-cta="1"]:hover {
+  transform: translateY(-1px) scale(1.02);
+}
+[data-onboard-cta="1"]:active {
+  transform: scale(0.95);
+}
+@keyframes onboardCardEnter {
+  0% { opacity: 0; transform: translateY(12px) scale(0.98); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes onboardRowEnter {
+  0% { opacity: 0; transform: translateY(10px) scale(0.985); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+[data-onboard-card-enter="1"] {
+  animation: onboardCardEnter 0.34s cubic-bezier(0.22, 1.18, 0.36, 1) both;
+}
+[data-onboard-row-enter="1"] {
+  animation: onboardRowEnter 0.32s cubic-bezier(0.22, 1.18, 0.36, 1) both;
+}
+@keyframes onboardCtaSheen {
+  0%, 72% { transform: translateX(-140%) skewX(-18deg); opacity: 0; }
+  82% { opacity: 0.42; }
+  100% { transform: translateX(220%) skewX(-18deg); opacity: 0; }
+}
+[data-onboard-shimmer="1"] {
+  position: relative;
+  overflow: hidden;
+}
+[data-onboard-shimmer="1"]::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 44%;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+  animation: onboardCtaSheen 4.2s ease-in-out infinite;
+}
 @media (prefers-reduced-motion: reduce) {
   [data-dawn-dot-breath="1"],
-  [data-dawn-stagger="1"] {
+  [data-dawn-stagger="1"],
+  [data-onboard-card-enter="1"],
+  [data-onboard-row-enter="1"],
+  [data-onboard-shimmer="1"]::after {
     animation: none !important;
+  }
+  [data-ac2-tab="1"],
+  [data-ac2-island="1"],
+  [data-ac2-cat="1"],
+  [data-onboard-row="1"],
+  [data-onboard-cta="1"] {
+    transition: none !important;
   }
 }
 `;
   doc.head.appendChild(styleEl);
+}
+
+function Ac2HeartGlyph({
+  size = 14,
+  color = '#195E47',
+  filled = false,
+}: {
+  size?: number;
+  color?: string;
+  filled?: boolean;
+}) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M12 20.2c-.3 0-.6-.1-.8-.3l-6.6-6.2a4.6 4.6 0 0 1 6.5-6.5l.9.9.9-.9a4.6 4.6 0 0 1 6.5 6.5l-6.6 6.2c-.2.2-.5.3-.8.3Z"
+        fill={filled ? color : 'none'}
+        stroke={color}
+        strokeWidth={2.05}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+
+function Ac2MiniPlayGlyph({ size = 9, color = '#FFFFFF' }: { size?: number; color?: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
+      <Path
+        d="M4.6 3.1a.75.75 0 0 1 1.12-.64l7.15 4.9a.75.75 0 0 1 0 1.24l-7.15 4.9a.75.75 0 0 1-1.12-.64V3.1Z"
+        fill={color}
+      />
+    </Svg>
+  );
 }
 
 function hexToRgba(hex: string, alpha: number): string {
@@ -482,18 +622,9 @@ const Dawn3DBookCover = React.memo(function Dawn3DBookCover({
 
         {/* 燕尾烫金书签丝带 */}
         {showRibbon ? (
-          <View
-            pointerEvents="none"
-            style={[
-              styles.dawnBookRibbon,
-              Platform.OS === 'web'
-                ? ({
-                    backgroundImage: 'linear-gradient(180deg, #F0C77E 0%, #B87B28 100%)',
-                    clipPath: 'polygon(0 0, 100% 0, 100% 100%, 50% 72%, 0 100%)',
-                  } as unknown as ViewStyle)
-                : null,
-            ]}
-          />
+          <View pointerEvents="none" style={styles.dawnBookRibbon}>
+            <BookRibbonMark width={5} height={10} />
+          </View>
         ) : null}
 
         {/* 右上角极简入架圆勾标（严格对齐 2A1：不贴暖橙「记」角标保持书封纯净） */}
@@ -566,12 +697,6 @@ const COMIC_SEARCH_QUICK_TAGS = [
   'Pepper',
 ] as const;
 
-const VIDEO_ONBOARDING_PRESET_IDS = [
-  '360zy-vod',
-  'diyizy-vod',
-  'iptv-cn-public',
-] as const;
-
 const VIDEO_SEARCH_QUICK_TAGS = [
   '电影',
   '科幻',
@@ -579,13 +704,6 @@ const VIDEO_SEARCH_QUICK_TAGS = [
   '动漫',
   '悬疑',
   '央视',
-] as const;
-
-const DRAMA_ONBOARDING_PRESET_IDS = [
-  'guangsu-manju',
-  '360zy-drama',
-  'uku-drama',
-  'ffzy-drama',
 ] as const;
 
 const DRAMA_SEARCH_QUICK_TAGS = [
@@ -606,6 +724,7 @@ interface VideoCatalogCacheEntry {
   nextPage: number | null;
   loadedAt: number;
   unavailableSections?: string[];
+  updatedHint?: string;
 }
 
 interface VideoSearchGroup {
@@ -1059,6 +1178,17 @@ export default function BookstoreScreen(): React.JSX.Element {
   const [sourceMarketMode, setSourceMarketMode] = useState<'discover' | 'switch' | null>(null);
   const [sourceMarketVideoFilter, setSourceMarketVideoFilter] = useState<'video_cn_vod' | 'video_live_tv'>();
   const [addingPresetId, setAddingPresetId] = useState<string | null>(null);
+  const [onboardingBatchProgress, setOnboardingBatchProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+  const [onboardingProbesById, setOnboardingProbesById] = useState<
+    Record<string, SourceProbeResult>
+  >({});
+  const [onboardingProbingChannel, setOnboardingProbingChannel] =
+    useState<SmartRecommendChannel | null>(null);
+  const [onboardingProbeNonce, setOnboardingProbeNonce] = useState(0);
+  const onboardingForceRefreshRef = useRef(false);
   const [filterState, setFilterState] = useState<StoreFilterBarState>(
     DEFAULT_STORE_FILTER_STATE
   );
@@ -1076,6 +1206,10 @@ export default function BookstoreScreen(): React.JSX.Element {
       : initialSourcePrefsRef.current.sourceIdByChannel.drama
   );
   const [videoCategory, setVideoCategory] = useState<{ sourceId: string; id: string } | null>(null);
+  const [videoSortModeState, setVideoSortModeState] = useState<{
+    sourceId: string;
+    mode: VideoCatalogSortMode;
+  } | null>(null);
   const [videoCatalogCache, setVideoCatalogCache] = useState<
     Record<string, VideoCatalogCacheEntry>
   >({});
@@ -1095,10 +1229,19 @@ export default function BookstoreScreen(): React.JSX.Element {
   const [comicWatchHistory, setComicWatchHistory] = useState<ComicWatchRecord[]>(
     () => loadComicWatchHistory()
   );
+  const [mediaFavorites, setMediaFavorites] = useState<MediaFavoriteRecord[]>(
+    () => loadMediaFavorites()
+  );
   const [bookHistoryHiddenMap, setBookHistoryHiddenMap] = useState<
     Record<string, number>
   >(() => loadBookHistoryHiddenMap());
   const [historySheetVisible, setHistorySheetVisible] = useState(false);
+  const [followedComicsSheetVisible, setFollowedComicsSheetVisible] = useState(false);
+  const [followedMediaSheetKind, setFollowedMediaSheetKind] =
+    useState<MediaFavoriteKind | null>(null);
+  const [resumingFollowedMediaKey, setResumingFollowedMediaKey] = useState<string | null>(
+    null
+  );
   const [historySheetInitialFilter, setHistorySheetInitialFilter] =
     useState<StoreHistoryFilter>('all');
   const [resumingHistoryItemId, setResumingHistoryItemId] = useState<string | null>(
@@ -1180,6 +1323,11 @@ export default function BookstoreScreen(): React.JSX.Element {
         const nextComicKey = JSON.stringify(nextComic);
         setComicWatchHistory((prev) =>
           JSON.stringify(prev) === nextComicKey ? prev : nextComic
+        );
+        const nextMediaFavs = loadMediaFavorites();
+        const nextMediaFavsKey = JSON.stringify(nextMediaFavs);
+        setMediaFavorites((prev) =>
+          JSON.stringify(prev) === nextMediaFavsKey ? prev : nextMediaFavs
         );
         const nextHidden = loadBookHistoryHiddenMap();
         const nextHiddenKey = JSON.stringify(nextHidden);
@@ -1304,8 +1452,6 @@ export default function BookstoreScreen(): React.JSX.Element {
     firstPage: Promise<ComicChapterPreviewResult> | null;
   } | null>(null);
   const comicPreviewPagePending = useRef(false);
-  const [detailDescExpanded, setDetailDescExpanded] = useState<boolean>(false);
-  const [detailTechExpanded, setDetailTechExpanded] = useState<boolean>(false);
   const [addingToShelf, setAddingToShelf] = useState<boolean>(false);
   const [startingDialogue, setStartingDialogue] = useState<boolean>(false);
   const [usingPersonalNote, setUsingPersonalNote] = useState<boolean>(false);
@@ -1320,8 +1466,6 @@ export default function BookstoreScreen(): React.JSX.Element {
   const [detailReadyBookId, setDetailReadyBookId] = useState<string | null>(
     null
   );
-  const shelfAddedCheckScale = useRef(new Animated.Value(1)).current;
-  const surfaceDepthAnim = useRef(new Animated.Value(0)).current;
   const channelTabNodeRefs = useRef<Partial<Record<StoreTabChannel, unknown>>>({});
   const [channelTabWidths, setChannelTabWidths] = useState<
     Partial<Record<StoreTabChannel, number>>
@@ -1332,8 +1476,11 @@ export default function BookstoreScreen(): React.JSX.Element {
   } | null>(null);
   const [channelThumbAnimate, setChannelThumbAnimate] = useState(false);
   const channelThumbX = useRef(new Animated.Value(0)).current;
-  const channelThumbWidth = useRef(new Animated.Value(0)).current;
   const channelThumbInitializedRef = useRef(false);
+  const islandPopAnim = useRef(new Animated.Value(1)).current;
+  const categoryPanelAnim = useRef(new Animated.Value(0)).current;
+  const channelFadeAnim = useRef(new Animated.Value(1)).current;
+  const ac2TabGap = isNarrowTopBar ? 11 : isWide ? 18 : 14;
 
   const measureWebChannelThumb = useCallback((channel: StoreTabChannel) => {
     if (Platform.OS !== 'web') return;
@@ -1395,25 +1542,28 @@ export default function BookstoreScreen(): React.JSX.Element {
     if (targetIdx < 0) return null;
     const targetW = channelTabWidths[activeChannel];
     if (!targetW || targetW <= 0) return null;
-    let x = 3; // channelSegmentTrack padding
+    let x = 2;
     for (let i = 0; i < targetIdx; i += 1) {
       const w = channelTabWidths[order[i]!];
       if (!w || w <= 0) return null;
-      x += w + 2; // channelSegmentTrack gap
+      x += w + ac2TabGap;
     }
     return { x, width: targetW };
-  }, [activeChannel, channelTabWidths, webChannelThumbRect]);
+  }, [activeChannel, channelTabWidths, webChannelThumbRect, ac2TabGap]);
 
   const hasChannelThumbRect = Boolean(
     activeChannelTabRect && activeChannelTabRect.width > 0
   );
+  const AC2_INDICATOR_WIDTH = 18;
+  const activeChannelIndicatorX = activeChannelTabRect
+    ? activeChannelTabRect.x + Math.max(0, (activeChannelTabRect.width - AC2_INDICATOR_WIDTH) / 2)
+    : 0;
 
   useEffect(() => {
     if (!activeChannelTabRect || activeChannelTabRect.width <= 0) return undefined;
     if (!channelThumbInitializedRef.current) {
       channelThumbInitializedRef.current = true;
-      channelThumbX.setValue(activeChannelTabRect.x);
-      channelThumbWidth.setValue(activeChannelTabRect.width);
+      channelThumbX.setValue(activeChannelIndicatorX);
       if (Platform.OS === 'web') {
         const raf = requestAnimationFrame(() => setChannelThumbAnimate(true));
         return () => cancelAnimationFrame(raf);
@@ -1422,53 +1572,81 @@ export default function BookstoreScreen(): React.JSX.Element {
     }
     if (Platform.OS === 'web') return undefined;
     if (reduceMotion) {
-      channelThumbX.setValue(activeChannelTabRect.x);
-      channelThumbWidth.setValue(activeChannelTabRect.width);
+      channelThumbX.setValue(activeChannelIndicatorX);
       return undefined;
     }
+    const anim = Animated.spring(channelThumbX, {
+      toValue: activeChannelIndicatorX,
+      tension: 250,
+      friction: 22,
+      useNativeDriver: true,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [activeChannelTabRect, activeChannelIndicatorX, reduceMotion, channelThumbX]);
+
+  // 切换频道时：灵动岛轻弹 + 内容区柔和上浮淡入
+  const prevChannelRef = useRef<StoreTabChannel>(activeChannel);
+  useEffect(() => {
+    if (prevChannelRef.current === activeChannel) return;
+    prevChannelRef.current = activeChannel;
+    if (reduceMotion) {
+      islandPopAnim.setValue(1);
+      channelFadeAnim.setValue(1);
+      return;
+    }
+    const useNative = Platform.OS !== 'web';
+    islandPopAnim.setValue(0.94);
+    channelFadeAnim.setValue(0.76);
     const anim = Animated.parallel([
-      Animated.spring(channelThumbX, {
-        toValue: activeChannelTabRect.x,
+      Animated.sequence([
+        Animated.spring(islandPopAnim, {
+          toValue: 1.03,
+          tension: 320,
+          friction: 13,
+          useNativeDriver: useNative,
+        }),
+        Animated.spring(islandPopAnim, {
+          toValue: 1,
+          tension: 240,
+          friction: 16,
+          useNativeDriver: useNative,
+        }),
+      ]),
+      Animated.spring(channelFadeAnim, {
+        toValue: 1,
         tension: 220,
-        friction: 24,
-        useNativeDriver: false,
-      }),
-      Animated.spring(channelThumbWidth, {
-        toValue: activeChannelTabRect.width,
-        tension: 220,
-        friction: 24,
-        useNativeDriver: false,
+        friction: 22,
+        useNativeDriver: useNative,
       }),
     ]);
     anim.start();
     return () => anim.stop();
-  }, [activeChannelTabRect, reduceMotion, channelThumbX, channelThumbWidth]);
-
-  const isAnySheetOpen =
-    searchOpen ||
-    selectedBook !== null ||
-    selectedVideo !== null ||
-    onlineComicSession !== null ||
-    sourceMarketMode !== null;
+  }, [activeChannel, reduceMotion, islandPopAnim, channelFadeAnim]);
 
   useEffect(() => {
-    ensureWebDawnStoreCss();
-  }, []);
-
-  useEffect(() => {
-    if (reduceMotion) {
-      surfaceDepthAnim.setValue(isAnySheetOpen ? 1 : 0);
+    if (!categoryPanelExpanded) {
+      categoryPanelAnim.setValue(0);
       return;
     }
-    const anim = Animated.timing(surfaceDepthAnim, {
-      toValue: isAnySheetOpen ? 1 : 0,
-      duration: 380,
-      easing: Easing.out(Easing.cubic),
+    if (reduceMotion) {
+      categoryPanelAnim.setValue(1);
+      return;
+    }
+    categoryPanelAnim.setValue(0);
+    const anim = Animated.spring(categoryPanelAnim, {
+      toValue: 1,
+      tension: 240,
+      friction: 22,
       useNativeDriver: Platform.OS !== 'web',
     });
     anim.start();
     return () => anim.stop();
-  }, [isAnySheetOpen, reduceMotion, surfaceDepthAnim]);
+  }, [categoryPanelExpanded, reduceMotion, categoryPanelAnim]);
+
+  useEffect(() => {
+    ensureWebDawnStoreCss();
+  }, []);
 
   const autoLoadedKeysRef = useRef<Set<string>>(new Set());
   const privateBookCoverDataUrisRef = useRef(privateBookCoverDataUris);
@@ -1482,22 +1660,6 @@ export default function BookstoreScreen(): React.JSX.Element {
   const remoteEpubCoverUrisRef = useRef(remoteEpubCoverUris);
   remoteEpubCoverUrisRef.current = remoteEpubCoverUris;
   const remoteEpubCoverAttemptedRef = useRef<Set<string>>(new Set());
-  // 入架成功时的勾标回弹微动效（严格遵循系统减少动态效果偏好）
-  useEffect(() => {
-    if (!detailReadyBookId || reduceMotion) {
-      shelfAddedCheckScale.setValue(1);
-      return;
-    }
-    shelfAddedCheckScale.setValue(0.55);
-    const anim = Animated.spring(shelfAddedCheckScale, {
-      toValue: 1,
-      friction: 5,
-      tension: 210,
-      useNativeDriver: true,
-    });
-    anim.start();
-    return () => anim.stop();
-  }, [detailReadyBookId, reduceMotion, shelfAddedCheckScale]);
 
   useEffect(() => {
     if (!initialized && !loading) {
@@ -1752,13 +1914,22 @@ export default function BookstoreScreen(): React.JSX.Element {
     }
     return bySource;
   }, [isStreamVideoChannel, isDramaChannel, sourceMarketMode, videoCatalogCache, activeStreamChannelSources]);
+  const activeVideoCatalogUrl = resolvedActiveVideoSource?.catalogUrl ?? null;
+  const activeVideoSupportsSortModes = Boolean(
+    isDramaChannel && supportsVideoCatalogSortModes(activeVideoCatalogUrl)
+  );
+  const activeVideoSortMode: VideoCatalogSortMode =
+    activeVideoSupportsSortModes && videoSortModeState?.sourceId === activeVideoSourceId
+      ? videoSortModeState.mode
+      : 'hot';
   const activeVideoCacheKey = activeVideoSourceId
-    ? `${activeVideoSourceId}::${videoCategoryId ?? ''}`
+    ? activeVideoSortMode === 'hot'
+      ? `${activeVideoSourceId}::${videoCategoryId ?? ''}`
+      : `${activeVideoSourceId}::${videoCategoryId ?? ''}::${activeVideoSortMode}`
     : '';
   const activeVideoData = activeVideoCacheKey
     ? (videoCatalogCache[activeVideoCacheKey] ?? null)
     : null;
-  const activeVideoCatalogUrl = resolvedActiveVideoSource?.catalogUrl ?? null;
   const activeVideoIsAdult = resolvedActiveVideoSource?.adult;
   const activeVideoIsChineseAnimation = Boolean(
     resolvedActiveVideoSource && isCuratedChineseAnimationSource(resolvedActiveVideoSource)
@@ -1825,6 +1996,7 @@ export default function BookstoreScreen(): React.JSX.Element {
               nextPage: snapshot.nextPage,
               loadedAt: snapshot.loadedAt,
               unavailableSections: snapshot.unavailableSections,
+              updatedHint: snapshot.updatedHint,
             },
           };
         });
@@ -1852,6 +2024,7 @@ export default function BookstoreScreen(): React.JSX.Element {
       catalogUrl: activeVideoCatalogUrl,
       page: 1,
       categoryId: videoCategoryId ?? undefined,
+      sortMode: activeVideoSupportsSortModes ? activeVideoSortMode : undefined,
       adultSource: activeVideoIsAdult,
       skipCategoryHydrate: true,
       signal: controller.signal,
@@ -1878,6 +2051,7 @@ export default function BookstoreScreen(): React.JSX.Element {
             nextPage: res.nextPage,
             loadedAt,
             unavailableSections: res.unavailableSections,
+            updatedHint: res.updatedHint,
           };
           next[activeVideoCacheKey] = entry;
           saveVideoCatalogSnapshot({ cacheKey: activeVideoCacheKey, ...entry });
@@ -1936,6 +2110,8 @@ export default function BookstoreScreen(): React.JSX.Element {
     activeVideoSourceId,
     videoBrowseMode,
     videoCategoryId,
+    activeVideoSortMode,
+    activeVideoSupportsSortModes,
     videoRefreshSeq,
   ]);
 
@@ -2374,6 +2550,37 @@ export default function BookstoreScreen(): React.JSX.Element {
     return set;
   }, [comicWatchHistory, activeSourceId]);
 
+  const followedComicEntries = useMemo<FollowedComicEntry[]>(
+    () =>
+      buildFollowedComicEntries({
+        records: comicWatchHistory,
+        sources: comicChannelSources,
+      }),
+    [comicWatchHistory, comicChannelSources]
+  );
+
+  const followedDramaEntries = useMemo<FollowedMediaEntry[]>(
+    () =>
+      buildFollowedMediaEntries({
+        favorites: mediaFavorites,
+        watchRecords: videoWatchHistory,
+        sources: dramaChannelSources,
+        kind: 'drama',
+      }),
+    [mediaFavorites, videoWatchHistory, dramaChannelSources]
+  );
+
+  const followedVideoEntries = useMemo<FollowedMediaEntry[]>(
+    () =>
+      buildFollowedMediaEntries({
+        favorites: mediaFavorites,
+        watchRecords: videoWatchHistory,
+        sources: videoChannelSources,
+        kind: 'video',
+      }),
+    [mediaFavorites, videoWatchHistory, videoChannelSources]
+  );
+
   // 当前源已入架目录书 ID 集合（在线漫画同时合并 0ms 追漫状态，供筛选器与角标共用）
   const importedCatalogIdSet = useMemo<Set<string>>(() => {
     if (!activeCatalog || !activeSourceId) return new Set<string>();
@@ -2622,10 +2829,12 @@ export default function BookstoreScreen(): React.JSX.Element {
     [unifiedHistoryItems, activeChannel]
   );
 
-  const rawVideoItems = useMemo<MacCmsVideo[]>(
-    () => activeVideoData?.items ?? [],
-    [activeVideoData]
-  );
+  const rawVideoItems = useMemo<MacCmsVideo[]>(() => {
+    const list = activeVideoData?.items ?? [];
+    // 过滤站方返回但无任何播放地址的空壳条目（如光速漫剧首页 `vod_play_url: "$$$"` 的条目）
+    const playable = list.filter((v) => v.lines.some((line) => line.episodes.length > 0));
+    return playable.length > 0 ? playable : list;
+  }, [activeVideoData]);
 
   // 普通片源/短剧源仅从普通条目中挑选推荐位。
   const safeDiscoveryVideoItems = useMemo<MacCmsVideo[]>(() => {
@@ -2660,17 +2869,6 @@ export default function BookstoreScreen(): React.JSX.Element {
     activeVideoData,
     resolvedActiveVideoSource,
   ]);
-
-  const videoSpotlight = useMemo(() => {
-    if (!isStreamVideoChannel || videoBrowseMode !== 'vod' || videoCategoryId !== null) return null;
-    const candidates = safeDiscoveryVideoItems.slice(0, STORE_RENDER_BATCH_SIZE);
-    const playableWithPoster = (video: MacCmsVideo) => Boolean(
-      !video.isLive && video.posterUrl && video.lines.some((line) => line.episodes.length > 0)
-    );
-    return candidates.find((video) => playableWithPoster(video) && video.description) ??
-      candidates.find(playableWithPoster) ??
-      null;
-  }, [isStreamVideoChannel, videoBrowseMode, videoCategoryId, safeDiscoveryVideoItems]);
 
   const availableVideoYears = useMemo<string[]>(() => {
     if (!isStreamVideoChannel) return [];
@@ -3941,6 +4139,7 @@ export default function BookstoreScreen(): React.JSX.Element {
             items: page.items,
             categories: page.categories ?? [],
             unavailableSections: page.unavailableSections,
+            updatedHint: page.updatedHint,
             page: page.page,
             nextPage: page.nextPage,
             loadedAt: Date.now(),
@@ -4099,6 +4298,25 @@ export default function BookstoreScreen(): React.JSX.Element {
     }
   };
 
+  const handleOnboardingEnableAllPresets = async (
+    presets: readonly CuratedSourcePreset[]
+  ) => {
+    if (onboardingBatchProgress || addingPresetId || presets.length === 0) return;
+    setOnboardingBatchProgress({ done: 0, total: presets.length });
+    try {
+      await handleBatchAddCuratedPresets(presets, (done, total) => {
+        setOnboardingBatchProgress({ done, total });
+      });
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : '一键全开失败，请稍后重试。',
+        'error'
+      );
+    } finally {
+      setOnboardingBatchProgress(null);
+    }
+  };
+
   const lastSyncedVideoProgressKeyRef = useRef<string>('');
 
   const handleSaveVideoWatchProgress = useCallback(
@@ -4187,12 +4405,53 @@ export default function BookstoreScreen(): React.JSX.Element {
       setComicWatchHistory(loadComicWatchHistory());
       showToast(
         updated.followed
-          ? `已追漫《${book.title}》`
+          ? `已追漫《${book.title}》，已加入「我的追漫」与底部「书架」`
           : `已取消追漫《${book.title}》`,
         'info'
       );
     },
     [activeSourceId, bookSourceCatalogs, resolveCoverUri, showToast]
+  );
+
+  const handleOpenFollowedComicEntry = useCallback(
+    (entry: FollowedComicEntry) => {
+      const record = entry.record;
+      const comicSrc = bookSources.find(
+        (s) => s.id === record.sourceId && s.enabled !== false
+      );
+      if (!comicSrc) {
+        showToast('该漫画所属漫源已移除或停用，请重新启用后再续看。', 'warning');
+        return;
+      }
+      const catalog = bookSourceCatalogs[record.sourceId]?.catalog ?? null;
+      const matchedBook = resolveBookItemFromComicRecord(record, catalog);
+      setFollowedComicsSheetVisible(false);
+      openOnlineComicReader(matchedBook, record.sourceId, {
+        chapterIndex: record.chapterIndex,
+        chapterId: record.chapterId || undefined,
+        pageIndex: record.pageIndex,
+      });
+    },
+    [bookSources, bookSourceCatalogs, openOnlineComicReader, showToast]
+  );
+
+  const handleUnfollowComicEntry = useCallback(
+    (entry: FollowedComicEntry) => {
+      const rec = entry.record;
+      toggleComicFollow({
+        sourceId: rec.sourceId,
+        bookId: rec.bookId,
+        title: rec.title,
+        author: rec.author,
+        coverUrl: rec.coverUrl,
+        protocol: rec.protocol,
+        comicReadingHint: rec.comicReadingHint,
+        downloadUrl: rec.downloadUrl,
+      });
+      setComicWatchHistory(loadComicWatchHistory());
+      showToast(`已取消追漫《${rec.title}》`, 'info');
+    },
+    [showToast]
   );
 
   const handleSaveOnlineComicProgress = useCallback(
@@ -4238,6 +4497,90 @@ export default function BookstoreScreen(): React.JSX.Element {
     setHistorySheetInitialFilter(filter);
     setHistorySheetVisible(true);
   }, []);
+
+  const handleOpenFollowedMediaEntry = useCallback(
+    async (entry: FollowedMediaEntry) => {
+      const isDramaItem = entry.kind === 'drama';
+      const src = (isDramaItem ? dramaChannelSources : videoChannelSources).find(
+        (s) => s.id === entry.record.sourceId && s.enabled !== false
+      );
+      if (!src) {
+        showToast(
+          isDramaItem
+            ? '该短剧所属剧源已移除或停用，请重新启用后再续看。'
+            : '该影片所属片源已移除或停用，请重新启用后再续看。',
+          'warning'
+        );
+        return;
+      }
+      const cachedVideos: MacCmsVideo[] = [];
+      for (const [cacheKey, cacheEntry] of Object.entries(videoCatalogCache)) {
+        if (cacheKey.startsWith(`${src.id}::`)) {
+          cachedVideos.push(...cacheEntry.items);
+        }
+      }
+      const resolved = resolveVideoItemFromFavorite(entry.record, cachedVideos);
+      if (resolved) {
+        setFollowedMediaSheetKind(null);
+        openVideoDetail(resolved, src.id);
+        return;
+      }
+      if (videoResumeRequest.current) return;
+      const controller = new AbortController();
+      videoResumeRequest.current = controller;
+      setResumingFollowedMediaKey(entry.key);
+      try {
+        const res = await fetchVideoSourceCatalog({
+          catalogUrl: isDramaItem
+            ? buildDramaSearchCatalogUrl(src.catalogUrl)
+            : src.catalogUrl,
+          page: 1,
+          query: entry.record.title,
+          adultSource: src.adult,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        const hit =
+          res.items.find((video) => video.id === entry.record.videoId) ??
+          res.items.find((video) => video.title === entry.record.title);
+        if (hit) {
+          setFollowedMediaSheetKind(null);
+          openVideoDetail(hit, src.id);
+          return;
+        }
+        showToast(
+          isDramaItem
+            ? '未能从剧源重新定位该短剧，请在片单中重新选择。'
+            : '未能从片源重新定位该影片，请在片单中重新选择。',
+          'warning'
+        );
+      } catch {
+        if (!controller.signal.aborted) {
+          showToast('片源连接失败，请稍后重试。', 'error');
+        }
+      } finally {
+        if (videoResumeRequest.current === controller) {
+          videoResumeRequest.current = null;
+          setResumingFollowedMediaKey(null);
+        }
+      }
+    },
+    [dramaChannelSources, videoChannelSources, videoCatalogCache, openVideoDetail, showToast]
+  );
+
+  const handleRemoveFollowedMediaEntry = useCallback(
+    (entry: FollowedMediaEntry) => {
+      removeMediaFavorite(entry.record.sourceId, entry.record.videoId);
+      setMediaFavorites(loadMediaFavorites());
+      showToast(
+        entry.kind === 'drama'
+          ? `已取消追剧《${entry.record.title}》`
+          : `已取消收藏《${entry.record.title}》`,
+        'info'
+      );
+    },
+    [showToast]
+  );
 
   const resumeVideoRecord = useCallback(
     async (
@@ -4471,6 +4814,7 @@ export default function BookstoreScreen(): React.JSX.Element {
         catalogUrl: resolvedActiveVideoSource.catalogUrl,
         page: nextPageNum,
         categoryId: videoCategoryId ?? undefined,
+        sortMode: activeVideoSupportsSortModes ? activeVideoSortMode : undefined,
         adultSource: resolvedActiveVideoSource.adult,
         signal: controller.signal,
       });
@@ -4507,6 +4851,7 @@ export default function BookstoreScreen(): React.JSX.Element {
             page: res.page,
             nextPage: res.nextPage,
             loadedAt: Date.now(),
+            updatedHint: res.updatedHint ?? existing.updatedHint,
           },
         };
       });
@@ -4538,31 +4883,121 @@ export default function BookstoreScreen(): React.JSX.Element {
     });
   }, [reduceMotion]);
 
-  const comicOnboardingPresets = useMemo(getComicQuickStartPresets, []);
+  const activeOnboardingChannel: SmartRecommendChannel | null =
+    isStreamVideoChannel && activeStreamChannelSources.length === 0
+      ? isDramaChannel
+        ? 'drama'
+        : 'video'
+      : isComicChannel && comicChannelSources.length === 0
+        ? 'comic'
+        : null;
 
-  const videoOnboardingPresets = useMemo<CuratedSourcePreset[]>(() => {
-    const available = getCuratedPresetsByMediaKind('video');
-    const result: CuratedSourcePreset[] = [];
-    for (const presetId of VIDEO_ONBOARDING_PRESET_IDS) {
-      const found = available.find(
-        (p) => p.id === presetId && p.adapterStatus === 'ready' && !p.adult
-      );
-      if (found) result.push(found);
-    }
-    return result;
-  }, []);
+  const onboardingCandidates = useMemo<CuratedSourcePreset[]>(
+    () => (activeOnboardingChannel ? getSmartOnboardingCandidates(activeOnboardingChannel) : []),
+    [activeOnboardingChannel]
+  );
 
-  const dramaOnboardingPresets = useMemo<CuratedSourcePreset[]>(() => {
-    const available = getCuratedPresetsByMediaKind('drama');
-    const result: CuratedSourcePreset[] = [];
-    for (const presetId of DRAMA_ONBOARDING_PRESET_IDS) {
-      const found = available.find(
-        (p) => p.id === presetId && p.adapterStatus === 'ready' && !p.adult
-      );
-      if (found) result.push(found);
+  useEffect(() => {
+    if (!activeOnboardingChannel || onboardingCandidates.length === 0) {
+      setOnboardingProbingChannel(null);
+      return undefined;
     }
-    return result;
-  }, []);
+
+    const forceRefresh = onboardingForceRefreshRef.current;
+    onboardingForceRefreshRef.current = false;
+
+    if (!forceRefresh) {
+      const cachedMap: Record<string, SourceProbeResult> = {};
+      let allCached = true;
+      for (const candidate of onboardingCandidates) {
+        const hit = getCachedSourceProbe(candidate.id);
+        if (hit) {
+          cachedMap[candidate.id] = hit;
+        } else {
+          allCached = false;
+        }
+      }
+      if (Object.keys(cachedMap).length > 0) {
+        setOnboardingProbesById((prev) => ({ ...prev, ...cachedMap }));
+      }
+      if (allCached) {
+        setOnboardingProbingChannel(null);
+        return undefined;
+      }
+    } else {
+      const candidateIds = new Set(onboardingCandidates.map((c) => c.id));
+      setOnboardingProbesById((prev) => {
+        const next: Record<string, SourceProbeResult> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (!candidateIds.has(k)) next[k] = v;
+        }
+        return next;
+      });
+    }
+
+    const controller = new AbortController();
+    setOnboardingProbingChannel(activeOnboardingChannel);
+
+    void probeOnboardingChannelPresets(activeOnboardingChannel, onboardingCandidates, {
+      signal: controller.signal,
+      forceRefresh,
+      onUpdate: (partial) => {
+        if (controller.signal.aborted) return;
+        setOnboardingProbesById((prev) => ({ ...prev, ...partial }));
+      },
+    }).finally(() => {
+      if (!controller.signal.aborted) {
+        setOnboardingProbingChannel((curr) =>
+          curr === activeOnboardingChannel ? null : curr
+        );
+      }
+    });
+
+    return () => {
+      controller.abort();
+    };
+  }, [activeOnboardingChannel, onboardingCandidates, onboardingProbeNonce]);
+
+  const handleReprobeOnboardingChannel = useCallback(() => {
+    if (!activeOnboardingChannel || onboardingProbingChannel === activeOnboardingChannel) return;
+    onboardingForceRefreshRef.current = true;
+    setOnboardingProbeNonce((n) => n + 1);
+  }, [activeOnboardingChannel, onboardingProbingChannel]);
+
+  const isOnboardingProbing = Boolean(
+    activeOnboardingChannel && onboardingProbingChannel === activeOnboardingChannel
+  );
+
+  const onboardingProbedCount = useMemo(
+    () =>
+      onboardingCandidates.reduce(
+        (acc, item) => (onboardingProbesById[item.id] ? acc + 1 : acc),
+        0
+      ),
+    [onboardingCandidates, onboardingProbesById]
+  );
+
+  const onboardingOnlineCount = useMemo(
+    () =>
+      onboardingCandidates.reduce(
+        (acc, item) => (onboardingProbesById[item.id]?.status === 'online' ? acc + 1 : acc),
+        0
+      ),
+    [onboardingCandidates, onboardingProbesById]
+  );
+
+  const rankedOnboardingItems = useMemo(
+    () =>
+      activeOnboardingChannel
+        ? rankSmartOnboardingRecommendations(
+            activeOnboardingChannel,
+            onboardingCandidates,
+            onboardingProbesById,
+            { limit: 3, probing: isOnboardingProbing }
+          )
+        : [],
+    [activeOnboardingChannel, onboardingCandidates, onboardingProbesById, isOnboardingProbing]
+  );
 
   const quickLinkItems = useMemo<StoreQuickLinkItem[]>(() => {
     if (isComicChannel) {
@@ -5080,8 +5515,6 @@ export default function BookstoreScreen(): React.JSX.Element {
       sourceIdOverride ?? bookOriginSourceMap.get(book.id)?.sourceId ?? activeSourceId;
     setSelectedBook(book);
     setSelectedBookSourceId(resolvedSid);
-    setDetailDescExpanded(false);
-    setDetailTechExpanded(false);
     setDetailError(null);
     setDetailReadyBookId(null);
     setUpgradeFeedback(null);
@@ -5868,31 +6301,46 @@ export default function BookstoreScreen(): React.JSX.Element {
     ? resolveDimensionCoverColor(leadBook.dimension, leadBook.coverColor)
     : INK_GREEN;
   const leadAuraRgba = hexToRgba(leadCoverColor, 0.12);
-  const surfaceDepthScale = surfaceDepthAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [1, 0.955],
-  });
-  const surfaceDepthY = surfaceDepthAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0, 8],
-  });
 
-  const darkSourceControls = isComicChannel;
   const sourceNoun = isDramaChannel ? '剧源' : isVideoChannel ? '片源' : isComicChannel ? '漫源' : '书源';
   const currentSource = isStreamVideoChannel ? resolvedActiveVideoSource : resolvedActiveSource;
   const showVideoTools = isVideoChannel && Boolean(resolvedActiveVideoSource);
-  const compactVideoTools = showVideoTools && compactVideo;
   const videoSearchLabel = isDramaChannel ? '搜索短剧' : videoBrowseMode === 'live' ? '搜索频道' : '搜索影视';
   const currentSourceIsAdult = isStreamVideoChannel
     ? resolvedActiveVideoSource?.adult
     : currentSource && isAdultCuratedSource(currentSource);
-  const sourceDisplayName = compactVideoTools && videoBrowseMode === 'live'
-    ? currentSource?.name.replace(/^IPTV-org\s+(?=\S)/i, '')
-    : currentSource?.name;
-  const sourceQualityLabel = isStreamVideoChannel && resolvedActiveVideoSource?.videoQuality
-    ? resolvedActiveVideoSource.videoQuality === 'premium' ? '优质' : '高清'
-    : undefined;
-  const showSourceQuality = sourceQualityLabel && width >= 350 && !(currentSourceIsAdult && isCompact);
+  const isChannelCoral = isCoralChannelAccent(activeChannel);
+  const channelAccentColor = isChannelCoral
+    ? isObsidianTheme
+      ? '#FF8C66'
+      : '#E0532C'
+    : activePalette.pine;
+  const channelAccentSoft = isChannelCoral
+    ? isObsidianTheme
+      ? 'rgba(255, 107, 61, 0.20)'
+      : 'rgba(255, 107, 61, 0.12)'
+    : activePalette.pineSoft;
+  const channelAccentGlow = isChannelCoral
+    ? 'rgba(255, 107, 61, 0.42)'
+    : isObsidianTheme
+      ? 'rgba(76, 224, 168, 0.45)'
+      : 'rgba(25, 94, 71, 0.34)';
+  const compactSourceLabel = formatCompactStoreSourceLabel({
+    sourceName: currentSource?.name,
+    channel: activeChannel,
+    isAllSources: isBookAllSourcesActive,
+    maxLength: isWide ? 10 : isNarrowTopBar ? 6 : 8,
+  });
+  const activeChannelFollowCount = isComicChannel
+    ? followedComicEntries.length
+    : isVideoChannel
+      ? followedVideoEntries.length
+      : isDramaChannel
+        ? followedDramaEntries.length
+        : 0;
+  const canOpenChannelSearch = isStreamVideoChannel
+    ? Boolean(resolvedActiveVideoSource)
+    : Boolean(activeCatalog) || activeChannelSources.length > 0;
   const canRevealMoreVideos = renderedLibraryCount < filteredVideoItems.length;
   const canRevealMoreComics = renderedLibraryCount < activeVisibleTotalCount;
   const comicPageLoadError = !canRevealMoreComics ? activeCatalogStatus?.error : null;
@@ -5909,8 +6357,8 @@ export default function BookstoreScreen(): React.JSX.Element {
     Platform.OS === 'web'
       ? ({
           boxShadow: isObsidianTheme
-            ? `0 6px 18px rgba(0, 0, 0, 0.32), inset 0 1px 0 ${activePalette.specularRim}`
-            : `0 2px 8px rgba(24, 38, 32, 0.045), inset 0 1px 0 ${activePalette.specularRim}`,
+            ? `0 6px 18px rgba(0, 0, 0, 0.34), inset 0 1px 0 ${activePalette.specularRim}`
+            : `0 4px 14px rgba(24, 38, 32, 0.06), inset 0 1px 0 ${activePalette.specularRim}`,
         } as unknown as ViewStyle)
       : null;
   const solidAccentText = isObsidianTheme ? '#081611' : '#FFFFFF';
@@ -5918,31 +6366,26 @@ export default function BookstoreScreen(): React.JSX.Element {
     Platform.OS === 'web'
       ? ({ dataSet: { cardLift: '1' } } as Record<string, unknown>)
       : {};
-  const webLiquidPillAttr =
+  const webAc2TabAttr =
     Platform.OS === 'web'
-      ? ({ dataSet: { liquidPill: '1' } } as Record<string, unknown>)
+      ? ({ dataSet: { ac2Tab: '1' } } as Record<string, unknown>)
       : {};
-  const channelActiveThumbStyle: ViewStyle = isObsidianTheme
-    ? activeChannel === 'book'
-      ? {
-          backgroundColor: activePalette.pine,
-          ...(Platform.OS === 'web'
-            ? ({ boxShadow: '0 4px 16px rgba(76, 224, 168, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.42)' } as unknown as ViewStyle)
-            : {}),
-        }
-      : {
-          backgroundColor: 'rgba(255, 255, 255, 0.16)',
-          borderWidth: StyleSheet.hairlineWidth,
-          borderColor: 'rgba(255, 255, 255, 0.28)',
-          ...(Platform.OS === 'web'
-            ? ({ boxShadow: '0 4px 16px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.26)' } as unknown as ViewStyle)
-            : {}),
-        }
-    : activeChannel === 'book'
-      ? styles.channelSegmentBtnBookActive
-      : styles.channelSegmentBtnComicActive;
-  const bookActiveTextColor = isObsidianTheme ? '#081611' : '#FFFFFF';
-  const mediaActiveTextColor = '#FFFFFF';
+  const webAc2IslandAttr =
+    Platform.OS === 'web'
+      ? ({ dataSet: { ac2Island: '1' } } as Record<string, unknown>)
+      : {};
+  const webAc2CatAttr =
+    Platform.OS === 'web'
+      ? ({ dataSet: { ac2Cat: '1' } } as Record<string, unknown>)
+      : {};
+  const channelFadeTranslateY = channelFadeAnim.interpolate({
+    inputRange: [0.76, 1],
+    outputRange: [reduceMotion ? 0 : 6, 0],
+  });
+  const categoryPanelTranslateY = categoryPanelAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [reduceMotion ? 0 : -8, 0],
+  });
   const searchHighlightStyle: TextStyle = isObsidianTheme
     ? {
         backgroundColor: 'rgba(255, 138, 76, 0.24)',
@@ -5995,8 +6438,12 @@ export default function BookstoreScreen(): React.JSX.Element {
           Platform.OS === 'web'
             ? ({
                 backgroundImage: isObsidianTheme
-                  ? 'radial-gradient(ellipse 84% 42% at 50% 6%, rgba(76,224,168,0.13) 0%, transparent 66%), radial-gradient(ellipse 76% 44% at 86% 18%, rgba(255,138,76,0.10) 0%, transparent 68%)'
-                  : `radial-gradient(ellipse 88% 44% at 50% 48%, rgba(255,176,120,0.12) 0%, transparent 68%), radial-gradient(ellipse 94% 50% at 10% 4%, ${leadAuraRgba} 0%, transparent 66%)`,
+                  ? isDramaChannel
+                    ? 'radial-gradient(ellipse 84% 44% at 62% 5%, rgba(255,118,72,0.16) 0%, transparent 66%), radial-gradient(ellipse 72% 40% at 14% 18%, rgba(255,168,122,0.08) 0%, transparent 68%)'
+                    : 'radial-gradient(ellipse 84% 42% at 50% 6%, rgba(76,224,168,0.13) 0%, transparent 66%), radial-gradient(ellipse 76% 44% at 86% 18%, rgba(255,138,76,0.10) 0%, transparent 68%)'
+                  : isDramaChannel
+                    ? 'radial-gradient(ellipse 88% 44% at 72% 6%, rgba(224,83,44,0.10) 0%, transparent 66%), radial-gradient(ellipse 82% 44% at 18% 20%, rgba(255,180,130,0.12) 0%, transparent 68%)'
+                    : `radial-gradient(ellipse 88% 44% at 50% 48%, rgba(255,176,120,0.12) 0%, transparent 68%), radial-gradient(ellipse 94% 50% at 10% 4%, ${leadAuraRgba} 0%, transparent 66%)`,
                 transition: 'background-image 0.7s ease',
               } as unknown as ViewStyle)
             : null,
@@ -6017,18 +6464,7 @@ export default function BookstoreScreen(): React.JSX.Element {
         />
       ) : null}
 
-      <Animated.View
-        style={[
-          styles.surfaceDepthWrap,
-          {
-            transform: [
-              { scale: surfaceDepthScale },
-              { translateY: surfaceDepthY },
-            ],
-          },
-          isAnySheetOpen && styles.surfaceDepthWrapOpen,
-        ]}
-      >
+      <View style={styles.surfaceDepthWrap}>
         <ScreenShell
           scrollable={false}
           safeEdges={isWide ? ['left', 'right'] : ['top', 'left', 'right']}
@@ -6044,754 +6480,328 @@ export default function BookstoreScreen(): React.JSX.Element {
             onScroll={handleStoreScroll}
             scrollEventThrottle={180}
           >
-          {/* 1. Store 2.0 四频道顶部栏：「图书」｜「漫画」｜「影视」｜「短剧」分段切换 + 数量胶囊 + 管理源/历史/搜索 */}
-          <View style={[styles.topBar, isWide && styles.topBarWide, isNarrowTopBar && styles.topBarCompact]}>
-            <View style={styles.topBarTitleGroup}>
-              <ScrollView
-                horizontal
-                scrollEnabled={isNarrowTopBar}
-                showsHorizontalScrollIndicator={false}
-                bounces={false}
-                style={styles.channelSegmentScroll}
-                contentContainerStyle={styles.channelSegmentScrollContent}
-              >
-              <View
-                style={[
-                  styles.channelSegmentTrack,
-                  {
-                    backgroundColor: isObsidianTheme
-                      ? 'rgba(255, 255, 255, 0.06)'
-                      : 'rgba(25, 40, 34, 0.065)',
-                    borderColor: isObsidianTheme
-                      ? activePalette.hairlineStrong
-                      : activePalette.hairline,
-                  },
-                  Platform.OS === 'web' && isObsidianTheme
-                    ? ({ boxShadow: `inset 0 1px 0 ${activePalette.specularRim}` } as unknown as ViewStyle)
-                    : null,
-                ]}
-                accessibilityRole="tablist"
-              >
-                {hasChannelThumbRect ? (
-                  Platform.OS === 'web' ? (
-                    <View
-                      pointerEvents="none"
-                      testID="store-channel-sliding-thumb"
-                      style={[
-                        styles.channelSegmentThumb,
-                        channelActiveThumbStyle,
-                        {
-                          width: activeChannelTabRect!.width,
-                          transform: [{ translateX: activeChannelTabRect!.x }],
-                        },
-                        channelThumbAnimate && !reduceMotion
-                          ? ({
-                              transition:
-                                'transform 280ms cubic-bezier(0.22, 1, 0.36, 1), width 280ms cubic-bezier(0.22, 1, 0.36, 1), background-color 240ms ease, box-shadow 240ms ease',
-                              willChange: 'transform, width',
-                            } as unknown as ViewStyle)
-                          : null,
-                      ]}
-                    />
-                  ) : (
-                    <Animated.View
-                      pointerEvents="none"
-                      testID="store-channel-sliding-thumb"
-                      style={[
-                        styles.channelSegmentThumb,
-                        channelActiveThumbStyle,
-                        {
-                          width: channelThumbWidth,
-                          transform: [{ translateX: channelThumbX }],
-                        },
-                      ]}
-                    />
-                  )
-                ) : null}
-
-                <Pressable
-                  ref={(node) => {
-                    channelTabNodeRefs.current.book = node;
-                  }}
-                  onLayout={(ev) => handleChannelTabLayout('book', ev)}
-                  onPress={() => handleSwitchChannel('book')}
-                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 34 : 38)}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: activeChannel === 'book' }}
-                  accessibilityLabel="切换到图书频道"
-                  style={({ pressed }) => [
-                    styles.channelSegmentBtn,
-                    isNarrowTopBar && styles.channelSegmentBtnCompact,
-                    !hasChannelThumbRect &&
-                      activeChannel === 'book' &&
-                      channelActiveThumbStyle,
-                    pressed && styles.tactilePressed,
-                  ]}
-                >
-                  <Text
-                    maxFontSizeMultiplier={1.15}
-                    numberOfLines={1}
-                    style={[
-                      styles.channelSegmentText,
-                      isNarrowTopBar && styles.channelSegmentTextCompact,
-                      {
-                        color:
-                          activeChannel === 'book'
-                            ? bookActiveTextColor
-                            : activePalette.muted,
-                      },
-                      activeChannel === 'book' && styles.channelSegmentTextActiveWeight,
-                      WEB_NOWRAP_STYLE,
+          {/* 1. AC-2 极简禅意顶部栏：阶梯大字频道 + 发光滑条 + 单枚四联灵动冰玻岛 */}
+          <View
+            testID="store-ac2-top-bar"
+            style={[styles.ac2TopBar, isWide && styles.ac2TopBarWide]}
+          >
+            <View
+              style={[styles.ac2ChannelTabsRow, { gap: ac2TabGap }]}
+              accessibilityRole="tablist"
+            >
+              {(
+                [
+                  { id: 'book' as const, label: '图书', a11y: '切换到图书频道' },
+                  { id: 'comic' as const, label: '漫画', a11y: '切换到漫画频道' },
+                  { id: 'video' as const, label: '影视', a11y: '切换到影视频道' },
+                  { id: 'drama' as const, label: '短剧', a11y: '切换到短剧频道' },
+                ] as const
+              ).map((tab) => {
+                const selected = activeChannel === tab.id;
+                return (
+                  <Pressable
+                    key={tab.id}
+                    ref={(node) => {
+                      channelTabNodeRefs.current[tab.id] = node;
+                    }}
+                    onLayout={(ev) => handleChannelTabLayout(tab.id, ev)}
+                    onPress={() => handleSwitchChannel(tab.id)}
+                    hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 34 : 38)}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={tab.a11y}
+                    {...webAc2TabAttr}
+                    style={({ pressed }) => [
+                      styles.ac2ChannelTabBtn,
+                      pressed && styles.tactilePressed,
                     ]}
                   >
-                    图书
-                  </Text>
-                  {!isCompactTopBar && bookChannelSources.length > 0 ? (
-                    <View
+                    <Text
+                      maxFontSizeMultiplier={1.15}
+                      numberOfLines={1}
                       style={[
-                        styles.channelCountBadge,
+                        styles.ac2ChannelTabText,
                         {
-                          backgroundColor:
-                            activeChannel === 'book'
-                              ? isObsidianTheme
-                                ? 'rgba(8, 22, 17, 0.18)'
-                                : 'rgba(255, 255, 255, 0.22)'
-                              : isObsidianTheme
-                                ? 'rgba(255, 255, 255, 0.10)'
-                                : 'rgba(25, 40, 34, 0.08)',
+                          fontSize: selected
+                            ? isWide
+                              ? 19
+                              : isNarrowTopBar
+                                ? 16.5
+                                : 17.5
+                            : isWide
+                              ? 14.5
+                              : isNarrowTopBar
+                                ? 13
+                                : 13.5,
+                          fontWeight: selected ? '800' : '600',
+                          color: selected ? activePalette.ink : activePalette.muted,
                         },
+                        WEB_NOWRAP_STYLE,
                       ]}
                     >
-                      <Text
-                        style={[
-                          styles.channelCountBadgeText,
-                          {
-                            color:
-                              activeChannel === 'book'
-                                ? bookActiveTextColor
-                                : activePalette.muted,
-                          },
-                        ]}
-                      >
-                        {bookChannelSources.length}
-                      </Text>
-                    </View>
-                  ) : null}
-                </Pressable>
+                      {tab.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
 
-                <Pressable
-                  ref={(node) => {
-                    channelTabNodeRefs.current.comic = node;
-                  }}
-                  onLayout={(ev) => handleChannelTabLayout('comic', ev)}
-                  onPress={() => handleSwitchChannel('comic')}
-                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 34 : 38)}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: isComicChannel }}
-                  accessibilityLabel="切换到漫画频道"
-                  style={({ pressed }) => [
-                    styles.channelSegmentBtn,
-                    isNarrowTopBar && styles.channelSegmentBtnCompact,
-                    !hasChannelThumbRect &&
-                      isComicChannel &&
-                      channelActiveThumbStyle,
-                    pressed && styles.tactilePressed,
-                  ]}
-                >
-                  <Text
-                    maxFontSizeMultiplier={1.15}
-                    numberOfLines={1}
+              {hasChannelThumbRect ? (
+                Platform.OS === 'web' ? (
+                  <View
+                    pointerEvents="none"
+                    testID="store-channel-sliding-thumb"
                     style={[
-                      styles.channelSegmentText,
-                      isNarrowTopBar && styles.channelSegmentTextCompact,
+                      styles.ac2SlidingIndicator,
                       {
-                        color: isComicChannel
-                          ? mediaActiveTextColor
-                          : activePalette.muted,
-                      },
-                      isComicChannel && styles.channelSegmentTextActiveWeight,
-                      WEB_NOWRAP_STYLE,
+                        width: AC2_INDICATOR_WIDTH,
+                        backgroundColor: channelAccentColor,
+                        transform: [{ translateX: activeChannelIndicatorX }],
+                        boxShadow: `0 2px 10px ${channelAccentGlow}`,
+                      } as unknown as ViewStyle,
+                      channelThumbAnimate && !reduceMotion
+                        ? ({
+                            transition:
+                              'transform 300ms cubic-bezier(0.22, 1.24, 0.36, 1), background-color 240ms ease, box-shadow 240ms ease',
+                            willChange: 'transform',
+                          } as unknown as ViewStyle)
+                        : null,
                     ]}
-                  >
-                    漫画
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  ref={(node) => {
-                    channelTabNodeRefs.current.video = node;
-                  }}
-                  onLayout={(ev) => handleChannelTabLayout('video', ev)}
-                  onPress={() => handleSwitchChannel('video')}
-                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 34 : 38)}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: isVideoChannel }}
-                  accessibilityLabel="切换到影视频道"
-                  style={({ pressed }) => [
-                    styles.channelSegmentBtn,
-                    isNarrowTopBar && styles.channelSegmentBtnCompact,
-                    !hasChannelThumbRect &&
-                      isVideoChannel &&
-                      channelActiveThumbStyle,
-                    pressed && styles.tactilePressed,
-                  ]}
-                >
-                  <Text
-                    maxFontSizeMultiplier={1.15}
-                    numberOfLines={1}
+                  />
+                ) : (
+                  <Animated.View
+                    pointerEvents="none"
+                    testID="store-channel-sliding-thumb"
                     style={[
-                      styles.channelSegmentText,
-                      isNarrowTopBar && styles.channelSegmentTextCompact,
+                      styles.ac2SlidingIndicator,
                       {
-                        color: isVideoChannel
-                          ? mediaActiveTextColor
-                          : activePalette.muted,
+                        width: AC2_INDICATOR_WIDTH,
+                        backgroundColor: channelAccentColor,
+                        transform: [{ translateX: channelThumbX }],
                       },
-                      isVideoChannel && styles.channelSegmentTextActiveWeight,
-                      WEB_NOWRAP_STYLE,
                     ]}
-                  >
-                    影视
-                  </Text>
-                  {!isCompactTopBar && videoChannelSources.length > 0 ? (
-                    <View
-                      style={[
-                        styles.channelCountBadge,
-                        {
-                          backgroundColor: isVideoChannel
-                            ? 'rgba(255, 255, 255, 0.22)'
-                            : isObsidianTheme
-                              ? 'rgba(255, 255, 255, 0.10)'
-                              : 'rgba(25, 40, 34, 0.08)',
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.channelCountBadgeText,
-                          {
-                            color: isVideoChannel
-                              ? mediaActiveTextColor
-                              : activePalette.muted,
-                          },
-                        ]}
-                      >
-                        {videoChannelSources.length}
-                      </Text>
-                    </View>
-                  ) : null}
-                </Pressable>
-
-                <Pressable
-                  ref={(node) => {
-                    channelTabNodeRefs.current.drama = node;
-                  }}
-                  onLayout={(ev) => handleChannelTabLayout('drama', ev)}
-                  onPress={() => handleSwitchChannel('drama')}
-                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 34 : 38)}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: isDramaChannel }}
-                  accessibilityLabel="切换到短剧频道"
-                  style={({ pressed }) => [
-                    styles.channelSegmentBtn,
-                    isNarrowTopBar && styles.channelSegmentBtnCompact,
-                    !hasChannelThumbRect &&
-                      isDramaChannel &&
-                      channelActiveThumbStyle,
-                    pressed && styles.tactilePressed,
-                  ]}
-                >
-                  <Text
-                    maxFontSizeMultiplier={1.15}
-                    numberOfLines={1}
-                    style={[
-                      styles.channelSegmentText,
-                      isNarrowTopBar && styles.channelSegmentTextCompact,
-                      {
-                        color: isDramaChannel
-                          ? mediaActiveTextColor
-                          : activePalette.muted,
-                      },
-                      isDramaChannel && styles.channelSegmentTextActiveWeight,
-                      WEB_NOWRAP_STYLE,
-                    ]}
-                  >
-                    短剧
-                  </Text>
-                  {!isCompactTopBar && dramaChannelSources.length > 0 ? (
-                    <View
-                      style={[
-                        styles.channelCountBadge,
-                        {
-                          backgroundColor: isDramaChannel
-                            ? 'rgba(255, 255, 255, 0.22)'
-                            : isObsidianTheme
-                              ? 'rgba(255, 255, 255, 0.10)'
-                              : 'rgba(25, 40, 34, 0.08)',
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.channelCountBadgeText,
-                          {
-                            color: isDramaChannel
-                              ? mediaActiveTextColor
-                              : activePalette.muted,
-                          },
-                        ]}
-                      >
-                        {dramaChannelSources.length}
-                      </Text>
-                    </View>
-                  ) : null}
-                </Pressable>
-              </View>
-              </ScrollView>
-
-              {!isCompact && !isComicChannel && !isStreamVideoChannel && activeCatalog ? (
-                <View style={[styles.bookCountPill, { backgroundColor: activePalette.pineSoft }]}>
-                  <Text style={[styles.bookCountPillText, { color: activePalette.pine }]}>
-                    {activeCatalog.totalResults && activeCatalog.totalResults > activeCatalog.books.length
-                      ? `${activeCatalog.books.length}/${activeCatalog.totalResults.toLocaleString('zh-CN')}本`
-                      : activeCatalog.nextPageUrl || activeCatalog.categories.some((cat) => Boolean(cat.nextPageUrl))
-                        ? `${activeCatalog.books.length}+ 本`
-                        : `${activeCatalog.books.length} 本`}
-                  </Text>
-                </View>
+                  />
+                )
               ) : null}
             </View>
 
-            <View style={[styles.topBarRightActions, isNarrowTopBar && styles.topBarRightActionsNarrow]}>
+            {/* AC-2 统一四联灵动冰玻岛：[源名▾ | 追更/管理 | 历史 | 搜索] */}
+            <Animated.View
+              testID="store-ac2-dynamic-island"
+              {...webAc2IslandAttr}
+              style={[
+                styles.ac2DynamicIsland,
+                isWide && styles.ac2DynamicIslandWide,
+                {
+                  backgroundColor: activePalette.surfaceElevated,
+                  borderColor: isObsidianTheme
+                    ? activePalette.hairlineStrong
+                    : activePalette.hairline,
+                  transform: [{ scale: islandPopAnim }],
+                },
+                storeGlassPillShadow,
+              ]}
+            >
               <Pressable
+                testID="store-island-source-btn"
+                onPress={() => setSourceMarketMode(currentSource ? 'switch' : 'discover')}
+                hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
                 accessibilityLabel={
-                  isDramaChannel
-                    ? '管理剧源'
-                    : isVideoChannel
-                      ? '管理片源'
-                      : isComicChannel
-                        ? '管理漫源'
-                        : '管理书源'
+                  currentSource
+                    ? `切换${sourceNoun}，当前${currentSource.name}${currentSourceIsAdult ? '，18+' : ''}`
+                    : `发现并添加${sourceNoun}`
                 }
-                hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 36 : 40)}
-                {...webLiquidPillAttr}
+                accessibilityState={{ expanded: sourceMarketMode === 'switch' }}
                 style={({ pressed }) => [
-                  styles.topBackFeaturedBtn,
-                  isNarrowTopBar && styles.topBackFeaturedBtnCompact,
-                  {
-                    backgroundColor: activePalette.surfaceTranslucent,
-                    borderColor: isObsidianTheme ? activePalette.hairlineStrong : activePalette.hairline,
-                  },
-                  storeGlassPillShadow,
+                  styles.ac2IslandSourceBtn,
+                  isWide && styles.ac2IslandSourceBtnWide,
                   pressed && styles.tactilePressed,
                 ]}
-                onPress={() =>
-                  router.push(
-                    (isDramaChannel
-                      ? '/settings?section=books&sourceTab=drama'
-                      : isVideoChannel
-                        ? '/settings?section=books&sourceTab=video'
-                        : isComicChannel
-                          ? '/settings?section=books&sourceTab=comic'
-                          : '/settings?section=books') as Href
-                  )
-                }
               >
                 <Text
-                  maxFontSizeMultiplier={1.15}
+                  maxFontSizeMultiplier={1.12}
                   numberOfLines={1}
                   style={[
-                    styles.topBackFeaturedText,
-                    isNarrowTopBar && styles.topBackFeaturedTextCompact,
-                    { color: activePalette.pine },
-                    WEB_NOWRAP_STYLE,
+                    styles.ac2IslandSourceText,
+                    { color: channelAccentColor },
                   ]}
                 >
-                  {isCompactTopBar
-                    ? '管理'
-                    : isDramaChannel
-                      ? '管理剧源'
-                      : isVideoChannel
-                        ? '管理片源'
-                        : isComicChannel
-                          ? '管理漫源'
-                          : '管理书源'}
+                  {compactSourceLabel}
                 </Text>
+                <View style={styles.ac2IslandChevron}>
+                  <ChevronIcon size={10} color={channelAccentColor} />
+                </View>
               </Pressable>
+
+              <View
+                style={[
+                  styles.ac2IslandDivider,
+                  { backgroundColor: activePalette.hairline },
+                ]}
+              />
+
+              {activeChannel === 'book' ? (
+                <Pressable
+                  testID="store-book-manage-btn"
+                  onPress={() => router.push('/settings?section=books' as Href)}
+                  hitSlop={resolveTouchHitSlop(36)}
+                  accessibilityRole="button"
+                  accessibilityLabel="管理书源"
+                  style={({ pressed }) => [
+                    styles.ac2IslandIconBtn,
+                    pressed && styles.tactilePressed,
+                  ]}
+                >
+                  <SettingsIcon size={14} color={activePalette.ink} strokeWidth={2} />
+                </Pressable>
+              ) : (
+                <Pressable
+                  testID={
+                    isComicChannel
+                      ? 'store-comic-my-follows-btn'
+                      : isDramaChannel
+                        ? 'store-drama-my-follows-btn'
+                        : 'store-video-my-follows-btn'
+                  }
+                  onPress={() => {
+                    if (isComicChannel) {
+                      setComicWatchHistory(loadComicWatchHistory());
+                      setFollowedComicsSheetVisible(true);
+                    } else if (isDramaChannel) {
+                      setMediaFavorites(loadMediaFavorites());
+                      setVideoWatchHistory(loadVideoWatchHistory());
+                      setFollowedMediaSheetKind('drama');
+                    } else {
+                      setMediaFavorites(loadMediaFavorites());
+                      setVideoWatchHistory(loadVideoWatchHistory());
+                      setFollowedMediaSheetKind('video');
+                    }
+                  }}
+                  hitSlop={resolveTouchHitSlop(36)}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    isComicChannel
+                      ? activeChannelFollowCount > 0
+                        ? `打开我的追漫，共 ${activeChannelFollowCount} 部`
+                        : '打开我的追漫'
+                      : isDramaChannel
+                        ? activeChannelFollowCount > 0
+                          ? `打开我的追剧，共 ${activeChannelFollowCount} 部`
+                          : '打开我的追剧'
+                        : activeChannelFollowCount > 0
+                          ? `打开我的影视收藏，共 ${activeChannelFollowCount} 部`
+                          : '打开我的影视收藏'
+                  }
+                  style={({ pressed }) => [
+                    styles.ac2IslandIconBtn,
+                    pressed && styles.tactilePressed,
+                  ]}
+                >
+                  <Ac2HeartGlyph
+                    size={14}
+                    color={activeChannelFollowCount > 0 ? channelAccentColor : activePalette.ink}
+                    filled={activeChannelFollowCount > 0}
+                  />
+                  {activeChannelFollowCount > 0 ? (
+                    <View
+                      style={[
+                        styles.ac2IslandBadge,
+                        { backgroundColor: channelAccentColor },
+                      ]}
+                    >
+                      <Text style={styles.ac2IslandBadgeText}>
+                        {activeChannelFollowCount > 99 ? '99' : activeChannelFollowCount}
+                      </Text>
+                    </View>
+                  ) : null}
+                </Pressable>
+              )}
 
               <Pressable
                 testID="store-history-btn"
                 onPress={() => openHistorySheet(activeChannel)}
+                hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
                 accessibilityLabel="阅读与观看历史"
-                hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 36 : 40)}
-                {...webLiquidPillAttr}
                 style={({ pressed }) => [
-                  styles.searchCircleBtn,
-                  isNarrowTopBar && styles.searchCircleBtnCompact,
-                  styles.historyCircleBtn,
-                  {
-                    backgroundColor: activePalette.surfaceTranslucent,
-                    borderColor: isObsidianTheme ? activePalette.hairlineStrong : activePalette.hairline,
-                  },
-                  storeGlassPillShadow,
+                  styles.ac2IslandIconBtn,
                   pressed && styles.tactilePressed,
                 ]}
               >
-                <ClockIcon size={isNarrowTopBar ? 15 : 16} color={activePalette.ink} strokeWidth={2} />
+                <ClockIcon size={14} color={activePalette.ink} strokeWidth={2} />
                 {unifiedHistoryItems.length > 0 ? (
                   <View
+                    {...(Platform.OS === 'web'
+                      ? ({ dataSet: { dawnDotBreath: '1' } } as Record<string, unknown>)
+                      : {})}
                     style={[
-                      styles.historyActiveDot,
-                      isNarrowTopBar && styles.historyActiveDotCompact,
+                      styles.ac2IslandHistoryDot,
                       {
                         backgroundColor: activePalette.warm,
-                        borderColor: activePalette.surface,
+                        borderColor: activePalette.surfaceElevated,
                       },
                     ]}
                   />
                 ) : null}
               </Pressable>
 
-              {(isStreamVideoChannel ? Boolean(resolvedActiveVideoSource) : Boolean(activeCatalog) || activeChannelSources.length > 0) ? (
-                <Pressable
-                  onPress={() => {
-                    const totalSources = isStreamVideoChannel
-                      ? activeStreamChannelSources.length
-                      : activeChannelSources.length;
-                    setSearchScope(totalSources > 1 ? 'all' : 'current');
-                    setSearchOpen(true);
-                  }}
-                  hitSlop={resolveTouchHitSlop(isNarrowTopBar ? 36 : 40)}
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    isStreamVideoChannel ? videoSearchLabel : isComicChannel ? '搜索漫画' : '搜索书城'
-                  }
-                  {...webLiquidPillAttr}
-                  style={({ pressed }) => [
-                    styles.searchCircleBtn,
-                    isNarrowTopBar && styles.searchCircleBtnCompact,
-                    {
-                      backgroundColor: activePalette.surfaceTranslucent,
-                      borderColor: isObsidianTheme ? activePalette.hairlineStrong : activePalette.hairline,
-                    },
-                    storeGlassPillShadow,
-                    pressed && styles.tactilePressed,
-                  ]}
-                >
-                  <SearchIcon size={isNarrowTopBar ? 15 : 16} color={activePalette.ink} />
-                </Pressable>
-              ) : null}
-            </View>
-          </View>
-
-          <View style={[styles.sourceControls, width > 0 && width < 600 && styles.sourceControlsCompact, compactVideoTools && isCompact && styles.videoToolsNarrow]}>
-            {showVideoTools ? (
-              <VideoBrowseModes mode={videoBrowseMode} onMode={handleChangeVideoMode} compact={compactVideo} />
-            ) : null}
-            {currentSource ? (
               <Pressable
-                onPress={() => setSourceMarketMode('switch')}
-                hitSlop={resolveTouchHitSlop(42)}
-                accessibilityRole="button"
-                accessibilityLabel={`切换${sourceNoun}，当前${currentSource.name}${currentSourceIsAdult ? '，18+' : ''}`}
-                accessibilityHint={sourceQualityLabel}
-                accessibilityState={{ expanded: sourceMarketMode === 'switch' }}
-                {...webLiquidPillAttr}
-                style={({ pressed }) => [
-                  styles.currentSourceButton,
-                  showVideoTools && styles.videoSourceButton,
-                  compactVideoTools && styles.videoSourceButtonCompact,
-                  isObsidianTheme
-                    ? {
-                        backgroundColor: activePalette.surfaceTranslucent,
-                        borderColor: activePalette.pineBorder,
-                      }
-                    : darkSourceControls
-                      ? styles.currentSourceButtonDark
-                      : undefined,
-                  isObsidianTheme ? storeGlassPillShadow : null,
-                  pressed && styles.tactilePressed,
-                ]}
-              >
-                <View style={styles.currentSourceCopy}>
-                  <Text
-                    numberOfLines={1}
-                    style={[
-                      styles.currentSourceName,
-                      isObsidianTheme
-                        ? { color: activePalette.ink }
-                        : darkSourceControls
-                          ? styles.currentSourceNameDark
-                          : undefined,
-                    ]}
-                  >
-                    {isBookAllSourcesActive
-                      ? `全站书源 (${aggregatedBookView.loadedSourceCount || activeChannelSources.length}/${activeChannelSources.length})`
-                      : sourceDisplayName}
-                  </Text>
-                </View>
-                {currentSourceIsAdult && !isBookAllSourcesActive ? (
-                  <Text
-                    style={[
-                      styles.currentSourceMark,
-                      isObsidianTheme
-                        ? { color: activePalette.warm }
-                        : darkSourceControls
-                          ? styles.currentSourceMarkDark
-                          : undefined,
-                    ]}
-                  >
-                    18+
-                  </Text>
-                ) : null}
-                {showSourceQuality && !isBookAllSourcesActive ? (
-                  <Text
-                    style={[
-                      styles.currentSourceMark,
-                      { color: isObsidianTheme ? activePalette.pine : INK_GREEN },
-                    ]}
-                  >
-                    {sourceQualityLabel}
-                  </Text>
-                ) : null}
-                <View style={styles.currentSourceChevron}>
-                  <ChevronIcon
-                    size={14}
-                    color={
-                      isObsidianTheme
-                        ? activePalette.pine
-                        : darkSourceControls
-                          ? '#E6EFEC'
-                          : INK_GREEN
-                    }
-                  />
-                </View>
-              </Pressable>
-            ) : null}
-            {!isComicChannel && !isStreamVideoChannel && activeChannelSources.length > 1 ? (
-              <Pressable
+                testID="store-island-search-btn"
                 onPress={() => {
-                  const next = !bookBrowseAllSources;
-                  setBookBrowseAllSources(next);
-                  saveStoreSourceSelectionPrefs({ bookBrowseAllSources: next });
-                  setActiveTabId(FEATURED_TAB_ID);
-                  setRenderedLibraryCount(STORE_RENDER_BATCH_SIZE);
+                  if (!canOpenChannelSearch) {
+                    setSourceMarketMode('discover');
+                    return;
+                  }
+                  const totalSources = isStreamVideoChannel
+                    ? activeStreamChannelSources.length
+                    : activeChannelSources.length;
+                  setSearchScope(totalSources > 1 ? 'all' : 'current');
+                  setSearchOpen(true);
                 }}
-                hitSlop={resolveTouchHitSlop(40)}
+                hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
-                accessibilityState={{ selected: isBookAllSourcesActive }}
-                accessibilityLabel={isBookAllSourcesActive ? '切换到单源浏览' : '切换到全站聚合浏览'}
-                {...webLiquidPillAttr}
+                accessibilityLabel={
+                  !canOpenChannelSearch
+                    ? `添加${sourceNoun}后即可搜索`
+                    : isStreamVideoChannel
+                      ? videoSearchLabel
+                      : isComicChannel
+                        ? '搜索漫画'
+                        : '搜索书城'
+                }
                 style={({ pressed }) => [
-                  styles.discoverSourcePill,
-                  styles.discoverSourceControl,
-                  {
-                    backgroundColor: isBookAllSourcesActive
-                      ? activePalette.pine
-                      : activePalette.pineSoft,
-                    borderColor: isBookAllSourcesActive
-                      ? activePalette.pine
-                      : activePalette.pineBorder,
-                  },
+                  styles.ac2IslandIconBtn,
+                  !canOpenChannelSearch && { opacity: 0.45 },
                   pressed && styles.tactilePressed,
                 ]}
               >
-                <Text
-                  style={[
-                    styles.discoverSourcePillText,
-                    { color: isBookAllSourcesActive ? solidAccentText : activePalette.pine },
-                    WEB_NOWRAP_STYLE,
-                  ]}
-                >
-                  {isBookAllSourcesActive ? '全站中' : '看全站'}
-                </Text>
+                <SearchIcon size={14} color={activePalette.ink} />
               </Pressable>
-            ) : null}
-            <Pressable
-              onPress={() => setSourceMarketMode('discover')}
-              hitSlop={resolveTouchHitSlop(40)}
-              accessibilityRole="button"
-              accessibilityLabel={
-                isDramaChannel
-                  ? '发现更多短剧源'
-                  : isVideoChannel
-                    ? '发现更多影视片源'
-                    : isComicChannel
-                      ? '发现更多漫画源'
-                      : '发现更多书源'
-              }
-              {...webLiquidPillAttr}
-              style={({ pressed }) => [
-                styles.discoverSourcePill,
-                styles.discoverSourceControl,
-                showVideoTools && styles.videoToolButton,
-                compactVideoTools && styles.videoIconButton,
-                isObsidianTheme
-                  ? {
-                      backgroundColor: activePalette.pineSoft,
-                      borderColor: activePalette.pineBorder,
-                    }
-                  : darkSourceControls
-                    ? styles.discoverSourcePillComic
-                    : undefined,
-                pressed && styles.tactilePressed,
-              ]}
-            >
-              <PlusIcon
-                size={compactVideoTools ? 18 : 13}
-                color={
-                  isObsidianTheme
-                    ? activePalette.pine
-                    : darkSourceControls
-                      ? COMIC_SLATE
-                      : INK_GREEN
-                }
-                strokeWidth={2.3}
-              />
-              {!compactVideoTools ? (
-                <Text
-                  style={[
-                    styles.discoverSourcePillText,
-                    isObsidianTheme
-                      ? { color: activePalette.pine }
-                      : darkSourceControls
-                        ? styles.discoverSourcePillTextComic
-                        : undefined,
-                    WEB_NOWRAP_STYLE,
-                  ]}
-                >
-                  发现{sourceNoun}
-                </Text>
-              ) : null}
-            </Pressable>
+            </Animated.View>
           </View>
 
-          {/* 1B. 方案 C：频道内「最近在读 / 最近在追 / 最近在看」横滑续看带 + 「全部历史 >」 */}
-          {activeChannelHistoryItems.length > 0 ? (
-            <StoreRecentHistoryStrip
-              channel={activeChannel}
-              items={activeChannelHistoryItems}
-              busyItemId={resumingHistoryItemId}
-              onResumeItem={(item) => void handleResumeHistoryItem(item)}
-              onChatBook={
-                activeChannel === 'book'
-                  ? (item) => void handleChatHistoryBook(item)
-                  : undefined
-              }
-              onOpenAllHistory={() => openHistorySheet('all')}
-            />
-          ) : null}
-
-          {/* 1B-Fallback. 图书频道在正在通话或仅保留语音对话记录时展示丝绒续聊带 */}
-          {activeChannel === 'book' &&
-          lastResumeInfo &&
-          (Boolean(activeVoiceSessionId) || activeChannelHistoryItems.length === 0) ? (
-            <View
-              {...webCardLiftAttr}
-              style={[
-                styles.resumeStripCard,
-                {
-                  backgroundColor: activePalette.surfaceTranslucent,
-                  borderColor: activePalette.hairline,
-                },
-                storeGlassCardShadow,
-              ]}
-            >
-              <View style={styles.resumeMainRow}>
-                <Dawn3DBookCover
-                  width={26}
-                  height={36}
-                  coverUri={lastResumeInfo.book.coverUri ?? null}
-                  coverColor={resolveDimensionCoverColor(
-                    lastResumeInfo.book.dimension,
-                    lastResumeInfo.book.coverColor
-                  )}
-                  coverAccent={
-                    lastResumeInfo.book.coverAccent ||
-                    resolveCoverAccentForColor(
-                      resolveDimensionCoverColor(
-                        lastResumeInfo.book.dimension,
-                        lastResumeInfo.book.coverColor
-                      )
-                    )
-                  }
-                  title={lastResumeInfo.book.title}
-                  angled={false}
-                  showRibbon={false}
-                />
-
-                <View style={styles.resumeCopyCol}>
-                  <View style={styles.resumeKickerRow}>
-                    <View
-                      {...(Platform.OS === 'web'
-                        ? ({ dataSet: { dawnDotBreath: '1' } } as Record<string, unknown>)
-                        : {})}
-                      style={[styles.resumeBreathDot, { backgroundColor: activePalette.warm }]}
-                    />
-                    <Text style={[styles.resumeKickerText, { color: activePalette.pine }]} numberOfLines={1}>
-                      {lastResumeInfo.origin === 'active' ? '正在通话' : lastResumeInfo.origin === 'reading' ? '上次读到' : '上次聊到'} ·{' '}
-                      {lastResumeInfo.chapterTitle.trim() ===
-                      lastResumeInfo.book.title.trim()
-                        ? '第 1 章'
-                        : lastResumeInfo.chapterTitle}
-                    </Text>
-                  </View>
-                  <Text
-                    {...DAWN_SERIF_WEB_ATTR}
-                    style={[styles.resumeBookTitle, { color: activePalette.ink }]}
-                    numberOfLines={1}
-                  >
-                    《{lastResumeInfo.book.title}》
-                  </Text>
-                </View>
-              </View>
-
-              <Pressable
-                onPress={() => void handleContinueLastChat()}
-                disabled={resumingLastChat}
-                hitSlop={resolveTouchHitSlop(34)}
-                accessibilityRole="button"
-                accessibilityLabel={`${lastResumeInfo.origin === 'active' ? '回到通话' : lastResumeInfo.origin === 'reading' ? '聊这节' : '继续聊'}《${lastResumeInfo.book.title}》`}
-                style={({ pressed }) => [
-                  styles.resumePrimaryBtn,
-                  { backgroundColor: activePalette.pine },
-                  pressed && styles.tactilePressed,
-                ]}
-              >
-                {resumingLastChat ? (
-                  <ActivityIndicator size="small" color={solidAccentText} />
-                ) : (
-                  <View style={styles.resumePrimaryBtnInner}>
-                    <Text
-                      style={[styles.resumePrimaryBtnText, { color: solidAccentText }, WEB_NOWRAP_STYLE]}
-                    >
-                      {lastResumeInfo.origin === 'active' ? '回通话' : lastResumeInfo.origin === 'reading' ? '聊这节' : '继续聊'}
-                    </Text>
-                    <ChevronIcon size={12} color={solidAccentText} />
-                  </View>
-                )}
-              </Pressable>
-            </View>
-          ) : null}
-
-          {/* 图书与漫画分类：单行横滑 + 固定「全部 ∨」展开面板 */}
+          <Animated.View
+            style={{
+              opacity: channelFadeAnim,
+              transform: [{ translateY: channelFadeTranslateY }],
+            }}
+          >
+          {/* 2. 图书与漫画 AC-2 无边框极简分类流 + 全览（紧接顶栏，彻底省出第二行空间） */}
           {!isStreamVideoChannel && activeCatalog && categories.length > (showComicDirectory ? 1 : 0) ? (
             <View style={[styles.categorySectionWrap, width > 0 && width < 600 && styles.categorySectionWrapCompact]}>
               <View style={styles.categoryBarRow}>
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.categoryScrollContent}
+                  contentContainerStyle={styles.ac2CategoryScrollContent}
                   style={[
                     styles.categoryScroll,
                     Platform.OS === 'web'
                       ? ({
                           maskImage:
-                            'linear-gradient(90deg, #000 0%, #000 90%, transparent 100%)',
+                            'linear-gradient(90deg, #000 0%, #000 88%, transparent 100%)',
                           WebkitMaskImage:
-                            'linear-gradient(90deg, #000 0%, #000 90%, transparent 100%)',
+                            'linear-gradient(90deg, #000 0%, #000 88%, transparent 100%)',
                         } as unknown as ViewStyle)
                       : null,
                   ]}
@@ -6801,56 +6811,40 @@ export default function BookstoreScreen(): React.JSX.Element {
                       setActiveTabId(FEATURED_TAB_ID);
                       setCategoryPanelExpanded(false);
                     }}
-                    hitSlop={resolveTouchHitSlop(36)}
+                    hitSlop={resolveTouchHitSlop(34)}
                     accessibilityRole="tab"
                     accessibilityState={{ selected: activeTabId === FEATURED_TAB_ID }}
+                    {...webAc2CatAttr}
                     style={({ pressed }) => [
-                      styles.categoryPill,
+                      styles.ac2CategoryPill,
                       {
                         backgroundColor:
                           activeTabId === FEATURED_TAB_ID
-                            ? isObsidianTheme
-                              ? activePalette.pine
-                              : isComicChannel
-                                ? COMIC_SLATE
-                                : INK_GREEN
-                            : activePalette.surfaceTranslucent,
-                        borderColor:
-                          activeTabId === FEATURED_TAB_ID
-                            ? isObsidianTheme
-                              ? activePalette.pine
-                              : isComicChannel
-                                ? COMIC_SLATE
-                                : INK_GREEN
-                            : activePalette.hairline,
+                            ? channelAccentSoft
+                            : 'transparent',
                       },
                       pressed && styles.tactilePressed,
                     ]}
                   >
                     <Text
                       style={[
-                        styles.categoryPillText,
+                        styles.ac2CategoryPillText,
                         {
                           color:
                             activeTabId === FEATURED_TAB_ID
-                              ? solidAccentText
+                              ? channelAccentColor
                               : activePalette.muted,
+                          fontWeight: activeTabId === FEATURED_TAB_ID ? '800' : '600',
                         },
-                        activeTabId === FEATURED_TAB_ID && { fontWeight: '700' },
                         WEB_NOWRAP_STYLE,
                       ]}
                     >
-                      {showComicDirectory ? '全部' : isComicChannel ? '追漫精选' : '精选'}
+                      {showComicDirectory ? '全部' : '精选'}
                     </Text>
                   </Pressable>
 
                   {categories.map((cat) => {
                     const active = activeTabId === cat.id;
-                    const activePillBg = isObsidianTheme
-                      ? activePalette.pine
-                      : isComicChannel
-                        ? COMIC_SLATE
-                        : INK_GREEN;
                     return (
                       <Pressable
                         key={cat.id}
@@ -6858,25 +6852,25 @@ export default function BookstoreScreen(): React.JSX.Element {
                           setActiveTabId(cat.id);
                           setCategoryPanelExpanded(false);
                         }}
-                        hitSlop={resolveTouchHitSlop(36)}
+                        hitSlop={resolveTouchHitSlop(34)}
                         accessibilityRole="tab"
                         accessibilityState={{ selected: active }}
+                        {...webAc2CatAttr}
                         style={({ pressed }) => [
-                          styles.categoryPill,
+                          styles.ac2CategoryPill,
                           {
-                            backgroundColor: active
-                              ? activePillBg
-                              : activePalette.surfaceTranslucent,
-                            borderColor: active ? activePillBg : activePalette.hairline,
+                            backgroundColor: active ? channelAccentSoft : 'transparent',
                           },
                           pressed && styles.tactilePressed,
                         ]}
                       >
                         <Text
                           style={[
-                            styles.categoryPillText,
-                            { color: active ? solidAccentText : activePalette.muted },
-                            active && { fontWeight: '700' },
+                            styles.ac2CategoryPillText,
+                            {
+                              color: active ? channelAccentColor : activePalette.muted,
+                              fontWeight: active ? '800' : '600',
+                            },
                             WEB_NOWRAP_STYLE,
                           ]}
                         >
@@ -6887,41 +6881,73 @@ export default function BookstoreScreen(): React.JSX.Element {
                   })}
                 </ScrollView>
 
-                {categories.length >= (isCompact ? 3 : 4) ? (
+                {!isComicChannel && activeChannelSources.length > 1 ? (
                   <Pressable
-                    onPress={() => setCategoryPanelExpanded((prev) => !prev)}
-                    hitSlop={resolveTouchHitSlop(36)}
+                    onPress={() => {
+                      const next = !bookBrowseAllSources;
+                      setBookBrowseAllSources(next);
+                      saveStoreSourceSelectionPrefs({ bookBrowseAllSources: next });
+                      setActiveTabId(FEATURED_TAB_ID);
+                      setRenderedLibraryCount(STORE_RENDER_BATCH_SIZE);
+                    }}
+                    hitSlop={resolveTouchHitSlop(34)}
                     accessibilityRole="button"
-                    accessibilityLabel={categoryPanelExpanded ? '收起全部分类' : '展开全部分类'}
-                    accessibilityState={{ expanded: categoryPanelExpanded }}
+                    accessibilityState={{ selected: isBookAllSourcesActive }}
+                    accessibilityLabel={isBookAllSourcesActive ? '切换到单源浏览' : '切换到全站聚合浏览'}
                     style={({ pressed }) => [
-                      styles.categoryExpandBtn,
-                      Platform.OS === 'web'
-                        ? ({ outlineStyle: 'none' } as unknown as ViewStyle)
-                        : null,
+                      styles.ac2CategoryActionChip,
                       {
-                        backgroundColor: categoryPanelExpanded
-                          ? isObsidianTheme
-                            ? activePalette.pine
-                            : isComicChannel
-                              ? COMIC_SLATE
-                              : INK_GREEN
-                          : activePalette.surfaceTranslucent,
-                        borderColor: categoryPanelExpanded
-                          ? isObsidianTheme
-                            ? activePalette.pine
-                            : isComicChannel
-                              ? COMIC_SLATE
-                              : INK_GREEN
-                          : activePalette.pineBorder,
+                        backgroundColor: isBookAllSourcesActive
+                          ? channelAccentSoft
+                          : activePalette.surfaceSubtle,
                       },
                       pressed && styles.tactilePressed,
                     ]}
                   >
                     <Text
                       style={[
-                        styles.categoryExpandBtnText,
-                        { color: categoryPanelExpanded ? solidAccentText : activePalette.pine },
+                        styles.ac2CategoryActionText,
+                        {
+                          color: isBookAllSourcesActive
+                            ? channelAccentColor
+                            : activePalette.muted,
+                        },
+                        WEB_NOWRAP_STYLE,
+                      ]}
+                    >
+                      {isBookAllSourcesActive ? '全站' : '聚合'}
+                    </Text>
+                  </Pressable>
+                ) : null}
+
+                {categories.length >= (isCompact ? 3 : 4) ? (
+                  <Pressable
+                    onPress={() => setCategoryPanelExpanded((prev) => !prev)}
+                    hitSlop={resolveTouchHitSlop(34)}
+                    accessibilityRole="button"
+                    accessibilityLabel={categoryPanelExpanded ? '收起全部分类' : '展开全部分类'}
+                    accessibilityState={{ expanded: categoryPanelExpanded }}
+                    style={({ pressed }) => [
+                      styles.ac2CategoryActionChip,
+                      Platform.OS === 'web'
+                        ? ({ outlineStyle: 'none' } as unknown as ViewStyle)
+                        : null,
+                      {
+                        backgroundColor: categoryPanelExpanded
+                          ? channelAccentSoft
+                          : activePalette.surfaceSubtle,
+                      },
+                      pressed && styles.tactilePressed,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.ac2CategoryActionText,
+                        {
+                          color: categoryPanelExpanded
+                            ? channelAccentColor
+                            : activePalette.muted,
+                        },
                         WEB_NOWRAP_STYLE,
                       ]}
                     >
@@ -6932,6 +6958,12 @@ export default function BookstoreScreen(): React.JSX.Element {
               </View>
 
               {categoryPanelExpanded ? (
+                <Animated.View
+                  style={{
+                    opacity: categoryPanelAnim,
+                    transform: [{ translateY: categoryPanelTranslateY }],
+                  }}
+                >
                 <ScrollView
                   nestedScrollEnabled
                   showsVerticalScrollIndicator={false}
@@ -7079,92 +7111,113 @@ export default function BookstoreScreen(): React.JSX.Element {
                     );
                   })}
                 </ScrollView>
+                </Animated.View>
               ) : null}
             </View>
+          ) : null}
+
+          {/* 3. AC-2 36px 极简悬浮续看微丸（非影视/短剧频道放在分类流下方；无分类条的漫画目录源放在极简筛选栏下方，四频道节奏 100% 统一） */}
+          {!isStreamVideoChannel &&
+          !(showComicDirectory && categories.length <= 1) &&
+          activeChannelHistoryItems.length > 0 ? (
+            <StoreRecentHistoryStrip
+              channel={activeChannel}
+              items={activeChannelHistoryItems}
+              busyItemId={resumingHistoryItemId}
+              onResumeItem={(item) => void handleResumeHistoryItem(item)}
+              onChatBook={
+                activeChannel === 'book'
+                  ? (item) => void handleChatHistoryBook(item)
+                  : undefined
+              }
+              onOpenAllHistory={() => openHistorySheet('all')}
+            />
+          ) : null}
+
+          {/* 图书频道仅保留语音通话/对话记录时：与 AC-2 同构的 36px 极简续聊微丸 */}
+          {activeChannel === 'book' &&
+          lastResumeInfo &&
+          (Boolean(activeVoiceSessionId) || activeChannelHistoryItems.length === 0) ? (
+            <Pressable
+              {...webCardLiftAttr}
+              onPress={() => void handleContinueLastChat()}
+              disabled={resumingLastChat}
+              accessibilityRole="button"
+              accessibilityLabel={`${lastResumeInfo.origin === 'active' ? '回到通话' : lastResumeInfo.origin === 'reading' ? '聊这节' : '继续聊'}《${lastResumeInfo.book.title}》`}
+              style={({ pressed }) => [
+                styles.ac2ResumeVoicePill,
+                {
+                  backgroundColor: activePalette.surfaceTranslucent,
+                  borderColor: activePalette.hairline,
+                },
+                storeGlassPillShadow,
+                pressed && styles.tactilePressed,
+              ]}
+            >
+              <View style={styles.ac2ResumeVoiceThumb}>
+                <Dawn3DBookCover
+                  width={22}
+                  height={22}
+                  coverUri={lastResumeInfo.book.coverUri ?? null}
+                  coverColor={resolveDimensionCoverColor(
+                    lastResumeInfo.book.dimension,
+                    lastResumeInfo.book.coverColor
+                  )}
+                  coverAccent={
+                    lastResumeInfo.book.coverAccent ||
+                    resolveCoverAccentForColor(
+                      resolveDimensionCoverColor(
+                        lastResumeInfo.book.dimension,
+                        lastResumeInfo.book.coverColor
+                      )
+                    )
+                  }
+                  title={lastResumeInfo.book.title}
+                  angled={false}
+                  showRibbon={false}
+                />
+              </View>
+              <View
+                {...(Platform.OS === 'web'
+                  ? ({ dataSet: { dawnDotBreath: '1' } } as Record<string, unknown>)
+                  : {})}
+                style={[styles.resumeBreathDot, { backgroundColor: activePalette.warm }]}
+              />
+              <Text style={[styles.ac2ResumeVoiceKicker, { color: activePalette.pine }, WEB_NOWRAP_STYLE]}>
+                {lastResumeInfo.origin === 'active' ? '通话中' : '续聊'}
+              </Text>
+              <Text style={[styles.ac2ResumeVoiceTitle, { color: activePalette.ink }]} numberOfLines={1}>
+                {lastResumeInfo.book.title}
+              </Text>
+              <View style={[styles.ac2ResumeVoicePlay, { backgroundColor: activePalette.pine }]}>
+                {resumingLastChat ? (
+                  <ActivityIndicator size="small" color={solidAccentText} />
+                ) : (
+                  <Ac2MiniPlayGlyph size={9} color={solidAccentText} />
+                )}
+              </View>
+            </Pressable>
           ) : null}
 
           {/* 3. 主体内容区：影视/短剧完整频道 / 漫画空源引导 / 加载态 / 空书源态 / Store 2.0 发现页 / 分类页 */}
           {isStreamVideoChannel ? (
             activeStreamChannelSources.length === 0 ? (
-              <View style={styles.comicOnboardCard}>
-                <View style={styles.comicOnboardHeader}>
-                  <Text style={styles.comicOnboardTitle}>
-                    {isDramaChannel ? '在线短剧' : '在线影视'}
-                  </Text>
-                  <Text style={styles.comicOnboardSub}>
-                    {isDramaChannel
-                      ? '一键启用实测竖屏短剧源，爽文、都市、甜宠、古装与 AI 短剧即点即看。'
-                      : '添加片源后，可在晴语内选片、观看直播与继续播放。'}
-                  </Text>
-                </View>
-
-                <View style={styles.comicOnboardPresetList}>
-                  {(isDramaChannel ? dramaOnboardingPresets : videoOnboardingPresets).map((preset) => {
-                    const isAdding = addingPresetId === preset.id;
-                    return (
-                      <Pressable
-                        key={preset.id}
-                        onPress={() => void handleOnboardingEnablePreset(preset)}
-                        disabled={Boolean(addingPresetId)}
-                        accessibilityRole="button"
-                        accessibilityLabel={`一键启用 ${preset.name}`}
-                        style={({ pressed }) => [
-                          styles.comicOnboardPresetRow,
-                          pressed && styles.tactilePressed,
-                          Boolean(addingPresetId) && !isAdding && { opacity: 0.6 },
-                        ]}
-                      >
-                        <View style={styles.comicOnboardPresetCopy}>
-                          <Text
-                            style={styles.comicOnboardPresetTitle}
-                            numberOfLines={1}
-                          >
-                            {preset.name}
-                          </Text>
-                          <Text
-                            style={styles.comicOnboardPresetDesc}
-                            numberOfLines={2}
-                          >
-                            {preset.description}
-                          </Text>
-                        </View>
-                        <View style={styles.comicOnboardPresetActionPill}>
-                          {isAdding ? (
-                            <ActivityIndicator size="small" color="#FFFFFF" />
-                          ) : (
-                            <>
-                              <PlusIcon size={12} color="#FFFFFF" strokeWidth={2.4} />
-                              <Text style={styles.comicOnboardPresetActionText}>
-                                启用
-                              </Text>
-                            </>
-                          )}
-                        </View>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-
-                <View style={styles.comicOnboardFooterRow}>
-                  <Pressable
-                    onPress={() => setSourceMarketMode('discover')}
-                    accessibilityRole="button"
-                    accessibilityLabel={isDramaChannel ? '浏览全部精选剧源' : '浏览全部精选片源'}
-                    style={({ pressed }) => [
-                      styles.comicOnboardMarketBtn,
-                      pressed && styles.tactilePressed,
-                    ]}
-                  >
-                    <Text style={styles.comicOnboardMarketBtnText}>
-                      {isDramaChannel ? '浏览全部精选剧源' : '浏览全部精选片源'}
-                    </Text>
-                    <ChevronIcon size={13} color="#D8F2E6" />
-                  </Pressable>
-                </View>
-              </View>
+              <StoreChannelOnboardingCard
+                channel={isDramaChannel ? 'drama' : 'video'}
+                recommendations={rankedOnboardingItems}
+                probing={isOnboardingProbing}
+                probedCount={onboardingProbedCount}
+                totalCandidates={onboardingCandidates.length}
+                onlineCount={onboardingOnlineCount}
+                addingPresetId={addingPresetId}
+                batchProgress={onboardingBatchProgress}
+                onReprobe={handleReprobeOnboardingChannel}
+                onEnablePreset={(preset) => void handleOnboardingEnablePreset(preset)}
+                onEnableAllPresets={(presets) => void handleOnboardingEnableAllPresets(presets)}
+                onOpenMarket={() => setSourceMarketMode('discover')}
+              />
             ) : (
               <View style={[styles.videoDiscoveryStack, width > 0 && width < 600 && styles.videoDiscoveryStackCompact]}>
-                {videoSpotlight ? <VideoSpotlight video={videoSpotlight} drama={isDramaChannel} compact={compactVideo} onPlay={() => openVideoDetail(videoSpotlight)} /> : null}
                 {activeVideoData || visibleVideoCategories.length > 0 ? (
                   <VideoCatalogTools
                     key={activeVideoSourceId}
@@ -7172,14 +7225,47 @@ export default function BookstoreScreen(): React.JSX.Element {
                     drama={isDramaChannel}
                     chineseAnimation={activeVideoIsChineseAnimation}
                     compact={compactVideo}
+                    browseMode={videoBrowseMode}
+                    onBrowseMode={handleChangeVideoMode}
+                    showBrowseModes={showVideoTools}
                     categories={visibleVideoCategories}
                     categoryId={videoCategoryId}
-                    onCategory={(id) => setVideoCategory(id && activeVideoSourceId ? { sourceId: activeVideoSourceId, id } : null)}
+                    onCategory={(id) => {
+                      setVideoCategory(id && activeVideoSourceId ? { sourceId: activeVideoSourceId, id } : null);
+                      if (id && activeVideoSourceId && activeVideoSupportsSortModes && activeVideoSortMode === 'new_rank') {
+                        setVideoSortModeState({ sourceId: activeVideoSourceId, mode: 'latest' });
+                      }
+                    }}
+                    sortMode={activeVideoSupportsSortModes ? activeVideoSortMode : undefined}
+                    onSortMode={
+                      activeVideoSupportsSortModes && activeVideoSourceId
+                        ? (mode) => {
+                            if (mode === activeVideoSortMode) {
+                              handleRetryVideoCatalog();
+                              return;
+                            }
+                            if (mode === 'new_rank') {
+                              setVideoCategory(null);
+                            }
+                            setVideoSortModeState({ sourceId: activeVideoSourceId, mode });
+                          }
+                        : undefined
+                    }
+                    updatedHint={activeVideoSupportsSortModes ? (activeVideoData?.updatedHint ?? null) : null}
                     years={availableVideoYears}
                     filters={videoFilterState}
                     onFilters={setVideoFilterState}
                     viewMode={libraryViewMode}
                     onViewMode={setLibraryViewMode}
+                  />
+                ) : null}
+                {activeChannelHistoryItems.length > 0 ? (
+                  <StoreRecentHistoryStrip
+                    channel={activeChannel}
+                    items={activeChannelHistoryItems}
+                    busyItemId={resumingHistoryItemId}
+                    onResumeItem={(item) => void handleResumeHistoryItem(item)}
+                    onOpenAllHistory={() => openHistorySheet('all')}
                   />
                 ) : null}
                 {!activeVideoData ? (
@@ -7348,95 +7434,23 @@ export default function BookstoreScreen(): React.JSX.Element {
               </View>
             )
           ) : isComicChannel && comicChannelSources.length === 0 ? (
-            <View style={styles.comicOnboardCard}>
-              <View style={styles.comicOnboardHeader}>
-                <View style={styles.comicOnboardEyebrowPill}>
-                  <CompassIcon size={12} color="#8CE2C0" />
-                  <Text style={styles.comicOnboardEyebrowText}>
-                    双模漫画馆 · 条漫竖滑 &amp; 日漫双页
-                  </Text>
-                </View>
-                <Text style={styles.comicOnboardTitle}>
-                  一键开启在线追漫
-                </Text>
-                <Text style={styles.comicOnboardSub}>
-                  选择一个漫画源即可查看目录，打开章节时再加载页图。
-                </Text>
-              </View>
-
-              <View style={styles.comicOnboardPresetList}>
-                {comicOnboardingPresets.map((preset) => {
-                  const isAdding = addingPresetId === preset.id;
-                  return (
-                    <Pressable
-                      key={preset.id}
-                      onPress={() => void handleOnboardingEnablePreset(preset)}
-                      disabled={Boolean(addingPresetId)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`一键启用 ${preset.name}`}
-                      style={({ pressed }) => [
-                        styles.comicOnboardPresetRow,
-                        pressed && styles.tactilePressed,
-                        Boolean(addingPresetId) && !isAdding && { opacity: 0.6 },
-                      ]}
-                    >
-                      <View style={styles.comicOnboardPresetCopy}>
-                        <Text style={styles.comicOnboardPresetTitle} numberOfLines={1}>
-                          {preset.name}
-                        </Text>
-                        <Text style={styles.comicOnboardPresetDesc} numberOfLines={2}>
-                          {preset.description}
-                        </Text>
-                      </View>
-                      <View style={styles.comicOnboardPresetActionPill}>
-                        {isAdding ? (
-                          <ActivityIndicator size="small" color="#FFFFFF" />
-                        ) : (
-                          <>
-                            <PlusIcon size={12} color="#FFFFFF" strokeWidth={2.4} />
-                            <Text style={styles.comicOnboardPresetActionText}>
-                              启用
-                            </Text>
-                          </>
-                        )}
-                      </View>
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              <View style={styles.comicOnboardFooterRow}>
-                <Pressable
-                  onPress={() => setSourceMarketMode('discover')}
-                  accessibilityRole="button"
-                  accessibilityLabel="浏览全部精选漫源"
-                  style={({ pressed }) => [
-                    styles.comicOnboardMarketBtn,
-                    pressed && styles.tactilePressed,
-                  ]}
-                >
-                  <Text style={styles.comicOnboardMarketBtnText}>
-                    浏览全部精选漫源
-                  </Text>
-                  <ChevronIcon size={13} color="#D8F2E6" />
-                </Pressable>
-                <Pressable
-                  onPress={() =>
-                    router.push('/(tabs)/knowledge?openImport=1' as Href)
-                  }
-                  accessibilityRole="button"
-                  accessibilityLabel="导入本地 CBZ 漫画"
-                  style={({ pressed }) => [
-                    styles.comicOnboardGhostBtn,
-                    pressed && styles.tactilePressed,
-                  ]}
-                >
-                  <Text style={styles.comicOnboardGhostBtnText}>
-                    导入本地 CBZ
-                  </Text>
-                </Pressable>
-              </View>
-            </View>
+            <StoreChannelOnboardingCard
+              channel="comic"
+              recommendations={rankedOnboardingItems}
+              probing={isOnboardingProbing}
+              probedCount={onboardingProbedCount}
+              totalCandidates={onboardingCandidates.length}
+              onlineCount={onboardingOnlineCount}
+              addingPresetId={addingPresetId}
+              batchProgress={onboardingBatchProgress}
+              onReprobe={handleReprobeOnboardingChannel}
+              onEnablePreset={(preset) => void handleOnboardingEnablePreset(preset)}
+              onEnableAllPresets={(presets) => void handleOnboardingEnableAllPresets(presets)}
+              onOpenMarket={() => setSourceMarketMode('discover')}
+              onImportLocalCbz={() =>
+                router.push('/(tabs)/knowledge?openImport=1' as Href)
+              }
+            />
           ) : !activeCatalog ? (
             bookSourceLoading ? (
               <PaperCard style={[styles.stateCard, { backgroundColor: activePalette.surfaceTranslucent, borderColor: activePalette.hairline }, storeGlassCardShadow]}>
@@ -7724,29 +7738,28 @@ export default function BookstoreScreen(): React.JSX.Element {
                   libraryYRef.current = e.nativeEvent.layout.y;
                 }}
               >
-                <View style={styles.sectionHeaderRow}>
-                  <View style={styles.sectionTitleCopy}>
-                    <Text {...DAWN_SERIF_WEB_ATTR} style={[styles.sectionTitle, { color: activePalette.ink }]}>
-                      {isComicChannel
-                        ? '漫画目录'
-                        : activeCatalog.totalResults && activeCatalog.totalResults > activeCatalog.books.length
+                {!isComicChannel ? (
+                  <View style={styles.sectionHeaderRow}>
+                    <View style={styles.sectionTitleCopy}>
+                      <Text {...DAWN_SERIF_WEB_ATTR} style={[styles.sectionTitle, { color: activePalette.ink }]}>
+                        {activeCatalog.totalResults && activeCatalog.totalResults > activeCatalog.books.length
                           ? `全部书库（已载入 ${activeCatalog.books.length} / 约 ${activeCatalog.totalResults.toLocaleString('zh-CN')} 本）`
                           : activeCatalog.nextPageUrl || activeCatalog.categories.some((cat) => Boolean(cat.nextPageUrl))
                             ? `全部书库（已载入 ${activeCatalog.books.length} 本+）`
                             : activeCatalog.searchUrlTemplate
                               ? `书库推荐（当前 ${activeCatalog.books.length} 本 · 支持全站搜索）`
                               : `全部书库（${activeCatalog.books.length} 本）`}
-                    </Text>
-                    {!isComicChannel ? (
+                      </Text>
                       <Text style={[styles.sectionSub, { color: activePalette.subtle }]} numberOfLines={1}>
                         支持按入架状态与格式筛选，点击封面开始阅读或对话
                       </Text>
-                    ) : null}
+                    </View>
                   </View>
-                </View>
+                ) : null}
 
                 <StoreFilterSortBar
                   variant={isComicChannel ? 'comic' : 'book'}
+                  minimal={showComicDirectory}
                   filter={filterState}
                   onChangeFilter={setFilterState}
                   viewMode={libraryViewMode}
@@ -7758,6 +7771,16 @@ export default function BookstoreScreen(): React.JSX.Element {
                     isComicChannel ? availableComicHintsInCatalog : undefined
                   }
                 />
+
+                {showComicDirectory && categories.length <= 1 && activeChannelHistoryItems.length > 0 ? (
+                  <StoreRecentHistoryStrip
+                    channel={activeChannel}
+                    items={activeChannelHistoryItems}
+                    busyItemId={resumingHistoryItemId}
+                    onResumeItem={(item) => void handleResumeHistoryItem(item)}
+                    onOpenAllHistory={() => openHistorySheet('all')}
+                  />
+                ) : null}
 
                 {filteredLibraryBooks.length === 0 ? (
                   <PaperCard style={[styles.filterEmptyCard, { backgroundColor: activePalette.surfaceTranslucent, borderColor: activePalette.hairline }]}>
@@ -8053,9 +8076,10 @@ export default function BookstoreScreen(): React.JSX.Element {
               ) : null}
             </View>
           )}
+          </Animated.View>
           </ScrollView>
         </ScreenShell>
-      </Animated.View>
+      </View>
 
       {/* 搜索书城 / 漫画 / 影视 Sheet（支持「当前源」与「全源聚合」+ 关键词高亮 + 在线全库检索） */}
       <SheetModal
@@ -8802,926 +8826,359 @@ export default function BookstoreScreen(): React.JSX.Element {
         </View>
       </SheetModal>
 
-      {/* 选书 / 漫画详情 Sheet（图书保留 3D 精装封 + 对话双入口；漫画升级海报封面 + 话数预览 + 一键追漫） */}
+      {/* 选书 / 漫画详情 Sheet（图书保留 3D 精装封 + 对话双入口；漫画采用方案 A · 氛围光晕冰透海报卡 + 强化动效） */}
       <SheetModal
         visible={selectedBook !== null}
         onClose={closeBookDetail}
         title={isSelectedComic ? '漫画详情' : '图书详情'}
       >
-        {selectedBook ? (
-          <View style={styles.detailBody}>
-            {/* 顶部左封面（图书 3D 精装 / 漫画纯海报）+ 右侧标题、作者、标签 */}
-            <View
-              style={[
-                styles.detailHeroCard,
-                {
-                  backgroundColor: activePalette.surfaceTranslucent,
-                  borderColor: activePalette.hairline,
-                },
-                storeGlassCardShadow,
-              ]}
-            >
-              {Platform.OS === 'web' ? (
-                <View
-                  pointerEvents="none"
-                  style={[
-                    StyleSheet.absoluteFill,
-                    {
-                      backgroundImage: `radial-gradient(ellipse 90% 100% at 18% 12%, ${hexToRgba(selectedBookCoverColor, isObsidianTheme ? 0.20 : 0.14)}, transparent 72%)`,
-                    } as unknown as ViewStyle,
-                  ]}
+        {selectedBook && isSelectedComic ? (
+          <ComicDetailHeroSheetContent
+            book={selectedBook}
+            coverUri={selectedBookCoverUri}
+            coverColor={selectedBookCoverColor}
+            comicMeta={selectedComicMeta}
+            sourceName={selectedBookSource?.name}
+            isCompact={isCompact}
+            isOnlineComic={isSelectedOnlineComic}
+            hasNoReadableChapters={selectedComicHasNoReadableChapters}
+            followed={isSelectedOnlineComicFollowed}
+            imported={Boolean(selectedBookImportedId)}
+            addingToShelf={addingToShelf}
+            watchRecord={selectedOnlineComicRecord}
+            detailError={detailError}
+            stageBar={
+              showDetailStageBar ? (
+                <InlineDownloadStageBar
+                  stage={
+                    detailError
+                      ? 'error'
+                      : detailReadyBookId
+                        ? 'ready'
+                        : bookSourceDownloadStage === 'idle'
+                          ? 'downloading'
+                          : bookSourceDownloadStage
+                  }
+                  ratio={bookDownloadProgress?.ratio}
+                  loadedBytes={bookDownloadProgress?.loadedBytes}
+                  totalBytes={bookDownloadProgress?.totalBytes}
+                  format={bookDownloadProgress?.format ?? selectedBook?.format}
+                  unit={bookDownloadProgress?.unit}
                 />
-              ) : null}
-              <View style={styles.detailHeroRow}>
-                <View style={styles.detailCoverCol}>
-                  {isSelectedComic ? (
-                    <ComicPosterCover
-                      width={isCompact ? 76 : 90}
-                      height={isCompact ? 114 : 135}
-                      coverUri={selectedBookCoverUri}
-                      title={selectedBook.title}
-                      coverColor={selectedBookCoverColor}
-                      modeLabel={selectedComicMeta?.modeLabel}
-                      languageLabel={selectedComicMeta?.languageLabel}
-                      readingHint={selectedComicMeta?.readingHint ?? undefined}
-                      shelved={Boolean(selectedBookImportedId)}
-                      showStatusBadge={false}
-                      borderRadius={12}
-                    />
-                  ) : (
-                    <Dawn3DBookCover
-                      width={isCompact ? 70 : 83}
-                      height={isCompact ? 100 : 118}
-                      coverUri={selectedBookCoverUri}
-                      coverColor={selectedBookCoverColor}
-                      coverAccent={selectedBookCoverAccent}
-                      title={selectedBook.title}
-                      code={selectedBook.code}
-                      angled
-                      showRibbon
-                      showFloorShadow
-                      shelved={Boolean(selectedBookImportedId)}
-                    />
-                  )}
-
-                  {selectedBookCanRetryPrivateCover ? (
-                    <Pressable
-                      onPress={() => void handleRetryPrivateCover()}
-                      hitSlop={resolveTouchHitSlop(32)}
-                      disabled={retryingPrivateCover}
-                      accessibilityRole="button"
-                      accessibilityLabel="重试加载私有源封面"
-                      style={({ pressed }) => [
-                        styles.retryCoverBtn,
-                        {
-                          backgroundColor: activePalette.pineSoft,
-                          borderColor: activePalette.pineBorder,
-                        },
-                        pressed && styles.tactilePressed,
+              ) : null
+            }
+            canRetryPrivateCover={selectedBookCanRetryPrivateCover}
+            retryingPrivateCover={retryingPrivateCover}
+            onRetryPrivateCover={() => void handleRetryPrivateCover()}
+            onPrimaryRead={() => {
+              if (isSelectedOnlineComic) {
+                openOnlineComicReader(
+                  selectedBook,
+                  selectedBookEffectiveSourceId,
+                  { chapterPreview: comicPreview ?? undefined }
+                );
+              } else {
+                void handleAddSelectedBookToShelf(true);
+              }
+            }}
+            onToggleFollowOrAdd={() => {
+              if (isSelectedOnlineComic) {
+                handleToggleOnlineComicFollow(
+                  selectedBook,
+                  selectedBookEffectiveSourceId
+                );
+              } else {
+                void handleAddSelectedBookToShelf(false);
+              }
+            }}
+            canLoadPreview={Boolean(selectedBookSource && !selectedComicHasNoReadableChapters)}
+            loadPreview={loadSelectedSourcePreview}
+            chapters={comicPreview?.chapters ?? []}
+            totalChaptersCount={comicPreviewTotalCount}
+            chaptersLoading={comicPreviewLoading}
+            chaptersError={comicPreviewError}
+            chaptersNote={comicPreview?.note}
+            hasMoreChapters={comicPreview?.hasMoreChapters}
+            loadingMoreChapters={comicPreviewLoadingMore}
+            loadMoreChaptersError={comicPreviewLoadMoreError}
+            onLoadMoreChapters={() => void handleLoadMoreComicPreview()}
+            onSelectChapter={handleSelectComicChapter}
+            onRetryChapters={() => {
+              comicPreviewRetryTarget.current = selectedPreviewKey;
+              setComicPreviewRetryKey((prev) => prev + 1);
+            }}
+          />
+        ) : selectedBook ? (
+          <BookDetailHeroSheetContent
+            book={selectedBook}
+            coverSlot={
+              <Dawn3DBookCover
+                width={isCompact ? 76 : 86}
+                height={isCompact ? 108 : 122}
+                coverUri={selectedBookCoverUri}
+                coverColor={selectedBookCoverColor}
+                coverAccent={selectedBookCoverAccent}
+                title={selectedBook.title}
+                code={selectedBook.code}
+                angled
+                showRibbon
+                showFloorShadow
+                shelved={Boolean(selectedBookImportedId)}
+              />
+            }
+            coverColor={selectedBookCoverColor}
+            categoryLabel={
+              categoryLabelMap.get(selectedBook.categoryId) ??
+              DIMENSION_META[selectedBook.dimension].label
+            }
+            sourceName={selectedBookSource?.name}
+            sourceProtocol={selectedBookCatalog?.protocol}
+            imported={Boolean(selectedBookImportedId)}
+            addingToShelf={addingToShelf}
+            startingDialogue={startingDialogue}
+            busy={
+              addingToShelf ||
+              startingDialogue ||
+              usingPersonalNote ||
+              upgradingStructure
+            }
+            readyCheckVisible={Boolean(detailReadyBookId)}
+            canRetryPrivateCover={selectedBookCanRetryPrivateCover}
+            retryingPrivateCover={retryingPrivateCover}
+            onRetryPrivateCover={() => void handleRetryPrivateCover()}
+            limitedImportHint={
+              isSelectedChapterLimitedNovel ? mainlandNovelImportHint : undefined
+            }
+            previewHint={
+              isSelectedMainlandNovel
+                ? `最多试读 ${MAINLAND_NOVEL_PREVIEW_CHAPTER_LIMIT} 个免费章节`
+                : undefined
+            }
+            canLoadPreview={Boolean(selectedBookSource)}
+            loadPreview={loadSelectedSourcePreview}
+            stageBar={
+              showDetailStageBar ? (
+                <InlineDownloadStageBar
+                  stage={
+                    detailError
+                      ? 'error'
+                      : detailReadyBookId
+                        ? 'ready'
+                        : bookSourceDownloadStage === 'idle'
+                          ? 'downloading'
+                          : bookSourceDownloadStage
+                  }
+                  ratio={bookDownloadProgress?.ratio}
+                  loadedBytes={bookDownloadProgress?.loadedBytes}
+                  totalBytes={bookDownloadProgress?.totalBytes}
+                  format={bookDownloadProgress?.format ?? selectedBook?.format}
+                  unit={bookDownloadProgress?.unit}
+                />
+              ) : null
+            }
+            conflictSlot={
+              selectedBookHasPersonalConflict &&
+              selectedBookStatus?.matchedPersonalBookId ? (
+                <View
+                  style={[
+                    styles.personalConflictCard,
+                    {
+                      backgroundColor: activePalette.warmSoft,
+                      borderColor: activePalette.warmBorder,
+                    },
+                  ]}
+                >
+                  <View style={styles.personalConflictCopy}>
+                    <Text
+                      style={[
+                        styles.personalConflictTitle,
+                        isObsidianTheme && { color: '#FFD2B3' },
                       ]}
                     >
-                      {retryingPrivateCover ? (
-                        <ActivityIndicator size="small" color={activePalette.pine} />
-                      ) : (
-                        <RefreshIcon size={12} color={activePalette.pine} />
-                      )}
-                      <Text style={[styles.retryCoverBtnText, { color: activePalette.pine }]} numberOfLines={1}>
-                        {retryingPrivateCover ? '加载中…' : '重试封面'}
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-
-                <View style={styles.detailHeroInfo}>
-                  <Text
-                    {...(isSelectedComic ? {} : DAWN_SERIF_WEB_ATTR)}
-                    style={[styles.detailBookTitle, { color: activePalette.ink }]}
-                    numberOfLines={2}
-                  >
-                    {isSelectedComic
-                      ? selectedBook.title
-                      : `《${selectedBook.title}》`}
-                  </Text>
-                  <Text style={[styles.detailBookAuthor, { color: activePalette.muted }]} numberOfLines={1}>
-                    {selectedBook.author ? `${selectedBook.author} · ` : ''}
-                    {categoryLabelMap.get(selectedBook.categoryId) ??
-                      DIMENSION_META[selectedBook.dimension].label}
-                    {selectedBook.year ? ` · ${selectedBook.year}` : ''}
-                  </Text>
-
-                  <View style={styles.detailBadgeRow}>
-                    {isSelectedComic && selectedComicMeta ? (
-                      <>
-                        <View
-                          style={[
-                            styles.detailComicModeChip,
-                            isObsidianTheme && { backgroundColor: activePalette.pineSoft },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.detailComicModeChipText,
-                              isObsidianTheme && { color: activePalette.pine },
-                            ]}
-                          >
-                            {selectedComicMeta.modeLabel}
-                          </Text>
-                        </View>
-                        {selectedComicMeta.languageLabel ? (
-                          <View style={[styles.detailMetaChip, { backgroundColor: activePalette.surfaceSubtle }]}>
-                            <Text style={[styles.detailMetaChipText, { color: activePalette.muted }]}>
-                              {selectedComicMeta.languageLabel}
-                            </Text>
-                          </View>
-                        ) : null}
-                        <View style={[styles.detailMetaChip, { backgroundColor: activePalette.surfaceSubtle }]}>
-                          <Text style={[styles.detailMetaChipText, { color: activePalette.muted }]}>
-                            {comicPreviewTotalCount > 0
-                              ? `共 ${comicPreviewTotalCount} 话`
-                              : selectedComicMeta.statusLabel}
-                          </Text>
-                        </View>
-                      </>
-                    ) : selectedBook.sizeBytes > 0 ||
-                      (typeof selectedBook.chapterCount === 'number' &&
-                        selectedBook.chapterCount > 0) ? (
-                      <View style={[styles.detailMetaChip, { backgroundColor: activePalette.surfaceSubtle }]}>
-                        <Text style={[styles.detailMetaChipText, { color: activePalette.muted }]}>
-                          {typeof selectedBook.chapterCount === 'number' &&
-                          selectedBook.chapterCount > 0
-                            ? `${selectedBook.chapterCount} 章${selectedBook.sizeBytes > 0 ? ' · ' : ''}`
-                            : ''}
-                          {selectedBook.sizeBytes > 0
-                            ? formatFileSize(selectedBook.sizeBytes)
-                            : ''}
-                        </Text>
-                      </View>
-                    ) : null}
-
-                    <View
+                      书架已有同名自建笔记《
+                      {selectedBookPersonalNoteItem?.title || selectedBook.title}》
+                    </Text>
+                    <Text
                       style={[
-                        styles.detailStatusChip,
-                        (selectedBookImportedId || (isSelectedOnlineComicFollowed && !selectedComicHasNoReadableChapters))
-                          ? { backgroundColor: activePalette.pineSoft }
-                          : { backgroundColor: activePalette.warmSoft },
+                        styles.personalConflictDesc,
+                        isObsidianTheme && { color: activePalette.muted },
+                      ]}
+                    >
+                      自建笔记与书城完整原书互相独立，下载书城原书不会覆盖你的笔记，也可直接切去使用你的同名笔记。
+                    </Text>
+                  </View>
+                  <View style={styles.personalConflictActions}>
+                    <SecondaryButton
+                      label={
+                        usingPersonalNote ? '正在切换…' : '使用我的同名笔记 ›'
+                      }
+                      fullWidth={false}
+                      style={styles.personalConflictBtn}
+                      loading={usingPersonalNote}
+                      disabled={
+                        addingToShelf || startingDialogue || upgradingStructure
+                      }
+                      onPress={() => {
+                        const personalId =
+                          selectedBookStatus.matchedPersonalBookId;
+                        if (personalId) {
+                          void handleUseMatchedPersonalNote(personalId);
+                        }
+                      }}
+                    />
+                    <Pressable
+                      onPress={() => {
+                        const personalId =
+                          selectedBookStatus.matchedPersonalBookId;
+                        if (personalId) {
+                          handleOpenBookReader(personalId);
+                        }
+                      }}
+                      hitSlop={resolveTouchHitSlop(32)}
+                      disabled={
+                        addingToShelf ||
+                        startingDialogue ||
+                        usingPersonalNote ||
+                        upgradingStructure
+                      }
+                      accessibilityRole="button"
+                      accessibilityLabel="阅读我的同名笔记"
+                      style={({ pressed }) => [
+                        styles.personalConflictLinkBtn,
+                        pressed && styles.tactilePressed,
                       ]}
                     >
                       <Text
                         style={[
-                          styles.detailStatusChipText,
-                          (selectedBookImportedId || (isSelectedOnlineComicFollowed && !selectedComicHasNoReadableChapters))
-                            ? { color: activePalette.pine }
-                            : { color: isObsidianTheme ? activePalette.warm : '#B95419' },
+                          styles.personalConflictLinkText,
+                          { color: activePalette.warm },
                         ]}
                       >
-                        {isSelectedOnlineComic
-                          ? selectedComicHasNoReadableChapters
-                            ? '暂无可读章节'
-                            : isSelectedOnlineComicFollowed
-                              ? '已追漫'
-                              : '在线漫画'
-                          : selectedBookImportedId
-                            ? isSelectedComic
-                              ? '已追更'
-                              : '已在书架'
-                            : selectedBookHasPersonalConflict
-                              ? '有同名笔记'
-                              : selectedBook.format === 'cbz'
-                                ? '漫画 CBZ'
-                                : `云端 ${selectedBook.format.toUpperCase()}`}
-                      </Text>
-                    </View>
-
-                    {selectedBookSource ? (
-                      <View style={[styles.detailSourceChip, { backgroundColor: activePalette.pineSoft }]}>
-                        <Text
-                          style={[styles.detailSourceChipText, { color: activePalette.pine }]}
-                          numberOfLines={1}
-                        >
-                          {selectedBookSource.name}
-                          {selectedBookCatalog?.protocol === 'opds_1_2'
-                            ? ' · OPDS'
-                            : selectedBookCatalog?.protocol === 'opds_2_0'
-                              ? ' · OPDS 2.0'
-                              : selectedBookCatalog?.protocol === 'mangadex_v5'
-                                ? ' · MangaDex'
-                                : selectedBookCatalog?.protocol === 'peppercarrot_json'
-                                  ? ' · 开源全彩漫'
-                                  : selectedBookCatalog?.protocol === 'comic_rss'
-                                    ? ' · RSS 漫'
-                                    : ''}
-                        </Text>
-                      </View>
-                    ) : null}
-                  </View>
-
-                  {isSelectedChapterLimitedNovel ? (
-                    <Text style={[styles.detailLimitedImportHint, { color: activePalette.muted }]}>
-                      {mainlandNovelImportHint}。
-                    </Text>
-                  ) : null}
-
-                  {!isSelectedComic && !selectedBookImportedId ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="加入书架"
-                      accessibilityHint={mainlandNovelImportHint}
-                      hitSlop={resolveTouchHitSlop(36)}
-                      disabled={
-                        addingToShelf ||
-                        startingDialogue ||
-                        usingPersonalNote ||
-                        upgradingStructure
-                      }
-                      onPress={() => void handleAddSelectedBookToShelf()}
-                      style={({ pressed }) => [
-                        styles.addToShelf,
-                        { backgroundColor: activePalette.pineSoft },
-                        pressed && styles.tactilePressed,
-                      ]}
-                    >
-                      <Text style={[styles.addLabel, { color: activePalette.pine }]}>
-                        {addingToShelf ? '正在下载…' : '＋ 加入书架'}
+                        去阅读笔记 ›
                       </Text>
                     </Pressable>
-                  ) : null}
+                  </View>
                 </View>
-              </View>
-
-              {selectedBook.description ? (
-                <View style={[styles.detailDescBlock, { borderTopColor: activePalette.hairline }]}>
-                  <View style={styles.detailDescHeaderRow}>
-                    <Text style={[styles.detailDescLabel, { color: activePalette.subtle }]}>内容简介</Text>
-                    {selectedBook.description.length > 90 ? (
+              ) : null
+            }
+            structureUpgradeSlot={
+              selectedBookUpgradeHint?.needsUpgrade || upgradeFeedback ? (
+                <View style={{ gap: 10 }}>
+                  {selectedBookUpgradeHint?.needsUpgrade ? (
+                    <View
+                      style={[
+                        styles.structureUpgradeCard,
+                        {
+                          backgroundColor: activePalette.surfaceSubtle,
+                          borderColor: activePalette.hairlineStrong,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.structureUpgradeText,
+                          { color: activePalette.muted },
+                        ]}
+                      >
+                        检测到旧版目录结构（当前{' '}
+                        {selectedBookUpgradeHint.existingSections} 节
+                        {selectedBookUpgradeHint.catalogChapters > 0
+                          ? ` / 原书目录 ${selectedBookUpgradeHint.catalogChapters} 章`
+                          : ''}
+                        ）。更新目录结构时将优先按章节精确匹配，无法定位的旧书签/已读会回迁合并到正文首节，并保留原有批注与隐私设置。
+                      </Text>
                       <Pressable
-                        onPress={() =>
-                          setDetailDescExpanded((prev) => !prev)
+                        onPress={() => void handleUpgradeSelectedBookStructure()}
+                        hitSlop={resolveTouchHitSlop(36)}
+                        disabled={
+                          upgradingStructure ||
+                          addingToShelf ||
+                          startingDialogue ||
+                          usingPersonalNote
                         }
                         accessibilityRole="button"
-                        accessibilityState={{ expanded: detailDescExpanded }}
-                        hitSlop={resolveTouchHitSlop(28)}
+                        accessibilityLabel="更新目录结构（保留阅读记录）"
+                        style={({ pressed }) => [
+                          styles.structureUpgradeBtn,
+                          {
+                            backgroundColor: activePalette.pineSoft,
+                            borderColor: activePalette.pineBorder,
+                          },
+                          pressed && styles.tactilePressed,
+                          upgradingStructure && styles.structureUpgradeBtnBusy,
+                        ]}
                       >
-                        <Text style={[styles.detailDescToggle, { color: activePalette.pine }]}>
-                          {detailDescExpanded ? '收起' : '展开全文'}
+                        {upgradingStructure ? (
+                          <ActivityIndicator size="small" color={activePalette.pine} />
+                        ) : (
+                          <RefreshIcon size={13} color={activePalette.pine} />
+                        )}
+                        <Text
+                          style={[
+                            styles.structureUpgradeBtnText,
+                            { color: activePalette.pine },
+                          ]}
+                        >
+                          {upgradingStructure
+                            ? '正在更新目录结构…'
+                            : '更新目录结构（保留阅读记录）'}
                         </Text>
                       </Pressable>
-                    ) : null}
-                  </View>
-                  <Text
-                    style={[styles.detailDesc, { color: activePalette.muted }]}
-                    numberOfLines={detailDescExpanded ? undefined : 3}
-                  >
-                    {selectedBook.description}
-                  </Text>
-                </View>
-              ) : null}
-            </View>
-
-            {/* 同名自建笔记与书城原书双入口（绝不遮蔽书城原书下载） */}
-            {!isSelectedComic &&
-            selectedBookHasPersonalConflict &&
-            selectedBookStatus?.matchedPersonalBookId ? (
-              <View
-                style={[
-                  styles.personalConflictCard,
-                  {
-                    backgroundColor: activePalette.warmSoft,
-                    borderColor: activePalette.warmBorder,
-                  },
-                ]}
-              >
-                <View style={styles.personalConflictCopy}>
-                  <Text style={[styles.personalConflictTitle, isObsidianTheme && { color: '#FFD2B3' }]}>
-                    书架已有同名自建笔记《
-                    {selectedBookPersonalNoteItem?.title || selectedBook.title}》
-                  </Text>
-                  <Text style={[styles.personalConflictDesc, isObsidianTheme && { color: activePalette.muted }]}>
-                    自建笔记与书城完整原书互相独立，下载书城原书不会覆盖你的笔记，也可直接切去使用你的同名笔记。
-                  </Text>
-                </View>
-                <View style={styles.personalConflictActions}>
-                  <SecondaryButton
-                    label={
-                      usingPersonalNote ? '正在切换…' : '使用我的同名笔记 ›'
-                    }
-                    fullWidth={false}
-                    style={styles.personalConflictBtn}
-                    loading={usingPersonalNote}
-                    disabled={
-                      addingToShelf || startingDialogue || upgradingStructure
-                    }
-                    onPress={() => {
-                      const personalId =
-                        selectedBookStatus.matchedPersonalBookId;
-                      if (personalId) {
-                        void handleUseMatchedPersonalNote(personalId);
-                      }
-                    }}
-                  />
-                  <Pressable
-                    onPress={() => {
-                      const personalId =
-                        selectedBookStatus.matchedPersonalBookId;
-                      if (personalId) {
-                        handleOpenBookReader(personalId);
-                      }
-                    }}
-                    hitSlop={resolveTouchHitSlop(32)}
-                    disabled={
-                      addingToShelf ||
-                      startingDialogue ||
-                      usingPersonalNote ||
-                      upgradingStructure
-                    }
-                    accessibilityRole="button"
-                    accessibilityLabel="阅读我的同名笔记"
-                    style={({ pressed }) => [
-                      styles.personalConflictLinkBtn,
-                      pressed && styles.tactilePressed,
-                    ]}
-                  >
-                    <Text style={[styles.personalConflictLinkText, { color: activePalette.warm }]}>
-                      去阅读笔记 ›
-                    </Text>
-                  </Pressable>
-                </View>
-              </View>
-            ) : null}
-
-            {/* 推荐实战场景 / 默认先练章节卡（仅图书显示） */}
-            {!isSelectedComic && selectedBookFirstPractice ? (
-              <View
-                style={[
-                  styles.detailFirstPracticeCard,
-                  {
-                    backgroundColor: activePalette.pineSoftTint,
-                    borderColor: activePalette.pineBorder,
-                  },
-                ]}
-              >
-                <View style={styles.detailFirstPracticeHeader}>
-                  <SparkIcon size={12} color={activePalette.pine} />
-                  <Text style={[styles.detailFirstPracticeEyebrow, { color: activePalette.pine }]}>
-                    {selectedBookFirstPractice.eyebrow}
-                    {selectedBookScenarios[0]
-                      ? ` · ${selectedBookScenarios[0].tag}`
-                      : ''}
-                  </Text>
-                </View>
-                <Text
-                  {...DAWN_SERIF_WEB_ATTR}
-                  style={[styles.detailFirstPracticeHeading, { color: activePalette.ink }]}
-                  numberOfLines={2}
-                >
-                  {selectedBookScenarios[0]
-                    ? `“${selectedBookScenarios[0].promptLine1}${selectedBookScenarios[0].promptLine2}”`
-                    : selectedBookFirstPractice.heading}
-                </Text>
-                <Text
-                  style={[styles.detailFirstPracticeMethod, { color: activePalette.muted }]}
-                  numberOfLines={2}
-                >
-                  {selectedBookFirstPractice.methodLine}
-                </Text>
-              </View>
-            ) : null}
-
-            {/* 4 阶段下载与校验进度条（仅在操作中或结果态出现） */}
-            {showDetailStageBar ? (
-              <InlineDownloadStageBar
-                stage={
-                  detailError
-                    ? 'error'
-                    : detailReadyBookId
-                      ? 'ready'
-                      : bookSourceDownloadStage === 'idle'
-                        ? 'downloading'
-                        : bookSourceDownloadStage
-                }
-                ratio={bookDownloadProgress?.ratio}
-                loadedBytes={bookDownloadProgress?.loadedBytes}
-                totalBytes={bookDownloadProgress?.totalBytes}
-                format={bookDownloadProgress?.format ?? selectedBook?.format}
-                unit={bookDownloadProgress?.unit}
-              />
-            ) : null}
-
-            {/* 主操作按钮行：在线漫画 = 零下载秒开「开始阅读 / 继续阅读」+ 0ms「＋ 追漫 / 已追漫」；本地 CBZ = 入架阅读；图书 = 「用这本对话」+「去阅读 / 开始阅读」 */}
-            {isSelectedOnlineComic ? (
-              <View style={styles.detailActionsRow}>
-                <Pressable
-                  disabled={selectedComicHasNoReadableChapters}
-                  accessibilityState={{ disabled: selectedComicHasNoReadableChapters }}
-                  onPress={() =>
-                    openOnlineComicReader(
-                      selectedBook,
-                      selectedBookEffectiveSourceId,
-                      { chapterPreview: comicPreview ?? undefined }
-                    )
-                  }
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    selectedComicHasNoReadableChapters
-                      ? '暂无可读章节'
-                      : selectedOnlineComicRecord
-                        ? `继续在线阅读《${selectedBook.title}》`
-                        : `开始在线阅读《${selectedBook.title}》`
-                  }
-                  style={({ pressed }) => [
-                    styles.detailPrimaryPillBtn,
-                    isObsidianTheme
-                      ? { backgroundColor: activePalette.pine }
-                      : styles.detailPrimaryPillBtnComic,
-                    selectedComicHasNoReadableChapters && styles.detailUnavailableComicAction,
-                    pressed && styles.tactilePressed,
-                  ]}
-                >
-                  <BookIcon size={15} color={solidAccentText} />
-                  <Text style={[styles.detailPrimaryPillText, { color: solidAccentText }]} numberOfLines={1}>
-                    {selectedComicHasNoReadableChapters
-                      ? '暂无可读章节'
-                      : selectedOnlineComicRecord && (selectedOnlineComicRecord.chapterId || selectedOnlineComicRecord.pageIndex > 0)
-                        ? `继续阅读 · 第${selectedOnlineComicRecord.chapterIndex + 1}话`
-                        : '开始阅读'}
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  onPress={() =>
-                    handleToggleOnlineComicFollow(
-                      selectedBook,
-                      selectedBookEffectiveSourceId
-                    )
-                  }
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    isSelectedOnlineComicFollowed ? '取消追漫' : '追漫'
-                  }
-                  style={({ pressed }) => [
-                    styles.detailSecondaryPillBtn,
-                    {
-                      backgroundColor: isSelectedOnlineComicFollowed
-                        ? activePalette.pineSoft
-                        : isObsidianTheme
-                          ? 'rgba(255, 255, 255, 0.08)'
-                          : 'rgba(0, 0, 0, 0.055)',
-                    },
-                    pressed && styles.tactilePressed,
-                  ]}
-                >
-                  {isSelectedOnlineComicFollowed ? (
-                    <CheckIcon size={13} color={activePalette.pine} strokeWidth={2.6} />
-                  ) : (
-                    <PlusIcon size={14} color={activePalette.ink} strokeWidth={2.2} />
-                  )}
-                  <Text
-                    style={[
-                      styles.detailSecondaryPillText,
-                      {
-                        color: isSelectedOnlineComicFollowed
-                          ? activePalette.pine
-                          : activePalette.ink,
-                      },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {isSelectedOnlineComicFollowed ? '已追漫' : '＋ 追漫'}
-                  </Text>
-                </Pressable>
-              </View>
-            ) : isSelectedComic ? (
-              <View style={styles.detailActionsRow}>
-                <Pressable
-                  onPress={() => void handleAddSelectedBookToShelf(true)}
-                  disabled={
-                    addingToShelf ||
-                    startingDialogue ||
-                    usingPersonalNote ||
-                    upgradingStructure
-                  }
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    selectedBookImportedId
-                      ? `继续阅读《${selectedBook.title}》`
-                      : `开始阅读《${selectedBook.title}》`
-                  }
-                  style={({ pressed }) => [
-                    styles.detailPrimaryPillBtn,
-                    isObsidianTheme
-                      ? { backgroundColor: activePalette.pine }
-                      : styles.detailPrimaryPillBtnComic,
-                    pressed && styles.tactilePressed,
-                  ]}
-                >
-                  {addingToShelf ? (
-                    <ActivityIndicator size="small" color={solidAccentText} />
-                  ) : (
-                    <BookIcon size={15} color={solidAccentText} />
-                  )}
-                  <Text style={[styles.detailPrimaryPillText, { color: solidAccentText }]} numberOfLines={1}>
-                    {addingToShelf ? '正在下载…' : selectedBookImportedId ? '去阅读' : '开始阅读'}
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  onPress={() => void handleAddSelectedBookToShelf(false)}
-                  disabled={
-                    addingToShelf ||
-                    startingDialogue ||
-                    usingPersonalNote ||
-                    upgradingStructure
-                  }
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    selectedBookImportedId ? '已在追漫架，点击阅读' : '加入追漫架'
-                  }
-                  style={({ pressed }) => [
-                    styles.detailSecondaryPillBtn,
-                    {
-                      backgroundColor: selectedBookImportedId
-                        ? activePalette.pineSoft
-                        : isObsidianTheme
-                          ? 'rgba(255, 255, 255, 0.08)'
-                          : 'rgba(0, 0, 0, 0.055)',
-                    },
-                    pressed && styles.tactilePressed,
-                  ]}
-                >
-                  {selectedBookImportedId ? (
-                    <Animated.View
-                      style={{ transform: [{ scale: shelfAddedCheckScale }] }}
-                    >
-                      <CheckIcon size={13} color={activePalette.pine} strokeWidth={2.6} />
-                    </Animated.View>
-                  ) : (
-                    <PlusIcon size={14} color={activePalette.ink} strokeWidth={2.2} />
-                  )}
-                  <Text
-                    style={[
-                      styles.detailSecondaryPillText,
-                      {
-                        color: selectedBookImportedId
-                          ? activePalette.pine
-                          : activePalette.ink,
-                      },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {selectedBookImportedId ? '已追更' : '加入追漫架'}
-                  </Text>
-                </Pressable>
-              </View>
-            ) : (
-              <View style={styles.detailActionsRow}>
-                <Pressable
-                  onPress={() =>
-                    void handleStartDialogueWithBook(
-                      selectedBook,
-                      selectedBookScenarios[0] ?? null
-                    )
-                  }
-                  disabled={
-                    addingToShelf ||
-                    startingDialogue ||
-                    usingPersonalNote ||
-                    upgradingStructure
-                  }
-                  accessibilityRole="button"
-                  accessibilityLabel={`用《${selectedBook.title}》对话`}
-                  accessibilityHint={selectedBookImportedId ? undefined : mainlandNovelImportHint}
-                  style={({ pressed }) => [
-                    styles.detailPrimaryPillBtn,
-                    { backgroundColor: activePalette.pine },
-                    pressed && styles.tactilePressed,
-                    (addingToShelf || usingPersonalNote || upgradingStructure) && {
-                      opacity: 0.55,
-                    },
-                  ]}
-                >
-                  {startingDialogue ? (
-                    <ActivityIndicator size="small" color={solidAccentText} />
-                  ) : (
-                    <MicIcon size={14} color={solidAccentText} />
-                  )}
-                  <Text style={[styles.detailPrimaryPillText, { color: solidAccentText }]} numberOfLines={1}>
-                    {startingDialogue ? '准备中…' : '用这本对话'}
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  onPress={() => void handleAddSelectedBookToShelf(true)}
-                  disabled={
-                    addingToShelf ||
-                    startingDialogue ||
-                    usingPersonalNote ||
-                    upgradingStructure
-                  }
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    selectedBookImportedId ? '已在书架，去阅读' : '下载并开始阅读'
-                  }
-                  accessibilityHint={selectedBookImportedId ? undefined : mainlandNovelImportHint}
-                  style={({ pressed }) => [
-                    styles.detailSecondaryPillBtn,
-                    {
-                      backgroundColor: selectedBookImportedId
-                        ? activePalette.pineSoft
-                        : isObsidianTheme
-                          ? 'rgba(255, 255, 255, 0.08)'
-                          : 'rgba(0, 0, 0, 0.055)',
-                    },
-                    pressed && styles.tactilePressed,
-                    (startingDialogue || usingPersonalNote || upgradingStructure) && {
-                      opacity: 0.55,
-                    },
-                  ]}
-                >
-                  {addingToShelf ? (
-                    <ActivityIndicator size="small" color={activePalette.pine} />
-                  ) : detailReadyBookId ? (
-                    <Animated.View
-                      style={{ transform: [{ scale: shelfAddedCheckScale }] }}
-                    >
-                      <CheckIcon size={13} color={activePalette.pine} strokeWidth={2.6} />
-                    </Animated.View>
-                  ) : (
-                    <BookIcon size={16} color={activePalette.pine} />
-                  )}
-                  <Text
-                    style={[
-                      styles.detailSecondaryPillText,
-                      {
-                        color: selectedBookImportedId
-                          ? activePalette.pine
-                          : activePalette.ink,
-                      },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {addingToShelf
-                      ? '下载中…'
-                      : selectedBookImportedId
-                        ? '去阅读'
-                        : '开始阅读'}
-                  </Text>
-                </Pressable>
-              </View>
-            )}
-
-            {/* 失败明确提示，支持直接重试 */}
-            {detailError ? (
-              <View
-                style={[
-                  styles.detailErrorBox,
-                  isObsidianTheme && {
-                    backgroundColor: 'rgba(220, 76, 62, 0.16)',
-                    borderColor: 'rgba(255, 118, 102, 0.34)',
-                  },
-                ]}
-                accessibilityRole="alert"
-              >
-                <Text style={[styles.detailErrorText, isObsidianTheme && { color: '#FF9A8B' }]}>
-                  {detailError}
-                </Text>
-              </View>
-            ) : null}
-
-            {selectedBookSource && !selectedComicHasNoReadableChapters ? (
-              <SourcePreviewCard
-                key={selectedPreviewKey}
-                comic={isSelectedComic}
-                previewHint={isSelectedMainlandNovel
-                  ? `最多试读 ${MAINLAND_NOVEL_PREVIEW_CHAPTER_LIMIT} 个免费章节。`
-                  : undefined}
-                load={loadSelectedSourcePreview}
-              />
-            ) : null}
-
-            {isSelectedOnlineComic ? (
-              <ComicChapterPreviewList
-                key={`${selectedBookSource?.id ?? ''}:${selectedBook.id}`}
-                chapters={comicPreview?.chapters ?? []}
-                loading={comicPreviewLoading}
-                error={comicPreviewError}
-                note={comicPreview?.note}
-                hasMore={comicPreview?.hasMoreChapters}
-                loadingMore={comicPreviewLoadingMore}
-                loadMoreError={comicPreviewLoadMoreError}
-                onLoadMore={() => void handleLoadMoreComicPreview()}
-                onSelectChapter={handleSelectComicChapter}
-                onRetry={() => {
-                  comicPreviewRetryTarget.current = selectedPreviewKey;
-                  setComicPreviewRetryKey((prev) => prev + 1);
-                }}
-              />
-            ) : null}
-
-            {/* 旧版 v5.0 目录结构升级提示（仅已入架图书检查） */}
-            {!isSelectedComic && selectedBookUpgradeHint?.needsUpgrade ? (
-              <View
-                style={[
-                  styles.structureUpgradeCard,
-                  {
-                    backgroundColor: activePalette.surfaceSubtle,
-                    borderColor: activePalette.hairlineStrong,
-                  },
-                ]}
-              >
-                <Text style={[styles.structureUpgradeText, { color: activePalette.muted }]}>
-                  检测到旧版目录结构（当前 {selectedBookUpgradeHint.existingSections}{' '}
-                  节
-                  {selectedBookUpgradeHint.catalogChapters > 0
-                    ? ` / 原书目录 ${selectedBookUpgradeHint.catalogChapters} 章`
-                    : ''}
-                  ）。更新目录结构时将优先按章节精确匹配，无法定位的旧书签/已读会回迁合并到正文首节，并保留原有批注与隐私设置。
-                </Text>
-                <Pressable
-                  onPress={() => void handleUpgradeSelectedBookStructure()}
-                  hitSlop={resolveTouchHitSlop(36)}
-                  disabled={
-                    upgradingStructure ||
-                    addingToShelf ||
-                    startingDialogue ||
-                    usingPersonalNote
-                  }
-                  accessibilityRole="button"
-                  accessibilityLabel="更新目录结构（保留阅读记录）"
-                  style={({ pressed }) => [
-                    styles.structureUpgradeBtn,
-                    {
-                      backgroundColor: activePalette.pineSoft,
-                      borderColor: activePalette.pineBorder,
-                    },
-                    pressed && styles.tactilePressed,
-                    upgradingStructure && styles.structureUpgradeBtnBusy,
-                  ]}
-                >
-                  {upgradingStructure ? (
-                    <ActivityIndicator size="small" color={activePalette.pine} />
-                  ) : (
-                    <RefreshIcon size={13} color={activePalette.pine} />
-                  )}
-                  <Text style={[styles.structureUpgradeBtnText, { color: activePalette.pine }]}>
-                    {upgradingStructure
-                      ? '正在更新目录结构…'
-                      : '更新目录结构（保留阅读记录）'}
-                  </Text>
-                </Pressable>
-              </View>
-            ) : null}
-
-            {/* 目录升级结果反馈 */}
-            {upgradeFeedback ? (
-              <View
-                style={[
-                  styles.upgradeFeedbackBox,
-                  upgradeFeedback.ok
-                    ? { backgroundColor: activePalette.pineSoft, borderColor: activePalette.pineBorder }
-                    : isObsidianTheme
-                      ? { backgroundColor: 'rgba(220, 76, 62, 0.16)', borderColor: 'rgba(255, 118, 102, 0.34)' }
-                      : styles.upgradeFeedbackError,
-                ]}
-                accessibilityRole="alert"
-              >
-                <Text
-                  style={[
-                    styles.upgradeFeedbackText,
-                    upgradeFeedback.ok
-                      ? { color: activePalette.pine }
-                      : { color: isObsidianTheme ? '#FF9A8B' : colors.status.danger },
-                  ]}
-                >
-                  {upgradeFeedback.message}
-                </Text>
-              </View>
-            ) : null}
-
-            {/* 中部：「可以这样练」具体情景（仅图书显示） */}
-            {!isSelectedComic && selectedBookScenarios.length > 0 ? (
-              <View style={styles.detailPracticeBlock}>
-                <Text {...DAWN_SERIF_WEB_ATTR} style={[styles.detailSectionTitle, { color: activePalette.ink }]}>
-                  可以这样练
-                </Text>
-                <View style={styles.detailScenarioList}>
-                  {selectedBookScenarios.map((sc) => (
-                    <Pressable
-                      key={sc.id}
-                      {...webCardLiftAttr}
-                      disabled={
-                        startingDialogue ||
-                        addingToShelf ||
-                        usingPersonalNote ||
-                        upgradingStructure
-                      }
-                      onPress={() =>
-                        void handleStartDialogueWithBook(selectedBook, sc)
-                      }
-                      accessibilityRole="button"
-                      accessibilityLabel={`用情景「${sc.tag}」开启对话`}
-                      style={({ pressed }) => [
-                        styles.detailScenarioCard,
-                        {
-                          backgroundColor: activePalette.surfaceTranslucent,
-                          borderColor: activePalette.hairline,
-                        },
-                        pressed && styles.tactilePressed,
+                    </View>
+                  ) : null}
+                  {upgradeFeedback ? (
+                    <View
+                      style={[
+                        styles.upgradeFeedbackBox,
+                        upgradeFeedback.ok
+                          ? {
+                              backgroundColor: activePalette.pineSoft,
+                              borderColor: activePalette.pineBorder,
+                            }
+                          : isObsidianTheme
+                            ? {
+                                backgroundColor: 'rgba(220, 76, 62, 0.16)',
+                                borderColor: 'rgba(255, 118, 102, 0.34)',
+                              }
+                            : styles.upgradeFeedbackError,
                       ]}
+                      accessibilityRole="alert"
                     >
-                      <View style={styles.detailScenarioCopy}>
-                        <Text
-                          style={[styles.detailScenarioTag, { color: activePalette.pine }]}
-                          numberOfLines={1}
-                        >
-                          {sc.tag} · 面对{sc.role}
-                        </Text>
-                        <Text
-                          {...DAWN_SERIF_WEB_ATTR}
-                          style={[styles.detailScenarioPrompt, { color: activePalette.ink }]}
-                          numberOfLines={2}
-                        >
-                          “{sc.promptLine1}
-                          {sc.promptLine2}”
-                        </Text>
-                      </View>
-                      <ChevronIcon size={14} color={activePalette.pine} />
-                    </Pressable>
-                  ))}
-                </View>
-              </View>
-            ) : null}
-
-            {/* 底部极低调折叠区：技术信息（编号、年份、章节数、格式大小、SHA-256） */}
-            <View style={[styles.techCollapseWrap, { borderTopColor: activePalette.hairline }]}>
-              <Pressable
-                onPress={() => setDetailTechExpanded((prev) => !prev)}
-                hitSlop={resolveTouchHitSlop(28)}
-                accessibilityRole="button"
-                accessibilityState={{ expanded: detailTechExpanded }}
-                style={styles.techCollapseHead}
-              >
-                <Text style={[styles.techCollapseLabel, { color: activePalette.subtle }]}>
-                  {isSelectedComic ? '漫画信息与来源' : '图书信息与校验'}
-                </Text>
-                <Text style={[styles.techCollapseToggle, { color: activePalette.muted }]}>
-                  {detailTechExpanded ? '收起' : '展开'}
-                </Text>
-              </Pressable>
-
-              {detailTechExpanded ? (
-                <View style={[styles.techMetaGrid, { backgroundColor: activePalette.surfaceSubtle }]}>
-                  {selectedBookSource ? (
-                    <Text style={[styles.techMetaLine, { color: activePalette.muted }]}>
-                      所属来源：{selectedBookSource.name}
-                      {selectedBookCatalog?.protocol === 'opds_1_2'
-                        ? '（OPDS 1.2）'
-                        : selectedBookCatalog?.protocol === 'opds_2_0'
-                          ? '（OPDS 2.0）'
-                          : selectedBookCatalog?.protocol === 'mangadex_v5'
-                            ? '（MangaDex API v5 漫画源）'
-                            : selectedBookCatalog?.protocol === 'peppercarrot_json'
-                              ? '（Pepper&Carrot 开源全彩漫）'
-                              : selectedBookCatalog?.protocol === 'comic_rss'
-                                ? '（RSS / Atom 条漫源）'
-                                : isMainlandComicProtocol(selectedBookCatalog?.protocol) || selectedBookCatalog?.protocol === 'manhuaku_html'
-                                  ? '（站内直读）'
-                                  : '（晴语目录协议）'}
-                    </Text>
-                  ) : null}
-                  <Text style={[styles.techMetaLine, { color: activePalette.muted }]}>
-                    作品编号：{selectedBook.code || selectedBook.id}
-                  </Text>
-                  {selectedBook.year ? (
-                    <Text style={[styles.techMetaLine, { color: activePalette.muted }]}>
-                      出版年份：{selectedBook.year}
-                    </Text>
-                  ) : null}
-                  {typeof selectedBook.chapterCount === 'number' &&
-                  selectedBook.chapterCount > 0 ? (
-                    <Text style={[styles.techMetaLine, { color: activePalette.muted }]}>
-                      章节结构：约 {selectedBook.chapterCount}{' '}
-                      {isSelectedComic ? '话' : '章'}
-                    </Text>
-                  ) : null}
-                  <Text style={[styles.techMetaLine, { color: activePalette.muted }]}>
-                    文件格式：{selectedBook.format.toUpperCase()}
-                    {selectedBook.sizeBytes > 0
-                      ? ` · ${formatFileSize(selectedBook.sizeBytes)}`
-                      : isSelectedComic
-                        ? ' · 在线流式加载'
-                        : ' · 下载时获取大小'}
-                  </Text>
-                  {!isSelectedComic ? (
-                    <Text style={[styles.techMetaLine, { color: activePalette.muted }]}>
-                      完整性校验：
-                      {selectedBook.sha256
-                        ? `已启用 SHA-256（${selectedBook.sha256.slice(0, 12)}…）`
-                        : '目录未附带 SHA-256 摘要（下载后自动校验文件头）'}
-                    </Text>
+                      <Text
+                        style={[
+                          styles.upgradeFeedbackText,
+                          upgradeFeedback.ok
+                            ? { color: activePalette.pine }
+                            : {
+                                color: isObsidianTheme
+                                  ? '#FF9A8B'
+                                  : colors.status.danger,
+                              },
+                        ]}
+                      >
+                        {upgradeFeedback.message}
+                      </Text>
+                    </View>
                   ) : null}
                 </View>
-              ) : null}
-            </View>
-          </View>
+              ) : null
+            }
+            detailError={detailError}
+            scenarios={selectedBookScenarios}
+            firstPractice={selectedBookFirstPractice}
+            onStartDialogue={(sc) =>
+              void handleStartDialogueWithBook(
+                selectedBook,
+                sc
+                  ? selectedBookScenarios.find((item) => item.id === sc.id) ??
+                      selectedBookScenarios[0] ??
+                      null
+                  : null
+              )
+            }
+            onReadBook={() => void handleAddSelectedBookToShelf(true)}
+            onAddToShelf={() => void handleAddSelectedBookToShelf()}
+          />
         ) : null}
       </SheetModal>
 
@@ -9784,6 +9241,7 @@ export default function BookstoreScreen(): React.JSX.Element {
         const handleCloseModal = () => {
           lastSyncedVideoProgressKeyRef.current = '';
           setVideoWatchHistory(loadVideoWatchHistory());
+          setMediaFavorites(loadMediaFavorites());
           setSelectedVideo(null);
           setSelectedVideoSourceIdModal(null);
         };
@@ -9805,6 +9263,7 @@ export default function BookstoreScreen(): React.JSX.Element {
               onClose={handleCloseModal}
               onSaveWatchProgress={handleSaveVideoWatchProgress}
               onUpdateSeriesPrefs={handleUpdateVideoSeriesPrefs}
+              onFavoriteChange={() => setMediaFavorites(loadMediaFavorites())}
             />
           );
         }
@@ -9827,6 +9286,7 @@ export default function BookstoreScreen(): React.JSX.Element {
             onClose={handleCloseModal}
             onSaveWatchProgress={handleSaveVideoWatchProgress}
             onUpdateSeriesPrefs={handleUpdateVideoSeriesPrefs}
+            onFavoriteChange={() => setMediaFavorites(loadMediaFavorites())}
           />
         );
       })()}
@@ -9841,6 +9301,26 @@ export default function BookstoreScreen(): React.JSX.Element {
         onChatBook={(item) => void handleChatHistoryBook(item)}
         onRemoveItem={handleRemoveHistoryItem}
         onClearFilter={handleClearHistoryFilter}
+      />
+
+      <FollowedComicsSheet
+        visible={followedComicsSheetVisible}
+        entries={followedComicEntries}
+        onClose={() => setFollowedComicsSheetVisible(false)}
+        onOpenComic={handleOpenFollowedComicEntry}
+        onUnfollow={handleUnfollowComicEntry}
+        onGoToShelf={() => router.navigate('/(tabs)/knowledge' as Href)}
+      />
+
+      <FollowedMediaSheet
+        visible={followedMediaSheetKind !== null}
+        kind={followedMediaSheetKind ?? 'drama'}
+        entries={followedMediaSheetKind === 'video' ? followedVideoEntries : followedDramaEntries}
+        busyKey={resumingFollowedMediaKey}
+        onClose={() => setFollowedMediaSheetKind(null)}
+        onOpenEntry={(entry) => void handleOpenFollowedMediaEntry(entry)}
+        onRemoveEntry={handleRemoveFollowedMediaEntry}
+        onGoToShelf={() => router.navigate('/(tabs)/knowledge' as Href)}
       />
 
       <SourceMarketSheet
@@ -9920,10 +9400,6 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 0,
   },
-  surfaceDepthWrapOpen: {
-    borderRadius: 26,
-    overflow: 'hidden',
-  },
   shellBg: {
     backgroundColor: 'transparent',
   },
@@ -10001,7 +9477,6 @@ const styles = StyleSheet.create({
     right: 7,
     width: 5,
     height: 10,
-    backgroundColor: '#D6A254',
     zIndex: 2,
   },
   dawnShelvedCircleBadge: {
@@ -11441,135 +10916,6 @@ const styles = StyleSheet.create({
       : {}),
   },
 
-  // 漫画空源引导卡（深墨石青高对比视觉）
-  comicOnboardCard: {
-    borderRadius: 24,
-    padding: 18,
-    gap: 14,
-    backgroundColor: '#141D21',
-    borderWidth: 1,
-    borderColor: 'rgba(140, 226, 192, 0.16)',
-    ...(Platform.OS === 'web'
-      ? ({
-          backgroundImage:
-            'linear-gradient(135deg, #131B1E 0%, #1B292E 60%, #172E28 100%)',
-          boxShadow: '0 14px 32px rgba(13, 20, 22, 0.22)',
-        } as unknown as ViewStyle)
-      : {}),
-  },
-  comicOnboardHeader: {
-    gap: 6,
-  },
-  comicOnboardEyebrowPill: {
-    alignSelf: 'flex-start',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: radius.pill,
-    backgroundColor: 'rgba(140, 226, 192, 0.14)',
-  },
-  comicOnboardEyebrowText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#9BE7C9',
-  },
-  comicOnboardTitle: {
-    fontSize: 20,
-    fontWeight: '800',
-    color: '#F5FAF7',
-    letterSpacing: -0.2,
-  },
-  comicOnboardSub: {
-    fontSize: 13,
-    lineHeight: 20,
-    color: 'rgba(232, 244, 239, 0.80)',
-  },
-  comicOnboardPresetList: {
-    gap: 8,
-  },
-  comicOnboardPresetRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderRadius: 16,
-    backgroundColor: 'rgba(255, 255, 255, 0.065)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.14)',
-  },
-  comicOnboardPresetCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 4,
-  },
-  comicOnboardPresetTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#F7FBF9',
-  },
-  comicOnboardPresetDesc: {
-    fontSize: 12,
-    lineHeight: 18,
-    color: 'rgba(226, 239, 234, 0.78)',
-  },
-  comicOnboardPresetActionPill: {
-    minWidth: 68,
-    minHeight: 36,
-    paddingHorizontal: 12,
-    borderRadius: radius.pill,
-    backgroundColor: INK_GREEN,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-    flexShrink: 0,
-  },
-  comicOnboardPresetActionText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
-  comicOnboardFooterRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 10,
-    paddingTop: 2,
-  },
-  comicOnboardMarketBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 14,
-    minHeight: 40,
-    borderRadius: radius.pill,
-    backgroundColor: 'rgba(140, 226, 192, 0.16)',
-    borderWidth: 1,
-    borderColor: 'rgba(140, 226, 192, 0.30)',
-  },
-  comicOnboardMarketBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#D8F2E6',
-  },
-  comicOnboardGhostBtn: {
-    paddingHorizontal: 14,
-    minHeight: 40,
-    borderRadius: radius.pill,
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  comicOnboardGhostBtnText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: 'rgba(235, 245, 240, 0.86)',
-  },
-
   // 主题横向书架
   shelvesGroupStack: {
     gap: 20,
@@ -11897,5 +11243,193 @@ const styles = StyleSheet.create({
     color: INK_GREEN,
     fontSize: 12,
     fontWeight: '700',
+  },
+  // AC-2 极简禅意灵动岛 & 阶梯频道顶栏样式
+  ac2TopBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginTop: 2,
+    marginBottom: 8,
+    minHeight: 38,
+  },
+  ac2TopBarWide: {
+    marginTop: 4,
+    marginBottom: 12,
+    minHeight: 42,
+  },
+  ac2ChannelTabsRow: {
+    position: 'relative',
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    paddingLeft: 2,
+    paddingBottom: 6,
+    flexShrink: 1,
+  },
+  ac2ChannelTabBtn: {
+    paddingVertical: 2,
+    paddingHorizontal: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ac2ChannelTabText: {
+    letterSpacing: -0.2,
+  },
+  ac2SlidingIndicator: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    height: 3,
+    borderRadius: 999,
+  },
+  ac2DynamicIsland: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 34,
+    borderRadius: 999,
+    borderWidth: 0.75,
+    paddingHorizontal: 4,
+    flexShrink: 0,
+    ...(Platform.OS === 'web'
+      ? ({
+          backdropFilter: 'blur(22px) saturate(175%)',
+          WebkitBackdropFilter: 'blur(22px) saturate(175%)',
+        } as unknown as ViewStyle)
+      : {}),
+  },
+  ac2DynamicIslandWide: {
+    height: 36,
+    paddingHorizontal: 5,
+  },
+  ac2IslandSourceBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    paddingHorizontal: 7,
+    height: 26,
+    borderRadius: 999,
+    maxWidth: 88,
+  },
+  ac2IslandSourceBtnWide: {
+    maxWidth: 136,
+    paddingHorizontal: 9,
+  },
+  ac2IslandSourceText: {
+    fontSize: 12,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  ac2IslandChevron: {
+    transform: [{ rotate: '90deg' }],
+    opacity: 0.82,
+    flexShrink: 0,
+  },
+  ac2IslandDivider: {
+    width: 1,
+    height: 14,
+    marginHorizontal: 2,
+  },
+  ac2IslandIconBtn: {
+    position: 'relative',
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ac2IslandBadge: {
+    position: 'absolute',
+    top: 2,
+    right: 0,
+    minWidth: 13,
+    height: 13,
+    borderRadius: 6.5,
+    paddingHorizontal: 2.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ac2IslandBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 8.5,
+    fontWeight: '800',
+    lineHeight: 10,
+    fontVariant: ['tabular-nums'],
+  },
+  ac2IslandHistoryDot: {
+    position: 'absolute',
+    top: 3,
+    right: 4,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    borderWidth: 1,
+  },
+  ac2CategoryScrollContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 1,
+    paddingRight: 16,
+  },
+  ac2CategoryPill: {
+    minHeight: 30,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ac2CategoryPillText: {
+    fontSize: 13,
+  },
+  ac2CategoryActionChip: {
+    minHeight: 28,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  ac2CategoryActionText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  ac2ResumeVoicePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    minHeight: 36,
+    borderRadius: 999,
+    borderWidth: 0.75,
+    paddingLeft: 6,
+    paddingRight: 5,
+    paddingVertical: 4,
+    marginBottom: 8,
+  },
+  ac2ResumeVoiceThumb: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    overflow: 'hidden',
+    flexShrink: 0,
+  },
+  ac2ResumeVoiceKicker: {
+    fontSize: 12,
+    fontWeight: '800',
+    flexShrink: 0,
+  },
+  ac2ResumeVoiceTitle: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  ac2ResumeVoicePlay: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
 });

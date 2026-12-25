@@ -12,6 +12,18 @@ export function isMainlandComicProtocol(protocol: BookSourceProtocol | undefined
     protocol === 'kanman_api';
 }
 
+/**
+ * 判定漫画源协议是否原生提供「高清原图 / 省流压缩图」双档画质：
+ * - `mangadex_v5`：官方 at-home `/data/` 与 `/data-saver/` 双路径；
+ * - `peppercarrot_json`：官方 `hi-res/` 与 `low-res/` 双路径；
+ * 其余漫画源仅提供单一固定原图链接，切画质无实际压缩差异。
+ */
+export function supportsComicDataSaverQuality(
+  protocol: BookSourceProtocol | undefined | null
+): boolean {
+  return protocol === 'mangadex_v5' || protocol === 'peppercarrot_json';
+}
+
 export function normalizeComicLanguageTag(value: string | undefined): string | undefined {
   const tag = value?.trim().replace(/_/g, '-').toLowerCase();
   return tag && COMIC_LANGUAGE_TAG_PATTERN.test(tag) ? tag : undefined;
