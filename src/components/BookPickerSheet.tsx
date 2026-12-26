@@ -25,7 +25,7 @@ import {
   PlusIcon,
   SearchIcon,
 } from './Icons';
-import { SheetModal, useReduceMotion } from './ScreenShell';
+import { SheetModal, useReduceMotion, useResponsiveLayout } from './ScreenShell';
 import {
   buildBookPickerCoverLines,
   formatBookPickerCardMeta,
@@ -221,6 +221,7 @@ export function BookPickerSheet({
   onOpenStore,
 }: BookPickerSheetProps): React.JSX.Element {
   const { palette, isDark } = useAppTheme();
+  const { isCompact } = useResponsiveLayout();
   const reduceMotion = useReduceMotion();
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const [returnedFromChapter, setReturnedFromChapter] = useState(false);
@@ -283,7 +284,8 @@ export function BookPickerSheet({
     Platform.OS === 'web'
       ? ({
           display: 'grid',
-          gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+          // 360dp 窄屏改为单列精装横卡，杜绝双列下书名/作者/封面文字全面截断
+          gridTemplateColumns: isCompact ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))',
           gap: 10,
         } as unknown as ViewStyle)
       : null;
@@ -391,7 +393,7 @@ export function BookPickerSheet({
         {...webCardAttr}
         style={({ pressed }) => [
           s.bookCard,
-          Platform.OS !== 'web' && s.bookCardNativeHalf,
+          Platform.OS !== 'web' && !isCompact && s.bookCardNativeHalf,
           {
             backgroundColor: isSelected
               ? isDark
@@ -456,15 +458,17 @@ export function BookPickerSheet({
 
         <View style={s.cardProgressRow}>
           <View style={[s.progressTrack, { backgroundColor: slotBg }]}>
-            <View
-              style={[
-                s.progressFill,
-                {
-                  width: `${meta.progressBarWidth}%`,
-                  backgroundColor: isSelected ? pine : accent,
-                },
-              ]}
-            />
+            {meta.progressPercent > 0 || isSelected ? (
+              <View
+                style={[
+                  s.progressFill,
+                  {
+                    width: `${meta.progressBarWidth}%`,
+                    backgroundColor: isSelected ? pine : accent,
+                  },
+                ]}
+              />
+            ) : null}
           </View>
           <Text
             style={[

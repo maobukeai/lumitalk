@@ -65,4 +65,16 @@ describe('reader and playback paragraph order', () => {
     const result = buildDisplayRawParagraphs(['# 声音', '第一章：呼吸', '深呼吸', '声音'], ['声音', '第一章 呼吸']);
     expect(result.map(p => p.text)).toEqual(['深呼吸', '声音']);
   });
+
+  it('strips a duplicate chapter heading glued to the first paragraph with a single newline', () => {
+    const raw = [
+      '第一章 校准问题笔记\n这是我个人手写的《掌控谈话》两章精炼笔记，测试与书城 #130 原书共存。',
+      '第二段继续说明校准问题。',
+    ];
+    const result = buildDisplayRawParagraphs(raw, ['掌控谈话', '第一章 校准问题笔记']);
+    expect(result.map(p => p.text)).toEqual([
+      '这是我个人手写的《掌控谈话》两章精炼笔记，测试与书城 #130 原书共存。',
+      '第二段继续说明校准问题。',
+    ]);
+  });
 });

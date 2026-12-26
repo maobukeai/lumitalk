@@ -12,6 +12,8 @@ import Svg, { Rect } from 'react-native-svg';
 import { Stack, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import {
+  SafeAreaFrameContext,
+  SafeAreaInsetsContext,
   SafeAreaProvider,
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
@@ -21,6 +23,8 @@ import {
   MOBILE_WEB_FRAME_MAX_HEIGHT,
   MOBILE_WEB_FRAME_WIDTH,
   ToastBanner,
+  getFramedWebMobileSpec,
+  resolveFramedWebMobileScale,
   useResponsiveLayout,
 } from '../src/components';
 import { useAppStore } from '../src/state/useAppStore';
@@ -102,6 +106,7 @@ function WebPhoneStatusBar(): React.JSX.Element {
   const [clock, setClock] = useState<string>(() => formatStatusClock());
   const isDarkStatusBar = useDarkReadingSurface();
   const inkColor = isDarkStatusBar ? '#E9EFEA' : '#1B211E';
+  const phoneSpec = getFramedWebMobileSpec();
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -113,11 +118,17 @@ function WebPhoneStatusBar(): React.JSX.Element {
   return (
     <View style={styles.webStatusBar} pointerEvents="none">
       <Text style={[styles.webStatusTime, { color: inkColor }]}>{clock}</Text>
-      <View style={styles.webDynamicIsland}>
-        <View style={styles.webIslandLens}>
+      {phoneSpec.cutout === 'punch_hole' ? (
+        <View style={styles.webPunchHoleCamera}>
           <View style={styles.webIslandLensGlint} />
         </View>
-      </View>
+      ) : (
+        <View style={styles.webDynamicIsland}>
+          <View style={styles.webIslandLens}>
+            <View style={styles.webIslandLensGlint} />
+          </View>
+        </View>
+      )}
       <View style={styles.webStatusRight}>
         <Svg width={13} height={9} viewBox="0 0 16 12" fill="none">
           <Rect x="0" y="7" width="3" height="5" rx="0.8" fill={inkColor} />
@@ -146,12 +157,9 @@ function WebPhoneStatusBar(): React.JSX.Element {
 function GlobalToastHost(): React.JSX.Element {
   const toast = useAppStore((s) => s.toast);
   const dismissToast = useAppStore((s) => s.dismissToast);
-  const { width: windowWidth } = useWindowDimensions();
   const { isWide, isCompact } = useResponsiveLayout();
   const insets = useSafeAreaInsets();
   const toastId = toast?.id ?? null;
-  const useFramedWebMobile =
-    Platform.OS === 'web' && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
 
   useEffect(() => {
     if (toastId === null) return;
@@ -161,12 +169,10 @@ function GlobalToastHost(): React.JSX.Element {
     return () => clearTimeout(timer);
   }, [toastId, dismissToast]);
 
-  // 顶部安全区下方悬浮定位：避开桌面顶栏/PageHeader 右侧操作按钮，同时绝不遮挡底部输入区与长按录音按钮
+  // 顶部安全区下方悬浮定位：与真机一致避开顶部标题栏与返回按钮，绝不遮挡顶部交互区与底栏
   const topOffset = isWide
     ? Math.ceil(insets.top) + 176
-    : useFramedWebMobile
-      ? 48
-      : Math.ceil(insets.top) + (isCompact ? 92 : 86);
+    : Math.ceil(insets.top) + (isCompact ? 92 : 86);
 
   return (
     <ToastBanner
@@ -183,9 +189,13 @@ export default function RootLayout(): React.JSX.Element {
   const bootstrap = useAppStore((s) => s.bootstrap);
   const initialized = useAppStore((s) => s.initialized);
   const refreshDateIfNeeded = useAppStore((s) => s.refreshDateIfNeeded);
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const useFramedWebMobile =
     Platform.OS === 'web' && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
+  const phoneSpec = getFramedWebMobileSpec();
+  const framedScale = useFramedWebMobile
+    ? resolveFramedWebMobileScale(windowWidth, windowHeight)
+    : 1;
 
   useEffect(() => {
     void bootstrap();
@@ -284,7 +294,10 @@ export default function RootLayout(): React.JSX.Element {
       style={[
         styles.root,
         { backgroundColor: palette.canvas },
-        useFramedWebMobile && styles.webPhoneScreen,
+        useFramedWebMobile && [
+          styles.webPhoneScreen,
+          { borderRadius: phoneSpec.cutout === 'punch_hole' ? 36 : 38 },
+        ],
       ]}
     >
       <RootOverlayPortalProvider>
@@ -316,26 +329,47 @@ export default function RootLayout(): React.JSX.Element {
     </View>
   );
 
+  const framedSafeFrame = useFramedWebMobile
+    ? { x: 0, y: 0, width: phoneSpec.width, height: phoneSpec.height }
+    : null;
+
   return (
     <SafeAreaProvider>
-      {useFramedWebMobile ? (
-        <View style={styles.webBackdrop}>
-          <View
-            style={[
-              styles.webPhoneBezel,
-              Platform.OS === 'web'
-                ? ({
-                    backgroundImage:
-                      'linear-gradient(155deg, #3D3935 0%, #1F1D1B 48%, #2F2B28 100%)',
-                    boxShadow:
-                      '0 32px 76px rgba(20, 16, 12, 0.22), 0 8px 20px rgba(20, 16, 12, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
-                  } as Record<string, unknown>)
-                : null,
-            ]}
-          >
-            {appContent}
-          </View>
-        </View>
+      {useFramedWebMobile && framedSafeFrame ? (
+        <SafeAreaFrameContext.Provider value={framedSafeFrame}>
+          <SafeAreaInsetsContext.Provider value={phoneSpec.safeInsets}>
+            <View style={styles.webBackdrop}>
+              <View
+                style={[
+                  styles.webPhoneBezel,
+                  {
+                    width: phoneSpec.width + phoneSpec.bezelPad * 2,
+                    height: phoneSpec.height + phoneSpec.bezelPad * 2,
+                    padding: phoneSpec.bezelPad,
+                    borderRadius: phoneSpec.cutout === 'punch_hole' ? 43 : 46,
+                    transform: [{ scale: framedScale }],
+                  },
+                  Platform.OS === 'web'
+                    ? ({
+                        backgroundImage:
+                          'linear-gradient(155deg, #3D3935 0%, #1F1D1B 48%, #2F2B28 100%)',
+                        boxShadow:
+                          '0 32px 76px rgba(20, 16, 12, 0.22), 0 8px 20px rgba(20, 16, 12, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
+                      } as Record<string, unknown>)
+                    : null,
+                ]}
+              >
+                {appContent}
+              </View>
+              <View style={styles.webPhoneSpecBadge} pointerEvents="none">
+                <Text style={styles.webPhoneSpecText}>
+                  {phoneSpec.label} · {phoneSpec.width}×{phoneSpec.height} dp（{phoneSpec.physicalLabel}）
+                  {framedScale < 0.995 ? ` · 等比缩放 ${Math.round(framedScale * 100)}%` : ' · 1:1'}
+                </Text>
+              </View>
+            </View>
+          </SafeAreaInsetsContext.Provider>
+        </SafeAreaFrameContext.Provider>
       ) : Platform.OS !== 'web' ? (
         <KeyboardAvoidingView behavior="padding" style={styles.root}>
           {appContent}
@@ -355,16 +389,28 @@ const styles = StyleSheet.create({
     backgroundColor: '#F3F4F6',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 14,
-    paddingHorizontal: 16,
+    overflow: 'hidden',
   },
   webPhoneBezel: {
     width: MOBILE_WEB_FRAME_WIDTH + 16,
-    height: '100%',
-    maxHeight: MOBILE_WEB_FRAME_MAX_HEIGHT + 16,
+    height: MOBILE_WEB_FRAME_MAX_HEIGHT + 16,
     borderRadius: 46,
     padding: 8,
     backgroundColor: '#1F1D1B',
+  },
+  webPhoneSpecBadge: {
+    position: 'absolute',
+    bottom: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: 'rgba(22, 36, 30, 0.08)',
+  },
+  webPhoneSpecText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#526059',
+    fontVariant: ['tabular-nums'],
   },
   webPhoneScreen: {
     flex: 1,
@@ -402,6 +448,16 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
     justifyContent: 'center',
     paddingRight: 8,
+  },
+  webPunchHoleCamera: {
+    width: 13,
+    height: 13,
+    borderRadius: 6.5,
+    backgroundColor: '#161614',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
   },
   webIslandLens: {
     width: 6,

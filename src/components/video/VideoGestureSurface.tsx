@@ -14,7 +14,8 @@ import * as Haptics from 'expo-haptics';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { FrostedGlassBackdrop } from '../FrostedGlassBackdrop';
 import { useReduceMotion } from '../ScreenShell';
-import { formatPlaybackRateLabel, getCinemaGlassStyle } from './videoFrostedTheme';
+import { getCinemaGlassStyle } from './videoFrostedTheme';
+import { VideoSpeedMicroBadge } from './VideoSpeedMicroBadge';
 import { LONG_PRESS_BOOST_DELAY_MS } from './videoPlaybackTuning';
 import {
   classifyDragGesture,
@@ -98,6 +99,7 @@ export type VideoExternalOsdPayload =
   | { kind: 'volume'; value: number; muted: boolean }
   | { kind: 'brightness'; value: number }
   | { kind: 'seek'; targetSec: number; durationSec: number; deltaSec: number }
+  | { kind: 'speed'; rate: number }
   | { kind: 'badge'; label: string };
 
 export type VideoExternalOsd = VideoExternalOsdPayload & { id: number };
@@ -236,7 +238,6 @@ function TripleChevrons({
   );
 }
 
-const BOOST_TIERS: readonly BoostSlideRate[] = [1.5, 2, 3];
 
 export function VideoGestureSurface({
   width,
@@ -291,12 +292,14 @@ export function VideoGestureSurface({
     nonce: number;
   } | null>(null);
   const [badgeOsd, setBadgeOsd] = useState<{ label: string; nonce: number } | null>(null);
+  const [speedOsd, setSpeedOsd] = useState<{ rate: number; nonce: number } | null>(null);
 
   const osdFadeAnim = useRef(new Animated.Value(0)).current;
   const levelHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seekHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rippleHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const badgeHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const speedHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 最新值 Refs，避免 PanResponder 闭包陈旧
   const propsRef = useRef({
@@ -429,6 +432,10 @@ export function VideoGestureSurface({
 
   const flashBadgeOsd = useCallback((label: string, holdMs = 1100) => {
     if (badgeHideTimerRef.current) clearTimeout(badgeHideTimerRef.current);
+    if (speedHideTimerRef.current) {
+      clearTimeout(speedHideTimerRef.current);
+      speedHideTimerRef.current = null;
+    }
     if (levelHideTimerRef.current) {
       clearTimeout(levelHideTimerRef.current);
       levelHideTimerRef.current = null;
@@ -439,10 +446,25 @@ export function VideoGestureSurface({
     }
     setLevelOsd(null);
     setSeekOsd(null);
+    setSpeedOsd(null);
     setBadgeOsd({ label, nonce: Date.now() });
     badgeHideTimerRef.current = setTimeout(() => {
       badgeHideTimerRef.current = null;
       setBadgeOsd(null);
+    }, holdMs);
+  }, []);
+
+  const flashSpeedOsd = useCallback((rate: number, holdMs = 1050) => {
+    if (speedHideTimerRef.current) clearTimeout(speedHideTimerRef.current);
+    if (badgeHideTimerRef.current) {
+      clearTimeout(badgeHideTimerRef.current);
+      badgeHideTimerRef.current = null;
+    }
+    setBadgeOsd(null);
+    setSpeedOsd({ rate, nonce: Date.now() });
+    speedHideTimerRef.current = setTimeout(() => {
+      speedHideTimerRef.current = null;
+      setSpeedOsd(null);
     }, holdMs);
   }, []);
 
@@ -466,10 +488,12 @@ export function VideoGestureSurface({
       flashLevelOsd('brightness', externalOsd.value, false, 900);
     } else if (externalOsd.kind === 'seek') {
       flashSeekOsd(externalOsd.targetSec, externalOsd.durationSec, externalOsd.deltaSec, false, 820);
+    } else if (externalOsd.kind === 'speed') {
+      flashSpeedOsd(externalOsd.rate, 1050);
     } else if (externalOsd.kind === 'badge') {
       flashBadgeOsd(externalOsd.label, 1050);
     }
-  }, [externalOsd, flashLevelOsd, flashSeekOsd, flashBadgeOsd]);
+  }, [externalOsd, flashLevelOsd, flashSeekOsd, flashSpeedOsd, flashBadgeOsd]);
 
   const anyOsdActive = Boolean(seekOsd || levelOsd || badgeOsd);
   useEffect(() => {
@@ -509,6 +533,7 @@ export function VideoGestureSurface({
       if (seekHideTimerRef.current) clearTimeout(seekHideTimerRef.current);
       if (rippleHideTimerRef.current) clearTimeout(rippleHideTimerRef.current);
       if (badgeHideTimerRef.current) clearTimeout(badgeHideTimerRef.current);
+      if (speedHideTimerRef.current) clearTimeout(speedHideTimerRef.current);
     };
   }, [clearLongPressTimer]);
 
@@ -903,44 +928,13 @@ export function VideoGestureSurface({
       ]}
       accessible={false}
     >
-      {/* 1. 长按倍速顶部流动胶囊（支持按住不松手左右切 1.5x / 2.0x / 3.0x） */}
-      {activeBoostRate !== null ? (
-        <View
-          pointerEvents="none"
-          testID="video-speed-boost-pill"
-          {...webOsdPopProps}
-          style={[
-            styles.boostPill,
-            { top: (compact ? 48 : 20) + topSafeOffset },
-            cinemaPillStyle,
-          ]}
-        >
-          <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={999} webStyleHandled />
-          <View style={styles.boostRow}>
-            <TripleChevrons direction="right" color={MINT_BRIGHT} size={12} />
-            <Text style={styles.boostMainText}>
-              {formatPlaybackRateLabel(activeBoostRate)} 倍速中
-            </Text>
-            {!compact ? (
-              <View style={styles.boostTierStrip}>
-                {BOOST_TIERS.map((tier) => {
-                  const on = Math.abs(activeBoostRate - tier) < 0.05;
-                  return (
-                    <View
-                      key={tier}
-                      style={[styles.boostTierChip, on && styles.boostTierChipActive]}
-                    >
-                      <Text style={[styles.boostTierText, on && styles.boostTierTextActive]}>
-                        {formatPlaybackRateLabel(tier)}
-                      </Text>
-                    </View>
-                  );
-                })}
-              </View>
-            ) : null}
-          </View>
-        </View>
-      ) : null}
+      {/* 1. 方案 A · 极简烟透流动倍速微标（长按倍速切档 & 键盘/点选切速统一，自动避让顶栏零遮挡） */}
+      <VideoSpeedMicroBadge
+        rate={activeBoostRate ?? speedOsd?.rate ?? null}
+        top={(activeBoostRate !== null ? (compact ? 14 : 16) : compact ? 44 : 16) + topSafeOffset}
+        showTierDots={activeBoostRate !== null}
+        testID="video-speed-boost-pill"
+      />
 
       {/* 2. 亮度 / 音量冰玻光柱 OSD（滚轮 / 键盘 / 手机左亮度右音量共用） */}
       {levelOsd ? (
@@ -1085,53 +1079,6 @@ const styles = StyleSheet.create({
   },
   chevTight: {
     marginLeft: -5,
-  },
-  boostPill: {
-    position: 'absolute',
-    alignSelf: 'center',
-    borderRadius: 999,
-    paddingHorizontal: 13,
-    paddingVertical: 6,
-    overflow: 'hidden',
-    zIndex: 30,
-  },
-  boostRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    zIndex: 1,
-  },
-  boostMainText: {
-    color: '#FFFFFF',
-    fontSize: 12.5,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
-  boostTierStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    paddingLeft: 4,
-    borderLeftWidth: 1,
-    borderLeftColor: 'rgba(255, 255, 255, 0.16)',
-  },
-  boostTierChip: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
-  boostTierChipActive: {
-    backgroundColor: 'rgba(53, 211, 148, 0.26)',
-  },
-  boostTierText: {
-    color: 'rgba(255, 255, 255, 0.56)',
-    fontSize: 11,
-    fontWeight: '600',
-    fontVariant: ['tabular-nums'],
-  },
-  boostTierTextActive: {
-    color: MINT_BRIGHT,
-    fontWeight: '700',
   },
   levelPill: {
     position: 'absolute',

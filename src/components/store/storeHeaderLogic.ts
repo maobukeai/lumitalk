@@ -40,6 +40,7 @@ export function formatCompactStoreSourceLabel(params: {
   let label = raw
     .replace(/^我的(?=[\u4e00-\u9fa5]{2,})/, '')
     .replace(/\s*[·|｜]\s*.*$/, '')
+    .replace(/官方(?=短剧|漫剧|影视|漫画|书库|小说)/u, '')
     .replace(/\s*&\s*短剧$/i, '短剧')
     .replace(/漫剧短剧$/, '短剧')
     .replace(/\s+(?:内地国漫|国漫|日漫|韩漫|全彩|高清|极速|精品|在线)$/u, '')

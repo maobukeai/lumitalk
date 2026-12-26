@@ -4,7 +4,10 @@ import {
   buildLightweightProbeRequest,
   clearSourceProbeCacheForTest,
   formatSourceProbePill,
+  getCachedAddedSourceProbe,
   getSmartOnboardingCandidates,
+  probeAddedSourceConfig,
+  probeAddedSourcesInPool,
   probeOnboardingChannelPresets,
   probeSingleOnboardingPreset,
   rankSmartOnboardingRecommendations,
@@ -234,5 +237,65 @@ describe('sourceRecommendationEngine 智能测速与可用性推荐引擎', () =
       label: '连接超时',
       tone: 'offline',
     });
+  });
+
+  it('probeAddedSourceConfig 支持书源与自定义源轻量实测并命中 5 分钟缓存', async () => {
+    let clock = 2000;
+    const bookSrc = {
+      id: 'custom-book-1',
+      name: '我的成长书库',
+      catalogUrl: 'https://books.example.com/catalog.json',
+      authType: 'none' as const,
+      enabled: true,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    };
+    const fetchMock = vi.fn(async () => {
+      clock += 94;
+      return new Response('{"books":[{"id":"1"}]}', { status: 200 });
+    });
+
+    const res = await probeAddedSourceConfig(bookSrc, 'book', undefined, {
+      fetchImpl: fetchMock,
+      now: () => clock,
+    });
+    expect(res.status).toBe('online');
+    expect(res.latencyMs).toBe(94);
+    expect(getCachedAddedSourceProbe(bookSrc, undefined, clock + 1000)?.latencyMs).toBe(94);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('probeAddedSourcesInPool 严格限制并发槽位（<=4），避免几十个源挤爆同域连接池误判超时', async () => {
+    const sources = Array.from({ length: 12 }, (_, idx) => ({
+      id: `v-${idx}`,
+      name: `片源 ${idx}`,
+      catalogUrl: `https://v${idx}.example.com/api.php/provide/vod/?ac=detail`,
+      authType: 'none' as const,
+      enabled: true,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    }));
+
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const progress: number[] = [];
+
+    const map = await probeAddedSourcesInPool(sources, 'video', () => undefined, {
+      concurrency: 4,
+      forceRefresh: true,
+      fetchImpl: async () => {
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        inFlight -= 1;
+        return new Response('{"code":1,"list":[]}', { status: 200 });
+      },
+      onItemResult: (_src, _res, done) => progress.push(done),
+    });
+
+    expect(peakInFlight).toBeLessThanOrEqual(4);
+    expect(Object.keys(map)).toHaveLength(12);
+    expect(Object.values(map).every((item) => item.status === 'online')).toBe(true);
+    expect(progress[progress.length - 1]).toBe(12);
   });
 });

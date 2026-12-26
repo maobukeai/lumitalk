@@ -33,7 +33,7 @@ import {
   FrostedBlurTargetContext,
   FrostedGlassBackdrop,
 } from '../../src/components/FrostedGlassBackdrop';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, {
   Circle as SvgCircle,
   Defs,
@@ -641,6 +641,7 @@ export default function BookDetailScreen(): React.JSX.Element {
   }, [initialized, loading, bootstrap]);
 
   const { isDark: isAppObsidian } = useAppTheme();
+  const safeInsets = useSafeAreaInsets();
   const [sepiaMode, setSepiaMode] = useState(false);
   const paperTheme: ReaderPaperTheme =
     readerNightMode || (isAppObsidian && !sepiaMode)
@@ -3153,6 +3154,7 @@ export default function BookDetailScreen(): React.JSX.Element {
 
   // ---- 空状态 ----
   if (!book || !activeCard || !activeChapter) {
+    const isBootingBook = loading || !initialized;
     return (
       <SafeAreaView
         edges={['top', 'left', 'right', 'bottom']}
@@ -3162,7 +3164,7 @@ export default function BookDetailScreen(): React.JSX.Element {
           style={[
             styles.topBar,
             {
-              backgroundColor: palette.surfaceBg,
+              backgroundColor: palette.canvasBg,
               borderBottomColor: palette.border,
             },
           ]}
@@ -3184,19 +3186,27 @@ export default function BookDetailScreen(): React.JSX.Element {
           <View style={styles.topBarSpacer} />
         </View>
         <View style={styles.emptyWrap}>
-          <BookIcon size={32} color={palette.accent} />
+          {isBootingBook ? (
+            <ActivityIndicator size="small" color={palette.accent} />
+          ) : (
+            <BookIcon size={32} color={palette.accent} />
+          )}
           <Text style={[styles.emptyTitle, { color: palette.textPrimary }]}>
-            {loading || !initialized ? '正在翻开书页…' : '这本书已不在书架中'}
+            {isBootingBook ? '正在翻开书页…' : '这本书已不在书架中'}
           </Text>
           <Text style={[styles.emptyDesc, { color: palette.textSecondary }]}>
-            返回书架选择你想沉浸阅读的书籍。
+            {isBootingBook
+              ? '正在读取章节与阅读进度，请稍候片刻。'
+              : '返回书架选择你想沉浸阅读的书籍。'}
           </Text>
-          <Pressable
-            onPress={handleBack}
-            style={[styles.emptyBackBtn, { backgroundColor: palette.accentSolid }]}
-          >
-            <Text style={styles.emptyBackBtnText}>返回书架</Text>
-          </Pressable>
+          {!isBootingBook ? (
+            <Pressable
+              onPress={handleBack}
+              style={[styles.emptyBackBtn, { backgroundColor: palette.accentSolid }]}
+            >
+              <Text style={styles.emptyBackBtnText}>返回书架</Text>
+            </Pressable>
+          ) : null}
         </View>
       </SafeAreaView>
     );
@@ -3657,9 +3667,11 @@ export default function BookDetailScreen(): React.JSX.Element {
       );
     });
 
+  const edgeToEdgeWebFoliate = Platform.OS === 'web' && useUnifiedFoliateReader;
+
   return (
     <SafeAreaView
-      edges={['top', 'left', 'right', 'bottom']}
+      edges={edgeToEdgeWebFoliate ? ['left', 'right'] : ['top', 'left', 'right', 'bottom']}
       style={[styles.root, { backgroundColor: palette.canvasBg }]}
     >
       {Platform.OS !== 'web' ? <DawnReaderAmbientBg theme={paperTheme} /> : null}
@@ -3733,6 +3745,8 @@ export default function BookDetailScreen(): React.JSX.Element {
             readerLineHeight={readerLineHeight}
             readerFontFamily={readerFontFamily}
             readerNightMode={readerNightMode}
+            safeAreaTop={edgeToEdgeWebFoliate ? safeInsets.top : 0}
+            safeAreaBottom={edgeToEdgeWebFoliate ? safeInsets.bottom : 0}
             bookmarkedCardIds={bookmarkedCardIdSet}
             completedCardIds={completedCardIdSet}
             bookReadingNotes={bookReadingNotes}

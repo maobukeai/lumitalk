@@ -343,15 +343,35 @@ export function CallHome(p: Props) {
   const sysReduceMotion = useReduceMotion();
   const reduceMotion = p.reduceMotion || sysReduceMotion;
   const tiny = height < 715 || width < 350;
-  const condensed = height < 790 || p.compact;
-  // Reserve the prompt and dial controls first. Long quotes and larger font
-  // scales can then use more space without clipping the connection hint.
-  // Match OrbArtwork's real canvas ratio (native 1.31 / web 1.32) so extra
-  // transparent vertical box padding doesn't shrink the orb unnecessarily.
-  const orbHeightRatio = 1.32;
+  const rawQuote = p.quote.trim();
+  const displayQuote = React.useMemo(() => {
+    if (p.exercise !== 'recite') return rawQuote;
+    const lines = rawQuote
+      .split(/\n+/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (lines.length <= 1) return rawQuote;
+    const first = lines[0]!;
+    // 首段本身已是完整句子（>=16 字）时只展示首段，避免拼入第二段后在句中被省略号截断
+    return first.length >= 16 ? first : lines.slice(0, 2).join(' ');
+  }, [p.exercise, rawQuote]);
+  const isLongQuoteNarrow = width <= 375 && (displayQuote.length > 26 || p.exercise === 'recite');
+  const condensed = height < 800 || p.compact || isLongQuoteNarrow;
+  // Reserve the prompt and dial controls first. Visible sphere + ring + shadow
+  // span ~1.04x diameter while the outer canvas glow (1.32x) safely overflows
+  // with overflow:'visible', preventing the orb from shrinking tiny on 360x791dp.
+  const orbCanvasHeightRatio = 1.32;
+  const orbFitRatio = 1.04;
   const [space, setSpace] = React.useState(0);
-  const desired = Math.floor(Math.min(width * .5, tiny ? 117 : condensed ? 152 : height > 890 ? 193 : 178));
-  const size = isWide ? 212 : Math.min(desired, space > 0 ? Math.max(46, Math.floor((space - 4) / orbHeightRatio)) : desired);
+  const desired = Math.floor(
+    Math.min(
+      width * 0.44,
+      tiny ? 114 : height < 810 ? 138 : condensed ? 152 : height > 890 ? 193 : 178
+    )
+  );
+  const size = isWide
+    ? 212
+    : Math.min(desired, space > 0 ? Math.max(56, Math.floor((space - 4) / orbFitRatio)) : desired);
   const state = p.busy ? 'connecting' : 'idle';
   const hasAiSceneAction = p.exercise === 'scene' && Boolean(p.onGenerateScenarios);
 
@@ -746,7 +766,7 @@ export function CallHome(p: Props) {
         if (w > 0) setPracticeTrackWidth((prev) => (Math.abs(prev - w) < 0.5 ? prev : w));
         measureWebExerciseTabs();
       }}
-      style={[s.practice, isWide && { alignSelf: 'flex-start' }]}
+      style={[s.practice, condensed && { paddingBottom: 5 }, isWide && { alignSelf: 'flex-start' }]}
     >
       {spokenExercises.map(item => {
         const selected = item.id === p.exercise;
@@ -767,6 +787,7 @@ export function CallHome(p: Props) {
             accessibilityLabel={item.label}
             style={({ pressed }) => [
               s.tab,
+              condensed && { minHeight: 36, paddingTop: 4, paddingBottom: 3 },
               Platform.OS === 'web'
                 ? ({ outlineStyle: 'none', cursor: p.busy ? 'default' : 'pointer' } as unknown as ViewStyle)
                 : null,
@@ -836,6 +857,7 @@ export function CallHome(p: Props) {
       testID="callhome-prompt-stage"
       style={[
         s.prompt,
+        condensed && !tiny && { paddingTop: 2, gap: 5 },
         tiny && { paddingTop: 0, gap: 4 },
         isWide && s.widePrompt,
         {
@@ -932,17 +954,25 @@ export function CallHome(p: Props) {
           </View>
         ) : (
           <View style={s.singleActionGroup}>
-            <View style={[s.separator, { backgroundColor: palette.hairline }]} />
             <Pressable
               disabled={p.busy || p.generatingScenarios}
               onPress={p.onShuffle}
               accessibilityRole="button"
               hitSlop={resolveTouchHitSlop(36)}
               accessibilityLabel={p.exercise === 'scene' ? '换个场景，保持当前书籍不变' : '换个练习角度，保持当前书籍不变'}
-              style={({ pressed }) => [s.change, pressed && s.pressed]}
+              style={({ pressed }) => [
+                s.change,
+                s.scenePillBtn,
+                {
+                  backgroundColor: palette.surfaceTranslucent,
+                  borderColor: palette.hairline,
+                },
+                (p.busy || p.generatingScenarios) && { opacity: 0.55 },
+                pressed && s.pressed,
+              ]}
             >
-              <ShuffleIcon size={14} color={palette.muted} strokeWidth={2} />
-              <Text style={[s.changeLabel, { color: palette.muted }]}>
+              <ShuffleIcon size={13} color={palette.muted} strokeWidth={2} />
+              <Text style={[s.changeLabel, s.scenePillLabel, { color: palette.muted }]}>
                 {p.exercise === 'scene' ? '换场景' : p.exercise === 'recite' ? '换重点' : '换角度'}
               </Text>
             </Pressable>
@@ -955,17 +985,18 @@ export function CallHome(p: Props) {
           s.quote,
           { color: palette.ink },
           condensed && { fontSize: 19, lineHeight: 28 },
+          isLongQuoteNarrow && { fontSize: 18, lineHeight: 26, letterSpacing: 0.15 },
           tiny && { fontSize: 17, lineHeight: 24 },
           isWide && s.wideQuote,
         ]}
-        numberOfLines={isWide ? 5 : 4}
+        numberOfLines={isWide ? 5 : 3}
       >
-        {p.exercise === 'scene' ? `“${p.quote}”` : p.quote}
+        {p.exercise === 'scene' ? `“${displayQuote}”` : displayQuote}
       </Text>
     </Animated.View>
   );
   const sphere = (
-    <View style={[s.center, { minHeight: isWide ? 350 : tiny ? 82 : 111 }]}
+    <View style={[s.center, { minHeight: isWide ? 350 : tiny ? 82 : 124 }]}
       onLayout={isWide ? undefined : e => setSpace(Math.floor(e.nativeEvent.layout.height))}>
       <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, s.orb]}>
         <Pressable
@@ -979,7 +1010,7 @@ export function CallHome(p: Props) {
           accessibilityRole="button"
           accessibilityLabel={p.busy ? '正在连接语音服务' : '开始对话'}
           accessibilityHint={p.privateSection ? '设置本节权限' : p.connected ? '开始语音对话' : '连接语音 AI'}
-          style={[s.orb, { height: size * orbHeightRatio, width: size * 1.9, overflow: 'visible' }]}
+          style={[s.orb, { height: size * orbCanvasHeightRatio, width: size * 1.9, overflow: 'visible' }]}
         >
           <Animated.View pointerEvents="none" style={{ transform: [{ scale: p.scale }], overflow: 'visible' }}>
             <VoiceOrb orbStyle={p.orbStyle} state={state} diameter={size} reduceMotion={p.reduceMotion} />
@@ -1037,6 +1068,7 @@ export function CallHome(p: Props) {
       }}
       style={[
         s.wrap,
+        condensed && !tiny && { gap: 5 },
         tiny && { gap: 4 },
         Platform.OS === 'web' ? ({ touchAction: 'pan-y' } as unknown as ViewStyle) : null,
       ]}
@@ -1061,10 +1093,10 @@ const s = StyleSheet.create({
   tab: { flex: 1, minHeight: 40, alignItems: 'center', justifyContent: 'center', paddingTop: 6, paddingBottom: 4 },
   tabLabel: { color: '#60726A', fontSize: 14, fontWeight: '500' },
   slidingMarker: { position: 'absolute', left: 0, bottom: 2, height: 3, width: 24, borderRadius: 999 },
-  prompt: { paddingTop: 4, paddingHorizontal: 4, alignItems: 'center', gap: 6 },
+  prompt: { paddingTop: 4, paddingHorizontal: 10, alignItems: 'center', gap: 6 },
   widePrompt: { paddingTop: 12, alignItems: 'flex-start', paddingHorizontal: 0, gap: 12 },
   roleRow: { flexDirection: 'row', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', columnGap: 10, rowGap: 6, width: '100%' },
-  roleRowStacked: { flexDirection: 'column', alignItems: 'center', gap: 6 },
+  roleRowStacked: { flexDirection: 'column', alignItems: 'center', gap: 4 },
   roleMetaGroup: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, maxWidth: '100%', flexShrink: 1, minWidth: 0 },
   scenarioActionsGroup: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, flexShrink: 0 },
   singleActionGroup: { flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 0 },
@@ -1078,15 +1110,42 @@ const s = StyleSheet.create({
   scenePillLabel: { fontSize: 12.5, fontWeight: '600' },
   aiSceneBtn: { minHeight: 30, paddingHorizontal: 10, borderRadius: 999, borderWidth: 1, backgroundColor: 'rgba(17,105,84,0.08)' },
   aiSceneLabel: { color: '#116954', fontWeight: '600', fontSize: 12.5 },
-  quote: { color: '#202F29', textAlign: 'center', fontSize: 21, fontWeight: '700', lineHeight: 32, letterSpacing: 0.3, maxWidth: 460, ...({ textWrap: 'balance' } as object) },
+  quote: {
+    color: '#202F29',
+    textAlign: 'center',
+    fontSize: 21,
+    fontWeight: '700',
+    lineHeight: 32,
+    letterSpacing: 0.3,
+    maxWidth: 460,
+    ...(Platform.OS === 'web'
+      ? ({
+          fontFamily:
+            '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif',
+          textWrap: 'balance',
+        } as object)
+      : {}),
+  },
   wideQuote: { fontSize: 32, lineHeight: 48, textAlign: 'left' },
-  goal: { alignSelf: 'center', maxWidth: '96%', paddingHorizontal: 4 },
-  caption: { color: '#586963', ...({ textWrap: 'balance' } as object), fontSize: 14, lineHeight: 22, textAlign: 'center' },
+  goal: { alignSelf: 'center', maxWidth: '96%', paddingHorizontal: 10 },
+  caption: {
+    color: '#586963',
+    fontSize: 14,
+    lineHeight: 22,
+    textAlign: 'center',
+    ...(Platform.OS === 'web'
+      ? ({
+          fontFamily:
+            '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif',
+          textWrap: 'balance',
+        } as object)
+      : {}),
+  },
   center: { flexGrow: 1, width: '100%' },
   dock: { width: '100%', gap: 6 },
   orb: { alignItems: 'center', justifyContent: 'center' },
   orbit: { position: 'absolute', alignItems: 'center', justifyContent: 'center' },
-  guide: { paddingTop: 4, fontSize: 13, lineHeight: 20, color: '#586963', textAlign: 'center' },
+  guide: { paddingTop: 2, fontSize: 13, lineHeight: 19, color: '#586963', textAlign: 'center' },
   controls: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, width: '100%', maxWidth: 444, paddingHorizontal: 2, paddingVertical: 4 },
   dial: { borderRadius: 32, backgroundColor: '#12634F', minHeight: 60, paddingHorizontal: 12, flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   dialText: { color: 'white', fontSize: 17, lineHeight: 24, fontWeight: '700', letterSpacing: 0.4, textAlign: 'center' },

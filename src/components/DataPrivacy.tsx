@@ -331,11 +331,11 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
             <GitHubIcon size={16} color={palette.ink} />
           </View>
           <View style={s.copy}>
-            <Text style={[s.title, { color: palette.ink }]}>
-              晴语 LumiTalk · 作者 {APP_AUTHOR}
+            <Text style={[s.title, { color: palette.ink }]} numberOfLines={1}>
+              晴语 LumiTalk
             </Text>
             <Text style={[s.detail, { color: palette.muted }]} numberOfLines={1}>
-              github.com/maobukeai/lumitalk
+              作者 {APP_AUTHOR} · github.com/maobukeai/lumitalk
             </Text>
           </View>
           <View style={s.extWrap}>

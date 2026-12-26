@@ -24,7 +24,6 @@ import {
   BookmarkIcon,
   ChatIcon,
   ChevronIcon,
-  LockIcon,
   SearchIcon,
   SoundWaveIcon,
   SparkIcon,
@@ -787,14 +786,7 @@ export function PracticeHistorySheet({ onClose, onReuse }: Props) {
           >
             <Text style={[s.clearPillText, { color: palette.ink }]}>清空</Text>
           </Pressable>
-        ) : (
-          <View style={s.privacyHintInline}>
-            <LockIcon size={11} color={palette.subtle} strokeWidth={2.1} />
-            <Text style={[s.privacyHintText, { color: palette.subtle }, WEB_NOWRAP_STYLE, WEB_TABULAR_STYLE]}>
-              仅本机 · {count}条
-            </Text>
-          </View>
-        )}
+        ) : null}
       </View>
 
       {/* Single-Layer Gliding Frosted Segmented Control (No Double Border!) */}
@@ -914,7 +906,9 @@ export function PracticeHistorySheet({ onClose, onReuse }: Props) {
       subtitle={
         onCall
           ? '通话仍连接，麦克风已关。返回后点「取消静音」继续。'
-          : undefined
+          : !detail
+            ? `仅本机保存 · 共 ${count} 条记录`
+            : undefined
       }
       footer={
         detail ? (

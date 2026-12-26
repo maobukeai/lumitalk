@@ -1604,7 +1604,21 @@ export default function PersonalCenterScreen(): React.JSX.Element {
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.prefsInlineTopicRail}
+                style={[
+                  { marginHorizontal: -14 },
+                  Platform.OS === 'web'
+                    ? ({
+                        maskImage:
+                          'linear-gradient(90deg, #000 0%, #000 88%, transparent 100%)',
+                        WebkitMaskImage:
+                          'linear-gradient(90deg, #000 0%, #000 88%, transparent 100%)',
+                      } as unknown as ViewStyle)
+                    : null,
+                ]}
+                contentContainerStyle={[
+                  styles.prefsInlineTopicRail,
+                  { paddingLeft: 14, paddingRight: 28 },
+                ]}
               >
                 {USER_INTEREST_OPTIONS.map((opt) => {
                   const selected = userInterestSet.has(opt.id);
@@ -3075,8 +3089,8 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       width: 26,
       height: 26,
       borderRadius: 13,
-      borderWidth: 1.5,
-      borderColor: palette.pineBorder,
+      borderWidth: 1.75,
+      borderColor: isDark ? 'rgba(182, 214, 198, 0.48)' : 'rgba(25, 94, 71, 0.36)',
       backgroundColor: isDark ? palette.surfaceSubtle : '#FFFFFF',
       alignItems: 'center',
       justifyContent: 'center',
@@ -3286,7 +3300,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     profileTopRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'space-between',
+      justifyContent: 'flex-start',
       gap: 8,
       marginBottom: 4,
     },

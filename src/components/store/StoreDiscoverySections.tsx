@@ -1289,11 +1289,12 @@ function StoreHorizontalShelfImpl<T>({
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          style={contentPaddingHorizontal === 0 ? { marginHorizontal: -16 } : undefined}
           contentContainerStyle={[
             styles.shelfScrollContent,
             {
               gap: itemGap,
-              paddingHorizontal: contentPaddingHorizontal,
+              paddingHorizontal: contentPaddingHorizontal === 0 ? 16 : contentPaddingHorizontal,
             },
           ]}
         >
@@ -1771,7 +1772,7 @@ function StoreFilterSortBarImpl({
                 <Text
                   style={[
                     styles.sortChipText,
-                    { color: palette.subtle },
+                    { color: isDark ? '#A8B7B0' : palette.subtle },
                     active && { color: accentColor, fontWeight: '700' },
                   ]}
                 >
@@ -1803,7 +1804,7 @@ function StoreFilterSortBarImpl({
             >
               <GridViewIcon
                 size={13}
-                color={viewMode === 'grid' ? palette.ink : palette.subtle}
+                color={viewMode === 'grid' ? palette.ink : isDark ? '#A8B7B0' : palette.subtle}
               />
             </Pressable>
             <Pressable
@@ -1819,7 +1820,7 @@ function StoreFilterSortBarImpl({
             >
               <ListViewIcon
                 size={13}
-                color={viewMode === 'list' ? palette.ink : palette.subtle}
+                color={viewMode === 'list' ? palette.ink : isDark ? '#A8B7B0' : palette.subtle}
               />
             </Pressable>
           </View>

@@ -5,6 +5,15 @@ export {
   type VideoLoadingTone,
   type VideoLoadingVariant,
 } from './VideoLoadingOverlay';
+export {
+  SPEED_BOOST_TIERS,
+  VideoSpeedMicroBadge,
+  formatSpeedMicroLabel,
+  resolveSpeedVisualProfile,
+  type SpeedVisualProfile,
+  type SpeedVisualTier,
+  type VideoSpeedMicroBadgeProps,
+} from './VideoSpeedMicroBadge';
 export { VideoSuggestions } from './VideoSuggestions';
 export type { VideoFrameResolution, VideoPlayerDisplayControls, VideoPlayerProps } from './videoPlayerTypes';
 

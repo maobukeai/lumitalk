@@ -1228,7 +1228,7 @@ export default function SpeechSettingsScreen() {
                               />
                             </View>
                             <View style={styles.voiceCopy}>
-                              <View style={styles.voiceTitleRow}>
+                              <View style={[styles.voiceTitleRow, { flexWrap: 'wrap', rowGap: 4 }]}>
                                 <Text style={styles.voiceTitle} numberOfLines={1}>
                                   {label} · {tone}
                                 </Text>
@@ -1249,7 +1249,7 @@ export default function SpeechSettingsScreen() {
                                   </View>
                                 ) : null}
                               </View>
-                              <Text style={styles.voiceDesc} numberOfLines={1}>
+                              <Text style={styles.voiceDesc} numberOfLines={2}>
                                 {desc}
                               </Text>
                             </View>
@@ -1449,7 +1449,7 @@ export default function SpeechSettingsScreen() {
                             </View>
 
                             <View style={styles.voiceCopy}>
-                              <View style={styles.voiceTitleRow}>
+                              <View style={[styles.voiceTitleRow, { flexWrap: 'wrap', rowGap: 4 }]}>
                                 <Text style={styles.voiceTitle} numberOfLines={1}>
                                   {id} · {tone}
                                 </Text>
@@ -1473,7 +1473,7 @@ export default function SpeechSettingsScreen() {
                                   </View>
                                 ) : null}
                               </View>
-                              <Text style={styles.voiceDesc} numberOfLines={1}>
+                              <Text style={styles.voiceDesc} numberOfLines={2}>
                                 {caption}
                               </Text>
                             </View>

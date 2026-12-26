@@ -127,6 +127,7 @@ import {
 import { isMainlandComicProtocol } from '../../src/domain/comicSourceMetadata';
 import {
   loadStoreSourceSelectionPrefs,
+  resolveChannelSourceId,
   saveStoreSourceSelectionPrefs,
 } from '../../src/application/storeSourcePrefs';
 import { resolveEffectiveSearchUrlTemplate } from '../../src/infrastructure/bookSource/builtinSearchTemplates';
@@ -1480,7 +1481,7 @@ export default function BookstoreScreen(): React.JSX.Element {
   const islandPopAnim = useRef(new Animated.Value(1)).current;
   const categoryPanelAnim = useRef(new Animated.Value(0)).current;
   const channelFadeAnim = useRef(new Animated.Value(1)).current;
-  const ac2TabGap = isNarrowTopBar ? 11 : isWide ? 18 : 14;
+  const ac2TabGap = isCompact ? 8 : isNarrowTopBar ? 11 : isWide ? 18 : 14;
 
   const measureWebChannelThumb = useCallback((channel: StoreTabChannel) => {
     if (Platform.OS !== 'web') return;
@@ -1864,19 +1865,17 @@ export default function BookstoreScreen(): React.JSX.Element {
     : bookChannelSources;
 
   const resolvedActiveVideoSource = useMemo(() => {
+    const targetChannel: 'video' | 'drama' = isDramaChannel ? 'drama' : 'video';
     const selectedId = isDramaChannel ? selectedDramaSourceId : selectedVideoSourceId;
-    if (selectedId) {
-      const matched = activeStreamChannelSources.find(
-        (s) => s.id === selectedId
-      );
-      if (matched) return matched;
-    }
-    const remembered = lastSourceIdByChannelRef.current[isDramaChannel ? 'drama' : 'video'];
-    if (remembered) {
-      const matched = activeStreamChannelSources.find((s) => s.id === remembered);
-      if (matched) return matched;
-    }
-    return activeStreamChannelSources[0] ?? null;
+    const resolvedId = resolveChannelSourceId({
+      channel: targetChannel,
+      candidates: activeStreamChannelSources,
+      selectedId,
+      rememberedId: lastSourceIdByChannelRef.current[targetChannel],
+      prefs: loadStoreSourceSelectionPrefs(),
+    });
+    if (!resolvedId) return null;
+    return activeStreamChannelSources.find((s) => s.id === resolvedId) ?? null;
   }, [activeStreamChannelSources, isDramaChannel, selectedDramaSourceId, selectedVideoSourceId]);
 
   const videoBrowseMode: VideoBrowseMode =
@@ -1886,15 +1885,14 @@ export default function BookstoreScreen(): React.JSX.Element {
   });
 
   useEffect(() => {
-    if (resolvedActiveVideoSource) {
-      if (isDramaChannel) {
-        lastSourceIdByChannelRef.current.drama = resolvedActiveVideoSource.id;
-      } else {
-        lastSourceIdByChannelRef.current.video = resolvedActiveVideoSource.id;
-        lastVideoSourceIdByMode.current[videoBrowseMode] = resolvedActiveVideoSource.id;
-      }
+    if (!initialized || !isStreamVideoChannel || !resolvedActiveVideoSource) return;
+    if (isDramaChannel) {
+      lastSourceIdByChannelRef.current.drama = resolvedActiveVideoSource.id;
+    } else if (isVideoChannel) {
+      lastSourceIdByChannelRef.current.video = resolvedActiveVideoSource.id;
+      lastVideoSourceIdByMode.current[videoBrowseMode] = resolvedActiveVideoSource.id;
     }
-  }, [resolvedActiveVideoSource, isDramaChannel, videoBrowseMode]);
+  }, [initialized, isStreamVideoChannel, isDramaChannel, isVideoChannel, resolvedActiveVideoSource, videoBrowseMode]);
 
   const activeVideoSourceId = resolvedActiveVideoSource?.id ?? null;
   // Category IDs are local to a provider. Switch the source and its chosen category in one render.
@@ -2116,43 +2114,35 @@ export default function BookstoreScreen(): React.JSX.Element {
   ]);
 
   const resolvedActiveSource = useMemo(() => {
+    if (isStreamVideoChannel) return null;
+    const targetChannel: 'book' | 'comic' = isComicChannel ? 'comic' : 'book';
     const channelSelectedId = isComicChannel
       ? selectedComicChannelSourceId
       : selectedBookChannelSourceId;
-    if (channelSelectedId) {
-      const selected = activeChannelSources.find(
-        (src) => src.id === channelSelectedId
-      );
-      if (selected) return selected;
-    }
-    const rememberedId = lastSourceIdByChannelRef.current[activeChannel];
-    if (rememberedId) {
-      const remembered = activeChannelSources.find(
-        (src) => src.id === rememberedId
-      );
-      if (remembered) return remembered;
-    }
-    if (activeBookSourceId) {
-      const matched = activeChannelSources.find(
-        (src) => src.id === activeBookSourceId
-      );
-      if (matched) return matched;
-    }
-    return activeChannelSources[0] ?? null;
+    const resolvedId = resolveChannelSourceId({
+      channel: targetChannel,
+      candidates: activeChannelSources,
+      selectedId: channelSelectedId,
+      rememberedId: lastSourceIdByChannelRef.current[targetChannel],
+      fallbackId: activeBookSourceId,
+      prefs: loadStoreSourceSelectionPrefs(),
+    });
+    if (!resolvedId) return null;
+    return activeChannelSources.find((src) => src.id === resolvedId) ?? null;
   }, [
+    isStreamVideoChannel,
     activeChannelSources,
     activeBookSourceId,
-    activeChannel,
     isComicChannel,
     selectedBookChannelSourceId,
     selectedComicChannelSourceId,
   ]);
 
   useEffect(() => {
-    if (resolvedActiveSource) {
-      lastSourceIdByChannelRef.current[activeChannel] = resolvedActiveSource.id;
-    }
-  }, [resolvedActiveSource, activeChannel]);
+    if (!initialized || isStreamVideoChannel || !resolvedActiveSource) return;
+    const targetChannel: 'book' | 'comic' = isComicChannel ? 'comic' : 'book';
+    lastSourceIdByChannelRef.current[targetChannel] = resolvedActiveSource.id;
+  }, [initialized, isStreamVideoChannel, isComicChannel, resolvedActiveSource]);
 
   const activeSourceId = resolvedActiveSource?.id ?? null;
   const bookSourceCatalogStatusById = useAppStore((state) => state.bookSourceCatalogStatusById);
@@ -3951,39 +3941,44 @@ export default function BookstoreScreen(): React.JSX.Element {
     setFilterState(DEFAULT_STORE_FILTER_STATE);
     setVideoFilterState(DEFAULT_VIDEO_FILTER_STATE);
     clearRemoteSearchResults();
+    const persistedPrefs = loadStoreSourceSelectionPrefs();
     if (nextChannel === 'video' || nextChannel === 'drama') {
       const candidates = nextChannel === 'drama' ? dramaChannelSources : videoChannelSources;
-      const rememberedId = lastSourceIdByChannelRef.current[nextChannel];
-      const target =
-        (rememberedId
-          ? candidates.find((s) => s.id === rememberedId)
-          : null) ??
-        candidates[0] ??
-        null;
-      if (target) {
-        if (nextChannel === 'drama') setSelectedDramaSourceId(target.id);
-        else setSelectedVideoSourceId(target.id);
+      const targetId = resolveChannelSourceId({
+        channel: nextChannel,
+        candidates,
+        selectedId: nextChannel === 'drama' ? selectedDramaSourceId : selectedVideoSourceId,
+        rememberedId: lastSourceIdByChannelRef.current[nextChannel],
+        prefs: persistedPrefs,
+      });
+      if (targetId) {
+        lastSourceIdByChannelRef.current[nextChannel] = targetId;
+        if (nextChannel === 'drama') setSelectedDramaSourceId(targetId);
+        else setSelectedVideoSourceId(targetId);
       }
       mainScrollRef.current?.scrollTo({ y: 0, animated: false });
       return;
     }
     const candidates =
       nextChannel === 'comic' ? comicChannelSources : bookChannelSources;
-    const rememberedId =
-      (nextChannel === 'comic'
-        ? selectedComicChannelSourceId
-        : selectedBookChannelSourceId) ??
-      lastSourceIdByChannelRef.current[nextChannel];
-    const target =
-      (rememberedId
-        ? candidates.find((s) => s.id === rememberedId)
-        : null) ??
-      candidates[0] ??
-      null;
-    if (target) {
-      selectBookSource(target.id);
-      if (!bookSourceCatalogs[target.id]) {
-        void loadBookSourceCatalog(target.id);
+    const targetId = resolveChannelSourceId({
+      channel: nextChannel,
+      candidates,
+      selectedId:
+        nextChannel === 'comic'
+          ? selectedComicChannelSourceId
+          : selectedBookChannelSourceId,
+      rememberedId: lastSourceIdByChannelRef.current[nextChannel],
+      fallbackId: activeBookSourceId,
+      prefs: persistedPrefs,
+    });
+    if (targetId) {
+      lastSourceIdByChannelRef.current[nextChannel] = targetId;
+      if (nextChannel === 'comic') setSelectedComicChannelSourceId(targetId);
+      else setSelectedBookChannelSourceId(targetId);
+      selectBookSource(targetId);
+      if (!bookSourceCatalogs[targetId]) {
+        void loadBookSourceCatalog(targetId);
       }
     }
     mainScrollRef.current?.scrollTo({ y: 0, animated: false });
@@ -4060,7 +4055,9 @@ export default function BookstoreScreen(): React.JSX.Element {
     if (mode === videoBrowseMode) return;
     const candidates = videoChannelSources.filter((source) =>
       (source.videoProtocol === 'm3u_iptv') === (mode === 'live'));
-    const remembered = lastVideoSourceIdByMode.current[mode];
+    const remembered =
+      lastVideoSourceIdByMode.current[mode] ??
+      loadStoreSourceSelectionPrefs().videoSourceIdByMode[mode];
     const target = candidates.find((source) => source.id === remembered) ??
       (mode === 'live' ? candidates.find((source) => !source.adult && source.videoQuality === 'premium') : undefined) ??
       candidates.find((source) => !source.adult) ?? candidates[0];
@@ -6329,7 +6326,7 @@ export default function BookstoreScreen(): React.JSX.Element {
     sourceName: currentSource?.name,
     channel: activeChannel,
     isAllSources: isBookAllSourcesActive,
-    maxLength: isWide ? 10 : isNarrowTopBar ? 6 : 8,
+    maxLength: isWide ? 10 : isCompact ? 4 : isNarrowTopBar ? 5 : 8,
   });
   const activeChannelFollowCount = isComicChannel
     ? followedComicEntries.length
@@ -6440,7 +6437,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                 backgroundImage: isObsidianTheme
                   ? isDramaChannel
                     ? 'radial-gradient(ellipse 84% 44% at 62% 5%, rgba(255,118,72,0.16) 0%, transparent 66%), radial-gradient(ellipse 72% 40% at 14% 18%, rgba(255,168,122,0.08) 0%, transparent 68%)'
-                    : 'radial-gradient(ellipse 84% 42% at 50% 6%, rgba(76,224,168,0.13) 0%, transparent 66%), radial-gradient(ellipse 76% 44% at 86% 18%, rgba(255,138,76,0.10) 0%, transparent 68%)'
+                    : 'radial-gradient(ellipse 84% 42% at 50% 6%, rgba(76,224,168,0.13) 0%, transparent 66%), radial-gradient(ellipse 76% 44% at 86% 18%, rgba(90,152,255,0.08) 0%, transparent 68%)'
                   : isDramaChannel
                     ? 'radial-gradient(ellipse 88% 44% at 72% 6%, rgba(224,83,44,0.10) 0%, transparent 66%), radial-gradient(ellipse 82% 44% at 18% 20%, rgba(255,180,130,0.12) 0%, transparent 68%)'
                     : `radial-gradient(ellipse 88% 44% at 50% 48%, rgba(255,176,120,0.12) 0%, transparent 68%), radial-gradient(ellipse 94% 50% at 10% 4%, ${leadAuraRgba} 0%, transparent 66%)`,
@@ -6469,12 +6466,18 @@ export default function BookstoreScreen(): React.JSX.Element {
           scrollable={false}
           safeEdges={isWide ? ['left', 'right'] : ['top', 'left', 'right']}
           style={styles.shellBg}
-          contentContainerStyle={styles.shellNonScrollContent}
+          contentContainerStyle={[
+            styles.shellNonScrollContent,
+            !isWide && { paddingHorizontal: 0 },
+          ]}
         >
           <ScrollView
             ref={mainScrollRef}
             style={styles.mainScrollFlex}
-            contentContainerStyle={styles.shellContent}
+            contentContainerStyle={[
+              styles.shellContent,
+              !isWide && { paddingHorizontal: horizontalPadding },
+            ]}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
             onScroll={handleStoreScroll}
@@ -6534,7 +6537,11 @@ export default function BookstoreScreen(): React.JSX.Element {
                                 ? 13
                                 : 13.5,
                           fontWeight: selected ? '800' : '600',
-                          color: selected ? activePalette.ink : activePalette.muted,
+                          color: selected
+                            ? activePalette.ink
+                            : isObsidianTheme
+                              ? '#A5B6AF'
+                              : activePalette.muted,
                         },
                         WEB_NOWRAP_STYLE,
                       ]}
@@ -6614,6 +6621,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                 accessibilityState={{ expanded: sourceMarketMode === 'switch' }}
                 style={({ pressed }) => [
                   styles.ac2IslandSourceBtn,
+                  isCompact && styles.ac2IslandSourceBtnCompact,
                   isWide && styles.ac2IslandSourceBtnWide,
                   pressed && styles.tactilePressed,
                 ]}
@@ -6731,9 +6739,6 @@ export default function BookstoreScreen(): React.JSX.Element {
                 <ClockIcon size={14} color={activePalette.ink} strokeWidth={2} />
                 {unifiedHistoryItems.length > 0 ? (
                   <View
-                    {...(Platform.OS === 'web'
-                      ? ({ dataSet: { dawnDotBreath: '1' } } as Record<string, unknown>)
-                      : {})}
                     style={[
                       styles.ac2IslandHistoryDot,
                       {
@@ -9332,6 +9337,7 @@ export default function BookstoreScreen(): React.JSX.Element {
           setSourceMarketVideoFilter(undefined);
         }}
         onDiscover={() => setSourceMarketMode('discover')}
+        onModeChange={(nextMode) => setSourceMarketMode(nextMode)}
         channel={activeChannel}
         existingSources={bookSources}
         switchableSources={isStreamVideoChannel ? activeStreamChannelSources : activeChannelSources}
@@ -11310,6 +11316,10 @@ const styles = StyleSheet.create({
     height: 26,
     borderRadius: 999,
     maxWidth: 88,
+  },
+  ac2IslandSourceBtnCompact: {
+    maxWidth: 74,
+    paddingHorizontal: 5,
   },
   ac2IslandSourceBtnWide: {
     maxWidth: 136,

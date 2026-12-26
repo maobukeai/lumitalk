@@ -517,8 +517,12 @@ export function SettingsTextServiceCard({
           <Text
             style={[s.advHostText, s.monoText, { color: palette.muted }]}
             numberOfLines={1}
+            ellipsizeMode="middle"
           >
-            接口 · {hostDisplay}
+            接口 ·{' '}
+            {hostDisplay.length > 21
+              ? `${hostDisplay.slice(0, 11)}…${hostDisplay.slice(-8)}`
+              : hostDisplay}
           </Text>
           <View style={s.advToggleRight}>
             <Text style={[s.advToggleLabel, { color: pine }, WEB_NOWRAP_STYLE]}>

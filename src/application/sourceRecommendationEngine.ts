@@ -1,7 +1,9 @@
 import {
   getCuratedPresetsByMediaKind,
+  getSourceCatalogKey,
   type CuratedSourcePreset,
 } from '../content/curatedBookSources';
+import type { BookSourceConfig } from '../domain/types';
 import { resolveMainlandComicDevUrl } from '../infrastructure/bookSource/mainlandComicWebTransport';
 import { isFanqieOfficialManjuCatalogUrl } from '../infrastructure/video/fanqieDramaSource';
 import {
@@ -88,7 +90,7 @@ const DEFAULT_FALLBACK_IDS: Record<SmartRecommendChannel, readonly string[]> = {
 };
 
 const PROBE_CACHE_TTL_MS = 5 * 60 * 1000;
-const PROBE_TIMEOUT_MS = 3800;
+const PROBE_TIMEOUT_MS = 4800;
 const PROBE_MAX_SAMPLE_CHARS = 4096;
 
 const probeResultCache = new Map<string, SourceProbeResult>();
@@ -555,8 +557,29 @@ export async function probeSingleOnboardingPreset(
   }
 }
 
+async function runBoundedPool<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>,
+  signal?: AbortSignal
+): Promise<void> {
+  if (items.length === 0) return;
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let cursor = 0;
+
+  const runWorker = async () => {
+    while (cursor < items.length) {
+      if (signal?.aborted) return;
+      const item = items[cursor++]!;
+      await worker(item);
+    }
+  };
+
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+}
+
 /**
- * 并发轻测频道候选池，支持每完成 1 个源即增量回调（UI 零卡顿丝滑重排）。
+ * 限流并发轻测频道候选池，支持每完成 1 个源即增量回调（避免撞上浏览器同域 6 连接上限导致排队误判超时）。
  */
 export async function probeOnboardingChannelPresets(
   _channel: SmartRecommendChannel,
@@ -564,6 +587,7 @@ export async function probeOnboardingChannelPresets(
   options?: {
     signal?: AbortSignal;
     timeoutMs?: number;
+    concurrency?: number;
     forceRefresh?: boolean;
     fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
     now?: () => number;
@@ -573,8 +597,10 @@ export async function probeOnboardingChannelPresets(
   const results: Record<string, SourceProbeResult> = {};
   if (candidates.length === 0) return results;
 
-  await Promise.all(
-    candidates.map(async (preset) => {
+  await runBoundedPool(
+    candidates,
+    options?.concurrency ?? 4,
+    async (preset) => {
       const result = await probeSingleOnboardingPreset(preset, {
         signal: options?.signal,
         timeoutMs: options?.timeoutMs,
@@ -585,8 +611,228 @@ export async function probeOnboardingChannelPresets(
       if (options?.signal?.aborted) return;
       results[preset.id] = result;
       options?.onUpdate?.({ ...results });
-    })
+    },
+    options?.signal
   );
 
   return results;
+}
+
+/**
+ * 限流并发实测用户已添加的多源列表：
+ * - 严格按并发槽位（Web 默认 4 路、原生 6 路）依次发包；
+ * - 每个源只有真正拿到槽位开始请求时才启动超时倒计时，彻底杜绝几十个源挤爆同域 6 连接造成的「排队假超时」。
+ */
+export async function probeAddedSourcesInPool(
+  sources: readonly BookSourceConfig[],
+  channel: ProbeableSourceChannel,
+  resolveMatchedPreset: (source: BookSourceConfig) => CuratedSourcePreset | undefined,
+  options?: {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    concurrency?: number;
+    forceRefresh?: boolean;
+    fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
+    now?: () => number;
+    onItemResult?: (
+      source: BookSourceConfig,
+      result: SourceProbeResult,
+      completedCount: number
+    ) => void;
+  }
+): Promise<Record<string, SourceProbeResult>> {
+  const results: Record<string, SourceProbeResult> = {};
+  if (sources.length === 0) return results;
+  let completedCount = 0;
+
+  await runBoundedPool(
+    sources,
+    options?.concurrency ?? 4,
+    async (src) => {
+      const matchedPreset = resolveMatchedPreset(src);
+      const result = await probeAddedSourceConfig(src, channel, matchedPreset, {
+        signal: options?.signal,
+        timeoutMs: options?.timeoutMs ?? 5000,
+        forceRefresh: options?.forceRefresh,
+        fetchImpl: options?.fetchImpl,
+        now: options?.now,
+      });
+      if (options?.signal?.aborted) return;
+      completedCount += 1;
+      results[src.id] = result;
+      options?.onItemResult?.(src, result, completedCount);
+    },
+    options?.signal
+  );
+
+  return results;
+}
+
+export type ProbeableSourceChannel = 'book' | 'comic' | 'video' | 'drama';
+
+function buildAddedSourceCacheKey(
+  source: Pick<BookSourceConfig, 'catalogUrl'>,
+  matchedPreset?: CuratedSourcePreset
+): string {
+  return matchedPreset ? matchedPreset.id : `src:${getSourceCatalogKey(source)}`;
+}
+
+/**
+ * 读取已添加源（内置预设或自定义源）在 5 分钟有效期内的测速缓存。
+ */
+export function getCachedAddedSourceProbe(
+  source: Pick<BookSourceConfig, 'catalogUrl'>,
+  matchedPreset?: CuratedSourcePreset,
+  now = Date.now()
+): SourceProbeResult | null {
+  return getCachedSourceProbe(buildAddedSourceCacheKey(source, matchedPreset), now);
+}
+
+/**
+ * 轻量实测任意已添加源的响应速度与可用性：
+ * - 命中内置影音/漫画预设时，直接复用 probeSingleOnboardingPreset 与共享缓存；
+ * - 书源或用户自定义源则向 catalogUrl 发起低流量限时 GET 探测（支持代理与超时中止）。
+ */
+export async function probeAddedSourceConfig(
+  source: BookSourceConfig,
+  channel: ProbeableSourceChannel,
+  matchedPreset?: CuratedSourcePreset,
+  options?: {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    forceRefresh?: boolean;
+    fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
+    now?: () => number;
+  }
+): Promise<SourceProbeResult> {
+  if (matchedPreset && channel !== 'book') {
+    return probeSingleOnboardingPreset(matchedPreset, options);
+  }
+
+  const cacheKey = buildAddedSourceCacheKey(source, matchedPreset);
+  const nowFn = options?.now ?? (() => Date.now());
+  if (!options?.forceRefresh) {
+    const cached = getCachedSourceProbe(cacheKey, nowFn());
+    if (cached) return cached;
+  }
+
+  const rawUrl = source.catalogUrl.trim();
+  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
+    const res: SourceProbeResult = {
+      presetId: cacheKey,
+      status: 'offline',
+      latencyMs: null,
+      checkedAt: nowFn(),
+    };
+    setCachedSourceProbe(res);
+    return res;
+  }
+
+  // 若是未匹配内置表但属于 MacCMS / 漫画 / 直播自定义源，沿用同一轻量协议构造
+  const syntheticKind: 'mac_cms' | 'iptv' | 'hongguo' | 'comic' | 'generic' =
+    channel === 'comic'
+      ? 'comic'
+      : channel === 'video' || channel === 'drama'
+        ? /\.m3u8?(?:\?|$)/i.test(rawUrl) || /\biptv\b/i.test(rawUrl)
+          ? 'iptv'
+          : isFanqieOfficialManjuCatalogUrl(rawUrl)
+            ? 'hongguo'
+            : 'mac_cms'
+        : 'generic';
+
+  let targetUrl = rawUrl;
+  const headers: Record<string, string> = {
+    Accept: 'application/json, application/atom+xml, text/html;q=0.8, */*;q=0.5',
+  };
+  if (syntheticKind === 'mac_cms') {
+    try {
+      const parsed = new URL(rawUrl);
+      parsed.searchParams.set('ac', 'list');
+      parsed.searchParams.set('pg', '1');
+      targetUrl = parsed.href;
+    } catch {
+      // 保留原地址
+    }
+  } else if (syntheticKind === 'iptv') {
+    headers.Range = 'bytes=0-2047';
+  }
+
+  if (!options?.fetchImpl) {
+    if (syntheticKind === 'comic') {
+      targetUrl =
+        resolveMainlandComicDevUrl(targetUrl, { method: 'GET' }) ??
+        buildLocalProxyUrl(targetUrl) ??
+        targetUrl;
+    } else {
+      const proxyOrigin = getWebDevProxyOrigin();
+      targetUrl = proxyOrigin
+        ? buildDevProxyUrl(proxyOrigin, targetUrl)
+        : buildLocalProxyUrl(targetUrl) ?? targetUrl;
+    }
+  }
+
+  const fetchFn = options?.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const timeoutMs = options?.timeoutMs ?? PROBE_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timedOut = false;
+  const onParentAbort = () => controller.abort();
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      return { presetId: cacheKey, status: 'timeout', latencyMs: null, checkedAt: nowFn() };
+    }
+    options.signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const startedAt = nowFn();
+  try {
+    const response = await fetchFn(targetUrl, {
+      method: 'GET',
+      headers,
+      credentials: 'omit',
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const res: SourceProbeResult = {
+        presetId: cacheKey,
+        status: 'offline',
+        latencyMs: null,
+        checkedAt: nowFn(),
+        httpStatus: response.status,
+      };
+      setCachedSourceProbe(res);
+      return res;
+    }
+    const sample = await readProbeSample(response, 2048);
+    const latencyMs = Math.max(1, Math.round(nowFn() - startedAt));
+    const valid =
+      syntheticKind === 'generic'
+        ? sample.trim().length > 0 && !/Just a moment|cf-browser-verification/i.test(sample)
+        : isValidProbePayload(syntheticKind, sample);
+    const res: SourceProbeResult = {
+      presetId: cacheKey,
+      status: valid ? 'online' : 'offline',
+      latencyMs: valid ? latencyMs : null,
+      checkedAt: nowFn(),
+      httpStatus: response.status,
+    };
+    setCachedSourceProbe(res);
+    return res;
+  } catch {
+    const res: SourceProbeResult = {
+      presetId: cacheKey,
+      status: timedOut ? 'timeout' : 'offline',
+      latencyMs: null,
+      checkedAt: nowFn(),
+    };
+    if (!options?.signal?.aborted) setCachedSourceProbe(res);
+    return res;
+  } finally {
+    clearTimeout(timer);
+    options?.signal?.removeEventListener('abort', onParentAbort);
+  }
 }

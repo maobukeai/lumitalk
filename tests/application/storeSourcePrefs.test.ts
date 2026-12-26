@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   clearStoreSourceSelectionPrefs,
   loadStoreSourceSelectionPrefs,
+  resolveChannelSourceId,
   saveStoreSourceSelectionPrefs,
 } from '../../src/application/storeSourcePrefs';
 
@@ -94,5 +95,59 @@ describe('storeSourcePrefs', () => {
     expect(loadStoreSourceSelectionPrefs().activeChannel).toBe('book');
     expect(loadStoreSourceSelectionPrefs().hasSavedChannel).toBe(false);
     expect(loadStoreSourceSelectionPrefs().bookBrowseAllSources).toBe(true);
+  });
+
+  it('keeps remembered video/drama source even if another channel ref held a foreign book source ID', () => {
+    installMockLocalStorage();
+    saveStoreSourceSelectionPrefs({
+      activeChannel: 'video',
+      sourceIdByChannel: {
+        book: 'book-default-1',
+        video: 'video-modu-3',
+        drama: 'drama-hongguo-2',
+      },
+    });
+    const prefs = loadStoreSourceSelectionPrefs();
+    const videoSources = [
+      { id: 'video-360-1' },
+      { id: 'video-dy-2' },
+      { id: 'video-modu-3' },
+    ];
+    const dramaSources = [
+      { id: 'drama-top-1' },
+      { id: 'drama-hongguo-2' },
+    ];
+
+    // Even if an external ref was stale/foreign ('book-default-1'), selectedId or persisted prefs wins over candidates[0]
+    expect(
+      resolveChannelSourceId({
+        channel: 'video',
+        candidates: videoSources,
+        selectedId: null,
+        rememberedId: 'book-default-1',
+        prefs,
+      })
+    ).toBe('video-modu-3');
+
+    expect(
+      resolveChannelSourceId({
+        channel: 'drama',
+        candidates: dramaSources,
+        selectedId: 'drama-hongguo-2',
+        rememberedId: 'book-default-1',
+        prefs,
+      })
+    ).toBe('drama-hongguo-2');
+
+    // Only falls back to candidates[0] when saved source was deleted
+    expect(
+      resolveChannelSourceId({
+        channel: 'video',
+        candidates: [{ id: 'video-360-1' }, { id: 'video-dy-2' }],
+        selectedId: 'video-deleted',
+        rememberedId: 'video-deleted',
+        prefs,
+      })
+    ).toBe('video-360-1');
   });
 });

@@ -1485,6 +1485,8 @@ export function WeReadFoliateReader(
     readerLineHeight,
     readerFontFamily,
     readerNightMode,
+    safeAreaTop = 0,
+    safeAreaBottom = 0,
     bookmarkedCardIds,
     completedCardIds,
     bookReadingNotes,
@@ -5349,6 +5351,9 @@ export function WeReadFoliateReader(
               backgroundColor: theme.paperBg,
               boxShadow: isDesktop ? theme.cardShadow : 'none',
               border: isDesktop ? `1px solid ${theme.divider}` : 'none',
+              paddingTop: !isDesktop && safeAreaTop > 0 ? safeAreaTop : undefined,
+              paddingBottom: !isDesktop && safeAreaBottom > 0 ? safeAreaBottom : undefined,
+              boxSizing: 'border-box',
             }}
           >
             {/* 纸张微纹理层（宣纸细纹 / 古籍肌理，叠于书页之上并随质感丝滑淡入淡出） */}
@@ -5396,7 +5401,7 @@ export function WeReadFoliateReader(
                   ...(mobileFullBleedPaged
                     ? {
                         position: 'absolute',
-                        top: 0,
+                        top: safeAreaTop > 0 ? safeAreaTop : 0,
                         left: 0,
                         right: 0,
                         zIndex: 3,
@@ -5622,7 +5627,7 @@ export function WeReadFoliateReader(
                   ...(mobileFullBleedPaged
                     ? {
                         position: 'absolute',
-                        bottom: 0,
+                        bottom: safeAreaBottom > 0 ? safeAreaBottom : 0,
                         left: 0,
                         right: 0,
                         zIndex: 3,
@@ -5790,7 +5795,7 @@ export function WeReadFoliateReader(
                 <div
                   style={{
                     position: 'absolute',
-                    top: 'max(8px, env(safe-area-inset-top, 8px))',
+                    top: safeAreaTop > 0 ? safeAreaTop + 6 : 'max(8px, env(safe-area-inset-top, 8px))',
                     left: 10,
                     right: 10,
                     display: 'flex',
@@ -5964,7 +5969,10 @@ export function WeReadFoliateReader(
                   data-liquid-island="1"
                   style={{
                     position: 'absolute',
-                    bottom: 'max(10px, env(safe-area-inset-bottom, 10px))',
+                    bottom:
+                      safeAreaBottom > 0
+                        ? safeAreaBottom + 8
+                        : 'max(10px, env(safe-area-inset-bottom, 10px))',
                     left: 10,
                     right: 10,
                     borderRadius: 24,

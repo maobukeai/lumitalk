@@ -11,6 +11,7 @@ import {
   type LayoutChangeEvent,
 } from 'react-native';
 import { Tabs, usePathname, useRouter, type Href } from 'expo-router';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   BookIcon,
@@ -416,6 +417,11 @@ function MobileBottomTabBar({
     }
   };
 
+  const inactiveTabColor = isDark ? '#A5B6AF' : palette.navInactive;
+  const scrimTopColor = isDark ? 'rgba(11, 14, 17, 0)' : 'rgba(250, 248, 244, 0)';
+  const scrimMidColor = isDark ? 'rgba(11, 14, 17, 0.72)' : 'rgba(250, 248, 244, 0.76)';
+  const scrimEndColor = palette.canvas;
+
   return (
     <View
       testID="mobile-bottom-tab-bar"
@@ -426,6 +432,27 @@ function MobileBottomTabBar({
         { paddingBottom: bottomPad },
       ]}
     >
+      {/* 全宽底部渐隐遮罩：柔和收束底栏后方与底部手势区空隙，杜绝卡片透字与底缝腰斩漏边 */}
+      {Platform.OS === 'web' ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.bottomScrim,
+            {
+              backgroundImage: isDark
+                ? `linear-gradient(180deg, rgba(11, 14, 17, 0) 0%, rgba(11, 14, 17, 0.72) 40%, ${palette.canvas} 74%, ${palette.canvas} 100%)`
+                : `linear-gradient(180deg, rgba(250, 248, 244, 0) 0%, rgba(250, 248, 244, 0.76) 40%, ${palette.canvas} 74%, ${palette.canvas} 100%)`,
+            } as unknown as Record<string, unknown>,
+          ]}
+        />
+      ) : (
+        <LinearGradient
+          pointerEvents="none"
+          colors={[scrimTopColor, scrimMidColor, scrimEndColor, scrimEndColor]}
+          locations={[0, 0.4, 0.74, 1]}
+          style={styles.bottomScrim}
+        />
+      )}
       <View
         testID="mobile-bottom-tab-pill"
         style={[
@@ -434,21 +461,21 @@ function MobileBottomTabBar({
             backgroundColor:
               Platform.OS === 'web'
                 ? isDark
-                  ? 'rgba(18, 24, 22, 0.56)'
-                  : 'rgba(255, 253, 249, 0.56)'
+                  ? 'rgba(16, 22, 20, 0.90)'
+                  : 'rgba(255, 253, 249, 0.88)'
                 : nativePillBg,
-            borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.72)',
+            borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.82)',
           },
           Platform.OS === 'web'
             ? ({
                 backgroundImage: isDark
-                  ? 'linear-gradient(180deg, rgba(30, 38, 34, 0.64) 0%, rgba(16, 21, 19, 0.48) 100%)'
-                  : 'linear-gradient(180deg, rgba(255, 255, 255, 0.66) 0%, rgba(250, 247, 240, 0.46) 100%)',
-                backdropFilter: 'blur(26px) saturate(190%)',
-                WebkitBackdropFilter: 'blur(26px) saturate(190%)',
+                  ? 'linear-gradient(180deg, rgba(26, 34, 30, 0.94) 0%, rgba(15, 21, 19, 0.88) 100%)'
+                  : 'linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(250, 247, 240, 0.84) 100%)',
+                backdropFilter: 'blur(26px) saturate(180%)',
+                WebkitBackdropFilter: 'blur(26px) saturate(180%)',
                 boxShadow: isDark
-                  ? '0 12px 34px rgba(0, 0, 0, 0.50), 0 0 22px rgba(53, 211, 148, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.22)'
-                  : '0 10px 30px rgba(24, 36, 30, 0.08), 0 0 0 0.75px rgba(25, 94, 71, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.94)',
+                  ? '0 12px 34px rgba(0, 0, 0, 0.56), 0 0 18px rgba(53, 211, 148, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.18)'
+                  : '0 10px 28px rgba(24, 36, 30, 0.08), 0 0 0 0.75px rgba(25, 94, 71, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.96)',
               } as Record<string, unknown>)
             : null,
         ]}
@@ -468,7 +495,7 @@ function MobileBottomTabBar({
               styles.liquidRibbonGlow,
               {
                 backgroundImage:
-                  'linear-gradient(90deg, rgba(76,224,168,0.16) 0%, rgba(90,152,255,0.14) 50%, rgba(255,138,76,0.16) 100%)',
+                  'linear-gradient(90deg, rgba(76,224,168,0.10) 0%, rgba(90,152,255,0.08) 50%, rgba(76,224,168,0.08) 100%)',
               } as unknown as Record<string, unknown>,
             ]}
           />
@@ -516,14 +543,14 @@ function MobileBottomTabBar({
               >
                 <IconComp
                   size={16}
-                  color={isActive ? palette.pine : palette.navInactive}
+                  color={isActive ? palette.pine : inactiveTabColor}
                   strokeWidth={isActive ? 2.0 : 1.75}
                 />
                 <Text
                   style={[
                     styles.bottomTabLabel,
                     isActive && styles.bottomTabLabelActive,
-                    { color: isActive ? palette.pine : palette.navInactive },
+                    { color: isActive ? palette.pine : inactiveTabColor },
                   ]}
                   numberOfLines={1}
                 >
@@ -701,12 +728,12 @@ const styles = StyleSheet.create({
   },
   liquidRibbonGlow: {
     position: 'absolute',
-    left: 12,
-    right: 12,
+    left: 18,
+    right: 18,
     bottom: 0,
-    height: 18,
+    height: 10,
     borderRadius: 999,
-    opacity: 0.75,
+    opacity: 0.55,
     zIndex: 0,
   },
   topRightToolsDesktop: {
@@ -762,9 +789,16 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     backgroundColor: 'transparent',
-    paddingTop: 0,
+    paddingTop: 10,
     paddingHorizontal: 16,
     zIndex: 40,
+  },
+  bottomScrim: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: -12,
+    bottom: 0,
   },
   bottomOuterCompact: {
     paddingHorizontal: 16,

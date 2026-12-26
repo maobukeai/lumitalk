@@ -501,24 +501,26 @@ export function GroundingScopeSheetContent({
               >
                 {bookMeta.displayTitle}
               </Text>
-              <View
-                style={[
-                  s.statusPill,
-                  {
-                    backgroundColor: bookMeta.isShelfBook ? pineSoft : slotBg,
-                  },
-                ]}
-              >
-                <Text
+              {bookMeta.sourceBadge && bookMeta.sourceBadge !== bookMeta.displayTitle ? (
+                <View
                   style={[
-                    s.statusPillText,
-                    { color: bookMeta.isShelfBook ? pine : palette.muted },
-                    WEB_NOWRAP_STYLE,
+                    s.statusPill,
+                    {
+                      backgroundColor: bookMeta.isShelfBook ? pineSoft : slotBg,
+                    },
                   ]}
                 >
-                  {bookMeta.sourceBadge}
-                </Text>
-              </View>
+                  <Text
+                    style={[
+                      s.statusPillText,
+                      { color: bookMeta.isShelfBook ? pine : palette.muted },
+                      WEB_NOWRAP_STYLE,
+                    ]}
+                  >
+                    {bookMeta.sourceBadge}
+                  </Text>
+                </View>
+              ) : null}
               {localOnly ? (
                 <View style={[s.statusPill, { backgroundColor: warmSoft }]}>
                   <Text style={[s.statusPillText, { color: warm }, WEB_NOWRAP_STYLE]}>
@@ -544,11 +546,9 @@ export function GroundingScopeSheetContent({
         {boundPassage ? (
           <View
             testID="grounding-excerpt-box"
-            style={[
-              s.quoteBox,
-              { backgroundColor: quoteBg, borderLeftColor: pine },
-            ]}
+            style={[s.quoteBox, { backgroundColor: quoteBg }]}
           >
+            <View pointerEvents="none" style={[s.quoteAccentBar, { backgroundColor: pine }]} />
             <Text style={[s.quoteText, { color: palette.ink }]} numberOfLines={3}>
               “{boundPassage}”
             </Text>
@@ -569,11 +569,9 @@ export function GroundingScopeSheetContent({
         ) : cleanedExcerpt ? (
           <View
             testID="grounding-excerpt-box"
-            style={[
-              s.quoteBox,
-              { backgroundColor: quoteBg, borderLeftColor: pine },
-            ]}
+            style={[s.quoteBox, { backgroundColor: quoteBg }]}
           >
+            <View pointerEvents="none" style={[s.quoteAccentBar, { backgroundColor: pine }]} />
             <Text style={[s.quoteText, { color: palette.ink }]} numberOfLines={3}>
               {cleanedExcerpt}
             </Text>
@@ -882,11 +880,22 @@ const s = StyleSheet.create({
     fontWeight: '500',
   },
   quoteBox: {
+    position: 'relative',
     borderRadius: 12,
-    borderLeftWidth: 2.5,
-    paddingHorizontal: 11,
+    overflow: 'hidden',
+    paddingLeft: 14,
+    paddingRight: 11,
     paddingVertical: 9,
     gap: 6,
+  },
+  quoteAccentBar: {
+    position: 'absolute',
+    left: 0,
+    top: 8,
+    bottom: 8,
+    width: 3,
+    borderTopRightRadius: 2,
+    borderBottomRightRadius: 2,
   },
   quoteText: {
     fontFamily: DAWN_SERIF,
@@ -929,8 +938,10 @@ const s = StyleSheet.create({
     flexShrink: 1,
   },
   copyPill: {
-    paddingHorizontal: 9,
-    paddingVertical: 4,
+    minHeight: 28,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    justifyContent: 'center',
     borderRadius: radius.pill,
     flexShrink: 0,
   },
@@ -953,6 +964,7 @@ const s = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     paddingTop: 2,
+    paddingBottom: 10,
   },
   switchBtn: {
     height: 44,

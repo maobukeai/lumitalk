@@ -1,5 +1,22 @@
 # 晴语版本记录
 
+## 5.18.0
+
+2026-12-26 发布。Android 包名为 `com.lumitalk.app`，版本码为 `51800`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。
+
+### 书城源切换动效、推荐排序与偏好记忆优化（双端同步）
+
+- **丝滑源切换动效与逻辑**：新增 `SourceSwitcherMotion.tsx` 与 `sourceSwitcherLogic.ts`（附单测），优化 `SourceMarketSheet`、`SourceMarketFilters`、`store.tsx` 与 `storeSourcePrefs.ts` 的切换手感与状态记忆。
+- **推荐引擎与引导升级**：完善 `sourceRecommendationEngine.ts`、`storeHeaderLogic.ts`、`storeOnboardingLogic.ts` 与 `StoreChannelOnboardingCard.tsx`。
+
+### 视频倍速微徽章与手势体验优化
+
+- **倍速微徽章**：新增 `VideoSpeedMicroBadge.tsx`（附单测），同步升级 `VideoGestureSurface`、`ShortDramaPlayerSheet`、`VideoDetailSheet`、`VideoPlayerOverlay` 与 `videoPlaybackTuning.ts`。
+
+### 全端界面统一与移动端网页适配打磨
+
+- 新增 `framedWebMobileSpec.test.ts` 规范校验；优化 `ScreenShell.tsx`、`CallHome.tsx`、`QuietTextStudioView.tsx`、`SettingsDataVaultCard.tsx`、`SettingsTextServiceCard.tsx`、`BookPickerSheet.tsx`、`GroundingScopeSheetContent.tsx`、`PracticeHistorySheet.tsx`、`WeReadFoliateReader`、`readingText.ts`、`careEngine.ts` 及多标签页体验细节。
+
 ## 5.17.0
 
 2026-12-26 发布。Android 包名为 `com.lumitalk.app`，版本码为 `51700`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。

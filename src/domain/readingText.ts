@@ -42,9 +42,23 @@ export function buildDisplayRawParagraphs(
   paragraphs: readonly string[],
   titleCandidates: readonly string[]
 ): DisplayRawParagraph[] {
-  const rows = paragraphs.map(parseDisplayParagraph).filter(row => row.text);
+  const rawRows = paragraphs.map(parseDisplayParagraph).filter(row => row.text);
   const titles = new Set(titleCandidates.map(normalizeHeadingForCompare).filter(Boolean));
-  if (rows.length < 2 || !titles.size) return rows;
+  if (!rawRows.length || !titles.size) return rawRows;
+
+  // 若首段内部以单换行粘连着重复章节标题（例如 "第一章 校准问题笔记\n正文..."），先剥离首行重复标题
+  const rows = rawRows.map((row, idx) => {
+    if (idx === 0 && row.text.includes('\n')) {
+      const nlIdx = row.text.indexOf('\n');
+      const firstLine = row.text.slice(0, nlIdx).trim();
+      const rest = row.text.slice(nlIdx + 1).trim();
+      if (firstLine && rest && titles.has(normalizeHeadingForCompare(firstLine))) {
+        return parseDisplayParagraph(rest);
+      }
+    }
+    return row;
+  });
+  if (rows.length < 2) return rows;
 
   let start = 0;
   while (start < 4 && start + 1 < rows.length) {

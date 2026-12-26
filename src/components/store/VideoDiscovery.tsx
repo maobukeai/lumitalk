@@ -961,6 +961,7 @@ export function VideoCatalogTools({ live, drama, compact, browseMode, onBrowseMo
                   onPress={() => onSortMode(opt.id)}
                   style={({ pressed }) => [
                     styles.sortPill,
+                    compact && styles.sortPillCompact,
                     active && { backgroundColor: catAccent },
                     WEB_NO_OUTLINE_STYLE,
                     pressed && styles.pressed,
@@ -970,6 +971,7 @@ export function VideoCatalogTools({ live, drama, compact, browseMode, onBrowseMo
                     numberOfLines={1}
                     style={[
                       styles.sortPillText,
+                      compact && styles.sortPillTextCompact,
                       WEB_NOWRAP_TEXT,
                       { color: active ? activePrimaryTextColor : palette.muted },
                       active && styles.primaryTabTextActiveWeight,
@@ -1014,7 +1016,7 @@ export function VideoCatalogTools({ live, drama, compact, browseMode, onBrowseMo
         </View>
       </View>
 
-      {onSortMode && updatedHint ? (
+      {onSortMode && updatedHint && !compact ? (
         <View style={styles.updatedHintRow} testID="video-sort-updated-hint">
           <View style={[styles.updatedLiveDot, { backgroundColor: catAccent }]} />
           <Text
@@ -1229,9 +1231,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  sortPillCompact: {
+    minHeight: 26,
+    paddingHorizontal: 7.5,
+  },
   sortPillText: {
     fontSize: 12.5,
     fontWeight: '600',
+  },
+  sortPillTextCompact: {
+    fontSize: 12,
   },
   updatedHintRow: {
     flexDirection: 'row',
@@ -1430,10 +1439,10 @@ const styles = StyleSheet.create({
   filterBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 32,
+    minHeight: 30,
     borderRadius: 999,
-    paddingHorizontal: 11,
-    gap: 5,
+    paddingHorizontal: 8,
+    gap: 4,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'transparent',
     backgroundColor: 'rgba(25, 42, 35, 0.045)',
@@ -1442,13 +1451,13 @@ const styles = StyleSheet.create({
   viewToggle: {
     flexDirection: 'row',
     gap: 2,
-    padding: 3,
+    padding: 2.5,
     borderRadius: 999,
     backgroundColor: 'rgba(25, 42, 35, 0.045)',
   },
   choice: {
-    minHeight: 28,
-    paddingHorizontal: 10,
+    minHeight: 26,
+    paddingHorizontal: 8,
     borderRadius: 999,
     borderWidth: 0,
     justifyContent: 'center',

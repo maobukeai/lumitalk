@@ -417,7 +417,7 @@ export default function ThoughtScreen(): React.JSX.Element {
       key: 'fact',
       title: '客观事实',
       hint: '你们说了什么、做了什么',
-      placeholder: '例如：发出去的消息两小时还没收到回复',
+      placeholder: '例如：发出的消息两小时还没收到回复',
       multiline: true,
       color: STEP_COLORS.fact,
     },
@@ -718,7 +718,17 @@ export default function ThoughtScreen(): React.JSX.Element {
                             <ScrollView
                               horizontal
                               showsHorizontalScrollIndicator={false}
-                              contentContainerStyle={styles.emotionRail}
+                              style={
+                                Platform.OS === 'web'
+                                  ? ({
+                                      maskImage:
+                                        'linear-gradient(90deg, #000 0%, #000 88%, transparent 100%)',
+                                      WebkitMaskImage:
+                                        'linear-gradient(90deg, #000 0%, #000 88%, transparent 100%)',
+                                    } as unknown as ViewStyle)
+                                  : undefined
+                              }
+                              contentContainerStyle={[styles.emotionRail, { paddingRight: 20 }]}
                             >
                               {FEELING_CHIPS.map((chip) => {
                                 const picked = feeling.includes(chip);

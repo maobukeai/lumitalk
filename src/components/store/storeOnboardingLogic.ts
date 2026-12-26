@@ -179,7 +179,7 @@ const CHANNEL_COPY_MAP: Record<OnboardingChannelKind, OnboardingChannelCopy> = {
   video: {
     eyebrow: '晴语影院 · 精选片源',
     title: '开启在线影视',
-    subtitle: '院线电影、热播剧集与 4K 直播，断点续播自动同步。',
+    subtitle: '院线电影、热播剧集与 4K 直播，支持断点续播。',
     marketLabel: '浏览全部精选片源',
     enableAllLabel: '一键全开推荐',
     extraActionLabel: null,

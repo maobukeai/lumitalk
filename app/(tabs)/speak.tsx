@@ -2173,6 +2173,9 @@ export default function SpeakScreen(): React.JSX.Element {
       tapToggleActiveRef.current = false;
       stoppingTapToggleRef.current = false;
       setIsTapRecordingMode(false);
+      setBookPickerOpen(false);
+      setGroundingSheetOpen(false);
+      setHistoryDrawerOpen(false);
       void switchToQuietText('switch_quiet_text');
       setChannel('text');
     } else {
@@ -3829,7 +3832,7 @@ export default function SpeakScreen(): React.JSX.Element {
           <View style={styles.sourceBoxChapterRow}>
             <Text style={[styles.sourceBoxChapter, { color: activePalette.muted }]} numberOfLines={1}>
               {!activeBook
-                ? '点右侧「换书」挑选书籍，或直接自由对话'
+                ? '点「换书」选书，或直接自由开聊'
                 : activeChapterTitle.trim() === activeBook.title.trim()
                   ? '第 1 章 · 本节对话'
                   : activeChapterTitle || '第 1 章'}
@@ -5917,7 +5920,7 @@ export default function SpeakScreen(): React.JSX.Element {
               : isIdleVoiceHome
                 ? styles.idleShellContainer
                 : !isWide
-                  ? { paddingBottom: Math.max(96, mobileFloatingTabBarPad + 24) }
+                  ? { paddingBottom: Math.max(120, mobileFloatingTabBarPad + 44) }
                   : undefined
           }
           footerTransparent={!isWide && (isIdleVoiceHome || (fixedCallViewport && !isGeminiLiveSession))}
@@ -5925,7 +5928,7 @@ export default function SpeakScreen(): React.JSX.Element {
             <View
               style={{
                 paddingHorizontal: horizontalPadding,
-                paddingBottom: mobileFloatingTabBarPad + 4,
+                paddingBottom: Math.max(0, mobileFloatingTabBarPad - 4),
                 backgroundColor: 'transparent',
               }}
             >
@@ -6201,7 +6204,7 @@ export default function SpeakScreen(): React.JSX.Element {
         visible={groundingSheetOpen}
         onClose={() => setGroundingSheetOpen(false)}
         title="依据范围与原文"
-        subtitle="这里决定通话时能查哪些材料。场景台词仅用于练习。"
+        subtitle="决定通话可查的材料范围，场景台词仅用于练习。"
       >
         <GroundingScopeSheetContent
           scope={voiceBookScope}
@@ -6839,7 +6842,7 @@ function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
     position: 'relative',
   },
   dawnRootSheetBackdrop: {
-    backgroundColor: isDark ? '#050608' : (Platform.OS === 'web' ? '#161917' : '#EEE9E1'),
+    backgroundColor: isDark ? '#050608' : '#EEE9E1',
   },
   dawnSurfaceLayer: {
     flex: 1,
@@ -6901,8 +6904,8 @@ function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
   },
   idleShellContainer: {
     flexGrow: 1,
-    paddingTop: 6,
-    paddingBottom: 10,
+    paddingTop: 4,
+    paddingBottom: 2,
   },
   topIconBtnMuted: {
     backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(240, 236, 229, 0.92)',

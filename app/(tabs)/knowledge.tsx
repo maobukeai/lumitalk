@@ -3220,7 +3220,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                         <Text
                           {...DAWN_SERIF_WEB_ATTR}
                           style={styles.coverTileTitle}
-                          numberOfLines={1}
+                          numberOfLines={2}
                         >
                           {book.title}
                         </Text>
@@ -3324,11 +3324,12 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
 
     return (
       <View style={styles.sectionStack}>
-        {/* 方案 A · 单排清透冰玻筛选微胶囊（告别 4 块大号 0 统计方盒） */}
+        {/* 方案 A · 单排清透冰玻筛选微胶囊（全出血横滑避免 360dp 下两位数溢出裁切） */}
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.notesFilterRail}
+          style={{ marginHorizontal: -16 }}
+          contentContainerStyle={[styles.notesFilterRail, { paddingHorizontal: 16 }]}
           accessibilityRole="tablist"
         >
           {filterChips.map((chip) => {
@@ -4757,18 +4758,22 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
 
             {importSourceMode === 'file' ? (
               <View style={styles.uploadBox}>
-                <SecondaryButton
-                  label={
-                    pickingFile || previewing
-                      ? '正在读取并解析章节结构…'
-                      : pickedLocalFile
-                        ? `重新选择文件（当前：${pickedLocalFile.fileName}）`
-                        : '选择本地文件'
-                  }
-                  icon={<BookIcon size={16} color={activePalette.pine} />}
-                  loading={pickingFile || previewing}
-                  onPress={() => void handlePickLocalFile()}
-                />
+                {pickedLocalFile || pickingFile || previewing ? (
+                  <SecondaryButton
+                    label={
+                      pickingFile || previewing
+                        ? '正在读取并解析章节结构…'
+                        : `重新选择文件（当前：${pickedLocalFile!.fileName}）`
+                    }
+                    icon={<BookIcon size={16} color={activePalette.pine} />}
+                    loading={pickingFile || previewing}
+                    onPress={() => void handlePickLocalFile()}
+                  />
+                ) : (
+                  <Text style={styles.toggleSub}>
+                    支持 EPUB / PDF / DOCX / Markdown / TXT，点击下方「选择文件」即可导入。
+                  </Text>
+                )}
                 {pickedLocalFile ? (
                   <Text style={styles.pickedMetaText} numberOfLines={1}>
                     {pickedLocalFile.fileName}
@@ -5955,7 +5960,8 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       fontSize: 12.5,
       fontWeight: '700',
       color: palette.ink,
-      lineHeight: 17,
+      lineHeight: 16.5,
+      minHeight: 33,
       textAlign: 'center',
     },
     coverTileMeta: {
@@ -6270,11 +6276,11 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     notesFilterChipCount: {
       fontSize: 11.5,
       fontWeight: '600',
-      color: palette.subtle,
+      color: palette.muted,
       fontVariant: ['tabular-nums'],
     },
     notesFilterChipCountZero: {
-      opacity: 0.52,
+      opacity: 0.78,
     },
     notesFilterChipCountActive: {
       color: isDark ? '#081C14' : '#FFFFFF',

@@ -306,7 +306,16 @@ function VideoPosterCoverImpl({
       ? { label: category.trim(), tone: 'category' as const }
       : null;
 
-  const bottomRightText = !compact ? remarks?.trim() || year?.trim() || null : null;
+  const isNarrowCover = width > 0 && width <= 120;
+  const rawBottomText = !compact ? remarks?.trim() || year?.trim() || null : null;
+  // 3 列窄卡精简「5824万热度 · 全72集」为「5824万」，彻底消除「5824万热...」截断
+  const bottomRightText =
+    rawBottomText && isNarrowCover
+      ? (rawBottomText.split(/\s*[·|｜]\s*/)[0] ?? rawBottomText)
+          .replace(/万热度/gu, '万')
+          .replace(/热度/gu, '')
+          .trim()
+      : rawBottomText;
   const showWatchPill = !compact && Boolean(watchProgressLabel);
 
   const webFrameAttr =
@@ -371,7 +380,7 @@ function VideoPosterCoverImpl({
               Platform.OS === 'web'
                 ? ({
                     backgroundImage:
-                      'linear-gradient(180deg, rgba(14,20,24,0) 0%, rgba(14,20,24,0.78) 100%)',
+                      'linear-gradient(180deg, rgba(10,14,18,0) 0%, rgba(10,14,18,0.62) 48%, rgba(10,14,18,0.88) 100%)',
                   } as unknown as ViewStyle)
                 : styles.bottomScrimNative,
             ]}
@@ -460,14 +469,28 @@ function VideoPosterCardImpl({
 
   const watchLabel = useMemo(() => formatWatchProgressPill(watchRecord), [watchRecord]);
   const epCount = video.lines[0]?.episodes.length ?? 0;
+  const isNarrowCard = width > 0 && width <= 120;
+  const remarksEpisodePart = useMemo(() => {
+    const m = video.remarks?.match(/(?:全|共)\s*\d+\s*集|更新至\s*\d+\s*集/u);
+    return m ? m[0].replace(/\s+/g, '') : null;
+  }, [video.remarks]);
   const subline = useMemo(() => {
     const parts: string[] = [];
     if (video.year) parts.push(video.year);
-    if (video.category) parts.push(video.category);
+    // 海报左上角已显示题材标签时，优先展示集数/地区等增量信息，避免上下重复
+    if (epCount > 1) {
+      parts.push(`共 ${epCount} 集`);
+    } else if (remarksEpisodePart) {
+      parts.push(remarksEpisodePart);
+    } else if (video.area && video.area.trim() !== video.category?.trim()) {
+      parts.push(video.area.trim());
+    } else if (video.category && !isNarrowCard) {
+      parts.push(video.category);
+    }
     if (parts.length === 0 && video.isLive) parts.push('在线直播');
-    if (parts.length === 0 && epCount > 1) parts.push(`共 ${epCount} 集`);
+    if (parts.length === 0 && video.category) parts.push(video.category);
     return parts.join(' · ') || '在线点播';
-  }, [epCount, video.category, video.isLive, video.year]);
+  }, [epCount, isNarrowCard, remarksEpisodePart, video.area, video.category, video.isLive, video.year]);
 
   const webCardAttr =
     Platform.OS === 'web'
@@ -807,10 +830,10 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    height: 48,
+    height: 56,
   },
   bottomScrimNative: {
-    backgroundColor: 'rgba(14, 20, 24, 0.48)',
+    backgroundColor: 'rgba(10, 14, 18, 0.58)',
   },
   bottomCornerRow: {
     position: 'absolute',

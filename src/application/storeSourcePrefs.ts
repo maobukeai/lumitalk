@@ -203,6 +203,35 @@ export function saveStoreSourceSelectionPrefs(
   return next;
 }
 
+/**
+ * 按优先级解析某个频道应恢复的源 ID：
+ * 1. 组件当前已选中的源 ID；
+ * 2. 内存 ref 记住的同频道源 ID；
+ * 3. 本地持久化（localStorage / 原生 SQLite）记录的同频道源 ID；
+ * 4. 仅当以上均未命中当前可用源列表时，才回退到列表第一个默认源。
+ */
+export function resolveChannelSourceId<T extends { readonly id: string }>(options: {
+  readonly channel: StoreSourceChannel;
+  readonly candidates: readonly T[];
+  readonly selectedId?: string | null;
+  readonly rememberedId?: string | null;
+  readonly fallbackId?: string | null;
+  readonly prefs?: StoreSourceSelectionPrefs | null;
+}): string | null {
+  const { channel, candidates, selectedId, rememberedId, fallbackId, prefs } = options;
+  if (candidates.length === 0) return null;
+  const persistedId = prefs?.sourceIdByChannel?.[channel] ?? null;
+  const orderedIds = [selectedId, rememberedId, persistedId, fallbackId];
+  for (const rawId of orderedIds) {
+    const cleanId = normalizeSourceId(rawId);
+    if (!cleanId) continue;
+    if (candidates.some((item) => item.id === cleanId)) {
+      return cleanId;
+    }
+  }
+  return candidates[0]?.id ?? null;
+}
+
 /** 清空发现页源选择记忆（供测试或重置使用）。 */
 export function clearStoreSourceSelectionPrefs(): void {
   memoryFallback = null;

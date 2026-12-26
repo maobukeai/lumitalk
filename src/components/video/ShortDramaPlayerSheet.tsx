@@ -78,6 +78,7 @@ import { VideoLoadingOverlay } from './VideoLoadingOverlay';
 import { VideoPosterCover, type VideoItemLike } from './VideoPosterCard';
 import { formatVideoRemarks, hasMeaningfulVideoText } from './VideoEpisodePanel';
 import { indexEpisodes } from './videoEpisodeGroups';
+import { VideoSpeedMicroBadge } from './VideoSpeedMicroBadge';
 import type {
   VideoSeriesPrefsPatch,
   VideoWatchProgressPayload,
@@ -585,6 +586,8 @@ function ShortDramaSession({
     return saved >= 0.5 && saved <= 2 ? saved : 1;
   });
   const [boostRate, setBoostRate] = useState<number | null>(null);
+  const [transientSpeedRate, setTransientSpeedRate] = useState<number | null>(null);
+  const transientSpeedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [screenBrightness, setScreenBrightness] = useState(1);
   const [usingNativeBrightness, setUsingNativeBrightness] = useState(false);
   const [autoPipOnBackground, setAutoPipOnBackground] = useState(false);
@@ -905,6 +908,7 @@ function ShortDramaSession({
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (transientSpeedTimerRef.current) clearTimeout(transientSpeedTimerRef.current);
       if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
       if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
       if (skipBadgeTimerRef.current) clearTimeout(skipBadgeTimerRef.current);
@@ -1039,8 +1043,13 @@ function ShortDramaSession({
         }),
       ]).start();
     }
-    showToast(`倍速 ${formatDramaRateLabel(next)}`);
-  }, [playbackRate, onUpdateSeriesPrefs, showToast, reduceMotion, ratePopAnim]);
+    setTransientSpeedRate(next);
+    if (transientSpeedTimerRef.current) clearTimeout(transientSpeedTimerRef.current);
+    transientSpeedTimerRef.current = setTimeout(() => {
+      transientSpeedTimerRef.current = null;
+      setTransientSpeedRate(null);
+    }, 1050);
+  }, [playbackRate, onUpdateSeriesPrefs, reduceMotion, ratePopAnim]);
 
   const handleOpenEpisodesDrawer = useCallback(() => {
     if (!reduceMotion) {
@@ -2337,12 +2346,13 @@ function ShortDramaSession({
             </View>
           ) : null}
 
-          {/* 长按倍速提示 */}
-          {boostRate !== null ? (
-            <View pointerEvents="none" style={[styles.boostPill, { top: topInset + 52 }]}>
-              <Text style={styles.boostPillText}>正在 {boostRate.toFixed(1)}x 倍速播放</Text>
-            </View>
-          ) : null}
+          {/* 方案 A · 极简烟透流动倍速微标（长按倍速 / 点选切速统一，自动避让顶栏零遮挡） */}
+          <VideoSpeedMicroBadge
+            rate={boostRate ?? transientSpeedRate}
+            top={cleanMode ? topInset + 12 : topInset + 54}
+            showTierDots={boostRate !== null}
+            testID="drama-speed-micro-badge"
+          />
 
           {/* 轻提示 Toast */}
           {toastText && !swipeHint && !landscapeGestureHud ? (
@@ -3574,21 +3584,6 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 12.5,
     fontWeight: '600',
-  },
-  boostPill: {
-    position: 'absolute',
-    alignSelf: 'center',
-    backgroundColor: 'rgba(255, 107, 61, 0.88)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.28)',
-    paddingHorizontal: 14,
-    paddingVertical: 5,
-    borderRadius: 999,
-  },
-  boostPillText: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '700',
   },
   toastPill: {
     position: 'absolute',

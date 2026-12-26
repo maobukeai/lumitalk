@@ -44,12 +44,6 @@ export interface SettingsDataVaultCardProps {
 
 const VAULT_CSS_ID = 'qingyu-data-vault-motion-css';
 
-const DAWN_SERIF = Platform.select({
-  ios: 'Songti SC',
-  android: 'serif',
-  default: 'Georgia, "Noto Serif SC", "Songti SC", serif',
-});
-
 const WEB_NOWRAP_STYLE: TextStyle | undefined =
   Platform.OS === 'web'
     ? ({ whiteSpace: 'nowrap', flexShrink: 0 } as unknown as TextStyle)
@@ -259,8 +253,8 @@ export function SettingsDataVaultCard({
             <Text style={[s.headTitle, { color: palette.ink }]} numberOfLines={1}>
               本地数据备份
             </Text>
-            <Text style={[s.headSub, { color: palette.muted }]} numberOfLines={1}>
-              带走你的对话、书籍与阅读记录
+            <Text style={[s.headSub, { color: palette.muted }]} numberOfLines={2}>
+              带走对话、书籍与阅读记录
             </Text>
           </View>
         </View>
@@ -530,10 +524,10 @@ const s = StyleSheet.create({
     paddingHorizontal: 6,
   },
   statNum: {
-    fontFamily: DAWN_SERIF,
     fontSize: 22,
     lineHeight: 27,
     fontWeight: '800',
+    fontVariant: ['tabular-nums'],
   },
   statLbl: {
     fontSize: 11.5,

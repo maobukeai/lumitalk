@@ -533,6 +533,7 @@ export function StoreChannelOnboardingCard({
                 {...webRowAttr}
                 style={({ pressed }) => [
                   styles.presetRow,
+                  !isWide && styles.presetRowStacked,
                   {
                     backgroundColor: isDark
                       ? 'rgba(255, 255, 255, 0.048)'
@@ -547,111 +548,222 @@ export function StoreChannelOnboardingCard({
                   isBusy && !isAdding && { opacity: 0.58 },
                 ]}
               >
-                <View style={[styles.iconSquircle, { backgroundColor: accentSoft }]}>
-                  <OnboardingPresetGlyph kind={display.icon} color={accentColor} size={17} />
-                </View>
-
-                <View style={styles.presetCopy}>
-                  <View style={styles.presetTitleRow}>
-                    <Text
-                      style={[styles.presetTitle, { color: palette.ink }]}
-                      numberOfLines={1}
-                    >
-                      {display.name}
-                    </Text>
-                    {effectiveBadge ? (
-                      <View style={[styles.presetBadge, { backgroundColor: accentSoft }]}>
+                {!isWide ? (
+                  <>
+                    {/* 手机 360dp 窄屏改两行排布：顶行「小图标 + 完整源名 + 徽章 + 启用」，底行简介与标签铺满全宽，彻底消除截断 */}
+                    <View style={styles.presetTopLine}>
+                      <View style={[styles.iconSquircleCompact, { backgroundColor: accentSoft }]}>
+                        <OnboardingPresetGlyph kind={display.icon} color={accentColor} size={14} />
+                      </View>
+                      <View style={styles.presetTitleRow}>
                         <Text
-                          style={[styles.presetBadgeText, { color: accentColor }, WEB_NOWRAP_STYLE]}
+                          style={[styles.presetTitle, { color: palette.ink }]}
                           numberOfLines={1}
                         >
-                          {effectiveBadge}
+                          {display.name}
                         </Text>
+                        {effectiveBadge ? (
+                          <View style={[styles.presetBadge, { backgroundColor: accentSoft }]}>
+                            <Text
+                              style={[styles.presetBadgeText, { color: accentColor }, WEB_NOWRAP_STYLE]}
+                              numberOfLines={1}
+                            >
+                              {effectiveBadge}
+                            </Text>
+                          </View>
+                        ) : null}
                       </View>
-                    ) : null}
-                  </View>
-
-                  <Text
-                    style={[styles.presetDesc, { color: palette.muted }]}
-                    numberOfLines={1}
-                  >
-                    {display.shortDesc}
-                  </Text>
-
-                  <View style={styles.tagRow}>
-                    {speedPill && speedColors ? (
                       <View
-                        testID={`store-onboard-speed-${preset.id}`}
-                        style={[styles.speedChip, { backgroundColor: speedColors.bg }]}
-                      >
-                        <View
-                          style={[styles.speedChipDot, { backgroundColor: speedColors.dot }]}
-                        />
-                        <Text
-                          style={[styles.speedChipText, { color: speedColors.fg }, WEB_NOWRAP_STYLE]}
-                          numberOfLines={1}
-                        >
-                          {speedPill.label}
-                        </Text>
-                      </View>
-                    ) : null}
-
-                    {visibleCapabilityTags.map((tag) => (
-                      <View
-                        key={tag}
-                        style={[styles.tagChip, { backgroundColor: neutralTagBg }]}
-                      >
-                        <Text
-                          style={[styles.tagChipText, { color: tagTextColor }, WEB_NOWRAP_STYLE]}
-                          numberOfLines={1}
-                        >
-                          {tag}
-                        </Text>
-                      </View>
-                    ))}
-                  </View>
-                </View>
-
-                <View
-                  {...(display.isPrimary ? webPrimaryCtaAttr : webCtaAttr)}
-                  style={[
-                    styles.actionPill,
-                    display.isPrimary
-                      ? [
-                          { backgroundColor: primaryBtnBg },
-                          Platform.OS === 'web'
-                            ? ({
-                                boxShadow: `0 4px 12px ${accentGlow}`,
-                              } as unknown as ViewStyle)
-                            : null,
-                        ]
-                      : { backgroundColor: accentSoft },
-                  ]}
-                >
-                  {isAdding ? (
-                    <ActivityIndicator
-                      size="small"
-                      color={display.isPrimary ? solidBtnText : accentColor}
-                    />
-                  ) : (
-                    <>
-                      <PlusIcon
-                        size={11}
-                        color={display.isPrimary ? solidBtnText : accentColor}
-                        strokeWidth={2.5}
-                      />
-                      <Text
+                        {...(display.isPrimary ? webPrimaryCtaAttr : webCtaAttr)}
                         style={[
-                          styles.actionPillText,
-                          { color: display.isPrimary ? solidBtnText : accentColor },
-                          WEB_NOWRAP_STYLE,
+                          styles.actionPill,
+                          display.isPrimary
+                            ? [
+                                { backgroundColor: primaryBtnBg },
+                                Platform.OS === 'web'
+                                  ? ({
+                                      boxShadow: `0 4px 12px ${accentGlow}`,
+                                    } as unknown as ViewStyle)
+                                  : null,
+                              ]
+                            : { backgroundColor: accentSoft },
                         ]}
                       >
-                        启用
+                        {isAdding ? (
+                          <ActivityIndicator
+                            size="small"
+                            color={display.isPrimary ? solidBtnText : accentColor}
+                          />
+                        ) : (
+                          <>
+                            <PlusIcon
+                              size={11}
+                              color={display.isPrimary ? solidBtnText : accentColor}
+                              strokeWidth={2.5}
+                            />
+                            <Text
+                              style={[
+                                styles.actionPillText,
+                                { color: display.isPrimary ? solidBtnText : accentColor },
+                                WEB_NOWRAP_STYLE,
+                              ]}
+                            >
+                              启用
+                            </Text>
+                          </>
+                        )}
+                      </View>
+                    </View>
+
+                    <Text
+                      style={[styles.presetDesc, { color: palette.muted }]}
+                      numberOfLines={2}
+                    >
+                      {display.shortDesc}
+                    </Text>
+
+                    <View style={[styles.tagRow, styles.tagRowWrap]}>
+                      {speedPill && speedColors ? (
+                        <View
+                          testID={`store-onboard-speed-${preset.id}`}
+                          style={[styles.speedChip, { backgroundColor: speedColors.bg }]}
+                        >
+                          <View
+                            style={[styles.speedChipDot, { backgroundColor: speedColors.dot }]}
+                          />
+                          <Text
+                            style={[styles.speedChipText, { color: speedColors.fg }, WEB_NOWRAP_STYLE]}
+                            numberOfLines={1}
+                          >
+                            {speedPill.label}
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      {visibleCapabilityTags.map((tag) => (
+                        <View
+                          key={tag}
+                          style={[styles.tagChip, { backgroundColor: neutralTagBg }]}
+                        >
+                          <Text
+                            style={[styles.tagChipText, { color: tagTextColor }, WEB_NOWRAP_STYLE]}
+                            numberOfLines={1}
+                          >
+                            {tag}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  </>
+                ) : (
+                  <>
+                    <View style={[styles.iconSquircle, { backgroundColor: accentSoft }]}>
+                      <OnboardingPresetGlyph kind={display.icon} color={accentColor} size={17} />
+                    </View>
+
+                    <View style={styles.presetCopy}>
+                      <View style={styles.presetTitleRow}>
+                        <Text
+                          style={[styles.presetTitle, { color: palette.ink }]}
+                          numberOfLines={1}
+                        >
+                          {display.name}
+                        </Text>
+                        {effectiveBadge ? (
+                          <View style={[styles.presetBadge, { backgroundColor: accentSoft }]}>
+                            <Text
+                              style={[styles.presetBadgeText, { color: accentColor }, WEB_NOWRAP_STYLE]}
+                              numberOfLines={1}
+                            >
+                              {effectiveBadge}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+
+                      <Text
+                        style={[styles.presetDesc, { color: palette.muted }]}
+                        numberOfLines={1}
+                      >
+                        {display.shortDesc}
                       </Text>
-                    </>
-                  )}
-                </View>
+
+                      <View style={styles.tagRow}>
+                        {speedPill && speedColors ? (
+                          <View
+                            testID={`store-onboard-speed-${preset.id}`}
+                            style={[styles.speedChip, { backgroundColor: speedColors.bg }]}
+                          >
+                            <View
+                              style={[styles.speedChipDot, { backgroundColor: speedColors.dot }]}
+                            />
+                            <Text
+                              style={[styles.speedChipText, { color: speedColors.fg }, WEB_NOWRAP_STYLE]}
+                              numberOfLines={1}
+                            >
+                              {speedPill.label}
+                            </Text>
+                          </View>
+                        ) : null}
+
+                        {visibleCapabilityTags.map((tag) => (
+                          <View
+                            key={tag}
+                            style={[styles.tagChip, { backgroundColor: neutralTagBg }]}
+                          >
+                            <Text
+                              style={[styles.tagChipText, { color: tagTextColor }, WEB_NOWRAP_STYLE]}
+                              numberOfLines={1}
+                            >
+                              {tag}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    </View>
+
+                    <View
+                      {...(display.isPrimary ? webPrimaryCtaAttr : webCtaAttr)}
+                      style={[
+                        styles.actionPill,
+                        display.isPrimary
+                          ? [
+                              { backgroundColor: primaryBtnBg },
+                              Platform.OS === 'web'
+                                ? ({
+                                    boxShadow: `0 4px 12px ${accentGlow}`,
+                                  } as unknown as ViewStyle)
+                                : null,
+                            ]
+                          : { backgroundColor: accentSoft },
+                      ]}
+                    >
+                      {isAdding ? (
+                        <ActivityIndicator
+                          size="small"
+                          color={display.isPrimary ? solidBtnText : accentColor}
+                        />
+                      ) : (
+                        <>
+                          <PlusIcon
+                            size={11}
+                            color={display.isPrimary ? solidBtnText : accentColor}
+                            strokeWidth={2.5}
+                          />
+                          <Text
+                            style={[
+                              styles.actionPillText,
+                              { color: display.isPrimary ? solidBtnText : accentColor },
+                              WEB_NOWRAP_STYLE,
+                            ]}
+                          >
+                            启用
+                          </Text>
+                        </>
+                      )}
+                    </View>
+                  </>
+                )}
               </Pressable>
             </Animated.View>
           );
@@ -845,6 +957,30 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     borderWidth: 1,
   },
+  presetRowStacked: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+  },
+  presetTopLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  iconSquircleCompact: {
+    width: 28,
+    height: 28,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  tagRowWrap: {
+    flexWrap: 'wrap',
+    overflow: 'visible',
+  },
   rowPressed: {
     opacity: 0.9,
     transform: [{ scale: 0.985 }],
@@ -863,6 +999,8 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   presetTitleRow: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,

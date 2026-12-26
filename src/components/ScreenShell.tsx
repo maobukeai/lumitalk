@@ -55,12 +55,184 @@ export const MOBILE_MAX_WIDTH = 592;
 /** 移动端悬浮底栏安全留白基准（供 4 个主 Tab 统一引用，叠加 insets.bottom） */
 export const MOBILE_TAB_BAR_HEIGHT = 64;
 export const MOBILE_TAB_BAR_CLEARANCE = 96;
-export const MOBILE_WEB_FRAME_WIDTH = 400;
-export const MOBILE_WEB_FRAME_MAX_HEIGHT = 852;
-/** Desktop browsers use the real responsive layout. A framed phone is opt-in for design QA. */
-const previewPhone = Platform.OS === 'web' && typeof location !== 'undefined' &&
-  new URLSearchParams(location.search).get('preview') === 'phone';
+
+export interface FramedWebMobileSafeInsets {
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly left: number;
+}
+
+export interface FramedWebMobileSpec {
+  readonly enabled: boolean;
+  readonly id: 'default' | 'oppox9' | 'custom';
+  readonly label: string;
+  readonly physicalLabel: string;
+  readonly width: number;
+  readonly height: number;
+  readonly cutout: 'island' | 'punch_hole';
+  readonly bezelPad: number;
+  readonly safeInsets: FramedWebMobileSafeInsets;
+}
+
+const PREVIEW_SESSION_STORAGE_KEY = 'lumitalk.web_phone_preview_spec.v2';
+
+export const OPPO_FIND_X9_SPEC: FramedWebMobileSpec = {
+  enabled: true,
+  id: 'oppox9',
+  label: 'OPPO Find X9',
+  physicalLabel: '6.59" · 1256×2760 · ColorOS sw360dp',
+  // ColorOS 1.5K 屏默认 smallestWidth=360dp（有效倍率 1256/360≈3.49×），
+  // 按真实机身比例 2760/1256=2.1975 折算为 360×791 dp，并注入真机状态栏/手势条安全区
+  width: 360,
+  height: 791,
+  cutout: 'punch_hole',
+  bezelPad: 7,
+  safeInsets: { top: 42, right: 0, bottom: 18, left: 0 },
+};
+
+const DEFAULT_PHONE_SPEC: FramedWebMobileSpec = {
+  enabled: true,
+  id: 'default',
+  label: '手机预览',
+  physicalLabel: '400×852 dp',
+  width: 400,
+  height: 852,
+  cutout: 'island',
+  bezelPad: 8,
+  safeInsets: { top: 44, right: 0, bottom: 20, left: 0 },
+};
+
+const DISABLED_PHONE_SPEC: FramedWebMobileSpec = {
+  enabled: false,
+  id: 'default',
+  label: '',
+  physicalLabel: '',
+  width: 400,
+  height: 852,
+  cutout: 'island',
+  bezelPad: 8,
+  safeInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+};
+
+function clampPreviewDim(raw: string | null, min: number, max: number): number | null {
+  if (!raw) return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+export function resolveFramedWebMobileSpecFromSearch(search: string): FramedWebMobileSpec | null {
+  const params = new URLSearchParams(search);
+  const preview = (params.get('preview') ?? '').trim().toLowerCase();
+  const device = (params.get('device') ?? '').trim().toLowerCase();
+  const customW = clampPreviewDim(params.get('w'), 320, 480);
+  const customH = clampPreviewDim(params.get('h'), 560, 1080);
+
+  if (preview === 'off' || preview === 'desktop') {
+    return DISABLED_PHONE_SPEC;
+  }
+
+  if (
+    preview === 'oppox9' ||
+    preview === 'oppo-find-x9' ||
+    preview === 'findx9' ||
+    (preview === 'phone' && (device === 'oppox9' || device === 'oppo-find-x9' || device === 'findx9'))
+  ) {
+    return {
+      ...OPPO_FIND_X9_SPEC,
+      ...(customW ? { width: customW } : {}),
+      ...(customH ? { height: customH } : {}),
+    };
+  }
+
+  if (preview === 'phone') {
+    if (customW || customH) {
+      const width = customW ?? DEFAULT_PHONE_SPEC.width;
+      const height = customH ?? DEFAULT_PHONE_SPEC.height;
+      return {
+        ...DEFAULT_PHONE_SPEC,
+        id: 'custom',
+        label: '自定义手机',
+        physicalLabel: `${width}×${height} dp`,
+        width,
+        height,
+      };
+    }
+    return DEFAULT_PHONE_SPEC;
+  }
+
+  return null;
+}
+
+function readInitialFramedWebMobileSpec(): FramedWebMobileSpec {
+  if (Platform.OS !== 'web' || typeof location === 'undefined') {
+    return DISABLED_PHONE_SPEC;
+  }
+  try {
+    const fromUrl = resolveFramedWebMobileSpecFromSearch(location.search);
+    if (fromUrl) {
+      if (!fromUrl.enabled) {
+        try {
+          globalThis.sessionStorage?.removeItem(PREVIEW_SESSION_STORAGE_KEY);
+        } catch {}
+        return DISABLED_PHONE_SPEC;
+      }
+      try {
+        globalThis.sessionStorage?.setItem(PREVIEW_SESSION_STORAGE_KEY, JSON.stringify(fromUrl));
+      } catch {}
+      return fromUrl;
+    }
+
+    const stored = globalThis.sessionStorage?.getItem(PREVIEW_SESSION_STORAGE_KEY);
+    if (stored) {
+      const parsed = JSON.parse(stored) as Partial<FramedWebMobileSpec>;
+      if (
+        parsed &&
+        parsed.enabled === true &&
+        typeof parsed.width === 'number' &&
+        typeof parsed.height === 'number'
+      ) {
+        const base = parsed.id === 'oppox9' ? OPPO_FIND_X9_SPEC : DEFAULT_PHONE_SPEC;
+        return {
+          ...base,
+          ...parsed,
+          safeInsets: {
+            ...base.safeInsets,
+            ...(parsed.safeInsets ?? {}),
+          },
+          enabled: true,
+        };
+      }
+    }
+  } catch {
+    // 忽略受限存储或 URL 解析异常
+  }
+  return DISABLED_PHONE_SPEC;
+}
+
+const activePhonePreviewSpec = readInitialFramedWebMobileSpec();
+const previewPhone = activePhonePreviewSpec.enabled;
+export const MOBILE_WEB_FRAME_WIDTH = activePhonePreviewSpec.width;
+export const MOBILE_WEB_FRAME_MAX_HEIGHT = activePhonePreviewSpec.height;
 export const MOBILE_WEB_FRAME_BREAKPOINT = previewPhone ? 460 : Number.POSITIVE_INFINITY;
+
+export function getFramedWebMobileSpec(): FramedWebMobileSpec {
+  return activePhonePreviewSpec;
+}
+
+export function resolveFramedWebMobileScale(
+  windowWidth: number,
+  windowHeight: number,
+  spec: FramedWebMobileSpec = activePhonePreviewSpec
+): number {
+  const outerW = spec.width + spec.bezelPad * 2;
+  const outerH = spec.height + spec.bezelPad * 2;
+  const availW = Math.max(240, windowWidth - 28);
+  // 垂直预留 64px（上下各 32px），保持机身严格居中且底部机型标牌永不被遮挡裁切
+  const availH = Math.max(360, windowHeight - 64);
+  return Math.min(1, Math.max(0.5, Math.min(availW / outerW, availH / outerH)));
+}
 
 export interface ResponsiveLayoutInfo {
   width: number;
@@ -83,11 +255,9 @@ export function useResponsiveLayout(): ResponsiveLayoutInfo {
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
 
   if (previewPhone && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT) {
-    const effectiveWidth = Math.min(windowWidth, MOBILE_WEB_FRAME_WIDTH);
-    const effectiveHeight =
-      windowWidth > MOBILE_WEB_FRAME_BREAKPOINT
-        ? Math.min(Math.max(560, windowHeight - 32), MOBILE_WEB_FRAME_MAX_HEIGHT)
-        : windowHeight;
+    // 始终保持目标机型的真实逻辑宽高（外层容器按窗口高度等比缩放，避免被桌面窗口压扁变形）
+    const effectiveWidth = MOBILE_WEB_FRAME_WIDTH;
+    const effectiveHeight = MOBILE_WEB_FRAME_MAX_HEIGHT;
     const isCompact = effectiveWidth <= 375;
     return {
       width: effectiveWidth,
@@ -273,8 +443,16 @@ export function ScreenShell({
   const { width: windowWidth } = useWindowDimensions();
   const { isWide, isMedium, horizontalPadding } = useResponsiveLayout();
   const { palette, isDark } = useAppTheme();
+  const safeInsets = useContext(SafeAreaInsetsContext);
+  // 若外层已向 SafeAreaInsetsContext 注入真机安全区（top > 0），由 SafeAreaView 统一承担顶部留白，避免双重加高
+  const hasInjectedTopInset = (safeInsets?.top ?? 0) > 0;
   const webStatusTopPad =
-    Platform.OS === 'web' && !isTauriDesktop() && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT ? 36 : 0;
+    Platform.OS === 'web' &&
+    !isTauriDesktop() &&
+    !hasInjectedTopInset &&
+    windowWidth > MOBILE_WEB_FRAME_BREAKPOINT
+      ? 36
+      : 0;
   const maxWidth = isWide
     ? maxWidthVariant === 'reading'
       ? NARROW_DETAIL_MAX_WIDTH
@@ -1094,14 +1272,9 @@ export function ToastBanner({
   // 1) 顶部若偏移量不足以避开桌面 76px 顶栏 + PageHeader（h1 与「安静文字/语音练习/设置」按钮），
   //    自动收敛为底部悬浮胶囊并抬高至底部导航栏上方，确保 320px~1440px 宽度下均不遮挡导航与标题。
   // 2) 若调用方显式传入足以避开标题栏的安全 top 偏移，则尊重其顶部定位。
-  const { width: windowWidth } = useWindowDimensions();
-  const useFramedWebMobile =
-    Platform.OS === 'web' && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
   const safeTopClearance = isWide
     ? safeInsets.top + 176
-    : useFramedWebMobile
-      ? 44
-      : safeInsets.top + (isCompact ? 56 : 52);
+    : safeInsets.top + (isCompact ? 56 : 52);
   const safeBottomClearance = isWide
     ? Math.max(safeInsets.bottom, 12) + 20
     : Math.max(safeInsets.bottom, 10) + MOBILE_TAB_BAR_HEIGHT + TOAST_GAP_ABOVE_TAB_BAR;
@@ -1220,6 +1393,8 @@ export interface SheetModalProps {
   onClose: () => void;
   title?: string;
   subtitle?: string;
+  /** 可选自定义顶栏左侧内容（如一体化双段切换胶囊），自动与右侧关闭圆钮居中对齐 */
+  headerContent?: React.ReactNode;
   toolbar?: React.ReactNode;
   children: React.ReactNode;
   footer?: React.ReactNode;
@@ -1241,6 +1416,7 @@ function SheetModalContent({
   onClose,
   title,
   subtitle,
+  headerContent,
   toolbar,
   children,
   footer,
@@ -1252,13 +1428,16 @@ function SheetModalContent({
 }: SheetModalProps): React.JSX.Element {
   const insets = useContext(SafeAreaInsetsContext);
   const bottom = insets?.bottom ?? 0;
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const { isWide, height } = useResponsiveLayout();
   const { isDark: globalDark } = useAppTheme();
   const effectiveNightMode = nightMode ?? globalDark;
   const reduceMotion = useReduceMotion();
   const useFramedWebMobile =
     Platform.OS === 'web' && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
+  const framedScale = useFramedWebMobile
+    ? resolveFramedWebMobileScale(windowWidth, windowHeight)
+    : 1;
   const maxPanelHeight = Math.max(300, Math.round(height * maxHeightRatio));
   const [retainedHeight, setRetainedHeight] = useState(0);
   useEffect(() => {
@@ -1419,26 +1598,37 @@ function SheetModalContent({
             ]}
           />
         ) : null}
-        {title ? (
-          <View style={[styles.sheetHeaderRow, styles.sheetLayerAbove]}>
-            <View style={styles.sheetHeaderCopy}>
-              <Text
-                style={[styles.sheetTitle, { color: sheetPalette.ink }]}
-                accessibilityRole="header"
-              >
-                {title}
-              </Text>
-              {subtitle ? (
+        {headerContent || title ? (
+          <View
+            style={[
+              styles.sheetHeaderRow,
+              (!subtitle || Boolean(headerContent)) && { alignItems: 'center' },
+              Boolean(headerContent) && { gap: 8 },
+              styles.sheetLayerAbove,
+            ]}
+          >
+            {headerContent ? (
+              <View style={styles.sheetHeaderCustomSlot}>{headerContent}</View>
+            ) : (
+              <View style={styles.sheetHeaderCopy}>
                 <Text
-                  style={[
-                    styles.sheetSubtitle,
-                    { color: effectiveNightMode ? sheetPalette.muted : sheetPalette.subtle },
-                  ]}
+                  style={[styles.sheetTitle, { color: sheetPalette.ink }]}
+                  accessibilityRole="header"
                 >
-                  {subtitle}
+                  {title}
                 </Text>
-              ) : null}
-            </View>
+                {subtitle ? (
+                  <Text
+                    style={[
+                      styles.sheetSubtitle,
+                      { color: effectiveNightMode ? sheetPalette.muted : sheetPalette.subtle },
+                    ]}
+                  >
+                    {subtitle}
+                  </Text>
+                ) : null}
+              </View>
+            )}
             <Pressable
               onPress={onClose}
               hitSlop={resolveTouchHitSlop(36)}
@@ -1503,7 +1693,19 @@ function SheetModalContent({
               onPress={onClose}
               accessible={false}
             />
-            <View style={styles.webSheetPhoneClip}>{sheetContent}</View>
+            <View
+              style={[
+                styles.webSheetPhoneClip,
+                {
+                  width: MOBILE_WEB_FRAME_WIDTH,
+                  height: MOBILE_WEB_FRAME_MAX_HEIGHT,
+                  borderRadius: activePhonePreviewSpec.cutout === 'punch_hole' ? 36 : 38,
+                  transform: [{ scale: framedScale }],
+                },
+              ]}
+            >
+              {sheetContent}
+            </View>
           </View>
         ) : (
           sheetContent
@@ -1824,13 +2026,10 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 22,
-    paddingHorizontal: 24,
   },
   webSheetPhoneClip: {
     width: MOBILE_WEB_FRAME_WIDTH,
-    height: '100%',
-    maxHeight: MOBILE_WEB_FRAME_MAX_HEIGHT,
+    height: MOBILE_WEB_FRAME_MAX_HEIGHT,
     borderRadius: 38,
     overflow: 'hidden',
   },
@@ -1907,6 +2106,10 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   sheetHeaderCopy: {
+    flex: 1,
+    minWidth: 0,
+  },
+  sheetHeaderCustomSlot: {
     flex: 1,
     minWidth: 0,
   },

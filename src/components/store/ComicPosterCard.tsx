@@ -290,11 +290,20 @@ function ComicPosterCoverImpl({
   };
 
   const showRealImage = normalizedUri.length > 0 && !imageFailed;
-  const shouldShowMode = (showModeBadge ?? !compact) && Boolean(modeLabel);
-  const shouldShowLang = (showLangBadge ?? !compact) && Boolean(languageLabel);
-  const shouldShowStatus = (showStatusBadge ?? !compact) && Boolean(statusLabel);
-  const modeDotColor = getModeDotColor(modeLabel, readingHint);
   const isNarrowCover = width > 0 && width <= 120;
+  const trimmedStatus = statusLabel?.trim() ?? '';
+  const isGenericFillerStatus =
+    trimmedStatus === '可选话' || trimmedStatus === '在线连载' || trimmedStatus === '连载中';
+  const shouldShowMode = (showModeBadge ?? !compact) && Boolean(modeLabel);
+  // 3 列窄卡（~102dp）顶部仅保留 1 枚精简主标，彻底消除「● 条..」与「简中」互相挤压截断
+  const shouldShowLang =
+    (showLangBadge ?? !compact) && Boolean(languageLabel) && !(isNarrowCover && shouldShowMode);
+  // 窄卡隐藏每本重复的通用“可选话/在线连载”噪音字样，仅保留具体话数等高价值信息
+  const shouldShowStatus =
+    (showStatusBadge ?? !compact) &&
+    Boolean(trimmedStatus) &&
+    !(isNarrowCover && isGenericFillerStatus);
+  const modeDotColor = getModeDotColor(modeLabel, readingHint);
   const displayModeLabel = useMemo(() => {
     if (!modeLabel) return modeLabel;
     if (!isNarrowCover) return modeLabel;
@@ -379,7 +388,7 @@ function ComicPosterCoverImpl({
               Platform.OS === 'web'
                 ? ({
                     backgroundImage:
-                      'linear-gradient(180deg, rgba(16,22,25,0) 0%, rgba(16,22,25,0.68) 100%)',
+                      'linear-gradient(180deg, rgba(14,20,24,0) 0%, rgba(14,20,24,0.82) 100%)',
                   } as unknown as ViewStyle)
                 : styles.bottomScrimNative,
             ]}
@@ -390,8 +399,13 @@ function ComicPosterCoverImpl({
           <View pointerEvents="none" style={[styles.topCornerRow, (compact || isNarrowCover) && styles.topCornerRowCompact]}>
             {shouldShowMode ? (
               <View style={[styles.modePill, isNarrowCover && styles.modePillNarrow]}>
-                <View style={[styles.modeDot, { backgroundColor: modeDotColor }]} />
-                <Text style={styles.modePillText} numberOfLines={1}>
+                {!isNarrowCover ? (
+                  <View style={[styles.modeDot, { backgroundColor: modeDotColor }]} />
+                ) : null}
+                <Text
+                  style={[styles.modePillText, isNarrowCover && styles.modePillTextNarrow]}
+                  numberOfLines={1}
+                >
                   {displayModeLabel}
                 </Text>
               </View>
@@ -644,8 +658,9 @@ const styles = StyleSheet.create({
   },
   modePillNarrow: {
     paddingHorizontal: 6,
-    paddingVertical: 2,
-    gap: 4,
+    paddingVertical: 1.5,
+    gap: 3,
+    flexShrink: 0,
   },
   modeDot: {
     width: 6,
@@ -660,6 +675,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 0.1,
     flexShrink: 1,
+  },
+  modePillTextNarrow: {
+    fontSize: 10.5,
+    lineHeight: 14,
+    flexShrink: 0,
   },
   langPill: {
     backgroundColor: 'rgba(250, 248, 244, 0.92)',

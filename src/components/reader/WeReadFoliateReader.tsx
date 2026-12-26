@@ -65,6 +65,9 @@ export interface WeReadFoliateReaderProps {
   readonly readerLineHeight: ReaderLineHeightPreset;
   readonly readerFontFamily: ReaderFontFamilyPreset;
   readonly readerNightMode: boolean;
+  /** 沉浸纸色全屏延伸时的顶部与底部安全区留白（dp），由外层 SafeAreaInsets 注入 */
+  readonly safeAreaTop?: number;
+  readonly safeAreaBottom?: number;
   readonly bookmarkedCardIds: ReadonlySet<string>;
   readonly completedCardIds: ReadonlySet<string>;
   readonly bookReadingNotes: readonly ReadingNoteItem[];

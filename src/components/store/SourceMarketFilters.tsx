@@ -19,6 +19,9 @@ interface SourceMarketFiltersProps {
   showCounts?: boolean;
   showCategories?: boolean;
   trailingAction?: ReactNode;
+  accentColor?: string;
+  accentSoftBg?: string;
+  accentBorderColor?: string;
   resolutionFilter?: {
     value: SourceMarketResolution;
     choices: readonly VideoSourceResolution[];
@@ -28,9 +31,12 @@ interface SourceMarketFiltersProps {
 
 export function SourceMarketFilters({
   query, onChangeQuery, searchLabel, filter, onChangeFilter, groups, addedCount, showCounts = true, showCategories = true,
-  trailingAction, resolutionFilter,
+  trailingAction, accentColor, accentSoftBg, accentBorderColor, resolutionFilter,
 }: SourceMarketFiltersProps) {
   const { isDark, palette } = useAppTheme();
+  const resolvedAccent = accentColor ?? palette.pine;
+  const resolvedAccentSoft = accentSoftBg ?? palette.pineSoft;
+  const resolvedAccentBorder = accentBorderColor ?? palette.pineBorder;
   const choices: { key: SourceMarketFilter; label: string; count: number }[] = [
     { key: 'all', label: '全部', count: groups.reduce((total, group) => total + group.items.length, 0) },
     ...groups.map((group) => ({ key: group.categoryId, label: group.categoryLabel, count: group.items.length })),
@@ -74,7 +80,7 @@ export function SourceMarketFilters({
             onPress={() => onChangeQuery('')}
             hitSlop={resolveTouchHitSlop(32)}
           >
-            <Text style={[styles.clear, { color: palette.pine }]}>清空</Text>
+            <Text style={[styles.clear, { color: resolvedAccent }]}>清空</Text>
           </Pressable>
         ) : null}
       </View>
@@ -93,8 +99,8 @@ export function SourceMarketFilters({
                 style={({ pressed }) => [
                   styles.choice,
                   {
-                    backgroundColor: selected ? palette.pine : neutralChipBg,
-                    borderColor: selected ? palette.pine : palette.hairline,
+                    backgroundColor: selected ? resolvedAccent : neutralChipBg,
+                    borderColor: selected ? resolvedAccent : palette.hairline,
                   },
                   pressed && styles.pressed,
                 ]}
@@ -130,8 +136,8 @@ export function SourceMarketFilters({
                     style={({ pressed }) => [
                       styles.resolutionChoice,
                       {
-                        backgroundColor: selected ? palette.pineSoft : 'transparent',
-                        borderColor: selected ? palette.pineBorder : palette.hairline,
+                        backgroundColor: selected ? resolvedAccentSoft : 'transparent',
+                        borderColor: selected ? resolvedAccentBorder : palette.hairline,
                       },
                       pressed && styles.pressed,
                     ]}
@@ -140,7 +146,7 @@ export function SourceMarketFilters({
                       numberOfLines={1}
                       style={[
                         styles.choiceText,
-                        { color: selected ? palette.pine : palette.muted },
+                        { color: selected ? resolvedAccent : palette.muted },
                         selected && styles.selectedTextWeight,
                       ]}
                     >

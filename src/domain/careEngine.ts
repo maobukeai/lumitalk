@@ -129,7 +129,8 @@ export function getUpcomingDates(
       continue;
     }
 
-    for (const item of profile.importantDates) {
+    const dates = Array.isArray(profile.importantDates) ? profile.importantDates : [];
+    for (const item of dates) {
       if (item.kind === 'once') {
         const target = parseLocalDate(item.date);
         const daysUntil = target.epochDay - today.epochDay;

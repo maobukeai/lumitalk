@@ -17,6 +17,20 @@ describe('书城四频道 AC-2 极简灵动岛与续看微丸逻辑（storeHeade
       formatCompactStoreSourceLabel({ sourceName: '光速漫剧 & 短剧', channel: 'drama' })
     ).toBe('光速短剧');
     expect(
+      formatCompactStoreSourceLabel({
+        sourceName: '红果官方短剧',
+        channel: 'drama',
+        maxLength: 4,
+      })
+    ).toBe('红果短剧');
+    expect(
+      formatCompactStoreSourceLabel({
+        sourceName: '红果官方漫剧',
+        channel: 'drama',
+        maxLength: 4,
+      })
+    ).toBe('红果漫剧');
+    expect(
       formatCompactStoreSourceLabel({ sourceName: '再漫画 内地国漫', channel: 'comic' })
     ).toBe('再漫画');
     expect(

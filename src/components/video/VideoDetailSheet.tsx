@@ -567,9 +567,8 @@ function ViewingSession({
       setBoostPlaybackRate(null);
       setPlaybackRate(rate);
       onUpdateSeriesPrefs?.({ playbackRate: rate });
-      showToast(`已切换为 ${formatPlaybackRateLabel(rate)} 倍速`);
     },
-    [onUpdateSeriesPrefs, showToast]
+    [onUpdateSeriesPrefs]
   );
 
   const handleBoostRateChange = useCallback(

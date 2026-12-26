@@ -547,8 +547,8 @@ export function QuietTextStudioView({
                 pressed && s.pressed,
               ]}
             >
-              <View style={[s.bookHeroIconBox, { backgroundColor: pineSoft }]}>
-                <BookIcon size={19} color={pine} />
+              <View style={[s.bookHeroIconBox, !isWide && s.bookHeroIconBoxCompact, { backgroundColor: pineSoft }]}>
+                <BookIcon size={isWide ? 19 : 16} color={pine} />
               </View>
 
               <View style={s.bookHeroCopy}>
@@ -556,13 +556,15 @@ export function QuietTextStudioView({
                   <Text style={[s.bookHeroTitle, { color: palette.ink }]} numberOfLines={1}>
                     围绕本节打字聊
                   </Text>
-                  <View style={[s.bookHeroPill, { backgroundColor: pineSoft }]}>
-                    <Text style={[s.bookHeroPillText, { color: pine }, WEB_NOWRAP_STYLE]}>
-                      当前在读
-                    </Text>
-                  </View>
+                  {isWide ? (
+                    <View style={[s.bookHeroPill, { backgroundColor: pineSoft }]}>
+                      <Text style={[s.bookHeroPillText, { color: pine }, WEB_NOWRAP_STYLE]}>
+                        当前在读
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
-                <Text style={[s.bookHeroSub, { color: palette.muted }]} numberOfLines={1}>
+                <Text style={[s.bookHeroSub, { color: palette.muted }]} numberOfLines={2}>
                   {readTogetherSubtitle}
                 </Text>
               </View>
@@ -696,6 +698,7 @@ export function QuietTextStudioView({
           <View
             style={[
               s.advisorCard,
+              !isWide && s.advisorCardCompact,
               {
                 backgroundColor: glassBg,
                 borderColor: glassBorder,
@@ -725,7 +728,12 @@ export function QuietTextStudioView({
                   placeholderTextColor={palette.subtle}
                   multiline
                   textAlignVertical="top"
-                  style={[s.textAreaInput, { color: palette.ink }, WEB_NO_OUTLINE_STYLE]}
+                  style={[
+                    s.textAreaInput,
+                    !isWide && s.textAreaInputCompact,
+                    { color: palette.ink },
+                    WEB_NO_OUTLINE_STYLE,
+                  ]}
                 />
               </View>
             </View>
@@ -737,6 +745,7 @@ export function QuietTextStudioView({
               <View style={s.chipWrap}>
                 {advisorIntents.map((intent) => {
                   const active = advisorIntent === intent;
+                  const useTwoColGrid = !isWide && advisorIntents.length === 4;
                   return (
                     <Pressable
                       key={intent}
@@ -747,6 +756,7 @@ export function QuietTextStudioView({
                       {...webPillAttr}
                       style={[
                         s.intentChip,
+                        useTwoColGrid && s.intentChipTwoCol,
                         {
                           backgroundColor: active ? pine : slotBg,
                           borderColor: active ? pine : 'transparent',
@@ -995,6 +1005,11 @@ const s = StyleSheet.create({
     justifyContent: 'center',
     flexShrink: 0,
   },
+  bookHeroIconBoxCompact: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+  },
   bookHeroCopy: {
     flex: 1,
     minWidth: 0,
@@ -1132,6 +1147,10 @@ const s = StyleSheet.create({
     padding: 16,
     gap: 15,
   },
+  advisorCardCompact: {
+    padding: 13,
+    gap: 11,
+  },
   advisorSection: {
     gap: 8,
   },
@@ -1156,6 +1175,10 @@ const s = StyleSheet.create({
     fontSize: 14,
     lineHeight: 22,
   },
+  textAreaInputCompact: {
+    minHeight: 66,
+    lineHeight: 20,
+  },
   chipWrap: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1166,6 +1189,13 @@ const s = StyleSheet.create({
     paddingVertical: 7,
     borderRadius: radius.pill,
     borderWidth: 1,
+  },
+  intentChipTwoCol: {
+    flexBasis: '47%',
+    flexGrow: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
   },
   intentChipText: {
     fontSize: 12.5,

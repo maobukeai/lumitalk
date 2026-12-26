@@ -3158,7 +3158,7 @@ export default function SettingsScreen(): React.JSX.Element {
             </View>
             <View style={styles.voiceChannelTitleCol}>
               <Text style={styles.cardTitle}>实时通话通道</Text>
-              <Text style={styles.voiceChannelSub} numberOfLines={1}>
+              <Text style={styles.voiceChannelSub} numberOfLines={2}>
                 {openAIEndpoint
                   ? configured
                     ? `OpenAI Realtime · ${openAIConfiguredSummary}`
@@ -3167,7 +3167,7 @@ export default function SettingsScreen(): React.JSX.Element {
                     ? officialGoogleVoiceEndpoint
                       ? 'Google Gemini Live · 官方直连'
                       : `${voiceEndpoint?.name || 'Gemini Live'} · 已就绪`
-                    : '语音与文字模型支持独立配置'}
+                    : '语音与文字模型独立配置'}
               </Text>
             </View>
           </View>
@@ -3281,6 +3281,8 @@ export default function SettingsScreen(): React.JSX.Element {
                       selected && { color: itemAccent },
                     ]}
                     numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.86}
                   >
                     {shortTitle}
                   </Text>
@@ -3291,8 +3293,10 @@ export default function SettingsScreen(): React.JSX.Element {
                         ? { backgroundColor: itemAccent }
                         : {
                             backgroundColor: 'transparent',
-                            borderWidth: 1.5,
-                            borderColor: activePalette.hairlineStrong,
+                            borderWidth: 1.6,
+                            borderColor: isObsidianTheme
+                              ? 'rgba(195, 214, 205, 0.52)'
+                              : 'rgba(25, 45, 36, 0.34)',
                           },
                     ]}
                     {...(Platform.OS === 'web' && itemConnected && selected
@@ -3368,7 +3372,7 @@ export default function SettingsScreen(): React.JSX.Element {
               <Text style={styles.voiceChannelHint}>
                 {configured && !openAIEndpoint
                   ? `通话会发送麦克风声音和你选中的书摘，检查连接不打开麦克风。${activeVoiceDestination?.host ? ` 当前地址 ${activeVoiceDestination.host}。` : ''}`
-                  : '使用自己的 Google API 密钥。语音与文字服务互不影响。'}
+                  : '使用自己的 Google API 密钥，语音与文字互不影响。'}
               </Text>
               <Pressable
                 accessibilityRole="button"
@@ -4888,8 +4892,8 @@ export default function SettingsScreen(): React.JSX.Element {
                   {editingBookSource
                     ? '编辑中'
                     : customSourceFormOpen
-                      ? '收起'
-                      : '展开'}
+                      ? '收起 ▴'
+                      : '展开 ▾'}
                 </Text>
               </View>
               <View style={styles.sourceActionCopy}>
@@ -6651,7 +6655,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     cabinScrollContent: {
       paddingHorizontal: 16,
       paddingTop: 4,
-      paddingBottom: 32,
+      paddingBottom: 56,
     },
     cabinScrollContentWide: {
       paddingHorizontal: 0,
@@ -8745,7 +8749,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       minWidth: 0,
       minHeight: 68,
       borderRadius: 16,
-      paddingHorizontal: 12,
+      paddingHorizontal: 10,
       paddingVertical: 11,
       justifyContent: 'space-between',
       gap: 6,
@@ -8757,10 +8761,10 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      gap: 6,
+      gap: 4,
     },
     voiceEngineTitle: {
-      fontSize: 13.5,
+      fontSize: 12.5,
       fontWeight: '700',
       color: palette.ink,
       flexShrink: 1,

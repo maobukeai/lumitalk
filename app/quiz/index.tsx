@@ -304,7 +304,7 @@ export default function QuizScreen() {
                       : <SecondaryButton label="本机自测" disabled={!!busy || !answer.trim()} loading={busy==='local'}
                           fullWidth={false} style={s.flex} onPress={() => void run('local')}/>}
                     {!locked && <PrimaryButton
-                      disabled={!!busy || !answer.trim()} loading={busy === 'evaluate'} fullWidth={false}
+                      disabled={Boolean(busy) || (Boolean(canConnect) && !answer.trim())} loading={busy === 'evaluate'} fullWidth={false}
                       label={canConnect ? 'AI 点评' : '连接 AI 点评'} style={[s.solid, s.flex]}
                       onPress={() => startOnline('evaluate')}/>}
                   </View>

@@ -597,6 +597,14 @@ export function VideoPlayerOverlay({
 
   const ready = Boolean(controls?.ready);
   const playing = Boolean(controls?.playing);
+  const prevPlaybackRateRef = useRef<number>(playbackRate);
+  useEffect(() => {
+    if (Math.abs(prevPlaybackRateRef.current - playbackRate) < 0.01) return;
+    prevPlaybackRateRef.current = playbackRate;
+    if (!isLive && ready) {
+      emitOsd({ kind: 'speed', rate: playbackRate });
+    }
+  }, [playbackRate, isLive, ready, emitOsd]);
   const isBoosting = boostPlaybackRate !== null;
   const small = size.width < 560 || size.height < 280;
   /** 方案 A：手机竖屏小窗彻底去白边套娃，采用柔和上下影院光幕 + 无框轻控件；全屏 / 桌面宽屏自动升级低描边暗冰玻悬浮舱 */
@@ -767,8 +775,9 @@ export function VideoPlayerOverlay({
         const nextRate = ascRates[nextIdx] ?? 1;
         if (Math.abs(nextRate - st.playbackRate) >= 0.01) {
           st.onSelectRate(nextRate);
+        } else {
+          emitOsd({ kind: 'speed', rate: nextRate });
         }
-        emitOsd({ kind: 'badge', label: `倍速 ${formatPlaybackRateLabel(nextRate)}` });
         return;
       }
 
@@ -2015,28 +2024,6 @@ const styles = StyleSheet.create({
   topTitleWide: { fontSize: 13 },
   clockText: { fontSize: 11.5, fontWeight: '700', color: 'rgba(255,255,255,0.90)', fontVariant: ['tabular-nums'] },
   zAbove: { zIndex: 1 },
-  boostPill: {
-    position: 'absolute',
-    top: 16,
-    alignSelf: 'center',
-    borderRadius: 999,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    overflow: 'hidden',
-    zIndex: 30,
-  },
-  boostPillRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    zIndex: 1,
-  },
-  boostPillText: {
-    color: '#FFFFFF',
-    fontSize: 12.5,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
   lockBtn: {
     position: 'absolute',
     left: 14,

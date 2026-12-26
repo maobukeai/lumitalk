@@ -26,6 +26,80 @@ export function computeLongPressBoostRate(normalRate: number): number {
   return safe >= 1.99 ? 3 : 2;
 }
 
+/** 长按左右滑可切换的三档倍速微档点 */
+export const SPEED_BOOST_TIERS = [1.5, 2.0, 3.0] as const;
+
+export type SpeedVisualTier = 'slow' | 'normal' | 'fast' | 'turbo';
+
+export interface SpeedVisualProfile {
+  readonly tier: SpeedVisualTier;
+  readonly accent: string;
+  readonly rimGlow: string;
+  readonly cycleMs: number;
+  readonly showChevrons: boolean;
+}
+
+/**
+ * 格式化极简倍速数字（使用标准乘号 `×`，例如 1.0× / 1.25× / 1.5× / 2.0× / 3.0×）。
+ */
+export function formatSpeedMicroLabel(rate: number): string {
+  const safe = Number.isFinite(rate) && rate > 0 ? Math.min(4, Math.max(0.25, rate)) : 1;
+  const rounded = Math.round(safe * 100) / 100;
+  if (Math.abs(rounded - Math.round(rounded)) < 0.001) {
+    return `${rounded.toFixed(1)}×`;
+  }
+  const oneDecimal = Math.round(rounded * 10) / 10;
+  if (Math.abs(rounded - oneDecimal) < 0.001) {
+    return `${oneDecimal.toFixed(1)}×`;
+  }
+  return `${rounded.toFixed(2).replace(/0$/, '')}×`;
+}
+
+/**
+ * 按当前倍速档位返回视觉色相与流速节拍：
+ * - 3.0× 极速档：琥珀暖金 + 440ms 高频流动箭头
+ * - 2.0× 常用快进：薄荷柔光 + 620ms 轻快流动箭头
+ * - 1.25×~1.5× 微快进：霜白微亮 + 860ms 平顺流动箭头
+ * - <=1.0× 常速/慢放：克制静点 + 无快进箭头
+ */
+export function resolveSpeedVisualProfile(rate: number): SpeedVisualProfile {
+  const safe = Number.isFinite(rate) && rate > 0 ? rate : 1;
+  if (safe >= 2.75) {
+    return {
+      tier: 'turbo',
+      accent: '#F8CB86',
+      rimGlow: 'rgba(248, 203, 134, 0.34)',
+      cycleMs: 440,
+      showChevrons: true,
+    };
+  }
+  if (safe >= 1.9) {
+    return {
+      tier: 'fast',
+      accent: '#7DF3C5',
+      rimGlow: 'rgba(125, 243, 197, 0.32)',
+      cycleMs: 620,
+      showChevrons: true,
+    };
+  }
+  if (safe > 1.05) {
+    return {
+      tier: 'fast',
+      accent: '#EAF9F2',
+      rimGlow: 'rgba(234, 249, 242, 0.24)',
+      cycleMs: 860,
+      showChevrons: true,
+    };
+  }
+  return {
+    tier: safe < 0.95 ? 'slow' : 'normal',
+    accent: 'rgba(255, 255, 255, 0.88)',
+    rimGlow: 'rgba(255, 255, 255, 0.16)',
+    cycleMs: 0,
+    showChevrons: false,
+  };
+}
+
 /**
  * 判断是否需要渲染背后高斯模糊海报层：
  * - 加载首帧期间显示，消除黑屏闪烁；
