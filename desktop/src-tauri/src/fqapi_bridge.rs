@@ -1,5 +1,6 @@
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,6 +30,7 @@ const HUANGGUO_COVER_KEY: &[u8; 16] = b"f5d965df75336270";
 const HUANGGUO_COVER_IV: &[u8; 16] = b"97b60394abc2fbe1";
 
 static INIT_LOCK: OnceCell<Mutex<()>> = OnceCell::new();
+static COVER_PRUNE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn init_lock() -> &'static Mutex<()> {
     INIT_LOCK.get_or_init(|| Mutex::new(()))
@@ -429,7 +431,8 @@ pub async fn fqapi_decrypt_huangguo_cover(cover_url: String) -> Result<String, S
         }
     }
 
-    let client = crate::proxy_protocol::build_http_client(true)?;
+    // 复用全局连接池（TCP/TLS keep-alive），避免每张封面重建 reqwest::Client
+    let client = crate::proxy_protocol::get_client(false)?;
     let resp = client
         .get(parsed.clone())
         .header("Referer", "https://huangguoai.com/")
@@ -454,7 +457,10 @@ pub async fn fqapi_decrypt_huangguo_cover(cover_url: String) -> Result<String, S
     tokio::fs::write(&out, &decoded)
         .await
         .map_err(|e| format!("保存封面缓存失败: {e}"))?;
-    paths::prune_cache_dir(&cache_dir, MAX_COVER_CACHE_BYTES, &out).await;
+    // 每写入 40 张封面执行一次目录 LRU 淘汰，避免高频磁盘枚举阻塞滚动首帧
+    if COVER_PRUNE_COUNTER.fetch_add(1, Ordering::Relaxed) % 40 == 0 {
+        paths::prune_cache_dir(&cache_dir, MAX_COVER_CACHE_BYTES, &out).await;
+    }
     Ok(out.to_string_lossy().into_owned())
 }
 

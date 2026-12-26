@@ -4120,11 +4120,21 @@ export function createVoiceUseCases(
         if (focusCard) {
           loadedKnowledgeMap.set(focusCard.id, focusCard);
         }
+        const pendingIds: string[] = [];
         for (const id of requestedIds) {
-          if (loadedKnowledgeMap.size >= 50) break;
-          if (loadedKnowledgeMap.has(id)) continue;
-          const item = await deps.repository.knowledgeRepo.getItem(id);
-          if (item) loadedKnowledgeMap.set(item.id, item);
+          if (loadedKnowledgeMap.size + pendingIds.length >= 50) break;
+          if (loadedKnowledgeMap.has(id) || pendingIds.includes(id)) continue;
+          pendingIds.push(id);
+        }
+        if (pendingIds.length > 0) {
+          const fetchedItems = await Promise.all(
+            pendingIds.map((id) => deps.repository.knowledgeRepo.getItem(id))
+          );
+          for (const item of fetchedItems) {
+            if (item && loadedKnowledgeMap.size < 50) {
+              loadedKnowledgeMap.set(item.id, item);
+            }
+          }
         }
       }
 
@@ -4484,7 +4494,7 @@ export function createVoiceUseCases(
           }
         }
         if (isOnlineTransport) {
-          // 1. 目标加载卡片、章节卡片与绑定选段所属卡片均不得在慢握手期间被切为 localOnly: true
+          // 1. 并发校验目标加载卡片、章节卡片与绑定选段卡片（取代逐条串行 N+1 数据库查询）+ 偏好与端点配置
           const cardsToVerifyIds = new Set<string>(
             effectiveLoadedKnowledge.map((card) => card.id)
           );
@@ -4494,18 +4504,25 @@ export function createVoiceUseCases(
           if (effectiveBoundPassageForSession?.cardId) {
             cardsToVerifyIds.add(effectiveBoundPassageForSession.cardId);
           }
-          for (const cardId of cardsToVerifyIds) {
-            const latestCard = await deps.repository.knowledgeRepo.getItem(
-              cardId
-            );
+          const cardIdsList = Array.from(cardsToVerifyIds);
+          const [latestCards, latestPrefs, latestEndpoint] = await Promise.all([
+            Promise.all(
+              cardIdsList.map((cardId) =>
+                deps.repository.knowledgeRepo.getItem(cardId)
+              )
+            ),
+            deps.endpointConfigStore.getVoicePreferences(),
+            activeVoiceEndpoint !== null
+              ? deps.endpointConfigStore.getActiveVoiceEndpoint()
+              : Promise.resolve(null),
+          ]);
+          for (const latestCard of latestCards) {
             if (latestCard?.localOnly === true) {
               return false;
             }
           }
 
           // 2. 语音偏好校验：批注外发权限不得从允许被撤回，且通道/绑定端点未变更
-          const latestPrefs =
-            await deps.endpointConfigStore.getVoicePreferences();
           if (allowUserNote && latestPrefs.allowUserNoteInVoiceTools !== true) {
             return false;
           }
@@ -4520,8 +4537,6 @@ export function createVoiceUseCases(
 
           // 3. 独立语音端点与密钥校验：不得在慢握手期间被删除、替换或清空密钥
           if (activeVoiceEndpoint !== null) {
-            const latestEndpoint =
-              await deps.endpointConfigStore.getActiveVoiceEndpoint();
             if (!latestEndpoint) {
               return false;
             }

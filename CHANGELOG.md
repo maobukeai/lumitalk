@@ -1,5 +1,22 @@
 # 晴语版本记录
 
+## 5.19.0
+
+2026-12-26 发布。Android 包名为 `com.lumitalk.app`，版本码为 `51900`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。
+
+### 流式全站搜索与多源聚合提速（双端同步）
+
+- **流式搜索引擎**：新增 `src/application/streamingSearchEngine.ts`（附单测），支持多影视/直播源并发检索与结果渐进渲染；同步升级 `macCmsClient.ts`、`m3uPlaylistClient.ts` 与 `app/(tabs)/store.tsx`。
+
+### 全链路性能优化与稳定性加固
+
+- **代理、缓存与渲染优化**：优化桌面端 `proxy_protocol.rs`、`fqapi_bridge.rs` 与 Android `QingyuFqapiModule.kt`，升级 `videoCatalogCache.ts`、`indexedDbRepository.ts`、`useAppStore.ts`、`metro.config.js`、`manwaImageDecoder.ts`、`comicAssetStore.ts`、`foliateBookAdapter.ts`、`BookCover.tsx`、`ComicPosterCard.tsx` 与 `VideoPosterCard.tsx`，新增 `performanceOptimizations.test.ts`。
+- **播放器手势与亮度调节优化**：完善 `windowBrightness.ts`、`videoGestureEngine.ts`、`QingyuVoiceModule.kt`、`VideoDetailSheet.tsx`、`ShortDramaPlayerSheet.tsx` 与 `VideoPlayer.tsx`。
+
+### 阅读器与多页面体验打磨
+
+- 更新离线 WebView 阅读器内核（`readerWebViewHtml.ts` / `WeReadFoliateReader.tsx`），优化 `ReaderSettingsBentoSheet`、`BrightnessPillarSheet`、`ComicTocFloatingSheet`、`SourceMarketSheet`、`FrostedGlassBackdrop`、`ScreenShell`、`OrbArtwork.web`、`PracticeStudioView`、`knowledge`、`settings`、`speak`、`InCall` 与 `README.md`。
+
 ## 5.18.0
 
 2026-12-26 发布。Android 包名为 `com.lumitalk.app`，版本码为 `51800`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。

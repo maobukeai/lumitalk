@@ -180,8 +180,9 @@ function validateKnowledgeItemConstraints(item: KnowledgeItem): void {
 }
 
 function normalizeKnowledgeItem(item: KnowledgeItem): KnowledgeItem {
+  // IDB get/getAll 返回的已是独立反序列化对象，浅展开即可，避免对整书 rawSourceText 重复 structuredClone
   return {
-    ...cloneValue(item),
+    ...item,
     rawSourceText: item.rawSourceText ?? '',
     sourceGroupId: item.sourceGroupId ?? null,
     sectionTitle: item.sectionTitle ?? '',
@@ -202,7 +203,7 @@ function normalizeKnowledgeItem(item: KnowledgeItem): KnowledgeItem {
 
 function normalizeVoiceSession(session: VoiceSession): VoiceSession {
   return {
-    ...cloneValue(session),
+    ...session,
     isDemo: Boolean(session.isDemo),
   };
 }
@@ -385,20 +386,19 @@ function createTransactionScopedRepository(
   const growthRepo: GrowthRepository = {
     getCheckin(date: LocalDateString): Promise<DailyCheckin | null> {
       return requestToPromise(storeOf('daily_checkins').get(date)).then((row) =>
-        row ? cloneValue(row as DailyCheckin) : null
+        row ? (row as DailyCheckin) : null
       );
     },
 
     listCheckins(range?: DateRangeFilter): Promise<DailyCheckin[]> {
       return requestToPromise(storeOf('daily_checkins').getAll()).then((rows) => {
-        const list = (rows as DailyCheckin[])
+        return (rows as DailyCheckin[])
           .filter((item) => {
             if (range?.from && item.date < range.from) return false;
             if (range?.to && item.date > range.to) return false;
             return true;
           })
           .sort((a, b) => a.date.localeCompare(b.date));
-        return list.map(cloneValue);
       });
     },
 
@@ -417,7 +417,7 @@ function createTransactionScopedRepository(
 
     getThoughtRecord(id: string): Promise<ThoughtRecord | null> {
       return requestToPromise(storeOf('thought_records').get(id)).then((row) =>
-        row ? cloneValue(row as ThoughtRecord) : null
+        row ? (row as ThoughtRecord) : null
       );
     },
 
@@ -428,11 +428,9 @@ function createTransactionScopedRepository(
             const cmp = b.createdAt.localeCompare(a.createdAt);
             return cmp !== 0 ? cmp : b.id.localeCompare(a.id);
           });
-          const sliced =
-            limit !== undefined
-              ? sorted.slice(0, Math.max(0, Math.floor(limit)))
-              : sorted;
-          return sliced.map(cloneValue);
+          return limit !== undefined
+            ? sorted.slice(0, Math.max(0, Math.floor(limit)))
+            : sorted;
         }
       );
     },
@@ -475,18 +473,16 @@ function createTransactionScopedRepository(
 
     getRewardEvent(eventKey: string): Promise<RewardEvent | null> {
       return requestToPromise(storeOf('reward_events').get(eventKey)).then(
-        (row) => (row ? cloneValue(row as RewardEvent) : null)
+        (row) => (row ? (row as RewardEvent) : null)
       );
     },
 
     listRewardEvents(): Promise<RewardEvent[]> {
       return requestToPromise(storeOf('reward_events').getAll()).then((rows) =>
-        (rows as RewardEvent[])
-          .sort((a, b) => {
-            const cmp = a.createdAt.localeCompare(b.createdAt);
-            return cmp !== 0 ? cmp : a.eventKey.localeCompare(b.eventKey);
-          })
-          .map(cloneValue)
+        (rows as RewardEvent[]).sort((a, b) => {
+          const cmp = a.createdAt.localeCompare(b.createdAt);
+          return cmp !== 0 ? cmp : a.eventKey.localeCompare(b.eventKey);
+        })
       );
     },
 
@@ -543,9 +539,7 @@ function createTransactionScopedRepository(
 
     listXpLedger(): Promise<XpLedgerEntry[]> {
       return requestToPromise(storeOf('xp_ledger').getAll()).then((rows) =>
-        (rows as XpLedgerEntry[])
-          .sort((a, b) => a.id.localeCompare(b.id))
-          .map(cloneValue)
+        (rows as XpLedgerEntry[]).sort((a, b) => a.id.localeCompare(b.id))
       );
     },
 
@@ -684,7 +678,7 @@ function createTransactionScopedRepository(
       itemId: string
     ): Promise<CurriculumProgress | null> {
       return requestToPromise(storeOf('curriculum_progress').get(itemId)).then(
-        (row) => (row ? cloneValue(row as CurriculumProgress) : null)
+        (row) => (row ? (row as CurriculumProgress) : null)
       );
     },
 
@@ -701,7 +695,6 @@ function createTransactionScopedRepository(
               const cmp = b.updatedAt.localeCompare(a.updatedAt);
               return cmp !== 0 ? cmp : a.itemId.localeCompare(b.itemId);
             })
-            .map(cloneValue)
       );
     },
 
@@ -716,7 +709,7 @@ function createTransactionScopedRepository(
   const careRepo: CareRepository = {
     getProfile(id: string): Promise<CareProfile | null> {
       return requestToPromise(storeOf('care_profiles').get(id)).then((row) =>
-        row ? cloneValue(row as CareProfile) : null
+        row ? (row as CareProfile) : null
       );
     },
 
@@ -731,7 +724,6 @@ function createTransactionScopedRepository(
             const cmp = b.updatedAt.localeCompare(a.updatedAt);
             return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
           })
-          .map(cloneValue)
       );
     },
 
@@ -800,30 +792,26 @@ function createTransactionScopedRepository(
 
     getNote(id: string): Promise<CareNote | null> {
       return requestToPromise(storeOf('care_notes').get(id)).then((row) =>
-        row ? cloneValue(row as CareNote) : null
+        row ? (row as CareNote) : null
       );
     },
 
     listNotesByProfile(profileId: string): Promise<CareNote[]> {
       const index = storeOf('care_notes').index('idx_care_notes_profile');
       return requestToPromise(index.getAll(profileId)).then((rows) =>
-        (rows as CareNote[])
-          .sort((a, b) => {
-            const cmp = b.createdAt.localeCompare(a.createdAt);
-            return cmp !== 0 ? cmp : b.id.localeCompare(a.id);
-          })
-          .map(cloneValue)
+        (rows as CareNote[]).sort((a, b) => {
+          const cmp = b.createdAt.localeCompare(a.createdAt);
+          return cmp !== 0 ? cmp : b.id.localeCompare(a.id);
+        })
       );
     },
 
     listAllNotes(): Promise<CareNote[]> {
       return requestToPromise(storeOf('care_notes').getAll()).then((rows) =>
-        (rows as CareNote[])
-          .sort((a, b) => {
-            const cmp = b.createdAt.localeCompare(a.createdAt);
-            return cmp !== 0 ? cmp : b.id.localeCompare(a.id);
-          })
-          .map(cloneValue)
+        (rows as CareNote[]).sort((a, b) => {
+          const cmp = b.createdAt.localeCompare(a.createdAt);
+          return cmp !== 0 ? cmp : b.id.localeCompare(a.id);
+        })
       );
     },
   };
@@ -831,7 +819,7 @@ function createTransactionScopedRepository(
   const coachRepo: CoachRepository = {
     getSession(id: string): Promise<CoachSession | null> {
       return requestToPromise(storeOf('coach_sessions').get(id)).then((row) =>
-        row ? cloneValue(row as CoachSession) : null
+        row ? (row as CoachSession) : null
       );
     },
 
@@ -843,7 +831,6 @@ function createTransactionScopedRepository(
             const cmp = b.updatedAt.localeCompare(a.updatedAt);
             return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
           })
-          .map(cloneValue)
       );
     },
 
@@ -913,12 +900,10 @@ function createTransactionScopedRepository(
     listMessages(sessionId?: string): Promise<CoachMessage[]> {
       const index = storeOf('coach_messages').index('idx_coach_messages_session');
       return requestToPromise(index.getAll(sessionId)).then((rows) =>
-        (rows as CoachMessage[])
-          .sort((a, b) => {
-            if (a.seq !== b.seq) return a.seq - b.seq;
-            return a.createdAt.localeCompare(b.createdAt);
-          })
-          .map(cloneValue)
+        (rows as CoachMessage[]).sort((a, b) => {
+          if (a.seq !== b.seq) return a.seq - b.seq;
+          return a.createdAt.localeCompare(b.createdAt);
+        })
       );
     },
   };

@@ -35,10 +35,50 @@ const DB_NAME = 'lumitalk_comic_assets_v1';
 const DB_VERSION = 1;
 const STORE_NAME = 'pages';
 const NATIVE_COMIC_ROOT_DIR = 'comic-assets';
+/** 内存镜像上限（64MB），超出后按 LRU 淘汰最久未读页，防止百页高清条漫撑爆 Web/JS 堆内存 */
+const MEMORY_STORE_MAX_BYTES = 64 * 1024 * 1024;
 
 const memoryStore = new Map<string, StoredComicAssetRecord>();
+let memoryStoreBytes = 0;
 const objectUrlCache = new Map<string, string>();
 let dbPromise: Promise<IDBDatabase | null> | null = null;
+
+function putMemoryAssetLru(rec: StoredComicAssetRecord): void {
+  const prev = memoryStore.get(rec.id);
+  if (prev) {
+    memoryStoreBytes = Math.max(0, memoryStoreBytes - (prev.bytes?.byteLength ?? 0));
+    memoryStore.delete(rec.id);
+  }
+  const incomingBytes = rec.bytes?.byteLength ?? 0;
+  // 单张超过总上限一半时直接交给 IndexedDB，不挤爆内存池
+  if (incomingBytes > MEMORY_STORE_MAX_BYTES / 2) return;
+  while (memoryStore.size > 0 && memoryStoreBytes + incomingBytes > MEMORY_STORE_MAX_BYTES) {
+    const oldestKey = memoryStore.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = memoryStore.get(oldestKey);
+    memoryStore.delete(oldestKey);
+    if (oldest) {
+      memoryStoreBytes = Math.max(0, memoryStoreBytes - (oldest.bytes?.byteLength ?? 0));
+    }
+  }
+  memoryStore.set(rec.id, rec);
+  memoryStoreBytes += incomingBytes;
+}
+
+function deleteMemoryAssetLru(id: string): void {
+  const prev = memoryStore.get(id);
+  if (!prev) return;
+  memoryStoreBytes = Math.max(0, memoryStoreBytes - (prev.bytes?.byteLength ?? 0));
+  memoryStore.delete(id);
+}
+
+function touchMemoryAssetLru(id: string): StoredComicAssetRecord | undefined {
+  const hit = memoryStore.get(id);
+  if (!hit) return undefined;
+  memoryStore.delete(id);
+  memoryStore.set(id, hit);
+  return hit;
+}
 
 type ExpoFsLike = Pick<typeof import('expo-file-system'), 'File' | 'Directory' | 'Paths'>;
 
@@ -233,7 +273,7 @@ export async function saveComicAssets(
   }
 
   for (const rec of records) {
-    memoryStore.set(rec.id, rec);
+    putMemoryAssetLru(rec);
   }
 
   const db = await openComicAssetDb();
@@ -270,7 +310,7 @@ export async function getComicAssetRecord(
   const cleanBookId = bookId.trim();
   const cleanAssetKey = assetKey.trim();
   const id = makeRecordId(cleanBookId, cleanAssetKey);
-  const inMem = memoryStore.get(id);
+  const inMem = touchMemoryAssetLru(id);
   if (inMem) return inMem;
 
   const nativeFs = tryLoadExpoFs();
@@ -303,7 +343,7 @@ export async function getComicAssetRecord(
       const req = tx.objectStore(STORE_NAME).get(id);
       req.onsuccess = () => {
         const rec = (req.result as StoredComicAssetRecord | undefined) ?? null;
-        if (rec) memoryStore.set(id, rec);
+        if (rec) putMemoryAssetLru(rec);
         resolve(rec);
       };
       req.onerror = () => resolve(null);
@@ -408,7 +448,7 @@ export async function deleteComicAssetsForBook(bookId: string): Promise<void> {
   const prefix = `${cleanBookId}::`;
   for (const id of Array.from(memoryStore.keys())) {
     if (id.startsWith(prefix)) {
-      memoryStore.delete(id);
+      deleteMemoryAssetLru(id);
     }
   }
 
@@ -479,6 +519,7 @@ export async function clearAllComicAssets(): Promise<void> {
   }
   objectUrlCache.clear();
   memoryStore.clear();
+  memoryStoreBytes = 0;
 
   if (isTauriDesktop()) {
     try {

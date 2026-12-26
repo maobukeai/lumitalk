@@ -87,21 +87,33 @@ import {
   isCoralChannelAccent,
 } from '../../src/components/store/storeHeaderLogic';
 import type { SourcePreviewContent } from '../../src/components/store/SourcePreviewCard';
+import { VideoSuggestions } from '../../src/components/video/VideoSuggestions';
+import { VideoListRow, VideoPosterCard } from '../../src/components/video/VideoPosterCard';
 import {
-  ShortDramaPlayerSheet,
-  VideoDetailSheet,
-  VideoSuggestions,
-  VideoListRow,
-  VideoPosterCard,
   warmVideoChannelCatalog,
   warmVideoPlaybackTarget,
-  type VideoSeriesPrefsPatch,
-  type VideoWatchProgressPayload,
-} from '../../src/components/video';
-import {
-  OnlineComicReader,
-  type OnlineComicProgressPayload,
-} from '../../src/components/reader/OnlineComicReader';
+} from '../../src/components/video/videoPlaybackWarmup';
+import type {
+  VideoSeriesPrefsPatch,
+  VideoWatchProgressPayload,
+} from '../../src/components/video/VideoDetailSheet';
+import type { OnlineComicProgressPayload } from '../../src/components/reader/OnlineComicReader';
+
+const LazyOnlineComicReader = React.lazy(() =>
+  import('../../src/components/reader/OnlineComicReader').then((m) => ({
+    default: m.OnlineComicReader,
+  }))
+);
+const LazyShortDramaPlayerSheet = React.lazy(() =>
+  import('../../src/components/video/ShortDramaPlayerSheet').then((m) => ({
+    default: m.ShortDramaPlayerSheet,
+  }))
+);
+const LazyVideoDetailSheet = React.lazy(() =>
+  import('../../src/components/video/VideoDetailSheet').then((m) => ({
+    default: m.VideoDetailSheet,
+  }))
+);
 import { resolveComicImageUrlForWeb } from '../../src/components/reader/comicManifest';
 import {
   extractRemoteEpubCover,
@@ -109,6 +121,7 @@ import {
   isRemoteEpubCoverEligibleUrl,
 } from '../../src/infrastructure/bookSource/remoteEpubCoverExtractor';
 import {
+  getCuratedPresetsByMediaKind,
   getSourceCatalogKey,
   getSourceDisplayName,
   isAdultCuratedSource,
@@ -118,12 +131,20 @@ import {
 } from '../../src/content/curatedBookSources';
 import {
   getCachedSourceProbe,
+  getPersistedAddedSourceProbe,
   getSmartOnboardingCandidates,
   probeOnboardingChannelPresets,
   rankSmartOnboardingRecommendations,
   type SmartRecommendChannel,
   type SourceProbeResult,
 } from '../../src/application/sourceRecommendationEngine';
+import {
+  createTimedSearchCache,
+  orderStreamedSearchGroups,
+  prioritizeSourcesForSearch,
+  resolveAutoSearchDebounceMs,
+  runStreamingSearchPool,
+} from '../../src/application/streamingSearchEngine';
 import { isMainlandComicProtocol } from '../../src/domain/comicSourceMetadata';
 import {
   loadStoreSourceSelectionPrefs,
@@ -585,7 +606,27 @@ const Dawn3DBookCover = React.memo(function Dawn3DBookCover({
             />
           ) : null}
 
-          {showRealImage ? (
+          {showRealImage && Platform.OS === 'web' ? (
+            <img
+              key={normalizedUri}
+              src={normalizedUri}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              fetchPriority="low"
+              onLoad={onLoad}
+              onError={handleImageError}
+              style={{
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                opacity: imageLoaded ? 1 : 0,
+                transition: 'opacity 140ms ease',
+              }}
+            />
+          ) : showRealImage ? (
             <Animated.Image
               key={normalizedUri}
               source={{ uri: normalizedUri }}
@@ -1277,7 +1318,23 @@ export default function BookstoreScreen(): React.JSX.Element {
     query: string;
     searchedCount: number;
     failedCount: number;
+    completed?: boolean;
+    failedSourceIds?: string[];
   } | null>(null);
+  const [remoteSearchProgress, setRemoteSearchProgress] = useState<{
+    completed: number;
+    total: number;
+    retrying: boolean;
+  } | null>(null);
+  const videoSearchCacheRef = useRef(
+    createTimedSearchCache<MacCmsVideo[]>(3 * 60 * 1000, 360)
+  );
+  const bookSearchCacheRef = useRef(
+    createTimedSearchCache<BookSourceBookItem[]>(3 * 60 * 1000, 240)
+  );
+  const videoCrossArrivalOrderRef = useRef<string[]>([]);
+  const bookCrossArrivalOrderRef = useRef<string[]>([]);
+  const remoteSearchFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastHandledRouteParamKeyRef = useRef<string>('');
 
   const hasMountedFocusRef = useRef(false);
@@ -1375,6 +1432,7 @@ export default function BookstoreScreen(): React.JSX.Element {
   const [remoteSearching, setRemoteSearching] = useState<boolean>(false);
   const remoteSearchSeqRef = useRef<number>(0);
   const remoteSearchAbortRef = useRef<AbortController | null>(null);
+  const inFlightRemoteSearchKeyRef = useRef<string | null>(null);
   const [remoteSearchBooks, setRemoteSearchBooks] = useState<
     BookSourceBookItem[] | null
   >(null);
@@ -1393,17 +1451,27 @@ export default function BookstoreScreen(): React.JSX.Element {
     remoteSearchedCount: number;
     localOnlyCount: number;
     failedCount: number;
+    completed?: boolean;
+    failedSourceIds?: string[];
   } | null>(null);
 
   const cancelInFlightRemoteSearch = useCallback(() => {
     remoteSearchSeqRef.current += 1;
+    inFlightRemoteSearchKeyRef.current = null;
     remoteSearchAbortRef.current?.abort();
     remoteSearchAbortRef.current = null;
+    if (remoteSearchFlushTimerRef.current) {
+      clearTimeout(remoteSearchFlushTimerRef.current);
+      remoteSearchFlushTimerRef.current = null;
+    }
     setRemoteSearching(false);
+    setRemoteSearchProgress(null);
   }, []);
 
   const clearRemoteSearchResults = useCallback(() => {
     cancelInFlightRemoteSearch();
+    videoCrossArrivalOrderRef.current = [];
+    bookCrossArrivalOrderRef.current = [];
     setRemoteSearchBooks(null);
     setRemoteSearchMeta(null);
     setCrossSourceRemoteMap({});
@@ -2000,8 +2068,8 @@ export default function BookstoreScreen(): React.JSX.Element {
         });
         setVideoLoading(false);
         setVideoError(null);
-        // 2 分钟内的新鲜快照直接复用，超过 2 分钟后台静默刷新最新剧集
-        if (Date.now() - snapshot.loadedAt < 2 * 60 * 1000) {
+        // 3 分钟内的新鲜快照直接复用，超过 3 分钟后台静默 SWR 刷新最新剧集
+        if (Date.now() - snapshot.loadedAt < 3 * 60 * 1000) {
           return;
         }
         silentRevalidate = true;
@@ -3022,7 +3090,13 @@ export default function BookstoreScreen(): React.JSX.Element {
         groups.push({ sourceId: src.id, sourceName: src.name, items: merged });
       }
     }
-    return groups;
+    return q.length > 0
+      ? orderStreamedSearchGroups(
+          groups,
+          activeVideoSourceId,
+          videoCrossArrivalOrderRef.current
+        )
+      : groups;
   }, [
     searchOpen,
     isStreamVideoChannel,
@@ -3232,7 +3306,14 @@ export default function BookstoreScreen(): React.JSX.Element {
       }
     }
 
-    return mergeCrossSourceSearchResults(rawGroups);
+    const merged = mergeCrossSourceSearchResults(rawGroups);
+    return q.length > 0
+      ? orderStreamedSearchGroups(
+          merged,
+          activeSourceId,
+          bookCrossArrivalOrderRef.current
+        )
+      : merged;
   }, [
     searchOpen,
     isStreamVideoChannel,
@@ -5154,30 +5235,64 @@ export default function BookstoreScreen(): React.JSX.Element {
     void handleLoadMoreRemoteBooks();
   };
 
-  const handleRemoteSearchSubmit = async (overrideQuery?: string) => {
+  const handleRemoteSearchSubmit = async (
+    overrideQuery?: string,
+    options?: { forceRefresh?: boolean; onlySourceIds?: readonly string[] }
+  ) => {
     const cleanQuery = (overrideQuery ?? searchQuery).trim();
     if (!cleanQuery) {
       return;
     }
+    const normalizedQuery = cleanQuery.toLowerCase();
+    const forceRefresh = Boolean(options?.forceRefresh);
+    const onlySourceIdSet =
+      options?.onlySourceIds && options.onlySourceIds.length > 0
+        ? new Set(options.onlySourceIds)
+        : null;
+
     remoteSearchAbortRef.current?.abort();
+    if (remoteSearchFlushTimerRef.current) {
+      clearTimeout(remoteSearchFlushTimerRef.current);
+      remoteSearchFlushTimerRef.current = null;
+    }
     const controller = new AbortController();
     remoteSearchAbortRef.current = controller;
     const { signal } = controller;
     const seq = ++remoteSearchSeqRef.current;
     const capturedChannel = activeChannel;
+    const activeScopeSourceId = isStreamVideoChannel
+      ? (activeVideoSourceId ?? '')
+      : (activeSourceId ?? '');
+    const searchRunKey = `${capturedChannel}::${searchScope}::${searchScope === 'current' ? activeScopeSourceId : '*'}::${normalizedQuery}`;
+    inFlightRemoteSearchKeyRef.current = searchRunKey;
+
+    const channelPresetsByUrl = new Map(
+      getCuratedPresetsByMediaKind(capturedChannel).map((preset) => [
+        getSourceCatalogKey(preset),
+        preset,
+      ])
+    );
+    const makeSearchCacheKey = (sourceId: string) =>
+      `${capturedChannel}::${sourceId}::${normalizedQuery}`;
 
     if (isStreamVideoChannel) {
-      const targetSources =
+      const rawTargets =
         searchScope === 'all'
           ? activeStreamChannelSources
           : resolvedActiveVideoSource
             ? [resolvedActiveVideoSource]
             : [];
-      if (targetSources.length === 0) return;
-      setRemoteSearching(true);
+      const targetSources = onlySourceIdSet
+        ? rawTargets.filter((s) => onlySourceIdSet.has(s.id))
+        : rawTargets;
+      if (targetSources.length === 0) {
+        inFlightRemoteSearchKeyRef.current = null;
+        return;
+      }
 
       const searchOneVideoSource = async (
-        src: (typeof activeStreamChannelSources)[number]
+        src: (typeof activeStreamChannelSources)[number],
+        timeoutMs: number
       ): Promise<MacCmsVideo[]> => {
         const primaryUrl = isDramaChannel
           ? buildDramaSearchCatalogUrl(src.catalogUrl)
@@ -5187,12 +5302,13 @@ export default function BookstoreScreen(): React.JSX.Element {
           page: 1,
           query: cleanQuery,
           adultSource: src.adult,
+          skipCategoryHydrate: true,
+          timeoutMs,
           signal,
         });
-        let items =
-          !src.adult
-            ? primaryRes.items.filter((v) => v.rating !== 'adult')
-            : primaryRes.items;
+        let items = !src.adult
+          ? primaryRes.items.filter((v) => v.rating !== 'adult')
+          : primaryRes.items;
         // 影视分区源（如国漫 ?t=301）在分区内搜不到时，自动退回全站检索一次（非成人源仍严格过滤成人条目）
         if (!isDramaChannel && items.length === 0 && src.videoProtocol !== 'm3u_iptv') {
           const fallbackUrl = buildVideoFallbackSearchCatalogUrl(src.catalogUrl);
@@ -5202,6 +5318,8 @@ export default function BookstoreScreen(): React.JSX.Element {
               page: 1,
               query: cleanQuery,
               adultSource: src.adult,
+              skipCategoryHydrate: true,
+              timeoutMs,
               signal,
             });
             items = !src.adult
@@ -5212,180 +5330,346 @@ export default function BookstoreScreen(): React.JSX.Element {
         return items;
       };
 
-      try {
-        if (searchScope === 'all') {
-          const nextMap: Record<string, MacCmsVideo[]> = {};
-          let searchedCount = 0;
-          let failedCount = 0;
-          const batchSize = 5;
-          for (let start = 0; start < targetSources.length; start += batchSize) {
-            if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
-            const batch = targetSources.slice(start, start + batchSize);
-            const settled = await Promise.allSettled(
-              batch.map(async (src) => ({
-                sourceId: src.id,
-                items: await searchOneVideoSource(src),
-              }))
-            );
-            if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
-            for (const item of settled) {
-              if (item.status === 'fulfilled') {
-                searchedCount += 1;
-                if (item.value.items.length > 0) {
-                  nextMap[item.value.sourceId] = item.value.items;
-                }
-              } else {
-                failedCount += 1;
-              }
-            }
-            setVideoCrossRemoteMap({ ...nextMap });
-            setVideoCrossRemoteMeta({
-              channel: capturedChannel,
-              query: cleanQuery,
-              searchedCount,
-              failedCount,
-            });
+      if (searchScope === 'all') {
+        // 1. 优先派发：当前源 -> 历史测速快源 -> 未测速 -> 历史超时/离线（全部纳入不漏源）
+        const prioritized = prioritizeSourcesForSearch(
+          targetSources,
+          activeVideoSourceId,
+          (src) =>
+            getPersistedAddedSourceProbe(
+              src,
+              channelPresetsByUrl.get(getSourceCatalogKey(src))
+            )
+        );
+        const totalAllSources = rawTargets.length;
+        const preserveExisting =
+          Boolean(onlySourceIdSet) &&
+          videoCrossRemoteMeta?.channel === capturedChannel &&
+          videoCrossRemoteMeta.query.trim().toLowerCase() === normalizedQuery;
+
+        const nextMap: Record<string, MacCmsVideo[]> = preserveExisting
+          ? { ...videoCrossRemoteMap }
+          : {};
+        if (!preserveExisting) {
+          videoCrossArrivalOrderRef.current = [];
+        }
+        const recordArrival = (sid: string) => {
+          if (!videoCrossArrivalOrderRef.current.includes(sid)) {
+            videoCrossArrivalOrderRef.current.push(sid);
           }
-        } else {
-          const target = targetSources[0]!;
-          try {
-            const items = await searchOneVideoSource(target);
-            if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
-            setVideoCurrentRemoteMap({ [target.id]: items });
-            setVideoCurrentRemoteMeta({
-              channel: capturedChannel,
-              sourceId: target.id,
-              query: cleanQuery,
-              failed: false,
-            });
-          } catch {
-            if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
-            setVideoCurrentRemoteMap({});
-            setVideoCurrentRemoteMeta({
-              channel: capturedChannel,
-              sourceId: target.id,
-              query: cleanQuery,
-              failed: true,
-            });
+        };
+
+        let cachedHitSourcesCount = preserveExisting
+          ? Math.max(0, totalAllSources - prioritized.length)
+          : 0;
+        const pendingSources: typeof prioritized = [];
+
+        for (const src of prioritized) {
+          if (!forceRefresh) {
+            const cached = videoSearchCacheRef.current.get(makeSearchCacheKey(src.id));
+            if (cached !== undefined) {
+              cachedHitSourcesCount += 1;
+              if (cached.length > 0) {
+                nextMap[src.id] = cached;
+                recordArrival(src.id);
+              }
+              continue;
+            }
+          }
+          pendingSources.push(src);
+        }
+
+        // 先把已缓存的源结果 0ms 立即推上屏（切换「当前源 <-> 全源聚合」瞬时可见）
+        let completedTotal = cachedHitSourcesCount;
+        let failedCountLive = 0;
+        let retryingLive = false;
+        let hadFirstRemoteHit = Object.keys(nextMap).length > 0;
+
+        const flushNow = () => {
+          if (remoteSearchFlushTimerRef.current) {
+            clearTimeout(remoteSearchFlushTimerRef.current);
+            remoteSearchFlushTimerRef.current = null;
+          }
+          if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
+          setVideoCrossRemoteMap({ ...nextMap });
+          setVideoCrossRemoteMeta({
+            channel: capturedChannel,
+            query: cleanQuery,
+            searchedCount: Math.max(0, completedTotal - failedCountLive),
+            failedCount: failedCountLive,
+            completed: false,
+          });
+          setRemoteSearchProgress({
+            completed: completedTotal,
+            total: totalAllSources,
+            retrying: retryingLive,
+          });
+        };
+
+        const scheduleFlush = (immediate: boolean) => {
+          if (immediate) {
+            flushNow();
+            return;
+          }
+          if (remoteSearchFlushTimerRef.current) return;
+          remoteSearchFlushTimerRef.current = setTimeout(() => {
+            remoteSearchFlushTimerRef.current = null;
+            flushNow();
+          }, 45);
+        };
+
+        if (pendingSources.length === 0) {
+          if (seq === remoteSearchSeqRef.current) {
+            inFlightRemoteSearchKeyRef.current = null;
+          }
+          setVideoCrossRemoteMap({ ...nextMap });
+          setVideoCrossRemoteMeta({
+            channel: capturedChannel,
+            query: cleanQuery,
+            searchedCount: totalAllSources,
+            failedCount: 0,
+            completed: true,
+            failedSourceIds: [],
+          });
+          setRemoteSearching(false);
+          setRemoteSearchProgress(null);
+          return;
+        }
+
+        setRemoteSearching(true);
+        flushNow();
+
+        try {
+          const summary = await runStreamingSearchPool({
+            sources: pendingSources,
+            concurrency: Platform.OS === 'web' ? 6 : 10,
+            signal,
+            retryFailedOnce: true,
+            retryConcurrency: Platform.OS === 'web' ? 4 : 6,
+            searchOne: async (src, phase) => {
+              const items = await searchOneVideoSource(
+                src,
+                phase === 'primary' ? 7500 : 10000
+              );
+              return { ok: true, result: items };
+            },
+            onRetryStart: () => {
+              retryingLive = true;
+              scheduleFlush(true);
+            },
+            onSourceResult: (ev) => {
+              if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
+              completedTotal = cachedHitSourcesCount + ev.completedCount;
+              failedCountLive = ev.failedCount;
+              let newlyFoundHits = false;
+              if (ev.ok && ev.result) {
+                videoSearchCacheRef.current.set(
+                  makeSearchCacheKey(ev.source.id),
+                  ev.result
+                );
+                if (ev.result.length > 0) {
+                  nextMap[ev.source.id] = ev.result;
+                  recordArrival(ev.source.id);
+                  newlyFoundHits = true;
+                }
+              }
+              const urgentFirstHit = newlyFoundHits && !hadFirstRemoteHit;
+              if (urgentFirstHit) hadFirstRemoteHit = true;
+              scheduleFlush(urgentFirstHit || newlyFoundHits);
+            },
+          });
+
+          if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
+          if (remoteSearchFlushTimerRef.current) {
+            clearTimeout(remoteSearchFlushTimerRef.current);
+            remoteSearchFlushTimerRef.current = null;
+          }
+          const finalFailedIds = summary.failedSources.map((s) => s.id);
+          setVideoCrossRemoteMap({ ...nextMap });
+          setVideoCrossRemoteMeta({
+            channel: capturedChannel,
+            query: cleanQuery,
+            searchedCount: Math.max(0, totalAllSources - finalFailedIds.length),
+            failedCount: finalFailedIds.length,
+            completed: true,
+            failedSourceIds: finalFailedIds,
+          });
+        } finally {
+          if (seq === remoteSearchSeqRef.current) {
+            inFlightRemoteSearchKeyRef.current = null;
+            setRemoteSearching(false);
+            setRemoteSearchProgress(null);
           }
         }
+        return;
+      }
+
+      // 影视/短剧「当前源」检索：优先 0ms 复用搜索缓存（刚搜过全源切换过来瞬时出结果）
+      const target = targetSources[0]!;
+      if (!forceRefresh) {
+        const cached = videoSearchCacheRef.current.get(makeSearchCacheKey(target.id));
+        if (cached !== undefined) {
+          if (seq === remoteSearchSeqRef.current) {
+            inFlightRemoteSearchKeyRef.current = null;
+          }
+          setVideoCurrentRemoteMap({ [target.id]: cached });
+          setVideoCurrentRemoteMeta({
+            channel: capturedChannel,
+            sourceId: target.id,
+            query: cleanQuery,
+            failed: false,
+          });
+          setRemoteSearching(false);
+          setRemoteSearchProgress(null);
+          return;
+        }
+      }
+
+      setRemoteSearching(true);
+      setRemoteSearchProgress({ completed: 0, total: 1, retrying: false });
+      try {
+        const items = await searchOneVideoSource(target, 12000);
+        if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
+        videoSearchCacheRef.current.set(makeSearchCacheKey(target.id), items);
+        setVideoCurrentRemoteMap({ [target.id]: items });
+        setVideoCurrentRemoteMeta({
+          channel: capturedChannel,
+          sourceId: target.id,
+          query: cleanQuery,
+          failed: false,
+        });
+      } catch {
+        if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
+        setVideoCurrentRemoteMap({});
+        setVideoCurrentRemoteMeta({
+          channel: capturedChannel,
+          sourceId: target.id,
+          query: cleanQuery,
+          failed: true,
+        });
       } finally {
         if (seq === remoteSearchSeqRef.current) {
+          inFlightRemoteSearchKeyRef.current = null;
           setRemoteSearching(false);
+          setRemoteSearchProgress(null);
         }
       }
       return;
     }
 
     if (searchScope === 'all') {
-      const searchableSources = activeChannelSources.filter((src) =>
-        hasRemoteSearchTemplate(src.id)
+      const searchableIds = new Set(
+        activeChannelSources
+          .filter((src) => hasRemoteSearchTemplate(src.id))
+          .map((src) => src.id)
       );
-      const unloadedOtherSources = activeChannelSources.filter(
-        (src) => !hasRemoteSearchTemplate(src.id) && !bookSourceCatalogs[src.id]?.catalog
+      const unloadedIds = new Set(
+        activeChannelSources
+          .filter(
+            (src) =>
+              !searchableIds.has(src.id) && !bookSourceCatalogs[src.id]?.catalog
+          )
+          .map((src) => src.id)
       );
       const loadedLocalOnlyCount = activeChannelSources.filter(
-        (src) => !hasRemoteSearchTemplate(src.id) && Boolean(bookSourceCatalogs[src.id]?.catalog)
+        (src) => !searchableIds.has(src.id) && Boolean(bookSourceCatalogs[src.id]?.catalog)
       ).length;
-      if (searchableSources.length === 0 && unloadedOtherSources.length === 0) {
+
+      const rawTargets = activeChannelSources.filter(
+        (src) => searchableIds.has(src.id) || unloadedIds.has(src.id)
+      );
+      const targetSources = onlySourceIdSet
+        ? rawTargets.filter((s) => onlySourceIdSet.has(s.id))
+        : rawTargets;
+      if (targetSources.length === 0) {
+        inFlightRemoteSearchKeyRef.current = null;
         return;
       }
-      setRemoteSearching(true);
-      try {
-        const nextMap: Record<string, BookSourceBookItem[]> = {};
-        let remoteSearchedCount = 0;
-        let failedCount = 0;
-        let localOnlyCount = loadedLocalOnlyCount;
-        const batchSize = 4;
 
-        for (let index = 0; index < searchableSources.length; index += batchSize) {
-          if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
-          const settled = await Promise.allSettled(
-            searchableSources.slice(index, index + batchSize).map(async (src) => {
-              const res = await searchBookSourceRemote(src.id, cleanQuery, {
-                silent: true,
-                signal,
-              });
-              return { sourceId: src.id, ok: res !== null, books: res?.books ?? [] };
-            })
-          );
-          if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
-          for (const item of settled) {
-            if (item.status === 'fulfilled' && item.value.ok) {
-              remoteSearchedCount += 1;
-              if (item.value.books.length > 0) {
-                nextMap[item.value.sourceId] = item.value.books;
-              }
-            } else {
-              failedCount += 1;
-            }
-          }
-          setCrossSourceRemoteMap({ ...nextMap });
-          setCrossSourceRemoteMeta({
-            channel: capturedChannel,
-            query: cleanQuery,
-            remoteSearchedCount,
-            localOnlyCount,
-            failedCount,
-          });
+      const prioritized = prioritizeSourcesForSearch(
+        targetSources,
+        activeSourceId,
+        (src) =>
+          getPersistedAddedSourceProbe(
+            src,
+            channelPresetsByUrl.get(getSourceCatalogKey(src))
+          )
+      );
+
+      const preserveExisting =
+        Boolean(onlySourceIdSet) &&
+        crossSourceRemoteMeta?.channel === capturedChannel &&
+        crossSourceRemoteMeta.query.trim().toLowerCase() === normalizedQuery;
+
+      const nextMap: Record<string, BookSourceBookItem[]> = preserveExisting
+        ? { ...crossSourceRemoteMap }
+        : {};
+      if (!preserveExisting) {
+        bookCrossArrivalOrderRef.current = [];
+      }
+      const recordBookArrival = (sid: string) => {
+        if (!bookCrossArrivalOrderRef.current.includes(sid)) {
+          bookCrossArrivalOrderRef.current.push(sid);
         }
+      };
 
-        // 对未静态识别出远程搜索模板且尚未加载目录的源（含图书与漫画、自定义 OPDS 等）自动补拉目录；
-        // 若目录声明了 searchUrlTemplate，则立即追加在线全库检索，否则自动纳入本地目录搜索。
-        for (let index = 0; index < unloadedOtherSources.length; index += 3) {
-          if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
-          const batch = unloadedOtherSources.slice(index, index + 3);
-          const loadedBatch = await Promise.allSettled(
-            batch.map(async (src) => ({
-              src,
-              catalog: await loadBookSourceCatalog(src.id),
-            }))
-          );
-          if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
-          const discoveredRemoteSources: typeof batch = [];
-          for (const entry of loadedBatch) {
-            if (entry.status !== 'fulfilled' || !entry.value.catalog) {
-              failedCount += 1;
-              continue;
+      const totalTargets = rawTargets.length;
+      let cachedSourcesDone = preserveExisting
+        ? Math.max(0, totalTargets - prioritized.length)
+        : 0;
+      let remoteSearchedCount = preserveExisting
+        ? (crossSourceRemoteMeta?.remoteSearchedCount ?? 0)
+        : 0;
+      let localOnlyCount = preserveExisting
+        ? (crossSourceRemoteMeta?.localOnlyCount ?? loadedLocalOnlyCount)
+        : loadedLocalOnlyCount;
+      let failedCountLive = 0;
+      let retryingLive = false;
+      const pendingSources: typeof prioritized = [];
+
+      for (const src of prioritized) {
+        if (!forceRefresh && searchableIds.has(src.id)) {
+          const cached = bookSearchCacheRef.current.get(makeSearchCacheKey(src.id));
+          if (cached !== undefined) {
+            cachedSourcesDone += 1;
+            remoteSearchedCount += 1;
+            if (cached.length > 0) {
+              nextMap[src.id] = cached;
+              recordBookArrival(src.id);
             }
-            if (entry.value.catalog.searchUrlTemplate?.trim()) {
-              discoveredRemoteSources.push(entry.value.src);
-            } else {
-              localOnlyCount += 1;
-            }
+            continue;
           }
-          if (discoveredRemoteSources.length > 0) {
-            const remoteFollowup = await Promise.allSettled(
-              discoveredRemoteSources.map(async (src) => {
-                const res = await searchBookSourceRemote(src.id, cleanQuery, {
-                  silent: true,
-                  signal,
-                });
-                return { sourceId: src.id, ok: res !== null, books: res?.books ?? [] };
-              })
-            );
-            if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
-            for (const item of remoteFollowup) {
-              if (item.status === 'fulfilled' && item.value.ok) {
-                remoteSearchedCount += 1;
-                if (item.value.books.length > 0) {
-                  nextMap[item.value.sourceId] = item.value.books;
-                }
-              } else {
-                failedCount += 1;
-              }
-            }
-          }
-          setCrossSourceRemoteMap({ ...nextMap });
-          setCrossSourceRemoteMeta({
-            channel: capturedChannel,
-            query: cleanQuery,
-            remoteSearchedCount,
-            localOnlyCount,
-            failedCount,
-          });
         }
+        pendingSources.push(src);
+      }
 
+      if (pendingSources.length === 0) {
+        if (seq === remoteSearchSeqRef.current) {
+          inFlightRemoteSearchKeyRef.current = null;
+        }
+        setCrossSourceRemoteMap({ ...nextMap });
+        setCrossSourceRemoteMeta({
+          channel: capturedChannel,
+          query: cleanQuery,
+          remoteSearchedCount,
+          localOnlyCount,
+          failedCount: 0,
+          completed: true,
+          failedSourceIds: [],
+        });
+        setRemoteSearching(false);
+        setRemoteSearchProgress(null);
+        return;
+      }
+
+      let completedTotal = cachedSourcesDone;
+      let hadFirstHit = Object.keys(nextMap).length > 0;
+
+      const flushBookNow = () => {
+        if (remoteSearchFlushTimerRef.current) {
+          clearTimeout(remoteSearchFlushTimerRef.current);
+          remoteSearchFlushTimerRef.current = null;
+        }
         if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
         setCrossSourceRemoteMap({ ...nextMap });
         setCrossSourceRemoteMeta({
@@ -5393,26 +5677,151 @@ export default function BookstoreScreen(): React.JSX.Element {
           query: cleanQuery,
           remoteSearchedCount,
           localOnlyCount,
-          failedCount,
+          failedCount: failedCountLive,
+          completed: false,
+        });
+        setRemoteSearchProgress({
+          completed: completedTotal,
+          total: totalTargets,
+          retrying: retryingLive,
+        });
+      };
+
+      const scheduleBookFlush = (immediate: boolean) => {
+        if (immediate) {
+          flushBookNow();
+          return;
+        }
+        if (remoteSearchFlushTimerRef.current) return;
+        remoteSearchFlushTimerRef.current = setTimeout(() => {
+          remoteSearchFlushTimerRef.current = null;
+          flushBookNow();
+        }, 45);
+      };
+
+      setRemoteSearching(true);
+      flushBookNow();
+
+      try {
+        type BookPoolOutcome = { kind: 'remote' | 'local'; books: BookSourceBookItem[] };
+        const summary = await runStreamingSearchPool<
+          (typeof activeChannelSources)[number],
+          BookPoolOutcome
+        >({
+          sources: pendingSources,
+          concurrency: Platform.OS === 'web' ? 5 : 8,
+          signal,
+          retryFailedOnce: true,
+          retryConcurrency: 3,
+          searchOne: async (src) => {
+            if (searchableIds.has(src.id)) {
+              const res = await searchBookSourceRemote(src.id, cleanQuery, {
+                silent: true,
+                signal,
+              });
+              if (res === null) return { ok: false, result: null };
+              return { ok: true, result: { kind: 'remote', books: res.books } };
+            }
+            const loaded = await loadBookSourceCatalog(src.id);
+            if (!loaded) return { ok: false, result: null };
+            if (loaded.searchUrlTemplate?.trim()) {
+              const res = await searchBookSourceRemote(src.id, cleanQuery, {
+                silent: true,
+                signal,
+              });
+              if (res === null) return { ok: false, result: null };
+              return { ok: true, result: { kind: 'remote', books: res.books } };
+            }
+            return { ok: true, result: { kind: 'local', books: [] } };
+          },
+          onRetryStart: () => {
+            retryingLive = true;
+            scheduleBookFlush(true);
+          },
+          onSourceResult: (ev) => {
+            if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
+            completedTotal = cachedSourcesDone + ev.completedCount;
+            failedCountLive = ev.failedCount;
+            let newlyFound = false;
+            if (ev.ok && ev.result) {
+              if (ev.result.kind === 'remote') {
+                remoteSearchedCount += 1;
+                bookSearchCacheRef.current.set(
+                  makeSearchCacheKey(ev.source.id),
+                  ev.result.books
+                );
+                if (ev.result.books.length > 0) {
+                  nextMap[ev.source.id] = ev.result.books;
+                  recordBookArrival(ev.source.id);
+                  newlyFound = true;
+                }
+              } else {
+                localOnlyCount += 1;
+              }
+            }
+            const urgentFirst = newlyFound && !hadFirstHit;
+            if (urgentFirst) hadFirstHit = true;
+            scheduleBookFlush(urgentFirst || newlyFound);
+          },
+        });
+
+        if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
+        if (remoteSearchFlushTimerRef.current) {
+          clearTimeout(remoteSearchFlushTimerRef.current);
+          remoteSearchFlushTimerRef.current = null;
+        }
+        const finalFailedIds = summary.failedSources.map((s) => s.id);
+        setCrossSourceRemoteMap({ ...nextMap });
+        setCrossSourceRemoteMeta({
+          channel: capturedChannel,
+          query: cleanQuery,
+          remoteSearchedCount,
+          localOnlyCount,
+          failedCount: finalFailedIds.length,
+          completed: true,
+          failedSourceIds: finalFailedIds,
         });
       } finally {
         if (seq === remoteSearchSeqRef.current) {
+          inFlightRemoteSearchKeyRef.current = null;
           setRemoteSearching(false);
+          setRemoteSearchProgress(null);
         }
       }
       return;
     }
 
     if (!activeSourceId) {
+      inFlightRemoteSearchKeyRef.current = null;
       return;
     }
     const targetSourceId = activeSourceId;
     let canRemoteSearchCurrent = hasRemoteSearchTemplate(targetSourceId);
     const needsInitialLoad = !bookSourceCatalogs[targetSourceId]?.catalog;
     if (!canRemoteSearchCurrent && !needsInitialLoad) {
+      inFlightRemoteSearchKeyRef.current = null;
       return;
     }
+    if (!forceRefresh && canRemoteSearchCurrent) {
+      const cached = bookSearchCacheRef.current.get(makeSearchCacheKey(targetSourceId));
+      if (cached !== undefined) {
+        if (seq === remoteSearchSeqRef.current) {
+          inFlightRemoteSearchKeyRef.current = null;
+        }
+        setRemoteSearchBooks(cached);
+        setRemoteSearchMeta({
+          channel: capturedChannel,
+          sourceId: targetSourceId,
+          query: cleanQuery,
+          failed: false,
+        });
+        setRemoteSearching(false);
+        setRemoteSearchProgress(null);
+        return;
+      }
+    }
     setRemoteSearching(true);
+    setRemoteSearchProgress({ completed: 0, total: 1, retrying: false });
     try {
       if (!canRemoteSearchCurrent && needsInitialLoad) {
         const loaded = await loadBookSourceCatalog(targetSourceId);
@@ -5428,6 +5837,7 @@ export default function BookstoreScreen(): React.JSX.Element {
       });
       if (seq !== remoteSearchSeqRef.current || signal.aborted) return;
       if (res) {
+        bookSearchCacheRef.current.set(makeSearchCacheKey(targetSourceId), res.books);
         setRemoteSearchBooks(res.books);
         setRemoteSearchMeta({
           channel: capturedChannel,
@@ -5446,22 +5856,31 @@ export default function BookstoreScreen(): React.JSX.Element {
       }
     } finally {
       if (seq === remoteSearchSeqRef.current) {
+        inFlightRemoteSearchKeyRef.current = null;
         setRemoteSearching(false);
+        setRemoteSearchProgress(null);
       }
     }
   };
 
-  // 全四频道（图书 / 漫画 / 影视 / 短剧）输入满 2 个字时自动防抖触发远程检索，切换范围或源时自动补搜
+  // 全四频道（图书 / 漫画 / 影视 / 短剧）智能极速防抖触发实时检索（>=2字 200ms，单字 480ms），切范围自动复用缓存或补搜
   useEffect(() => {
     if (!searchOpen) return;
     const cleanQuery = searchQuery.trim();
-    if (cleanQuery.length < 2) return;
+    const debounceMs = resolveAutoSearchDebounceMs(cleanQuery);
+    if (debounceMs === null) return;
     if (!canRunRemoteSearchForCurrentScope) return;
     const normalizedQuery = cleanQuery.toLowerCase();
+    const activeScopeSourceId = isStreamVideoChannel
+      ? (activeVideoSourceId ?? '')
+      : (activeSourceId ?? '');
+    const desiredRunKey = `${activeChannel}::${searchScope}::${searchScope === 'current' ? activeScopeSourceId : '*'}::${normalizedQuery}`;
+    if (inFlightRemoteSearchKeyRef.current === desiredRunKey) return;
     const alreadySearched = isStreamVideoChannel
       ? searchScope === 'all'
         ? Boolean(
             videoCrossRemoteMeta &&
+              videoCrossRemoteMeta.completed &&
               videoCrossRemoteMeta.channel === activeChannel &&
               videoCrossRemoteMeta.query.trim().toLowerCase() === normalizedQuery
           )
@@ -5474,6 +5893,7 @@ export default function BookstoreScreen(): React.JSX.Element {
       : searchScope === 'all'
         ? Boolean(
             crossSourceRemoteMeta &&
+              crossSourceRemoteMeta.completed &&
               crossSourceRemoteMeta.channel === activeChannel &&
               crossSourceRemoteMeta.query.trim().toLowerCase() === normalizedQuery
           )
@@ -5486,7 +5906,7 @@ export default function BookstoreScreen(): React.JSX.Element {
     if (alreadySearched) return;
     const timer = setTimeout(() => {
       void handleRemoteSearchSubmit();
-    }, 420);
+    }, debounceMs);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -8263,7 +8683,8 @@ export default function BookstoreScreen(): React.JSX.Element {
 
           {searchQuery.trim().length > 0 && canRunRemoteSearchForCurrentScope ? (
             <Pressable
-              onPress={() => void handleRemoteSearchSubmit()}
+              testID="store-remote-search-bar"
+              onPress={() => void handleRemoteSearchSubmit(undefined, { forceRefresh: true })}
               disabled={remoteSearching}
               accessibilityRole="button"
               accessibilityLabel={`在线检索：${searchQuery.trim()}`}
@@ -8276,6 +8697,32 @@ export default function BookstoreScreen(): React.JSX.Element {
                 pressed && styles.tactilePressed,
               ]}
             >
+              {remoteSearching &&
+              remoteSearchProgress &&
+              remoteSearchProgress.total > 1 ? (
+                <View
+                  pointerEvents="none"
+                  style={[
+                    styles.remoteSearchProgressFill,
+                    {
+                      backgroundColor: isObsidianTheme
+                        ? 'rgba(72, 198, 150, 0.16)'
+                        : 'rgba(25, 94, 71, 0.11)',
+                      width: `${Math.max(
+                        8,
+                        Math.min(
+                          100,
+                          Math.round(
+                            (remoteSearchProgress.completed /
+                              Math.max(1, remoteSearchProgress.total)) *
+                              100
+                          )
+                        )
+                      )}%`,
+                    },
+                  ]}
+                />
+              ) : null}
               {remoteSearching ? (
                 <ActivityIndicator size="small" color={activePalette.pine} />
               ) : (
@@ -8283,22 +8730,24 @@ export default function BookstoreScreen(): React.JSX.Element {
               )}
               <Text style={[styles.remoteSearchBarText, { color: activePalette.pine }]} numberOfLines={1}>
                 {remoteSearching
-                  ? searchScope === 'all'
-                    ? isStreamVideoChannel
-                      ? `正在全库检索 ${activeStreamChannelSources.length} 个已启用${sourceNoun}…`
-                      : isComicChannel
-                        ? `正在全源检索 ${activeChannelSources.length} 个已启用漫源…`
-                        : `正在全站并发检索 ${activeChannelSources.length} 个已启用书源…`
-                    : `正在向「${(isStreamVideoChannel ? resolvedActiveVideoSource?.name : resolvedActiveSource?.name) ?? '当前源'}」在线检索全库…`
+                  ? searchScope === 'all' && remoteSearchProgress && remoteSearchProgress.total > 1
+                    ? remoteSearchProgress.retrying
+                      ? `快源已出结果，正在补搜慢响应${isStreamVideoChannel ? sourceNoun : isComicChannel ? '漫源' : '书源'}…`
+                      : `实时检索 ${remoteSearchProgress.completed}/${remoteSearchProgress.total} 源${
+                          (isStreamVideoChannel ? videoCrossSourceTotalHits : crossSourceTotalHits) > 0
+                            ? ` · 已出 ${isStreamVideoChannel ? videoCrossSourceTotalHits : crossSourceTotalHits} 条`
+                            : '（快源优先）…'
+                        }`
+                    : `正在检索「${(isStreamVideoChannel ? resolvedActiveVideoSource?.name : resolvedActiveSource?.name) ?? '当前源'}」全库…`
                   : searchScope === 'all'
                     ? isStreamVideoChannel
                       ? `重新检索全部 ${activeStreamChannelSources.length} 个${sourceNoun}：“${searchQuery.trim()}”`
                       : isComicChannel
-                        ? `全源在线检索 ${activeChannelSources.length} 个漫源：“${searchQuery.trim()}”`
-                        : `全站检索 ${activeChannelSources.length} 个已启用书源：“${searchQuery.trim()}”`
+                        ? `重新检索 ${activeChannelSources.length} 个漫源：“${searchQuery.trim()}”`
+                        : `重新检索 ${activeChannelSources.length} 个书源：“${searchQuery.trim()}”`
                     : isStreamVideoChannel
-                      ? `在线检索当前${sourceNoun}全库：“${searchQuery.trim()}”`
-                      : `在线检索当前源全库：“${searchQuery.trim()}”`}
+                      ? `重新检索当前${sourceNoun}全库：“${searchQuery.trim()}”`
+                      : `重新检索当前源全库：“${searchQuery.trim()}”`}
               </Text>
             </Pressable>
           ) : null}
@@ -8336,22 +8785,55 @@ export default function BookstoreScreen(): React.JSX.Element {
             searchScope === 'all' ? (
               <>
                 {searchQuery.trim().length > 0 ? (
-                  <Text style={[styles.searchCountHint, { color: activePalette.subtle }]}>
-                    {remoteSearching
-                      ? videoCrossSourceTotalHits > 0
-                        ? `已找到 ${videoCrossSourceTotalHits} 部（正在继续在线检索其余${sourceNoun}…）`
-                        : `正在并发检索 ${activeStreamChannelSources.length} 个${sourceNoun}…`
-                      : `跨 ${videoCrossSourceSearchGroups.length} 个${sourceNoun}共找到 ${videoCrossSourceTotalHits} 部${isDramaChannel ? '短剧' : '影片'}${
-                          videoCrossRemoteMeta &&
-                          videoCrossRemoteMeta.channel === activeChannel &&
-                          videoCrossRemoteMeta.query.trim().toLowerCase() === searchQuery.trim().toLowerCase()
-                            ? `（已在线检索 ${videoCrossRemoteMeta.searchedCount} 个源${videoCrossRemoteMeta.failedCount > 0 ? `，${videoCrossRemoteMeta.failedCount} 个源未响应` : ''}）`
-                            : ''
-                        }`}
-                  </Text>
+                  remoteSearching && videoCrossSourceTotalHits === 0 ? null : (
+                    <View style={styles.searchCountHintRow}>
+                      <Text style={[styles.searchCountHint, { color: activePalette.subtle, flex: 1 }]}>
+                        {remoteSearching
+                          ? `已实时展示 ${videoCrossSourceSearchGroups.length} 个${sourceNoun}共 ${videoCrossSourceTotalHits} 部，其余${sourceNoun}继续补全中…`
+                          : `跨 ${videoCrossSourceSearchGroups.length} 个${sourceNoun}共找到 ${videoCrossSourceTotalHits} 部${isDramaChannel ? '短剧' : '影片'}${
+                              videoCrossRemoteMeta &&
+                              videoCrossRemoteMeta.channel === activeChannel &&
+                              videoCrossRemoteMeta.query.trim().toLowerCase() === searchQuery.trim().toLowerCase()
+                                ? `（已检 ${videoCrossRemoteMeta.searchedCount} 源${videoCrossRemoteMeta.failedCount > 0 ? `，${videoCrossRemoteMeta.failedCount} 源未响应` : ''}）`
+                                : ''
+                            }`}
+                      </Text>
+                      {!remoteSearching &&
+                      videoCrossRemoteMeta &&
+                      videoCrossRemoteMeta.channel === activeChannel &&
+                      videoCrossRemoteMeta.query.trim().toLowerCase() === searchQuery.trim().toLowerCase() &&
+                      videoCrossRemoteMeta.failedSourceIds &&
+                      videoCrossRemoteMeta.failedSourceIds.length > 0 ? (
+                        <Pressable
+                          testID="store-retry-failed-sources-btn"
+                          onPress={() =>
+                            void handleRemoteSearchSubmit(undefined, {
+                              forceRefresh: true,
+                              onlySourceIds: videoCrossRemoteMeta.failedSourceIds,
+                            })
+                          }
+                          hitSlop={resolveTouchHitSlop(28)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`重试未响应的 ${videoCrossRemoteMeta.failedSourceIds.length} 个${sourceNoun}`}
+                          style={({ pressed }) => [
+                            styles.searchRetryFailedPill,
+                            {
+                              backgroundColor: activePalette.pineSoft,
+                              borderColor: activePalette.pineBorder,
+                            },
+                            pressed && styles.tactilePressed,
+                          ]}
+                        >
+                          <Text style={[styles.searchRetryFailedText, { color: activePalette.pine }]}>
+                            {`重试未响应(${videoCrossRemoteMeta.failedSourceIds.length})`}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  )
                 ) : (
                   <Text style={[styles.searchCountHint, { color: activePalette.subtle }]}>
-                    {isDramaChannel ? '输入短剧名称或题材，将自动在线检索全部短剧源。' : '输入片名、演员或频道名称，将自动在线检索全部影视源。'}
+                    {isDramaChannel ? '输入短剧名称或题材，将按速度优先实时检索全部短剧源。' : '输入片名、演员或频道名称，将按速度优先实时检索全部影视源。'}
                   </Text>
                 )}
 
@@ -8362,7 +8844,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                     ) : null}
                     <Text style={[styles.searchEmptyText, { color: activePalette.subtle }]}>
                       {remoteSearching
-                        ? `正在在线检索全部 ${activeStreamChannelSources.length} 个${sourceNoun}中的「${searchQuery.trim()}」…`
+                        ? `正在按速度优先并发检索 ${activeStreamChannelSources.length} 个${sourceNoun}，搜到结果将第一时间显示…`
                         : searchQuery.trim().length > 0
                           ? `全部已启用${sourceNoun}暂未找到「${searchQuery.trim()}」，可换个关键词或点击上方重新检索。`
                           : `暂未加载${sourceNoun}缓存，可直接输入关键词在线全源检索。`}
@@ -8425,22 +8907,22 @@ export default function BookstoreScreen(): React.JSX.Element {
             ) : (
               <>
                 {searchQuery.trim().length > 0 ? (
-                  <Text style={[styles.searchCountHint, { color: activePalette.subtle }]}>
-                    {remoteSearching
-                      ? videoCurrentSearchResults.length > 0
+                  remoteSearching && videoCurrentSearchResults.length === 0 ? null : (
+                    <Text style={[styles.searchCountHint, { color: activePalette.subtle }]}>
+                      {remoteSearching
                         ? `已先展示 ${videoCurrentSearchResults.length} 部缓存命中，正在在线补充检索全库…`
-                        : `正在向「${resolvedActiveVideoSource?.name ?? sourceNoun}」在线检索全库…`
-                      : `找到 ${videoCurrentSearchResults.length} 部匹配${isDramaChannel ? '短剧' : '影片'}${
-                          videoCurrentRemoteMeta &&
-                          videoCurrentRemoteMeta.channel === activeChannel &&
-                          videoCurrentRemoteMeta.sourceId === activeVideoSourceId &&
-                          videoCurrentRemoteMeta.query.trim().toLowerCase() === searchQuery.trim().toLowerCase()
-                            ? videoCurrentRemoteMeta.failed
-                              ? '（在线接口暂未响应，已展示已加载缓存）'
-                              : '（含在线全库结果）'
-                            : ''
-                        }`}
-                  </Text>
+                        : `找到 ${videoCurrentSearchResults.length} 部匹配${isDramaChannel ? '短剧' : '影片'}${
+                            videoCurrentRemoteMeta &&
+                            videoCurrentRemoteMeta.channel === activeChannel &&
+                            videoCurrentRemoteMeta.sourceId === activeVideoSourceId &&
+                            videoCurrentRemoteMeta.query.trim().toLowerCase() === searchQuery.trim().toLowerCase()
+                              ? videoCurrentRemoteMeta.failed
+                                ? '（在线接口暂未响应，已展示已加载缓存）'
+                                : '（含在线全库结果）'
+                              : ''
+                          }`}
+                    </Text>
+                  )
                 ) : null}
                 {videoCurrentSearchResults.length === 0 ? (
                   <View style={styles.searchEmptyBox}>
@@ -8474,30 +8956,63 @@ export default function BookstoreScreen(): React.JSX.Element {
           ) : searchScope === 'all' ? (
             <>
               {searchQuery.trim().length > 0 ? (
-                <Text style={[styles.searchCountHint, { color: activePalette.subtle }]}>
-                  {remoteSearching
-                    ? crossSourceTotalHits > 0
-                      ? `已找到 ${crossSourceTotalHits} ${isComicChannel ? '部' : '本'}，正在继续在线检索其余${isComicChannel ? '漫源' : '书源'}…`
-                      : `正在全源检索 ${activeChannelSources.length} 个已启用${isComicChannel ? '漫源' : '书源'}…`
-                    : `跨 ${crossSourceSearchGroups.length} 个源共找到 ${crossSourceTotalHits} ${isComicChannel ? '部匹配漫画' : '本匹配书目'}${
-                        crossSourceRemoteMeta &&
-                        crossSourceRemoteMeta.channel === activeChannel &&
-                        crossSourceRemoteMeta.query.trim().toLowerCase() === searchQuery.trim().toLowerCase()
-                          ? `（在线全库 ${crossSourceRemoteMeta.remoteSearchedCount} 源${
-                              crossSourceRemoteMeta.localOnlyCount > 0
-                                ? ` · 目录匹配 ${crossSourceRemoteMeta.localOnlyCount} 源`
-                                : ''
-                            }${
-                              crossSourceRemoteMeta.failedCount > 0
-                                ? ` · 未响应 ${crossSourceRemoteMeta.failedCount} 源`
-                                : ''
-                            }）`
-                          : ''
-                      }`}
-                </Text>
+                remoteSearching && crossSourceTotalHits === 0 ? null : (
+                  <View style={styles.searchCountHintRow}>
+                    <Text style={[styles.searchCountHint, { color: activePalette.subtle, flex: 1 }]}>
+                      {remoteSearching
+                        ? `已实时找到 ${crossSourceTotalHits} ${isComicChannel ? '部' : '本'}，其余${isComicChannel ? '漫源' : '书源'}继续补全中…`
+                        : `跨 ${crossSourceSearchGroups.length} 个源共找到 ${crossSourceTotalHits} ${isComicChannel ? '部匹配漫画' : '本匹配书目'}${
+                            crossSourceRemoteMeta &&
+                            crossSourceRemoteMeta.channel === activeChannel &&
+                            crossSourceRemoteMeta.query.trim().toLowerCase() === searchQuery.trim().toLowerCase()
+                              ? `（在线全库 ${crossSourceRemoteMeta.remoteSearchedCount} 源${
+                                  crossSourceRemoteMeta.localOnlyCount > 0
+                                    ? ` · 目录匹配 ${crossSourceRemoteMeta.localOnlyCount} 源`
+                                    : ''
+                                }${
+                                  crossSourceRemoteMeta.failedCount > 0
+                                    ? ` · 未响应 ${crossSourceRemoteMeta.failedCount} 源`
+                                    : ''
+                                }）`
+                              : ''
+                          }`}
+                    </Text>
+                    {!remoteSearching &&
+                    crossSourceRemoteMeta &&
+                    crossSourceRemoteMeta.channel === activeChannel &&
+                    crossSourceRemoteMeta.query.trim().toLowerCase() === searchQuery.trim().toLowerCase() &&
+                    crossSourceRemoteMeta.failedSourceIds &&
+                    crossSourceRemoteMeta.failedSourceIds.length > 0 ? (
+                      <Pressable
+                        testID="store-retry-failed-sources-btn"
+                        onPress={() =>
+                          void handleRemoteSearchSubmit(undefined, {
+                            forceRefresh: true,
+                            onlySourceIds: crossSourceRemoteMeta.failedSourceIds,
+                          })
+                        }
+                        hitSlop={resolveTouchHitSlop(28)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`重试未响应的 ${crossSourceRemoteMeta.failedSourceIds.length} 个${isComicChannel ? '漫源' : '书源'}`}
+                        style={({ pressed }) => [
+                          styles.searchRetryFailedPill,
+                          {
+                            backgroundColor: activePalette.pineSoft,
+                            borderColor: activePalette.pineBorder,
+                          },
+                          pressed && styles.tactilePressed,
+                        ]}
+                      >
+                        <Text style={[styles.searchRetryFailedText, { color: activePalette.pine }]}>
+                          {`重试未响应(${crossSourceRemoteMeta.failedSourceIds.length})`}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                )
               ) : (
                 <Text style={[styles.searchCountHint, { color: activePalette.subtle }]}>
-                  已缓存目录快捷预览（输入关键词将自动在线跨源检索）
+                  已缓存目录快捷预览（输入关键词将按速度优先实时跨源检索）
                 </Text>
               )}
 
@@ -9187,114 +9702,111 @@ export default function BookstoreScreen(): React.JSX.Element {
         ) : null}
       </SheetModal>
 
-      {/* 零下载即时流式在线漫画阅读器 Modal */}
-      <OnlineComicReader
-        visible={onlineComicSession !== null}
-        book={onlineComicSession?.book ?? null}
-        source={
-          onlineComicSession
-            ? (bookSources.find((s) => s.id === onlineComicSession.sourceId) ??
-                null)
-            : null
-        }
-        catalog={
-          onlineComicSession
-            ? (bookSourceCatalogs[onlineComicSession.sourceId]?.catalog ?? null)
-            : null
-        }
-        initialChapterIndex={onlineComicSession?.initialChapterIndex ?? 0}
-        initialChapterId={onlineComicSession?.initialChapterId}
-        initialChapterPreview={onlineComicSession?.initialChapterPreview}
-        initialPageIndex={onlineComicSession?.initialPageIndex ?? 0}
-        followed={
-          onlineComicSession
-            ? Boolean(
-                comicWatchByCompositeKey.get(
-                  `${onlineComicSession.sourceId}::${onlineComicSession.book.id}`
-                )?.followed
-              )
-            : false
-        }
-        onToggleFollow={
-          onlineComicSession
-            ? () =>
-                handleToggleOnlineComicFollow(
-                  onlineComicSession.book,
-                  onlineComicSession.sourceId
-                )
-            : undefined
-        }
-        onSaveProgress={handleSaveOnlineComicProgress}
-        onClose={() => setOnlineComicSession(null)}
-      />
-
-      {/* 短剧专用：抖音/红果风格全屏沉浸竖屏播放器；影视继续使用 16:9 剧院播放器 */}
-      {(() => {
-        const activeModalSourceId = selectedVideoSourceIdModal ?? activeVideoSourceId;
-        const isSelectedVideoDrama = Boolean(
-          selectedVideo &&
-            (dramaChannelSources.some((s) => s.id === activeModalSourceId) ||
-              (!videoChannelSources.some((s) => s.id === activeModalSourceId) && isDramaChannel))
-        );
-        const modalSourceName =
-          allStreamChannelSources.find((s) => s.id === activeModalSourceId)?.name ??
-          resolvedActiveVideoSource?.name;
-        const modalWatchRecord =
-          selectedVideo && activeModalSourceId
-            ? (videoWatchByCompositeKey.get(`${activeModalSourceId}::${selectedVideo.id}`) ?? null)
-            : null;
-        const handleCloseModal = () => {
-          lastSyncedVideoProgressKeyRef.current = '';
-          setVideoWatchHistory(loadVideoWatchHistory());
-          setMediaFavorites(loadMediaFavorites());
-          setSelectedVideo(null);
-          setSelectedVideoSourceIdModal(null);
-        };
-        if (isSelectedVideoDrama) {
-          return (
-            <ShortDramaPlayerSheet
-              visible={selectedVideo !== null}
-              video={selectedVideo}
-              catalog={safeDiscoveryVideoItems}
-              sourceName={modalSourceName}
-              sourceId={activeModalSourceId ?? ''}
-              // 短剧 / AI 漫剧 / 18+ 短剧普遍存在 480p / 1080×608 / 720×394 等非标竖屏码率，
-              // 统一关闭 1280×720 强制拦截，避免精品 18+ / 豆资源 18+ / 黄果 / 量子等源误报不可播。
-              enforceHd={false}
-              watchRecord={modalWatchRecord}
-              onSelectDrama={(nextDrama) =>
-                openVideoDetail(nextDrama as MacCmsVideo, activeModalSourceId)
-              }
-              onClose={handleCloseModal}
-              onSaveWatchProgress={handleSaveVideoWatchProgress}
-              onUpdateSeriesPrefs={handleUpdateVideoSeriesPrefs}
-              onFavoriteChange={() => setMediaFavorites(loadMediaFavorites())}
-            />
-          );
-        }
-        return (
-          <VideoDetailSheet
-            visible={selectedVideo !== null}
-            video={selectedVideo}
-            suggestions={
-              selectedVideo && !selectedVideo.isLive && selectedVideoSourceIdModal === activeVideoSourceId ? (
-                <VideoSuggestions current={selectedVideo} catalog={safeDiscoveryVideoItems} onOpen={openVideoDetail} />
-              ) : null
+      {/* 零下载即时流式在线漫画阅读器 Modal（按需懒加载 chunk，减轻首屏包体） */}
+      {onlineComicSession !== null ? (
+        <React.Suspense fallback={null}>
+          <LazyOnlineComicReader
+            visible
+            book={onlineComicSession.book}
+            source={
+              bookSources.find((s) => s.id === onlineComicSession.sourceId) ??
+              null
             }
-            sourceName={modalSourceName}
-            sourceId={activeModalSourceId ?? ''}
-            // videoQuality 仅作为书城画质分层角标；实际影视/国漫/日漫/直播/18+ 片库普遍包含
-            // 960×720（4:3 动漫）、1280×544（宽银幕裁边）、480p/540p 及未声明分辨率的 m3u8，
-            // 统一关闭 1280×720 硬拦截，改由播放器在多码率流中自动优先选择最高清档位。
-            enforceHd={false}
-            watchRecord={modalWatchRecord}
-            onClose={handleCloseModal}
-            onSaveWatchProgress={handleSaveVideoWatchProgress}
-            onUpdateSeriesPrefs={handleUpdateVideoSeriesPrefs}
-            onFavoriteChange={() => setMediaFavorites(loadMediaFavorites())}
+            catalog={
+              bookSourceCatalogs[onlineComicSession.sourceId]?.catalog ?? null
+            }
+            initialChapterIndex={onlineComicSession.initialChapterIndex ?? 0}
+            initialChapterId={onlineComicSession.initialChapterId}
+            initialChapterPreview={onlineComicSession.initialChapterPreview}
+            initialPageIndex={onlineComicSession.initialPageIndex ?? 0}
+            followed={Boolean(
+              comicWatchByCompositeKey.get(
+                `${onlineComicSession.sourceId}::${onlineComicSession.book.id}`
+              )?.followed
+            )}
+            onToggleFollow={() =>
+              handleToggleOnlineComicFollow(
+                onlineComicSession.book,
+                onlineComicSession.sourceId
+              )
+            }
+            onSaveProgress={handleSaveOnlineComicProgress}
+            onClose={() => setOnlineComicSession(null)}
           />
-        );
-      })()}
+        </React.Suspense>
+      ) : null}
+
+      {/* 短剧专用：抖音/红果风格全屏沉浸竖屏播放器；影视继续使用 16:9 剧院播放器（按需懒加载） */}
+      {selectedVideo !== null
+        ? (() => {
+            const activeModalSourceId = selectedVideoSourceIdModal ?? activeVideoSourceId;
+            const isSelectedVideoDrama = Boolean(
+              dramaChannelSources.some((s) => s.id === activeModalSourceId) ||
+                (!videoChannelSources.some((s) => s.id === activeModalSourceId) && isDramaChannel)
+            );
+            const modalSourceName =
+              allStreamChannelSources.find((s) => s.id === activeModalSourceId)?.name ??
+              resolvedActiveVideoSource?.name;
+            const modalWatchRecord = activeModalSourceId
+              ? (videoWatchByCompositeKey.get(`${activeModalSourceId}::${selectedVideo.id}`) ?? null)
+              : null;
+            const handleCloseModal = () => {
+              lastSyncedVideoProgressKeyRef.current = '';
+              setVideoWatchHistory(loadVideoWatchHistory());
+              setMediaFavorites(loadMediaFavorites());
+              setSelectedVideo(null);
+              setSelectedVideoSourceIdModal(null);
+            };
+            if (isSelectedVideoDrama) {
+              return (
+                <React.Suspense fallback={null}>
+                  <LazyShortDramaPlayerSheet
+                    visible
+                    video={selectedVideo}
+                    catalog={safeDiscoveryVideoItems}
+                    sourceName={modalSourceName}
+                    sourceId={activeModalSourceId ?? ''}
+                    // 短剧 / AI 漫剧 / 18+ 短剧普遍存在 480p / 1080×608 / 720×394 等非标竖屏码率，
+                    // 统一关闭 1280×720 强制拦截，避免精品 18+ / 豆资源 18+ / 黄果 / 量子等源误报不可播。
+                    enforceHd={false}
+                    watchRecord={modalWatchRecord}
+                    onSelectDrama={(nextDrama) =>
+                      openVideoDetail(nextDrama as MacCmsVideo, activeModalSourceId)
+                    }
+                    onClose={handleCloseModal}
+                    onSaveWatchProgress={handleSaveVideoWatchProgress}
+                    onUpdateSeriesPrefs={handleUpdateVideoSeriesPrefs}
+                    onFavoriteChange={() => setMediaFavorites(loadMediaFavorites())}
+                  />
+                </React.Suspense>
+              );
+            }
+            return (
+              <React.Suspense fallback={null}>
+                <LazyVideoDetailSheet
+                  visible
+                  video={selectedVideo}
+                  suggestions={
+                    !selectedVideo.isLive && selectedVideoSourceIdModal === activeVideoSourceId ? (
+                      <VideoSuggestions current={selectedVideo} catalog={safeDiscoveryVideoItems} onOpen={openVideoDetail} />
+                    ) : null
+                  }
+                  sourceName={modalSourceName}
+                  sourceId={activeModalSourceId ?? ''}
+                  // videoQuality 仅作为书城画质分层角标；实际影视/国漫/日漫/直播/18+ 片库普遍包含
+                  // 960×720（4:3 动漫）、1280×544（宽银幕裁边）、480p/540p 及未声明分辨率的 m3u8，
+                  // 统一关闭 1280×720 硬拦截，改由播放器在多码率流中自动优先选择最高清档位。
+                  enforceHd={false}
+                  watchRecord={modalWatchRecord}
+                  onClose={handleCloseModal}
+                  onSaveWatchProgress={handleSaveVideoWatchProgress}
+                  onUpdateSeriesPrefs={handleUpdateVideoSeriesPrefs}
+                  onFavoriteChange={() => setMediaFavorites(loadMediaFavorites())}
+                />
+              </React.Suspense>
+            );
+          })()
+        : null}
 
       <StoreHistorySheet
         visible={historySheetVisible}
@@ -9650,6 +10162,8 @@ const styles = StyleSheet.create({
     color: INK_GREEN,
   },
   remoteSearchBar: {
+    position: 'relative',
+    overflow: 'hidden',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -9661,11 +10175,34 @@ const styles = StyleSheet.create({
     borderWidth: 0.75,
     borderColor: 'rgba(25,94,71,0.18)',
   },
+  remoteSearchProgressFill: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+  },
   remoteSearchBarText: {
     fontSize: 12.5,
     fontWeight: '600',
     color: INK_GREEN,
     flexShrink: 1,
+  },
+  searchCountHintRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  searchRetryFailedPill: {
+    borderRadius: 999,
+    borderWidth: 0.75,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    flexShrink: 0,
+  },
+  searchRetryFailedText: {
+    fontSize: 11.5,
+    fontWeight: '700',
   },
   searchCircleBtn: {
     width: 40,

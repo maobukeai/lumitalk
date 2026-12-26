@@ -39,9 +39,12 @@ import { RootOverlayPortal } from '../RootOverlayPortal';
 import { useReduceMotion } from '../ScreenShell';
 import { resolveTouchHitSlop } from '../../theme/tokens';
 import {
+  computeSoftwareDimmerOpacity,
   getPlayerWindowBrightness,
+  hasNativeWindowBrightnessSupport,
   resetPlayerWindowBrightness,
   setPlayerWindowBrightness,
+  shouldApplySoftwareBrightnessDimmer,
 } from '../../platform/windowBrightness';
 import {
   computeTouchDistance,
@@ -589,7 +592,11 @@ function ShortDramaSession({
   const [transientSpeedRate, setTransientSpeedRate] = useState<number | null>(null);
   const transientSpeedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [screenBrightness, setScreenBrightness] = useState(1);
-  const [usingNativeBrightness, setUsingNativeBrightness] = useState(false);
+  const [usingNativeBrightness, setUsingNativeBrightness] = useState(() =>
+    hasNativeWindowBrightnessSupport()
+  );
+  const [brightnessUserAdjusted, setBrightnessUserAdjusted] = useState(false);
+  const brightnessUserAdjustedRef = useRef(false);
   const [autoPipOnBackground, setAutoPipOnBackground] = useState(false);
   const [landscapeGestureHud, setLandscapeGestureHud] = useState<LandscapeGestureHud | null>(null);
   const [landscapeSkipBadge, setLandscapeSkipBadge] = useState<LandscapeSkipBadge | null>(null);
@@ -624,12 +631,17 @@ function ShortDramaSession({
   useEffect(() => {
     let active = true;
     void getPlayerWindowBrightness().then((val) => {
-      if (active) setScreenBrightness(val);
+      if (active && !brightnessUserAdjustedRef.current) {
+        screenBrightnessRef.current = val;
+        setScreenBrightness(val);
+      }
     });
     return () => {
       active = false;
       if (wheelHudTimerRef.current) clearTimeout(wheelHudTimerRef.current);
-      void resetPlayerWindowBrightness();
+      if (brightnessUserAdjustedRef.current) {
+        void resetPlayerWindowBrightness();
+      }
     };
   }, []);
 
@@ -840,8 +852,10 @@ function ShortDramaSession({
               resolvedUrl = await resolveHuangguoPlaybackUrl(rawUrl, { signal: controller.signal });
             }
             if (cancelled || controller.signal.aborted) break;
-            const targetPrefetchUrl = resolveWebPrefetchUrl(resolvedUrl, currentViaProxy);
-            prefetchNextEpisodeManifest(targetPrefetchUrl, { signal: controller.signal });
+            if (Platform.OS === 'web') {
+              const targetPrefetchUrl = resolveWebPrefetchUrl(resolvedUrl, currentViaProxy);
+              prefetchNextEpisodeManifest(targetPrefetchUrl, { signal: controller.signal });
+            }
           } catch {
             // 后台预热失败静默跳过，不影响当前集播放，用户真正切到该集时会正常重试
           }
@@ -1396,6 +1410,10 @@ function ShortDramaSession({
                 min: 0.08,
                 max: 1,
               });
+              if (!brightnessUserAdjustedRef.current) {
+                brightnessUserAdjustedRef.current = true;
+                setBrightnessUserAdjusted(true);
+              }
               screenBrightnessRef.current = nextBrightness;
               setScreenBrightness(nextBrightness);
               if (Platform.OS !== 'web') {
@@ -2032,8 +2050,8 @@ function ShortDramaSession({
         >
           {/* 1. 全屏竖屏视频层（包在 FrostedBlurTarget 内以支持 Android 硬件实时冰玻模糊） */}
           <FrostedBlurTarget targetRef={dramaBlurTargetRef} style={StyleSheet.absoluteFill}>
-          {/* 沉浸氛围海报底光：避免非 9:16 画面上下留下死黑边框 */}
-          {video.posterUrl ? (
+          {/* 沉浸氛围海报底光：首帧渲染就绪后立即卸载，避免 60fps 播放期全屏 blurRadius GPU 过绘 */}
+          {video.posterUrl && !currentEpisodeReady ? (
             <Image
               source={{ uri: video.posterUrl }}
               resizeMode="cover"
@@ -2112,8 +2130,13 @@ function ShortDramaSession({
               </View>
             )}
           </Animated.View>
-          {/* 横屏左半屏上下滑动调节的柔和画面亮度滤镜（原生窗口亮度生效时自动隐去零开销） */}
-          {(Platform.OS === 'web' || !usingNativeBrightness) && screenBrightness < 0.99 ? (
+          {/* 横屏左半屏上下滑动调节的柔和画面亮度滤镜（未手动调光或原生窗口亮度生效时零开销，严格跟随手机系统/自动亮度） */}
+          {shouldApplySoftwareBrightnessDimmer({
+            isWeb: Platform.OS === 'web',
+            usingNativeBrightness,
+            userAdjustedBrightness: brightnessUserAdjusted,
+            brightness: screenBrightness,
+          }) ? (
             <View
               pointerEvents="none"
               testID="drama-brightness-veil"
@@ -2121,7 +2144,7 @@ function ShortDramaSession({
                 StyleSheet.absoluteFill,
                 {
                   backgroundColor: '#000000',
-                  opacity: Math.max(0, Math.min(0.68, (1 - screenBrightness) * 0.72)),
+                  opacity: computeSoftwareDimmerOpacity(screenBrightness),
                 },
               ]}
             />

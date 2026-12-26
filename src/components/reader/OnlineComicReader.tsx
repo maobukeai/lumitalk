@@ -29,7 +29,7 @@ import {
   DesktopFloatingTitlebar,
   DesktopWindowButtons,
 } from '../DesktopWindowControls';
-import { decodeManwaImage } from '../../infrastructure/bookSource/manwaImageDecoder';
+import { decodeManwaImageAsync } from '../../infrastructure/bookSource/manwaImageDecoder';
 import {
   detectComicPreviewProtocol,
   fetchComicChapterPreviewList,
@@ -94,6 +94,29 @@ const ONLINE_COMIC_CSS_ID = 'lumitalk-online-comic-frosted-css';
 const VISIBLE_IMAGE_TIMEOUT_MS = 15_000;
 const NATIVE_STRIP_PAGES_BEFORE = 1;
 const NATIVE_STRIP_PAGES_AFTER = 3;
+/** Web 条漫视窗虚拟化边界：长章节仅挂载当前页前后窗口内的 <img>，防止百页长漫解码 ~1.4GB 位图卡顿/OOM */
+const WEB_STRIP_PAGES_BEFORE = 6;
+const WEB_STRIP_PAGES_AFTER = 10;
+const MANWA_DECRYPT_CACHE_LIMIT = 12;
+const manwaDecodedUriCache = new Map<string, string>();
+
+function rememberManwaDecodedUri(key: string, uri: string): void {
+  const existing = manwaDecodedUriCache.get(key);
+  if (existing && existing !== uri && existing.startsWith('blob:')) {
+    try { URL.revokeObjectURL(existing); } catch {}
+  }
+  manwaDecodedUriCache.delete(key);
+  manwaDecodedUriCache.set(key, uri);
+  while (manwaDecodedUriCache.size > MANWA_DECRYPT_CACHE_LIMIT) {
+    const oldestKey = manwaDecodedUriCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldestUri = manwaDecodedUriCache.get(oldestKey);
+    manwaDecodedUriCache.delete(oldestKey);
+    if (oldestUri && oldestUri.startsWith('blob:')) {
+      try { URL.revokeObjectURL(oldestUri); } catch {}
+    }
+  }
+}
 let nativeDataSaverPreference: boolean | undefined;
 
 interface OnlineComicPrefs {
@@ -1003,6 +1026,7 @@ interface ComicStreamPageImageProps {
   viewportHeight: number;
   containerWidth: number;
   current: boolean;
+  shouldDecrypt?: boolean;
   onImageMeasured?: (pageIndex: number, aspectRatio: number) => void;
   onRetry: () => void;
   onCanvasTap?: () => void;
@@ -1016,6 +1040,7 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
   viewportHeight,
   containerWidth,
   current,
+  shouldDecrypt,
   onImageMeasured,
   onRetry,
   onCanvasTap,
@@ -1043,9 +1068,17 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
       setDecodedImageUri('');
       return;
     }
-    if (!current || !activeRawSrc) return;
+    const activeDecrypt = shouldDecrypt ?? current;
+    if (!activeDecrypt || !activeRawSrc) return;
+    const cacheKey = `${Platform.OS}:${activeRawSrc}`;
+    const cachedUri = manwaDecodedUriCache.get(cacheKey);
+    if (cachedUri) {
+      manwaDecodedUriCache.delete(cacheKey);
+      manwaDecodedUriCache.set(cacheKey, cachedUri);
+      setDecodedImageUri(cachedUri);
+      return;
+    }
     const controller = new AbortController();
-    let objectUrl: string | undefined;
     const requestUrl = Platform.OS === 'web'
       ? resolveComicImageUrlForWeb(activeRawSrc, { forceProxy: true })
       : activeRawSrc;
@@ -1063,27 +1096,31 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
       signal: controller.signal,
     }).then(async (response) => {
       if (!response.ok) throw new Error(`图片请求失败（HTTP ${response.status}）。`);
-      const decoded = decodeManwaImage(new Uint8Array(await response.arrayBuffer()));
+      const decoded = await decodeManwaImageAsync(new Uint8Array(await response.arrayBuffer()), {
+        includeBase64: Platform.OS !== 'web',
+      });
       if (Platform.OS === 'web') {
         const buffer = decoded.bytes.buffer.slice(
           decoded.bytes.byteOffset,
           decoded.bytes.byteOffset + decoded.bytes.byteLength
         ) as ArrayBuffer;
-        objectUrl = URL.createObjectURL(new Blob([buffer], { type: decoded.mimeType }));
+        const objectUrl = URL.createObjectURL(new Blob([buffer], { type: decoded.mimeType }));
+        rememberManwaDecodedUri(cacheKey, objectUrl);
         return objectUrl;
       }
-      return `data:${decoded.mimeType};base64,${decoded.base64}`;
+      const dataUri = `data:${decoded.mimeType};base64,${decoded.base64}`;
+      rememberManwaDecodedUri(cacheKey, dataUri);
+      return dataUri;
     }).then((uri) => {
-      setDecodedImageUri(uri);
+      if (!controller.signal.aborted) setDecodedImageUri(uri);
     }).catch(() => {
       if (!controller.signal.aborted) setStatus('error');
     }).finally(() => clearTimeout(deadline));
     return () => {
       clearTimeout(deadline);
       controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [activeRawSrc, current, page.contentTransform]);
+  }, [activeRawSrc, current, shouldDecrypt, page.contentTransform]);
 
   const resolvedUri = useMemo(() => {
     if (!activeRawSrc) return '';
@@ -2580,32 +2617,42 @@ function OnlineComicSession({
                         }}
                         style={styles.webtoonPageWrap}
                       >
-                        {Platform.OS === 'web' ||
-                        (idx >= currentPageIndex - NATIVE_STRIP_PAGES_BEFORE &&
-                          idx <= currentPageIndex + NATIVE_STRIP_PAGES_AFTER) ? (
-                          <ComicStreamPageImage
-                            page={page}
-                            pageNumber={idx + 1}
-                            variant="webtoon"
-                            theme={theme}
-                            viewportHeight={height}
-                            containerWidth={webtoonContainerWidth || webtoonEffectiveWidth}
-                            current={idx === currentPageIndex}
-                            onImageMeasured={handlePageMeasured}
-                            onRetry={retryActivePages}
-                            onCanvasTap={handleCanvasTap}
-                          />
-                        ) : (
-                          <View
-                            style={{
-                              height: stripPageHeight(
-                                webtoonContainerWidth || webtoonEffectiveWidth,
-                                height,
-                                stripPageRatio(page)
-                              ),
-                            }}
-                          />
-                        )}
+                        {(() => {
+                          const before = Platform.OS === 'web' ? WEB_STRIP_PAGES_BEFORE : NATIVE_STRIP_PAGES_BEFORE;
+                          const after = Platform.OS === 'web' ? WEB_STRIP_PAGES_AFTER : NATIVE_STRIP_PAGES_AFTER;
+                          const inWindow =
+                            idx >= currentPageIndex - before && idx <= currentPageIndex + after;
+                          if (!inWindow) {
+                            return (
+                              <View
+                                style={{
+                                  height: stripPageHeight(
+                                    webtoonContainerWidth || webtoonEffectiveWidth,
+                                    height,
+                                    stripPageRatio(page)
+                                  ),
+                                }}
+                              />
+                            );
+                          }
+                          return (
+                            <ComicStreamPageImage
+                              page={page}
+                              pageNumber={idx + 1}
+                              variant="webtoon"
+                              theme={theme}
+                              viewportHeight={height}
+                              containerWidth={webtoonContainerWidth || webtoonEffectiveWidth}
+                              current={idx === currentPageIndex}
+                              shouldDecrypt={
+                                idx >= currentPageIndex - 1 && idx <= currentPageIndex + 3
+                              }
+                              onImageMeasured={handlePageMeasured}
+                              onRetry={retryActivePages}
+                              onCanvasTap={handleCanvasTap}
+                            />
+                          );
+                        })()}
                       </View>
                     ))}
                     {renderChapterEndBar()}

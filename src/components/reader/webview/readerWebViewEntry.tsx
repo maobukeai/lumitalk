@@ -166,6 +166,10 @@ type HostMessage =
       dyn: DynamicPropsPayload;
     }
   | {
+      type: 'patchDyn';
+      patch: Partial<DynamicPropsPayload>;
+    }
+  | {
       type: 'resolvePromise';
       requestId: number;
       result: unknown;
@@ -277,6 +281,16 @@ function applyHostMessage(raw: HostMessage): void {
   if (raw.type === 'syncProps') {
     if (raw.dyn.hostThemeMode) setWebViewHostThemeMode(raw.dyn.hostThemeMode);
     latestState = { bookData: latestState.bookData, dyn: raw.dyn };
+    stateSetter?.(latestState);
+    return;
+  }
+
+  if (raw.type === 'patchDyn' && latestState.dyn) {
+    if (raw.patch.hostThemeMode) setWebViewHostThemeMode(raw.patch.hostThemeMode);
+    latestState = {
+      bookData: latestState.bookData,
+      dyn: { ...latestState.dyn, ...raw.patch },
+    };
     stateSetter?.(latestState);
   }
 }

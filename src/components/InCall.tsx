@@ -1,5 +1,6 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { callOutput } from '../infrastructure/voice/callOutput';
+import { liveMeter } from '../infrastructure/voice/liveMeter';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { ChevronIcon, KeyboardIcon, MicIcon, MicOffIcon, PhoneOffIcon } from './Icons';
 import { useResponsiveLayout } from './ScreenShell';
@@ -16,6 +17,9 @@ interface InCallHeaderProps {
   muted: boolean;
   hasError: boolean;
   level: number;
+  liveMeterActive?: boolean;
+  meterMuted?: boolean;
+  onPlayingChange?: (playing: boolean) => void;
   reduced: boolean;
   compact: boolean;
   state: VoiceOrbState;
@@ -25,6 +29,44 @@ interface InCallHeaderProps {
 export function InCallHeader(p: InCallHeaderProps) {
   const { height, isWide } = useResponsiveLayout();
   const { palette, isDark } = useAppTheme();
+  const [meteredLevel, setMeteredLevel] = useState(0);
+  const onPlayingChangeRef = useRef(p.onPlayingChange);
+  onPlayingChangeRef.current = p.onPlayingChange;
+  const lastPlayingRef = useRef<boolean | null>(null);
+
+  // 将 90ms 高频音频电平轮询下沉至叶节点组件，避免每秒 11 次重渲染整个 SpeakScreen
+  useEffect(() => {
+    if (!p.liveMeterActive) {
+      setMeteredLevel(0);
+      if (lastPlayingRef.current !== false) {
+        lastPlayingRef.current = false;
+        onPlayingChangeRef.current?.(false);
+      }
+      return;
+    }
+    const tick = () => {
+      const sample = liveMeter.read();
+      if (lastPlayingRef.current !== sample.playing) {
+        lastPlayingRef.current = sample.playing;
+        onPlayingChangeRef.current?.(sample.playing);
+      }
+      const next = p.reduced
+        ? 0
+        : Math.round(
+            (sample.playing ? sample.speaker : p.meterMuted ? 0 : sample.mic) * 20
+          ) / 20;
+      setMeteredLevel(next);
+    };
+    tick();
+    const timer = setInterval(tick, p.reduced ? 300 : 90);
+    return () => clearInterval(timer);
+  }, [p.liveMeterActive, p.meterMuted, p.reduced]);
+
+  const effectiveLevel = p.hasError
+    ? 0
+    : p.liveMeterActive
+      ? meteredLevel
+      : p.level;
   const small = height < 740 || p.compact;
   const panorama = isWide && !p.compact && height >= 560;
   const diameter = panorama ? Math.min(204, Math.round(height * 0.244)) :
@@ -39,7 +81,7 @@ export function InCallHeader(p: InCallHeaderProps) {
   return (
     <View style={[s.header, small && !panorama && s.small, panorama && s.large]}>
       <View style={s.voice}>
-        <VoiceOrb orbStyle={p.orbStyle} state={p.state} diameter={diameter} audioLevel={p.level}
+        <VoiceOrb orbStyle={p.orbStyle} state={p.state} diameter={diameter} audioLevel={effectiveLevel}
           reduceMotion={p.reduced} statusLabel="" />
       </View>
       <View style={[s.summary, small && !panorama && { flex: 1, alignItems: 'flex-start' }]}>

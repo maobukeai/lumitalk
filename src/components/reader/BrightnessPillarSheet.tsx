@@ -156,7 +156,7 @@ function VerticalLightPillar({
   const rubberY = useRef(new Animated.Value(0)).current;
   const valPop = useRef(new Animated.Value(1)).current;
 
-  // 预设切换或外部变更时，液面弹性滑移到目标高度；手势拖拽时直接 1:1 跟手零延迟
+  // 预设切换或外部变更时，液面弹性滑移到目标高度（GPU transform translateY，零 layout 重算）；手势拖拽时直接 1:1 跟手零延迟
   useEffect(() => {
     const nextPct = computePillarFillPercent(value, min, max);
     if (draggingRef.current || reduceMotion) {
@@ -166,7 +166,7 @@ function VerticalLightPillar({
         toValue: nextPct,
         tension: 185,
         friction: 21,
-        useNativeDriver: false,
+        useNativeDriver: !isWeb,
       }).start();
     }
     // 当点击预设发生明显跳变时，顶部数值轻微弹跳反馈
@@ -301,9 +301,9 @@ function VerticalLightPillar({
     if (h > 0) heightRef.current = h;
   }, []);
 
-  const fillHeightStyle = fillPctAnim.interpolate({
+  const fillTranslateY = fillPctAnim.interpolate({
     inputRange: [0, 100],
-    outputRange: [0, PILLAR_HEIGHT],
+    outputRange: [PILLAR_HEIGHT, 0],
   });
   const enterTranslateY = enterAnim.interpolate({
     inputRange: [0, 1],
@@ -424,9 +424,10 @@ function VerticalLightPillar({
           style={[
             styles.pillarFill,
             {
-              height: fillHeightStyle,
+              height: PILLAR_HEIGHT,
               backgroundColor: isWeb ? 'transparent' : fillNativeBg,
               opacity: hasFill ? 1 : 0,
+              transform: [{ translateY: fillTranslateY }],
             },
             isWeb ? ({ backgroundImage: fillGradientWeb } as object) : null,
           ]}

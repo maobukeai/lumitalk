@@ -1121,7 +1121,6 @@ export default function SpeakScreen(): React.JSX.Element {
   const [askBookQuestionMode, setAskBookQuestionMode] = useState(false);
   const [pendingClipNoteInput, setPendingClipNoteInput] = useState('');
   const [isTapRecordingMode, setIsTapRecordingMode] = useState(false);
-  const [liveAudioLevel, setLiveAudioLevel] = useState(0);
   const [hasQueuedAudio, setHasQueuedAudio] = useState(false);
   const [passageExpanded, setPassageExpanded] = useState(false);
   const [hasUnreadReply, setHasUnreadReply] = useState(false);
@@ -2095,23 +2094,13 @@ export default function SpeakScreen(): React.JSX.Element {
     voiceStatus === 'speaking' || isPlayingCoachReplyAudio || (isGeminiLiveSession && hasQueuedAudio)
   );
 
+  // 90ms 实时音量电平已下沉至 InCallHeader 内部，仅在通话退出/出错时清空播放态
+  const liveMeterActive = isGeminiLiveSession && !hasVoiceError && !isReviewedState;
   useEffect(() => {
-    if (!isGeminiLiveSession || hasVoiceError || isReviewedState) {
-      setLiveAudioLevel(0);
+    if (!liveMeterActive) {
       setHasQueuedAudio(false);
-      return;
     }
-    const tick = () => {
-      const level = liveMeter.read();
-      setHasQueuedAudio(level.playing);
-      setLiveAudioLevel(reduceMotion ? 0 : Math.round(
-        (level.playing ? level.speaker : voiceMuted || voiceCapturePaused ? 0 : level.mic) * 20
-      ) / 20);
-    };
-    tick();
-    const timer = setInterval(tick, reduceMotion ? 300 : 90);
-    return () => clearInterval(timer);
-  }, [isGeminiLiveSession, hasVoiceError, isReviewedState, voiceMuted, voiceCapturePaused, reduceMotion]);
+  }, [liveMeterActive]);
 
   const orbState: VoiceOrbState = voiceCapturePaused
     ? 'paused'
@@ -2134,8 +2123,6 @@ export default function SpeakScreen(): React.JSX.Element {
                     : isGeminiLiveSession
                       ? 'listening'
                       : 'idle';
-
-  const orbLevel = voiceCapturePaused || hasVoiceError ? 0 : liveAudioLevel;
 
   // ---- Start Context Helpers ----
   const getLoadedKnowledgeIdsForStart = (): string[] => {
@@ -5613,7 +5600,9 @@ export default function SpeakScreen(): React.JSX.Element {
   const liveHeader = (
     <InCallHeader orbStyle={voiceOrbStyle} state={orbState} time={formatTimer(voiceDurationSec)}
       title={[activeBook?.title, activeChapterTitle].filter(Boolean).join(' · ') || currentTopicLabel}
-      level={orbLevel} muted={voiceMuted || voiceCapturePaused || !voiceMicActive}
+      level={0} liveMeterActive={liveMeterActive} meterMuted={voiceMuted || voiceCapturePaused}
+      onPlayingChange={setHasQueuedAudio}
+      muted={voiceMuted || voiceCapturePaused || !voiceMicActive}
       hasError={hasVoiceError} compact={showKeyboardInput || Boolean(isWide && script)} reduced={restMotion}
       onSource={() => setGroundingSheetOpen(true)} />
   );

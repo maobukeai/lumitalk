@@ -182,8 +182,10 @@ export function PracticeStudioView({
   const dotPulse = useRef(new Animated.Value(1)).current;
   const shuffleSpin = useRef(new Animated.Value(0)).current;
   const progressBarAnim = useRef(
-    new Animated.Value(reduceMotion ? scenarioSummary.percent : 0)
+    new Animated.Value(reduceMotion ? scenarioSummary.percent / 100 : 0)
   ).current;
+  const progressTrackWRef = useRef(260);
+  const [progressTrackW, setProgressTrackW] = useState(260);
 
   const measureWebTab = useCallback((key: PracticeStudioSubTab) => {
     if (Platform.OS !== 'web') return;
@@ -246,8 +248,8 @@ export function PracticeStudioView({
     if (!activeTabRect || activeTabRect.width <= 0) return undefined;
     if (!thumbInitializedRef.current) {
       thumbInitializedRef.current = true;
-      thumbX.setValue(activeTabRect.x);
-      thumbW.setValue(activeTabRect.width);
+      thumbX.setValue(activeTabRect.x + activeTabRect.width / 2);
+      thumbW.setValue(Math.max(0.1, activeTabRect.width / 100));
       if (Platform.OS === 'web') {
         const raf = requestAnimationFrame(() => setThumbAnimate(true));
         return () => cancelAnimationFrame(raf);
@@ -256,22 +258,22 @@ export function PracticeStudioView({
     }
     if (Platform.OS === 'web') return undefined;
     if (reduceMotion) {
-      thumbX.setValue(activeTabRect.x);
-      thumbW.setValue(activeTabRect.width);
+      thumbX.setValue(activeTabRect.x + activeTabRect.width / 2);
+      thumbW.setValue(Math.max(0.1, activeTabRect.width / 100));
       return undefined;
     }
     const anim = Animated.parallel([
       Animated.spring(thumbX, {
-        toValue: activeTabRect.x,
+        toValue: activeTabRect.x + activeTabRect.width / 2,
         tension: 240,
         friction: 22,
-        useNativeDriver: false,
+        useNativeDriver: true,
       }),
       Animated.spring(thumbW, {
-        toValue: activeTabRect.width,
+        toValue: Math.max(0.1, activeTabRect.width / 100),
         tension: 240,
         friction: 22,
-        useNativeDriver: false,
+        useNativeDriver: true,
       }),
     ]);
     anim.start();
@@ -325,16 +327,17 @@ export function PracticeStudioView({
 
   useEffect(() => {
     if (subTab !== 'scenarios') return undefined;
+    const targetRatio = Math.max(0, Math.min(1, scenarioSummary.percent / 100));
     if (reduceMotion) {
-      progressBarAnim.setValue(scenarioSummary.percent);
+      progressBarAnim.setValue(targetRatio);
       return undefined;
     }
     progressBarAnim.setValue(0);
     const anim = Animated.timing(progressBarAnim, {
-      toValue: scenarioSummary.percent,
+      toValue: targetRatio,
       duration: 560,
       easing: Easing.out(Easing.cubic),
-      useNativeDriver: false,
+      useNativeDriver: Platform.OS !== 'web',
     });
     anim.start();
     return () => anim.stop();
@@ -344,9 +347,9 @@ export function PracticeStudioView({
     inputRange: [0, 1],
     outputRange: ['0deg', '360deg'],
   });
-  const progressBarWidth = progressBarAnim.interpolate({
-    inputRange: [0, 100],
-    outputRange: ['0%', '100%'],
+  const progressBarTranslateX = progressBarAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-progressTrackW / 2, 0],
   });
 
   // 冰透玻璃材质样式
@@ -511,9 +514,12 @@ export function PracticeStudioView({
                 style={[
                   styles.subTabIndicator,
                   {
-                    width: thumbW,
+                    width: 100,
                     backgroundColor: pine,
-                    transform: [{ translateX: thumbX }],
+                    transform: [
+                      { translateX: Animated.subtract(thumbX, 50) },
+                      { scaleX: thumbW },
+                    ],
                   },
                 ]}
               />
@@ -851,6 +857,13 @@ export function PracticeStudioView({
               </Text>
             </View>
             <View
+              onLayout={(e) => {
+                const w = e.nativeEvent.layout.width;
+                if (w > 0 && Math.abs(w - progressTrackWRef.current) > 1) {
+                  progressTrackWRef.current = w;
+                  setProgressTrackW(w);
+                }
+              }}
               style={[
                 styles.progressTrack,
                 {
@@ -865,7 +878,11 @@ export function PracticeStudioView({
                   styles.progressFill,
                   {
                     backgroundColor: pine,
-                    width: progressBarWidth,
+                    width: '100%',
+                    transform: [
+                      { translateX: progressBarTranslateX },
+                      { scaleX: progressBarAnim },
+                    ],
                   },
                 ]}
               />

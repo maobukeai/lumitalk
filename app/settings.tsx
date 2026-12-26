@@ -1,4 +1,14 @@
 import { summarizeValidatedBackup } from '../src/application/settingsUseCases';
+import {
+  getPersistedAddedSourceProbe,
+  hasPersistedChannelSpeedSort,
+  type SourceProbeResult,
+} from '../src/application/sourceRecommendationEngine';
+import {
+  resolveSourceLatencyBadge,
+  shouldAutoSortSourcesBySpeed,
+  sortSwitchableSources,
+} from '../src/components/store/sourceSwitcherLogic';
 import { checkOpenAIRealtimeConnection } from '../src/infrastructure/voice/openaiRealtimeTransport';
 import { getCuratedVideoQuality, getVideoSourceAccess, hasPlayableVideoItems } from '../src/application/videoSourceAccess';
 import { fetchVideoSourceCatalog } from '../src/infrastructure/video/m3uPlaylistClient';
@@ -40,7 +50,7 @@ import { getAppRuntime, resolveEnvDefaultBookSource } from '../src/bootstrap';
 import { credentialStorageNotice } from '../src/platform/credentialStorage';
 import { isGoogleVoiceEndpoint } from '../src/infrastructure/voice/googleNarration';
 import { openAIAndroidCheckEnabled } from '../src/platform/openAIAndroidCheckEnabled';
-import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import type { ExportBackupResult } from '../src/application';
 import {
   BackIcon,
@@ -688,6 +698,13 @@ export default function SettingsScreen(): React.JSX.Element {
   const [setup, setSetup] = useState(false);
   const [openAISetup, setOpenAISetup] = useState(false);
   const [orbStyleOpen, setOrbStyleOpen] = useState(false);
+  const [screenFocused, setScreenFocused] = useState(true);
+  useFocusEffect(
+    React.useCallback(() => {
+      setScreenFocused(true);
+      return () => setScreenFocused(false);
+    }, [])
+  );
   const [advanced, setAdvanced] = useState(false);
   const [confirmVoice, setConfirmVoice] = useState(false);
   const [confirmText, setConfirmText] = useState(false);
@@ -3074,7 +3091,7 @@ export default function SettingsScreen(): React.JSX.Element {
                 state={configured ? 'listening' : 'idle'}
                 diameter={50}
                 orbStyle={voiceOrbStyle}
-                reduceMotion={reduceMotion}
+                reduceMotion={reduceMotion || !screenFocused || orbStyleOpen}
                 statusLabel=""
               />
             </Animated.View>
@@ -4013,6 +4030,21 @@ export default function SettingsScreen(): React.JSX.Element {
       (s) => resolveSourceMediaKind(s) === sourceMediaTab
     );
     const tabPresets = getCuratedPresetsByMediaKind(sourceMediaTab);
+    const tabPresetsByUrl = new Map(
+      tabPresets.map((preset) => [getSourceCatalogKey(preset), preset])
+    );
+    const tabProbesById: Record<string, SourceProbeResult> = {};
+    for (const src of configuredInTab) {
+      const hit = getPersistedAddedSourceProbe(
+        src,
+        tabPresetsByUrl.get(getSourceCatalogKey(src))
+      );
+      if (hit) tabProbesById[src.id] = hit;
+    }
+    const tabSpeedSorted = shouldAutoSortSourcesBySpeed(
+      tabProbesById,
+      hasPersistedChannelSpeedSort(sourceMediaTab)
+    );
     const premiumBookKeys = new Set(
       tabPresets
         .filter((preset) => preset.bookQuality === 'premium')
@@ -4043,9 +4075,12 @@ export default function SettingsScreen(): React.JSX.Element {
       (isStreamTab
         ? configuredInTab.find((s) => getVideoSourceAccess(s).canBrowse) ?? configuredInTab[0] ?? null
         : configuredInTab.find((s) => !isUnavailableCuratedSource(s)) ?? configuredInTab[0] ?? null);
-    const secondarySources = heroSource
+    const rawSecondarySources = heroSource
       ? configuredInTab.filter((s) => s.id !== heroSource.id)
       : [];
+    const secondarySources = tabSpeedSorted
+      ? sortSwitchableSources(rawSecondarySources, null, tabProbesById, true)
+      : rawSecondarySources;
 
     const buildSourceMetaLine = (source: BookSourceSummary) => {
       const host = formatSourceHostLabel(source.catalogUrl);
@@ -4294,6 +4329,39 @@ export default function SettingsScreen(): React.JSX.Element {
                             </Text>
                           </View>
                         ) : null}
+                        {(() => {
+                          const badge = resolveSourceLatencyBadge(tabProbesById[heroSource.id], false);
+                          if (!badge) return null;
+                          return (
+                            <View
+                              style={[
+                                badge.tone === 'offline'
+                                  ? styles.neutralTinyTag
+                                  : badge.tone === 'slow'
+                                    ? styles.amberTinyTag
+                                    : styles.sourceMicroPill,
+                                badge.tone !== 'offline' && badge.tone !== 'slow'
+                                  ? { backgroundColor: mediaSoft }
+                                  : null,
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  badge.tone === 'offline'
+                                    ? styles.neutralTinyTagText
+                                    : badge.tone === 'slow'
+                                      ? styles.amberTinyTagText
+                                      : styles.sourceMicroPillText,
+                                  badge.tone !== 'offline' && badge.tone !== 'slow'
+                                    ? { color: mediaAccent }
+                                    : null,
+                                ]}
+                              >
+                                {badge.label}
+                              </Text>
+                            </View>
+                          );
+                        })()}
                         {heroPremium ? <PremiumSourceBadge /> : null}
                         {heroRetired ? (
                           <View style={styles.neutralTinyTag}>
@@ -4553,7 +4621,11 @@ export default function SettingsScreen(): React.JSX.Element {
                     : `备用${visual.shortLabel}源（${secondarySources.length}）`}
                 </Text>
                 <Text style={styles.sourceSecondaryHint}>
-                  {isStreamTab ? '点「看片单」直达' : '点「切换」即刻生效'}
+                  {tabSpeedSorted
+                    ? '已按测速快慢排序'
+                    : isStreamTab
+                      ? '点「看片单」直达'
+                      : '点「切换」即刻生效'}
                 </Text>
               </View>
 
@@ -4607,6 +4679,39 @@ export default function SettingsScreen(): React.JSX.Element {
                                 </Text>
                               </View>
                             ) : null}
+                            {(() => {
+                              const badge = resolveSourceLatencyBadge(tabProbesById[source.id], false);
+                              if (!badge) return null;
+                              return (
+                                <View
+                                  style={[
+                                    badge.tone === 'offline'
+                                      ? styles.neutralTinyTag
+                                      : badge.tone === 'slow'
+                                        ? styles.amberTinyTag
+                                        : styles.sourceMicroPill,
+                                    badge.tone !== 'offline' && badge.tone !== 'slow'
+                                      ? { backgroundColor: mediaSoft }
+                                      : null,
+                                  ]}
+                                >
+                                  <Text
+                                    style={[
+                                      badge.tone === 'offline'
+                                        ? styles.neutralTinyTagText
+                                        : badge.tone === 'slow'
+                                          ? styles.amberTinyTagText
+                                          : styles.sourceMicroPillText,
+                                      badge.tone !== 'offline' && badge.tone !== 'slow'
+                                        ? { color: mediaAccent }
+                                        : null,
+                                    ]}
+                                  >
+                                    {badge.label}
+                                  </Text>
+                                </View>
+                              );
+                            })()}
                             {isPremiumBook ? <PremiumSourceBadge /> : null}
                             {isRetired ? (
                               <View style={styles.neutralTinyTag}>

@@ -32,8 +32,10 @@ import { useAppTheme } from '../useAppTheme';
 import { isTauriDesktop } from '../../platform/desktopRuntime';
 import {
   getPlayerWindowBrightness,
+  hasNativeWindowBrightnessSupport,
   resetPlayerWindowBrightness,
   setPlayerWindowBrightness,
+  shouldApplySoftwareBrightnessDimmer,
 } from '../../platform/windowBrightness';
 import { resolveTouchHitSlop } from '../../theme/tokens';
 import { isMediaFavorite, toggleMediaFavorite } from '../../infrastructure/video/dramaFavorites';
@@ -244,19 +246,29 @@ function ViewingSession({
     ensureVideoFrostedWebCss();
   }, []);
 
-  // 读取窗口亮度并在退出播放页时自动还原系统默认亮度（Android/iOS 零敏感权限）
+  const brightnessUserAdjustedRef = useRef<boolean>(false);
+
+  // 仅预读当前系统亮度作为手势起手基准，不主动覆盖手机自动亮度；仅当用户手动调光过才在退出时还原
   useEffect(() => {
     let active = true;
     void getPlayerWindowBrightness().then((val) => {
-      if (active) setBrightness(val);
+      if (active && !brightnessUserAdjustedRef.current) {
+        setBrightness(val);
+      }
     });
     return () => {
       active = false;
-      void resetPlayerWindowBrightness();
+      if (brightnessUserAdjustedRef.current) {
+        void resetPlayerWindowBrightness();
+      }
     };
   }, []);
 
   const handleBrightnessChange = useCallback((nextLevel: number) => {
+    if (!brightnessUserAdjustedRef.current) {
+      brightnessUserAdjustedRef.current = true;
+      setBrightnessUserAdjusted(true);
+    }
     setBrightness(nextLevel);
     if (Platform.OS !== 'web') {
       void setPlayerWindowBrightness(nextLevel).then((applied) => {
@@ -291,7 +303,10 @@ function ViewingSession({
   const [autoNext, setAutoNext] = useState<boolean>(true);
   const [autoPipOnBackground, setAutoPipOnBackground] = useState<boolean>(false);
   const [brightness, setBrightness] = useState<number>(1);
-  const [usingNativeBrightness, setUsingNativeBrightness] = useState<boolean>(false);
+  const [usingNativeBrightness, setUsingNativeBrightness] = useState<boolean>(() =>
+    hasNativeWindowBrightnessSupport()
+  );
+  const [brightnessUserAdjusted, setBrightnessUserAdjusted] = useState<boolean>(false);
   const [sleepTimer, setSleepTimer] = useState<SleepTimerOption>('off');
   const [sleepDeadlineMs, setSleepDeadlineMs] = useState<number | null>(null);
   const [sleepRemainingMin, setSleepRemainingMin] = useState<number | null>(null);
@@ -1412,7 +1427,12 @@ function ViewingSession({
                                 onLongPressBoostChange={handleLongPressBoostChange}
                                 onBoostRateChange={handleBoostRateChange}
                                 brightness={brightness}
-                                useSoftwareBrightnessDimmer={Platform.OS === 'web' || !usingNativeBrightness}
+                                useSoftwareBrightnessDimmer={shouldApplySoftwareBrightnessDimmer({
+                                  isWeb: Platform.OS === 'web',
+                                  usingNativeBrightness,
+                                  userAdjustedBrightness: brightnessUserAdjusted,
+                                  brightness,
+                                })}
                                 onBrightnessChange={handleBrightnessChange}
                                 aspectMode={aspectMode}
                                 onAspectModeChange={(nextMode) => setAspectMode(nextMode)}

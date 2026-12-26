@@ -167,7 +167,7 @@ function compactAuthorText(author?: string): string {
   return short || trimmed;
 }
 
-export function BookCover({
+function BookCoverImpl({
   size = 'md',
   fluid = false,
   coverUri,
@@ -260,17 +260,38 @@ export function BookCover({
             },
           ]}
         >
-          <Image
-            key={normalizedCoverUri}
-            testID={testID ? `${testID}-image` : undefined}
-            source={{ uri: normalizedCoverUri }}
-            resizeMode="cover"
-            accessibilityLabel={`${cleanTitle} 封面`}
-            fadeDuration={0}
-            onLoad={onLoad}
-            onError={handleImageError}
-            style={styles.coverImage}
-          />
+          {Platform.OS === 'web' ? (
+            <img
+              key={normalizedCoverUri}
+              src={normalizedCoverUri}
+              alt={`${cleanTitle} 封面`}
+              loading="lazy"
+              decoding="async"
+              fetchPriority="low"
+              onLoad={onLoad}
+              onError={handleImageError}
+              style={{
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                zIndex: 1,
+              }}
+            />
+          ) : (
+            <Image
+              key={normalizedCoverUri}
+              testID={testID ? `${testID}-image` : undefined}
+              source={{ uri: normalizedCoverUri }}
+              resizeMode="cover"
+              accessibilityLabel={`${cleanTitle} 封面`}
+              fadeDuration={0}
+              onLoad={onLoad}
+              onError={handleImageError}
+              style={styles.coverImage}
+            />
+          )}
 
           {/* 精致的左侧书脊光影折痕 */}
           <View
@@ -330,6 +351,8 @@ export function BookCover({
     </View>
   );
 }
+
+export const BookCover = React.memo(BookCoverImpl);
 
 const styles = StyleSheet.create({
   bookShell: {

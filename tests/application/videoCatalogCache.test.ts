@@ -69,9 +69,9 @@ describe('videoCatalogCache 影视/短剧片单 SWR 持久化快照', () => {
     expect(restored!.categories).toEqual([{ id: '1', label: '国产动漫' }]);
   });
 
-  it('超过 30 分钟过期失效，且 LRU 最多保留 8 个最近访问的源', () => {
+  it('超过 7 天过期失效，且 LRU 最多保留 32 个最近访问的源', () => {
     const base = 1_700_000_000_000;
-    for (let i = 0; i < 10; i += 1) {
+    for (let i = 0; i < 34; i += 1) {
       saveVideoCatalogSnapshot({
         cacheKey: `src-${i}::`,
         items: [makeVideo(`v-${i}`)],
@@ -82,12 +82,12 @@ describe('videoCatalogCache 影视/短剧片单 SWR 持久化快照', () => {
       });
     }
     resetVideoCatalogSnapshotsMemoryForTest();
-    // 最旧的 src-0 / src-1 被淘汰，保留最近 8 个
-    expect(loadVideoCatalogSnapshot('src-0::', base + 20_000)).toBeNull();
-    expect(loadVideoCatalogSnapshot('src-1::', base + 20_000)).toBeNull();
-    expect(loadVideoCatalogSnapshot('src-9::', base + 20_000)?.items[0]?.id).toBe('v-9');
-    // 超过 30 分钟返回 null
-    expect(loadVideoCatalogSnapshot('src-9::', base + 31 * 60 * 1000)).toBeNull();
+    // 最旧的 src-0 / src-1 被淘汰，保留最近 32 个
+    expect(loadVideoCatalogSnapshot('src-0::', base + 40_000)).toBeNull();
+    expect(loadVideoCatalogSnapshot('src-1::', base + 40_000)).toBeNull();
+    expect(loadVideoCatalogSnapshot('src-33::', base + 40_000)?.items[0]?.id).toBe('v-33');
+    // 超过 7 天返回 null
+    expect(loadVideoCatalogSnapshot('src-33::', base + 7 * 24 * 60 * 60 * 1000 + 60_000)).toBeNull();
   });
 
   it('清空观看历史时同步清空片单持久化快照', () => {

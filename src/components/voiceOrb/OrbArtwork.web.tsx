@@ -78,7 +78,25 @@ export default function OrbArtwork({
       );
     }
 
+    const canvasEl = el;
+    function isCanvasVisibleInTab(): boolean {
+      if (document.hidden || !canvasEl.isConnected) return false;
+      // Expo Router Tabs hides inactive tabs via display:none or visibility:hidden
+      if (canvasEl.offsetParent === null) return false;
+      const rect = canvasEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      const cs = window.getComputedStyle(canvasEl);
+      if (cs.visibility === 'hidden' || cs.display === 'none' || cs.opacity === '0') {
+        return false;
+      }
+      return true;
+    }
+
     function tick(now: number) {
+      if (!isCanvasVisibleInTab()) {
+        frame = 0;
+        return;
+      }
       // A calm idle state and small header icons do not need full refresh rate.
       const interval = input.current.mode === 'idle' || diameter < 88 ? 1000 / 30 : 1000 / 60;
       if (now - last >= interval - 1) paint(now);
@@ -87,8 +105,11 @@ export default function OrbArtwork({
 
     function updateLoop() {
       cancelAnimationFrame(frame);
+      frame = 0;
       last = 0;
-      if (!disposed && onScreen && !document.hidden) frame = requestAnimationFrame(tick);
+      if (!disposed && onScreen && isCanvasVisibleInTab()) {
+        frame = requestAnimationFrame(tick);
+      }
     }
 
     paint(0);
@@ -102,12 +123,32 @@ export default function OrbArtwork({
             updateLoop();
           });
     observer?.observe(el);
+    // 兜底监听祖先 tab 容器 style/class/aria-hidden 切回可见时唤醒 rAF
+    const tabObserver =
+      typeof MutationObserver === 'undefined'
+        ? null
+        : new MutationObserver(() => {
+            if (!disposed && onScreen && frame === 0 && isCanvasVisibleInTab()) {
+              updateLoop();
+            }
+          });
+    if (tabObserver) {
+      let ancestor: HTMLElement | null = el.parentElement;
+      for (let depth = 0; ancestor && depth < 12; depth += 1) {
+        tabObserver.observe(ancestor, {
+          attributes: true,
+          attributeFilter: ['style', 'class', 'aria-hidden', 'hidden'],
+        });
+        ancestor = ancestor.parentElement;
+      }
+    }
     updateLoop();
     return () => {
       disposed = true;
       cancelAnimationFrame(frame);
       document.removeEventListener('visibilitychange', updateLoop);
       observer?.disconnect();
+      tabObserver?.disconnect();
     };
   }, [animated, diameter, height, orbStyle, stillGlyph, stillMode, width]);
 

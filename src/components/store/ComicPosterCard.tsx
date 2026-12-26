@@ -341,13 +341,20 @@ function ComicPosterCoverImpl({
       ]}
     >
       <View style={[styles.posterInnerClip, { borderRadius: Math.max(0, borderRadius - 1) }]}>
-        {!showRealImage || !imageLoaded ? (
+        {!showRealImage ? (
           <ComicPosterFallback
             title={title}
             modeLabel={modeLabel}
             seedColor={coverColor}
             compact={compact}
             width={width}
+          />
+        ) : !imageLoaded ? (
+          <View
+            style={[
+              StyleSheet.absoluteFill,
+              { backgroundColor: getFallbackPalette(coverColor, title).bg },
+            ]}
           />
         ) : null}
 

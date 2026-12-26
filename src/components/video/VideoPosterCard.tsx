@@ -347,7 +347,7 @@ function VideoPosterCoverImpl({
       ]}
     >
       <View style={[styles.posterInnerClip, { borderRadius: Math.max(0, borderRadius - 1) }]}>
-        {!showRealImage || !imageLoaded ? (
+        {!showRealImage ? (
           <VideoPosterFallback
             title={title}
             category={category}
@@ -356,9 +356,36 @@ function VideoPosterCoverImpl({
             hasBottomBadge={Boolean(bottomRightText || showWatchPill)}
             hasTopCategoryBadge={topLeftBadge?.tone === 'category'}
           />
+        ) : !imageLoaded ? (
+          <View
+            style={[
+              StyleSheet.absoluteFill,
+              { backgroundColor: getCinemaFallbackPalette(title).bg },
+            ]}
+          />
         ) : null}
 
-        {showRealImage ? (
+        {showRealImage && Platform.OS === 'web' ? (
+          <img
+            key={normalizedUri}
+            src={normalizedUri}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            fetchPriority="low"
+            onLoad={onLoad}
+            onError={handleImageError}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              width: '100%',
+              height: '100%',
+              objectFit: resizeMode,
+              opacity: imageLoaded ? 1 : 0,
+              transition: 'opacity 140ms ease',
+            }}
+          />
+        ) : showRealImage ? (
           <Animated.Image
             source={{ uri: normalizedUri }}
             resizeMode={resizeMode}

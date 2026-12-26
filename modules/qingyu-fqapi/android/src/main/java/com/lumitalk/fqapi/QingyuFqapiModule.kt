@@ -9,6 +9,7 @@ import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -24,6 +25,7 @@ class QingyuFqapiModule : Module() {
   private val apiExecutor = Executors.newFixedThreadPool(4)
   private val mediaExecutor = Executors.newFixedThreadPool(4)
   private val coverExecutor = Executors.newFixedThreadPool(3)
+  private val coverWriteCount = AtomicInteger(0)
   @Volatile private var engineReady = false
   private val initLock = Any()
 
@@ -184,9 +186,12 @@ class QingyuFqapiModule : Module() {
             .joinToString("") { "%02x".format(it) }
           val cacheDir = File(ctx.cacheDir, "huangguo_covers")
           cacheDir.mkdirs()
-          val cached = cacheDir.listFiles()?.firstOrNull { it.name.startsWith("$digest.") && it.length() > 128L }
+          // O(1) 精确扩展名探测，避免每次封面请求 O(N) 枚举整个缓存目录
+          val cached = listOf("jpg", "webp", "png", "gif")
+            .asSequence()
+            .map { ext -> File(cacheDir, "$digest.$ext") }
+            .firstOrNull { it.isFile && it.length() > 128L }
           if (cached != null) {
-            cached.setLastModified(System.currentTimeMillis())
             promise.resolve("file://${cached.absolutePath}")
             return@execute
           }
@@ -195,7 +200,7 @@ class QingyuFqapiModule : Module() {
             connectTimeout = 10_000
             readTimeout = 12_000
             setRequestProperty("Referer", "https://huangguoai.com/")
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) LumiTalk/5.18.0")
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) LumiTalk/5.19.0")
           }
           val rawBytes = try {
             if (conn.responseCode !in 200..299) {
@@ -229,7 +234,9 @@ class QingyuFqapiModule : Module() {
           val tmp = File(cacheDir, "$digest.$ext.tmp")
           tmp.writeBytes(bytes)
           tmp.renameTo(dest)
-          pruneCoverCache(cacheDir)
+          if (coverWriteCount.incrementAndGet() % 40 == 0) {
+            pruneCoverCache(cacheDir)
+          }
           promise.resolve("file://${dest.absolutePath}")
         } catch (t: Throwable) {
           promise.reject("HG_COVER_ERROR", t.message ?: "黄果封面解密异常。", t)

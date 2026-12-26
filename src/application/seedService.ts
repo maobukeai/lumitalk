@@ -159,6 +159,22 @@ export async function seedBuiltinKnowledgeIfNeeded(
   const clock = deps.clock ?? (() => new Date());
   const nowIso = getNowIsoUtc(clock);
 
+  // 冷启动热路径优化：不需写入示例人际档案时，先只读检查是否存在待清理的旧内置卡，
+  // 若已无遗留卡则直接返回，避免每次冷启动都开启排他写事务（BEGIN IMMEDIATE / IDB 全库锁）。
+  if (!options?.seedSampleCareProfiles) {
+    const existingItems = await deps.repository.knowledgeRepo.listItems();
+    const hasRemovable = existingItems.some(isRemovableLegacyBuiltinItem);
+    if (!hasRemovable) {
+      return {
+        seededKnowledgeCount: 0,
+        backfilledKnowledgeCount: 0,
+        removedBuiltinCount: 0,
+        totalKnowledgeCount: existingItems.length,
+        seededCareProfileCount: 0,
+      };
+    }
+  }
+
   return deps.repository.runInTransaction(async (tx) => {
     const existingItems = await tx.knowledgeRepo.listItems();
     const removableIds = existingItems

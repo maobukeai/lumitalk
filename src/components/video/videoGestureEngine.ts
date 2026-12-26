@@ -292,3 +292,21 @@ export function computeSoftwareDimmerOpacity(brightness: number): number {
   const raw = (1 - clamped) * 0.72;
   return Math.max(0, Math.min(0.68, Math.round(raw * 1000) / 1000));
 }
+
+/**
+ * 判定当前是否应当渲染纯软件黑色暗幕调光层：
+ * - 用户尚未手动拖动亮度前（userAdjustedBrightness = false），绝不叠暗幕，严格跟随手机系统/自动亮度，避免进页二次变暗；
+ * - 手机端原生窗口硬件调光生效时（!isWeb && usingNativeBrightness），由系统硬件控光，零软件暗幕；
+ * - 仅当用户手动调暗且处于 Web 端或硬件调光不可用降级态时，启用柔光暗幕。
+ */
+export function shouldApplySoftwareBrightnessDimmer(params: {
+  isWeb: boolean;
+  usingNativeBrightness: boolean;
+  userAdjustedBrightness: boolean;
+  brightness: number;
+}): boolean {
+  const { isWeb, usingNativeBrightness, userAdjustedBrightness, brightness } = params;
+  if (!userAdjustedBrightness) return false;
+  if (!isWeb && usingNativeBrightness) return false;
+  return computeSoftwareDimmerOpacity(brightness) > 0.004;
+}

@@ -62,7 +62,10 @@ vi.mock('../../src/components/ScreenShell', () => ({
 }));
 vi.mock('../../src/components/reader/ComicPageNavigator', () => ({ ComicPageNavigator: 'div' }));
 vi.mock('../../src/infrastructure/storage/nativePrefsStorage', () => ({ getNativePrefsStorage: () => null }));
-vi.mock('../../src/infrastructure/bookSource/manwaImageDecoder', () => ({ decodeManwaImage: vi.fn() }));
+vi.mock('../../src/infrastructure/bookSource/manwaImageDecoder', () => ({
+  decodeManwaImage: vi.fn(),
+  decodeManwaImageAsync: vi.fn(),
+}));
 vi.mock('../../src/infrastructure/bookSource/comicPreviewClient', () => ({
   detectComicPreviewProtocol: (...args: unknown[]) => mockDetectComicPreviewProtocol(...args),
   fetchComicChapterPreviewList: async ({ book }: { book: { id: string } }) => {

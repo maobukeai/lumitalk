@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   buildSourceCardSubtitle,
   extractSourceMonogram,
+  resolveEffectiveSortProbes,
   resolveSourceLatencyBadge,
+  shouldAutoSortSourcesBySpeed,
   shouldShowCompactSearchButton,
   sortSwitchableSources,
   summarizeSourceProbeBatch,
@@ -107,6 +109,59 @@ describe('书城 ABC 融合源切换器纯函数逻辑（sourceSwitcherLogic）'
       fastestLatencyMs: 96,
       canSwitchToFaster: true,
     });
+  });
+
+  it('存在测速结果或频道曾测速时自动保持极速优先，且重新测速期间维持基线排序不回退默认顺序', () => {
+    const list = [
+      makeSource('active', '360 影视'),
+      makeSource('slow', 'HEI 糖心'),
+      makeSource('mid', '91 麻豆'),
+      makeSource('fast', '155 资源'),
+      makeSource('dead', '森林资源'),
+      makeSource('untested', '新加源'),
+    ];
+    const baselineProbes = {
+      active: { presetId: 'active', status: 'online' as const, latencyMs: 914, checkedAt: 10 },
+      slow: { presetId: 'slow', status: 'online' as const, latencyMs: 1200, checkedAt: 10 },
+      mid: { presetId: 'mid', status: 'online' as const, latencyMs: 733, checkedAt: 10 },
+      fast: { presetId: 'fast', status: 'online' as const, latencyMs: 427, checkedAt: 10 },
+      dead: { presetId: 'dead', status: 'timeout' as const, latencyMs: null, checkedAt: 10 },
+    };
+
+    // 即使重新打开抽屉没有点击按钮，只要缓存有测速数据，shouldAutoSortSourcesBySpeed 也为 true
+    expect(shouldAutoSortSourcesBySpeed({}, false)).toBe(false);
+    expect(shouldAutoSortSourcesBySpeed(baselineProbes, false)).toBe(true);
+    expect(shouldAutoSortSourcesBySpeed({}, true)).toBe(true);
+
+    // 非测速态按：当前使用源置顶 -> 在线由快到慢 -> 未测速 -> 超时/离线
+    const sorted = sortSwitchableSources(list, 'active', baselineProbes, true);
+    expect(sorted.map((s) => s.id)).toEqual(['active', 'fast', 'mid', 'slow', 'untested', 'dead']);
+
+    // 不传 activeSourceId（例如设置页备用列表）时全部源严格按速度升序排
+    const sortedWithoutActive = sortSwitchableSources(list, null, baselineProbes, true);
+    expect(sortedWithoutActive.map((s) => s.id)).toEqual([
+      'fast',
+      'mid',
+      'active',
+      'slow',
+      'untested',
+      'dead',
+    ]);
+
+    // 点击「重新测速优选」进行中：liveProbes 刚清空时仍沿用 baselineProbes 排序，不跳回默认顺序
+    const duringReprobe = resolveEffectiveSortProbes({
+      isProbing: true,
+      liveProbes: {},
+      baselineProbes,
+    });
+    expect(sortSwitchableSources(list, 'active', duringReprobe, true).map((s) => s.id)).toEqual([
+      'active',
+      'fast',
+      'mid',
+      'slow',
+      'untested',
+      'dead',
+    ]);
   });
 
   it('buildSourceCardSubtitle 生成零 URL 噪音的副标题与画质文本', () => {

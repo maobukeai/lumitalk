@@ -166,9 +166,42 @@ export function resolveSourceLatencyBadge(
 }
 
 /**
+ * 判定当前源列表是否应当自动启用「速度快的在前面」排序：
+ * - 只要该频道曾测速过，或当前列表里存在任何实测延迟数据，就保持按速度从快到慢排序，
+ *   避免关闭重开、切换源或切换频道后回退为未排序默认顺序。
+ */
+export function shouldAutoSortSourcesBySpeed(
+  probesBySourceId: Readonly<Record<string, SourceProbeResult | undefined>>,
+  channelSpeedSorted = false
+): boolean {
+  if (channelSpeedSorted) return true;
+  for (const key in probesBySourceId) {
+    if (probesBySourceId[key]) return true;
+  }
+  return false;
+}
+
+/**
+ * 决定当前用于排序的测速映射：
+ * - 非测速态：直接使用最新的实测映射；
+ * - 重新测速进行中：继续沿用上一轮已排序的测速基线，避免一点击「重新测速」列表瞬间弹回默认顺序或随并发返回剧烈跳动。
+ */
+export function resolveEffectiveSortProbes(params: {
+  readonly isProbing: boolean;
+  readonly liveProbes: Readonly<Record<string, SourceProbeResult | undefined>>;
+  readonly baselineProbes: Readonly<Record<string, SourceProbeResult | undefined>>;
+}): Readonly<Record<string, SourceProbeResult | undefined>> {
+  if (!params.isProbing) return params.liveProbes;
+  for (const key in params.baselineProbes) {
+    if (params.baselineProbes[key]) return params.baselineProbes;
+  }
+  return {};
+}
+
+/**
  * 对已添加源排序：
- * - 默认置顶当前使用源；
- * - 开启测速优选（preferFastest）时，其余源按「在线且低延迟 > 未测速 > 超时/离线」排序。
+ * - 传入 activeSourceId 时置顶当前使用源；
+ * - 开启测速优选（preferFastest）时，其余源严格按「在线低延迟升序 > 未测速 > 超时 > 离线」排序。
  */
 export function sortSwitchableSources<T extends { readonly id: string }>(
   sources: readonly T[],
@@ -178,9 +211,11 @@ export function sortSwitchableSources<T extends { readonly id: string }>(
 ): T[] {
   const indexById = new Map(sources.map((item, index) => [item.id, index]));
   return [...sources].sort((left, right) => {
-    const leftActive = Number(left.id === activeSourceId);
-    const rightActive = Number(right.id === activeSourceId);
-    if (leftActive !== rightActive) return rightActive - leftActive;
+    if (activeSourceId) {
+      const leftActive = Number(left.id === activeSourceId);
+      const rightActive = Number(right.id === activeSourceId);
+      if (leftActive !== rightActive) return rightActive - leftActive;
+    }
 
     if (preferFastest) {
       const lp = probesBySourceId[left.id];

@@ -12,6 +12,7 @@ import {
   resolveDoubleTapZone,
   resolveLongPressBoostRateFromSlide,
   resolvePinchAspectMode,
+  shouldApplySoftwareBrightnessDimmer,
 } from '../../src/components/video/videoGestureEngine';
 
 describe('videoGestureEngine', () => {
@@ -138,5 +139,70 @@ describe('videoGestureEngine', () => {
     expect(computeSoftwareDimmerOpacity(1)).toBe(0);
     expect(computeSoftwareDimmerOpacity(0.5)).toBeCloseTo(0.36, 2);
     expect(computeSoftwareDimmerOpacity(0.08)).toBeCloseTo(0.662, 2);
+  });
+
+  it('never applies software dimmer veil on initial entry before manual drag (stays synced with phone auto-brightness)', () => {
+    // Regression: on mobile entry, getPlayerWindowBrightness() returns current auto-brightness (e.g. 0.45 or fallback 0.72)
+    // while usingNativeBrightness may still be false. Never stack a black veil on top of OS brightness before user drags.
+    expect(
+      shouldApplySoftwareBrightnessDimmer({
+        isWeb: false,
+        usingNativeBrightness: false,
+        userAdjustedBrightness: false,
+        brightness: 0.45,
+      })
+    ).toBe(false);
+    expect(
+      shouldApplySoftwareBrightnessDimmer({
+        isWeb: false,
+        usingNativeBrightness: false,
+        userAdjustedBrightness: false,
+        brightness: 0.72,
+      })
+    ).toBe(false);
+    expect(
+      shouldApplySoftwareBrightnessDimmer({
+        isWeb: true,
+        usingNativeBrightness: false,
+        userAdjustedBrightness: false,
+        brightness: 0.5,
+      })
+    ).toBe(false);
+
+    // Once user drags on mobile with native hardware brightness active -> still zero software veil (no double dimming)
+    expect(
+      shouldApplySoftwareBrightnessDimmer({
+        isWeb: false,
+        usingNativeBrightness: true,
+        userAdjustedBrightness: true,
+        brightness: 0.35,
+      })
+    ).toBe(false);
+
+    // Manual drag on Web or native fallback without hardware brightness -> activates software veil when dimmed
+    expect(
+      shouldApplySoftwareBrightnessDimmer({
+        isWeb: true,
+        usingNativeBrightness: false,
+        userAdjustedBrightness: true,
+        brightness: 0.5,
+      })
+    ).toBe(true);
+    expect(
+      shouldApplySoftwareBrightnessDimmer({
+        isWeb: false,
+        usingNativeBrightness: false,
+        userAdjustedBrightness: true,
+        brightness: 0.5,
+      })
+    ).toBe(true);
+    expect(
+      shouldApplySoftwareBrightnessDimmer({
+        isWeb: true,
+        usingNativeBrightness: false,
+        userAdjustedBrightness: true,
+        brightness: 1,
+      })
+    ).toBe(false);
   });
 });

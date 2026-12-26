@@ -1,6 +1,12 @@
-import * as CryptoJS from 'crypto-js';
+import CryptoCore from 'crypto-js/core';
+import AES from 'crypto-js/aes';
+import Utf8 from 'crypto-js/enc-utf8';
+import Base64 from 'crypto-js/enc-base64';
 
 const MANWA_IMAGE_KEY = 'my2ecret782ecret';
+const MANWA_KEY_BYTES = new Uint8Array([
+  109, 121, 50, 101, 99, 114, 101, 116, 55, 56, 50, 101, 99, 114, 101, 116,
+]);
 
 export interface DecodedManwaImage {
   bytes: Uint8Array;
@@ -8,15 +14,29 @@ export interface DecodedManwaImage {
   base64: string;
 }
 
-function toWordArray(bytes: Uint8Array): CryptoJS.lib.WordArray {
+let cachedWebCryptoKeyPromise: Promise<CryptoKey | null> | null = null;
+
+function getWebCryptoManwaKey(): Promise<CryptoKey | null> {
+  if (cachedWebCryptoKeyPromise) return cachedWebCryptoKeyPromise;
+  const subtle = (globalThis as { crypto?: { subtle?: SubtleCrypto } }).crypto?.subtle;
+  if (!subtle || typeof subtle.importKey !== 'function' || typeof subtle.decrypt !== 'function') {
+    return Promise.resolve(null);
+  }
+  cachedWebCryptoKeyPromise = subtle
+    .importKey('raw', MANWA_KEY_BYTES, { name: 'AES-CBC' }, false, ['decrypt'])
+    .catch(() => null);
+  return cachedWebCryptoKeyPromise;
+}
+
+function toWordArray(bytes: Uint8Array): CryptoCore.lib.WordArray {
   const words: number[] = [];
   for (let i = 0; i < bytes.length; i += 1) {
     words[i >>> 2] = (words[i >>> 2] ?? 0) | (bytes[i]! << (24 - (i % 4) * 8));
   }
-  return CryptoJS.lib.WordArray.create(words, bytes.length);
+  return CryptoCore.lib.WordArray.create(words, bytes.length);
 }
 
-function fromWordArray(wordArray: CryptoJS.lib.WordArray): Uint8Array {
+function fromWordArray(wordArray: CryptoCore.lib.WordArray): Uint8Array {
   const output = new Uint8Array(wordArray.sigBytes);
   for (let i = 0; i < wordArray.sigBytes; i += 1) {
     output[i] = (wordArray.words[i >>> 2]! >>> (24 - (i % 4) * 8)) & 0xff;
@@ -37,17 +57,20 @@ function getImageMimeType(bytes: Uint8Array): string | null {
 }
 
 /** Decrypt the public Manwa AES-CBC image format and reject incomplete/non-image payloads. */
-export function decodeManwaImage(bytes: Uint8Array): DecodedManwaImage {
+export function decodeManwaImage(
+  bytes: Uint8Array,
+  options?: { includeBase64?: boolean }
+): DecodedManwaImage {
   if (!bytes.length) throw new Error('漫蛙图片为空。');
   let imageBytes = bytes;
   let mimeType = getImageMimeType(imageBytes);
   if (!mimeType) {
     if (bytes.length % 16 !== 0) throw new Error('漫蛙图片数据不完整。');
-    const key = CryptoJS.enc.Utf8.parse(MANWA_IMAGE_KEY);
-    const decrypted = CryptoJS.AES.decrypt(
-      CryptoJS.lib.CipherParams.create({ ciphertext: toWordArray(bytes) }),
+    const key = Utf8.parse(MANWA_IMAGE_KEY);
+    const decrypted = AES.decrypt(
+      CryptoCore.lib.CipherParams.create({ ciphertext: toWordArray(bytes) }),
       key,
-      { iv: key, mode: CryptoJS.mode.CBC, padding: CryptoJS.pad.Pkcs7 }
+      { iv: key, mode: CryptoCore.mode.CBC, padding: CryptoCore.pad.Pkcs7 }
     );
     imageBytes = fromWordArray(decrypted);
     mimeType = getImageMimeType(imageBytes);
@@ -56,6 +79,53 @@ export function decodeManwaImage(bytes: Uint8Array): DecodedManwaImage {
   return {
     bytes: imageBytes,
     mimeType,
-    base64: CryptoJS.enc.Base64.stringify(toWordArray(imageBytes)),
+    base64: options?.includeBase64 === false ? '' : Base64.stringify(toWordArray(imageBytes)),
   };
+}
+
+/**
+ * 异步硬件加速解密（Web / 现代运行时优先使用 crypto.subtle AES-CBC，不阻塞 JS 主线程，且按需跳过 Base64 编码）；
+ * 不支持 subtle 时自动回退到同步 decodeManwaImage。
+ */
+export async function decodeManwaImageAsync(
+  bytes: Uint8Array,
+  options?: { includeBase64?: boolean }
+): Promise<DecodedManwaImage> {
+  if (!bytes.length) throw new Error('漫蛙图片为空。');
+  const directMime = getImageMimeType(bytes);
+  if (directMime) {
+    return {
+      bytes,
+      mimeType: directMime,
+      base64: options?.includeBase64 === false ? '' : Base64.stringify(toWordArray(bytes)),
+    };
+  }
+  if (bytes.length % 16 !== 0) throw new Error('漫蛙图片数据不完整。');
+  const key = await getWebCryptoManwaKey();
+  if (key) {
+    try {
+      const subtle = (globalThis as { crypto: { subtle: SubtleCrypto } }).crypto.subtle;
+      const cipherBuffer = bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength
+      ) as ArrayBuffer;
+      const plainBuf = await subtle.decrypt(
+        { name: 'AES-CBC', iv: MANWA_KEY_BYTES },
+        key,
+        cipherBuffer
+      );
+      const imageBytes = new Uint8Array(plainBuf);
+      const mimeType = getImageMimeType(imageBytes);
+      if (mimeType) {
+        return {
+          bytes: imageBytes,
+          mimeType,
+          base64: options?.includeBase64 === false ? '' : Base64.stringify(toWordArray(imageBytes)),
+        };
+      }
+    } catch {
+      // Fallback to JS AES-CBC below
+    }
+  }
+  return decodeManwaImage(bytes, options);
 }

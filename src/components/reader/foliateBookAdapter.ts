@@ -250,13 +250,16 @@ export function buildVirtualFoliateBook(
 
   const sections: FoliateVirtualSection[] = input.sections.map((sec, idx) => {
     sectionIndexById.set(sec.card.id, idx);
-    const reading = sectionReadingContent(sec.card, [
-      input.title,
-      sec.chapter.chapterTitle,
-      sec.card.title,
-    ]);
-    const charTotal = reading.paragraphs.reduce((sum, p) => sum + p.length, 0);
-    const rawLen = Math.max(240, charTotal * 3);
+    // O(1) 轻量字数估算：打开长篇千章网文/精读大书时不再全书循环跑 sectionReadingContent 正则清洗，
+    // 真正翻到该章节时 loadMarkup() 再按需构建完整 XHTML 并缓存。
+    const estChars =
+      (sec.card.rawSourceText?.length ?? 0) ||
+      (sec.card.summary?.length ?? 0) +
+        (sec.card.coreMechanism?.length ?? 0) +
+        (sec.card.lifeCase?.length ?? 0) +
+        (sec.card.exampleDialogue?.length ?? 0) ||
+      200;
+    const rawLen = Math.max(240, estChars * 3);
     return {
       id: sec.card.id,
       linear: 'yes',

@@ -80,7 +80,25 @@ class QingyuVoiceModule : Module() {
             } else {
               180
             }
-            (sysRaw.toDouble() / 255.0).coerceIn(0.08, 1.0)
+            val configMax = if (ctx != null) {
+              val resId = ctx.resources.getIdentifier(
+                "config_screenBrightnessSettingMaximum",
+                "integer",
+                "android"
+              )
+              if (resId != 0) runCatching { ctx.resources.getInteger(resId) }.getOrDefault(255) else 255
+            } else {
+              255
+            }
+            val effectiveMax = when {
+              sysRaw > configMax && sysRaw <= 1023 -> 1023
+              sysRaw > configMax && sysRaw <= 2047 -> 2047
+              sysRaw > configMax && sysRaw <= 4095 -> 4095
+              sysRaw > configMax -> 16383
+              configMax > 0 -> configMax
+              else -> 255
+            }
+            (sysRaw.toDouble() / effectiveMax.toDouble()).coerceIn(0.08, 1.0)
           }
         }.getOrDefault(0.72)
         promise.resolve(result)

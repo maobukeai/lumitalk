@@ -764,8 +764,6 @@ export function PaperCard({
     isDark ? DARK_CARD_VARIANT_STYLES[variant] : CARD_VARIANT_STYLES[variant],
     isDark && Platform.OS === 'web'
       ? ({
-          backdropFilter: 'blur(22px) saturate(175%)',
-          WebkitBackdropFilter: 'blur(22px) saturate(175%)',
           boxShadow: `0 12px 32px rgba(0, 0, 0, 0.36), inset 0 1px 0 ${palette.specularRim}`,
         } as unknown as ViewStyle)
       : null,

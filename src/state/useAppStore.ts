@@ -3083,6 +3083,7 @@ let pendingSendTurnGrounding: {
   snapshot: TurnGroundingSnapshot;
 } | null = null;
 let datasetEpoch = 0;
+let bootstrapInFlight: { key: string; epoch: number; promise: Promise<void> } | null = null;
 let careLoadSeq = 0;
 let careNotesLoadSeq = 0;
 let favoriteReplySeq = 0;
@@ -8099,83 +8100,98 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     async bootstrap(date) {
-      set({
-        loading: true,
-        error: null,
-        voiceSpeechCapability: resolveVoiceSpeechCapability(),
-      });
-      try {
-        const runtime = getRuntime();
-        await runtime.initialize();
-        ensureVoicePrefsStorageListenerBound();
-        const openingEpoch = datasetEpoch;
-        await get().refreshAll(date);
-        if (!get().initialized && openingEpoch === datasetEpoch) {
-          const saved = await readDialogue(getPreferencesStorage());
-          const state = get();
-          if (saved && openingEpoch === datasetEpoch && !state.initialized &&
-              !state.lastScopedBookTarget && !state.voiceBookId && !state.activeVoiceSessionId &&
-              !state.activePracticePassage && !state.pendingPracticePassage) {
-            const resume = resolveDialogue(saved, state.bookShelf, state.userInterests);
-            if (resume) {
-              const prevId = saved.recent.at(-1) ?? '';
-              const isReadingDrill =
-                prevId.startsWith('reading-recite-') ||
-                prevId.startsWith('reading-retell-') ||
-                prevId.startsWith('reading-recall-');
-              const cachedResumeScenarios = !isReadingDrill
-                ? getCachedChapterScenariosForTarget(
-                    state.chapterScenariosCache,
-                    resume.target.bookId,
-                    resume.target.chapterId,
-                    resume.target.cardId
-                  )
-                : [];
-              const preferredOnResume =
-                cachedResumeScenarios.length > 0
-                  ? (cachedResumeScenarios.find((sc) => sc.id === prevId) ??
-                      cachedResumeScenarios[0]!)
-                  : resume.next;
-              set({ recentDialogueScenarioIds: saved.recent });
-              await get().selectDialogueBookTarget(resume.target, resume.scope, {
-                preferredScenario: preferredOnResume,
-              });
-            } else {
-              await rememberDialogue(getPreferencesStorage(), null, '', []);
+      const bootKey = date ?? '';
+      if (bootstrapInFlight && bootstrapInFlight.key === bootKey && bootstrapInFlight.epoch === datasetEpoch) {
+        return bootstrapInFlight.promise;
+      }
+      const bootEpoch = datasetEpoch;
+      const run = (async () => {
+        set({
+          loading: true,
+          error: null,
+          voiceSpeechCapability: resolveVoiceSpeechCapability(),
+        });
+        try {
+          const runtime = getRuntime();
+          await runtime.initialize();
+          ensureVoicePrefsStorageListenerBound();
+          const openingEpoch = datasetEpoch;
+          await get().refreshAll(date);
+          if (!get().initialized && openingEpoch === datasetEpoch) {
+            const saved = await readDialogue(getPreferencesStorage());
+            const state = get();
+            if (saved && openingEpoch === datasetEpoch && !state.initialized &&
+                !state.lastScopedBookTarget && !state.voiceBookId && !state.activeVoiceSessionId &&
+                !state.activePracticePassage && !state.pendingPracticePassage) {
+              const resume = resolveDialogue(saved, state.bookShelf, state.userInterests);
+              if (resume) {
+                const prevId = saved.recent.at(-1) ?? '';
+                const isReadingDrill =
+                  prevId.startsWith('reading-recite-') ||
+                  prevId.startsWith('reading-retell-') ||
+                  prevId.startsWith('reading-recall-');
+                const cachedResumeScenarios = !isReadingDrill
+                  ? getCachedChapterScenariosForTarget(
+                      state.chapterScenariosCache,
+                      resume.target.bookId,
+                      resume.target.chapterId,
+                      resume.target.cardId
+                    )
+                  : [];
+                const preferredOnResume =
+                  cachedResumeScenarios.length > 0
+                    ? (cachedResumeScenarios.find((sc) => sc.id === prevId) ??
+                        cachedResumeScenarios[0]!)
+                    : resume.next;
+                set({ recentDialogueScenarioIds: saved.recent });
+                await get().selectDialogueBookTarget(resume.target, resume.scope, {
+                  preferredScenario: preferredOnResume,
+                });
+              } else {
+                await rememberDialogue(getPreferencesStorage(), null, '', []);
+              }
             }
           }
+          syncRuntimeSpeechPreferences(get().voicePreferences);
+          const storedUpdatePrefs = await readStoredAppUpdatePreferences();
+          const runtimeVer = get().appRuntimeVersion || getCurrentAppVersionSafe();
+          const hydratedCachedRelease = storedUpdatePrefs?.cachedRelease ?? null;
+          const hydratedUpdateStatus = hydratedCachedRelease
+            ? isNewerVersion(hydratedCachedRelease.version, runtimeVer)
+              ? ('available' as const)
+              : ('up_to_date' as const)
+            : undefined;
+          set({
+            initialized: true,
+            loading: false,
+            voiceSpeechCapability: resolveVoiceSpeechCapability(),
+            ...(storedUpdatePrefs
+              ? {
+                  autoCheckUpdates: storedUpdatePrefs.autoCheckUpdates,
+                  ignoredUpdateVersion: storedUpdatePrefs.ignoredUpdateVersion,
+                  lastUpdateCheckedAt: storedUpdatePrefs.lastUpdateCheckedAt,
+                  ...(hydratedCachedRelease && hydratedUpdateStatus
+                    ? {
+                        updateRelease: hydratedCachedRelease,
+                        updateCheckStatus: hydratedUpdateStatus,
+                      }
+                    : null),
+                }
+              : null),
+          });
+        } catch (err) {
+          const msg = extractErrorMessage(err);
+          set({ loading: false, error: msg });
+          pushToast(`初始化失败：${msg}`, 'error');
         }
-        syncRuntimeSpeechPreferences(get().voicePreferences);
-        const storedUpdatePrefs = await readStoredAppUpdatePreferences();
-        const runtimeVer = get().appRuntimeVersion || getCurrentAppVersionSafe();
-        const hydratedCachedRelease = storedUpdatePrefs?.cachedRelease ?? null;
-        const hydratedUpdateStatus = hydratedCachedRelease
-          ? isNewerVersion(hydratedCachedRelease.version, runtimeVer)
-            ? ('available' as const)
-            : ('up_to_date' as const)
-          : undefined;
-        set({
-          initialized: true,
-          loading: false,
-          voiceSpeechCapability: resolveVoiceSpeechCapability(),
-          ...(storedUpdatePrefs
-            ? {
-                autoCheckUpdates: storedUpdatePrefs.autoCheckUpdates,
-                ignoredUpdateVersion: storedUpdatePrefs.ignoredUpdateVersion,
-                lastUpdateCheckedAt: storedUpdatePrefs.lastUpdateCheckedAt,
-                ...(hydratedCachedRelease && hydratedUpdateStatus
-                  ? {
-                      updateRelease: hydratedCachedRelease,
-                      updateCheckStatus: hydratedUpdateStatus,
-                    }
-                  : null),
-              }
-            : null),
-        });
-      } catch (err) {
-        const msg = extractErrorMessage(err);
-        set({ loading: false, error: msg });
-        pushToast(`初始化失败：${msg}`, 'error');
+      })();
+      bootstrapInFlight = { key: bootKey, epoch: bootEpoch, promise: run };
+      try {
+        await run;
+      } finally {
+        if (bootstrapInFlight?.promise === run) {
+          bootstrapInFlight = null;
+        }
       }
     },
 
@@ -17314,6 +17330,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         },
       });
 
+      let lastProgressEmitAt = 0;
       try {
         const downloadResult =
           await getServices().bookSource.downloadBookForPreview({
@@ -17329,6 +17346,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
               ) {
                 return;
               }
+              const now = Date.now();
+              const isBoundary =
+                progress.ratio === 0 ||
+                (progress.ratio !== null && progress.ratio >= 1);
+              if (!isBoundary && now - lastProgressEmitAt < 100) {
+                return;
+              }
+              lastProgressEmitAt = now;
               set({
                 bookSourceDownloadStage: 'downloading',
                 bookDownloadProgress: {
@@ -18417,28 +18442,26 @@ export const useAppStore = create<AppStoreState>((set, get) => {
                 ...state.privateBookCoverDataUris,
                 [cacheKey]: dataUri,
               };
-              const allItems =
-                allKnowledgeItemsSnapshot.length > 0
-                  ? allKnowledgeItemsSnapshot
-                  : state.knowledgeItems;
-              const libraryPatch =
-                allItems.length > 0
-                  ? deriveLibraryState(
-                      allItems,
-                      state.todayDate,
-                      state.lastStudiedCardId,
-                      state.favoriteReplies.length,
-                      state.readingProgressByBook,
-                      state.bookCoversByBookId,
-                      getCatalogCoverLookup({
-                        privateBookCoverDataUris: nextPrivateCovers,
-                      })
-                    )
-                  : {};
-              return {
+              // 仅在书架上确实存在缺少该封面的书籍时，做局部增量更新（彻底避免每下载 1 张封面重算整库 deriveLibraryState）
+              const coverLookup = getCatalogCoverLookup({
                 privateBookCoverDataUris: nextPrivateCovers,
-                ...libraryPatch,
-              };
+              });
+              let shelfChanged = false;
+              const nextBookShelf = state.bookShelf.map((entry) => {
+                if (entry.coverUri) return entry;
+                const matched = findCatalogCoverUriForShelfBook(entry, coverLookup);
+                if (matched && matched !== entry.coverUri) {
+                  shelfChanged = true;
+                  return { ...entry, coverUri: matched };
+                }
+                return entry;
+              });
+              return shelfChanged
+                ? {
+                    privateBookCoverDataUris: nextPrivateCovers,
+                    bookShelf: nextBookShelf,
+                  }
+                : { privateBookCoverDataUris: nextPrivateCovers };
             });
             return dataUri;
           }
@@ -19857,6 +19880,7 @@ export function resetAppStoreForTests(): void {
   pendingSendTurnId = null;
   pendingSendTurnGrounding = null;
   datasetEpoch += 1;
+  bootstrapInFlight = null;
   careLoadSeq += 1;
   careNotesLoadSeq += 1;
   favoriteReplySeq = 0;

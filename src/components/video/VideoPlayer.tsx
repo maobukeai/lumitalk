@@ -145,7 +145,9 @@ function PlaybackAttempt({
   hasNextEpisodeRef.current = hasNextEpisode;
   outroCancelledRef.current = outroCancelled;
 
+  // 原生端 ExoPlayer / AVPlayer 无法读取 JS 内存里的 hlsRamCache，跳过无效的 JS 切片预下载，节省移动流量与带宽
   useEffect(() => {
+    if (Platform.OS !== 'web') return;
     if (!nextEpisodeUrl || isLive || nextEpisodeUrl.startsWith('file://')) return;
     const controller = new AbortController();
     prefetchNextEpisodeManifest(nextEpisodeUrl, { signal: controller.signal });

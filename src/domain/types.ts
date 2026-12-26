@@ -639,7 +639,7 @@ export type ReaderFontFamilyPreset =
 
 export const VOICE_ORB_STYLES = ['sunset', 'tide', 'sunny'] as const;
 export type VoiceOrbStyle = (typeof VOICE_ORB_STYLES)[number];
-export const DEFAULT_VOICE_ORB_STYLE: VoiceOrbStyle = 'sunset';
+export const DEFAULT_VOICE_ORB_STYLE: VoiceOrbStyle = 'tide';
 
 /** 全站双主题：朝霞宣纸（默认） / 暗夜琉璃（Obsidian Glass） */
 export const UI_THEMES = ['dawn', 'obsidian'] as const;

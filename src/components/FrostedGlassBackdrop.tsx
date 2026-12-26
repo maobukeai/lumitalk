@@ -102,10 +102,15 @@ function resolveTintScrim(
   tintColor?: string,
 ): string {
   if (!hasLiveBlur) {
-    // 无实时模糊目标（如 Android 独立 Dialog 窗口）时，使用高不透明度磨砂质感底色，彻底防止穿透看到底下锐利文字
+    // 影院紧凑浮钮（pill/orb/corner）叠加在 60fps 视频上时，跳过重型实时高斯模糊以节省 GPU 带宽，
+    // 用通透深玻着色 + 1px 顶部高光边保持冰透质感；无实时目标的大面板保持高不透明防文字穿透。
     if (variant === 'paper') return 'rgba(252, 250, 245, 0.96)';
     if (variant === 'gray') return 'rgba(38, 44, 52, 0.96)';
-    if (variant === 'cinema') return isCompactSurface(kind) ? 'rgba(18, 24, 30, 0.90)' : 'rgba(16, 22, 28, 0.95)';
+    if (variant === 'cinema') {
+      return isCompactSurface(kind)
+        ? 'rgba(16, 22, 29, 0.56)'
+        : 'rgba(16, 22, 28, 0.95)';
+    }
     return 'rgba(19, 25, 31, 0.96)';
   }
 
@@ -230,8 +235,12 @@ export function FrostedGlassBackdrop({
     );
   }
 
-  const canBlurAndroid = Platform.OS === 'android' && Boolean(resolvedTarget);
-  const canBlurNative = Platform.OS === 'ios' || canBlurAndroid;
+  // 影院悬浮小圆钮/胶囊位于 60fps 视频帧之上：跳过重型逐帧硬件 BlurView（20+ 实例会打满移动 GPU），
+  // 保留大面板/抽屉/底栏及所有阅读器页面的真实硬件实时模糊
+  const skipHeavyVideoCompactBlur = variant === 'cinema' && isCompactSurface(kind);
+  const canBlurAndroid =
+    !skipHeavyVideoCompactBlur && Platform.OS === 'android' && Boolean(resolvedTarget);
+  const canBlurNative = !skipHeavyVideoCompactBlur && (Platform.OS === 'ios' || canBlurAndroid);
   const resolvedIntensity = intensity ?? resolveDefaultIntensity(kind, variant);
   const scrimColor = resolveTintScrim(variant, kind, canBlurNative, tintColor);
   const rimColor = resolveSpecularColor(variant);

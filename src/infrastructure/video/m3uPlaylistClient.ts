@@ -382,7 +382,11 @@ export async function fetchM3uCatalog(params: MacCmsCatalogParams): Promise<MacC
   };
   const abort = () => interrupt(cancelled);
   params.signal?.addEventListener('abort', abort, { once: true });
-  const timeout = setTimeout(() => interrupt(new Error('直播目录请求超时，请稍后重试。')), VIDEO_REQUEST_TIMEOUT_MS);
+  const effectiveTimeoutMs =
+    typeof params.timeoutMs === 'number' && Number.isFinite(params.timeoutMs) && params.timeoutMs >= 1500
+      ? Math.round(params.timeoutMs)
+      : VIDEO_REQUEST_TIMEOUT_MS;
+  const timeout = setTimeout(() => interrupt(new Error('直播目录请求超时，请稍后重试。')), effectiveTimeoutMs);
 
   const loadSingle = async (target: URL, signal: AbortSignal): Promise<ParsedM3uRecords> => {
     if (signal.aborted) throw cancelled;

@@ -256,6 +256,7 @@ export function WeReadFoliateReader(
 
   const lastBookSignatureRef = useRef<string>('');
   const lastDynSignatureRef = useRef<string>('');
+  const lastFastDynSignatureRef = useRef<string>('');
   const pendingBackResolversRef = useRef<Map<number, (handled: boolean) => void>>(new Map());
   const backReqSeqRef = useRef(1);
 
@@ -359,6 +360,25 @@ export function WeReadFoliateReader(
     return `${props.book.id}::${props.flatSections.length}::${firstId}::${lastId}::${dirCount}`;
   }, [props.book.id, props.flatSections, props.webnovelDirectory?.chapters.length]);
 
+  // 高频增量字段（有声朗读段落索引、播放态、定位脉冲、搜索跳转）独立于重型书签/笔记载荷
+  const fastDynPayload = useMemo(
+    () => ({
+      audiobookOpen: props.audiobookOpen,
+      audiobookParagraphIndex: props.audiobookParagraphIndex,
+      audiobookSpeaking: props.audiobookSpeaking,
+      locateSpeakingNonce: props.locateSpeakingNonce,
+      searchLocate: props.searchLocate,
+    }),
+    [
+      props.audiobookOpen,
+      props.audiobookParagraphIndex,
+      props.audiobookSpeaking,
+      props.locateSpeakingNonce,
+      props.searchLocate,
+    ]
+  );
+  const fastDynSignature = useMemo(() => JSON.stringify(fastDynPayload), [fastDynPayload]);
+
   const dynPayload = useMemo(() => buildDynPayload(), [
     buildDynPayload,
     props.activeCard.id,
@@ -371,12 +391,7 @@ export function WeReadFoliateReader(
     props.bookmarkedCardIds,
     props.completedCardIds,
     props.bookReadingNotes,
-    props.audiobookOpen,
-    props.audiobookParagraphIndex,
-    props.audiobookSpeaking,
-    props.locateSpeakingNonce,
     props.modalOpen,
-    props.searchLocate,
     props.initialTocOpen,
     props.canRefineChapter,
     props.distillingChapter,
@@ -396,12 +411,13 @@ export function WeReadFoliateReader(
     if (!webViewReady) return;
     lastBookSignatureRef.current = bookSignature;
     lastDynSignatureRef.current = dynSignature;
+    lastFastDynSignatureRef.current = fastDynSignature;
     postToWebView({
       type: 'init',
       storageSeed: readSeededReaderStorage(),
       hostThemeMode,
       bookData: buildBookPayload(),
-      dyn: dynPayload,
+      dyn: { ...dynPayload, ...fastDynPayload },
     });
   }, [webViewReady, reloadKey]);
 
@@ -411,23 +427,36 @@ export function WeReadFoliateReader(
     if (bookSignature === lastBookSignatureRef.current) return;
     lastBookSignatureRef.current = bookSignature;
     lastDynSignatureRef.current = dynSignature;
+    lastFastDynSignatureRef.current = fastDynSignature;
     postToWebView({
       type: 'syncBook',
       bookData: buildBookPayload(),
-      dyn: dynPayload,
+      dyn: { ...dynPayload, ...fastDynPayload },
     });
-  }, [webViewReady, bookSignature, dynSignature, buildBookPayload, dynPayload, postToWebView]);
+  }, [webViewReady, bookSignature, dynSignature, fastDynSignature, buildBookPayload, dynPayload, fastDynPayload, postToWebView]);
 
-  // 后续样式/书签/朗读/搜索变化时仅同步轻量 props
+  // 后续样式/书签/笔记变化时同步完整动态 props
   useEffect(() => {
     if (!webViewReady) return;
     if (dynSignature === lastDynSignatureRef.current) return;
     lastDynSignatureRef.current = dynSignature;
+    lastFastDynSignatureRef.current = fastDynSignature;
     postToWebView({
       type: 'syncProps',
-      dyn: dynPayload,
+      dyn: { ...dynPayload, ...fastDynPayload },
     });
-  }, [webViewReady, dynSignature, dynPayload, postToWebView]);
+  }, [webViewReady, dynSignature, fastDynSignature, dynPayload, fastDynPayload, postToWebView]);
+
+  // 有声朗读段落切换 / 站内搜索定位：仅注入 ~120B 极小 patchDyn，避免重传整本 bookReadingNotes
+  useEffect(() => {
+    if (!webViewReady) return;
+    if (fastDynSignature === lastFastDynSignatureRef.current) return;
+    lastFastDynSignatureRef.current = fastDynSignature;
+    postToWebView({
+      type: 'patchDyn',
+      patch: fastDynPayload,
+    });
+  }, [webViewReady, fastDynSignature, fastDynPayload, postToWebView]);
 
   // Android 物理返回键：优先关闭阅读器内抽屉/排版浮层，再退回上一页
   useEffect(() => {

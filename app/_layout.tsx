@@ -17,8 +17,8 @@ import {
   SafeAreaProvider,
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
+import { AppUpdateModal } from '../src/components/AppUpdateModal';
 import {
-  AppUpdateModal,
   MOBILE_WEB_FRAME_BREAKPOINT,
   MOBILE_WEB_FRAME_MAX_HEIGHT,
   MOBILE_WEB_FRAME_WIDTH,
@@ -26,7 +26,7 @@ import {
   getFramedWebMobileSpec,
   resolveFramedWebMobileScale,
   useResponsiveLayout,
-} from '../src/components';
+} from '../src/components/ScreenShell';
 import { useAppStore } from '../src/state/useAppStore';
 import { useAppTheme } from '../src/components/useAppTheme';
 import { DesktopFloatingTitlebar } from '../src/components/DesktopWindowControls';

@@ -18,7 +18,7 @@ const MAX_PROXY_BYTES: usize = 200 * 1024 * 1024;
 const MAX_POST_BODY_BYTES: usize = 1024;
 const MAX_ROUTE_CACHE_HOSTS: usize = 200;
 const ROUTE_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
-const ROUTE_RACE_DELAY: Duration = Duration::from_millis(550);
+const ROUTE_RACE_DELAY: Duration = Duration::from_millis(200);
 const ROUTE_PRIMARY_TIMEOUT: Duration = Duration::from_secs(6);
 const ROUTE_FALLBACK_TIMEOUT: Duration = Duration::from_secs(12);
 const SLOW_SEGMENT_MIN_BYTES: usize = 128 * 1024;
@@ -212,7 +212,7 @@ pub fn build_http_client(use_system_proxy: bool) -> Result<Client, String> {
     builder.build().map_err(|e| format!("build http client: {e}"))
 }
 
-fn get_client(direct: bool) -> Result<&'static Client, String> {
+pub(crate) fn get_client(direct: bool) -> Result<&'static Client, String> {
     let cell = if direct { &CLIENT_DIRECT } else { &CLIENT_DEFAULT };
     let res = cell.get_or_init(|| build_http_client(!direct));
     res.as_ref().map_err(Clone::clone)
@@ -589,9 +589,9 @@ async fn handle_proxy_async(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
     upstream_headers.insert(
         "user-agent".to_string(),
         if is_mangadex {
-            "LumiTalk/5.18.0".to_string()
+            "LumiTalk/5.19.0".to_string()
         } else {
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.18.0".to_string()
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.19.0".to_string()
         },
     );
     let default_referer = cdn_referer_override(&target_host)
@@ -937,7 +937,7 @@ async fn fetch_route_attempt(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
             "Content-Length, Content-Range, Accept-Ranges, Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining",
         )
-        .header(header::CONTENT_TYPE, content_type);
+        .header(header::CONTENT_TYPE, &content_type);
 
     for copy_hdr in [
         header::CONTENT_RANGE,
@@ -951,7 +951,17 @@ async fn fetch_route_attempt(
     if !has_upstream_cache && status.is_success() {
         let lower_path = final_url.path().to_ascii_lowercase();
         let lower_query = final_url.query().unwrap_or("").to_ascii_lowercase();
-        if lower_path.ends_with(".ts")
+        let lower_ct = content_type.to_ascii_lowercase();
+        if lower_ct.starts_with("image/")
+            || lower_path.ends_with(".jpg")
+            || lower_path.ends_with(".jpeg")
+            || lower_path.ends_with(".png")
+            || lower_path.ends_with(".webp")
+            || lower_path.ends_with(".gif")
+            || lower_path.ends_with(".avif")
+        {
+            out_builder = out_builder.header(header::CACHE_CONTROL, "public, max-age=86400");
+        } else if lower_path.ends_with(".ts")
             || lower_path.ends_with(".m4s")
             || lower_path.ends_with(".key")
             || lower_path.ends_with(".mp4")

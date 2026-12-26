@@ -551,6 +551,54 @@ function hasSameReadingSource(current: KnowledgeItem, selected: KnowledgeItem): 
     current.mantra === selected.mantra && current.commonPitfall === selected.commonPitfall;
 }
 
+interface ReaderProgressWireHandle {
+  setRatio: (ratio: number) => void;
+}
+
+/** 独立 2px 朝霞进度丝叶组件：滚动时仅自身刷新，不触发 7000 行 BookDetailScreen 重渲染 */
+const ReaderProgressWire = React.memo(
+  React.forwardRef<
+    ReaderProgressWireHandle,
+    {
+      activeGlobalIndex: number;
+      totalSections: number;
+      dividerColor: string;
+      accentColor: string;
+      warmColor: string;
+    }
+  >(function ReaderProgressWire(
+    { activeGlobalIndex, totalSections, dividerColor, accentColor, warmColor },
+    ref
+  ) {
+    const [ratio, setRatio] = useState(0);
+    React.useImperativeHandle(ref, () => ({
+      setRatio(next: number) {
+        const clamped = Math.max(0, Math.min(1, next));
+        setRatio((prev) => (Math.abs(prev - clamped) < 0.004 ? prev : clamped));
+      },
+    }), []);
+    const pct = Math.max(
+      0,
+      Math.min(100, ((activeGlobalIndex + ratio) / Math.max(1, totalSections)) * 100)
+    );
+    return (
+      <View style={[styles.progressWireTrack, { backgroundColor: dividerColor }]}>
+        <View style={[styles.progressWireFillWrap, { width: `${pct}%` }]}>
+          <Svg width="100%" height={2} viewBox="0 0 100 2" preserveAspectRatio="none">
+            <Defs>
+              <SvgLinearGradient id="dawnWireGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                <SvgStop offset="0%" stopColor={accentColor} />
+                <SvgStop offset="100%" stopColor={warmColor} />
+              </SvgLinearGradient>
+            </Defs>
+            <SvgRect x="0" y="0" width="100" height="2" fill="url(#dawnWireGrad)" />
+          </Svg>
+        </View>
+      </View>
+    );
+  })
+);
+
 function formatChapterHeading(chapter: EnhancedBookChapterSummary): string {
   const title = chapter.chapterTitle.trim();
   if (!title) return `第 ${chapter.chapterIndex} 章`;
@@ -590,7 +638,9 @@ export default function BookDetailScreen(): React.JSX.Element {
   const loading = useAppStore((s) => s.loading);
   const bootstrap = useAppStore((s) => s.bootstrap);
   const bookShelf = useAppStore((s) => s.bookShelf);
-  const readingProgressByBook = useAppStore((s) => s.readingProgressByBook);
+  const savedBookProgress = useAppStore((s) =>
+    rawBookId ? s.readingProgressByBook[rawBookId] : undefined
+  );
   const readerFontSize = useAppStore((s) => s.readerFontSize);
   const readerLineHeight = useAppStore((s) => s.readerLineHeight);
   const readerFontFamily = useAppStore((s) => s.readerFontFamily);
@@ -815,7 +865,6 @@ export default function BookDetailScreen(): React.JSX.Element {
     [book, webnovelDirectory]
   );
 
-  const savedBookProgress = book ? readingProgressByBook[book.id] : undefined;
   const bookmarkedCardIdSet = useMemo(() => {
     const ids = new Set<string>(savedBookProgress?.bookmarkedCardIds ?? []);
     return ids;
@@ -1085,7 +1134,7 @@ export default function BookDetailScreen(): React.JSX.Element {
   bubbleParaIdxRef.current = bubbleParaIdx;
   const suppressSelectionUntilRef = useRef(0);
   const lastNativeParaTapTsRef = useRef(0);
-  const [scrollWireRatio, setScrollWireRatio] = useState(0);
+  const progressWireRef = useRef<ReaderProgressWireHandle | null>(null);
   const [distilledPanelExpanded, setDistilledPanelExpanded] = useState(false);
   const [noteExpanded, setNoteExpanded] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
@@ -1401,7 +1450,7 @@ export default function BookDetailScreen(): React.JSX.Element {
     setAskAiLoading(false);
     setBubbleParaIdx(null);
     setBubbleSelectedText(null);
-    setScrollWireRatio(0);
+    progressWireRef.current?.setRatio(0);
     setAskAiSelectedParaIdx(null);
     setAskAiSource(null);
   }, [selectedCardId]);
@@ -1849,7 +1898,7 @@ export default function BookDetailScreen(): React.JSX.Element {
       nativeEvent.contentSize.height - nativeEvent.layoutMeasurement.height
     );
     const nextRatio = Math.max(0, Math.min(1, y / maxScroll));
-    setScrollWireRatio(nextRatio);
+    progressWireRef.current?.setRatio(nextRatio);
     maybeMarkReadOnScrollBottom(nativeEvent);
     if (scrollSaveTimerRef.current) {
       clearTimeout(scrollSaveTimerRef.current);
@@ -3461,9 +3510,6 @@ export default function BookDetailScreen(): React.JSX.Element {
     isWebPlatform && rawWindowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
   const webTopSafePad = useFramedWebMobile ? 38 : 0;
 
-  const effectiveProgressPct = Math.max(0, Math.min(
-    100, (activeGlobalIndex + scrollWireRatio) / Math.max(1, flatSections.length) * 100
-  ));
   const chapterLine = formatChapterHeading(activeChapter);
   const playingOpenAI = onlineEngineRef.current === OPENAI_REALTIME_TRANSPORT;
   const playingLive = onlineEngineRef.current === 'live_realtime';
@@ -4057,41 +4103,15 @@ export default function BookDetailScreen(): React.JSX.Element {
               </View>
             </View>
 
-            {/* 2px 朝霞细进度丝 */}
-            <View
-              style={[
-                styles.progressWireTrack,
-                { backgroundColor: palette.divider },
-              ]}
-            >
-              <View
-                style={[
-                  styles.progressWireFillWrap,
-                  { width: `${effectiveProgressPct}%` },
-                ]}
-              >
-                <Svg
-                  width="100%"
-                  height={2}
-                  viewBox="0 0 100 2"
-                  preserveAspectRatio="none"
-                >
-                  <Defs>
-                    <SvgLinearGradient
-                      id="dawnWireGrad"
-                      x1="0%"
-                      y1="0%"
-                      x2="100%"
-                      y2="0%"
-                    >
-                      <SvgStop offset="0%" stopColor={palette.accent} />
-                      <SvgStop offset="100%" stopColor={palette.warm} />
-                    </SvgLinearGradient>
-                  </Defs>
-                  <SvgRect x="0" y="0" width="100" height="2" fill="url(#dawnWireGrad)" />
-                </Svg>
-              </View>
-            </View>
+            {/* 2px 朝霞细进度丝（独立叶组件，滚动零主屏重渲染） */}
+            <ReaderProgressWire
+              ref={progressWireRef}
+              activeGlobalIndex={activeGlobalIndex}
+              totalSections={flatSections.length}
+              dividerColor={palette.divider}
+              accentColor={palette.accent}
+              warmColor={palette.warm}
+            />
           </View>
         ) : null}
 

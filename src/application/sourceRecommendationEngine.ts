@@ -4,6 +4,7 @@ import {
   type CuratedSourcePreset,
 } from '../content/curatedBookSources';
 import type { BookSourceConfig } from '../domain/types';
+import { getNativePrefsStorage } from '../infrastructure/storage/nativePrefsStorage';
 import { resolveMainlandComicDevUrl } from '../infrastructure/bookSource/mainlandComicWebTransport';
 import { isFanqieOfficialManjuCatalogUrl } from '../infrastructure/video/fanqieDramaSource';
 import {
@@ -90,30 +91,187 @@ const DEFAULT_FALLBACK_IDS: Record<SmartRecommendChannel, readonly string[]> = {
 };
 
 const PROBE_CACHE_TTL_MS = 5 * 60 * 1000;
+const PERSISTED_PROBE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const PROBE_STORAGE_KEY = 'lumitalk.sourceSpeedProbes.v1';
+const PROBE_STORAGE_MAX_ENTRIES = 320;
 const PROBE_TIMEOUT_MS = 4800;
 const PROBE_MAX_SAMPLE_CHARS = 4096;
 
 const probeResultCache = new Map<string, SourceProbeResult>();
+const persistedSpeedSortedChannels = new Set<ProbeableSourceChannel>();
+let probeStorageHydrated = false;
+
+function getProbePrefsStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
+  try {
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
+      const storage = globalThis.localStorage;
+      if (
+        storage &&
+        typeof storage.getItem === 'function' &&
+        typeof storage.setItem === 'function'
+      ) {
+        return storage;
+      }
+    }
+  } catch {
+    // 隐私模式或受限宿主下回退原生 SQLite 或内存
+  }
+  return getNativePrefsStorage();
+}
+
+function hydrateProbeCacheOnce(): void {
+  if (probeStorageHydrated) return;
+  probeStorageHydrated = true;
+  const storage = getProbePrefsStorage();
+  if (!storage) return;
+  try {
+    const raw = storage.getItem(PROBE_STORAGE_KEY);
+    if (!raw) return;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const obj = parsed as Record<string, unknown>;
+
+    if (obj.speedSortedChannels && typeof obj.speedSortedChannels === 'object') {
+      const flags = obj.speedSortedChannels as Record<string, unknown>;
+      for (const ch of ['book', 'comic', 'video', 'drama'] as const) {
+        if (flags[ch] === true) persistedSpeedSortedChannels.add(ch);
+      }
+    }
+
+    if (obj.probes && typeof obj.probes === 'object' && !Array.isArray(obj.probes)) {
+      const map = obj.probes as Record<string, unknown>;
+      for (const [key, entry] of Object.entries(map)) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        const item = entry as Record<string, unknown>;
+        const status = item.status;
+        const checkedAt = typeof item.checkedAt === 'number' ? item.checkedAt : 0;
+        if (
+          (status !== 'online' && status !== 'timeout' && status !== 'offline') ||
+          !Number.isFinite(checkedAt) ||
+          checkedAt <= 0
+        ) {
+          continue;
+        }
+        const latencyMs =
+          status === 'online' && typeof item.latencyMs === 'number' && Number.isFinite(item.latencyMs)
+            ? Math.max(1, Math.round(item.latencyMs))
+            : null;
+        const httpStatus =
+          typeof item.httpStatus === 'number' && Number.isFinite(item.httpStatus)
+            ? item.httpStatus
+            : undefined;
+        if (!probeResultCache.has(key)) {
+          probeResultCache.set(key, {
+            presetId: typeof item.presetId === 'string' && item.presetId ? item.presetId : key,
+            status,
+            latencyMs,
+            checkedAt,
+            ...(httpStatus !== undefined ? { httpStatus } : {}),
+          });
+        }
+      }
+    }
+  } catch {
+    // 忽略损坏的本地测速缓存
+  }
+}
+
+function persistProbeState(): void {
+  const storage = getProbePrefsStorage();
+  if (!storage) return;
+  try {
+    const entries = [...probeResultCache.entries()]
+      .sort((a, b) => b[1].checkedAt - a[1].checkedAt)
+      .slice(0, PROBE_STORAGE_MAX_ENTRIES);
+    const probes: Record<string, SourceProbeResult> = {};
+    for (const [key, value] of entries) {
+      probes[key] = value;
+    }
+    const speedSortedChannels: Partial<Record<ProbeableSourceChannel, boolean>> = {};
+    for (const ch of persistedSpeedSortedChannels) {
+      speedSortedChannels[ch] = true;
+    }
+    storage.setItem(
+      PROBE_STORAGE_KEY,
+      JSON.stringify({ probes, speedSortedChannels })
+    );
+  } catch {
+    // 忽略配额或受限存储写失败
+  }
+}
 
 export function clearSourceProbeCacheForTest(): void {
   probeResultCache.clear();
+  persistedSpeedSortedChannels.clear();
+  probeStorageHydrated = false;
+  try {
+    getProbePrefsStorage()?.removeItem(PROBE_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/** 仅重置内存态以在测试中模拟关闭重开/冷启动恢复持久化缓存。 */
+export function resetSourceProbeMemoryForTest(): void {
+  probeResultCache.clear();
+  persistedSpeedSortedChannels.clear();
+  probeStorageHydrated = false;
+}
+
+export function hasPersistedChannelSpeedSort(channel: ProbeableSourceChannel): boolean {
+  hydrateProbeCacheOnce();
+  return persistedSpeedSortedChannels.has(channel);
+}
+
+export function markChannelSpeedSorted(
+  channel: ProbeableSourceChannel,
+  enabled = true
+): void {
+  hydrateProbeCacheOnce();
+  if (enabled) {
+    persistedSpeedSortedChannels.add(channel);
+  } else {
+    persistedSpeedSortedChannels.delete(channel);
+  }
+  persistProbeState();
 }
 
 export function getCachedSourceProbe(
   presetId: string,
   now = Date.now()
 ): SourceProbeResult | null {
+  hydrateProbeCacheOnce();
   const hit = probeResultCache.get(presetId);
   if (!hit) return null;
   if (now - hit.checkedAt > PROBE_CACHE_TTL_MS) {
+    return null;
+  }
+  return hit;
+}
+
+export function getPersistedSourceProbe(
+  presetId: string,
+  now = Date.now()
+): SourceProbeResult | null {
+  hydrateProbeCacheOnce();
+  const hit = probeResultCache.get(presetId);
+  if (!hit) return null;
+  if (now - hit.checkedAt > PERSISTED_PROBE_TTL_MS) {
     probeResultCache.delete(presetId);
     return null;
   }
   return hit;
 }
 
-export function setCachedSourceProbe(result: SourceProbeResult): void {
+export function setCachedSourceProbe(
+  result: SourceProbeResult,
+  options?: { persist?: boolean }
+): void {
+  hydrateProbeCacheOnce();
   probeResultCache.set(result.presetId, result);
+  if (options?.persist !== false) {
+    persistProbeState();
+  }
 }
 
 /**
@@ -665,27 +823,42 @@ export async function probeAddedSourcesInPool(
     options?.signal
   );
 
+  if (completedCount > 0) {
+    markChannelSpeedSorted(channel, true);
+  }
+
   return results;
 }
 
 export type ProbeableSourceChannel = 'book' | 'comic' | 'video' | 'drama';
 
 function buildAddedSourceCacheKey(
-  source: Pick<BookSourceConfig, 'catalogUrl'>,
+  source: Pick<BookSourceConfig, 'catalogUrl' | 'mediaKind'>,
   matchedPreset?: CuratedSourcePreset
 ): string {
   return matchedPreset ? matchedPreset.id : `src:${getSourceCatalogKey(source)}`;
 }
 
 /**
- * 读取已添加源（内置预设或自定义源）在 5 分钟有效期内的测速缓存。
+ * 读取已添加源（内置预设或自定义源）在 5 分钟有效期内的鲜活测速缓存。
  */
 export function getCachedAddedSourceProbe(
-  source: Pick<BookSourceConfig, 'catalogUrl'>,
+  source: Pick<BookSourceConfig, 'catalogUrl' | 'mediaKind'>,
   matchedPreset?: CuratedSourcePreset,
   now = Date.now()
 ): SourceProbeResult | null {
   return getCachedSourceProbe(buildAddedSourceCacheKey(source, matchedPreset), now);
+}
+
+/**
+ * 读取已添加源在本地持久化有效期（7 天）内的最近一次测速结果，用于跨重开/切频道/重启稳定保持「速度快的在前面」。
+ */
+export function getPersistedAddedSourceProbe(
+  source: Pick<BookSourceConfig, 'catalogUrl' | 'mediaKind'>,
+  matchedPreset?: CuratedSourcePreset,
+  now = Date.now()
+): SourceProbeResult | null {
+  return getPersistedSourceProbe(buildAddedSourceCacheKey(source, matchedPreset), now);
 }
 
 /**

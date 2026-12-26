@@ -12,10 +12,21 @@ import { getNativePrefsStorage } from '../storage/nativePrefsStorage';
 import type { MacCmsCategory, MacCmsVideo } from './macCmsClient';
 
 const STORAGE_KEY = 'lumitalk.v5.video_catalog_snapshots.v1';
-const MAX_SNAPSHOT_ENTRIES = 8;
+const MAX_SNAPSHOT_ENTRIES = 32;
 const MAX_ITEMS_PER_SNAPSHOT = 24;
-const SNAPSHOT_TTL_MS = 30 * 60 * 1000;
-const MAX_SERIALIZED_BYTES = 1_200_000;
+/** 展示有效期（7 天）：重启或切回片源时 10ms 秒出上次片单，随后后台静默刷新 */
+export const VIDEO_SNAPSHOT_DISPLAY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** 后台静默刷新阈值（3 分钟）：3 分钟内直接复用，超过 3 分钟后台 SWR 静默更新 */
+export const VIDEO_SNAPSHOT_STALE_MS = 3 * 60 * 1000;
+const SNAPSHOT_TTL_MS = VIDEO_SNAPSHOT_DISPLAY_TTL_MS;
+const MAX_SERIALIZED_BYTES = 2_400_000;
+
+export function isVideoCatalogSnapshotStale(
+  snapshot: Pick<VideoCatalogSnapshot, 'loadedAt'>,
+  now = Date.now()
+): boolean {
+  return now - snapshot.loadedAt >= VIDEO_SNAPSHOT_STALE_MS;
+}
 
 export interface VideoCatalogSnapshot {
   cacheKey: string;

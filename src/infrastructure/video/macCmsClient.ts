@@ -68,6 +68,8 @@ export interface MacCmsCatalogParams {
    * 注意：若触发父分类展开（`needsParentFanoutCheck`），仍会自动按需拉取分类确保子分类聚合正常。
    */
   skipCategoryHydrate?: boolean;
+  /** 可选单次请求超时上限（毫秒），默认 VIDEO_REQUEST_TIMEOUT_MS (12s)；全源聚合检索可按阶段调优避免死源长占槽位。 */
+  timeoutMs?: number;
   signal?: AbortSignal;
   fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
 }
@@ -702,8 +704,12 @@ export async function fetchMacCmsCatalog(params: MacCmsCatalogParams): Promise<M
   };
   const abort = () => interrupt(cancelled);
   params.signal?.addEventListener('abort', abort, { once: true });
-  const deadline = Date.now() + VIDEO_REQUEST_TIMEOUT_MS;
-  const timeout = setTimeout(() => interrupt(new Error('影视目录请求超时，请稍后重试。')), VIDEO_REQUEST_TIMEOUT_MS);
+  const effectiveTimeoutMs =
+    typeof params.timeoutMs === 'number' && Number.isFinite(params.timeoutMs) && params.timeoutMs >= 1500
+      ? Math.round(params.timeoutMs)
+      : VIDEO_REQUEST_TIMEOUT_MS;
+  const deadline = Date.now() + effectiveTimeoutMs;
+  const timeout = setTimeout(() => interrupt(new Error('影视目录请求超时，请稍后重试。')), effectiveTimeoutMs);
 
   const load = async (): Promise<MacCmsCatalogPage> => {
     const cachedCategories = categoryCache.get(getCategoryCacheKey(source));

@@ -739,23 +739,44 @@ function rememberPrefetchUrl(set: Set<string>, url: string): boolean {
   return true;
 }
 
-function extractFirstHlsVariantUrl(manifestText: string, baseUrl: string): string | null {
+function extractPreferredHlsVariantUrl(manifestText: string, baseUrl: string): string | null {
   const lines = manifestText.split(/\r?\n/);
+  const variants: { url: string; area: number; bandwidth: number }[] = [];
   for (let i = 0; i < lines.length; i += 1) {
-    if (lines[i]!.trim().startsWith('#EXT-X-STREAM-INF')) {
-      for (let j = i + 1; j < lines.length; j += 1) {
-        const next = lines[j]!.trim();
-        if (next && !next.startsWith('#')) {
-          try {
-            return new URL(next, baseUrl).href;
-          } catch {
-            return null;
-          }
+    const header = lines[i]!.trim();
+    if (!header.startsWith('#EXT-X-STREAM-INF')) continue;
+    const resMatch = header.match(/RESOLUTION=(\d+)x(\d+)/i);
+    const bwMatch = header.match(/BANDWIDTH=(\d+)/i);
+    const area =
+      resMatch && Number(resMatch[1]) > 0 && Number(resMatch[2]) > 0
+        ? Number(resMatch[1]) * Number(resMatch[2])
+        : 0;
+    const bandwidth = bwMatch ? Number(bwMatch[1]) || 0 : 0;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const next = lines[j]!.trim();
+      if (next && !next.startsWith('#')) {
+        try {
+          variants.push({ url: new URL(next, baseUrl).href, area, bandwidth });
+        } catch {
+          // ignore invalid URI
         }
+        break;
       }
     }
   }
-  return null;
+  if (variants.length === 0) return null;
+  // 与 VideoPlayer.web.tsx selectBestHlsLevel 对齐：优先预热最高分辨率档位（无分辨率声明时保留首位）
+  let best = variants[0]!;
+  for (let i = 1; i < variants.length; i += 1) {
+    const candidate = variants[i]!;
+    if (candidate.area > best.area) {
+      best = candidate;
+    } else if (candidate.area === best.area && best.area === 0 && candidate.bandwidth > best.bandwidth) {
+      // 仅当均无 RESOLUTION 时维持与播放器默认档位一致（保留首个）
+      continue;
+    }
+  }
+  return best.url;
 }
 
 function extractFirstHlsKeyUrl(manifestText: string, baseUrl: string): string | null {
@@ -831,7 +852,7 @@ export function prefetchNextEpisodeManifest(
           }
           let mediaUrl = masterAsset.finalUrl || rawUrl;
           let mediaText = manifest;
-          const variantUrl = extractFirstHlsVariantUrl(manifest, mediaUrl);
+          const variantUrl = extractPreferredHlsVariantUrl(manifest, mediaUrl);
           if (variantUrl && rememberPrefetchUrl(prefetchedManifestUrls, variantUrl)) {
             preconnectStreamOrigin(variantUrl);
             const variantAsset = await fetchAndCacheHlsAsset(variantUrl, 'text', signal);

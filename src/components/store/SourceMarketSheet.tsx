@@ -42,7 +42,9 @@ import {
 } from '../../application/videoMarketShortcuts';
 import { VIDEO_SECTION_LABELS, type VideoSourceSection } from '../../application/videoSourceSections';
 import {
-  getCachedAddedSourceProbe,
+  getPersistedAddedSourceProbe,
+  hasPersistedChannelSpeedSort,
+  markChannelSpeedSorted,
   probeAddedSourcesInPool,
   type SourceProbeResult,
 } from '../../application/sourceRecommendationEngine';
@@ -68,7 +70,9 @@ import { useVideoSourceSections } from './useVideoSourceSections';
 import {
   buildSourceCardSubtitle,
   extractSourceMonogram,
+  resolveEffectiveSortProbes,
   resolveSourceLatencyBadge,
+  shouldAutoSortSourcesBySpeed,
   shouldShowCompactSearchButton,
   sortSwitchableSources,
   summarizeSourceProbeBatch,
@@ -211,16 +215,17 @@ function SourceMarketSheetContent({
   const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
   const [batchNotice, setBatchNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<{ message: string; presetId: string } | null>(null);
-  const [probesBySourceId, setProbesBySourceId] = useState<Record<string, SourceProbeResult>>({});
+  const [liveProbesBySourceId, setLiveProbesBySourceId] = useState<Record<string, SourceProbeResult> | null>(null);
+  const [probeRevision, setProbeRevision] = useState(0);
   const [isProbingSources, setIsProbingSources] = useState(false);
   const [probeProgressCount, setProbeProgressCount] = useState(0);
   const [probeJustCompleted, setProbeJustCompleted] = useState(false);
-  const [hasRunSpeedSort, setHasRunSpeedSort] = useState(false);
   const [selectingSourceId, setSelectingSourceId] = useState<string | null>(null);
   const [searchBarMounted, setSearchBarMounted] = useState(false);
 
   const resultsScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const probeAbortRef = useRef<AbortController | null>(null);
+  const probeSortBaselineRef = useRef<Record<string, SourceProbeResult>>({});
   const probeCompleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const selectCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const switchSearchInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
@@ -405,7 +410,8 @@ function SourceMarketSheetContent({
     setSwitchSearchOpen(false);
     setActionError(null);
     setBatchNotice(null);
-    setHasRunSpeedSort(false);
+    setLiveProbesBySourceId(null);
+    probeSortBaselineRef.current = {};
   }, [activeChannel]);
 
   useEffect(() => {
@@ -531,17 +537,31 @@ function SourceMarketSheetContent({
     return [...byKey.values()];
   }, [isSwitchMode, switchableSources, channelExistingSources, activeSourceId]);
 
-  // 打开抽屉或切换频道时，零网络开销读取已有 5 分钟测速缓存
-  useEffect(() => {
-    if (!visible) return;
+  // 同步从持久化缓存读取最近一次测速结果（关闭重开/切源/切频道/冷启动首帧即有序，零闪烁回退默认排序）
+  const persistedProbesBySourceId = useMemo(() => {
     const cachedMap: Record<string, SourceProbeResult> = {};
     for (const src of candidateSources) {
       const matched = presetsByUrl.get(getSourceCatalogKey(src));
-      const hit = getCachedAddedSourceProbe(src, matched);
+      const hit = getPersistedAddedSourceProbe(src, matched);
       if (hit) cachedMap[src.id] = hit;
     }
-    setProbesBySourceId(cachedMap);
-  }, [visible, candidateSources, presetsByUrl]);
+    return cachedMap;
+    // probeRevision 确保测速完成刷新持久化快照
+  }, [candidateSources, presetsByUrl, probeRevision]);
+
+  const probesBySourceId = liveProbesBySourceId ?? persistedProbesBySourceId;
+  const channelHasSpeedHistory = useMemo(
+    () =>
+      shouldAutoSortSourcesBySpeed(
+        probesBySourceId,
+        hasPersistedChannelSpeedSort(activeChannel)
+      ),
+    [activeChannel, probesBySourceId, probeRevision]
+  );
+  const hasProbedAnySource = useMemo(
+    () => Object.keys(probesBySourceId).length > 0,
+    [probesBySourceId]
+  );
 
   const { sections, loading, partial } = useVideoSourceSections(
     visible && videoSwitch,
@@ -590,14 +610,25 @@ function SourceMarketSheetContent({
     );
   });
 
-  const shownExistingSources = isSwitchMode
-    ? sortSwitchableSources(
-        filteredExistingSources,
-        activeSourceId,
-        probesBySourceId,
-        hasRunSpeedSort && !isProbingSources
-      )
-    : filteredExistingSources;
+  const effectiveSortProbes = resolveEffectiveSortProbes({
+    isProbing: isProbingSources,
+    liveProbes: probesBySourceId,
+    baselineProbes: probeSortBaselineRef.current,
+  });
+  const preferFastestOrder = shouldAutoSortSourcesBySpeed(
+    effectiveSortProbes,
+    channelHasSpeedHistory && !isProbingSources
+  );
+
+  const shownExistingSources =
+    isSwitchMode || filterTab === 'added'
+      ? sortSwitchableSources(
+          filteredExistingSources,
+          activeSourceId,
+          effectiveSortProbes,
+          preferFastestOrder
+        )
+      : filteredExistingSources;
 
   const probeSummary = useMemo(
     () =>
@@ -616,11 +647,12 @@ function SourceMarketSheetContent({
     if (probeCompleteTimerRef.current) clearTimeout(probeCompleteTimerRef.current);
     const controller = new AbortController();
     probeAbortRef.current = controller;
+    // 保留上一轮测速基线：重新测速期间不瞬间弹回默认排序，完成后再平滑切为最新速度排名
+    probeSortBaselineRef.current = { ...probesBySourceId };
     setIsProbingSources(true);
     setProbeJustCompleted(false);
     setProbeProgressCount(0);
-    setProbesBySourceId({});
-    setHasRunSpeedSort(true);
+    setLiveProbesBySourceId({});
 
     try {
       await probeAddedSourcesInPool(
@@ -634,15 +666,22 @@ function SourceMarketSheetContent({
           timeoutMs: 5000,
           onItemResult: (src, result, completedCount) => {
             setProbeProgressCount(completedCount);
-            setProbesBySourceId((prev) => ({ ...prev, [src.id]: result }));
+            setLiveProbesBySourceId((prev) => ({ ...(prev ?? {}), [src.id]: result }));
           },
         }
       );
     } finally {
       if (probeAbortRef.current === controller) {
         probeAbortRef.current = null;
-        setIsProbingSources(false);
+        probeSortBaselineRef.current = {};
         if (!controller.signal.aborted) {
+          markChannelSpeedSorted(activeChannel, true);
+        }
+        setIsProbingSources(false);
+        setLiveProbesBySourceId(null);
+        setProbeRevision((n) => n + 1);
+        if (!controller.signal.aborted) {
+          resultsScroll.current?.scrollTo({ y: 0, animated: !reduceMotion });
           setProbeJustCompleted(true);
           probeCompleteTimerRef.current = setTimeout(() => {
             setProbeJustCompleted(false);
@@ -650,7 +689,7 @@ function SourceMarketSheetContent({
         }
       }
     }
-  }, [activeChannel, candidateSources, isProbingSources, presetsByUrl]);
+  }, [activeChannel, candidateSources, isProbingSources, presetsByUrl, probesBySourceId, reduceMotion]);
 
   // 源数新增时顶部计数徽标轻弹确认
   const countPopAnim = useRef(new Animated.Value(1)).current;
@@ -1118,7 +1157,7 @@ function SourceMarketSheetContent({
       <ProbeActionButton
         probing={isProbingSources}
         justCompleted={probeJustCompleted}
-        hasRunOnce={hasRunSpeedSort}
+        hasRunOnce={channelHasSpeedHistory}
         probedCount={probeProgressCount}
         totalCount={candidateSources.length}
         disabled={candidateSources.length === 0}
@@ -1183,11 +1222,14 @@ function SourceMarketSheetContent({
     </Pressable>
   ) : undefined;
 
+  const showProbeSummaryBar =
+    !isProbingSources && hasProbedAnySource && probeSummary.total > 0;
+
   // 工具栏：切换态仅展示影视子分类胶囊、按需平滑折叠搜索框和弹性测速汇总条；发现态展示完整筛选器
   const switchToolbar =
     videoSwitch ||
     (showHeaderSearchBtn && searchBarMounted) ||
-    (hasRunSpeedSort && !isProbingSources && probeSummary.total > 0) ? (
+    showProbeSummaryBar ? (
       <View style={styles.marketToolbar}>
         {videoSwitch ? (
           <ScrollView
@@ -1289,7 +1331,7 @@ function SourceMarketSheetContent({
           </Animated.View>
         ) : null}
 
-        {hasRunSpeedSort && !isProbingSources && probeSummary.total > 0 ? (
+        {showProbeSummaryBar ? (
           <AnimatedSummaryBanner
             reduceMotion={reduceMotion}
             style={[
@@ -1341,6 +1383,22 @@ function SourceMarketSheetContent({
                   切最快
                 </Text>
               </Pressable>
+            ) : probeSummary.onlineCount > 0 ? (
+              <View
+                style={[
+                  styles.probeSortedTag,
+                  {
+                    backgroundColor: isDark
+                      ? 'rgba(255, 255, 255, 0.08)'
+                      : 'rgba(255, 255, 255, 0.65)',
+                    borderColor: accentBorderColor,
+                  },
+                ]}
+              >
+                <Text style={[styles.probeSortedTagText, { color: accentColor }]}>
+                  已按速排序
+                </Text>
+              </View>
             ) : null}
           </AnimatedSummaryBanner>
         ) : null}
@@ -2289,6 +2347,19 @@ const styles = StyleSheet.create({
   },
   probeQuickSwitchText: {
     fontSize: 11,
+    fontWeight: '700',
+  },
+  probeSortedTag: {
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 8,
+    minHeight: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  probeSortedTagText: {
+    fontSize: 10.5,
     fontWeight: '700',
   },
   fusionSourceCard: {

@@ -152,11 +152,11 @@ function LiveLayoutSchematic({
       toValue: targetWidthPct,
       tension: 210,
       friction: 18,
-      useNativeDriver: false,
+      useNativeDriver: !isWeb,
     });
     anim.start();
     return () => anim.stop();
-  }, [targetWidthPct, stripWidthAnim, reduceMotion]);
+  }, [targetWidthPct, stripWidthAnim, reduceMotion, isWeb]);
 
   useEffect(() => {
     if (reduceMotion) {
@@ -205,9 +205,9 @@ function LiveLayoutSchematic({
   const pageFill = glass.isDark ? 'rgba(92, 224, 174, 0.28)' : 'rgba(27, 118, 85, 0.18)';
   const accent = glass.isDark ? '#70ECC0' : glass.accentBright;
 
-  const stripWidthPx = stripWidthAnim.interpolate({
+  const stripScaleX = stripWidthAnim.interpolate({
     inputRange: [54, 94],
-    outputRange: [44, 76],
+    outputRange: [44 / 76, 1],
   });
   const webtoonGlideY = flowCueAnim.interpolate({
     inputRange: [0, 1],
@@ -242,7 +242,12 @@ function LiveLayoutSchematic({
             <Animated.View
               style={[
                 styles.schematicStripPanel,
-                { width: stripWidthPx, backgroundColor: pageFill, borderColor: accent },
+                {
+                  width: 76,
+                  backgroundColor: pageFill,
+                  borderColor: accent,
+                  transform: [{ scaleX: stripScaleX }],
+                },
               ]}
             >
               <View style={[styles.schematicLine, { width: '64%', backgroundColor: accent }]} />
@@ -250,7 +255,13 @@ function LiveLayoutSchematic({
             <Animated.View
               style={[
                 styles.schematicStripPanel,
-                { width: stripWidthPx, backgroundColor: pageFill, borderColor: accent, opacity: 0.72 },
+                {
+                  width: 76,
+                  backgroundColor: pageFill,
+                  borderColor: accent,
+                  opacity: 0.72,
+                  transform: [{ scaleX: stripScaleX }],
+                },
               ]}
             >
               <View style={[styles.schematicLine, { width: '48%', backgroundColor: accent }]} />

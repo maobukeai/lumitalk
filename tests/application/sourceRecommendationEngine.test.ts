@@ -5,12 +5,16 @@ import {
   clearSourceProbeCacheForTest,
   formatSourceProbePill,
   getCachedAddedSourceProbe,
+  getPersistedAddedSourceProbe,
   getSmartOnboardingCandidates,
+  hasPersistedChannelSpeedSort,
+  markChannelSpeedSorted,
   probeAddedSourceConfig,
   probeAddedSourcesInPool,
   probeOnboardingChannelPresets,
   probeSingleOnboardingPreset,
   rankSmartOnboardingRecommendations,
+  resetSourceProbeMemoryForTest,
   type SourceProbeResult,
 } from '../../src/application/sourceRecommendationEngine';
 
@@ -297,5 +301,80 @@ describe('sourceRecommendationEngine 智能测速与可用性推荐引擎', () =
     expect(Object.keys(map)).toHaveLength(12);
     expect(Object.values(map).every((item) => item.status === 'online')).toBe(true);
     expect(progress[progress.length - 1]).toBe(12);
+  });
+
+  it('四大频道测速结果与按速排序标记可持久化恢复，关闭重开或重启后不恢复默认排序', async () => {
+    const store = new Map<string, string>();
+    const prevLocalStorage = (globalThis as { localStorage?: Storage }).localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, val: string) => {
+          store.set(key, val);
+        },
+        removeItem: (key: string) => {
+          store.delete(key);
+        },
+      },
+    });
+
+    try {
+      clearSourceProbeCacheForTest();
+      let clock = 1_700_000_000_000;
+      const channels = ['book', 'comic', 'video', 'drama'] as const;
+
+      for (const ch of channels) {
+        const src = {
+          id: `${ch}-1`,
+          name: `${ch} 测试源`,
+          catalogUrl: `https://${ch}.example.com/catalog.json`,
+          authType: 'none' as const,
+          enabled: true,
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+        };
+        await probeAddedSourcesInPool([src], ch, () => undefined, {
+          forceRefresh: true,
+          now: () => clock,
+          fetchImpl: async () => {
+            clock += 160;
+            return new Response('{"code":1,"list":[],"books":[{"id":"1"}],"items":[]}', {
+              status: 200,
+            });
+          },
+        });
+        expect(hasPersistedChannelSpeedSort(ch)).toBe(true);
+      }
+
+      // 模拟关闭抽屉 / 重启应用：彻底清空内存态，仅从本地持久化恢复
+      resetSourceProbeMemoryForTest();
+
+      for (const ch of channels) {
+        const src = {
+          id: `${ch}-1`,
+          name: `${ch} 测试源`,
+          catalogUrl: `https://${ch}.example.com/catalog.json`,
+          authType: 'none' as const,
+          enabled: true,
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+        };
+        expect(hasPersistedChannelSpeedSort(ch)).toBe(true);
+        // 即使超过 5 分钟（例如 2 小时后重新打开），持久化排序测速结果依然可用
+        const persisted = getPersistedAddedSourceProbe(src, undefined, clock + 2 * 60 * 60 * 1000);
+        expect(persisted?.status).toBe('online');
+        expect(persisted?.latencyMs).toBe(160);
+      }
+
+      markChannelSpeedSorted('video', false);
+      resetSourceProbeMemoryForTest();
+      expect(hasPersistedChannelSpeedSort('video')).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: prevLocalStorage,
+      });
+    }
   });
 });

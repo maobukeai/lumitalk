@@ -236,11 +236,11 @@ export function ComicTocFloatingSheet({
           }),
         ]),
         Animated.timing(progressBarAnim, {
-          toValue: progressPct,
+          toValue: progressPct / 100,
           duration: 460,
           delay: 120,
           easing: Easing.out(Easing.cubic),
-          useNativeDriver: false,
+          useNativeDriver: !isWeb,
         }),
         Animated.sequence([
           Animated.delay(130),
@@ -280,22 +280,22 @@ export function ComicTocFloatingSheet({
     isWeb,
   ]);
 
-  // 实时更新进度条宽度
+  // 实时更新进度条宽度（GPU transform scaleX + translateX，零 layout 重算）
   useEffect(() => {
     if (!visible) return;
     if (reduceMotion) {
-      progressBarAnim.setValue(progressPct);
+      progressBarAnim.setValue(progressPct / 100);
       return;
     }
     const anim = Animated.timing(progressBarAnim, {
-      toValue: progressPct,
+      toValue: progressPct / 100,
       duration: 280,
       easing: Easing.out(Easing.cubic),
-      useNativeDriver: false,
+      useNativeDriver: !isWeb,
     });
     anim.start();
     return () => anim.stop();
-  }, [progressPct, visible, reduceMotion, progressBarAnim]);
+  }, [progressPct, visible, reduceMotion, progressBarAnim, isWeb]);
 
   // 当前在看翡翠呼吸点循环
   useEffect(() => {
@@ -524,9 +524,11 @@ export function ComicTocFloatingSheet({
     inputRange: [0, 1],
     outputRange: [1, 1.045],
   });
-  const progressBarWidth = progressBarAnim.interpolate({
-    inputRange: [0, 100],
-    outputRange: ['0%', '100%'],
+  const progressTrackWidthRef = useRef(180);
+  const [progressTrackWidth, setProgressTrackWidth] = useState(180);
+  const progressBarTranslateX = progressBarAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-progressTrackWidth / 2, 0],
   });
 
   const coverSource = bookCoverUrl
@@ -653,11 +655,27 @@ export function ComicTocFloatingSheet({
                 </View>
               </View>
               <View style={styles.progressTrackRow}>
-                <View style={[styles.progressTrack, { backgroundColor: trackBg }]}>
+                <View
+                  style={[styles.progressTrack, { backgroundColor: trackBg }]}
+                  onLayout={(e) => {
+                    const w = e.nativeEvent.layout.width;
+                    if (w > 0 && Math.abs(w - progressTrackWidthRef.current) > 1) {
+                      progressTrackWidthRef.current = w;
+                      setProgressTrackWidth(w);
+                    }
+                  }}
+                >
                   <Animated.View
                     style={[
                       styles.progressFill,
-                      { width: progressBarWidth, backgroundColor: accent },
+                      {
+                        width: '100%',
+                        backgroundColor: accent,
+                        transform: [
+                          { translateX: progressBarTranslateX },
+                          { scaleX: progressBarAnim },
+                        ],
+                      },
                     ]}
                   />
                 </View>

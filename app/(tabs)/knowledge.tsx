@@ -18,19 +18,30 @@ import {
   isComicBook,
   resolveComicImageUrlForWeb,
 } from '../../src/components/reader/comicManifest';
-import {
-  OnlineComicReader,
-  type OnlineComicProgressPayload,
-} from '../../src/components/reader/OnlineComicReader';
+import type { OnlineComicProgressPayload } from '../../src/components/reader/OnlineComicReader';
 import { ComicPosterCover } from '../../src/components/store/ComicPosterCard';
-import {
-  ShortDramaPlayerSheet,
-  VideoDetailSheet,
-  VideoPosterCover,
-  warmVideoPlaybackTarget,
-  type VideoSeriesPrefsPatch,
-  type VideoWatchProgressPayload,
-} from '../../src/components/video';
+import { VideoPosterCover } from '../../src/components/video/VideoPosterCard';
+import { warmVideoPlaybackTarget } from '../../src/components/video/videoPlaybackWarmup';
+import type {
+  VideoSeriesPrefsPatch,
+  VideoWatchProgressPayload,
+} from '../../src/components/video/VideoDetailSheet';
+
+const LazyOnlineComicReader = React.lazy(() =>
+  import('../../src/components/reader/OnlineComicReader').then((m) => ({
+    default: m.OnlineComicReader,
+  }))
+);
+const LazyShortDramaPlayerSheet = React.lazy(() =>
+  import('../../src/components/video/ShortDramaPlayerSheet').then((m) => ({
+    default: m.ShortDramaPlayerSheet,
+  }))
+);
+const LazyVideoDetailSheet = React.lazy(() =>
+  import('../../src/components/video/VideoDetailSheet').then((m) => ({
+    default: m.VideoDetailSheet,
+  }))
+);
 import {
   buildFollowedComicEntries,
   resolveBookItemFromComicRecord,
@@ -549,7 +560,7 @@ interface Study3DBookCoverProps {
   localOnlyBadge?: boolean;
 }
 
-function Study3DBookCover({
+const Study3DBookCover = React.memo(function Study3DBookCover({
   width,
   height,
   coverUri,
@@ -658,7 +669,27 @@ function Study3DBookCover({
             />
           ) : null}
 
-          {showRealImage ? (
+          {showRealImage && Platform.OS === 'web' ? (
+            <img
+              key={normalizedUri}
+              src={normalizedUri}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              fetchPriority="low"
+              onLoad={onLoad}
+              onError={handleImageError}
+              style={{
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                opacity: imageLoaded ? 1 : 0,
+                transition: 'opacity 140ms ease',
+              }}
+            />
+          ) : showRealImage ? (
             <Animated.Image
               source={{ uri: normalizedUri }}
               resizeMode="cover"
@@ -742,7 +773,7 @@ function Study3DBookCover({
       ) : null}
     </View>
   );
-}
+});
 
 type MainTabKey = 'shelf' | 'notes' | 'guides';
 type GuidesSubKey = 'quiz' | 'scenarios';
@@ -1136,11 +1167,37 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
   const [refineError, setRefineError] = useState('');
   const importJob = useRef<AbortController | null>(null);
   const reopenAfterSettings = useRef(false);
+  const focusSyncSignatureRef = useRef({
+    comic: '',
+    favs: '',
+    video: '',
+    highlights: '',
+  });
   useFocusEffect(React.useCallback(() => {
-    setComicWatchHistory(loadComicWatchHistory());
-    setMediaFavorites(loadMediaFavorites());
-    setVideoWatchHistory(loadVideoWatchHistory());
-    setNoteHighlightStyles(loadNoteHighlightStyles());
+    const nextComic = loadComicWatchHistory();
+    const comicSig = nextComic.map((r) => `${r.key}:${r.updatedAt}:${r.followed ? 1 : 0}:${r.chapterIndex}:${r.pageIndex}`).join('|');
+    if (comicSig !== focusSyncSignatureRef.current.comic) {
+      focusSyncSignatureRef.current.comic = comicSig;
+      setComicWatchHistory(nextComic);
+    }
+    const nextFavs = loadMediaFavorites();
+    const favSig = nextFavs.map((f) => `${f.key}:${f.updatedAt}`).join('|');
+    if (favSig !== focusSyncSignatureRef.current.favs) {
+      focusSyncSignatureRef.current.favs = favSig;
+      setMediaFavorites(nextFavs);
+    }
+    const nextVideo = loadVideoWatchHistory();
+    const videoSig = nextVideo.map((v) => `${v.key}:${v.updatedAt}:${v.episodeIndex}:${Math.round(v.positionSec)}`).join('|');
+    if (videoSig !== focusSyncSignatureRef.current.video) {
+      focusSyncSignatureRef.current.video = videoSig;
+      setVideoWatchHistory(nextVideo);
+    }
+    const nextHighlights = loadNoteHighlightStyles();
+    const highlightSig = JSON.stringify(nextHighlights);
+    if (highlightSig !== focusSyncSignatureRef.current.highlights) {
+      focusSyncSignatureRef.current.highlights = highlightSig;
+      setNoteHighlightStyles(nextHighlights);
+    }
     if (savedBookSources.length === 0) {
       void loadBookSources();
     }
@@ -5068,111 +5125,107 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
         )}
       </SheetModal>
 
-      {/* 在线追漫阅读器：从书架「在线追漫」卡片直接秒开续读 */}
-      <OnlineComicReader
-        visible={onlineComicSession !== null}
-        book={onlineComicSession?.book ?? null}
-        source={
-          onlineComicSession
-            ? (bookSources.find((s) => s.id === onlineComicSession.sourceId) ?? null)
-            : null
-        }
-        catalog={
-          onlineComicSession
-            ? (bookSourceCatalogs[onlineComicSession.sourceId]?.catalog ?? null)
-            : null
-        }
-        initialChapterIndex={onlineComicSession?.initialChapterIndex ?? 0}
-        initialChapterId={onlineComicSession?.initialChapterId}
-        initialPageIndex={onlineComicSession?.initialPageIndex ?? 0}
-        followed={
-          onlineComicSession
-            ? Boolean(
-                comicWatchHistory.find(
-                  (rec) =>
-                    rec.key ===
-                    `${onlineComicSession.sourceId}::${onlineComicSession.book.id}`
-                )?.followed
-              )
-            : false
-        }
-        onToggleFollow={
-          onlineComicSession
-            ? () => {
-                const { book, sourceId } = onlineComicSession;
-                const catalog = bookSourceCatalogs[sourceId]?.catalog ?? null;
-                const updated = toggleComicFollow({
-                  sourceId,
-                  bookId: book.id,
-                  title: book.title,
-                  author: book.author,
-                  coverUrl: book.coverUrl ?? null,
-                  protocol: catalog?.protocol,
-                  comicReadingHint: book.comicReadingHint,
-                  downloadUrl: book.downloadUrl,
-                });
-                setComicWatchHistory(loadComicWatchHistory());
-                showToast(
-                  updated.followed ? `已追漫《${book.title}》` : `已取消追漫《${book.title}》`,
-                  'info'
-                );
-              }
-            : undefined
-        }
-        onSaveProgress={handleSaveOnlineComicProgress}
-        onClose={() => {
-          setComicWatchHistory(loadComicWatchHistory());
-          setOnlineComicSession(null);
-        }}
-      />
+      {/* 在线追漫阅读器：从书架「在线追漫」卡片直接秒开续读（按需懒加载） */}
+      {onlineComicSession !== null ? (
+        <React.Suspense fallback={null}>
+          <LazyOnlineComicReader
+            visible
+            book={onlineComicSession.book}
+            source={
+              bookSources.find((s) => s.id === onlineComicSession.sourceId) ?? null
+            }
+            catalog={
+              bookSourceCatalogs[onlineComicSession.sourceId]?.catalog ?? null
+            }
+            initialChapterIndex={onlineComicSession.initialChapterIndex ?? 0}
+            initialChapterId={onlineComicSession.initialChapterId}
+            initialPageIndex={onlineComicSession.initialPageIndex ?? 0}
+            followed={Boolean(
+              comicWatchHistory.find(
+                (rec) =>
+                  rec.key ===
+                  `${onlineComicSession.sourceId}::${onlineComicSession.book.id}`
+              )?.followed
+            )}
+            onToggleFollow={() => {
+              const { book, sourceId } = onlineComicSession;
+              const catalog = bookSourceCatalogs[sourceId]?.catalog ?? null;
+              const updated = toggleComicFollow({
+                sourceId,
+                bookId: book.id,
+                title: book.title,
+                author: book.author,
+                coverUrl: book.coverUrl ?? null,
+                protocol: catalog?.protocol,
+                comicReadingHint: book.comicReadingHint,
+                downloadUrl: book.downloadUrl,
+              });
+              setComicWatchHistory(loadComicWatchHistory());
+              showToast(
+                updated.followed ? `已追漫《${book.title}》` : `已取消追漫《${book.title}》`,
+                'info'
+              );
+            }}
+            onSaveProgress={handleSaveOnlineComicProgress}
+            onClose={() => {
+              setComicWatchHistory(loadComicWatchHistory());
+              setOnlineComicSession(null);
+            }}
+          />
+        </React.Suspense>
+      ) : null}
 
-      {/* 书架直达播放：已追短剧打开全屏沉浸播放器，已收藏影视打开剧院详情播放器 */}
+      {/* 书架直达播放：已追短剧打开全屏沉浸播放器，已收藏影视打开剧院详情播放器（按需懒加载） */}
       {shelfMediaSession?.kind === 'drama' ? (
-        <ShortDramaPlayerSheet
-          visible
-          video={shelfMediaSession.video}
-          sourceName={shelfMediaSession.sourceName}
-          sourceId={shelfMediaSession.sourceId}
-          enforceHd={false}
-          watchRecord={
-            videoWatchHistory.find(
-              (rec) =>
-                rec.key === `${shelfMediaSession.sourceId}::${shelfMediaSession.video.id}`
-            ) ?? null
-          }
-          onSaveWatchProgress={handleSaveShelfVideoProgress}
-          onUpdateSeriesPrefs={handleUpdateShelfVideoSeriesPrefs}
-          onFavoriteChange={() => setMediaFavorites(loadMediaFavorites())}
-          onClose={() => {
-            setVideoWatchHistory(loadVideoWatchHistory());
-            setMediaFavorites(loadMediaFavorites());
-            setShelfMediaSession(null);
-          }}
-        />
+        <React.Suspense fallback={null}>
+          <LazyShortDramaPlayerSheet
+            visible
+            video={shelfMediaSession.video}
+            sourceName={shelfMediaSession.sourceName}
+            sourceId={shelfMediaSession.sourceId}
+            enforceHd={false}
+            watchRecord={
+              videoWatchHistory.find(
+                (rec) =>
+                  rec.key === `${shelfMediaSession.sourceId}::${shelfMediaSession.video.id}`
+              ) ?? null
+            }
+            onSaveWatchProgress={handleSaveShelfVideoProgress}
+            onUpdateSeriesPrefs={handleUpdateShelfVideoSeriesPrefs}
+            onFavoriteChange={() => setMediaFavorites(loadMediaFavorites())}
+            onClose={() => {
+              setVideoWatchHistory(loadVideoWatchHistory());
+              setMediaFavorites(loadMediaFavorites());
+              setShelfMediaSession(null);
+            }}
+          />
+        </React.Suspense>
       ) : null}
 
       {shelfMediaSession?.kind === 'video' ? (
-        <VideoDetailSheet
-          visible
-          video={shelfMediaSession.video}
-          sourceName={shelfMediaSession.sourceName}
-          sourceId={shelfMediaSession.sourceId}
-          enforceHd={false}
-          watchRecord={
-            videoWatchHistory.find(
-              (rec) =>
-                rec.key === `${shelfMediaSession.sourceId}::${shelfMediaSession.video.id}`
-            ) ?? null
-          }
-          onSaveWatchProgress={handleSaveShelfVideoProgress}
-          onUpdateSeriesPrefs={handleUpdateShelfVideoSeriesPrefs}
-          onFavoriteChange={() => setMediaFavorites(loadMediaFavorites())}
-          onClose={() => {
-            setVideoWatchHistory(loadVideoWatchHistory());
-            setMediaFavorites(loadMediaFavorites());
-            setShelfMediaSession(null);
-          }}
-        />
+        <React.Suspense fallback={null}>
+          <LazyVideoDetailSheet
+            visible
+            video={shelfMediaSession.video}
+            sourceName={shelfMediaSession.sourceName}
+            sourceId={shelfMediaSession.sourceId}
+            enforceHd={false}
+            watchRecord={
+              videoWatchHistory.find(
+                (rec) =>
+                  rec.key === `${shelfMediaSession.sourceId}::${shelfMediaSession.video.id}`
+              ) ?? null
+            }
+            onSaveWatchProgress={handleSaveShelfVideoProgress}
+            onUpdateSeriesPrefs={handleUpdateShelfVideoSeriesPrefs}
+            onFavoriteChange={() => setMediaFavorites(loadMediaFavorites())}
+            onClose={() => {
+              setVideoWatchHistory(loadVideoWatchHistory());
+              setMediaFavorites(loadMediaFavorites());
+              setShelfMediaSession(null);
+            }}
+          />
+        </React.Suspense>
       ) : null}
     </View>
   );

@@ -34,12 +34,12 @@ afterEach(async () => {
   await resetAppRuntimeForTests();
 });
 
-it('defaults to sunset for old or unknown styles and keeps the choice through other UI edits and restart', async () => {
+it('defaults to tide for old or unknown styles and keeps the choice through other UI edits and restart', async () => {
   const storage = await open({ readerFontSize: 24, showGrowthWidgets: false });
-  expect(state().voiceOrbStyle).toBe('sunset');
-  const voicePrefs = state().voicePreferences;
-  const saving = state().setVoiceOrbStyle('tide');
   expect(state().voiceOrbStyle).toBe('tide');
+  const voicePrefs = state().voicePreferences;
+  const saving = state().setVoiceOrbStyle('sunset');
+  expect(state().voiceOrbStyle).toBe('sunset');
   expect(state().voicePreferences).toBe(voicePrefs);
   await saving;
   await state().setReaderFontFamily('serif');
@@ -48,34 +48,34 @@ it('defaults to sunset for old or unknown styles and keeps the choice through ot
   resetAppStoreForTests();
   await state().bootstrap();
   expect(state()).toMatchObject({
-    voiceOrbStyle: 'tide', readerFontFamily: 'serif', readerNightMode: true,
+    voiceOrbStyle: 'sunset', readerFontFamily: 'serif', readerNightMode: true,
     readerFontSize: 24, showGrowthWidgets: false,
   });
   await storage.setItem(prefsKey, JSON.stringify({ readerFontSize: 21, voiceOrbStyle: 'unknown' }));
   await state().refreshAll();
-  expect(state()).toMatchObject({ voiceOrbStyle: 'sunset', readerFontSize: 21 });
+  expect(state()).toMatchObject({ voiceOrbStyle: 'tide', readerFontSize: 21 });
 });
 
 it('restores a chosen style, keeps the local style for pre-orb backups and tolerates unknown values', async () => {
   await open();
-  expect(state().voiceOrbStyle).toBe('sunset');
+  expect(state().voiceOrbStyle).toBe('tide');
   await state().setVoiceOrbStyle('sunny');
   const backup = await state().exportBackup();
   const prefs = backup.snapshot.readingState!.readerPreferences!;
   expect(prefs.voiceOrbStyle).toBe('sunny');
-  await state().setVoiceOrbStyle('tide');
+  await state().setVoiceOrbStyle('sunset');
   expect((await state().importBackup(backup.json)).ok).toBe(true);
   resetAppStoreForTests();
   await state().bootstrap();
   expect(state().voiceOrbStyle).toBe('sunny');
 
   delete prefs.voiceOrbStyle;
-  await state().setVoiceOrbStyle('tide');
-  expect((await state().importBackup(backup.snapshot)).ok).toBe(true);
-  expect(state().voiceOrbStyle).toBe('tide');
-  Object.assign(prefs, { voiceOrbStyle: 'unrecognized' });
+  await state().setVoiceOrbStyle('sunset');
   expect((await state().importBackup(backup.snapshot)).ok).toBe(true);
   expect(state().voiceOrbStyle).toBe('sunset');
+  Object.assign(prefs, { voiceOrbStyle: 'unrecognized' });
+  expect((await state().importBackup(backup.snapshot)).ok).toBe(true);
+  expect(state().voiceOrbStyle).toBe('tide');
 });
 
 it('applies fast selections in order and rolls back a failed save without blocking later choices', async () => {
@@ -85,11 +85,11 @@ it('applies fast selections in order and rolls back a failed save without blocki
   setAppPreferencesStorageForTests({
     ...storage,
     async setItem(key, value) {
-      if (key === prefsKey && JSON.parse(value).voiceOrbStyle === 'tide') await gate;
+      if (key === prefsKey && JSON.parse(value).voiceOrbStyle === 'sunset') await gate;
       await storage.setItem(key, value);
     },
   });
-  const first = state().setVoiceOrbStyle('tide');
+  const first = state().setVoiceOrbStyle('sunset');
   const next = state().setVoiceOrbStyle('sunny');
   expect(state().voiceOrbStyle).toBe('sunny');
   await Promise.resolve();
@@ -103,7 +103,7 @@ it('applies fast selections in order and rolls back a failed save without blocki
   expect(state().voiceOrbStyle).toBe('sunny');
   expect(state().toast?.message).toContain('未能保存');
   setAppPreferencesStorageForTests(storage);
-  await state().setVoiceOrbStyle('tide');
+  await state().setVoiceOrbStyle('sunset');
   await state().refreshAll();
-  expect(state().voiceOrbStyle).toBe('tide');
+  expect(state().voiceOrbStyle).toBe('sunset');
 });

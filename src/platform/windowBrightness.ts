@@ -4,9 +4,24 @@ import {
   computeSoftwareDimmerOpacity,
   MAX_WINDOW_BRIGHTNESS,
   MIN_WINDOW_BRIGHTNESS,
+  shouldApplySoftwareBrightnessDimmer,
 } from '../components/video/videoGestureEngine';
 
-export { computeSoftwareDimmerOpacity, MAX_WINDOW_BRIGHTNESS, MIN_WINDOW_BRIGHTNESS };
+export {
+  computeSoftwareDimmerOpacity,
+  MAX_WINDOW_BRIGHTNESS,
+  MIN_WINDOW_BRIGHTNESS,
+  shouldApplySoftwareBrightnessDimmer,
+};
+
+/**
+ * 同步探测当前原生壳是否具备窗口硬件亮度调节能力，用于初始化状态并避免首次拖动闪现软件暗幕。
+ */
+export function hasNativeWindowBrightnessSupport(): boolean {
+  if (Platform.OS === 'web') return false;
+  const mod = loadLivePcm();
+  return Boolean(mod?.setWindowBrightness);
+}
 
 /**
  * 读取当前播放窗口亮度（0.08..1.0）。
