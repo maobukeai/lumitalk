@@ -32,6 +32,8 @@ const MAX_WATCH_RECORDS = 80;
 const MAX_WATCHED_EPISODE_IDS = 500;
 
 const memoryStore = new Map<string, VideoWatchRecord>();
+// 同一次进度更新会触发写入、读取和视图同步。原文未变化时复用已校验的结果。
+let lastStored: string | undefined;
 
 function makeWatchKey(sourceId: string, videoId: string): string {
   return `${sourceId.trim()}::${videoId.trim()}`;
@@ -170,6 +172,7 @@ function readRecords(): VideoWatchRecord[] {
   if (storage) {
     try {
       const raw = storage.getItem(STORAGE_KEY);
+      if (raw && raw === lastStored) return Array.from(memoryStore.values());
       if (raw) {
         const parsed: unknown = JSON.parse(raw);
         if (Array.isArray(parsed)) {
@@ -180,10 +183,12 @@ function readRecords(): VideoWatchRecord[] {
           );
           memoryStore.clear();
           for (const rec of valid) memoryStore.set(rec.key, rec);
+          lastStored = raw;
           return valid;
         }
       } else {
         memoryStore.clear();
+        lastStored = undefined;
         return [];
       }
     } catch {
@@ -202,7 +207,9 @@ function persistRecords(records: VideoWatchRecord[]): void {
   const storage = getWatchStorage();
   if (storage) {
     try {
-      storage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+      const raw = JSON.stringify(trimmed);
+      storage.setItem(STORAGE_KEY, raw);
+      lastStored = raw;
     } catch {
       // Ignore storage quota or private-mode write errors; memoryStore remains consistent.
     }
@@ -346,6 +353,7 @@ export function removeVideoWatchRecord(sourceId: string, videoId: string): void 
 
 export function clearVideoWatchHistory(): void {
   memoryStore.clear();
+  lastStored = undefined;
   clearVideoCatalogSnapshots();
   const storage = getWatchStorage();
   if (storage) {

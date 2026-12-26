@@ -210,6 +210,7 @@ function VideoPosterFallback({
 
 export interface VideoPosterCoverProps {
   width: number;
+  aboveFold?: boolean;
   height?: number;
   posterUrl?: string | null;
   title: string;
@@ -232,6 +233,7 @@ export interface VideoPosterCoverProps {
  */
 function VideoPosterCoverImpl({
   width,
+  aboveFold = false,
   height,
   posterUrl,
   title,
@@ -370,9 +372,9 @@ function VideoPosterCoverImpl({
             key={normalizedUri}
             src={normalizedUri}
             alt=""
-            loading="lazy"
+            loading={aboveFold ? 'eager' : 'lazy'}
             decoding="async"
-            fetchPriority="low"
+            fetchPriority={aboveFold ? 'auto' : 'low'}
             onLoad={onLoad}
             onError={handleImageError}
             style={{
@@ -388,6 +390,7 @@ function VideoPosterCoverImpl({
         ) : showRealImage ? (
           <Animated.Image
             source={{ uri: normalizedUri }}
+            resizeMethod="resize"
             resizeMode={resizeMode}
             fadeDuration={0}
             onLoad={onLoad}
@@ -462,6 +465,7 @@ VideoPosterCover.displayName = 'VideoPosterCover';
 
 export interface VideoPosterCardProps {
   video: VideoItemLike;
+  aboveFold?: boolean;
   width?: number;
   height?: number;
   watchRecord?: VideoWatchHintLike | null;
@@ -479,6 +483,7 @@ export interface VideoPosterCardProps {
  */
 function VideoPosterCardImpl({
   video,
+  aboveFold,
   width = 138,
   height,
   watchRecord,
@@ -554,6 +559,7 @@ function VideoPosterCardImpl({
     >
       <VideoPosterCover
         width={width}
+        aboveFold={aboveFold}
         height={height}
         posterUrl={video.posterUrl}
         title={video.title}
@@ -582,6 +588,7 @@ VideoPosterCard.displayName = 'VideoPosterCard';
 
 export interface VideoListRowProps {
   video: VideoItemLike;
+  aboveFold?: boolean;
   watchRecord?: VideoWatchHintLike | null;
   sourceBadge?: string | null;
   highlightQuery?: string;
@@ -596,6 +603,7 @@ export interface VideoListRowProps {
  */
 function VideoListRowImpl({
   video,
+  aboveFold,
   watchRecord,
   sourceBadge,
   highlightQuery,
@@ -658,6 +666,7 @@ function VideoListRowImpl({
     >
       <VideoPosterCover
         width={68}
+        aboveFold={aboveFold}
         height={102}
         posterUrl={video.posterUrl}
         title={video.title}

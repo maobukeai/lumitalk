@@ -8,9 +8,9 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
   type TextStyle,
   type ViewStyle,
@@ -42,6 +42,7 @@ import {
   SunIcon,
   useReduceMotion,
   useResponsiveLayout,
+  useTabContentInset,
 } from '../../src/components';
 import {
   DIMENSIONS,
@@ -67,6 +68,8 @@ import {
 } from '../../src/state/useAppStore';
 import { colors, dawnPalette, radius, resolveTouchHitSlop, typography, type AppSurfacePalette } from '../../src/theme/tokens';
 import { useAppTheme } from '../../src/components/useAppTheme';
+import { SwitchControl } from '../../src/components/SwitchIndicator';
+import { useIndicatorTrack, useSlidingIndicator } from '../../src/components/useSlidingIndicator';
 
 // 4B 晴窗个人馆（Personal Atelier）字体与兼容引用
 const INK_GREEN = dawnPalette.pine;
@@ -299,6 +302,8 @@ export default function PersonalCenterScreen(): React.JSX.Element {
   const router = useRouter();
   const reduceMotion = useReduceMotion();
   const { isWide } = useResponsiveLayout();
+  const { fontScale } = useWindowDimensions();
+  const tabInset = useTabContentInset(isWide);
   const { theme: uiTheme, isDark: isObsidianTheme, palette: activePalette, setTheme: setUiTheme, toggleTheme } = useAppTheme();
   const styles = useMemo(() => createStyles(activePalette, isObsidianTheme), [activePalette, isObsidianTheme]);
   const swapActionColor = isObsidianTheme ? activePalette.warm : '#B54A18';
@@ -306,41 +311,28 @@ export default function PersonalCenterScreen(): React.JSX.Element {
   // 方案 A · 成长分段舱动效态
   type GrowthTabKey = 'checkin' | 'radar' | 'people';
   const [growthTab, setGrowthTab] = useState<GrowthTabKey>('checkin');
-  const [growthSegWidth, setGrowthSegWidth] = useState(0);
-  const growthSegAnim = useRef(new Animated.Value(0)).current;
   const growthBodyAnim = useRef(new Animated.Value(1)).current;
   const [themeSpinTick, setThemeSpinTick] = useState(0);
 
   const growthTabIndex = growthTab === 'checkin' ? 0 : growthTab === 'radar' ? 1 : 2;
-  const growthSegItemWidth = growthSegWidth > 8 ? (growthSegWidth - 6) / 3 : 0;
+  const { slotWidth: growthSegItemWidth, trackProps: growthTrackProps } = useIndicatorTrack(3, 4);
+  const growthSegTranslateX = useSlidingIndicator(growthTabIndex, growthSegItemWidth, reduceMotion);
 
   useEffect(() => {
     if (reduceMotion) {
-      growthSegAnim.setValue(growthTabIndex);
       growthBodyAnim.setValue(1);
       return;
     }
-    Animated.spring(growthSegAnim, {
-      toValue: growthTabIndex,
-      damping: 20,
-      stiffness: 250,
-      mass: 0.78,
-      useNativeDriver: Platform.OS !== 'web',
-    }).start();
-
     growthBodyAnim.setValue(0);
-    Animated.timing(growthBodyAnim, {
+    const reveal = Animated.timing(growthBodyAnim, {
       toValue: 1,
       duration: 230,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: Platform.OS !== 'web',
-    }).start();
-  }, [growthTabIndex, reduceMotion, growthSegAnim, growthBodyAnim]);
-
-  const growthSegTranslateX = growthSegAnim.interpolate({
-    inputRange: [0, 1, 2],
-    outputRange: [0, growthSegItemWidth, growthSegItemWidth * 2],
-  });
+    });
+    reveal.start();
+    return () => reveal.stop();
+  }, [growthTabIndex, reduceMotion, growthBodyAnim]);
 
   useEffect(() => {
     ensureWebDawnProfileCss();
@@ -733,7 +725,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
           maxWidthVariant="reading"
           safeEdges={isWide ? ['left', 'right'] : ['top', 'left', 'right']}
           style={styles.shellBg}
-          contentContainerStyle={styles.shellContent}
+          contentContainerStyle={[styles.shellContent, { paddingBottom: tabInset }]}
         >
           {/* 顶部栏：「我的」+ 连胜微标 + 快捷日夜切与设置圆钮 */}
           <View style={[styles.topBar, isWide && styles.topBarWide]}>
@@ -830,7 +822,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
               <View
                 style={styles.growthSegTrack}
                 accessibilityRole="tablist"
-                onLayout={(e) => setGrowthSegWidth(e.nativeEvent.layout.width)}
+                {...growthTrackProps}
               >
                 {growthSegItemWidth > 0 ? (
                   <Animated.View
@@ -853,24 +845,26 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   ] as const
                 ).map(([key, label]) => {
                   const active = growthTab === key;
+                  const splitCount = growthSegItemWidth > 0 && growthSegItemWidth < 76 * fontScale + 8;
                   return (
                     <Pressable
                       key={key}
                       onPress={() => setGrowthTab(key)}
                       accessibilityRole="tab"
-                      accessibilityState={{ selected: active }}
+                      aria-selected={active}
                       accessibilityLabel={label}
                       hitSlop={resolveTouchHitSlop(36)}
                       style={styles.growthSegBtn}
                     >
                       <Text
-                        numberOfLines={1}
+                        numberOfLines={2}
+                        adjustsFontSizeToFit
                         style={[
                           styles.growthSegLabel,
                           active && styles.growthSegLabelActive,
                         ]}
                       >
-                        {label}
+                        {splitCount ? (key === 'radar' ? '雷达手账' : label.replace(' ', '\n')) : label}
                       </Text>
                     </Pressable>
                   );
@@ -914,7 +908,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                         }
                       }}
                       accessibilityRole="checkbox"
-                      accessibilityState={{ checked: energyDone }}
+                      aria-checked={energyDone}
                       accessibilityLabel={
                         energyDone
                           ? '撤销快走或晒太阳 15 分钟打卡'
@@ -978,7 +972,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                         >
                           <Text
                             style={[styles.taskTitle, actionDone && styles.taskTitleDone]}
-                            numberOfLines={2}
+                            textBreakStrategy="balanced"
                           >
                             {actionTitle}
                           </Text>
@@ -1013,7 +1007,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                           }
                         }}
                         accessibilityRole="checkbox"
-                        accessibilityState={{ checked: actionDone }}
+                        aria-checked={actionDone}
                         accessibilityLabel={
                           actionDone
                             ? `撤销微行动：${actionTitle}`
@@ -1041,7 +1035,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                     <Pressable
                       onPress={() => setGratitudeOpen((prev) => !prev)}
                       accessibilityRole="button"
-                      accessibilityState={{ expanded: gratitudeOpen }}
+                      aria-expanded={gratitudeOpen}
                       {...(Platform.OS === 'web'
                         ? ({ dataSet: { careTask: '1' } } as Record<string, unknown>)
                         : {})}
@@ -1150,7 +1144,6 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                             >
                               <Text
                                 style={[styles.taskTitle, done && styles.taskTitleDone]}
-                                numberOfLines={2}
                               >
                                 {task.title}
                               </Text>
@@ -1178,7 +1171,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                             hitSlop={10}
                             onPress={() => void toggleCustomCheckinTask(task.id)}
                             accessibilityRole="checkbox"
-                            accessibilityState={{ checked: done }}
+                            aria-checked={done}
                             accessibilityLabel={
                               done
                                 ? `撤销自定义打卡：${task.title}`
@@ -1305,14 +1298,14 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                     <Pressable
                       onPress={() => setMoreTrendsOpen((prev) => !prev)}
                       accessibilityRole="button"
-                      accessibilityState={{ expanded: moreTrendsOpen }}
+                      aria-expanded={moreTrendsOpen}
                       style={({ pressed }) => [
                         styles.moreTrendsCompactRow,
                         pressed && styles.tactilePressed,
                       ]}
                     >
-                      <Text style={styles.moreTrendsCompactLabel} numberOfLines={1}>
-                        心情日历 · 7 天通话趋势 · 每周成长摘要
+                      <Text style={styles.moreTrendsCompactLabel}>
+                        心情日历 · 通话趋势 · 成长周报
                       </Text>
                       <Text style={styles.expandToggleText}>
                         {moreTrendsOpen ? '收起' : '展开'}
@@ -1666,13 +1659,13 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   {isObsidianTheme ? '暗夜琉璃' : '朝霞宣纸'}
                 </Text>
               </View>
-              <View style={styles.prefsInlineSegTrack}>
+              <View accessibilityRole="radiogroup" accessibilityLabel="外观" style={styles.prefsInlineSegTrack}>
                 <Pressable
                   testID="care-theme-dawn"
                   onPress={() => void setUiTheme('dawn')}
                   hitSlop={resolveTouchHitSlop(32)}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: uiTheme === 'dawn' }}
+                  accessibilityRole="radio"
+                  aria-checked={uiTheme === 'dawn'}
                   {...(Platform.OS === 'web'
                     ? ({ dataSet: { careChip: '1' } } as Record<string, unknown>)
                     : {})}
@@ -1695,8 +1688,8 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   testID="care-theme-obsidian"
                   onPress={() => void setUiTheme('obsidian')}
                   hitSlop={resolveTouchHitSlop(32)}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: uiTheme === 'obsidian' }}
+                  accessibilityRole="radio"
+                  aria-checked={uiTheme === 'obsidian'}
                   {...(Platform.OS === 'web'
                     ? ({ dataSet: { careChip: '1' } } as Record<string, unknown>)
                     : {})}
@@ -1730,7 +1723,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   打卡 · 雷达 · 人物档案
                 </Text>
               </View>
-              <Switch
+              <SwitchControl
                 testID="care-growth-switch"
                 value={showGrowthWidgets}
                 onValueChange={(next) => void setShowGrowthWidgets(next)}
@@ -1740,7 +1733,6 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   true: isObsidianTheme ? activePalette.pineDark : INK_GREEN,
                 }}
                 thumbColor="#FFFFFF"
-                style={styles.prefsCompactSwitch}
               />
             </View>
           </View>
@@ -2045,7 +2037,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   key={dim}
                   onPress={() => setCustomDimDraft(dim)}
                   accessibilityRole="radio"
-                  accessibilityState={{ checked: active }}
+                  aria-checked={active}
                   style={[styles.chip, active && styles.chipActive]}
                 >
                   <Text
@@ -2069,7 +2061,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   key={opt.key}
                   onPress={() => setCustomScheduleDraft(opt.key)}
                   accessibilityRole="radio"
-                  accessibilityState={{ checked: active }}
+                  aria-checked={active}
                   style={[styles.chip, active && styles.chipActive]}
                 >
                   <Text
@@ -2219,7 +2211,6 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     shellContent: {
       paddingTop: 4,
-      paddingBottom: 96,
     },
     pressed: {
       opacity: 0.8,
@@ -2355,16 +2346,18 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     growthSegBtn: {
       flex: 1,
-      minHeight: 33,
+      minHeight: 40,
       alignItems: 'center',
       justifyContent: 'center',
-      paddingHorizontal: 6,
+      paddingHorizontal: 3,
+      paddingVertical: 3,
       borderRadius: 12,
       zIndex: 1,
     },
     growthSegLabel: {
       fontSize: 12,
       fontWeight: '600',
+      textAlign: 'center',
       color: palette.muted,
     },
     growthSegLabelActive: {
@@ -2550,6 +2543,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     prefsInlinePickBtn: {
       flexDirection: 'row',
       alignItems: 'center',
+      minHeight: 40,
       gap: 2,
       paddingHorizontal: 9,
       paddingVertical: 4,
@@ -2654,9 +2648,6 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       justifyContent: 'space-between',
       gap: 8,
       minHeight: 28,
-    },
-    prefsCompactSwitch: {
-      transform: [{ scale: 0.88 }],
     },
 
     // 精简单行关于底条

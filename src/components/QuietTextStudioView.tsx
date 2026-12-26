@@ -438,7 +438,7 @@ export function QuietTextStudioView({
         <Pressable
           testID="quiet-text-tab-roleplay"
           accessibilityRole="tab"
-          accessibilityState={{ selected: quietTab === 'roleplay' }}
+          aria-selected={quietTab === 'roleplay'}
           onPress={() => onSelectTab('roleplay')}
           style={[s.tabBtn, WEB_NO_OUTLINE_STYLE]}
         >
@@ -459,7 +459,7 @@ export function QuietTextStudioView({
         <Pressable
           testID="quiet-text-tab-advisor"
           accessibilityRole="tab"
-          accessibilityState={{ selected: quietTab === 'advisor' }}
+          aria-selected={quietTab === 'advisor'}
           onPress={() => onSelectTab('advisor')}
           style={[s.tabBtn, WEB_NO_OUTLINE_STYLE]}
         >
@@ -532,7 +532,7 @@ export function QuietTextStudioView({
             <Pressable
               testID="quiet-text-book-hero"
               accessibilityRole="button"
-              accessibilityLabel="围绕本节打字聊"
+              accessibilityLabel={isTextOnlineReady ? '围绕本节打字聊' : '连接文字 AI 后围绕本节打字聊'}
               disabled={roleplayLoading}
               onPress={onStartReadTogether}
               {...webHeroAttr}
@@ -582,7 +582,7 @@ export function QuietTextStudioView({
                 ]}
               >
                 <Text style={[s.bookHeroCtaText, { color: pineBtnText }, WEB_NOWRAP_STYLE]}>
-                  {roleplayLoading ? '连接中' : '开聊'}
+                  {roleplayLoading ? '连接中' : isTextOnlineReady ? '开聊' : '去连接'}
                 </Text>
                 <ChevronIcon size={12} color={pineBtnText} />
               </View>
@@ -600,7 +600,7 @@ export function QuietTextStudioView({
           >
             {presets.map((preset, idx) => {
               const tone = getToneColors(resolvePresetVisualTone(preset.dimension), isDark);
-              const metaHint = buildPresetMetaHint(preset.offlineAvailable);
+              const metaHint = buildPresetMetaHint(isTextOnlineReady);
               return (
                 <View
                   key={preset.id}
@@ -658,14 +658,14 @@ export function QuietTextStudioView({
                   </View>
 
                   <View style={s.presetFooterRow}>
-                    <Text style={[s.presetMetaHint, { color: palette.subtle }]} numberOfLines={1}>
+                    <Text style={[s.presetMetaHint, { color: palette.subtle }]} numberOfLines={2}>
                       {metaHint}
                     </Text>
                     <Pressable
                       testID={`quiet-text-preset-chat-${preset.id}`}
                       disabled={roleplayLoading}
                       accessibilityRole="button"
-                      accessibilityLabel={`开始文字情景对练：${preset.title}`}
+                      accessibilityLabel={`${isTextOnlineReady ? '开始' : '连接文字 AI 后开始'}文字情景对练：${preset.title}`}
                       onPress={() => onStartPresetChat(preset.id)}
                       {...webPillAttr}
                       style={({ pressed }) => [
@@ -683,7 +683,7 @@ export function QuietTextStudioView({
                     >
                       <KeyboardIcon size={14} color={pineBtnText} />
                       <Text style={[s.chatPrimaryText, { color: pineBtnText }, WEB_NOWRAP_STYLE]}>
-                        {roleplayLoading ? '连接中…' : '开始打字聊'}
+                        {roleplayLoading ? '连接中…' : isTextOnlineReady ? '开始打字聊' : '连接后开聊'}
                       </Text>
                     </Pressable>
                   </View>
@@ -751,7 +751,7 @@ export function QuietTextStudioView({
                       key={intent}
                       testID={`quiet-text-intent-${intent}`}
                       accessibilityRole="radio"
-                      accessibilityState={{ selected: active, checked: active }}
+                      aria-checked={active}
                       onPress={() => onSelectAdvisorIntent(intent)}
                       {...webPillAttr}
                       style={[
@@ -790,7 +790,7 @@ export function QuietTextStudioView({
                 <View style={s.chipWrap}>
                   <Pressable
                     accessibilityRole="radio"
-                    accessibilityState={{ selected: !advisorProfileId, checked: !advisorProfileId }}
+                    aria-checked={!advisorProfileId}
                     onPress={() => onSelectAdvisorProfile(null)}
                     {...webPillAttr}
                     style={[
@@ -821,7 +821,7 @@ export function QuietTextStudioView({
                       <Pressable
                         key={profile.id}
                         accessibilityRole="radio"
-                        accessibilityState={{ selected: active, checked: active }}
+                        aria-checked={active}
                         onPress={() => onSelectAdvisorProfile(profile.id)}
                         {...webPillAttr}
                         style={[
@@ -1132,7 +1132,7 @@ const s = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    height: 36,
+    minHeight: 44,
     paddingHorizontal: 15,
     borderRadius: radius.pill,
     flexShrink: 0,
@@ -1187,6 +1187,8 @@ const s = StyleSheet.create({
   intentChip: {
     paddingHorizontal: 13,
     paddingVertical: 7,
+    minHeight: 40,
+    justifyContent: 'center',
     borderRadius: radius.pill,
     borderWidth: 1,
   },

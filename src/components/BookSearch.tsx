@@ -32,6 +32,7 @@ import {
   useResponsiveLayout,
 } from './ScreenShell';
 import { useAppTheme } from './useAppTheme';
+import { useModalViewport } from './useSoftKeyboardVisible';
 
 export type BookSearchScope = 'book' | 'section';
 
@@ -304,6 +305,8 @@ export function BookSearch<T extends Section>(p: Props<T>) {
   const { isWide, height: windowHeight } = useResponsiveLayout();
   const isWeb = Platform.OS === 'web';
   const useFramedWebMobile = isWeb && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
+  const viewport = useModalViewport(windowHeight, useFramedWebMobile);
+  const compact = viewport.visibleHeight < 420;
 
   const [term, setTerm] = useState(p.initialQuery);
   const [scope, setScope] = useState<BookSearchScope>(p.initialScope ?? 'book');
@@ -335,8 +338,8 @@ export function BookSearch<T extends Section>(p: Props<T>) {
   const nativeCardBg = useNativeGlassContainerBg(glass.glassDrawerFallback);
 
   const ink = glass.ink;
-  const muted = glass.muted;
-  const accent = useDarkGlass ? '#5CE0AE' : glass.accent;
+  const muted = useDarkGlass ? glass.muted : '#52645C';
+  const accent = useDarkGlass ? '#5CE0AE' : '#165F45';
   const accentSoft = useDarkGlass ? 'rgba(92, 224, 174, 0.16)' : 'rgba(25, 94, 71, 0.11)';
   const accentBorder = useDarkGlass ? 'rgba(92, 224, 174, 0.30)' : 'rgba(25, 94, 71, 0.24)';
   const rim = useDarkGlass ? 'rgba(255, 255, 255, 0.11)' : 'rgba(46, 38, 30, 0.09)';
@@ -576,15 +579,16 @@ export function BookSearch<T extends Section>(p: Props<T>) {
     return `第 ${hit.section} 节 · ${clean}`;
   };
 
-  const resultsMaxHeight = isWide
-    ? Math.max(240, Math.min(500, Math.round(windowHeight * 0.62)))
-    : Math.max(220, Math.min(440, Math.round(windowHeight * 0.54)));
+  const resultsMaxHeight = compact ? viewport.visibleHeight : isWide
+    ? Math.min(500, Math.round(viewport.visibleHeight * 0.62))
+    : Math.min(440, Math.round(viewport.visibleHeight * 0.54));
 
   const isSearchingFirstBatch = Boolean(query) && !found;
   const hitCountKey = found ? `${scope}-${found.query}-${found.hits.length}` : 'idle';
 
   const spotlightContent = (
     <Animated.View
+      onLayout={viewport.onLayout}
       {...(isWeb
         ? ({ dataSet: { ltSearch: closing ? 'backdrop-out' : 'backdrop-in' } } as object)
         : null)}
@@ -619,9 +623,10 @@ export function BookSearch<T extends Section>(p: Props<T>) {
         style={[
           s.host,
           {
-            paddingTop: isWide && !useFramedWebMobile
+            paddingTop: compact ? Math.max(insets.top + 2, 6) : isWide && !useFramedWebMobile
               ? 48
               : Math.max(insets.top + 8, 16),
+            paddingBottom: Math.max(insets.bottom + 4, compact ? 6 : 12),
             transform: isWide && !useFramedWebMobile ? [{ translateX: -28 }] : undefined,
           },
         ]}
@@ -657,7 +662,7 @@ export function BookSearch<T extends Section>(p: Props<T>) {
           />
 
           {/* 1. 顶部圆润搜索胶囊 + 独立旋转关闭圆钮 */}
-          <View style={s.topRow}>
+          <View style={[s.topRow, compact && { paddingTop: 6, paddingBottom: 4 }]}>
             <View
               {...(isWeb ? ({ dataSet: { ltSearch: 'field' } } as object) : null)}
               style={[
@@ -745,7 +750,7 @@ export function BookSearch<T extends Section>(p: Props<T>) {
           </View>
 
           {/* 2. 弹性滑块范围药丸（全书 | 仅本章） + 本机离线/命中状态 */}
-          <View style={[s.scopeRow, { borderBottomColor: divider }]}>
+          <View style={[s.scopeRow, { borderBottomColor: divider }, compact && { paddingBottom: 4 }]}>
             {hasSectionScope ? (
               <View
                 accessibilityRole="tablist"
@@ -794,7 +799,7 @@ export function BookSearch<T extends Section>(p: Props<T>) {
                       onPress={() => setScope(key)}
                       hitSlop={{ top: 6, bottom: 6 }}
                       accessibilityRole="tab"
-                      accessibilityState={{ selected: active }}
+                      aria-selected={active}
                       style={s.scopeBtn}
                     >
                       <Text
@@ -1074,7 +1079,7 @@ export function BookSearch<T extends Section>(p: Props<T>) {
     >
       <KeyboardAvoidingView
         behavior={isWeb ? undefined : 'padding'}
-        style={s.modalFlex}
+        style={[s.modalFlex, viewport.keyboardPadding]}
       >
         {useFramedWebMobile ? (
           <View style={s.webPhoneOuter}>
@@ -1115,11 +1120,14 @@ const s = StyleSheet.create({
     flex: 1,
   },
   host: {
+    flex: 1,
     width: '100%',
     paddingHorizontal: 12,
     alignItems: 'center',
   },
   island: {
+    flexShrink: 1,
+    minHeight: 0,
     width: '100%',
     maxWidth: 420,
     borderRadius: 24,
@@ -1254,6 +1262,9 @@ const s = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   bodyScroll: {
+    flexGrow: 0,
+    flexShrink: 1,
+    minHeight: 0,
     zIndex: 1,
   },
   bodyContent: {

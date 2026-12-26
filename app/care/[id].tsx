@@ -91,6 +91,7 @@ export default function CareDetailScreen(): React.JSX.Element {
 
   // 编辑资料与重要日期抽屉状态
   const [editOpen, setEditOpen] = useState(false);
+  const [datesOnly, setDatesOnly] = useState(false);
   const [editName, setEditName] = useState('');
   const [editRelation, setEditRelation] = useState('');
   const [editError, setEditError] = useState('');
@@ -104,8 +105,10 @@ export default function CareDetailScreen(): React.JSX.Element {
   const [newDateValue, setNewDateValue] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
-  const openEditModal = () => {
+  const openEditModal = (onlyDates = false) => {
     if (!profile) return;
+    setDatesOnly(onlyDates);
+    setNewDateKind('annual');
     setEditName(profile.nickname);
     setEditRelation(profile.relationship);
     setEditError('');
@@ -243,6 +246,10 @@ export default function CareDetailScreen(): React.JSX.Element {
 
   const leftCol = (
     <PaperCard style={styles.profileCard}>
+      <View style={styles.profileHeading}>
+        <Text accessibilityRole="header" style={styles.profileName}>{profile.nickname}</Text>
+        <Text style={styles.profileRelation}>{profile.relationship}</Text>
+      </View>
       <View style={styles.detailGrid}>
         <View style={styles.detailField}>
           <Text style={styles.detailFieldLabel}>兴趣爱好</Text>
@@ -275,7 +282,7 @@ export default function CareDetailScreen(): React.JSX.Element {
         <View style={styles.detailField}>
           <View style={styles.datesHeadRow}>
             <Text style={styles.detailFieldLabel}>重要日期</Text>
-            <Pressable onPress={openEditModal} accessibilityRole="button">
+            <Pressable onPress={() => openEditModal(true)} accessibilityRole="button" style={styles.editDates}>
               <Text style={styles.editInlineLink}>管理日期</Text>
             </Pressable>
           </View>
@@ -307,7 +314,7 @@ export default function CareDetailScreen(): React.JSX.Element {
     <View style={styles.rightStack}>
       <PaperCard style={styles.noteComposerCard}>
         <Text style={styles.composerTitle}>记下一件小事</Text>
-        <View style={styles.chipWrap}>
+        <View style={styles.chipWrap} accessibilityRole="radiogroup" accessibilityLabel="记录类型">
           {(['action', 'detail', 'review'] as const).map((t) => {
             const active = noteType === t;
             const meta = NOTE_TYPE_META[t];
@@ -315,8 +322,8 @@ export default function CareDetailScreen(): React.JSX.Element {
               <Pressable
                 key={t}
                 onPress={() => setNoteType(t)}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
+                accessibilityRole="radio"
+                aria-checked={active}
                 style={[styles.chip, active && styles.chipActive]}
               >
                 <Text
@@ -383,9 +390,9 @@ export default function CareDetailScreen(): React.JSX.Element {
     <View style={styles.root}>
       <ScreenShell>
         <SubpageBar
-          title={`${profile.nickname} · ${profile.relationship}`}
+          title="人际档案"
           onBack={handleBack}
-          right={<GhostButton label="编辑资料" onPress={openEditModal} />}
+          right={<GhostButton label="编辑资料" onPress={() => openEditModal()} />}
         />
 
         <TwoColLayout ratio="balanced" left={leftCol} right={rightCol} />
@@ -394,7 +401,7 @@ export default function CareDetailScreen(): React.JSX.Element {
       <SheetModal
         visible={editOpen}
         onClose={() => !savingProfile && setEditOpen(false)}
-        title={`编辑「${profile.nickname}」的资料`}
+        title={datesOnly ? '管理重要日期' : '编辑人物资料'}
         subtitle="记录只保存在本机。重要日期会提前 7 天显示在「我的」。"
         footer={
           <View>
@@ -418,63 +425,69 @@ export default function CareDetailScreen(): React.JSX.Element {
           </View>
         }
       >
-        <View style={styles.formField}>
-          <Text style={styles.formLabel}>昵称或代号</Text>
-          <TextInput accessibilityLabel="修改昵称" value={editName} onChangeText={setEditName} maxLength={80} style={styles.textInput} />
-        </View>
-        <View style={styles.formField}>
-          <Text style={styles.formLabel}>关系标签</Text>
-          <TextInput accessibilityLabel="修改关系" value={editRelation} onChangeText={setEditRelation} maxLength={80} style={styles.textInput} />
-        </View>
-        <View style={styles.formField}>
-          <Text style={styles.formLabel}>兴趣爱好</Text>
-          <TextInput
-            accessibilityLabel="修改兴趣爱好" maxLength={1000} value={editLikes}
-            onChangeText={setEditLikes}
-            multiline
-            style={styles.textInput}
-          />
-        </View>
+        {!datesOnly && (
+          <>
+            <View style={styles.formField}>
+              <Text style={styles.formLabel}>昵称或代号</Text>
+              <TextInput accessibilityLabel="修改昵称" value={editName} onChangeText={setEditName} maxLength={80} style={styles.textInput} />
+            </View>
+            <View style={styles.formField}>
+              <Text style={styles.formLabel}>关系标签</Text>
+              <TextInput accessibilityLabel="修改关系" value={editRelation} onChangeText={setEditRelation} maxLength={80} style={styles.textInput} />
+            </View>
+            <View style={styles.formField}>
+              <Text style={styles.formLabel}>兴趣爱好</Text>
+              <TextInput
+                accessibilityLabel="修改兴趣爱好" maxLength={1000} value={editLikes}
+                onChangeText={setEditLikes}
+                multiline
+                style={styles.textInput}
+              />
+            </View>
+
+            <View style={styles.formField}>
+              <Text style={styles.formLabel}>忌口与雷区</Text>
+              <TextInput
+                accessibilityLabel="修改注意事项" maxLength={1000} value={editDislikes}
+                onChangeText={setEditDislikes}
+                multiline
+                style={styles.textInput}
+              />
+            </View>
+
+            <View style={styles.formField}>
+              <Text style={styles.formLabel}>贴心细节</Text>
+              <TextInput
+                accessibilityLabel="修改相处细节" maxLength={1000} value={editCareDetails}
+                onChangeText={setEditCareDetails}
+                multiline
+                style={styles.textInput}
+              />
+            </View>
+
+            <View style={styles.formField}>
+              <Text style={styles.formLabel}>近期大事</Text>
+              <TextInput
+                accessibilityLabel="修改近期大事" maxLength={1000} value={editRecentEvents}
+                onChangeText={setEditRecentEvents}
+                multiline
+                style={styles.textInput}
+              />
+            </View>
+          </>
+        )}
 
         <View style={styles.formField}>
-          <Text style={styles.formLabel}>忌口与雷区</Text>
-          <TextInput
-            accessibilityLabel="修改注意事项" maxLength={1000} value={editDislikes}
-            onChangeText={setEditDislikes}
-            multiline
-            style={styles.textInput}
-          />
-        </View>
-
-        <View style={styles.formField}>
-          <Text style={styles.formLabel}>贴心细节</Text>
-          <TextInput
-            accessibilityLabel="修改相处细节" maxLength={1000} value={editCareDetails}
-            onChangeText={setEditCareDetails}
-            multiline
-            style={styles.textInput}
-          />
-        </View>
-
-        <View style={styles.formField}>
-          <Text style={styles.formLabel}>近期大事</Text>
-          <TextInput
-            accessibilityLabel="修改近期大事" maxLength={1000} value={editRecentEvents}
-            onChangeText={setEditRecentEvents}
-            multiline
-            style={styles.textInput}
-          />
-        </View>
-
-        <View style={styles.formField}>
-          <Text style={styles.formLabel}>重要日期列表</Text>
+          {(!datesOnly || editDates.length > 0) && <Text style={styles.formLabel}>重要日期列表</Text>}
           {editDates.map((d) => (
             <View key={d.id} style={styles.editDateRow}>
               <Text style={styles.editDateText}>
                 {d.label} · {formatDateBadge(d)}
               </Text>
               <Pressable
-                style={{ flexShrink: 0 }}
+                style={styles.editDates}
+                accessibilityRole="button"
+                accessibilityLabel={`移除日期：${d.label}`}
                 onPress={() =>
                   setEditDates((prev) => prev.filter((item) => item.id !== d.id))
                 }
@@ -485,8 +498,10 @@ export default function CareDetailScreen(): React.JSX.Element {
           ))}
 
           <View style={styles.addDateBox}>
-            <View style={styles.chipWrap}>
+            <View style={styles.chipWrap} accessibilityRole="radiogroup" accessibilityLabel="日期类型">
               <Pressable
+                accessibilityRole="radio"
+                aria-checked={newDateKind === 'annual'}
                 onPress={() => setNewDateKind('annual')}
                 style={[
                   styles.chip,
@@ -499,10 +514,12 @@ export default function CareDetailScreen(): React.JSX.Element {
                     newDateKind === 'annual' && styles.chipTextActive,
                   ]}
                 >
-                  每年重复 (MM-DD)
+                  每年重复
                 </Text>
               </Pressable>
               <Pressable
+                accessibilityRole="radio"
+                aria-checked={newDateKind === 'once'}
                 onPress={() => setNewDateKind('once')}
                 style={[
                   styles.chip,
@@ -515,7 +532,7 @@ export default function CareDetailScreen(): React.JSX.Element {
                     newDateKind === 'once' && styles.chipTextActive,
                   ]}
                 >
-                  单次日期 (YYYY-MM-DD)
+                  单次日期
                 </Text>
               </Pressable>
             </View>
@@ -524,18 +541,18 @@ export default function CareDetailScreen(): React.JSX.Element {
               <TextInput
                 accessibilityLabel="日期名称" maxLength={100} value={newDateLabel}
                 onChangeText={setNewDateLabel}
-                placeholder="名称（如 生日）"
+                placeholder="日期名称（如生日）"
                 placeholderTextColor={palette.subtle}
-                style={[styles.textInput, styles.flex1]}
+                style={[styles.textInput, styles.dateInput]}
               />
               <TextInput
                 accessibilityLabel="日期" maxLength={10} value={newDateValue}
                 onChangeText={setNewDateValue}
                 placeholder={
-                  newDateKind === 'annual' ? '12-18' : '2026-12-25'
+                  newDateKind === 'annual' ? '月-日，如 12-18' : '年-月-日，如 2027-12-25'
                 }
                 placeholderTextColor={palette.subtle}
-                style={[styles.textInput, styles.flex1]}
+                style={[styles.textInput, styles.dateInput]}
               />
             </View>
 
@@ -571,6 +588,20 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     profileCard: {
       gap: 14,
     },
+    profileHeading: {
+      gap: 4,
+    },
+    profileName: {
+      fontSize: 20,
+      lineHeight: 28,
+      fontWeight: '700',
+      color: palette.ink,
+    },
+    profileRelation: {
+      fontSize: 14,
+      lineHeight: 20,
+      color: palette.pine,
+    },
     detailGrid: {
       gap: 10,
     },
@@ -597,7 +628,13 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      marginBottom: 6,
+      marginVertical: -3,
+    },
+    editDates: {
+      minHeight: 44,
+      justifyContent: 'center',
+      paddingHorizontal: 6,
+      marginRight: -6,
     },
     editInlineLink: {
       fontSize: 12,
@@ -639,7 +676,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       gap: 8,
     },
     chip: {
-      minHeight: 40,
+      minHeight: 44,
       justifyContent: 'center',
       paddingHorizontal: 14,
       paddingVertical: 8,
@@ -731,6 +768,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     textInput: {
       minWidth: 0,
+      minHeight: 44,
       borderWidth: 1,
       borderColor: palette.hairlineStrong,
       backgroundColor: isDark ? palette.surfaceSubtle : palette.canvas,
@@ -769,10 +807,12 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     addDateInputsRow: {
       flexDirection: 'row',
+      flexWrap: 'wrap',
       gap: 8,
     },
-    flex1: {
-      flex: 1,
+    dateInput: {
+      flexBasis: 188,
+      flexGrow: 1,
       minWidth: 0,
     },
     modalFooterRow: {

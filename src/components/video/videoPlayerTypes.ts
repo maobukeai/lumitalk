@@ -5,6 +5,8 @@ export interface VideoFrameResolution {
 
 export interface VideoPlayerDisplayControls {
   ready: boolean;
+  /** 已出首帧且没有缓冲，允许后台加载下一集。 */
+  canPrefetch: boolean;
   playing: boolean;
   muted: boolean;
   volume: number;
@@ -43,6 +45,9 @@ export interface VideoPlayerProps {
   hasPrevEpisode?: boolean;
   hasNextEpisode?: boolean;
   nextEpisodeUrl?: string | null;
+  nextEpisodeType?: 'hls' | 'progressive';
+  nextEpisodeTitle?: string;
+  nextEpisodePosterUrl?: string | null;
   onPrevEpisode?: () => void;
   onNextEpisode?: () => void;
   onPlaybackRateChange?: (rate: number) => void;

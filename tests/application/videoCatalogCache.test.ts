@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearVideoCatalogSnapshots,
+  isVideoCatalogSnapshotStale,
   loadVideoCatalogSnapshot,
   resetVideoCatalogSnapshotsMemoryForTest,
   saveVideoCatalogSnapshot,
+  videoCatalogGeneration,
 } from '../../src/infrastructure/video/videoCatalogCache';
 import { clearVideoWatchHistory } from '../../src/infrastructure/video/videoWatchHistory';
 import type { MacCmsVideo } from '../../src/infrastructure/video/macCmsClient';
@@ -44,6 +46,8 @@ describe('videoCatalogCache 影视/短剧片单 SWR 持久化快照', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -64,9 +68,54 @@ describe('videoCatalogCache 影视/短剧片单 SWR 持久化快照', () => {
     const restored = loadVideoCatalogSnapshot('modu-cn::', now + 10_000);
     expect(restored).not.toBeNull();
     expect(restored!.items).toHaveLength(24);
+    expect(restored!.partial).toBe(true);
+    expect(isVideoCatalogSnapshotStale(restored!, now + 10_000)).toBe(true);
     expect(restored!.items[0]?.id).toBe('v-1');
     expect(restored!.nextPage).toBe(2);
     expect(restored!.categories).toEqual([{ id: '1', label: '国产动漫' }]);
+  });
+
+  it('仅解析所选来源的快照，短时间再次访问不读磁盘', () => {
+    const now = Date.now();
+    for (let n = 1; n <= 32; n++) {
+      saveVideoCatalogSnapshot({
+        cacheKey: `src-${n}::`, catalogUrl: `https://s${n}.example/catalog`,
+        items: [makeVideo(`v-${n}`)], categories: [], page: 1, nextPage: null, loadedAt: now,
+      });
+    }
+    resetVideoCatalogSnapshotsMemoryForTest();
+    const read = vi.spyOn(localStorage, 'getItem');
+    const restored = loadVideoCatalogSnapshot('src-17::', now);
+    expect(restored?.catalogUrl).toBe('https://s17.example/catalog');
+    expect(isVideoCatalogSnapshotStale(restored!, now + 5_000)).toBe(false);
+    expect(isVideoCatalogSnapshotStale(restored!, now + 180_000)).toBe(true);
+    expect(read).toHaveBeenCalledTimes(2); // 索引和一个片单
+    expect(loadVideoCatalogSnapshot('src-17::', now)).toBe(restored);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(loadVideoCatalogSnapshot('src-27::', now)?.items[0]?.id).toBe('v-27');
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('合并片单与分类写入，清空时丢弃尚未写入的批次', () => {
+    vi.useFakeTimers();
+    const write = vi.spyOn(localStorage, 'setItem');
+    const page = {
+      cacheKey: 'fixture::', items: [makeVideo('v')], categories: [], page: 1, nextPage: null, loadedAt: Date.now(),
+    };
+    saveVideoCatalogSnapshot(page);
+    saveVideoCatalogSnapshot({ ...page, categories: [{ id: '1', label: '电影' }] });
+    expect(write).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(100);
+    expect(write).toHaveBeenCalledTimes(2);
+    resetVideoCatalogSnapshotsMemoryForTest();
+    expect(loadVideoCatalogSnapshot('fixture::')?.categories).toHaveLength(1);
+    saveVideoCatalogSnapshot(page);
+    const started = videoCatalogGeneration();
+    clearVideoCatalogSnapshots();
+    saveVideoCatalogSnapshot(page, started);
+    vi.runAllTimers();
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(backing.size).toBe(0);
   });
 
   it('超过 7 天过期失效，且 LRU 最多保留 32 个最近访问的源', () => {

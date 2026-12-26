@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { deflateRawSync } from 'node:zlib';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createAppRuntime,
   resetAppRuntimeForTests,
@@ -359,6 +359,39 @@ afterEach(async () => {
 });
 
 describe('v3.1 私有在线书源 Store 接线与状态流转回归', () => {
+  it('冷启动读取源不等建库，重复启动只读一次且不会覆盖启动期间的源切换', async () => {
+    const { runtime, bookSourceStore } = setupStoreRuntime();
+    const timestamp = '2026-12-18T09:00:00Z';
+    for (const id of ['a', 'b']) {
+      await bookSourceStore.saveSource({
+        id, name: id, catalogUrl: `https://${id}.example.com/catalog.json`, authType: 'none', enabled: true,
+        mediaKind: 'book', createdAt: timestamp, updatedAt: timestamp, lastSyncedAt: null, lastBookCount: null,
+      });
+    }
+    const initialize = runtime.initialize.bind(runtime);
+    let proceed!: () => void;
+    const gate = new Promise<void>((resolve) => { proceed = resolve; });
+    const init = vi.spyOn(runtime, 'initialize').mockImplementation(async () => {
+      await gate;
+      await initialize();
+    });
+    const list = vi.spyOn(runtime.services.bookSource, 'listBookSources');
+    const start = useAppStore.getState().bootstrap;
+    const pending = Promise.all([start('2026-12-18'), start('2026-12-18')]);
+    try {
+      await vi.waitFor(() => expect(useAppStore.getState().bookSources).toHaveLength(2));
+      expect(useAppStore.getState().initialized).toBe(false);
+      useAppStore.getState().selectBookSource('b');
+    } finally {
+      proceed();
+      await pending;
+    }
+    expect(useAppStore.getState().initialized).toBe(true);
+    expect(useAppStore.getState().activeBookSourceId).toBe('b');
+    expect(init).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
   it('skips an archived preset saved as a book while keeping its configuration accessible', async () => {
     const old = CURATED_COMIC_SOURCE_PRESETS.find((preset) => preset.id === 'mangadex-zh-latest')!;
     const { bookSourceStore } = setupStoreRuntime({
@@ -380,6 +413,87 @@ describe('v3.1 私有在线书源 Store 接线与状态流转回归', () => {
     expect(useAppStore.getState().activeBookSourceId).toBe('private');
     expect(useAppStore.getState().bookSources.map((source) => source.id)).toContain('retired');
     expect(await store.loadBookSourceCatalog()).not.toBeNull();
+  });
+
+  it('分页快速读取书目缓存仍隔离返回值和凭据范围，外部改写后重新校验', async () => {
+    const storage = createMemoryKeyValueStorage();
+    const store = new LocalBookSourceStore({ storage, catalogCachePrefix: 'test.books.' });
+    const catalog = createSampleCatalog(new Uint8Array(), '0'.repeat(64));
+    await store.saveCachedCatalog({ sourceId: 'a', catalog, fetchedAt: '2026-12-18T09:00:00Z', scopeFingerprint: 'current' });
+    const hit = await store.getCachedCatalog('a', 'current');
+    expect(hit?.catalog.books).toHaveLength(1);
+    hit!.catalog.books.splice(0);
+    expect((await store.getCachedCatalog('a', 'current'))?.catalog.books).toHaveLength(1);
+    expect(await store.getCachedCatalog('a', 'previous')).toBeNull();
+    await storage.setItem('test.books.a', '{"sourceId":"a","catalog":{"books":[]}}');
+    expect(await store.getCachedCatalog('a')).toBeNull();
+    await store.clearCachedCatalog('a');
+    expect(await store.getCachedCatalog('a')).toBeNull();
+  });
+
+  it.each([false, true])('OPDS 快分组先上屏且不落盘，最终按原目录补齐，首个分组慢 %s', async (slowFirst) => {
+    const slow = Promise.withResolvers<Response>();
+    const metadata = { title: '聚合书库', modified: '2026-12-20T12:00:00Z' };
+    const group = (name: string) => Response.json({
+      metadata,
+      publications: [{
+        metadata: { identifier: 'urn:catalog:' + name, title: name },
+        links: [{ href: '/' + name + '.epub', type: 'application/epub+zip', rel: 'http://opds-spec.org/acquisition' }],
+      }],
+      links: [{ href: name === '一' ? '/opds/next' : '/opds/other', rel: 'next' }],
+    });
+    const fetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/opds/first')) return slowFirst ? slow.promise : group('一');
+      if (url.endsWith('/opds/second')) return slowFirst ? group('二') : slow.promise;
+      return Response.json({
+        metadata,
+        navigation: ['/opds/first', '/opds/second', 'https://other.example/opds/out'].map((href) =>
+          ({ href, title: '分类', type: 'application/opds+json' })),
+      });
+    });
+    const { bookSourceStore } = setupStoreRuntime({ bookSourceFetch: fetch });
+    const store = useAppStore.getState();
+    await store.saveBookSource({
+      id: 'opds', name: '书库', catalogUrl: 'https://library.example/opds', authType: 'none', enabled: true,
+    });
+    const pending = store.loadBookSourceCatalog('opds');
+    try {
+      const first = () => useAppStore.getState().bookSourceCatalogStatusById.opds?.preview?.catalog;
+      await vi.waitFor(() => expect(first()?.books.map((book) => book.title)).toEqual([slowFirst ? '二' : '一']));
+      expect(first()?.nextPageUrl).toBeUndefined();
+      expect(useAppStore.getState().bookSourceCatalogs.opds).toBeUndefined();
+      expect(await bookSourceStore.getCachedCatalog('opds')).toBeNull();
+    } finally {
+      slow.resolve(group(slowFirst ? '一' : '二'));
+    }
+    const full = await pending;
+    expect(full?.books.map((book) => book.title)).toEqual(['一', '二']);
+    expect(full?.nextPageUrl).toBe('https://library.example/opds/next');
+    expect(useAppStore.getState().bookSourceCatalogStatusById.opds?.preview).toBeUndefined();
+    expect((await bookSourceStore.getCachedCatalog('opds'))?.catalog.books).toHaveLength(2);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('独立封面索引慢时可先浏览书目，加载目录只重读目标源', async () => {
+    const covers = Promise.withResolvers<Response>();
+    const { runtime } = setupStoreRuntime({
+      bookSourceFetch: async (url) => url.endsWith('/covers.json')
+        ? covers.promise
+        : Response.json({ ...createSampleCatalog(new Uint8Array(), '0'.repeat(64)), coversIndexPath: './covers.json' }),
+    });
+    const store = useAppStore.getState();
+    await store.saveBookSource({ id: 'first', name: '书架', catalogUrl: 'https://first.example/catalog.json', authType: 'none', enabled: true });
+    const listSources = vi.spyOn(runtime.services.bookSource, 'listBookSources');
+    const pending = store.loadBookSourceCatalog('first');
+    try {
+      await vi.waitFor(() => expect(useAppStore.getState().bookSourceCatalogStatusById.first?.preview?.catalog.books).toHaveLength(1));
+      expect(useAppStore.getState().bookSourceCatalogs.first).toBeUndefined();
+    } finally {
+      covers.resolve(new Response(null, { status: 404 }));
+    }
+    expect((await pending)?.books).toHaveLength(1);
+    expect(useAppStore.getState().bookSourceCatalogStatusById.first?.preview).toBeUndefined();
+    expect(listSources).not.toHaveBeenCalled();
   });
 
   it('切换漫画后独立显示目录结果，并保留旧源错误供再次查看', async () => {

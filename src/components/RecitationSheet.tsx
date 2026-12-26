@@ -445,8 +445,9 @@ export function RecitationSheet({
   const reduceMotion = useReduceMotion();
   const insets = useContext(SafeAreaInsetsContext);
   const safeBottom = insets?.bottom ?? 0;
-  const { width: windowWidth } = useWindowDimensions();
-  const { isWide, height: windowHeight } = useResponsiveLayout();
+  const { width: windowWidth, fontScale } = useWindowDimensions();
+  const { isWide, width, height: windowHeight } = useResponsiveLayout();
+  const narrow = Math.min(width, 424) < 390 * fontScale;
   const isWeb = Platform.OS === 'web';
   const useFramedWebMobile = isWeb && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
 
@@ -1200,18 +1201,19 @@ export function RecitationSheet({
   const canPrimaryListen = localOnly
     ? Boolean(onUnlockSection || (canUnlockBook && onUnlockBook))
     : true;
+  const stackedPractice = narrow || Boolean(clip);
 
   const primaryListenTitle = localOnly
     ? unlocking === 'book'
-      ? '正在放行整本书…'
+      ? '正在授权整本书…'
       : unlocking === 'section'
         ? '正在开启本节 AI 朗读…'
         : ready
           ? unlockWholeBook && canUnlockBook && onUnlockBook
-            ? `放行整本并${onlineEngineLabel}${narrationScope === 'chapter' ? '整章' : ''}朗读`
+            ? `允许整本书并${onlineEngineLabel}${narrationScope === 'chapter' ? '整章' : ''}朗读`
             : `允许本节并${onlineEngineLabel}${narrationScope === 'chapter' ? '整章' : ''}朗读`
           : unlockWholeBook && canUnlockBook && onUnlockBook
-            ? `放行整本并连接 ${providerName}`
+            ? `允许整本书并连接 ${providerName}`
             : `允许本节并连接 ${providerName}`
     : ready
       ? `开始${onlineEngineLabel}${narrationScope === 'chapter' ? '整章' : ''}朗读`
@@ -1254,7 +1256,10 @@ export function RecitationSheet({
         backdropFilter: 'blur(26px) saturate(165%)',
         WebkitBackdropFilter: 'blur(26px) saturate(165%)',
       };
-  const maxCardHeight = Math.max(300, Math.round(windowHeight * 0.78));
+  const bottomGap = isWide && windowHeight >= 600 ? 100 : Math.max(12, safeBottom + 8);
+  // Keep both the mode selector and the bottom of the scrolling card reachable.
+  const cardRoom = windowHeight - (insets?.top ?? 0) - 8 - 36 - 8 - bottomGap;
+  const maxCardHeight = Math.max(0, Math.min(cardRoom, Math.round(windowHeight * 0.78)));
   const waveBusy = unlocking !== null || state === 'checking';
 
   const islandContent = (
@@ -1290,9 +1295,7 @@ export function RecitationSheet({
         style={[
           s.dockHost,
           {
-            paddingBottom: isWide
-              ? 100
-              : Math.max(16, safeBottom + 12),
+            paddingBottom: bottomGap,
             transform: isWide && !useFramedWebMobile ? [{ translateX: -28 }] : undefined,
           },
         ]}
@@ -1364,7 +1367,7 @@ export function RecitationSheet({
               <Pressable
                 key={label}
                 accessibilityRole="tab"
-                accessibilityState={{ selected }}
+                aria-selected={selected}
                 disabled={!canSwitch}
                 onPress={() => {
                   if (selected) return;
@@ -1426,7 +1429,7 @@ export function RecitationSheet({
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
             style={s.cardScroll}
-            contentContainerStyle={s.cardBody}
+            contentContainerStyle={[s.cardBody, (narrow || windowHeight < 420) && { gap: 8, padding: 12 }]}
           >
             {/* 顶行：段落步进胶囊 + 音色小徽标 + 关闭钮 */}
             <View style={s.topRow}>
@@ -1451,10 +1454,10 @@ export function RecitationSheet({
 
                 <Text
                   selectable={false}
-                  numberOfLines={1}
+                  accessibilityLabel={`${prefixLabel}第 ${index + 1} / ${paragraphs.length} 段`}
                   style={[s.metaText, { color: palette.muted }]}
                 >
-                  {prefixLabel}第 {index + 1} / {paragraphs.length} 段
+                  {narrow ? `${index + 1} / ${paragraphs.length} 段` : `${prefixLabel}第 ${index + 1} / ${paragraphs.length} 段`}
                 </Text>
 
                 <Pressable
@@ -1490,7 +1493,7 @@ export function RecitationSheet({
                     numberOfLines={1}
                     style={[s.voiceBadgeText, { color: accentInk }]}
                   >
-                    {practice ? (excerpt ? '短句评测' : '本机录音') : `音色 · ${tone}`}
+                    {practice ? (excerpt ? '短句评测' : '本机录音') : narrow ? tone : `音色 · ${tone}`}
                   </Text>
                 </View>
 
@@ -1617,7 +1620,6 @@ export function RecitationSheet({
                       <Pressable
                         {...(isWeb ? ({ dataSet: { ltRec: 'spring-btn' } } as object) : null)}
                         accessibilityRole="checkbox"
-                        accessibilityState={{ checked: unlockWholeBook }}
                         aria-checked={unlockWholeBook}
                         accessibilityLabel="同时允许整本书使用 AI 朗读"
                         disabled={busy}
@@ -1644,15 +1646,14 @@ export function RecitationSheet({
                         <View style={s.unlockChipLeft}>
                           <LockIcon size={13} color={unlockWholeBook ? accentInk : palette.muted} />
                           <Text
-                            numberOfLines={1}
                             style={[
                               s.unlockChipText,
                               { color: unlockWholeBook ? accentInk : palette.muted },
                             ]}
                           >
                             {unlockWholeBook
-                              ? '将同时允许整本书使用 AI 朗读'
-                              : '仅本机保护 · 勾选可一次放行整本书'}
+                              ? '将允许整本书使用 AI 朗读'
+                              : '仅限本机 · 勾选可授权整本书'}
                           </Text>
                         </View>
                         <View
@@ -1699,7 +1700,7 @@ export function RecitationSheet({
                         accessibilityLabel={primaryListenTitle}
                         disabled={busy}
                         onPress={handlePrimaryListen}
-                        style={[s.dockPrimaryArea, busy && s.muted]}
+                        style={[s.dockPrimaryArea, { flex: 1 }, busy && s.muted]}
                       >
                         <View
                           {...(isWeb
@@ -1721,7 +1722,6 @@ export function RecitationSheet({
                         <View style={s.dockCenter}>
                           <Text
                             selectable={false}
-                            numberOfLines={1}
                             style={[s.dockTitle, { color: palette.ink }]}
                           >
                             {primaryListenTitle}
@@ -1795,6 +1795,7 @@ export function RecitationSheet({
                         onPress={triggerDeviceReading}
                         style={[
                           s.offlineBtn,
+                          narrow && { paddingHorizontal: 10 },
                           {
                             backgroundColor: effectiveDark
                               ? 'rgba(255, 255, 255, 0.11)'
@@ -1825,13 +1826,13 @@ export function RecitationSheet({
               ) : (
                 <>
                   {/* 跟读录音 Tab：同家族声纹主控坞 */}
-                  <View style={[s.voiceDock, { backgroundColor: subtleFill, borderColor: islandRim }]}>
+                  <View style={[s.voiceDock, { backgroundColor: subtleFill, borderColor: islandRim }, stackedPractice && s.stackedDock]}>
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={recordLabel}
                       disabled={busy && state !== 'record'}
                       onPress={() => void record()}
-                      style={[s.dockPrimaryArea, busy && state !== 'record' && s.muted]}
+                      style={[s.dockPrimaryArea, !stackedPractice && { flex: 1 }, busy && state !== 'record' && s.muted]}
                     >
                       <View
                         {...(isWeb
@@ -1862,7 +1863,6 @@ export function RecitationSheet({
                       <View style={s.dockCenter}>
                         <Text
                           selectable={false}
-                          numberOfLines={1}
                           style={[s.dockTitle, { color: palette.ink }]}
                         >
                           {recordLabel}
@@ -1870,7 +1870,6 @@ export function RecitationSheet({
                         </Text>
                         <Text
                           selectable={false}
-                          numberOfLines={1}
                           style={[s.dockSub, { color: palette.muted }]}
                         >
                           {state === 'record'
@@ -1890,6 +1889,7 @@ export function RecitationSheet({
                         onPress={() => void sample()}
                         style={[
                           s.practicePillBtn,
+                          stackedPractice && { flex: 1 },
                           {
                             backgroundColor:
                               state === 'sample'
@@ -1923,6 +1923,7 @@ export function RecitationSheet({
                           onPress={() => void replay()}
                           style={[
                             s.practicePillBtn,
+                            stackedPractice && { flex: 1 },
                             {
                               backgroundColor:
                                 state === 'replay'
@@ -2316,6 +2317,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     metaText: {
       fontSize: 12,
       fontWeight: '600',
+      textAlign: 'center',
       paddingHorizontal: 2,
       flexShrink: 1,
     },
@@ -2412,6 +2414,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     unlockChipText: {
       fontSize: 12,
+      lineHeight: 18,
       fontWeight: '600',
       flexShrink: 1,
     },
@@ -2444,8 +2447,12 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       alignItems: 'center',
       gap: 8,
     },
+    stackedDock: {
+      flexDirection: 'column',
+      alignItems: 'stretch',
+    },
     dockPrimaryArea: {
-      flex: 1,
+      minHeight: 48,
       minWidth: 0,
       flexDirection: 'row',
       alignItems: 'center',
@@ -2467,6 +2474,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     dockTitle: {
       fontSize: 13.5,
+      lineHeight: 18,
       fontWeight: '800',
     },
     dockSub: {
@@ -2476,6 +2484,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     waveRow: {
       flexDirection: 'row',
       alignItems: 'center',
+      overflow: 'hidden',
       gap: 3,
       height: 14,
     },

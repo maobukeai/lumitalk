@@ -7,6 +7,7 @@
  */
 
 import { create } from 'zustand';
+import { matchingCatalogBooks, normalizeBookTitleForCoverMatch } from '../application/catalogBookIndex';
 import appConfig from '../../app.json';
 import { isUnavailableCuratedSource } from '../content/curatedBookSources';
 import {
@@ -698,6 +699,7 @@ export interface BookSourceCatalogEntry {
 }
 
 interface BookSourceCatalogStatus {
+  preview?: BookSourceCatalogEntry;
   loading: boolean;
   loadingMore: boolean;
   error: string | null;
@@ -1091,7 +1093,7 @@ export interface AppStoreState {
 
   // ---- Actions：初始化与全局 ----
   bootstrap(date?: LocalDateString): Promise<void>;
-  refreshAll(date?: LocalDateString): Promise<void>;
+  refreshAll(date?: LocalDateString, initialSources?: Promise<boolean>): Promise<void>;
   refreshDateIfNeeded(dateOverride?: LocalDateString): Promise<boolean>;
   showToast(message: string, type?: ToastType): void;
   dismissToast(): void;
@@ -1178,7 +1180,8 @@ export interface AppStoreState {
     input: PreviewDocumentImportInput
   ): Promise<PreviewDocumentImportResult>;
   commitDocumentImport(
-    input: CommitDocumentImportInput & { bookCoverUri?: string | null }
+    input: CommitDocumentImportInput & { bookCoverUri?: string | null },
+    options?: { showSuccessToast?: boolean }
   ): Promise<CommitDocumentImportStoreResult>;
   importKnowledgeNote(
     input: ImportKnowledgeNoteInput
@@ -2724,15 +2727,10 @@ function findCatalogCategoryMetaForShelfBook(
   for (const source of lookup.bookSources) {
     const entry = lookup.bookSourceCatalogs[source.id];
     if (!entry?.catalog?.books?.length) continue;
-    for (const catalogBook of entry.catalog.books) {
-      const idMatches =
-        shelfBook.id === catalogBook.id ||
-        shelfBook.id === `booksource:${source.id}:${catalogBook.id}`;
-      const titleMatches =
-        allowTitleMatch &&
-        normalizedTitle.length > 0 &&
-        normalizeBookTitleForCoverMatch(catalogBook.title) === normalizedTitle;
-      if (!idMatches && !titleMatches) continue;
+    const matches = matchingCatalogBooks(
+      entry.catalog.books, source.id, shelfBook.id, allowTitleMatch ? normalizedTitle : ''
+    );
+    for (const catalogBook of matches) {
       const catId = directCategoryId || catalogBook.categoryId?.trim() || '';
       if (!catId) continue;
       const catEntry = entry.catalog.categories?.find(
@@ -2751,13 +2749,6 @@ function findCatalogCategoryMetaForShelfBook(
   return null;
 }
 
-function normalizeBookTitleForCoverMatch(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/[《》「」『』【】[\]()（）\s·•—\-_:：,，.。!！?？]/g, '');
-}
-
 function findCatalogCoverUriForShelfBook(
   shelfBook: EnhancedBookShelfItem,
   lookup?: CatalogCoverLookupContext
@@ -2773,15 +2764,10 @@ function findCatalogCoverUriForShelfBook(
     if (!entry?.catalog?.books?.length) continue;
     const coversIndex = lookup.bookSourceCoversBySourceId[source.id] ?? null;
     const isPrivateAuthSource = source.authType !== 'none';
-    for (const catalogBook of entry.catalog.books) {
-      const idMatches =
-        shelfBook.id === catalogBook.id ||
-        shelfBook.id === `booksource:${source.id}:${catalogBook.id}`;
-      const titleMatches =
-        allowTitleMatch &&
-        normalizedTitle.length > 0 &&
-        normalizeBookTitleForCoverMatch(catalogBook.title) === normalizedTitle;
-      if (!idMatches && !titleMatches) continue;
+    const matches = matchingCatalogBooks(
+      entry.catalog.books, source.id, shelfBook.id, allowTitleMatch ? normalizedTitle : ''
+    );
+    for (const catalogBook of matches) {
       if (isPrivateAuthSource) {
         const cachedDataUri =
           lookup.privateBookCoverDataUris?.[`${source.id}:${catalogBook.id}`];
@@ -8113,10 +8099,23 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         });
         try {
           const runtime = getRuntime();
+          // 源配置只依赖本地偏好和凭据，不必等待知识库建表与种子数据写入。
+          const before = get().bookSources;
+          const initialSources = !get().initialized && !before.length
+            ? runtime.services.bookSource.listBookSources().then((sources) => {
+                const state = get();
+                if (bootEpoch !== datasetEpoch || !state.loading || state.initialized || state.bookSources !== before) return false;
+                set((state) => ({
+                  bookSources: sources,
+                  activeBookSourceId: resolveActiveBookSourceId(sources, state.activeBookSourceId),
+                }));
+                return true;
+              }).catch(() => false)
+            : undefined;
           await runtime.initialize();
           ensureVoicePrefsStorageListenerBound();
           const openingEpoch = datasetEpoch;
-          await get().refreshAll(date);
+          await get().refreshAll(date, bootEpoch === openingEpoch ? initialSources : undefined);
           if (!get().initialized && openingEpoch === datasetEpoch) {
             const saved = await readDialogue(getPreferencesStorage());
             const state = get();
@@ -8195,7 +8194,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
     },
 
-    async refreshAll(date) {
+    async refreshAll(date, initialSources) {
       const capturedEpoch = datasetEpoch;
       const pendingPrefs = readerPrefsWrites;
       const services = getServices();
@@ -8224,7 +8223,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         settings,
         voiceState,
         channelDiagnostics,
-        bookSources,
+        loadedSources,
         storedReadingProgress,
         storedReaderPrefs,
         storedReadingNotes,
@@ -8253,7 +8252,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         services.settings.loadSettingsState(),
         services.settings.getVoiceEndpointState(),
         services.settings.getChannelDiagnostics(),
-        services.bookSource.listBookSources(),
+        initialSources
+          ? initialSources.then((ready) => ready ? null : services.bookSource.listBookSources())
+          : services.bookSource.listBookSources(),
         readStoredReadingProgress(),
         pendingPrefs.then(readStoredReaderPrefs),
         readStoredReadingNotes(),
@@ -8286,6 +8287,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
 
       const currentState = get();
+      // 启动期间可能已经通过源管理增删过配置，不能用较早的结果回写。
+      const bookSources = loadedSources ?? currentState.bookSources;
       const hydratedReadingProgress =
         storedReadingProgress !== null
           ? storedReadingProgress
@@ -9505,7 +9508,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const state = get();
       const source = state.bookSources.find((s) => s.id === cleanSourceId);
       if (!source) return null;
-      const catalog = state.bookSourceCatalogs[cleanSourceId]?.catalog;
+      const catalog = state.bookSourceCatalogs[cleanSourceId]?.catalog ??
+        state.bookSourceCatalogStatusById[cleanSourceId]?.preview?.catalog;
       const coversIndex = state.bookSourceCoversBySourceId[cleanSourceId] ?? null;
       return resolveBookCoverUrl(source.catalogUrl, book, catalog, coversIndex);
     },
@@ -9678,7 +9682,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
     },
 
-    async commitDocumentImport(input) {
+    async commitDocumentImport(input, options) {
       try {
         const res = await getServices().knowledge.commitDocumentImport(input);
         await Promise.all([refreshKnowledge(), refreshTodayAndGrowth()]);
@@ -9721,12 +9725,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         }
         if (res.createdItems.length > 0) {
           set({ selectedKnowledgeId: res.createdItems[0]!.id });
-          const skipSuffix =
-            res.skippedCount > 0 ? `（已跳过 ${res.skippedCount} 条重复章节）` : '';
-          pushToast(
-            `已导入 ${res.createdItems.length} 节${skipSuffix}`,
-            'success'
-          );
+          // The import sheet already presents a detailed success summary.
+          if (options?.showSuccessToast !== false || !resolvedBookId) {
+            const skipSuffix =
+              res.skippedCount > 0 ? `（已跳过 ${res.skippedCount} 条重复章节）` : '';
+            pushToast(`已导入 ${res.createdItems.length} 节${skipSuffix}`, 'success');
+          }
         } else if (res.skippedCount > 0) {
           pushToast(`已跳过 ${res.skippedCount} 条重复章节`, 'info');
         }
@@ -17019,15 +17023,21 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const run = async () => {
         let error: string | null = null;
         try {
-          const res = await getServices().bookSource.loadCatalog(
-            targetId,
-            options
-          );
-          const refreshedSources =
-            await getServices().bookSource.listBookSources();
-
-          const refreshedTarget =
-            refreshedSources.find((s) => s.id === targetId) ?? null;
+          const res = await getServices().bookSource.loadCatalog(targetId, {
+            ...options,
+            onCatalogReady: (preview) => {
+              const state = get();
+              if (state.bookSourceCatalogs[targetId] || bookSourceCatalogRequests.get(targetId)?.load !== load ||
+                  !isCurrentBookSourceCatalogScope(scope, state.bookSources.find((s) => s.id === targetId))) return;
+              set({
+                bookSourceCatalogStatusById: {
+                  ...state.bookSourceCatalogStatusById,
+                  [targetId]: { loading: true, loadingMore: false, error: null, preview },
+                },
+              });
+            },
+          });
+          const refreshedTarget = await getServices().bookSource.getBookSource(targetId);
           const liveTarget = get().bookSources.find((s) => s.id === targetId);
           if (!refreshedTarget || !isCurrentBookSourceCatalogScope(scope, refreshedTarget) ||
               !isCurrentBookSourceCatalogScope(scope, liveTarget)) return null;
@@ -17141,8 +17151,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         let error: string | null = null;
         try {
           const res = await getServices().bookSource.loadMoreCatalog(targetId, options);
-          const refreshedSources = await getServices().bookSource.listBookSources();
-          const refreshedTarget = refreshedSources.find((s) => s.id === targetId);
+          const refreshedTarget = await getServices().bookSource.getBookSource(targetId);
           const liveTarget = get().bookSources.find((s) => s.id === targetId);
           if (!refreshedTarget || !isCurrentBookSourceCatalogScope(scope, refreshedTarget) ||
               !isCurrentBookSourceCatalogScope(scope, liveTarget)) return null;
@@ -17296,8 +17305,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         return null;
       }
 
-      let catalog =
-        input.catalog ?? get().bookSourceCatalogs[cleanSourceId]?.catalog;
+      let catalog = input.catalog ?? get().bookSourceCatalogs[cleanSourceId]?.catalog ??
+        get().bookSourceCatalogStatusById[cleanSourceId]?.preview?.catalog;
       if (!catalog) {
         set({ bookSourceDownloadStage: 'catalog', bookSourceError: null });
         catalog =
@@ -18374,7 +18383,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         return null;
       }
 
-      const catalog = get().bookSourceCatalogs[cleanSourceId]?.catalog;
+      const catalog = get().bookSourceCatalogs[cleanSourceId]?.catalog ??
+        get().bookSourceCatalogStatusById[cleanSourceId]?.preview?.catalog;
       const coversIndex =
         get().bookSourceCoversBySourceId[cleanSourceId] ?? null;
       const rawCoverUrl = resolveBookCoverUrl(

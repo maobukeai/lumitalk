@@ -24,7 +24,7 @@ export function BoltIcon({ size = 13, color = '#FFFFFF' }: { size?: number; colo
 }
 
 /**
- * 阶梯瀑布弹性入场包装器（前 8 张卡片错峰 34ms 丝滑滑入，长列表后续卡片零等待）
+ * 切源列表从第一帧就固定命中区域。原生端仅对首屏做轻量淡入。
  */
 export function StaggerRevealCard({
   index,
@@ -39,68 +39,29 @@ export function StaggerRevealCard({
 }) {
   const indexRef = useRef(index);
   indexRef.current = index;
-  const initialAnimate = !reduceMotion && index < 8;
-  const opacity = useRef(new Animated.Value(initialAnimate ? 0 : 1)).current;
-  const translateY = useRef(new Animated.Value(initialAnimate ? 11 : 0)).current;
-  const scale = useRef(new Animated.Value(initialAnimate ? 0.984 : 1)).current;
-  const useNativeDriver = Platform.OS !== 'web';
+  const initialAnimate = Platform.OS !== 'web' && !reduceMotion && index < 8;
+  const opacity = useRef(new Animated.Value(initialAnimate ? 0.65 : 1)).current;
 
-  // 仅在切换频道/页签（revealKey 变化）或首次挂载时播一次瀑布入场；列表重排时绝不把已可见卡片闪回透明
   useEffect(() => {
     const slot = indexRef.current;
-    if (reduceMotion || slot >= 8) {
+    if (reduceMotion || Platform.OS === 'web' || slot >= 8) {
       opacity.setValue(1);
-      translateY.setValue(0);
-      scale.setValue(1);
       return;
     }
-    opacity.stopAnimation();
-    translateY.stopAnimation();
-    scale.stopAnimation();
-    opacity.setValue(0);
-    translateY.setValue(11);
-    scale.setValue(0.984);
-
-    const delay = slot * 32;
-    const anim = Animated.sequence([
-      Animated.delay(delay),
-      Animated.parallel([
-        Animated.timing(opacity, {
-          toValue: 1,
-          duration: 195,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver,
-        }),
-        Animated.spring(translateY, {
-          toValue: 0,
-          damping: 22,
-          stiffness: 290,
-          mass: 0.72,
-          useNativeDriver,
-        }),
-        Animated.spring(scale, {
-          toValue: 1,
-          damping: 22,
-          stiffness: 300,
-          mass: 0.72,
-          useNativeDriver,
-        }),
-      ]),
-    ]);
+    opacity.setValue(0.65);
+    const anim = Animated.timing(opacity, {
+      toValue: 1,
+      duration: 125,
+      delay: Math.min(slot * 8, 32),
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    });
     anim.start();
     return () => anim.stop();
-  }, [opacity, reduceMotion, revealKey, scale, translateY, useNativeDriver]);
+  }, [opacity, reduceMotion, revealKey]);
 
-  return (
-    <Animated.View
-      style={{
-        opacity,
-        transform: [{ translateY }, { scale }],
-      }}
-    >
-      {children}
-    </Animated.View>
-  );
+  if (Platform.OS === 'web' || reduceMotion) return <View>{children}</View>;
+  return <Animated.View style={{ opacity }}>{children}</Animated.View>;
 }
 
 /**

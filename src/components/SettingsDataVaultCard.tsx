@@ -3,7 +3,6 @@ import {
   Platform,
   Pressable,
   StyleSheet,
-  Switch,
   Text,
   View,
   type TextStyle,
@@ -25,6 +24,7 @@ import {
   type DataVaultReadingStats,
 } from './settingsDataVaultLogic';
 import { useAppTheme } from './useAppTheme';
+import { SwitchControl } from './SwitchIndicator';
 
 export interface SettingsDataVaultCardProps {
   knowledgeCount: number;
@@ -314,7 +314,7 @@ export function SettingsDataVaultCard({
               {audioSummary.subtitle}
             </Text>
           </View>
-          <Switch
+          <SwitchControl
             accessibilityLabel="备份包含通话录音"
             value={includeRecordings}
             onValueChange={onToggleIncludeRecordings}
@@ -333,7 +333,7 @@ export function SettingsDataVaultCard({
         <Pressable
           testID="data-vault-breakdown-toggle"
           accessibilityRole="button"
-          accessibilityState={{ expanded }}
+          aria-expanded={expanded}
           accessibilityLabel={expanded ? '收起阅读与收藏明细' : '展开阅读与收藏明细'}
           hitSlop={resolveTouchHitSlop(34)}
           onPress={() => setExpanded((prev) => !prev)}
@@ -347,7 +347,7 @@ export function SettingsDataVaultCard({
         >
           <Text
             style={[s.breakdownSummaryText, { color: palette.muted }]}
-            numberOfLines={1}
+            numberOfLines={2}
           >
             {breakdownSummary}
           </Text>
@@ -561,6 +561,7 @@ const s = StyleSheet.create({
     gap: 10,
   },
   breakdownToggle: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',

@@ -36,7 +36,7 @@ describe('settingsDataVaultLogic 方案 A 朝霞冰透数据金库纯逻辑', ()
         interests: 0,
         covers: 0,
       })
-    ).toBe('阅读进度、笔记、收藏等 6 项明细');
+    ).toBe('阅读、笔记与收藏等 6 项');
   });
 
   it('录音为 0 时自动隐藏录音区块，有录音时清晰提示迁移与轻量切换', () => {

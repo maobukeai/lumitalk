@@ -2,7 +2,7 @@ import { Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from 'rea
 import Svg, { Circle, Path } from 'react-native-svg';
 import { LinearGradient } from 'expo-linear-gradient';
 import { BookIcon, ChevronIcon, PlusIcon, ShieldIcon } from './Icons';
-import { useResponsiveLayout } from './ScreenShell';
+import { useReduceMotion, useResponsiveLayout } from './ScreenShell';
 import { useAppTheme } from './useAppTheme';
 
 interface Props {
@@ -12,10 +12,14 @@ interface Props {
 }
 
 export function ShelfStart(p: Props) {
-  const { isWide } = useResponsiveLayout();
+  const { isWide, height } = useResponsiveLayout();
   const { isDark, palette } = useAppTheme();
+  const reduceMotion = useReduceMotion();
+  const compact = height < 650;
+  const showMobileDrawing = !isWide && !compact;
+  const down = reduceMotion ? { opacity: 0.76 } : s.down;
   return (
-    <View style={s.stack}>
+    <View style={[s.stack, compact && { gap: 12 }]}>
       {p.empty && (
         <LinearGradient
           colors={
@@ -29,6 +33,8 @@ export function ShelfStart(p: Props) {
             s.welcome,
             { borderColor: palette.hairline },
             isWide && { padding: 32 },
+            compact && { padding: 16, gap: 8 },
+            showMobileDrawing && { alignItems: 'center' },
             Platform.OS === 'web'
               ? ({
                   boxShadow: isDark
@@ -38,8 +44,8 @@ export function ShelfStart(p: Props) {
               : null,
           ]}
         >
-          {isWide && <View pointerEvents="none" style={s.drawing}>
-            <Svg width={255} height={204} viewBox="0 0 255 204">
+          {(isWide || showMobileDrawing) && <View pointerEvents="none" aria-hidden style={isWide && s.drawing}>
+            <Svg width={isWide ? 255 : 145} height={isWide ? 204 : 116} viewBox="0 0 255 204">
               <Circle cx="132" cy="102" r="97" fill="#FFFFFF" fillOpacity={isDark ? '.09' : '.42'} />
               <Circle cx="132" cy="102" r="82" fill="none" stroke="#FFF" strokeOpacity={isDark ? '.22' : '1'} strokeWidth="1.3" />
               <Path d="M53 141h144q18 0 18 17t-18 17H53Z" fill="#135B4F" />
@@ -55,12 +61,12 @@ export function ShelfStart(p: Props) {
               <Path d="M42 101q2 11 12 13-10 2-12 12-2-10-12-12 10-2 12-13M197 26q1 8 9 10-8 1-9 9-1-8-9-9 8-2 9-10" fill="#ECB056" />
             </Svg>
           </View>}
-          <View style={[s.icon, { backgroundColor: isDark ? 'rgba(76, 224, 168, 0.16)' : 'rgba(255, 255, 255, 0.84)' }]}>
+          {!showMobileDrawing && <View style={[s.icon, compact && { width: 40, height: 40 }, { backgroundColor: isDark ? 'rgba(76, 224, 168, 0.16)' : 'rgba(255, 255, 255, 0.84)' }]}>
             <BookIcon size={24} color={palette.pine} />
-          </View>
-          <Text style={[s.title, { color: palette.ink }]}>把喜欢的书带进对话</Text>
-          <Text style={[s.desc, { color: palette.muted }]}>导入电子书或粘贴一段文字，就能开始阅读、跟读和练习表达。</Text>
-          <View style={s.actions}>
+          </View>}
+          <Text accessibilityRole="header" style={[s.title, { color: palette.ink }, showMobileDrawing && s.center]}>把喜欢的书带进对话</Text>
+          <Text style={[s.desc, { color: palette.muted }, showMobileDrawing && s.center]}>导入电子书或粘贴一段文字，就能开始阅读、跟读和练习表达。</Text>
+          <View style={[s.actions, showMobileDrawing && { alignSelf: 'center', width: '100%' }]}>
             <Pressable
               onPress={p.onImport}
               accessibilityRole="button"
@@ -69,7 +75,7 @@ export function ShelfStart(p: Props) {
                 s.action,
                 s.primary,
                 { backgroundColor: palette.pine },
-                pressed && s.down,
+                pressed && down,
               ]}
             >
               <PlusIcon color={isDark ? '#0A0B0E' : '#FFFFFF'} size={16} />
@@ -87,7 +93,7 @@ export function ShelfStart(p: Props) {
                   borderWidth: 1,
                   borderColor: palette.hairline,
                 },
-                pressed && s.down,
+                pressed && down,
               ]}
             >
               <Text style={[s.actionText, { color: palette.pine }]}>去书城</Text>
@@ -100,6 +106,7 @@ export function ShelfStart(p: Props) {
         <View
           style={[
             s.note,
+            compact && { padding: 12 },
             {
               backgroundColor: palette.surfaceTranslucent,
               borderColor: palette.hairline,
@@ -117,6 +124,7 @@ export function ShelfStart(p: Props) {
 }
 
 const s = StyleSheet.create({
+  center: { textAlign: 'center' },
   drawing: { position: 'absolute', right: '7%', top: '50%', transform: [{ translateY: -102 }] },
   stack: { gap: 16, paddingBottom: 16 },
   welcome: { borderRadius: 24, padding: 20, gap: 12, alignItems: 'flex-start', borderWidth: 1 },

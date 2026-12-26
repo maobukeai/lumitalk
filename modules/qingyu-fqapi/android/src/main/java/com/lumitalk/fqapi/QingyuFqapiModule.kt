@@ -200,7 +200,7 @@ class QingyuFqapiModule : Module() {
             connectTimeout = 10_000
             readTimeout = 12_000
             setRequestProperty("Referer", "https://huangguoai.com/")
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) LumiTalk/5.19.0")
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) LumiTalk/5.20.0")
           }
           val rawBytes = try {
             if (conn.responseCode !in 200..299) {

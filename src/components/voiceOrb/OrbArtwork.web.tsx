@@ -79,35 +79,32 @@ export default function OrbArtwork({
     }
 
     const canvasEl = el;
-    function isCanvasVisibleInTab(): boolean {
-      if (document.hidden || !canvasEl.isConnected) return false;
-      // Expo Router Tabs hides inactive tabs via display:none or visibility:hidden
-      if (canvasEl.offsetParent === null) return false;
-      const rect = canvasEl.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return false;
-      const cs = window.getComputedStyle(canvasEl);
-      if (cs.visibility === 'hidden' || cs.display === 'none' || cs.opacity === '0') {
-        return false;
-      }
-      return true;
+    // Tab switches, not animation frames, own layout reads. Repeated geometry reads here
+    // would flush layout while the prompt and the navigation bar are also animating.
+    function isCanvasVisibleInTab() {
+      if (!onScreen || document.hidden || !canvasEl.isConnected) return false;
+      if (canvasEl.getClientRects().length === 0) return false;
+      const style = window.getComputedStyle(canvasEl);
+      return style.visibility !== 'hidden' && style.opacity !== '0';
     }
 
     function tick(now: number) {
-      if (!isCanvasVisibleInTab()) {
+      if (disposed || !onScreen || document.hidden) {
         frame = 0;
         return;
       }
-      // A calm idle state and small header icons do not need full refresh rate.
       const interval = input.current.mode === 'idle' || diameter < 88 ? 1000 / 30 : 1000 / 60;
       if (now - last >= interval - 1) paint(now);
       frame = requestAnimationFrame(tick);
     }
 
     function updateLoop() {
-      cancelAnimationFrame(frame);
-      frame = 0;
-      last = 0;
-      if (!disposed && onScreen && isCanvasVisibleInTab()) {
+      if (disposed) return;
+      if (!isCanvasVisibleInTab()) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      } else if (!frame) {
+        last = 0;
         frame = requestAnimationFrame(tick);
       }
     }
@@ -123,28 +120,31 @@ export default function OrbArtwork({
             updateLoop();
           });
     observer?.observe(el);
-    // 兜底监听祖先 tab 容器 style/class/aria-hidden 切回可见时唤醒 rAF
+    // visibility:hidden does not fire an intersection change. Observe the route's
+    // ancestors as well, including deep stacks, and coalesce repeated style changes.
+    let visibilityFrame = 0;
     const tabObserver =
       typeof MutationObserver === 'undefined'
         ? null
         : new MutationObserver(() => {
-            if (!disposed && onScreen && frame === 0 && isCanvasVisibleInTab()) {
+            if (disposed || visibilityFrame || !onScreen) return;
+            visibilityFrame = requestAnimationFrame(() => {
+              visibilityFrame = 0;
               updateLoop();
-            }
+            });
           });
     if (tabObserver) {
-      let ancestor: HTMLElement | null = el.parentElement;
-      for (let depth = 0; ancestor && depth < 12; depth += 1) {
+      for (let ancestor = el.parentElement; ancestor; ancestor = ancestor.parentElement) {
         tabObserver.observe(ancestor, {
           attributes: true,
           attributeFilter: ['style', 'class', 'aria-hidden', 'hidden'],
         });
-        ancestor = ancestor.parentElement;
       }
     }
     updateLoop();
     return () => {
       disposed = true;
+      cancelAnimationFrame(visibilityFrame);
       cancelAnimationFrame(frame);
       document.removeEventListener('visibilitychange', updateLoop);
       observer?.disconnect();

@@ -22,6 +22,7 @@ import type {
 } from '../domain/types';
 import { assertBookCredentialTransport } from '../domain/serviceAddress';
 import { isComicProtocol } from '../domain/storeCurator';
+import { yieldForInput } from '../infrastructure/yieldForInput';
 import {
   buildBookSourceAuthHeaders,
   buildBookSourceCatalogScopeFingerprint,
@@ -89,6 +90,8 @@ export interface LoadBookSourceCatalogOptions {
   forceRefresh?: boolean;
   /** 是否显式拉取独立 covers.json（默认在 catalog 携带 coversIndexPath 或携带 coversBasePath 且缺 coverPath 时自动静默拉取） */
   loadCoversIndex?: boolean;
+  /** 等待其他分组或封面索引时，先提供已校验的书目，不把临时结果写入缓存。 */
+  onCatalogReady?: (entry: LoadBookSourceCatalogResult) => void;
   signal?: AbortSignal;
 }
 
@@ -165,6 +168,7 @@ export interface FetchBookCoverDataUriInput {
 
 export interface BookSourceUseCases {
   listBookSources(): Promise<BookSourceListItem[]>;
+  getBookSource(sourceId: string): Promise<BookSourceListItem | null>;
   saveBookSource(input: SaveBookSourceInput): Promise<BookSourceListItem>;
   deleteBookSource(sourceId: string): Promise<void>;
   testBookSourceConnection(
@@ -1064,6 +1068,11 @@ export function createBookSourceUseCases(
       );
     },
 
+    async getBookSource(sourceId) {
+      const source = await deps.store.getSource(sourceId.trim());
+      return source ? { ...source, hasSecret: await hasScopedSecretForSource(source) } : null;
+    },
+
     async saveBookSource(
       input: SaveBookSourceInput
     ): Promise<BookSourceListItem> {
@@ -1415,11 +1424,23 @@ export function createBookSourceUseCases(
       }
 
       coverUpgradeCheckedKeys.add(upgradeSessionKey);
+      if (cached && shouldSilentUpgradeLegacyCovers && !options?.signal?.aborted) {
+        options?.onCatalogReady?.({ catalog: cached.catalog, fromCache: true, fetchedAt: cached.fetchedAt });
+      }
 
       const secret = await readScopedSecretForSource(source);
 
       const snapshotUrl = source.catalogUrl;
       const snapshotUpdatedAt = source.updatedAt;
+      const matchesRequest = (current: BookSourceConfig | null): current is BookSourceConfig =>
+        Boolean(current && current.catalogUrl === snapshotUrl && current.updatedAt === snapshotUpdatedAt &&
+          buildBookSourceCatalogScopeFingerprint(current) === expectedFingerprint);
+      let acceptingPreview = Boolean(options?.onCatalogReady && !shouldSilentUpgradeLegacyCovers);
+      const publishPreview = async (catalog: BookSourceCatalog) => {
+        const current = await deps.store.getSource(source.id);
+        if (!acceptingPreview || options?.signal?.aborted || !matchesRequest(current)) return;
+        options?.onCatalogReady?.({ catalog, fetchedAt: getNowIsoUtc(clock), fromCache: false });
+      };
       let fetchedCatalog: BookSourceCatalog;
 
       try {
@@ -1431,6 +1452,9 @@ export function createBookSourceUseCases(
           signal: options?.signal,
           fetchImpl: deps.fetchImpl,
           autoPrefetchTargetBooks: 0,
+          onCatalogPreview: acceptingPreview
+            ? (preview) => { void publishPreview(preview).catch(() => {}); }
+            : undefined,
         });
         fetchedCatalog = catalog;
       } catch (err) {
@@ -1463,6 +1487,8 @@ export function createBookSourceUseCases(
         }
 
         throw new Error(safeMsg);
+      } finally {
+        acceptingPreview = false;
       }
 
       // 若目录携带 coversIndexPath（或携带 coversBasePath 且书目缺 coverPath，或旧缓存升级时探测独立 covers.json，或显式请求 loadCoversIndex），静默拉取并缓存独立封面索引（失败绝不阻断目录加载）
@@ -1483,6 +1509,13 @@ export function createBookSourceUseCases(
                 !fetchedCatalog.coversBasePath &&
                 fetchedCatalog.books.every((b) => !b.coverPath && !b.coverUrl)))));
 
+      // 大目录先让用户操作，再序列化和写缓存。封面索引的网络等待本身就能让出线程。
+      if ((shouldTryFetchCoversIndex || fetchedCatalog.books.length >= 1024) &&
+          options?.onCatalogReady && !shouldSilentUpgradeLegacyCovers &&
+          matchesRequest(await deps.store.getSource(source.id)) && !options.signal?.aborted) {
+        options.onCatalogReady({ catalog: fetchedCatalog, fetchedAt: getNowIsoUtc(clock), fromCache: false });
+        if (!shouldTryFetchCoversIndex) await yieldForInput();
+      }
       if (shouldTryFetchCoversIndex) {
         fetchedCoversIndex = await fetchCoversIndex({
           catalogUrl: snapshotUrl,
@@ -1497,13 +1530,7 @@ export function createBookSourceUseCases(
 
       // 回写缓存与书源元数据前重新核验书源仍存在且地址/版本/作用域未变，防止慢刷新复活已删书源或串站/串号写错目录
       const latestSource = await deps.store.getSource(source.id);
-      if (
-        !latestSource ||
-        latestSource.catalogUrl !== snapshotUrl ||
-        latestSource.updatedAt !== snapshotUpdatedAt ||
-        buildBookSourceCatalogScopeFingerprint(latestSource) !==
-          expectedFingerprint
-      ) {
+      if (!matchesRequest(latestSource)) {
         throw new Error(
           !latestSource
             ? `书源「${source.name}」已被删除，已丢弃过期的目录刷新结果。`

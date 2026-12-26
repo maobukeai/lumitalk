@@ -563,7 +563,7 @@ export default function ThoughtScreen(): React.JSX.Element {
                 testID={`thought-tab-${key}`}
                 onPress={() => setActiveTab(key)}
                 accessibilityRole="tab"
-                accessibilityState={{ selected }}
+                aria-selected={selected}
                 accessibilityLabel={label}
                 hitSlop={resolveTouchHitSlop(36)}
                 style={styles.segmentBtn}

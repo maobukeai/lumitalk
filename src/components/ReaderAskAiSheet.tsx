@@ -31,6 +31,7 @@ import {
   useResponsiveLayout,
 } from './ScreenShell';
 import { useAppTheme } from './useAppTheme';
+import { useModalViewport } from './useSoftKeyboardVisible';
 
 export type ReaderAskAction = 'explain' | 'example' | 'discuss' | 'compare';
 
@@ -282,10 +283,13 @@ export function ReaderAskAiSheet(p: ReaderAskAiSheetProps) {
   const reduceMotion = useReduceMotion();
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
-  const { width, isWide } = useResponsiveLayout();
+  const { width, isWide, height } = useResponsiveLayout();
   const isWeb = Platform.OS === 'web';
   const useFramedWebMobile = isWeb && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
   const isDesktop = isWide && !useFramedWebMobile;
+  const viewport = useModalViewport(height, useFramedWebMobile);
+  const compact = viewport.visibleHeight < 480;
+  const tight = viewport.visibleHeight < 240;
   const tiny = width < 380;
 
   const [expanded, setExpanded] = useState(false);
@@ -552,6 +556,7 @@ export function ReaderAskAiSheet(p: ReaderAskAiSheetProps) {
 
   const islandContent = (
     <Animated.View
+      onLayout={viewport.onLayout}
       {...(isWeb
         ? ({ dataSet: { ltAsk: closing ? 'scrim-out' : 'scrim-in' } } as object)
         : null)}
@@ -581,7 +586,9 @@ export function ReaderAskAiSheet(p: ReaderAskAiSheetProps) {
         pointerEvents="box-none"
         style={[
           s.host,
-          isDesktop
+          compact
+            ? { paddingTop: Math.max(4, insets.top), paddingBottom: Math.max(4, insets.bottom) }
+            : isDesktop
             ? s.hostDesktop
             : {
                 paddingBottom: Math.max(insets.bottom + 12, 14),
@@ -604,6 +611,7 @@ export function ReaderAskAiSheet(p: ReaderAskAiSheetProps) {
           style={[
             s.island,
             isDesktop && s.islandDesktop,
+            compact && { maxHeight: '100%' },
             !isWeb && (getFrostedSurfaceStyle(glass, 'drawer', false) as ViewStyle),
             !isWeb && {
               backgroundColor: nativeCardBg,
@@ -622,7 +630,7 @@ export function ReaderAskAiSheet(p: ReaderAskAiSheetProps) {
             />
           ) : null}
 
-          <View style={[s.inner, isDesktop && s.innerDesktop]}>
+          <View style={[s.inner, isDesktop && s.innerDesktop, compact && { paddingVertical: 6, gap: 4 }]}>
             {/* 1. 紧凑顶栏：呼吸色点 + 标题 + 状态微胶囊 | 关闭 */}
             <View
               {...(isWeb ? ({ dataSet: { ltAskStagger: '1' } } as object) : null)}
@@ -676,7 +684,11 @@ export function ReaderAskAiSheet(p: ReaderAskAiSheetProps) {
               <View
                 testID="ask-ai-quote"
                 {...(isWeb ? ({ dataSet: { ltAskStagger: '2' } } as object) : null)}
-                style={[s.quoteBox, { backgroundColor: softBg, borderColor: softBorder }]}
+                style={[
+                  s.quoteBox,
+                  { backgroundColor: softBg, borderColor: softBorder },
+                  tight && focused && { display: 'none' },
+                ]}
               >
                 <View style={[s.quoteBar, { backgroundColor: accent }]} />
                 <View style={s.quoteBody}>
@@ -703,7 +715,7 @@ export function ReaderAskAiSheet(p: ReaderAskAiSheetProps) {
                   <Pressable
                     testID="ask-ai-quote-toggle"
                     accessibilityRole="button"
-                    accessibilityState={{ expanded }}
+                    aria-expanded={expanded}
                     hitSlop={resolveTouchHitSlop(32)}
                     onPress={() => setExpanded((v) => !v)}
                     style={({ pressed }) => [s.quoteToggleBtn, pressed && s.pressed]}
@@ -727,6 +739,7 @@ export function ReaderAskAiSheet(p: ReaderAskAiSheetProps) {
                       {...(isWeb ? ({ dataSet: { ltAskShell: '1' } } as object) : null)}
                       style={[
                         s.inputShell,
+                        tight && { paddingTop: 5, paddingBottom: 4, gap: 3 },
                         { backgroundColor: inputBg, borderColor: inputBorder },
                         isWeb && focused
                           ? ({
@@ -758,9 +771,9 @@ export function ReaderAskAiSheet(p: ReaderAskAiSheetProps) {
                           setSaveError(false);
                         }}
                         selectionColor={accent}
-                        style={[s.noteInput, { color: glass.ink }, webNoOutline]}
+                        style={[s.noteInput, compact && { minHeight: 48 }, { color: glass.ink }, webNoOutline]}
                       />
-                      <View style={[s.innerBar, { borderTopColor: innerDivider }]}>
+                      <View style={[s.innerBar, { borderTopColor: innerDivider }, tight && { paddingTop: 3 }]}>
                         {answer ? (
                           <Pressable
                             testID="ask-ai-fill-answer"
@@ -908,6 +921,7 @@ export function ReaderAskAiSheet(p: ReaderAskAiSheetProps) {
                       {...(isWeb ? ({ dataSet: { ltAskShell: '1' } } as object) : null)}
                       style={[
                         s.inputShell,
+                        tight && { paddingTop: 5, paddingBottom: 4, gap: 3 },
                         { backgroundColor: inputBg, borderColor: inputBorder },
                         isWeb && focused
                           ? ({
@@ -937,7 +951,7 @@ export function ReaderAskAiSheet(p: ReaderAskAiSheetProps) {
                         selectionColor={accent}
                         style={[s.questionInput, { color: glass.ink }, webNoOutline]}
                       />
-                      <View style={[s.innerBar, { borderTopColor: innerDivider }]}>
+                      <View style={[s.innerBar, { borderTopColor: innerDivider }, tight && { paddingTop: 3 }]}>
                         <Text
                           style={[s.metaHint, { color: glass.muted }]}
                           numberOfLines={1}
@@ -1232,7 +1246,7 @@ export function ReaderAskAiSheet(p: ReaderAskAiSheetProps) {
       navigationBarTranslucent
       onRequestClose={handleAnimatedClose}
     >
-      <KeyboardAvoidingView behavior={isWeb ? undefined : 'padding'} style={s.modalFlex}>
+      <KeyboardAvoidingView behavior={isWeb ? undefined : 'padding'} style={[s.modalFlex, viewport.keyboardPadding]}>
         {useFramedWebMobile ? (
           <View style={s.webPhoneOuter}>
             <Pressable
@@ -1295,6 +1309,8 @@ const s = StyleSheet.create({
     maxWidth: 540,
   },
   inner: {
+    flexShrink: 1,
+    minHeight: 0,
     paddingHorizontal: 15,
     paddingVertical: 14,
     gap: 10,
@@ -1349,6 +1365,8 @@ const s = StyleSheet.create({
   },
   bodyScroll: {
     flexGrow: 0,
+    flexShrink: 1,
+    minHeight: 0,
   },
   bodyScrollContent: {
     gap: 10,

@@ -14,8 +14,6 @@ import {
 import type {
   BookSourceAuthType,
   BookSourceConfig,
-  BookSourceCoverEntry,
-  BookSourceCoversIndex,
   CachedBookSourceCatalog,
 } from '../../domain/types';
 import {
@@ -23,6 +21,7 @@ import {
   createMemoryKeyValueStorage,
   type KeyValueStorage,
 } from '../storage/secretStore';
+import { validateCachedCatalog } from './catalogValidation';
 import { normalizeBookSourceCatalogUrl } from './bookSourceClient';
 
 export type KeyValueStorageLike = KeyValueStorage;
@@ -141,43 +140,6 @@ function cloneSourceConfig(config: BookSourceConfig): BookSourceConfig {
   return { ...config };
 }
 
-function cloneCoversIndex(
-  index: BookSourceCoversIndex | null | undefined
-): BookSourceCoversIndex | null | undefined {
-  if (index === undefined) return undefined;
-  if (index === null) return null;
-  const covers: Record<string, BookSourceCoverEntry> = {};
-  for (const [code, entry] of Object.entries(index.covers)) {
-    covers[code] = { ...entry };
-  }
-  return {
-    schemaVersion: index.schemaVersion,
-    updatedAt: index.updatedAt,
-    basePath: index.basePath,
-    covers,
-  };
-}
-
-function cloneCachedCatalog(
-  entry: CachedBookSourceCatalog
-): CachedBookSourceCatalog {
-  return {
-    sourceId: entry.sourceId,
-    fetchedAt: entry.fetchedAt,
-    ...(entry.scopeFingerprint !== undefined
-      ? { scopeFingerprint: entry.scopeFingerprint }
-      : {}),
-    ...(entry.coversIndex !== undefined
-      ? { coversIndex: cloneCoversIndex(entry.coversIndex) }
-      : {}),
-    catalog: {
-      ...entry.catalog,
-      categories: entry.catalog.categories.map((c) => ({ ...c })),
-      books: entry.catalog.books.map((b) => ({ ...b })),
-    },
-  };
-}
-
 function formatZodIssuesSafely(
   issues: readonly { path: readonly PropertyKey[]; message: string }[]
 ): string {
@@ -189,7 +151,17 @@ function formatZodIssuesSafely(
 export class LocalBookSourceStore implements BookSourceStore {
   private readonly storage: KeyValueStorageLike;
   private readonly sourcesKey: string;
+  private validatedSources?: { raw: string; list: BookSourceConfig[] };
   private readonly catalogCachePrefix: string;
+  // 仅保留小量已验证的原始 JSON。每次读取仍与当前存储比对，并返回独立对象。
+  private readonly verifiedCatalogs = new Map<string, string>();
+
+  private rememberCatalog(key: string, raw: string) {
+    this.verifiedCatalogs.delete(key);
+    if (raw.length > 800_000) return;
+    if (this.verifiedCatalogs.size >= 3) this.verifiedCatalogs.delete(this.verifiedCatalogs.keys().next().value!);
+    this.verifiedCatalogs.set(key, raw);
+  }
 
   constructor(options: LocalBookSourceStoreOptions = {}) {
     this.storage =
@@ -208,6 +180,7 @@ export class LocalBookSourceStore implements BookSourceStore {
   private async readAllSources(): Promise<BookSourceConfig[]> {
     try {
       const raw = await this.storage.getItem(this.sourcesKey);
+      if (this.validatedSources && raw === this.validatedSources.raw) return this.validatedSources.list.slice();
       if (!raw) {
         return [];
       }
@@ -225,6 +198,7 @@ export class LocalBookSourceStore implements BookSourceStore {
         }
         validated.push(res.data);
       }
+      this.validatedSources = { raw, list: validated.slice() };
       return validated;
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
@@ -244,7 +218,9 @@ export class LocalBookSourceStore implements BookSourceStore {
     });
 
     try {
-      await this.storage.setItem(this.sourcesKey, JSON.stringify(validated));
+      const raw = JSON.stringify(validated);
+      await this.storage.setItem(this.sourcesKey, raw);
+      this.validatedSources = { raw, list: validated };
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       throw new Error(`保存本地书源配置失败：${detail}`);
@@ -309,10 +285,17 @@ export class LocalBookSourceStore implements BookSourceStore {
     try {
       const raw = await this.storage.getItem(cacheKey);
       if (!raw) {
+        this.verifiedCatalogs.delete(cacheKey);
         return null;
       }
+      if (this.verifiedCatalogs.get(cacheKey) === raw) {
+        const snapshot = JSON.parse(raw) as CachedBookSourceCatalog;
+        return expectedFingerprint === undefined || snapshot.scopeFingerprint === expectedFingerprint
+          ? snapshot : null;
+      }
+      this.verifiedCatalogs.delete(cacheKey);
       const parsed: unknown = JSON.parse(raw);
-      const validated = CachedBookSourceCatalogSchema.safeParse(parsed);
+      const validated = await validateCachedCatalog(parsed);
       if (!validated.success) {
         return null;
       }
@@ -322,7 +305,10 @@ export class LocalBookSourceStore implements BookSourceStore {
       ) {
         return null;
       }
-      return cloneCachedCatalog(validated.data);
+      if (validated.data.sourceId !== sourceId.trim()) return null;
+      // 有字段需要规范化的旧缓存保留完整校验流程。
+      if (raw.length <= 800_000 && JSON.stringify(validated.data) === raw) this.rememberCatalog(cacheKey, raw);
+      return validated.data;
     } catch {
       return null;
     }
@@ -337,7 +323,9 @@ export class LocalBookSourceStore implements BookSourceStore {
     }
     const cacheKey = this.getCatalogCacheKey(validated.data.sourceId);
     try {
-      await this.storage.setItem(cacheKey, JSON.stringify(validated.data));
+      const raw = JSON.stringify(validated.data);
+      await this.storage.setItem(cacheKey, raw);
+      this.rememberCatalog(cacheKey, raw);
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       throw new Error(`写入书源目录缓存失败：${detail}`);
@@ -348,6 +336,7 @@ export class LocalBookSourceStore implements BookSourceStore {
     const cacheKey = this.getCatalogCacheKey(sourceId);
     try {
       await this.storage.removeItem(cacheKey);
+      this.verifiedCatalogs.delete(cacheKey);
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       throw new Error(`清理书源目录缓存失败：${detail}`);

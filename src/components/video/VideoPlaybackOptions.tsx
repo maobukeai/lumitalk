@@ -209,7 +209,7 @@ export function VideoPlaybackOptions({
         <Pressable
           accessibilityRole="switch"
           accessibilityLabel="自动播放下一集"
-          accessibilityState={{ checked: autoNext }}
+          aria-checked={autoNext}
           onPress={() => onAutoNext(!autoNext)}
           style={({ pressed }) => [
             styles.cardRow,
@@ -476,7 +476,7 @@ export function VideoPlaybackOptions({
         <Pressable
           accessibilityRole="switch"
           accessibilityLabel="切后台自动开启画中画"
-          accessibilityState={{ checked: autoPipOnBackground }}
+          aria-checked={autoPipOnBackground}
           onPress={() => onAutoPipOnBackground(!autoPipOnBackground)}
           style={({ pressed }) => [
             styles.cardRow,

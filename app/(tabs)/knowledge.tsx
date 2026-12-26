@@ -32,16 +32,13 @@ const LazyOnlineComicReader = React.lazy(() =>
     default: m.OnlineComicReader,
   }))
 );
-const LazyShortDramaPlayerSheet = React.lazy(() =>
-  import('../../src/components/video/ShortDramaPlayerSheet').then((m) => ({
-    default: m.ShortDramaPlayerSheet,
-  }))
-);
-const LazyVideoDetailSheet = React.lazy(() =>
-  import('../../src/components/video/VideoDetailSheet').then((m) => ({
-    default: m.VideoDetailSheet,
-  }))
-);
+import {
+  LazyShortDramaPlayerSheet,
+  LazyVideoDetailSheet,
+  preloadDramaPlayer,
+  preloadVideoPlayer,
+} from '../../src/components/video/PlaybackSheets';
+import { isVideoCatalogSnapshotStale, loadVideoCatalogSnapshot } from '../../src/infrastructure/video/videoCatalogCache';
 import {
   buildFollowedComicEntries,
   resolveBookItemFromComicRecord,
@@ -87,7 +84,6 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
@@ -121,6 +117,7 @@ import {
   SparkIcon,
   useReduceMotion,
   useResponsiveLayout,
+  useTabContentInset,
 } from '../../src/components';
 import {
   PracticeStudioView,
@@ -144,6 +141,8 @@ import {
 } from '../../src/state/useAppStore';
 import { colors, dawnPalette, radius, resolveTouchHitSlop, typography, type AppSurfacePalette } from '../../src/theme/tokens';
 import { useAppTheme } from '../../src/components/useAppTheme';
+import { SwitchControl } from '../../src/components/SwitchIndicator';
+import { useIndicatorTrack, useSlidingIndicator } from '../../src/components/useSlidingIndicator';
 
 // 3B1 墨韵书房 Pro（Study Gallery Pro）字体与静态书封兼容常量
 const PAPER_CANVAS = dawnPalette.canvas;
@@ -1024,14 +1023,12 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     ? params.openImport[0]
     : params.openImport;
   const reduceMotion = useReduceMotion();
-  const { isWide, isCompact, width } = useResponsiveLayout();
+  const { isWide, isCompact, width, height } = useResponsiveLayout();
+  const horizontalImportSummary = width >= 440 && height < 500;
+  const tabInset = useTabContentInset(isWide);
   const { isDark: isObsidianTheme, palette: activePalette } = useAppTheme();
   const styles = useMemo(() => createStyles(activePalette, isObsidianTheme), [activePalette, isObsidianTheme]);
   const shelfColumns = width >= 1120 ? 5 : width >= 760 ? 4 : 3;
-
-  // 3B1 动效：3 段滑块指示条
-  const segIndexAnim = useRef(new Animated.Value(0)).current;
-  const [segTrackWidth, setSegTrackWidth] = useState<number>(0);
 
   useEffect(() => {
     ensureWebDawnShelfCss();
@@ -1122,6 +1119,12 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     kind: MediaFavoriteKind;
   } | null>(null);
   const shelfMediaAbortRef = useRef<AbortController | null>(null);
+  const cancelShelfLookup = React.useCallback(() => {
+    if (!shelfMediaAbortRef.current) return;
+    shelfMediaAbortRef.current.abort();
+    shelfMediaAbortRef.current = null;
+    setOpeningShelfMediaKey(null);
+  }, []);
   const [onlineComicSession, setOnlineComicSession] = useState<{
     book: BookSourceBookItem;
     sourceId: string;
@@ -1207,10 +1210,9 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     }
     return () => {
       importJob.current?.abort();
-      shelfMediaAbortRef.current?.abort();
-      shelfMediaAbortRef.current = null;
+      cancelShelfLookup();
     };
-  }, [savedBookSources.length, loadBookSources]));
+  }, [savedBookSources.length, loadBookSources, cancelShelfLookup]));
 
   useEffect(() => {
     if (mainTab === 'notes') {
@@ -1249,6 +1251,11 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
   const [skipDuplicates, setSkipDuplicates] = useState(true);
   const [importedSuccess, setImportedSuccess] =
     useState<ImportedBookSuccessInfo | null>(null);
+  const importScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const importStep = importedSuccess ? 'done' : importPreview ? 'preview' : importSourceMode;
+  useEffect(() => {
+    if (importOpen) importScrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [importOpen, importStep]);
 
   useEffect(() => {
     if (!initialized && !loading) {
@@ -1346,7 +1353,18 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
   );
   const totalFollowedMediaCount = mediaFavorites.length;
 
+  useEffect(() => {
+    if (mainTab !== 'shelf') {
+      cancelShelfLookup();
+      return;
+    }
+    if (followedDramaCount > 0 && effectiveMediaShelfFilter !== 'video') void preloadDramaPlayer().catch(() => {});
+    if (followedVideoCount > 0 && effectiveMediaShelfFilter !== 'drama') void preloadVideoPlayer().catch(() => {});
+  }, [mainTab, followedDramaCount, followedVideoCount, effectiveMediaShelfFilter, cancelShelfLookup]);
+
   const handleOpenFollowedMedia = async (entry: FollowedMediaEntry) => {
+    // 即使后一次点击能通过本地快照直接打开，也要先取消旧收藏的网络查询。
+    cancelShelfLookup();
     const isDramaItem = entry.kind === 'drama';
     const src = bookSources.find(
       (s) => s.id === entry.record.sourceId && s.enabled !== false
@@ -1362,7 +1380,10 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     }
     const existingWatch =
       videoWatchHistory.find((rec) => rec.key === entry.key) ?? null;
-    const directVideo = resolveVideoItemFromFavorite(entry.record);
+    const cached = loadVideoCatalogSnapshot(`${src.id}::`);
+    const directVideo = resolveVideoItemFromFavorite(entry.record,
+      cached?.catalogUrl === src.catalogUrl && !isVideoCatalogSnapshotStale({ loadedAt: cached.loadedAt })
+        ? cached.items : null);
     if (directVideo) {
       warmVideoPlaybackTarget(directVideo, existingWatch, { isWeb: Platform.OS === 'web' });
       setShelfMediaSession({
@@ -1373,7 +1394,6 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
       });
       return;
     }
-    if (shelfMediaAbortRef.current) return;
     const controller = new AbortController();
     shelfMediaAbortRef.current = controller;
     setOpeningShelfMediaKey(entry.key);
@@ -1385,6 +1405,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
         page: 1,
         query: entry.record.title,
         adultSource: getVideoSourceAccess(src).adult,
+        skipCategoryHydrate: true,
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
@@ -1420,6 +1441,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
   };
 
   const handleRemoveFollowedMedia = (entry: FollowedMediaEntry) => {
+    if (openingShelfMediaKey === entry.key) cancelShelfLookup();
     removeMediaFavorite(entry.record.sourceId, entry.record.videoId);
     setMediaFavorites(loadMediaFavorites());
     showToast(
@@ -1430,10 +1452,22 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     );
   };
 
-  const handleSaveShelfVideoProgress = (payload: VideoWatchProgressPayload) => {
+  const shelfProgressDirty = useRef(false);
+  const handleSaveShelfVideoProgress = React.useCallback((payload: VideoWatchProgressPayload) => {
     saveVideoWatchRecord(payload);
-    setVideoWatchHistory(loadVideoWatchHistory());
-  };
+    shelfProgressDirty.current = true;
+  }, []);
+  useEffect(() => {
+    // 播放期间不重绘整张书架。等子播放器卸载并写入最后的进度，再刷新续播卡片。
+    if (!shelfMediaSession && shelfProgressDirty.current) {
+      shelfProgressDirty.current = false;
+      setVideoWatchHistory(loadVideoWatchHistory());
+    }
+  }, [shelfMediaSession]);
+  const closeShelfMedia = React.useCallback(() => {
+    setShelfMediaSession(null);
+    setMediaFavorites(loadMediaFavorites());
+  }, []);
 
   const handleUpdateShelfVideoSeriesPrefs = (prefs: VideoSeriesPrefsPatch) => {
     if (!shelfMediaSession) return;
@@ -1446,6 +1480,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
   };
 
   const handleOpenFollowedComic = (entry: FollowedComicEntry) => {
+    cancelShelfLookup();
     const comicSrc = bookSources.find(
       (s) => s.id === entry.record.sourceId && s.enabled !== false
     );
@@ -1598,22 +1633,8 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     userBooks.length > 0 && selectedManageBooks.length === userBooks.length;
 
   const mainTabIndex = mainTab === 'shelf' ? 0 : mainTab === 'notes' ? 1 : 2;
-
-  useEffect(() => {
-    if (reduceMotion) {
-      segIndexAnim.setValue(mainTabIndex);
-      return;
-    }
-    const anim = Animated.spring(segIndexAnim, {
-      toValue: mainTabIndex,
-      damping: 20,
-      stiffness: 240,
-      mass: 0.72,
-      useNativeDriver: Platform.OS !== 'web',
-    });
-    anim.start();
-    return () => anim.stop();
-  }, [mainTabIndex, reduceMotion, segIndexAnim]);
+  const { slotWidth: segItemWidth, trackProps: shelfTrackProps } = useIndicatorTrack(3, 4);
+  const segTranslateX = useSlidingIndicator(mainTabIndex, segItemWidth, reduceMotion);
 
   const quizCandidateCards = useMemo(() => {
     const seen = new Set<string>();
@@ -2131,7 +2152,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
           signal: job.signal,
           onProgress: setCompletedSections,
         } : undefined,
-      });
+      }, { showSuccessToast: false });
       const targetBookId = res.bookId || importPreview.bookId;
       if (targetBookId && hiddenBookIds.includes(targetBookId)) {
         const nextHidden = hiddenBookIds.filter((id) => id !== targetBookId);
@@ -2522,7 +2543,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
         </View>
 
         {showFilterPills ? (
-          <View style={styles.followedMediaFilterRow}>
+          <View accessibilityRole="tablist" accessibilityLabel="追剧与影视收藏" style={styles.followedMediaFilterRow}>
             {(
               [
                 { id: 'all', label: `全部 (${followedMediaEntries.length})` },
@@ -2535,9 +2556,12 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                 <Pressable
                   key={tab.id}
                   testID={`shelf-media-filter-${tab.id}`}
-                  onPress={() => setMediaShelfFilter(tab.id)}
+                  onPress={() => {
+                    cancelShelfLookup();
+                    setMediaShelfFilter(tab.id);
+                  }}
                   accessibilityRole="tab"
-                  accessibilityState={{ selected: active }}
+                  aria-selected={active}
                   style={({ pressed }) => [
                     styles.followedMediaFilterPill,
                     active && styles.followedMediaFilterPillActive,
@@ -2607,7 +2631,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                   },
                 } as Record<string, unknown>)
               : {})}
-            style={styles.heroReadingCard}
+            style={[styles.heroReadingCard, width < 360 && { padding: 12 }]}
           >
             {Platform.OS === 'web' ? (
               <View
@@ -2628,7 +2652,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
               />
             ) : null}
 
-            <View style={styles.heroReadingRow}>
+            <View style={[styles.heroReadingRow, width < 360 && { gap: 10 }]}>
               <Pressable
                 onPress={() =>
                   openBookAtCard(activeHeroBook.id, heroTarget.cardId)
@@ -2693,7 +2717,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                 <Text
                   {...DAWN_SERIF_WEB_ATTR}
                   style={styles.heroBookTitle}
-                  numberOfLines={1}
+                  numberOfLines={2}
                 >
                   《{activeHeroBook.title}》
                 </Text>
@@ -2739,6 +2763,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                       : {})}
                     style={({ pressed }) => [
                       styles.heroReadBtn,
+                      width < 360 && { minWidth: 0, paddingHorizontal: 6 },
                       pressed && styles.tactilePressed,
                     ]}
                   >
@@ -2759,6 +2784,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                       : {})}
                     style={({ pressed }) => [
                       styles.heroSpeakBtn,
+                      width < 360 && { minWidth: 0, paddingHorizontal: 8 },
                       pressed && styles.tactilePressed,
                     ]}
                   >
@@ -2846,7 +2872,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                 <Pressable
                   onPress={handleToggleSelectAllBooks}
                   accessibilityRole="checkbox"
-                  accessibilityState={{ checked: allVisibleBooksSelected }}
+                  aria-checked={allVisibleBooksSelected}
                   accessibilityLabel={allVisibleBooksSelected ? '取消全选' : '全选当前书架图书'}
                   style={({ pressed }) => [
                     styles.manageSelectAllBtn,
@@ -3337,6 +3363,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
 
   const renderNotesTab = () => {
     const totalAllCount = noteCount + reviewCount;
+    const compactFilters = width <= 360;
     const filterChips: ReadonlyArray<{
       key: 'all' | 'notes' | 'bookmarks' | 'saved' | 'review';
       label: string;
@@ -3386,7 +3413,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
           horizontal
           showsHorizontalScrollIndicator={false}
           style={{ marginHorizontal: -16 }}
-          contentContainerStyle={[styles.notesFilterRail, { paddingHorizontal: 16 }]}
+          contentContainerStyle={[styles.notesFilterRail, compactFilters && { gap: 5 }]}
           accessibilityRole="tablist"
         >
           {filterChips.map((chip) => {
@@ -3405,12 +3432,13 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                 key={chip.key}
                 {...chipWebProps}
                 accessibilityRole="tab"
-                accessibilityState={{ selected: active }}
+                aria-selected={active}
                 accessibilityLabel={`${chip.label}，${chip.count} 项`}
                 hitSlop={resolveTouchHitSlop(36)}
                 onPress={() => setNoteView(chip.key)}
                 style={({ pressed }) => [
                   styles.notesFilterChip,
+                  compactFilters && { paddingHorizontal: 8, gap: 4 },
                   active && styles.notesFilterChipActive,
                   pressed && styles.tactilePressed,
                 ]}
@@ -3436,7 +3464,6 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                 <Text
                   style={[
                     styles.notesFilterChipCount,
-                    chip.count === 0 && !active && styles.notesFilterChipCountZero,
                     active && styles.notesFilterChipCountActive,
                   ]}
                 >
@@ -3973,11 +4000,6 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
   const heroAuraRgba = activeHeroBook
     ? hexToRgba(activeHeroBook.coverColor, 0.12)
     : 'rgba(25, 94, 71, 0.11)';
-  const segItemWidth = segTrackWidth > 8 ? (segTrackWidth - 8) / 3 : 0;
-  const segTranslateX = segIndexAnim.interpolate({
-    inputRange: [0, 1, 2],
-    outputRange: [0, segItemWidth, segItemWidth * 2],
-  });
 
   return (
     <View style={[styles.root, { backgroundColor: activePalette.canvas }]}>
@@ -4015,7 +4037,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
         <ScreenShell
           safeEdges={isWide ? ['left', 'right'] : ['top', 'left', 'right']}
           style={styles.shellBg}
-          contentContainerStyle={styles.shellContent}
+          contentContainerStyle={[styles.shellContent, { paddingBottom: tabInset }]}
         >
           {/* 3B1 页面顶部栏：「书架」+ 本数轻胶囊 + 管理 / + 导入 */}
           <View style={[styles.topBar, isWide && styles.topBarWide]}>
@@ -4101,7 +4123,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
           <View
             style={styles.segmentWrap}
             accessibilityRole="tablist"
-            onLayout={(e) => setSegTrackWidth(e.nativeEvent.layout.width)}
+            {...shelfTrackProps}
           >
             {segItemWidth > 0 ? (
               <Animated.View
@@ -4140,7 +4162,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                     }
                   }}
                   accessibilityRole="tab"
-                  accessibilityState={{ selected: active }}
+                  aria-selected={active}
                   hitSlop={resolveTouchHitSlop(40)}
                   style={styles.segmentBtn}
                 >
@@ -4291,7 +4313,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                   onPress={() => setBatchDeleteNotes((prev) => !prev)}
                   disabled={batchDeleting}
                   accessibilityRole="checkbox"
-                  accessibilityState={{ checked: batchDeleteNotes }}
+                  aria-checked={batchDeleteNotes}
                   style={({ pressed }) => [
                     {
                       flexDirection: 'row',
@@ -4422,7 +4444,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                   onPress={() => setDeleteBookNotes((prev) => !prev)}
                   disabled={deletingBook}
                   accessibilityRole="checkbox"
-                  accessibilityState={{ checked: deleteBookNotes }}
+                  aria-checked={deleteBookNotes}
                   style={({ pressed }) => [
                     {
                       flexDirection: 'row',
@@ -4650,6 +4672,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
       {/* 本地导入图书与预览弹窗（直接传 bytes/fileName/mimeType，严禁虚假承诺零截断） */}
       <SheetModal
         visible={importOpen}
+        scrollRef={importScrollRef}
         onClose={handleCloseImportModal}
         title={
           importedSuccess
@@ -4660,12 +4683,14 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
         }
         subtitle={
           importedSuccess
-            ? `《${importedSuccess.bookTitle}》已整理好，可以开始阅读了。`
+            ? undefined
             : importPreview
               ? previewHasAnyRiskOrWarning
                 ? '有些内容可能缺失，请核对下方提示。'
                 : '预览在本机完成。长章节会分成几个小节。'
-              : '可选 TXT、Markdown、DOCX、PDF 和 EPUB。'
+              : importSourceMode === 'file'
+                ? '支持 EPUB、PDF、DOCX、Markdown 和 TXT。'
+                : '可粘贴整章、摘录或读书笔记。'
         }
         footer={
           importedSuccess ? (
@@ -4747,9 +4772,9 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
         }
       >
         {importedSuccess ? (
-          <View style={styles.importSuccessWrap}>
+          <View style={[styles.importSuccessWrap, horizontalImportSummary && styles.importSuccessRow]}>
             <BookCover
-              size="lg"
+              size={height < 500 ? 'sm' : height < 650 ? 'md' : 'lg'}
               coverUri={importedSuccess.bookCoverUri}
               coverColor={importedSuccess.bookCoverColor}
               coverAccent={importedSuccess.bookCoverAccent}
@@ -4760,26 +4785,31 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
               localOnly
               showBadge={false}
             />
-            <Text style={styles.importSuccessTitle}>
-              《{importedSuccess.bookTitle}》
-            </Text>
-            <Text style={styles.importSuccessMeta}>
-              识别 {importedSuccess.totalRealChapters} 章 · 已入架{' '}
-              {importedSuccess.createdCount} 节
-              {importedSuccess.skippedCount > 0
-                ? `（已跳过 ${importedSuccess.skippedCount} 条重复）`
-                : ''}
-            </Text>
-            <Badge
-              label={importedSuccess.localOnly ? '已存到本机' : 'AI 要点已保存 · 仍受本机保护'}
-              tone="sage"
-            />
+            <View style={[styles.importSummaryCopy, horizontalImportSummary && { flex: 1 }]}>
+              <Text style={styles.importSuccessTitle}>
+                《{importedSuccess.bookTitle}》
+              </Text>
+              <Text style={styles.importSuccessMeta}>
+                识别 {importedSuccess.totalRealChapters} 章 · 已入架{' '}
+                {importedSuccess.createdCount} 节
+                {importedSuccess.skippedCount > 0
+                  ? `（已跳过 ${importedSuccess.skippedCount} 条重复）`
+                  : ''}
+              </Text>
+              <Badge
+                label={importedSuccess.localOnly ? '已存到本机' : 'AI 要点已保存 · 仍受本机保护'}
+                tone="sage"
+                style={{ alignSelf: 'center' }}
+              />
+            </View>
           </View>
         ) : !importPreview ? (
           <View style={styles.importFormStack}>
             {/* 来源模式切换：上传本地电子书 vs 粘贴读书笔记 */}
-            <View style={styles.importModeRow}>
+            <View accessibilityRole="tablist" accessibilityLabel="导入方式" style={styles.importModeRow}>
               <Pressable
+                accessibilityRole="tab"
+                aria-selected={importSourceMode === 'file'}
                 onPress={() => setImportSourceMode('file')}
                 style={[
                   styles.importModeChip,
@@ -4796,6 +4826,9 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                 </Text>
               </Pressable>
               <Pressable
+                accessibilityRole="tab"
+                aria-selected={importSourceMode === 'paste'}
+                accessibilityLabel="粘贴文字或读书笔记"
                 onPress={() => setImportSourceMode('paste')}
                 style={[
                   styles.importModeChip,
@@ -4808,13 +4841,13 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                     importSourceMode === 'paste' && styles.importModeTextActive,
                   ]}
                 >
-                  粘贴文字 / 读书笔记
+                  粘贴文字
                 </Text>
               </Pressable>
             </View>
 
             {importSourceMode === 'file' ? (
-              <View style={styles.uploadBox}>
+              (pickedLocalFile || pickingFile || previewing || pickerNotice) ? <View style={styles.uploadBox}>
                 {pickedLocalFile || pickingFile || previewing ? (
                   <SecondaryButton
                     label={
@@ -4826,11 +4859,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                     loading={pickingFile || previewing}
                     onPress={() => void handlePickLocalFile()}
                   />
-                ) : (
-                  <Text style={styles.toggleSub}>
-                    支持 EPUB / PDF / DOCX / Markdown / TXT，点击下方「选择文件」即可导入。
-                  </Text>
-                )}
+                ) : null}
                 {pickedLocalFile ? (
                   <Text style={styles.pickedMetaText} numberOfLines={1}>
                     {pickedLocalFile.fileName}
@@ -4842,11 +4871,12 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                     <Text style={styles.amberAlertText}>{pickerNotice}</Text>
                   </View>
                 ) : null}
-              </View>
+              </View> : null
             ) : (
               <View style={styles.formField}>
                 <Text style={styles.formLabel}>正文内容</Text>
                 <TextInput
+                  accessibilityLabel="电子书正文或读书摘录"
                   value={importRawText}
                   onChangeText={setImportRawText}
                   multiline
@@ -4861,6 +4891,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
             <View style={styles.formField}>
               <Text style={styles.formLabel}>书名（留空自动识别）</Text>
               <TextInput
+                accessibilityLabel="书名，留空自动识别"
                 value={importTitle}
                 onChangeText={setImportTitle}
                 placeholder="例如：非暴力沟通 / 掌控谈话"
@@ -4872,6 +4903,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
             <View style={styles.formField}>
               <Text style={styles.formLabel}>作者（选填）</Text>
               <TextInput
+                accessibilityLabel="作者，选填"
                 value={importAuthor}
                 onChangeText={setImportAuthor}
                 placeholder="例如：马歇尔·卢森堡"
@@ -4882,7 +4914,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
 
             <View style={styles.formField}>
               <Text style={styles.formLabel}>无图书封配色{manualColor ? '' : ' · 已按书架搭配'}</Text>
-              <View style={styles.coverPaletteRow}>
+              <View accessibilityRole="radiogroup" accessibilityLabel="书封配色" style={styles.coverPaletteRow}>
                 {BOOK_COVER_PALETTE.map((opt) => {
                   const selected =
                     importCoverColor.toLowerCase() ===
@@ -4892,8 +4924,8 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                       key={opt.id}
                       accessibilityLabel={'选用' + opt.label + '书封'}
                       onPress={() => setManualColor(opt.coverColor)}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected }}
+                      accessibilityRole="radio"
+                      aria-checked={selected}
                       style={[
                         styles.colorSwatch,
                         selected && styles.colorSwatchActive,
@@ -4986,7 +5018,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                 <Pressable
                   accessibilityRole="radio"
                   accessibilityLabel="仅本机阅读"
-                  accessibilityState={{ checked: localOnly }}
+                  aria-checked={localOnly}
                   onPress={() => { setLocalOnly(true); setRefineError(''); }}
                   disabled={committing}
                   style={[
@@ -5009,7 +5041,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                   <Pressable
                     accessibilityRole="radio"
                     accessibilityLabel="全书 AI 精炼"
-                    accessibilityState={{ checked: !localOnly }}
+                    aria-checked={!localOnly}
                     onPress={() => { setLocalOnly(false); setRefineError(''); }}
                     disabled={previewing || committing}
                     style={[
@@ -5079,7 +5111,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                 </Text>
                 <View style={styles.dupSwitchRow}>
                   <Text style={styles.dupLabel}>跳过重复章节</Text>
-                  <Switch
+                  <SwitchControl
                     accessibilityLabel="跳过重复章节"
                     value={skipDuplicates}
                     disabled={committing}
@@ -5193,11 +5225,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
             onSaveWatchProgress={handleSaveShelfVideoProgress}
             onUpdateSeriesPrefs={handleUpdateShelfVideoSeriesPrefs}
             onFavoriteChange={() => setMediaFavorites(loadMediaFavorites())}
-            onClose={() => {
-              setVideoWatchHistory(loadVideoWatchHistory());
-              setMediaFavorites(loadMediaFavorites());
-              setShelfMediaSession(null);
-            }}
+            onClose={closeShelfMedia}
           />
         </React.Suspense>
       ) : null}
@@ -5219,11 +5247,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
             onSaveWatchProgress={handleSaveShelfVideoProgress}
             onUpdateSeriesPrefs={handleUpdateShelfVideoSeriesPrefs}
             onFavoriteChange={() => setMediaFavorites(loadMediaFavorites())}
-            onClose={() => {
-              setVideoWatchHistory(loadVideoWatchHistory());
-              setMediaFavorites(loadMediaFavorites());
-              setShelfMediaSession(null);
-            }}
+            onClose={closeShelfMedia}
           />
         </React.Suspense>
       ) : null}
@@ -5401,7 +5425,6 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     shellContent: {
       paddingTop: 4,
-      paddingBottom: 96,
     },
     pressed: {
       opacity: 0.8,
@@ -5568,7 +5591,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     segmentCountInlineActive: {
       color: isDark ? '#6FF0BC' : palette.pine,
-      opacity: 0.78,
+      opacity: 0.92,
     },
 
     sectionStack: {
@@ -5681,7 +5704,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       marginTop: 4,
     },
     heroReadBtn: {
-      minHeight: 38,
+      minHeight: 44,
       minWidth: 84,
       maxWidth: 156,
       flex: 1.15,
@@ -5700,7 +5723,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       color: isDark ? '#081C14' : '#FFFFFF',
     },
     heroSpeakBtn: {
-      minHeight: 38,
+      minHeight: 44,
       minWidth: 84,
       paddingHorizontal: 14,
       borderRadius: radius.pill,
@@ -6277,7 +6300,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       alignItems: 'center',
       gap: 7,
       paddingVertical: 2,
-      paddingHorizontal: 1,
+      paddingHorizontal: 16,
     },
     notesFilterChip: {
       minHeight: 34,
@@ -6332,12 +6355,8 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       color: palette.muted,
       fontVariant: ['tabular-nums'],
     },
-    notesFilterChipCountZero: {
-      opacity: 0.78,
-    },
     notesFilterChipCountActive: {
       color: isDark ? '#081C14' : '#FFFFFF',
-      opacity: 0.84,
     },
     notesWarmPulseDot: {
       width: 6,
@@ -6641,7 +6660,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     importModeChip: {
       flex: 1,
-      minHeight: 38,
+      minHeight: 44,
       justifyContent: 'center',
       paddingVertical: 7,
       paddingHorizontal: 10,
@@ -6935,6 +6954,19 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       alignItems: 'center',
       paddingVertical: 14,
       gap: 10,
+    },
+    importSuccessRow: {
+      flexDirection: 'row',
+      gap: 16,
+      paddingVertical: 6,
+      maxWidth: 480,
+      width: '100%',
+      alignSelf: 'center',
+    },
+    importSummaryCopy: {
+      minWidth: 0,
+      alignItems: 'center',
+      gap: 8,
     },
     importSuccessTitle: {
       fontFamily: DAWN_SERIF,

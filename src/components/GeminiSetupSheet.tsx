@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator, Keyboard, Linking, Platform, Pressable, StyleSheet,
-  Switch, Text, TextInput, View,
+  Text, TextInput, View,
 } from 'react-native';
 import { AI_PROVIDER_TEMPLATE_MAP } from '../content/coachPresets';
 import { DEFAULT_FEATURED_LIVE_VOICE } from '../content/voicePalette';
@@ -14,6 +14,7 @@ import { isGoogleVoiceEndpoint } from '../domain/serviceAddress';
 import { getAppPalette, resolveTouchHitSlop } from '../theme/tokens';
 import { ChatIcon, LockIcon, MicIcon } from './Icons';
 import { useAppTheme } from './useAppTheme';
+import { SwitchControl } from './SwitchIndicator';
 
 const google = AI_PROVIDER_TEMPLATE_MAP['gemini-live']!;
 type Props = {
@@ -210,7 +211,7 @@ export function GeminiSetupSheet({ visible, onClose, onAdvanced, onSaved, needsT
             <Text style={s.description}>{withText && activeText
               ? '这会替换原来的文字服务和密钥。' : '可以单独在设置里更换文字服务。'}</Text>
           </View>
-          <Switch value={withText} disabled={busy} onValueChange={setWithText}
+          <SwitchControl value={withText} disabled={busy} onValueChange={setWithText}
             trackColor={{ false: effectiveDark ? 'rgba(255, 255, 255, 0.16)' : '#D8DFD8', true: effectiveDark ? '#18755A' : '#147C63' }}
             accessibilityLabel="同时用于文字问答和复盘" />
         </View>}

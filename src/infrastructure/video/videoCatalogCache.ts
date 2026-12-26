@@ -1,35 +1,21 @@
 /**
- * 影视 / 短剧片单第 1 页 SWR（Stale-While-Revalidate）持久化快照缓存。
- *
- * 作用：
- * - 重启桌面端/手机端或切回近期看过的源（如「魔都国漫」）时，10ms 内秒出上次片单与封面，
- *   同时后台静默刷新最新第 1 页，彻底消除“每次点开都干等 2~5 秒白屏转圈”的卡顿感；
- * - 有界 LRU（最多 8 个源/分类快照，单源最多保留 24 部、30 分钟有效期），体积克制；
- * - 隐私清空（clearVideoWatchHistory / clearAllData）时一并清除。
+ * 每份片单独立存储，首帧只读索引和选中的一份。内存即时可见，磁盘写入按源合并。
+ * 旧版将全部片单放在同一个 JSON 中，多集片单会导致每次保存反复序列化数 MB。
  */
-
 import { getNativePrefsStorage } from '../storage/nativePrefsStorage';
 import type { MacCmsCategory, MacCmsVideo } from './macCmsClient';
 
-const STORAGE_KEY = 'lumitalk.v5.video_catalog_snapshots.v1';
+const LEGACY_KEY = 'lumitalk.v5.video_catalog_snapshots.v1';
+const INDEX_KEY = 'lumitalk.v5.video_catalog_snapshots.v2';
 const MAX_SNAPSHOT_ENTRIES = 32;
 const MAX_ITEMS_PER_SNAPSHOT = 24;
-/** 展示有效期（7 天）：重启或切回片源时 10ms 秒出上次片单，随后后台静默刷新 */
+const MAX_SERIALIZED_LENGTH = 2_400_000;
 export const VIDEO_SNAPSHOT_DISPLAY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-/** 后台静默刷新阈值（3 分钟）：3 分钟内直接复用，超过 3 分钟后台 SWR 静默更新 */
 export const VIDEO_SNAPSHOT_STALE_MS = 3 * 60 * 1000;
-const SNAPSHOT_TTL_MS = VIDEO_SNAPSHOT_DISPLAY_TTL_MS;
-const MAX_SERIALIZED_BYTES = 2_400_000;
-
-export function isVideoCatalogSnapshotStale(
-  snapshot: Pick<VideoCatalogSnapshot, 'loadedAt'>,
-  now = Date.now()
-): boolean {
-  return now - snapshot.loadedAt >= VIDEO_SNAPSHOT_STALE_MS;
-}
 
 export interface VideoCatalogSnapshot {
   cacheKey: string;
+  catalogUrl?: string;
   items: MacCmsVideo[];
   categories: MacCmsCategory[];
   page: number;
@@ -37,165 +23,169 @@ export interface VideoCatalogSnapshot {
   loadedAt: number;
   unavailableSections?: string[];
   updatedHint?: string;
+  /** 展示用快照可能没有完整第 1 页，不能直接跳到第 2 页。 */
+  partial?: boolean;
+  /** 切源时片单已返回、完整分类仍在路上，重新进入只补分类。 */
+  pendingCategories?: boolean;
 }
 
-type SnapshotMap = Record<string, VideoCatalogSnapshot>;
+export function isVideoCatalogSnapshotStale(
+  snapshot: Pick<VideoCatalogSnapshot, 'loadedAt' | 'partial'>,
+  now = Date.now()
+): boolean {
+  return Boolean(snapshot.partial) || now - snapshot.loadedAt >= VIDEO_SNAPSHOT_STALE_MS;
+}
 
-let memorySnapshots: SnapshotMap | null = null;
+type IndexEntry = { cacheKey: string; loadedAt: number; length: number; slot: number };
+let index: IndexEntry[] | undefined;
+const memory = new Map<string, VideoCatalogSnapshot>();
+const pending = new Set<string>();
+let timer: ReturnType<typeof setTimeout> | undefined;
+let generation = 0;
 
-function readRawStorage(): string | null {
+/** 清理后，旧请求的结果只能更新当前画面，不能再次写到磁盘。 */
+export function videoCatalogGeneration(): number {
+  return generation;
+}
+
+function storage() {
   try {
-    if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function') {
-      return localStorage.getItem(STORAGE_KEY);
+    if (typeof localStorage !== 'undefined') return localStorage;
+  } catch {
+    // 受限浏览器仍然允许使用内存。
+  }
+  return getNativePrefsStorage();
+}
+
+function slotKey(slot: number) {
+  return `${INDEX_KEY}.${slot}`;
+}
+
+function getIndex(): IndexEntry[] {
+  if (index) return index;
+  try {
+    const db = storage();
+    const raw = JSON.parse(db?.getItem(INDEX_KEY) ?? '[]') as unknown;
+    if (Array.isArray(raw)) {
+      index = raw.filter((v) => v && typeof v.cacheKey === 'string' && Number.isFinite(v.loadedAt) &&
+        Number.isSafeInteger(v.length) && v.length > 0 && Number.isInteger(v.slot) &&
+        v.slot >= 0 && v.slot < MAX_SNAPSHOT_ENTRIES).slice(0, MAX_SNAPSHOT_ENTRIES);
+      return index;
     }
   } catch {
-    // ignore browser storage errors
+    // 损坏或不可用的索引按未命中处理。
   }
-  try {
-    const native = getNativePrefsStorage();
-    return native?.getItem(STORAGE_KEY) ?? null;
-  } catch {
-    return null;
-  }
+  return (index = []);
 }
 
-function writeRawStorage(serialized: string | null): void {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      if (serialized === null) localStorage.removeItem(STORAGE_KEY);
-      else localStorage.setItem(STORAGE_KEY, serialized);
-    }
-  } catch {
-    // quota exceeded or restricted storage
+function persist(snapshot: VideoCatalogSnapshot) {
+  const db = storage();
+  if (!db) return;
+  // v1 没有源地址，无法判断同一 ID 是否换站。写入新目录时才清理，读取时不改存储。
+  if (!index?.length) db.removeItem(LEGACY_KEY);
+  const entries = getIndex();
+  const { cacheKey, loadedAt } = snapshot;
+  const serialized = JSON.stringify(snapshot);
+  // 超大单源不能驱逐所有正常片单。
+  if (serialized.length > MAX_SERIALIZED_LENGTH) return;
+  const kept = entries.filter((v) => v.cacheKey !== cacheKey && loadedAt - v.loadedAt <= VIDEO_SNAPSHOT_DISPLAY_TTL_MS);
+  let total = kept.reduce((sum, v) => sum + v.length, serialized.length);
+  while (kept.length >= MAX_SNAPSHOT_ENTRIES || total > MAX_SERIALIZED_LENGTH) {
+    total -= kept.pop()!.length;
   }
-  try {
-    const native = getNativePrefsStorage();
-    if (!native) return;
-    if (serialized === null) native.removeItem(STORAGE_KEY);
-    else native.setItem(STORAGE_KEY, serialized);
-  } catch {
-    // ignore native storage errors
+  const used = new Set(kept.map((v) => v.slot));
+  let slot = 0;
+  while (used.has(slot)) slot++;
+  for (const entry of entries) {
+    if (!used.has(entry.slot) && entry.slot !== slot) db.removeItem(slotKey(entry.slot));
   }
+  db.setItem(slotKey(slot), serialized);
+  kept.push({ cacheKey, loadedAt, length: serialized.length, slot });
+  kept.sort((a, b) => b.loadedAt - a.loadedAt);
+  db.setItem(INDEX_KEY, JSON.stringify(kept));
+  index = kept;
 }
 
-function isValidSnapshot(value: unknown): value is VideoCatalogSnapshot {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const rec = value as Record<string, unknown>;
-  return (
-    typeof rec.cacheKey === 'string' &&
-    rec.cacheKey.length > 0 &&
-    Array.isArray(rec.items) &&
-    rec.items.length > 0 &&
-    Array.isArray(rec.categories) &&
-    typeof rec.page === 'number' &&
-    typeof rec.loadedAt === 'number' &&
-    Number.isFinite(rec.loadedAt)
-  );
-}
-
-function loadAllSnapshots(now = Date.now()): SnapshotMap {
-  if (memorySnapshots !== null) {
-    return pruneExpired(memorySnapshots, now);
-  }
-  const raw = readRawStorage();
-  if (!raw) {
-    memorySnapshots = {};
-    return memorySnapshots;
-  }
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      memorySnapshots = {};
-      return memorySnapshots;
-    }
-    const valid: SnapshotMap = {};
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (isValidSnapshot(v) && now - v.loadedAt <= SNAPSHOT_TTL_MS) {
-        valid[k] = v;
-      }
-    }
-    memorySnapshots = valid;
-    return valid;
-  } catch {
-    memorySnapshots = {};
-    return memorySnapshots;
-  }
-}
-
-function pruneExpired(map: SnapshotMap, now: number): SnapshotMap {
-  let changed = false;
-  for (const [k, v] of Object.entries(map)) {
-    if (now - v.loadedAt > SNAPSHOT_TTL_MS) {
-      delete map[k];
-      changed = true;
+function flush() {
+  if (timer !== undefined) clearTimeout(timer);
+  timer = undefined;
+  for (const key of pending) {
+    const snapshot = memory.get(key);
+    if (!snapshot) continue;
+    try {
+      persist(snapshot);
+    } catch {
+      // 磁盘配额耗尽不能影响播放。
     }
   }
-  if (changed) {
-    persistSnapshots(map);
-  }
-  return map;
+  pending.clear();
 }
 
-function persistSnapshots(map: SnapshotMap): void {
-  const entries = Object.values(map).sort((a, b) => b.loadedAt - a.loadedAt);
-  const kept = entries.slice(0, MAX_SNAPSHOT_ENTRIES);
-  const next: SnapshotMap = {};
-  for (const item of kept) {
-    next[item.cacheKey] = item;
-  }
-  memorySnapshots = next;
-
-  // 若序列化体积超过上限，从最旧快照开始逐条淘汰
-  let list = [...kept];
-  while (list.length > 0) {
-    const obj: SnapshotMap = {};
-    for (const item of list) obj[item.cacheKey] = item;
-    const serialized = JSON.stringify(obj);
-    if (serialized.length <= MAX_SERIALIZED_BYTES) {
-      writeRawStorage(serialized);
-      return;
-    }
-    list.pop();
-  }
-  writeRawStorage(null);
-}
-
-/** 读取指定片源/分类的有效第 1 页快照（未命中或已过期返回 null）。 */
 export function loadVideoCatalogSnapshot(
   cacheKey: string,
   now = Date.now()
 ): VideoCatalogSnapshot | null {
   if (!cacheKey) return null;
-  const map = loadAllSnapshots(now);
-  const entry = map[cacheKey];
-  if (!entry || now - entry.loadedAt > SNAPSHOT_TTL_MS) return null;
-  return entry;
+  const hit = memory.get(cacheKey);
+  if (hit) {
+    if (now - hit.loadedAt <= VIDEO_SNAPSHOT_DISPLAY_TTL_MS) return hit;
+    memory.delete(cacheKey);
+    return null;
+  }
+  const entry = getIndex().find((v) => v.cacheKey === cacheKey);
+  if (!entry || now - entry.loadedAt > VIDEO_SNAPSHOT_DISPLAY_TTL_MS) return null;
+  try {
+    const snapshot = JSON.parse(storage()?.getItem(slotKey(entry.slot)) ?? 'null') as VideoCatalogSnapshot | null;
+    if (!snapshot || snapshot.cacheKey !== cacheKey || snapshot.loadedAt !== entry.loadedAt ||
+        snapshot.page !== 1 || !Array.isArray(snapshot.categories) || !Array.isArray(snapshot.items) ||
+        !snapshot.items.length || !snapshot.items.every((v) => v && Array.isArray(v.lines) &&
+          v.lines.every((line) => line && Array.isArray(line.episodes)))) return null;
+    remember(snapshot);
+    return snapshot;
+  } catch {
+    return null;
+  }
 }
 
-/** 保存某片源/分类的第 1 页快照供下次秒开（仅保留前 24 部，避免占用过大存储）。 */
-export function saveVideoCatalogSnapshot(snapshot: VideoCatalogSnapshot): void {
-  if (!snapshot.cacheKey || snapshot.page !== 1 || snapshot.items.length === 0) return;
-  const now = Date.now();
-  const map = loadAllSnapshots(now);
-  map[snapshot.cacheKey] = {
-    cacheKey: snapshot.cacheKey,
+function remember(snapshot: VideoCatalogSnapshot) {
+  memory.delete(snapshot.cacheKey);
+  memory.set(snapshot.cacheKey, snapshot);
+  if (memory.size > MAX_SNAPSHOT_ENTRIES) memory.delete(memory.keys().next().value!);
+}
+
+export function saveVideoCatalogSnapshot(snapshot: VideoCatalogSnapshot, requestGeneration = generation): void {
+  if (requestGeneration !== generation || !snapshot.cacheKey || snapshot.page !== 1 || snapshot.items.length === 0) return;
+  const partial = snapshot.items.length > MAX_ITEMS_PER_SNAPSHOT;
+  remember({
+    ...snapshot,
     items: snapshot.items.slice(0, MAX_ITEMS_PER_SNAPSHOT),
-    categories: snapshot.categories,
-    page: 1,
-    nextPage: snapshot.nextPage,
-    loadedAt: snapshot.loadedAt || now,
-    ...(snapshot.unavailableSections ? { unavailableSections: snapshot.unavailableSections } : {}),
-    ...(snapshot.updatedHint ? { updatedHint: snapshot.updatedHint } : {}),
-  };
-  persistSnapshots(map);
+    loadedAt: snapshot.loadedAt || Date.now(),
+    ...(partial ? { partial: true } : {}),
+  });
+  pending.add(snapshot.cacheKey);
+  if (timer === undefined) timer = setTimeout(flush, 50);
 }
 
-/** 清除全部片单持久化快照（隐私清空或测试重置时调用）。 */
 export function clearVideoCatalogSnapshots(): void {
-  memorySnapshots = {};
-  writeRawStorage(null);
+  generation++;
+  if (timer !== undefined) clearTimeout(timer);
+  timer = undefined;
+  pending.clear();
+  memory.clear();
+  index = [];
+  try {
+    const db = storage();
+    db?.removeItem(LEGACY_KEY);
+    db?.removeItem(INDEX_KEY);
+    // 固定槽位也能清理索引损坏或写入中断时遗留的数据。
+    for (let slot = 0; slot < MAX_SNAPSHOT_ENTRIES; slot++) db?.removeItem(slotKey(slot));
+  } catch {
+    // 存储被禁用时，内存已清空。
+  }
 }
 
 export function resetVideoCatalogSnapshotsMemoryForTest(): void {
-  memorySnapshots = null;
+  flush();
+  memory.clear();
+  index = undefined;
 }

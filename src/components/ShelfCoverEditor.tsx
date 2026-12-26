@@ -91,7 +91,7 @@ export function ShelfCoverEditor({ book, onClose }: Props) {
             const active = frame.uri === draft;
             return (
               <Pressable key={frame.label} accessibilityRole="radio" disabled={!!busy}
-                accessibilityLabel={'取景' + frame.label} accessibilityState={{ checked: active }}
+                accessibilityLabel={'取景' + frame.label} aria-checked={active}
                 onPress={() => setDraft(frame.uri)}
                 style={[
                   s.button,

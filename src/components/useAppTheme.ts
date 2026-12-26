@@ -24,8 +24,9 @@ export function syncWebUiThemeDocument(
   const doc = (globalThis as { document?: Document }).document;
   if (!doc || !doc.documentElement || !doc.head) return;
 
-  doc.documentElement.dataset.uiTheme = theme;
-  doc.documentElement.dataset.uiDensity = density;
+  const data = doc.documentElement.dataset;
+  if (data.uiTheme !== theme) data.uiTheme = theme;
+  if (data.uiDensity !== density) data.uiDensity = density;
 
   if (!doc.getElementById(OBSIDIAN_STYLE_ID)) {
     const el = doc.createElement('style');
@@ -33,6 +34,7 @@ export function syncWebUiThemeDocument(
     el.textContent = `
 html[data-ui-theme="dawn"] {
   color-scheme: light;
+  --focus-ring: #17674d;
 }
 html[data-ui-theme="obsidian"],
 html[data-ui-theme="obsidian"] body,
@@ -40,6 +42,7 @@ html[data-ui-theme="obsidian"] #root {
   background-color: #0A0B0E !important;
   color: #F3F6FA;
   color-scheme: dark;
+  --focus-ring: #5ce0ae;
 }
 html[data-ui-theme="obsidian"] ::-webkit-scrollbar {
   width: 8px;
@@ -65,12 +68,20 @@ html[data-ui-theme="obsidian"] textarea::placeholder {
 html, body {
   transition: background-color 0.28s ease;
 }
-:focus-visible {
-  outline: 2px solid rgba(25, 94, 71, 0.52);
-  outline-offset: 2px;
+html[data-ui-theme] :is(button, a, input, textarea, select, [tabindex="0"], [role=button], [role=tab], [role=switch], [role=radio], [role=checkbox], [role=link], [role=slider]):focus-visible:not(:is(.lt-thought-input-shell, [data-lt-note-shell], [data-lt-ask-shell], [data-lt-search="field"]) :is(input, textarea)) {
+  outline: 2px solid var(--focus-ring) !important;
+  outline-offset: -2px;
+  scroll-margin-block: 12px;
 }
-html[data-ui-theme="obsidian"] :focus-visible {
-  outline-color: rgba(76, 224, 168, 0.65);
+html[data-ui-theme] :is([data-lt-search="field"], [data-lt-ask-shell], [data-lt-note-shell]):focus-within {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+@media (hover: none) and (pointer: coarse) {
+  /* Prevent automatic form zoom from pushing a focused field outside its sheet. */
+  html[data-ui-theme] :is(input:not([type=range]), textarea):focus {
+    font-size: max(16px, 1rem) !important;
+  }
 }
 [data-liquid-pill="1"] {
   transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.24s ease, background-color 0.24s ease;
@@ -78,23 +89,23 @@ html[data-ui-theme="obsidian"] :focus-visible {
 [data-card-lift="1"] {
   transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.26s ease, border-color 0.22s ease, background-color 0.22s ease;
 }
-[data-card-lift="1"]:hover {
-  transform: translateY(-2px);
-}
-html[data-ui-theme="obsidian"] [data-card-lift="1"]:hover {
-  border-color: rgba(255, 255, 255, 0.20) !important;
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.20) !important;
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  [data-card-lift="1"]:hover {
+    transform: translateY(-2px);
+  }
+  html[data-ui-theme="obsidian"] [data-card-lift="1"]:hover {
+    border-color: rgba(255, 255, 255, 0.20) !important;
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.20) !important;
+  }
 }
 [data-grid24-card="1"] {
   transition: flex-grow 0.42s cubic-bezier(0.22, 1, 0.36, 1), transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.32s ease, border-color 0.28s ease;
 }
 @media (prefers-reduced-motion: reduce) {
-  html, body,
-  [data-liquid-pill="1"],
-  [data-card-lift="1"],
-  [data-grid24-card="1"] {
+  html, body, html[data-ui-theme] :is([role=button], [role=switch], [role=tab], [data-liquid-pill="1"], [data-card-lift="1"], [data-grid24-card="1"]) {
     transition: none !important;
-    transform: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
   }
 }
 `;

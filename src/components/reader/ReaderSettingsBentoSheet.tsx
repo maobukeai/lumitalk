@@ -361,7 +361,7 @@ function BentoToggleTile({
         disabled={disabled}
         onPress={handlePress}
         accessibilityRole="switch"
-        accessibilityState={{ checked: active, disabled }}
+        aria-checked={active}
         accessibilityLabel={accessibilityLabel}
         style={({ pressed }) => [
           styles.bentoTile,

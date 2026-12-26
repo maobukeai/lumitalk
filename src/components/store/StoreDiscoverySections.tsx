@@ -300,7 +300,6 @@ function StoreHeroCarouselImpl({
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [focusedColIdx, setFocusedColIdx] = useState(0);
-  const lastFocusChangeAtRef = useRef(0);
   const [containerWidth, setContainerWidth] = useState(0);
 
   const visibleItems = useMemo(() => items.slice(0, 5), [items]);
@@ -352,7 +351,6 @@ function StoreHeroCarouselImpl({
                       dataSet: { grid24Card: '1' },
                       onMouseEnter: () => {
                         if (focusedColIdx !== idx) {
-                          lastFocusChangeAtRef.current = Date.now();
                           setFocusedColIdx(idx);
                         }
                       },
@@ -381,12 +379,8 @@ function StoreHeroCarouselImpl({
               >
                 <Pressable
                   onPress={() => {
-                    if (isFocused && Date.now() - lastFocusChangeAtRef.current > 220) {
-                      onDetailPress(item);
-                    } else if (!isFocused) {
-                      lastFocusChangeAtRef.current = Date.now();
-                      setFocusedColIdx(idx);
-                    }
+                    if (isFocused) onDetailPress(item);
+                    else setFocusedColIdx(idx);
                   }}
                   accessibilityRole="button"
                   accessibilityLabel={
@@ -409,65 +403,67 @@ function StoreHeroCarouselImpl({
                 {isFocused ? (
                   <View pointerEvents="box-none" style={styles.grid24FocusedInner}>
                     <View pointerEvents="box-none" style={styles.grid24FocusedCopy}>
-                      <View style={styles.grid24MetaRow}>
-                        <View
+                      <View pointerEvents="none" style={styles.grid24FocusedText}>
+                        <View style={styles.grid24MetaRow}>
+                          <View
+                            style={[
+                              styles.heroEyebrowPill,
+                              {
+                                backgroundColor: useDarkCards
+                                  ? 'rgba(255, 255, 255, 0.10)'
+                                  : 'rgba(25, 94, 71, 0.09)',
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.heroEyebrowText,
+                                { color: cardTheme.accent },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {eyebrowText}
+                            </Text>
+                          </View>
+                        </View>
+
+                        <Text
                           style={[
-                            styles.heroEyebrowPill,
+                            styles.grid24TitleFocused,
                             {
-                              backgroundColor: useDarkCards
-                                ? 'rgba(255, 255, 255, 0.10)'
-                                : 'rgba(25, 94, 71, 0.09)',
+                              color: useDarkCards ? '#F5F8FC' : DAWN_INK,
+                              fontFamily: isComic ? undefined : DAWN_SERIF,
                             },
                           ]}
+                          numberOfLines={2}
                         >
+                          {item.title}
+                        </Text>
+
+                        {item.author ? (
                           <Text
                             style={[
-                              styles.heroEyebrowText,
-                              { color: cardTheme.accent },
+                              styles.grid24Author,
+                              { color: useDarkCards ? 'rgba(226, 234, 244, 0.72)' : DAWN_MUTED },
                             ]}
                             numberOfLines={1}
                           >
-                            {eyebrowText}
+                            {item.author}
                           </Text>
-                        </View>
-                      </View>
+                        ) : null}
 
-                      <Text
-                        style={[
-                          styles.grid24TitleFocused,
-                          {
-                            color: useDarkCards ? '#F5F8FC' : DAWN_INK,
-                            fontFamily: isComic ? undefined : DAWN_SERIF,
-                          },
-                        ]}
-                        numberOfLines={2}
-                      >
-                        {item.title}
-                      </Text>
-
-                      {item.author ? (
                         <Text
                           style={[
-                            styles.grid24Author,
-                            { color: useDarkCards ? 'rgba(226, 234, 244, 0.72)' : DAWN_MUTED },
+                            styles.grid24Desc,
+                            { color: useDarkCards ? 'rgba(218, 228, 240, 0.78)' : '#4F5A54' },
                           ]}
-                          numberOfLines={1}
+                          numberOfLines={2}
                         >
-                          {item.author}
+                          {summary}
                         </Text>
-                      ) : null}
+                      </View>
 
-                      <Text
-                        style={[
-                          styles.grid24Desc,
-                          { color: useDarkCards ? 'rgba(218, 228, 240, 0.78)' : '#4F5A54' },
-                        ]}
-                        numberOfLines={2}
-                      >
-                        {summary}
-                      </Text>
-
-                      <View style={styles.grid24CtaRow}>
+                      <View pointerEvents="box-none" style={styles.grid24CtaRow}>
                         <Pressable
                           onPress={(e) => {
                             e.stopPropagation?.();
@@ -1722,7 +1718,7 @@ function StoreFilterSortBarImpl({
           hitSlop={resolveTouchHitSlop(32)}
           accessibilityRole="button"
           accessibilityLabel={activeFilterCount > 0 ? `筛选，已启用 ${activeFilterCount} 项` : '展开筛选条件'}
-          accessibilityState={{ expanded: filtersExpanded }}
+          aria-expanded={filtersExpanded}
           style={({ pressed }) => [
             styles.filterToggleTrigger,
             { backgroundColor: neutralChipBg },
@@ -2032,6 +2028,9 @@ const styles = StyleSheet.create({
   grid24FocusedCopy: {
     flex: 1,
     minWidth: 0,
+    gap: 8,
+  },
+  grid24FocusedText: {
     gap: 8,
   },
   grid24MetaRow: {

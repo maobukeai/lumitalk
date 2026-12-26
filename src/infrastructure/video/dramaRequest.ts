@@ -16,9 +16,24 @@ export async function runDramaRequest<T>(
   request: () => Promise<T>,
 ): Promise<T> {
   checkDramaAbort(options?.signal);
-  if (!key || options?.signal || options?.fetchImpl) return request();
+  if (!key || options?.fetchImpl) return request();
   const existing = pending.get(key);
-  if (existing) return existing;
+  const signal = options?.signal;
+  if (existing) {
+    if (!signal) return existing;
+    // 共享不会被上一个页面取消的分集请求。单个订阅者离开时只结束自己的等待。
+    return new Promise<T>((resolve, reject) => {
+      const abort = () => {
+        const error = new Error('Aborted');
+        error.name = 'AbortError';
+        reject(error);
+      };
+      signal.addEventListener('abort', abort, { once: true });
+      const clean = () => signal.removeEventListener('abort', abort);
+      existing.then(resolve, reject).then(clean, clean);
+    });
+  }
+  if (signal) return request();
 
   const task = request();
   pending.set(key, task);

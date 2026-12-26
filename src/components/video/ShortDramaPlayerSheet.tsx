@@ -61,21 +61,18 @@ import { VideoPlayer, type VideoPlayerDisplayControls } from './VideoPlayer';
 import {
   isHuangguoPlaybackPlaceholder,
   peekResolvedHuangguoPlaybackUrl,
-  resolveHuangguoPlaybackUrl,
 } from '../../infrastructure/video/huangguoDramaSource';
 import {
   invalidateFanqiePlaybackUrl,
   isFanqiePlaybackPlaceholder,
   peekResolvedFanqiePlaybackUrl,
-  resolveFanqiePlaybackUrl,
 } from '../../infrastructure/video/fanqieDramaSource';
 import {
   computeLongPressBoostRate,
   computeScrubSecondsFromDelta,
-  prefetchNextEpisodeManifest,
-  resolveWebPrefetchUrl,
 } from './videoPlaybackTuning';
-import { warmNextDramaCandidate } from './videoPlaybackWarmup';
+import { resolvePlaybackEpisode, schedulePlaybackWarmup, warmEpisode } from './videoPlaybackWarmup';
+import { getVideoWatchRecord } from '../../infrastructure/video/videoWatchHistory';
 import { formatVideoTime } from './VideoPlayerOverlay';
 import { VideoLoadingOverlay } from './VideoLoadingOverlay';
 import { VideoPosterCover, type VideoItemLike } from './VideoPosterCard';
@@ -120,7 +117,6 @@ const LONG_PRESS_MOVE_LIMIT = 10;
 const DOUBLE_TAP_WINDOW_MS = 225;
 const LANDSCAPE_SKIP_STEP_SEC = 10;
 const LANDSCAPE_SKIP_CHAIN_MS = 680;
-const PREFETCH_AHEAD_COUNT = 2;
 
 type DramaDrawerMode = null | 'episodes' | 'info';
 type LandscapeGestureHud =
@@ -755,26 +751,21 @@ function ShortDramaSession({
   useEffect(() => {
     if (!activeEpisode || !needsDynamicResolve) return;
     const reqKey = activeEpisode.url;
-    if (resolveAttempt > 0) {
-      if (needsFanqieResolve) invalidateFanqiePlaybackUrl(reqKey);
-    } else {
-      const cachedUrl = needsFanqieResolve
-        ? peekResolvedFanqiePlaybackUrl(reqKey)
-        : peekResolvedHuangguoPlaybackUrl(reqKey);
-      if (cachedUrl) {
-        setResolvedPlayState({ key: reqKey, url: cachedUrl, error: null });
-        return;
-      }
+    const cachedUrl = needsFanqieResolve
+      ? peekResolvedFanqiePlaybackUrl(reqKey)
+      : peekResolvedHuangguoPlaybackUrl(reqKey);
+    if (cachedUrl) {
+      setResolvedPlayState({ key: reqKey, url: cachedUrl, error: null });
+      return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     setResolvedPlayState({ key: reqKey, url: null, error: null });
-    const resolver = needsFanqieResolve ? resolveFanqiePlaybackUrl : resolveHuangguoPlaybackUrl;
-    void resolver(reqKey)
+    void resolvePlaybackEpisode(reqKey, controller.signal)
       .then((realUrl) => {
-        if (!cancelled) setResolvedPlayState({ key: reqKey, url: realUrl, error: null });
+        if (!controller.signal.aborted) setResolvedPlayState({ key: reqKey, url: realUrl, error: null });
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setResolvedPlayState({
             key: reqKey,
             url: null,
@@ -782,9 +773,7 @@ function ShortDramaSession({
           });
         }
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [activeEpisode, needsDynamicResolve, needsFanqieResolve, resolveAttempt]);
   const effectiveMediaUrl = needsDynamicResolve
     ? (syncCachedUrl ?? (resolvedPlayState.key === activeEpisode?.url ? resolvedPlayState.url : null))
@@ -809,80 +798,26 @@ function ShortDramaSession({
         : nextEpisodeRawUrl
     : null;
 
-  // 当前集就绪后在后台串行预加载后续剧集与下一部短剧元数据：
-  // - 黄果短剧：仅需轻量 JSON 拿签名 m3u8，立即预解析下 2 集并预热首片；
-  // - 红果短剧：单集 ~11MB MP4，等当前集真正出画就绪后再后台预热紧邻下 1 集（避免与首帧争抢带宽与 CPU）；
-  // - 普通 HLS/MP4 源：当前集就绪后 350ms（或兜底 1.2s）预热下 2 集，并对齐当前代理状态保证缓存 100% 命中；
-  // - 以上完成后空闲预拉列表中「下一部剧」第 1 集轻量元数据（不下载大文件），上滑切剧也提速。
   const currentEpisodeReady = Boolean(displayControls?.ready);
+  const canPrefetch = Boolean(displayControls?.canPrefetch);
   const currentViaProxy = Boolean(displayControls?.viaProxy);
-  const nextDramaCandidate =
-    currentDramaIndex >= 0 && currentDramaIndex + 1 < catalog.length
-      ? catalog[currentDramaIndex + 1]
-      : null;
+  const nextDramaCandidate = currentDramaIndex >= 0 ? catalog[currentDramaIndex + 1] : null;
+  // 最后一集之后有可能继续下一部的观看记录，不应一律加载第一集。
+  const canSelectDrama = Boolean(onSelectDrama);
+  const nextDramaEpisode = useMemo(() => {
+    if (hasNextEpisode || !nextDramaCandidate || nextDramaCandidate.isLive || !canSelectDrama) return;
+    const record = getVideoWatchRecord(sourceId, nextDramaCandidate.id);
+    const target = resolveDramaInitialPlayback(nextDramaCandidate, record);
+    return nextDramaCandidate.lines.find((line) => line.id === target.lineId)?.episodes[target.episodeIndex];
+  }, [hasNextEpisode, nextDramaCandidate, sourceId, canSelectDrama]);
+  const standbyEpisode = episodes[activeEpisodeIndex + 1] ?? nextDramaEpisode;
   useEffect(() => {
-    if (!effectiveMediaUrl) return;
-    const isFanqieSource = Boolean(activeEpisode && isFanqiePlaybackPlaceholder(activeEpisode.url));
-    const aheadCount = isFanqieSource ? 1 : PREFETCH_AHEAD_COUNT;
-    const upcoming =
-      episodes.length > 1
-        ? episodes.slice(activeEpisodeIndex + 1, activeEpisodeIndex + 1 + aheadCount)
-        : [];
-    if (upcoming.length === 0 && !nextDramaCandidate) return;
-
-    let cancelled = false;
-    const controller = new AbortController();
-    const isHuangguoUpcoming = upcoming.some((ep) => isHuangguoPlaybackPlaceholder(ep.url));
-    // 严格等当前集首帧就绪后再后台预热下一集切片，避免在慢源站上与首帧抢带宽；
-    // 黄果仅做轻量 JSON 占位地址解析，可立即发起
-    if (!currentEpisodeReady && !isHuangguoUpcoming) return;
-    const delayMs = isHuangguoUpcoming ? 0 : isFanqieSource ? 200 : 350;
-
-    const timer = setTimeout(() => {
-      void (async () => {
-        for (const ep of upcoming) {
-          if (cancelled || controller.signal.aborted) break;
-          const rawUrl = ep?.url ?? '';
-          if (!rawUrl) continue;
-          try {
-            let resolvedUrl = rawUrl;
-            if (isFanqiePlaybackPlaceholder(rawUrl)) {
-              resolvedUrl = await resolveFanqiePlaybackUrl(rawUrl, { signal: controller.signal });
-            } else if (isHuangguoPlaybackPlaceholder(rawUrl)) {
-              resolvedUrl = await resolveHuangguoPlaybackUrl(rawUrl, { signal: controller.signal });
-            }
-            if (cancelled || controller.signal.aborted) break;
-            if (Platform.OS === 'web') {
-              const targetPrefetchUrl = resolveWebPrefetchUrl(resolvedUrl, currentViaProxy);
-              prefetchNextEpisodeManifest(targetPrefetchUrl, { signal: controller.signal });
-            }
-          } catch {
-            // 后台预热失败静默跳过，不影响当前集播放，用户真正切到该集时会正常重试
-          }
-        }
-        if (!cancelled && !controller.signal.aborted && nextDramaCandidate) {
-          warmNextDramaCandidate(nextDramaCandidate, {
-            signal: controller.signal,
-            forceProxy: currentViaProxy,
-          });
-        }
-      })();
-    }, delayMs);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [
-    effectiveMediaUrl,
-    activeEpisode,
-    activeEpisodeIndex,
-    episodes,
-    currentEpisodeReady,
-    currentViaProxy,
-    nextDramaCandidate,
-  ]);
+    if (Platform.OS !== 'web' || !effectiveMediaUrl || !canPrefetch) return;
+    return schedulePlaybackWarmup({
+      episodes, currentIndex: activeEpisodeIndex, nextDrama: nextDramaEpisode ? nextDramaCandidate : null,
+      nextDramaEpisode, isWeb: true, forceProxy: currentViaProxy,
+    });
+  }, [effectiveMediaUrl, activeEpisodeIndex, episodes, canPrefetch, currentViaProxy, nextDramaCandidate, nextDramaEpisode]);
   const episodeBadge = formatDramaEpisodeBadge(activeEpisode?.title, activeEpisodeIndex, episodeCount);
   const playbackKey = `${selectedLineId}::${selectedEpisodeId}`;
   playbackKeyRef.current = playbackKey;
@@ -949,6 +884,7 @@ function ShortDramaSession({
       setDrawer(null);
       setBoostRate(null);
       if (nextIndex === activeEpisodeIndex && target.id === activeEpisode?.id) return;
+      warmEpisode(target.url, Platform.OS === 'web');
       setSelectedEpisodeId(target.id);
       setResumePositionSec(0);
       timeSnapshotRef.current = { currentSec: 0, durationSec: 0 };
@@ -971,6 +907,7 @@ function ShortDramaSession({
       const targetEp = targetLine.episodes[targetIndex];
       if (!targetEp) return;
       const keepPos = matchIndex >= 0 ? Math.floor(timeSnapshotRef.current.currentSec) : 0;
+      warmEpisode(targetEp.url, Platform.OS === 'web');
       setSelectedLineId(targetLine.id);
       setSelectedEpisodeId(targetEp.id);
       setResumePositionSec(keepPos);
@@ -1620,6 +1557,7 @@ function ShortDramaSession({
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey) return;
       if (ev.key === 'Escape') {
         if (drawerRef.current) setDrawer(null);
         else if (cleanModeRef.current) setCleanMode(false);
@@ -1690,10 +1628,11 @@ function ShortDramaSession({
       wheelLockRef.current = now;
       performSwipeRef.current(ev.deltaY > 0 ? 'next' : 'prev');
     };
-    window.addEventListener('keydown', onKeyDown);
+    // 优先处理短剧手势对应的按键，避免方向键同时调节底层播放器的音量或快进两次。
+    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('wheel', onWheel, { passive: false });
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('wheel', onWheel);
     };
   }, [onClose]);
@@ -2085,7 +2024,10 @@ function ShortDramaSession({
                   showToolbar={false}
                   hasPrevEpisode={hasPrevEpisode}
                   hasNextEpisode={hasNextEpisode}
-                  nextEpisodeUrl={nextEpisodeUrl}
+                  nextEpisodeUrl={Platform.OS === 'web' ? nextEpisodeUrl : standbyEpisode?.url}
+                  nextEpisodeType={standbyEpisode?.contentType}
+                  nextEpisodeTitle={standbyEpisode ? `${hasNextEpisode ? video.title : nextDramaCandidate?.title} ${standbyEpisode.title}` : undefined}
+                  nextEpisodePosterUrl={hasNextEpisode ? video.posterUrl : nextDramaCandidate?.posterUrl}
                   onPrevEpisode={() => performSwipe('prev')}
                   onNextEpisode={() => performSwipe('next')}
                   onDisplayControlsChange={handleDisplayControls}
@@ -2100,7 +2042,10 @@ function ShortDramaSession({
                   <Text style={styles.emptyStageText}>{resolveError}</Text>
                   <Pressable
                     accessibilityRole="button"
-                    onPress={() => setResolveAttempt((n) => n + 1)}
+                    onPress={() => {
+                      if (needsFanqieResolve) invalidateFanqiePlaybackUrl(activeEpisode.url);
+                      setResolveAttempt((n) => n + 1);
+                    }}
                     style={{ marginTop: 12, paddingHorizontal: 18, paddingVertical: 8, borderRadius: 999, backgroundColor: '#FFFFFF' }}
                   >
                     <Text style={{ color: '#111111', fontWeight: '600' }}>重试加载</Text>
@@ -3286,7 +3231,7 @@ function ShortDramaSession({
                           key={group.label}
                           onPress={() => setRangeIndex(idx)}
                           accessibilityRole="tab"
-                          accessibilityState={{ selected: active }}
+                          aria-selected={active}
                           style={[styles.rangeChip, active && styles.rangeChipActive]}
                         >
                           <Text style={[styles.rangeChipText, active && styles.rangeChipTextActive]}>
@@ -3448,7 +3393,7 @@ function ShortDramaSession({
                     <Pressable
                       onPress={() => setAutoNext((prev) => !prev)}
                       accessibilityRole="switch"
-                      accessibilityState={{ checked: autoNext }}
+                      aria-checked={autoNext}
                       style={[styles.infoOptionBtn, autoNext && styles.infoOptionBtnActive]}
                     >
                       {autoNext ? <CheckIcon size={12} color="#FFFFFF" strokeWidth={2.5} /> : null}
@@ -3486,7 +3431,7 @@ function ShortDramaSession({
                           });
                         }}
                         accessibilityRole="switch"
-                        accessibilityState={{ checked: autoPipOnBackground }}
+                        aria-checked={autoPipOnBackground}
                         style={[styles.infoOptionBtn, autoPipOnBackground && styles.infoOptionBtnActive]}
                       >
                         {autoPipOnBackground ? (

@@ -1491,6 +1491,8 @@ export const BookSourceCoversIndexSchema = z
   })
   .strict();
 
+export const MAX_BOOK_CATALOG_ITEMS = 50_000;
+
 export const BookSourceCatalogSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -1548,7 +1550,7 @@ export const BookSourceCatalogSchema = z
       .optional(),
     totalResults: z.number().int().min(0).max(10_000_000).optional(),
     categories: z.array(BookSourceCategorySchema).max(200),
-    books: z.array(BookSourceBookItemSchema).max(50_000),
+    books: z.array(BookSourceBookItemSchema).max(MAX_BOOK_CATALOG_ITEMS),
   })
   .strict();
 

@@ -90,7 +90,7 @@ export const dawnPalette: AppSurfacePalette = {
   pineIndicator: 'rgba(25, 94, 71, 0.09)',
   pineBorder: 'rgba(25, 94, 71, 0.22)',
   warm: '#EE7842',
-  warmDeep: '#C9602E',
+  warmDeep: '#AC491D',
   warmSoft: '#FFF2E6',
   warmBorder: 'rgba(238, 120, 66, 0.28)',
   hairline: 'rgba(25, 74, 59, 0.085)',

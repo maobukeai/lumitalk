@@ -1,9 +1,9 @@
 import { useRouter, type Href } from 'expo-router';
-import { Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import Svg, { Circle, G, Path, Rect } from 'react-native-svg';
 import { resolveTouchHitSlop } from '../theme/tokens';
 import { BookIcon, ClockIcon, CompassIcon, MicIcon, SoundWaveIcon } from './Icons';
-import { useReduceMotion } from './ScreenShell';
+import { useReduceMotion, useResponsiveLayout } from './ScreenShell';
 import { useAppTheme } from './useAppTheme';
 
 function ListeningSun({ animate }: { animate: boolean }) {
@@ -55,6 +55,10 @@ interface Props {
 export function ProfileOverview({ calls, minutes, read, notes, bookmarks }: Props) {
   const router = useRouter();
   const reduceMotion = useReduceMotion();
+  const { width, horizontalPadding } = useResponsiveLayout();
+  const { fontScale } = useWindowDimensions();
+  const actionSpace = width - horizontalPadding * 2 - 18;
+  const wrapActions = actionSpace < (48 * fontScale + 10) * 4;
   const { isDark, palette, spacingProfile } = useAppTheme();
 
   const openPractice = (history = false) =>
@@ -193,6 +197,7 @@ export function ProfileOverview({ calls, minutes, read, notes, bookmarks }: Prop
       <View
         style={[
           s.links,
+          wrapActions && { flexWrap: 'wrap', rowGap: 6 },
           {
             marginBottom: Math.min(spacingProfile.cardGap, 12),
             backgroundColor: cardBg,
@@ -225,7 +230,15 @@ export function ProfileOverview({ calls, minutes, read, notes, bookmarks }: Prop
             {...(Platform.OS === 'web'
               ? ({ dataSet: { careQuick: '1' } } as Record<string, unknown>)
               : {})}
-            style={({ pressed }) => [s.action, pressed && s.pressed]}
+            style={({ pressed }) => [
+              s.action,
+              wrapActions ? {
+                flexDirection: 'row',
+                flexBasis: actionSpace < 2 * (48 * fontScale + 60) ? '100%' : '50%',
+                paddingHorizontal: 4,
+              } : { flex: 1 },
+              pressed && s.pressed,
+            ]}
           >
             <View
               style={[s.icon, { backgroundColor: bg }]}
@@ -334,7 +347,7 @@ const s = StyleSheet.create({
     borderRadius: 20,
     borderWidth: 1,
   },
-  action: { alignItems: 'center', flex: 1, gap: 7, paddingVertical: 3, borderRadius: 14 },
+  action: { alignItems: 'center', gap: 7, paddingVertical: 3, borderRadius: 14 },
   actionName: { fontWeight: '600', fontSize: 12, lineHeight: 17 },
   icon: { width: 40, height: 40, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
   pressed: { opacity: 0.78, transform: [{ scale: 0.96 }] },

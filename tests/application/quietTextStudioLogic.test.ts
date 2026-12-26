@@ -28,14 +28,14 @@ describe('quietTextStudioLogic 方案 A 朝霞冰透写作台纯逻辑', () => {
     );
   });
 
-  it('正确映射情景维度视觉色系、离线/在线提示与连接状态副标题', () => {
+  it('情景维度色系与在线对练提示反映实际连接状态', () => {
     expect(resolvePresetVisualTone('charm')).toBe('pine');
     expect(resolvePresetVisualTone('empathy')).toBe('warm');
     expect(resolvePresetVisualTone('expression')).toBe('sky');
     expect(resolvePresetVisualTone('care')).toBe('rose');
 
-    expect(buildPresetMetaHint(true)).toBe('支持离线练 · 含复盘');
-    expect(buildPresetMetaHint(false)).toBe('在线模型对练 · 含复盘');
+    expect(buildPresetMetaHint(true)).toBe('在线对练 · 含复盘');
+    expect(buildPresetMetaHint(false)).toBe('需连接文字 AI');
 
     expect(formatTextConnectionSubtitle(true, 'DeepSeek')).toBe(
       '已连 DeepSeek · 选场景直接开聊'

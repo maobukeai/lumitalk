@@ -4,7 +4,7 @@
 
 import type { HlsConfig } from 'hls.js';
 import type { BufferOptions, SeekTolerance } from 'expo-video';
-import { getLocalProxyOrigin, isTauriDesktop } from '../../platform/desktopRuntime';
+import { DESKTOP_MEDIA_ORIGIN, getLocalProxyOrigin, isTauriDesktop } from '../../platform/desktopRuntime';
 
 /** 长按画面触发临时倍速的按住阈值（ms），对标腾讯视频 / 爱奇艺 / B 站手感 */
 export const LONG_PRESS_BOOST_DELAY_MS = 260;
@@ -12,6 +12,19 @@ export const LONG_PRESS_BOOST_DELAY_MS = 260;
 /** HLS.js 致命网络 / 解码错误最大自动恢复次数 */
 export const MAX_HLS_NETWORK_RECOVERIES = 3;
 export const MAX_HLS_MEDIA_RECOVERIES = 3;
+
+/** 清单首片选择和媒体元素首次定位必须使用相同的边界，避免从开头再跳一次。 */
+export function resolveWebPlaybackStart(resume?: number, intro?: number, duration?: number) {
+  const position = typeof resume === 'number' && Number.isFinite(resume) ? Math.max(0, resume) : 0;
+  const skip = typeof intro === 'number' && Number.isFinite(intro) ? Math.max(0, intro) : 0;
+  const length = duration && Number.isFinite(duration) && duration > 0 ? duration : Infinity;
+  if (skip > position && length > 10) {
+    const target = Math.min(skip, length - 5);
+    if (target > 1) return { seconds: target, skippedIntro: true };
+  }
+  const target = Math.min(position, length - 2);
+  return { seconds: target > 3 ? target : 0, skippedIntro: false };
+}
 
 /** 触发下一集清单静默预热的当前播放进度阈值（60%） */
 export const NEXT_EPISODE_PREFETCH_RATIO = 0.6;
@@ -238,9 +251,8 @@ export function resolveVideoLayoutMode(width: number, height: number): {
   return { isDesktopWide, isPhoneLandscape };
 }
 
-const preconnectedOrigins = new Set<string>();
-const prefetchedManifestUrls = new Set<string>();
-const prefetchedSegmentUrls = new Set<string>();
+const preconnectedOrigins = new Map<string, { at: number; dns: HTMLLinkElement; link: HTMLLinkElement }>();
+const prefetchedMp4Urls = new Map<string, number>();
 const proxyPreferredHosts = new Map<string, number>();
 const PROXY_PREFERRED_STORAGE_KEY = 'lumitalk.video.proxyPreferredHosts.v1';
 const PROXY_PREFERRED_TTL_MS = 24 * 60 * 60 * 1000;
@@ -299,14 +311,27 @@ interface CachedHlsAsset {
   buffer?: ArrayBuffer;
   bytes: number;
   expiresAt: number;
+  rolling?: boolean;
+}
+
+function isRollingPlaylist(text: string): boolean {
+  return /^#EXT-X-(?:TARGETDURATION|MEDIA-SEQUENCE|PART|SERVER-CONTROL|PLAYLIST-TYPE):/im.test(text) &&
+    !/^#EXT-X-(?:ENDLIST\s*$|PLAYLIST-TYPE:\s*VOD\s*$)/im.test(text);
 }
 
 const HLS_RAM_CACHE_TTL_MS = 3 * 60 * 1000;
 const HLS_RAM_CACHE_MAX_BYTES = 12 * 1024 * 1024;
 const HLS_RAM_CACHE_MAX_ENTRIES = 32;
 const hlsRamCache = new Map<string, CachedHlsAsset>();
-const hlsInflightFetches = new Map<string, Promise<CachedHlsAsset | null>>();
-const hlsInflightControllers = new Map<string, AbortController>();
+interface PendingHlsAsset {
+  controller: AbortController;
+  episode: string;
+  selected: boolean;
+  preferStreaming: boolean;
+  onLargeResponse?: () => void;
+  result: Promise<CachedHlsAsset | null>;
+}
+const hlsInflight = new Map<string, PendingHlsAsset>();
 let hlsRamCacheTotalBytes = 0;
 
 function evictHlsRamCacheIfNeeded(incomingBytes: number): void {
@@ -353,23 +378,80 @@ function peekHlsRamAsset(url: string): CachedHlsAsset | null {
   return hit;
 }
 
+const PREFETCH_TIMEOUT_MS = 5_000;
+const FOREGROUND_HANDOFF_MS = 1_200;
+const SMALL_SEGMENT_HANDOFF_MS = 320;
+const SMALL_SEGMENT_BYTES = 512 * 1024;
+const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
+
+export function canUseHlsMediaSource(): boolean {
+  if (typeof MediaSource === 'undefined') return false;
+  // WebKit 的原生 HLS 支持系统级播放与画中画。
+  return typeof navigator === 'undefined' || navigator.vendor !== 'Apple Computer, Inc.';
+}
+
+export function shouldLimitVideoPrefetch(): boolean {
+  const connection = (globalThis.navigator as { connection?: { saveData?: boolean; effectiveType?: string } } | undefined)?.connection;
+  return Boolean(connection?.saveData || /^(slow-2g|2g|3g)$/.test(connection?.effectiveType ?? ''));
+}
+
+async function readBoundedBuffer(resp: Response, limit: number): Promise<ArrayBuffer | null> {
+  if (Number(resp.headers?.get('content-length')) > limit) return null;
+  const reader = resp.body?.getReader?.();
+  if (!reader) {
+    const bytes = await resp.arrayBuffer();
+    return bytes.byteLength <= limit ? bytes : null;
+  }
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > limit) {
+        void reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes.buffer;
+}
+
 async function fetchAndCacheHlsAsset(
   url: string,
   kind: 'text' | 'buffer',
+  episode: string,
   signal?: AbortSignal
 ): Promise<CachedHlsAsset | null> {
+  if (signal?.aborted) return null;
   const cached = peekHlsRamAsset(url);
   if (cached && ((kind === 'text' && cached.text !== undefined) || (kind === 'buffer' && cached.buffer !== undefined))) {
     return cached;
   }
-  const existing = hlsInflightFetches.get(url);
-  if (existing) return existing;
+  const existing = hlsInflight.get(url);
+  if (existing && !existing.controller.signal.aborted) return existing.result;
 
   const localController = new AbortController();
-  const onExternalAbort = () => localController.abort();
+  const pending: PendingHlsAsset = {
+    controller: localController, episode, selected: false, preferStreaming: false,
+    result: Promise.resolve(null),
+  };
+  // 切集时旧页面会退出。已被点击的请求继续交给新播放器，其他预取照常取消。
+  const onExternalAbort = () => {
+    if (!pending.selected) localController.abort();
+  };
   signal?.addEventListener('abort', onExternalAbort, { once: true });
-  hlsInflightControllers.set(url, localController);
-
+  const timer = setTimeout(() => localController.abort(), PREFETCH_TIMEOUT_MS);
   const task = (async (): Promise<CachedHlsAsset | null> => {
     try {
       if (localController.signal.aborted) return null;
@@ -379,36 +461,55 @@ async function fetchAndCacheHlsAsset(
         credentials: 'omit',
         signal: localController.signal,
       });
-      if (!resp.ok || localController.signal.aborted) return null;
+      if (!resp.ok || resp.status === 206 || localController.signal.aborted) {
+        localController.abort();
+        return null;
+      }
       const finalUrl = resp.url || url;
       const expiresAt = Date.now() + HLS_RAM_CACHE_TTL_MS;
       if (kind === 'text') {
-        const text = await resp.text();
-        if (localController.signal.aborted) return null;
-        const asset: CachedHlsAsset = { finalUrl, text, bytes: text.length * 2, expiresAt };
+        const binary = resp.body?.getReader ? await readBoundedBuffer(resp, MAX_MANIFEST_BYTES) : undefined;
+        if (binary === null) {
+          localController.abort();
+          return null;
+        }
+        const text = binary ? new TextDecoder().decode(binary) : await resp.text();
+        if (localController.signal.aborted || text.length > MAX_MANIFEST_BYTES || !text.trimStart().startsWith('#EXTM3U')) return null;
+        // 一些点播目录也会返回直播或仍在增长的 EVENT 清单，窗口不能冻结到点播缓存过期。
+        const rolling = isRollingPlaylist(text);
+        const asset: CachedHlsAsset = {
+          finalUrl, text, bytes: text.length * 2, rolling,
+          expiresAt: rolling ? Date.now() + 1000 : expiresAt,
+        };
         storeHlsRamAsset(url, asset);
         return asset;
       }
-      const buffer = await resp.arrayBuffer();
-      if (localController.signal.aborted) return null;
+      const total = Number(resp.headers?.get('content-length'));
+      if (!(total > 0 && total <= SMALL_SEGMENT_BYTES) && !isLikelyHlsKeyUrl(url)) {
+        pending.preferStreaming = true;
+        pending.onLargeResponse?.();
+        if (localController.signal.aborted) return null;
+      }
+      const buffer = await readBoundedBuffer(resp, HLS_RAM_CACHE_MAX_BYTES / 2);
+      if (!buffer?.byteLength || localController.signal.aborted) {
+        localController.abort();
+        return null;
+      }
       const asset: CachedHlsAsset = { finalUrl, buffer, bytes: buffer.byteLength, expiresAt };
       storeHlsRamAsset(url, asset);
       return asset;
     } catch {
       return null;
     } finally {
+      clearTimeout(timer);
       signal?.removeEventListener('abort', onExternalAbort);
     }
   })();
 
-  hlsInflightFetches.set(url, task);
+  pending.result = task;
+  hlsInflight.set(url, pending);
   void task.finally(() => {
-    if (hlsInflightFetches.get(url) === task) {
-      hlsInflightFetches.delete(url);
-    }
-    if (hlsInflightControllers.get(url) === localController) {
-      hlsInflightControllers.delete(url);
-    }
+    if (hlsInflight.get(url) === pending) hlsInflight.delete(url);
   });
   return task;
 }
@@ -417,8 +518,7 @@ async function fetchAndCacheHlsAsset(
  * 供 hls.js 自定义 Loader 复用的预热结果查询：
  * - 已完成的 RAM 缓存（m3u8 / key / 已完整下完的 ts）：0ms 秒返；
  * - 仍在途的 m3u8 / enc.key：合并复用到同一请求（省掉 1~4s 重复往返）；
- * - 仍在途的大体积媒体切片（.ts/.m4s）：立即取消非流式预热并交回 hls.js 原生 progressive 流式下载，
- *   避免 `resp.arrayBuffer()` 把首帧解码卡死到整段下完。
+ * - 仅短暂等待已选中剧集的小分片。大分片、分块传输和未选中资源直接交回流式下载。
  */
 export function lookupPrefetchedHlsResource(
   url: string,
@@ -431,6 +531,8 @@ export function lookupPrefetchedHlsResource(
   const extract = (asset: CachedHlsAsset | null) => {
     if (!asset) return null;
     if (wantText && asset.text !== undefined) {
+      // 只把刚取到的窗口交给首次加载。之后的轮询必须请求源站。
+      if (asset.rolling) asset.expiresAt = 0;
       return { url: asset.finalUrl, data: asset.text, bytes: asset.bytes };
     }
     if (wantBuffer && asset.buffer !== undefined) {
@@ -445,19 +547,34 @@ export function lookupPrefetchedHlsResource(
     const payload = extract(cached);
     if (payload) return Promise.resolve(payload);
   }
-  const inflight = hlsInflightFetches.get(url);
-  if (inflight) {
-    if (wantBuffer && !isLikelyHlsKeyUrl(url)) {
-      const controller = hlsInflightControllers.get(url);
-      if (controller) {
-        controller.abort();
-        hlsInflightControllers.delete(url);
-        hlsInflightFetches.delete(url);
-        prefetchedSegmentUrls.delete(url);
+  const inflight = hlsInflight.get(url);
+  if (inflight && !inflight.controller.signal.aborted) {
+    const media = wantBuffer && !isLikelyHlsKeyUrl(url);
+    const releaseToPlayer = () => {
+      if (hlsInflight.get(url) === inflight) {
+        hlsInflight.delete(url);
+        inflight.controller.abort();
       }
+    };
+    if (media && (!inflight.selected || inflight.preferStreaming)) {
+      releaseToPlayer();
       return null;
     }
-    return inflight.then(extract);
+    inflight.selected = true;
+    return new Promise((resolve) => {
+      const fallback = () => {
+        clearTimeout(timer);
+        releaseToPlayer();
+        resolve(null);
+      };
+      const timer = setTimeout(fallback, media ? SMALL_SEGMENT_HANDOFF_MS : FOREGROUND_HANDOFF_MS);
+      if (media) inflight.onLargeResponse = fallback;
+      void inflight.result.then((asset) => {
+        clearTimeout(timer);
+        if (!inflight.controller.signal.aborted) resolve(extract(asset));
+        else resolve(null);
+      });
+    });
   }
   return null;
 }
@@ -500,7 +617,7 @@ export function createPrefetchAwareHlsLoader(
       const isMediaSegment = context.responseType === 'arraybuffer' && !isLikelyHlsKeyUrl(context.url);
       const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const wrappedCallbacks =
-        onMediaLoadProgress && isMediaSegment
+        onMediaLoadProgress && isMediaSegment && callbacks.onProgress
           ? {
               ...callbacks,
               onProgress: (
@@ -523,7 +640,8 @@ export function createPrefetchAwareHlsLoader(
             }
           : callbacks;
 
-      const isFullRequest = context.rangeStart === undefined && context.rangeEnd === undefined;
+      // hls.js 对完整分片传 0/0，对真正的字节范围请求传非零 rangeEnd。
+      const isFullRequest = !context.rangeStart && !context.rangeEnd;
       const hitPromise = isFullRequest
         ? lookupPrefetchedHlsResource(context.url, context.responseType)
         : null;
@@ -546,8 +664,12 @@ export function createPrefetchAwareHlsLoader(
         stats.loading.end = endMs;
         stats.loaded = hit.bytes;
         stats.total = hit.bytes;
+        // progressive 模式的解复用器通过 onProgress 收数据，onSuccess 只表示结束。
+        const stream = isMediaSegment && callbacks.onProgress && Number.isFinite(config.highWaterMark);
+        if (stream) callbacks.onProgress?.(stats, context, hit.data, null);
+        if (this.prefetchAborted) return;
         callbacks.onSuccess(
-          { url: hit.url, data: hit.data, code: 200 },
+          { url: hit.url, data: stream ? new ArrayBuffer(0) : hit.data, code: 200 },
           stats,
           context,
           null
@@ -711,8 +833,16 @@ export function preconnectStreamOrigin(rawUrl?: string | null): void {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return;
     const origin = parsed.origin;
-    if (preconnectedOrigins.has(origin) || preconnectedOrigins.size >= 12) return;
-    preconnectedOrigins.add(origin);
+    const previous = preconnectedOrigins.get(origin);
+    const now = Date.now();
+    if (previous && now - previous.at < 45_000) return;
+    const retire = previous ? origin : preconnectedOrigins.size >= 12 ? preconnectedOrigins.keys().next().value : undefined;
+    if (retire) {
+      const old = preconnectedOrigins.get(retire);
+      old?.link.remove();
+      old?.dns.remove();
+      preconnectedOrigins.delete(retire);
+    }
 
     const dns = document.createElement('link');
     dns.rel = 'dns-prefetch';
@@ -724,62 +854,41 @@ export function preconnectStreamOrigin(rawUrl?: string | null): void {
     link.href = origin;
     link.crossOrigin = 'anonymous';
     document.head.appendChild(link);
+    preconnectedOrigins.set(origin, { at: now, dns, link });
   } catch {
     // Ignore malformed URLs.
   }
 }
 
-function rememberPrefetchUrl(set: Set<string>, url: string): boolean {
-  if (set.has(url)) return false;
-  if (set.size >= MAX_PREFETCH_CACHE) {
-    const oldest = set.values().next().value;
-    if (oldest) set.delete(oldest);
-  }
-  set.add(url);
-  return true;
-}
-
 function extractPreferredHlsVariantUrl(manifestText: string, baseUrl: string): string | null {
+  if (!manifestText.includes('#EXT-X-STREAM-INF')) return null;
   const lines = manifestText.split(/\r?\n/);
-  const variants: { url: string; area: number; bandwidth: number }[] = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    const header = lines[i]!.trim();
-    if (!header.startsWith('#EXT-X-STREAM-INF')) continue;
-    const resMatch = header.match(/RESOLUTION=(\d+)x(\d+)/i);
-    const bwMatch = header.match(/BANDWIDTH=(\d+)/i);
-    const area =
-      resMatch && Number(resMatch[1]) > 0 && Number(resMatch[2]) > 0
-        ? Number(resMatch[1]) * Number(resMatch[2])
-        : 0;
-    const bandwidth = bwMatch ? Number(bwMatch[1]) || 0 : 0;
-    for (let j = i + 1; j < lines.length; j += 1) {
-      const next = lines[j]!.trim();
-      if (next && !next.startsWith('#')) {
+  let best: string | null = null;
+  let bestArea = -1;
+  let area: number | undefined;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line.startsWith('#EXT-X-STREAM-INF')) {
+      const match = line.match(/RESOLUTION=(\d+)x(\d+)/i);
+      area = match ? Number(match[1]) * Number(match[2]) : 0;
+    } else if (area !== undefined && line && !line.startsWith('#')) {
+      // 同 selectBestHlsLevel 取最大分辨率。分辨率相同或缺失时保留首个可用地址。
+      if (area > bestArea) {
         try {
-          variants.push({ url: new URL(next, baseUrl).href, area, bandwidth });
+          best = new URL(line, baseUrl).href;
+          bestArea = area;
         } catch {
-          // ignore invalid URI
+          // 跳过错误的地址，继续检查后面的档位。
         }
-        break;
       }
+      area = undefined;
     }
   }
-  if (variants.length === 0) return null;
-  // 与 VideoPlayer.web.tsx selectBestHlsLevel 对齐：优先预热最高分辨率档位（无分辨率声明时保留首位）
-  let best = variants[0]!;
-  for (let i = 1; i < variants.length; i += 1) {
-    const candidate = variants[i]!;
-    if (candidate.area > best.area) {
-      best = candidate;
-    } else if (candidate.area === best.area && best.area === 0 && candidate.bandwidth > best.bandwidth) {
-      // 仅当均无 RESOLUTION 时维持与播放器默认档位一致（保留首个）
-      continue;
-    }
-  }
-  return best.url;
+  return best;
 }
 
 function extractFirstHlsKeyUrl(manifestText: string, baseUrl: string): string | null {
+  if (!manifestText.includes('#EXT-X-KEY')) return null;
   for (const rawLine of manifestText.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line.startsWith('#EXT-X-KEY') || /METHOD=NONE/i.test(line)) continue;
@@ -814,124 +923,96 @@ function extractFirstHlsSegmentUrls(manifestText: string, baseUrl: string, limit
  * 兼容裸 URL 与 `/__dev_opds_proxy?url=...&rewrite=hls` 代理 URL。
  * 中断或失败时自动回滚去重记录，避免未完成项被永久跳过。
  */
-export function prefetchNextEpisodeManifest(
+export async function prefetchNextEpisodeManifest(
   rawUrl?: string | null,
   options?: { signal?: AbortSignal; warmSegments?: boolean; preconnectOnlySegments?: boolean }
-): void {
-  if (!rawUrl || typeof fetch !== 'function') return;
-  if (rawUrl.startsWith('file://')) return;
+): Promise<void> {
   const signal = options?.signal;
-  if (signal?.aborted) return;
-  if (!rememberPrefetchUrl(prefetchedManifestUrls, rawUrl)) return;
+  if (!rawUrl || typeof fetch !== 'function' || rawUrl.startsWith('file://') || signal?.aborted) return;
+  // 桌面端已经将 MP4 放入本地缓存。无需再通过桥接层复制开头的 512 KiB。
+  if (rawUrl.startsWith(`${DESKTOP_MEDIA_ORIGIN}/`)) return;
   preconnectStreamOrigin(rawUrl);
-
-  const warmSegments = options?.warmSegments !== false;
-  const preconnectOnlySegments = Boolean(options?.preconnectOnlySegments);
-  const rollback = () => {
-    prefetchedManifestUrls.delete(rawUrl);
-  };
+  const onlyManifest = options?.warmSegments === false;
+  const onlyConnect = options?.preconnectOnlySegments || shouldLimitVideoPrefetch();
 
   try {
     if (isHlsStreamLikeUrl(rawUrl)) {
-      void (async () => {
-        let completed = false;
-        try {
-          const masterAsset = await fetchAndCacheHlsAsset(rawUrl, 'text', signal);
-          if (!masterAsset?.text || signal?.aborted) {
-            rollback();
-            return;
-          }
-          if (!warmSegments && !preconnectOnlySegments) {
-            completed = true;
-            return;
-          }
-          const manifest = masterAsset.text;
-          if (!manifest.trimStart().startsWith('#EXTM3U') || signal?.aborted) {
-            rollback();
-            return;
-          }
-          let mediaUrl = masterAsset.finalUrl || rawUrl;
-          let mediaText = manifest;
-          const variantUrl = extractPreferredHlsVariantUrl(manifest, mediaUrl);
-          if (variantUrl && rememberPrefetchUrl(prefetchedManifestUrls, variantUrl)) {
-            preconnectStreamOrigin(variantUrl);
-            const variantAsset = await fetchAndCacheHlsAsset(variantUrl, 'text', signal);
-            if (!variantAsset?.text || signal?.aborted) {
-              prefetchedManifestUrls.delete(variantUrl);
-              rollback();
-              return;
-            }
-            mediaUrl = variantAsset.finalUrl || variantUrl;
-            mediaText = variantAsset.text;
-          }
-          const keyUrl = extractFirstHlsKeyUrl(mediaText, mediaUrl);
-          const segments = extractFirstHlsSegmentUrls(mediaText, mediaUrl, HLS_PREFETCH_SEGMENTS);
-          const warmTargets: string[] = [];
-          if (keyUrl && !signal?.aborted && rememberPrefetchUrl(prefetchedSegmentUrls, keyUrl)) {
-            preconnectStreamOrigin(keyUrl);
-            warmTargets.push(keyUrl);
-          }
-          for (const segUrl of segments) {
-            if (signal?.aborted) break;
-            // 魔都等源的切片在独立 CDN 域名（如 bf.modujx17.com），发现后立刻提前建连
-            preconnectStreamOrigin(segUrl);
-            // 点击影片瞬间的预热仅预建切片域名 TLS 连接 + 缓存清单与密钥，避免非流式 arrayBuffer() 阻塞首帧
-            if (!preconnectOnlySegments && rememberPrefetchUrl(prefetchedSegmentUrls, segUrl)) {
-              warmTargets.push(segUrl);
-            }
-          }
-          // 并发拉取 AES-128 密钥与（仅后台下一集）首 2 个切片并写入 RAM 预热池
-          if (warmTargets.length > 0 && !signal?.aborted) {
-            await Promise.allSettled(
-              warmTargets.map(async (targetUrl) => {
-                const asset = await fetchAndCacheHlsAsset(targetUrl, 'buffer', signal);
-                if (!asset) prefetchedSegmentUrls.delete(targetUrl);
-              })
-            );
-          }
-          completed = !signal?.aborted;
-        } finally {
-          if (!completed) rollback();
+      // 缓存和在途表按资源去重。只预读过主清单的任务仍然可以升级为首片预热。
+      if (options?.preconnectOnlySegments && !signal) {
+        for (const request of hlsInflight.values()) {
+          if (request.episode === rawUrl) request.selected = true;
         }
-      })().catch(rollback);
+      }
+      const master = await fetchAndCacheHlsAsset(rawUrl, 'text', rawUrl, signal);
+      // 弱网让前台播放器按带宽选档，避免先取一份不会播放的高码率子清单。
+      if (!master?.text || signal?.aborted || onlyManifest || shouldLimitVideoPrefetch()) return;
+      const variant = extractPreferredHlsVariantUrl(master.text, master.finalUrl);
+      if (variant) preconnectStreamOrigin(variant);
+      const media = variant ? await fetchAndCacheHlsAsset(variant, 'text', rawUrl, signal) : master;
+      if (!media?.text || media.rolling || signal?.aborted) return;
+      const key = extractFirstHlsKeyUrl(media.text, media.finalUrl);
+      const segments = extractFirstHlsSegmentUrls(media.text, media.finalUrl);
+      if (key) preconnectStreamOrigin(key);
+      for (const url of segments) preconnectStreamOrigin(url);
+
+      const targets = new Set<string>();
+      if (key && !shouldLimitVideoPrefetch()) targets.add(key);
+      // BYTERANGE 清单可能指向同一个数 GB 的文件，不能当普通切片全文下载。
+      if (!onlyConnect && !/^#EXT-X-BYTERANGE:/im.test(media.text)) {
+        const init = media.text.match(/^#EXT-X-MAP:([^\r\n]+)/im)?.[1];
+        const uri = init?.match(/URI="([^"]+)"/i)?.[1];
+        if (init && uri && !/BYTERANGE=/i.test(init)) targets.add(new URL(uri, media.finalUrl).href);
+        for (const url of segments) targets.add(url);
+      }
+      await Promise.all(Array.from(targets, (target) => fetchAndCacheHlsAsset(target, 'buffer', rawUrl, signal)));
       return;
     }
-
-    if (isMp4StreamLikeUrl(rawUrl)) {
-      if (preconnectOnlySegments) {
-        rollback();
-        return;
-      }
-      void fetch(rawUrl, {
+    if (!isMp4StreamLikeUrl(rawUrl) || onlyManifest || onlyConnect) return;
+    if ((prefetchedMp4Urls.get(rawUrl) ?? 0) > Date.now()) return;
+    if (prefetchedMp4Urls.size >= MAX_PREFETCH_CACHE) {
+      const oldest = prefetchedMp4Urls.keys().next().value;
+      if (oldest) prefetchedMp4Urls.delete(oldest);
+    }
+    prefetchedMp4Urls.set(rawUrl, Date.now() + HLS_RAM_CACHE_TTL_MS);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    signal?.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(cancel, PREFETCH_TIMEOUT_MS);
+    try {
+      const resp = await fetch(rawUrl, {
         method: 'GET',
         headers: { Range: `bytes=0-${MP4_PREFETCH_RANGE_BYTES}` },
         credentials: 'omit',
-        signal,
-      })
-        .then(async (resp) => {
-          if (resp.ok && !signal?.aborted) await resp.arrayBuffer();
-          else rollback();
-        })
-        .catch(rollback);
-      return;
+        signal: controller.signal,
+      });
+      if (resp.status !== 206 || !await readBoundedBuffer(resp, MP4_PREFETCH_RANGE_BYTES + 1)) {
+        // 忽略 Range 的服务端会返回整部影片。
+        controller.abort();
+        prefetchedMp4Urls.delete(rawUrl);
+      }
+    } catch {
+      prefetchedMp4Urls.delete(rawUrl);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
     }
-    rollback();
   } catch {
-    rollback();
+    // 预热不干扰前台播放。
   }
 }
 
 export function clearPrefetchCacheForTest(): void {
-  prefetchedManifestUrls.clear();
-  prefetchedSegmentUrls.clear();
+  for (const { link, dns } of preconnectedOrigins.values()) {
+    link.remove();
+    dns.remove();
+  }
+  preconnectedOrigins.clear();
+  prefetchedMp4Urls.clear();
   proxyPreferredHosts.clear();
   proxyPreferredHydrated = false;
-  for (const ctrl of hlsInflightControllers.values()) {
-    ctrl.abort();
-  }
-  hlsInflightControllers.clear();
+  for (const pending of hlsInflight.values()) pending.controller.abort();
+  hlsInflight.clear();
   hlsRamCache.clear();
-  hlsInflightFetches.clear();
   hlsRamCacheTotalBytes = 0;
   try {
     const storage = (globalThis as { localStorage?: { removeItem?: (k: string) => void } }).localStorage;

@@ -76,7 +76,7 @@ export function VideoBrowseModes({ mode, onMode, compact }: {
             key={item}
             accessibilityRole="tab"
             accessibilityLabel={label}
-            accessibilityState={{ selected: active }}
+            aria-selected={active}
             hitSlop={resolveTouchHitSlop(36)}
             onPress={() => onMode(item)}
             style={({ pressed }) => [
@@ -176,7 +176,7 @@ export function VideoResumeStrip({ record, sourceName, busy, onPress }: {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`继续播放 ${record.title}，${episode}`}
-      accessibilityState={{ busy, disabled: busy }}
+      aria-busy={busy}
       disabled={busy}
       onPress={onPress}
       {...webLiftAttr}
@@ -411,7 +411,7 @@ export function VideoCatalogTools({ live, drama, compact, browseMode, onBrowseMo
     <Pressable
       accessibilityRole="button"
       accessibilityLabel="筛选与排序"
-      accessibilityState={{ expanded }}
+      aria-expanded={expanded}
       hitSlop={resolveTouchHitSlop(36)}
       onPress={() => {
         setExpanded((prev) => {
@@ -455,7 +455,7 @@ export function VideoCatalogTools({ live, drama, compact, browseMode, onBrowseMo
             >
               <Pressable
                 accessibilityRole="tab"
-                accessibilityState={{ selected: categoryId === null }}
+                aria-selected={categoryId === null}
                 hitSlop={resolveTouchHitSlop(34)}
                 onLayout={(e) => {
                   primaryTabLayoutsRef.current.__all__ = {
@@ -498,7 +498,7 @@ export function VideoCatalogTools({ live, drama, compact, browseMode, onBrowseMo
                       <Pressable
                         key={group.id}
                         accessibilityRole="tab"
-                        accessibilityState={{ selected: active }}
+                        aria-selected={active}
                         hitSlop={resolveTouchHitSlop(34)}
                         onLayout={(e) => {
                           primaryTabLayoutsRef.current[group.id] = {
@@ -542,7 +542,7 @@ export function VideoCatalogTools({ live, drama, compact, browseMode, onBrowseMo
                       <Pressable
                         key={category.id}
                         accessibilityRole="tab"
-                        accessibilityState={{ selected: active }}
+                        aria-selected={active}
                         hitSlop={resolveTouchHitSlop(34)}
                         onLayout={(e) => {
                           primaryTabLayoutsRef.current[category.id] = {
@@ -584,7 +584,7 @@ export function VideoCatalogTools({ live, drama, compact, browseMode, onBrowseMo
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={showCategories ? '收起分类面板' : '展开全部分类'}
-                accessibilityState={{ expanded: showCategories }}
+                aria-expanded={showCategories}
                 hitSlop={resolveTouchHitSlop(34)}
                 onPress={() => {
                   setShowCategories((prev) => {
@@ -956,7 +956,7 @@ export function VideoCatalogTools({ live, drama, compact, browseMode, onBrowseMo
                   testID={`video-sort-mode-${opt.id}`}
                   accessibilityRole="tab"
                   accessibilityLabel={opt.label}
-                  accessibilityState={{ selected: active }}
+                  aria-selected={active}
                   hitSlop={resolveTouchHitSlop(34)}
                   onPress={() => onSortMode(opt.id)}
                   style={({ pressed }) => [
@@ -1068,7 +1068,9 @@ export function VideoCatalogTools({ live, drama, compact, browseMode, onBrowseMo
   );
 }
 
-export function VideoLiveChannelCard({ video, onPress }: { video: MacCmsVideo; onPress: () => void }) {
+export const VideoLiveChannelCard = React.memo(function VideoLiveChannelCard({
+  video, onPress, aboveFold,
+}: { video: MacCmsVideo; onPress: () => void; aboveFold?: boolean }) {
   const { isDark, palette } = useAppTheme();
   const quality = video.verifiedLiveResolution;
   const category = video.rating === 'adult' ? '18+' : video.category || '直播';
@@ -1097,7 +1099,7 @@ export function VideoLiveChannelCard({ video, onPress }: { video: MacCmsVideo; o
       ]}
     >
       {video.posterUrl ? (
-        <VideoPosterCover width={40} height={40} title={video.title} posterUrl={video.posterUrl} borderRadius={8} compact resizeMode="contain" />
+        <VideoPosterCover width={40} height={40} aboveFold={aboveFold} title={video.title} posterUrl={video.posterUrl} borderRadius={8} compact resizeMode="contain" />
       ) : (
         <View style={[styles.channelLogo, { backgroundColor: palette.pineSoft }]}>
           <Svg width={21} height={21} viewBox="0 0 24 24" fill="none" stroke={palette.pine} strokeWidth={1.65} strokeLinecap="round" strokeLinejoin="round">
@@ -1134,7 +1136,7 @@ export function VideoLiveChannelCard({ video, onPress }: { video: MacCmsVideo; o
       <ChevronIcon size={14} color={palette.pine} />
     </Pressable>
   );
-}
+});
 
 const styles = StyleSheet.create({
   modeTrack: {

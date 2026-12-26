@@ -4,6 +4,7 @@ import type { CuratedSourceCategoryId, VideoSourceResolution } from '../../conte
 import { resolveTouchHitSlop } from '../../theme/tokens';
 import { SearchIcon } from '../Icons';
 import { useAppTheme } from '../useAppTheme';
+import { useSoftKeyboardVisible } from '../useSoftKeyboardVisible';
 
 export type SourceMarketFilter = 'all' | 'added' | CuratedSourceCategoryId;
 export type SourceMarketResolution = 'all' | VideoSourceResolution;
@@ -34,6 +35,11 @@ export function SourceMarketFilters({
   trailingAction, accentColor, accentSoftBg, accentBorderColor, resolutionFilter,
 }: SourceMarketFiltersProps) {
   const { isDark, palette } = useAppTheme();
+  const keyboardOpen = useSoftKeyboardVisible();
+  // Keep active constraints visible, but give the results priority while typing.
+  const showFilters = !keyboardOpen || filter !== 'all';
+  const showResolution = resolutionFilter && resolutionFilter.choices.length > 0 &&
+    (!keyboardOpen || resolutionFilter.value !== 'all');
   const resolvedAccent = accentColor ?? palette.pine;
   const resolvedAccentSoft = accentSoftBg ?? palette.pineSoft;
   const resolvedAccentBorder = accentBorderColor ?? palette.pineBorder;
@@ -84,15 +90,15 @@ export function SourceMarketFilters({
           </Pressable>
         ) : null}
       </View>
-      {showCategories ? (
-        <View style={styles.choices}>
+      {showCategories && showFilters ? (
+        <View accessibilityRole="radiogroup" accessibilityLabel="来源分类" style={styles.choices}>
           {choices.map(({ key, label, count }) => {
             const selected = filter === key;
             return (
               <Pressable
                 key={key}
-                accessibilityRole="button"
-                accessibilityState={{ selected }}
+                accessibilityRole="radio"
+                aria-checked={selected}
                 hitSlop={resolveTouchHitSlop(36)}
                 onPress={() => onChangeFilter(key)}
                 {...webPillAttr}
@@ -119,17 +125,17 @@ export function SourceMarketFilters({
           })}
         </View>
       ) : null}
-      {(resolutionFilter && resolutionFilter.choices.length > 0) || trailingAction ? (
+      {showResolution || (!keyboardOpen && trailingAction) ? (
         <View style={styles.subActionRow}>
-          {resolutionFilter && resolutionFilter.choices.length > 0 ? (
-            <View accessibilityLabel="抽测画质" style={[styles.choices, styles.resolutionChoices]}>
+          {showResolution && resolutionFilter ? (
+            <View accessibilityRole="radiogroup" accessibilityLabel="抽测画质" style={[styles.choices, styles.resolutionChoices]}>
               {(['all', ...resolutionFilter.choices] as const).map((value) => {
                 const selected = resolutionFilter.value === value;
                 return (
                   <Pressable
                     key={value}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected }}
+                    accessibilityRole="radio"
+                    aria-checked={selected}
                     hitSlop={resolveTouchHitSlop(32)}
                     onPress={() => resolutionFilter.onChange(value)}
                     {...webPillAttr}
@@ -159,7 +165,7 @@ export function SourceMarketFilters({
           ) : (
             <View style={styles.subActionSpacer} />
           )}
-          {trailingAction ? (
+          {!keyboardOpen && trailingAction ? (
             <View style={styles.trailingActionWrap}>{trailingAction}</View>
           ) : null}
         </View>

@@ -36,6 +36,7 @@ import {
   useResponsiveLayout,
 } from './ScreenShell';
 import { useAppTheme } from './useAppTheme';
+import { useModalViewport } from './useSoftKeyboardVisible';
 
 type Props = { item: ReadingNoteItem; night?: boolean; onClose(): void };
 
@@ -246,10 +247,13 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
   const reduceMotion = useReduceMotion();
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
-  const { isWide } = useResponsiveLayout();
+  const { isWide, height } = useResponsiveLayout();
   const isWeb = Platform.OS === 'web';
   const useFramedWebMobile = isWeb && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
   const isDesktop = isWide && !useFramedWebMobile;
+  const viewport = useModalViewport(height, useFramedWebMobile);
+  const compact = viewport.visibleHeight < 480;
+  const tight = viewport.visibleHeight < 240;
 
   const initialAppearance = useMemo(() => {
     const saved = loadNoteHighlightStyles()[item.id];
@@ -535,6 +539,7 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
 
   const islandContent = (
     <Animated.View
+      onLayout={viewport.onLayout}
       {...(isWeb
         ? ({ dataSet: { ltNote: closing ? 'scrim-out' : 'scrim-in' } } as object)
         : null)}
@@ -565,7 +570,9 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
         pointerEvents="box-none"
         style={[
           s.host,
-          isDesktop
+          compact
+            ? { paddingTop: Math.max(4, insets.top), paddingBottom: Math.max(4, insets.bottom) }
+            : isDesktop
             ? s.hostDesktop
             : {
                 paddingBottom: Math.max(insets.bottom + 12, 14),
@@ -588,6 +595,7 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
           style={[
             s.island,
             isDesktop && s.islandDesktop,
+            compact && { maxHeight: '100%' },
             !isWeb && (getFrostedSurfaceStyle(glass, 'drawer', false) as ViewStyle),
             !isWeb && {
               backgroundColor: nativeCardBg,
@@ -606,7 +614,7 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
             />
           ) : null}
 
-          <View style={[s.inner, isDesktop && s.innerDesktop]}>
+          <View style={[s.inner, isDesktop && s.innerDesktop, compact && { paddingVertical: 6, gap: 4 }]}>
             {/* 1. 紧凑顶栏：呼吸色点 + 标题 | 四色标 + 关闭 */}
             <View
               {...(isWeb ? ({ dataSet: { ltNoteStagger: '1' } } as object) : null)}
@@ -686,7 +694,7 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
             </View>
 
             {/* 书名与章节小出处 */}
-            {sourceLabel ? (
+            {sourceLabel && !tight ? (
               <Text
                 {...(isWeb ? ({ dataSet: { ltNoteStagger: '1' } } as object) : null)}
                 style={[s.sourceText, { color: effectiveDark ? '#6FF0BC' : '#195E47' }]}
@@ -701,7 +709,7 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}
               style={s.bodyScroll}
-              contentContainerStyle={s.bodyScrollContent}
+              contentContainerStyle={[s.bodyScrollContent, compact && { gap: 6 }]}
             >
               {confirm ? (
                 <View
@@ -745,7 +753,7 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
               ) : (
                 <>
                   {/* 2. 可展开柔和引文条 */}
-                  {item.passage ? (
+                  {item.passage && !(tight && focused) ? (
                     <View
                       testID="note-editor-quote"
                       {...(isWeb ? ({ dataSet: { ltNoteStagger: '2' } } as object) : null)}
@@ -770,7 +778,7 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
                         <Pressable
                           testID="note-editor-quote-toggle"
                           accessibilityRole="button"
-                          accessibilityState={{ expanded }}
+                          aria-expanded={expanded}
                           hitSlop={resolveTouchHitSlop(32)}
                           onPress={() => {
                             Keyboard.dismiss();
@@ -793,6 +801,7 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
                       : null)}
                     style={[
                       s.inputShell,
+                      tight && { paddingTop: 5, paddingBottom: 4, gap: 3 },
                       { backgroundColor: inputBg, borderColor: inputBorder },
                       isWeb && focused
                         ? ({
@@ -824,10 +833,10 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
                       placeholderTextColor={
                         effectiveDark ? 'rgba(255, 255, 255, 0.36)' : 'rgba(27, 38, 33, 0.38)'
                       }
-                      style={[s.textInput, { color: glass.ink }, webNoOutline]}
+                      style={[s.textInput, compact && { minHeight: 48 }, { color: glass.ink }, webNoOutline]}
                     />
 
-                    <View style={[s.innerBar, { borderTopColor: innerDivider }]}>
+                    <View style={[s.innerBar, { borderTopColor: innerDivider }, tight && { paddingTop: 3 }]}>
                       <View style={s.chipRow}>
                         {quickChips.map((chip) => (
                           <Pressable
@@ -980,7 +989,7 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
       navigationBarTranslucent
       onRequestClose={requestClose}
     >
-      <KeyboardAvoidingView behavior={isWeb ? undefined : 'padding'} style={s.modalFlex}>
+      <KeyboardAvoidingView behavior={isWeb ? undefined : 'padding'} style={[s.modalFlex, viewport.keyboardPadding]}>
         {useFramedWebMobile ? (
           <View style={s.webPhoneOuter}>
             <Pressable
@@ -1043,6 +1052,8 @@ const s = StyleSheet.create({
     maxWidth: 520,
   },
   inner: {
+    flexShrink: 1,
+    minHeight: 0,
     paddingHorizontal: 15,
     paddingVertical: 14,
     gap: 10,
@@ -1110,6 +1121,8 @@ const s = StyleSheet.create({
   },
   bodyScroll: {
     flexGrow: 0,
+    flexShrink: 1,
+    minHeight: 0,
   },
   bodyScrollContent: {
     gap: 10,

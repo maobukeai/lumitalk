@@ -31,7 +31,6 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
@@ -56,6 +55,7 @@ import Svg, {
 } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSoftKeyboardVisible } from '../../src/components/useSoftKeyboardVisible';
+import { callHomeLayout } from '../../src/theme/viewport';
 import { SectionConsentSheetContent } from '../../src/components/SectionConsentSheetContent';
 import { QuietTextStudioView } from '../../src/components/QuietTextStudioView';
 import { GroundingScopeSheetContent } from '../../src/components/GroundingScopeSheetContent';
@@ -130,6 +130,7 @@ import {
 } from '../../src/state/useAppStore';
 import { colors, dawnPalette, radius, resolveTouchHitSlop, typography, type AppSurfacePalette } from '../../src/theme/tokens';
 import { useAppTheme } from '../../src/components/useAppTheme';
+import { SwitchControl } from '../../src/components/SwitchIndicator';
 
 type SpeakChannel = 'voice' | 'text';
 type QuietCoachTab = 'roleplay' | 'advisor';
@@ -927,7 +928,9 @@ export default function SpeakScreen(): React.JSX.Element {
   const lastHandledOpenHistoryRef = useRef<string | null>(null);
   const autoInitializedTargetRef = useRef(false);
 
-  const { width, isWide, isCompact, horizontalPadding } = useResponsiveLayout();
+  const { width, height, isWide, isCompact, horizontalPadding } = useResponsiveLayout();
+  const homeLayout = callHomeLayout(width, height);
+  const compactBook = isCompact || height < 660 || (homeLayout.columns && width < 920);
   const insets = useSafeAreaInsets();
   const keyboardVisible = useSoftKeyboardVisible();
   const mobileFloatingTabBarPad =
@@ -3760,11 +3763,13 @@ export default function SpeakScreen(): React.JSX.Element {
   };
   const switchBookFg = isObsidianTheme ? '#0B1311' : '#FFFFFF';
 
+  const tightBookRow = homeLayout.landscape && width < 568;
   const sourceBoxBlock = (
     <View
       style={[
         styles.sourceBox,
-        isCompact && styles.sourceBoxCompact,
+        compactBook && styles.sourceBoxCompact,
+        height < 620 && { paddingVertical: 3 },
         silkGlassWeb,
         sourceBoxThemeStyle,
       ]}
@@ -3785,11 +3790,11 @@ export default function SpeakScreen(): React.JSX.Element {
         }
         style={({ pressed }) => [
           styles.sourceBoxBookPressable,
-          isCompact && styles.sourceBoxBookPressableCompact,
+          compactBook && styles.sourceBoxBookPressableCompact,
           pressed && styles.btnPressed,
         ]}
       >
-        <Animated.View
+        {!(tightBookRow && activeBook) && <Animated.View
           style={{
             transform: [{ scale: bookLandScale }, { translateY: bookLandY }],
           }}
@@ -3799,27 +3804,27 @@ export default function SpeakScreen(): React.JSX.Element {
             coverColor={activeBook?.coverColor ?? '#195E47'}
             title={activeBook?.title ?? '晴语'}
             localOnly={hasLocalOnlyTarget}
-            compact={isCompact}
+            compact={compactBook}
           />
-        </Animated.View>
+        </Animated.View>}
         <View style={styles.sourceBoxCopy}>
           <View style={styles.sourceBoxTitleRow}>
             <Text
               {...DAWN_SERIF_WEB_ATTR}
               style={[
                 styles.sourceBoxTitle,
-                isCompact && styles.sourceBoxTitleCompact,
+                compactBook && styles.sourceBoxTitleCompact,
                 { color: activePalette.ink },
               ]}
               numberOfLines={1}
             >
-              {activeBook ? activeBook.title : '选择一本书开始对话'}
+              {activeBook ? activeBook.title : tightBookRow ? '选一本书' : compactBook ? '选一本书聊聊' : '选择一本书开始对话'}
             </Text>
           </View>
           <View style={styles.sourceBoxChapterRow}>
             <Text style={[styles.sourceBoxChapter, { color: activePalette.muted }]} numberOfLines={1}>
               {!activeBook
-                ? '点「换书」选书，或直接自由开聊'
+                ? tightBookRow ? '也能直接聊' : '也可以直接开聊'
                 : activeChapterTitle.trim() === activeBook.title.trim()
                   ? '第 1 章 · 本节对话'
                   : activeChapterTitle || '第 1 章'}
@@ -3840,7 +3845,7 @@ export default function SpeakScreen(): React.JSX.Element {
             accessibilityLabel={`选择《${activeBook.title}》章节`}
             style={({ pressed }) => [
               styles.switchChapterBtn,
-              isCompact && styles.switchChapterBtnCompact,
+              compactBook && styles.switchChapterBtnCompact,
               {
                 backgroundColor: activePalette.pineSoft,
                 borderColor: activePalette.pineBorder,
@@ -3861,12 +3866,12 @@ export default function SpeakScreen(): React.JSX.Element {
           accessibilityLabel="换一本书"
           style={({ pressed }) => [
             styles.switchBookBtn,
-            isCompact && styles.switchBookBtnCompact,
+            compactBook && styles.switchBookBtnCompact,
             { backgroundColor: activePalette.pine },
             pressed && styles.btnPressed,
           ]}
         >
-          <LinkBookIcon size={12} color={switchBookFg} strokeWidth={2.1} />
+          {!tightBookRow && <LinkBookIcon size={12} color={switchBookFg} strokeWidth={2.1} />}
           <Text style={[styles.switchBookBtnText, { color: switchBookFg }]}>换书 ▾</Text>
         </Pressable>
       </View>
@@ -4083,6 +4088,7 @@ export default function SpeakScreen(): React.JSX.Element {
     <CallHome
       orbStyle={voiceOrbStyle}
       book={sourceBoxBlock}
+      hasBook={Boolean(activeBook)}
       notices={<>
         {boundPassageBannerBlock}
         {interruptedCardBlock}
@@ -4310,7 +4316,7 @@ export default function SpeakScreen(): React.JSX.Element {
         <Pressable
           onPress={() => toggleTurnGroundingExpanded(turnKey)}
           accessibilityRole="button"
-          accessibilityState={{ expanded: isExpanded }}
+          aria-expanded={isExpanded}
           accessibilityLabel={`${capsuleLabel}，${isExpanded ? '点击收起原文摘录' : '点击展开原文摘录'}`}
           style={({ pressed }) => [
             styles.dlgQuoteToggleBtn,
@@ -4841,7 +4847,7 @@ export default function SpeakScreen(): React.JSX.Element {
             disabled={voiceSubmitting}
             hitSlop={4}
             accessibilityRole="switch"
-            accessibilityState={{ checked: askBookQuestionMode }}
+            aria-checked={askBookQuestionMode}
             accessibilityLabel={
               askBookQuestionMode
                 ? '已开启问原文模式，点击切回正常角色对话'
@@ -5562,7 +5568,7 @@ export default function SpeakScreen(): React.JSX.Element {
                     key={`top-scope-${opt.scope}`}
                     onPress={() => handleSelectScope(opt.scope)}
                     accessibilityRole="radio"
-                    accessibilityState={{ selected }}
+                    aria-checked={selected}
                     style={({ pressed }) => [
                       styles.activeTopScopeChip,
                       selected && styles.activeTopScopeChipActive,
@@ -5894,7 +5900,7 @@ export default function SpeakScreen(): React.JSX.Element {
           />
         ) : null}
         <ScreenShell
-          scrollable={!fixedCallViewport}
+          scrollable={!fixedCallViewport && !isIdleVoiceHome}
           fillContent={isIdleVoiceHome}
           safeEdges={isGeminiLiveSession ? ['top','left','right','bottom'] :
             isWide ? ['left', 'right'] : ['top', 'left', 'right']}
@@ -5907,13 +5913,18 @@ export default function SpeakScreen(): React.JSX.Element {
             fixedCallViewport
               ? isWide ? styles.wideCallContainer : styles.narrowShellContainer
               : isIdleVoiceHome
-                ? styles.idleShellContainer
+                ? [
+                    styles.idleShellContainer,
+                    homeLayout.columns && {
+                      paddingBottom: isWide ? Math.max(insets.bottom, 8) : mobileFloatingTabBarPad,
+                    },
+                  ]
                 : !isWide
                   ? { paddingBottom: Math.max(120, mobileFloatingTabBarPad + 44) }
                   : undefined
           }
           footerTransparent={!isWide && (isIdleVoiceHome || (fixedCallViewport && !isGeminiLiveSession))}
-          footer={fixedCallViewport && !isWide ? activeNarrowFooter : isIdleVoiceHome && !isWide ? (
+          footer={fixedCallViewport && !isWide ? activeNarrowFooter : isIdleVoiceHome && !homeLayout.columns ? (
             <View
               style={{
                 paddingHorizontal: horizontalPadding,
@@ -5931,6 +5942,7 @@ export default function SpeakScreen(): React.JSX.Element {
               styles.topBar,
               isCompact && styles.topBarCompact,
               isWide && styles.topBarWide,
+              isIdleVoiceHome && height < 620 && { marginBottom: 4 },
             ]}
           >
             <View style={[styles.topLeft, isCompact && styles.topLeftCompact]}>
@@ -6099,8 +6111,7 @@ export default function SpeakScreen(): React.JSX.Element {
           {/* 主体：语音对话（待机 / 进行中 / 复盘）或 安静打字（视图切换柔和入场） */}
           <Animated.View
             style={[
-              isIdleVoiceHome ? { flexGrow: 1, flexShrink: 0 } :
-                fixedCallViewport ? styles.viewMorphFlex : undefined,
+              (isIdleVoiceHome || fixedCallViewport) && styles.viewMorphFlex,
               {
                 opacity: viewEnterOpacity,
                 transform: [
@@ -6357,7 +6368,8 @@ export default function SpeakScreen(): React.JSX.Element {
                 遇到需要改进的表达时给一句建议
               </Text>
             </View>
-            <Switch
+            <SwitchControl
+              accessibilityLabel="边聊边指正提示"
               value={voiceLiveCoachingEnabled}
               onValueChange={(val) => setVoiceLiveCoachingEnabled(val)}
               trackColor={{
@@ -6580,7 +6592,7 @@ export default function SpeakScreen(): React.JSX.Element {
                     <Pressable
                       onPress={() => handleTogglePreviewField(field)}
                       accessibilityRole="checkbox"
-                      accessibilityState={{ checked }}
+                      aria-checked={checked}
                       style={styles.previewCheckRow}
                     >
                       <View
@@ -6986,11 +6998,11 @@ function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
     ...glassShadow,
   },
   topIconBtnCompact: {
-    minWidth: 36,
-    width: 36,
-    minHeight: 36,
-    height: 36,
-    borderRadius: 18,
+    minWidth: 40,
+    width: 40,
+    minHeight: 40,
+    height: 40,
+    borderRadius: 20,
   },
 
   // ---- Source Box (1A 轻透书带) ----

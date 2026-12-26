@@ -475,6 +475,8 @@ function StoreHistorySheetContent({
     <View style={styles.sheetToolbar}>
       <ScrollView
         horizontal
+        accessibilityRole="tablist"
+        accessibilityLabel="筛选历史记录"
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.filterRow}
       >
@@ -487,7 +489,7 @@ function StoreHistorySheetContent({
               onPress={() => setActiveFilter(key)}
               hitSlop={resolveTouchHitSlop(34)}
               accessibilityRole="tab"
-              accessibilityState={{ selected }}
+              aria-selected={selected}
               accessibilityLabel={`筛选${FILTER_LABELS[key]}历史`}
               style={({ pressed }) => [
                 styles.filterChip,

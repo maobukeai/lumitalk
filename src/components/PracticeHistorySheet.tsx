@@ -842,7 +842,7 @@ export function PracticeHistorySheet({ onClose, onReuse }: Props) {
                 key={cat.id}
                 testID={`history-tab-${cat.id}`}
                 accessibilityRole="tab"
-                accessibilityState={{ selected: active }}
+                aria-selected={active}
                 accessibilityLabel={`${cat.label}，共 ${catCount} 条`}
                 onPress={() => {
                   if (cat.id === kind) return;

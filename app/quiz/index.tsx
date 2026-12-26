@@ -288,7 +288,7 @@ export default function QuizScreen() {
                   <View style={s.row}>
                     <Text style={s.book}>你的回答</Text>
                     <Pressable onPress={() => setHint(x => !x)} accessibilityRole="button"
-                      accessibilityState={{expanded:hint}} style={s.chip}>
+                      aria-expanded={hint} style={s.chip}>
                       <Text style={s.link}>{hint ? '收起提示' : '给我提示'}</Text>
                     </Pressable>
                   </View>

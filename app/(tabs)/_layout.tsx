@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef } from 'react';
 import {
   Animated,
   Image,
@@ -8,11 +8,10 @@ import {
   Text,
   View,
   type ImageSourcePropType,
-  type LayoutChangeEvent,
 } from 'react-native';
 import { Tabs, usePathname, useRouter, type Href } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   BookIcon,
   CompassIcon,
@@ -26,6 +25,7 @@ import {
   useResponsiveLayout,
   type IconProps,
 } from '../../src/components';
+import { useIndicatorTrack, useSlidingIndicator } from '../../src/components/useSlidingIndicator';
 import { useSoftKeyboardVisible } from '../../src/components/useSoftKeyboardVisible';
 import {
   FrostedBlurTarget,
@@ -47,6 +47,27 @@ import { useAppTheme } from '../../src/components/useAppTheme';
 const BRAND_ICON: ImageSourcePropType = require('../../assets/brand/signature.png');
 
 type TabRouteName = 'index' | 'store' | 'knowledge' | 'care';
+
+// 浏览器在按下或悬停时先取目标页的代码。仅加载模块，不挂载页面或请求用户的源。
+const tabModules = {
+  index: () => Promise.all([import('./index'), import('./speak')]),
+  store: () => import('./store'),
+  knowledge: () => import('./knowledge'),
+  care: () => import('./care'),
+};
+// null 表示已经取回，可与路由同步完成切换。
+const warmingTabs = new Map<TabRouteName, Promise<void> | null>();
+
+function warmTab(name: TabRouteName, active: boolean, selected = false) {
+  if (Platform.OS !== 'web' || active || warmingTabs.has(name)) return;
+  const network = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  if (!selected && (network?.saveData || /^(slow-2g|2g|3g)$/.test(network?.effectiveType ?? ''))) return;
+  const pending = tabModules[name]().then(
+    () => { warmingTabs.set(name, null); },
+    () => { warmingTabs.delete(name); },
+  );
+  warmingTabs.set(name, pending);
+}
 
 interface TabNavItem {
   readonly name: TabRouteName;
@@ -107,48 +128,73 @@ function getTabIndex(tab: TabRouteName): number {
   return idx >= 0 ? idx : 0;
 }
 
+// 触屏按下时开始获取代码并移动指示条。短请求完成后直接进页，避免路由先挂起一轮。
+// 慢网由路由显示加载状态。后续输入可以取消尚未提交的跳转。
+function useTabSwitch(active: TabRouteName, navigate: (href: Href) => void) {
+  const [target, setTarget] = React.useState<TabRouteName | null>(null);
+  const cancel = useRef<(() => void) | null>(null);
+  React.useLayoutEffect(() => {
+    setTarget(null);
+    return () => { cancel.current?.(); };
+  }, [active]);
+  function select(item: TabNavItem) {
+    cancel.current?.();
+    warmTab(item.name, active === item.name, true);
+    const pending = warmingTabs.get(item.name);
+    if (Platform.OS !== 'web' || active === item.name || !pending) {
+      setTarget(null);
+      navigate(item.href);
+      return;
+    }
+    setTarget(item.name);
+    const clear = () => {
+      clearTimeout(timer);
+      window.removeEventListener('pointerdown', interrupt, true);
+      window.removeEventListener('keydown', interrupt, true);
+      window.removeEventListener('popstate', interrupt);
+      cancel.current = null;
+    };
+    const interrupt = () => {
+      clear();
+      setTarget(null);
+    };
+    const commit = () => {
+      if (cancel.current !== clear) return;
+      clear();
+      navigate(item.href);
+    };
+    cancel.current = clear;
+    window.addEventListener('pointerdown', interrupt, true);
+    window.addEventListener('keydown', interrupt, true);
+    window.addEventListener('popstate', interrupt);
+    // 最多等一次短请求。命中缓存时不进此分支，完成回调也不等计时器。
+    const timer = setTimeout(commit, 250);
+    void pending.then(commit);
+  }
+  return { select, activeIndex: getTabIndex(target ?? active) };
+}
+
 function WideTopHeader(): React.JSX.Element {
   const pathname = usePathname();
   const router = useRouter();
-  const { horizontalPadding, width } = useResponsiveLayout();
+  const { horizontalPadding, width, height } = useResponsiveLayout();
   const { palette, isDark, toggleTheme } = useAppTheme();
   const reduceMotion = useReduceMotion();
   const hasUpdate = useAppStore(
     (s) => s.updateCheckStatus === 'available' && s.updateRelease !== null
   );
   const activeTab = resolveActiveTab(pathname);
-  const activeIndex = getTabIndex(activeTab);
+  const { select, activeIndex } = useTabSwitch(activeTab, (href) => router.navigate(href));
   const compactWide = width < 1040;
   const slotWidth = compactWide ? 76 : 86;
-  const useNativeDriver = Platform.OS !== 'web';
   const isDesktopShell = Platform.OS === 'web' && isTauriDesktop();
-
-  const indicatorX = useRef(new Animated.Value(activeIndex * slotWidth)).current;
-
-  useEffect(() => {
-    indicatorX.stopAnimation();
-    const target = activeIndex * slotWidth;
-    if (reduceMotion) {
-      indicatorX.setValue(target);
-      return;
-    }
-    const anim = Animated.spring(indicatorX, {
-      toValue: target,
-      damping: 20,
-      stiffness: 240,
-      mass: 0.78,
-      useNativeDriver,
-    });
-    anim.start();
-    return () => {
-      anim.stop();
-    };
-  }, [activeIndex, indicatorX, reduceMotion, slotWidth, useNativeDriver]);
+  const indicatorX = useSlidingIndicator(activeIndex, slotWidth, reduceMotion);
 
   return (
     <View
       style={[
         styles.topHeader,
+        height < 520 && { height: 54 },
         {
           backgroundColor: palette.glassNavBg,
           borderBottomColor: palette.hairline,
@@ -200,7 +246,7 @@ function WideTopHeader(): React.JSX.Element {
           style={[
             styles.topNavCapsule,
             {
-              width: slotWidth * TAB_ITEMS.length + 8,
+              width: slotWidth * TAB_ITEMS.length + 10,
               backgroundColor: palette.glassPillBg,
               borderColor: isDark ? palette.hairlineStrong : palette.hairline,
             },
@@ -216,6 +262,7 @@ function WideTopHeader(): React.JSX.Element {
           ]}
           {...(Platform.OS === 'web' ? ({ dataSet: { liquidPill: '1' } } as Record<string, unknown>) : null)}
           accessibilityRole="tablist"
+          accessibilityLabel="主导航"
         >
           <View
             pointerEvents="none"
@@ -246,9 +293,13 @@ function WideTopHeader(): React.JSX.Element {
             return (
               <Pressable
                 key={item.name}
-                onPress={() => router.navigate(item.href)}
+                {...(Platform.OS === 'web' ? { delayPressIn: 0 } : {})}
+                onFocus={() => warmTab(item.name, isActive)}
+                onHoverIn={() => warmTab(item.name, isActive)}
+                onPressIn={() => warmTab(item.name, isActive)}
+                onPress={() => select(item)}
                 accessibilityRole="tab"
-                accessibilityState={{ selected: isActive }}
+                aria-selected={isActive}
                 accessibilityLabel={item.accessibilityLabel}
                 style={({ pressed }) => [
                   styles.topNavBtn,
@@ -375,47 +426,14 @@ function MobileBottomTabBar({
   const { isCompact } = useResponsiveLayout();
   const { palette, isDark } = useAppTheme();
   const reduceMotion = useReduceMotion();
-  const activeIndex = getTabIndex(activeTab);
+  const { select, activeIndex } = useTabSwitch(activeTab, onSelect);
   const bottomPad = Math.max(insets.bottom, 12);
-  const useNativeDriver = Platform.OS !== 'web';
   const nativePillBg = useNativeGlassContainerBg(
     isDark ? 'rgba(20, 26, 24, 0.88)' : 'rgba(255, 253, 249, 0.90)'
   );
 
-  const [trackWidth, setTrackWidth] = useState(0);
-  const indicatorX = useRef(new Animated.Value(0)).current;
-  const hasMeasuredRef = useRef(false);
-
-  const slotWidth = trackWidth > 0 ? trackWidth / TAB_ITEMS.length : 0;
-
-  useEffect(() => {
-    if (slotWidth <= 0) return;
-    const target = activeIndex * slotWidth;
-    indicatorX.stopAnimation();
-    if (!hasMeasuredRef.current || reduceMotion) {
-      hasMeasuredRef.current = true;
-      indicatorX.setValue(target);
-      return;
-    }
-    const anim = Animated.spring(indicatorX, {
-      toValue: target,
-      damping: 20,
-      stiffness: 240,
-      mass: 0.78,
-      useNativeDriver,
-    });
-    anim.start();
-    return () => {
-      anim.stop();
-    };
-  }, [activeIndex, indicatorX, reduceMotion, slotWidth, useNativeDriver]);
-
-  const handleTrackLayout = (event: LayoutChangeEvent) => {
-    const nextWidth = event.nativeEvent.layout.width;
-    if (nextWidth > 0 && Math.abs(nextWidth - trackWidth) > 0.5) {
-      setTrackWidth(nextWidth);
-    }
-  };
+  const { slotWidth, trackProps } = useIndicatorTrack(TAB_ITEMS.length);
+  const indicatorX = useSlidingIndicator(activeIndex, slotWidth, reduceMotion);
 
   const inactiveTabColor = isDark ? '#A5B6AF' : palette.navInactive;
   const scrimTopColor = isDark ? 'rgba(11, 14, 17, 0)' : 'rgba(250, 248, 244, 0)';
@@ -481,6 +499,7 @@ function MobileBottomTabBar({
         ]}
         {...(Platform.OS === 'web' ? ({ dataSet: { liquidPill: '1' } } as Record<string, unknown>) : null)}
         accessibilityRole="tablist"
+        accessibilityLabel="主导航"
       >
         <FrostedGlassBackdrop
           variant={isDark ? 'dark' : 'paper'}
@@ -504,7 +523,7 @@ function MobileBottomTabBar({
           pointerEvents="none"
           style={[styles.liquidSpecularRim, { backgroundColor: palette.specularRim }]}
         />
-        <View style={styles.bottomTrack} onLayout={handleTrackLayout}>
+        <View style={styles.bottomTrack} {...trackProps}>
           {slotWidth > 0 ? (
             <Animated.View
               pointerEvents="none"
@@ -532,13 +551,17 @@ function MobileBottomTabBar({
             return (
               <Pressable
                 key={item.name}
-                onPress={() => onSelect(item.href)}
+                {...(Platform.OS === 'web' ? { delayPressIn: 0 } : {})}
+                onFocus={() => warmTab(item.name, isActive)}
+                onHoverIn={() => warmTab(item.name, isActive)}
+                onPressIn={() => warmTab(item.name, isActive)}
+                onPress={() => select(item)}
                 accessibilityRole="tab"
-                accessibilityState={{ selected: isActive }}
+                aria-selected={isActive}
                 accessibilityLabel={item.accessibilityLabel}
                 style={({ pressed }) => [
                   styles.bottomTabBtn,
-                  pressed && styles.bottomTabBtnPressed,
+                  pressed && (reduceMotion ? styles.avatarBtnPressedStatic : styles.bottomTabBtnPressed),
                 ]}
               >
                 <IconComp
@@ -580,7 +603,11 @@ export default function TabsLayout(): React.JSX.Element {
 
   return (
     <View style={[styles.container, { backgroundColor: palette.canvas }]}>
-      {isWide && !inCall ? <WideTopHeader /> : null}
+      {isWide && !inCall ? (
+        <SafeAreaView edges={['top', 'left', 'right']}>
+          <WideTopHeader />
+        </SafeAreaView>
+      ) : null}
       <View style={styles.tabsFlex}>
         <FrostedBlurTarget targetRef={tabsBlurTargetRef} style={styles.tabsFlex}>
           <Tabs

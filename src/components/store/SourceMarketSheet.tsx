@@ -143,6 +143,7 @@ export interface SourceMarketSheetProps {
   activeSourceId?: string | null;
   videoCategories?: ReadonlyMap<string, readonly MacCmsCategory[]>;
   activeVideoCategoryId?: string | null;
+  onPrepareSource?: (sourceId: string) => (() => void) | undefined;
   onSelectSource: (sourceId: string, categoryId?: string | null) => void;
   onAddPreset: (preset: CuratedSourcePreset, categoryId?: string) => void | Promise<void>;
   onAddPresets?: (
@@ -180,6 +181,7 @@ function SourceMarketSheetContent({
   activeSourceId,
   videoCategories,
   activeVideoCategoryId,
+  onPrepareSource,
   onSelectSource,
   onAddPreset,
   onAddPresets,
@@ -228,6 +230,7 @@ function SourceMarketSheetContent({
   const probeSortBaselineRef = useRef<Record<string, SourceProbeResult>>({});
   const probeCompleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const selectCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pressedSource = useRef<{ id: string; discard: () => void } | null>(null);
   const switchSearchInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const reduceMotion = useReduceMotion();
   const useNativeDriver = Platform.OS !== 'web';
@@ -447,6 +450,7 @@ function SourceMarketSheetContent({
       probeAbortRef.current?.abort();
       if (probeCompleteTimerRef.current) clearTimeout(probeCompleteTimerRef.current);
       if (selectCloseTimerRef.current) clearTimeout(selectCloseTimerRef.current);
+      pressedSource.current?.discard();
     };
   }, []);
 
@@ -563,15 +567,16 @@ function SourceMarketSheetContent({
     [probesBySourceId]
   );
 
+  const checkingGenre = videoSwitch && (section === 'anime' || section === 'variety');
   const { sections, loading, partial } = useVideoSourceSections(
     visible && videoSwitch,
     candidateSources,
-    videoCategories
+    videoCategories,
+    checkingGenre || section === 'vod'
   );
   const hasAdult =
     videoSwitch &&
     [...sections.values()].some((targets) => targets.some((entry) => entry.section === 'adult'));
-  const checkingGenre = videoSwitch && (section === 'anime' || section === 'variety');
 
   const filteredExistingSources = candidateSources.filter((source) => {
     if (isUnavailableCuratedSource(source)) return false;
@@ -709,10 +714,29 @@ function SourceMarketSheetContent({
     }).start();
   }, [candidateSources.length, countPopAnim, reduceMotion, useNativeDriver]);
 
-  // 点选新源：半秒级即时点亮确认（书脊展开 + 首字印章弹跳 + 使用中浮现），再丝滑收起抽屉
+  const startSourcePress = (id: string) => {
+    pressedSource.current?.discard();
+    const discard = onPrepareSource?.(id);
+    pressedSource.current = discard ? { id, discard } : null;
+  };
+
+  const endSourcePress = (id: string) => {
+    const pending = pressedSource.current;
+    if (pending?.id !== id) return;
+    // Pressable 在确认点击之前也会触发 onPressOut。把清理留给真正滑走的手势。
+    setTimeout(() => {
+      if (pressedSource.current !== pending) return;
+      pressedSource.current = null;
+      pending.discard();
+    }, 80);
+  };
+
+  // 立即切源，确认反馈与请求并行，尽快让出内容区。
   const handleSelectWithFeedback = useCallback(
     (sourceId: string, categoryId?: string | null) => {
       if (selectingSourceId) return;
+      if (pressedSource.current?.id !== sourceId || categoryId) pressedSource.current?.discard();
+      pressedSource.current = null;
       onSelectSource(sourceId, categoryId);
       if (reduceMotion) {
         onClose();
@@ -723,7 +747,7 @@ function SourceMarketSheetContent({
       selectCloseTimerRef.current = setTimeout(() => {
         setSelectingSourceId(null);
         onClose();
-      }, 185);
+      }, 80);
     },
     [onClose, onSelectSource, reduceMotion, selectingSourceId]
   );
@@ -1015,7 +1039,7 @@ function SourceMarketSheetContent({
           <Pressable
             testID="source-switcher-tab-added"
             accessibilityRole="tab"
-            accessibilityState={{ selected: isSwitchMode }}
+            aria-selected={isSwitchMode}
             accessibilityLabel={`已添${sourceNoun}，共 ${candidateSources.length} 个`}
             onPress={() => switchModeTo('switch')}
             hitSlop={resolveTouchHitSlop(34)}
@@ -1065,7 +1089,7 @@ function SourceMarketSheetContent({
           <Pressable
             testID="source-switcher-tab-discover"
             accessibilityRole="tab"
-            accessibilityState={{ selected: !isSwitchMode }}
+            aria-selected={!isSwitchMode}
             accessibilityLabel={`发现新${sourceNoun}`}
             onPress={() => switchModeTo('discover')}
             hitSlop={resolveTouchHitSlop(34)}
@@ -1116,7 +1140,7 @@ function SourceMarketSheetContent({
           }}
           hitSlop={resolveTouchHitSlop(36)}
           accessibilityRole="button"
-          accessibilityState={{ expanded: switchSearchOpen }}
+          aria-expanded={switchSearchOpen}
           accessibilityLabel={switchSearchOpen ? '收起搜索栏' : `搜索已添${sourceNoun}`}
           style={({ pressed }) => [
             styles.headerIconCircle,
@@ -1248,7 +1272,7 @@ function SourceMarketSheetContent({
                   key={key}
                   accessibilityRole="tab"
                   accessibilityLabel={label}
-                  accessibilityState={{ selected }}
+                  aria-selected={selected}
                   hitSlop={resolveTouchHitSlop(34)}
                   onPress={() => setSection(key)}
                   style={({ pressed }) => [
@@ -1525,6 +1549,7 @@ function SourceMarketSheetContent({
 
   return (
     <SheetModal
+      entrance="fade"
       visible={visible}
       onClose={onClose}
       headerContent={integratedHeader}
@@ -1610,6 +1635,10 @@ function SourceMarketSheetContent({
                       reduceMotion={reduceMotion}
                     >
                       <Pressable
+                        {...(Platform.OS === 'web' ? { delayPressIn: 0 } : {})}
+                        onPressIn={onPrepareSource && !isAdult && !target?.categoryId
+                          ? () => startSourcePress(src.id) : undefined}
+                        onPressOut={onPrepareSource ? () => endSourcePress(src.id) : undefined}
                         onPress={selectSource}
                         disabled={current || Boolean(selectingSourceId)}
                         accessibilityRole="button"

@@ -48,7 +48,7 @@ export function ContentReport({ area: context, tint, expanded = false }: Props) 
   };
   return <View>
     {!expanded && <Pressable accessibilityRole="button" accessibilityLabel="反馈 AI 内容"
-      accessibilityState={{ expanded: open }} onPress={() => {
+      aria-expanded={open} onPress={() => {
         if (!open) useAppStore.getState().stopReviewPlayback();
         setFailed(false);
         setReason(undefined);
@@ -62,7 +62,7 @@ export function ContentReport({ area: context, tint, expanded = false }: Props) 
         <Text style={[s.header, { color: palette.ink }]}>在哪个功能里遇到了问题？</Text>
         <View style={s.chips}>
           {(Object.keys(feedbackAreas) as FeedbackArea[]).map(k => (
-            <Pressable key={k} accessibilityRole="radio" accessibilityState={{ checked: area === k }}
+            <Pressable key={k} accessibilityRole="radio" aria-checked={area === k}
               style={[
                 s.chip,
                 {
@@ -79,7 +79,7 @@ export function ContentReport({ area: context, tint, expanded = false }: Props) 
       <Text style={[s.header, { color: palette.ink }]}>{context ? feedbackAreas[context] + ' · ' : ''}有什么问题？</Text>
       <View style={s.chips}>
         {feedbackReasons.map(item => (
-          <Pressable key={item} accessibilityRole="radio" accessibilityState={{ checked: reason === item }}
+          <Pressable key={item} accessibilityRole="radio" aria-checked={reason === item}
             style={[
               s.chip,
               {

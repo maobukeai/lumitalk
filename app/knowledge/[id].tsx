@@ -1,4 +1,5 @@
 import { sectionExcerpt } from '../../src/domain/readingText';
+import { SwitchIndicator } from '../../src/components/SwitchIndicator';
 import { prepareSpokenReading } from '../../src/state/prepareSpokenReading';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -8,7 +9,6 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
@@ -687,7 +687,7 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
                 <Pressable
                   onPress={() => setRawSourceExpanded((prev) => !prev)}
                   accessibilityRole="button"
-                  accessibilityState={{ expanded: rawSourceExpanded }}
+                  aria-expanded={rawSourceExpanded}
                   style={styles.rawFoldHead}
                 >
                   <View style={styles.rawFoldCopy}>
@@ -880,15 +880,13 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
         ) : (
           <>
             <Pressable accessibilityRole="switch" accessibilityLabel="仅在本机使用"
-              accessibilityState={{checked:!!kb.localOnly,disabled:togglingLocalOnly}} style={styles.privSwitchRow}
+              aria-checked={!!kb.localOnly} style={styles.privSwitchRow}
               disabled={togglingLocalOnly} onPress={() => void handleToggleLocalOnly()}>
               <View style={styles.privSwitchCopy}>
                 <Text style={styles.privSwitchTitle}>仅在本机使用</Text>
                 <Text style={styles.privSwitchSub}>{kb.localOnly ? '本节不参与在线练习。' : '已允许在线使用本节。'}</Text>
               </View>
-              <View pointerEvents="none" importantForAccessibility="no-hide-descendants">
-                <Switch accessible={false} value={Boolean(kb.localOnly)} trackColor={{true:PINE_GREEN}}/>
-              </View>
+              <SwitchIndicator value={Boolean(kb.localOnly)} activeColor={PINE_GREEN} />
             </Pressable>
             <TextInput value={noteDraft} onChangeText={setNoteDraft} multiline maxLength={4000}
               textAlignVertical="top" placeholder="写下你的理解，或下次想试试的说法…"

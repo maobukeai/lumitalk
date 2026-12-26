@@ -6,7 +6,6 @@ import {
   Platform,
   Pressable,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
@@ -30,6 +29,7 @@ import { getAppPalette, resolveTouchHitSlop } from '../theme/tokens';
 import { LockIcon, MicIcon } from './Icons';
 import { SheetModal } from './ScreenShell';
 import { useAppTheme } from './useAppTheme';
+import { SwitchControl } from './SwitchIndicator';
 
 const openAITextTemplate = AI_PROVIDER_TEMPLATE_MAP.openai!;
 
@@ -321,7 +321,7 @@ export function OpenAISetupSheet({
                 : '可以单独在设置里更换文字服务。'}
             </Text>
           </View>
-          <Switch
+          <SwitchControl
             value={withText}
             disabled={busy}
             onValueChange={setWithText}

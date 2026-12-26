@@ -398,7 +398,7 @@ export function GroundingScopeSheetContent({
                   key={item.scope}
                   testID={`grounding-scope-tab-${item.scope}`}
                   accessibilityRole="tab"
-                  accessibilityState={{ selected: active }}
+                  aria-selected={active}
                   accessibilityLabel={`${item.label}，${item.desc}`}
                   onPress={() => onSelectScope(item.scope)}
                   style={[s.segmentedTab, WEB_NO_OUTLINE_STYLE]}
@@ -532,7 +532,7 @@ export function GroundingScopeSheetContent({
 
             <Text
               style={[s.bookSecondary, { color: palette.muted }]}
-              numberOfLines={1}
+              numberOfLines={2}
             >
               {bookMeta.secondaryLine}
             </Text>

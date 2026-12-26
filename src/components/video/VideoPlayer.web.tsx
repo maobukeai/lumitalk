@@ -5,10 +5,12 @@ import { colors, radius, resolveTouchHitSlop, spacing, typography } from '../../
 import { classifyVideoDimensions, HD_QUALITY_ERROR, selectBestHlsLevel, selectHdHlsLevels } from '../../infrastructure/video/videoResolution';
 import type { VideoFrameResolution, VideoPlayerProps } from './videoPlayerTypes';
 import { VideoLoadingOverlay } from './VideoLoadingOverlay';
+import { hasPlaybackHeadroom } from './playbackStandby';
 import {
   buildHlsTuningConfig,
   buildLocalStreamProxyUrl,
   canProxyStreamOnLocalWeb,
+  canUseHlsMediaSource,
   createPrefetchAwareHlsLoader,
   forgetProxyPreferredHost,
   getCachedHlsConstructor,
@@ -20,7 +22,9 @@ import {
   preloadHlsModule,
   rememberProxyPreferredHost,
   resolveVideoLoadingPresentation,
+  resolveWebPlaybackStart,
   resolveWebPrefetchUrl,
+  shouldLimitVideoPrefetch,
   shouldPreferProxyForUrl,
   shouldShowAmbientPoster,
   shouldSwitchSlowDirectToProxy,
@@ -41,7 +45,6 @@ type VideoElement = HTMLVideoElement & {
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 const PROGRESS_THROTTLE_MS = 3000;
 const SNAPSHOT_THROTTLE_MS = 1000;
-const INITIAL_SEEK_THRESHOLD_SEC = 3;
 const OUTRO_MIN_DURATION_SEC = 90;
 const OUTRO_COUNTDOWN_START_SEC = 3;
 
@@ -130,6 +133,7 @@ function WebPlaybackSession({
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [hasFirstFrame, setHasFirstFrame] = useState(false);
+  const [hasHeadroom, setHasHeadroom] = useState(false);
   const [buffering, setBuffering] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(initialMuted);
@@ -138,6 +142,7 @@ function WebPlaybackSession({
   const initialAudio = useRef({ muted, volume });
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [usingHlsJs, setUsingHlsJs] = useState(false);
+  const [preferNative, setPreferNative] = useState(false);
   const [localRate, setLocalRate] = useState<number>(() => normalizeRate(playbackRate));
   const [localAspectMode, setLocalAspectMode] = useState<'contain' | 'cover'>(
     () => aspectMode ?? 'contain',
@@ -322,25 +327,6 @@ function WebPlaybackSession({
     preconnectStreamOrigin(mediaUrl);
   }, [mediaUrl]);
 
-  // 当前集首帧就绪后 350ms，立刻用与当前集完全一致的 useProxy 策略预热下一集（不等到 60%），
-  // 兼顾不抢首帧带宽与用户快进/刷短剧随时切集秒播。
-  useEffect(() => {
-    if (status !== 'ready' || isLive || !hasNextEpisode || !nextEpisodeUrl || hasPrefetchedNextRef.current) {
-      return;
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      if (hasPrefetchedNextRef.current) return;
-      hasPrefetchedNextRef.current = true;
-      const nextForPrefetch = resolveWebPrefetchUrl(nextEpisodeUrl, useProxy);
-      prefetchNextEpisodeManifest(nextForPrefetch, { signal: controller.signal });
-    }, 350);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [status, isLive, hasNextEpisode, nextEpisodeUrl, useProxy]);
-
   const videoStyle = useMemo<CSSProperties>(
     () => ({
       position: 'relative',
@@ -361,6 +347,8 @@ function WebPlaybackSession({
 
     let cancelled = false;
     let hlsInstance: HlsType | null = null;
+    let hasSpareBuffer = false;
+    let refreshController: AbortController | undefined;
     let networkRecoveries = 0;
     let mediaRecoveries = 0;
     let failed = false;
@@ -421,6 +409,7 @@ function WebPlaybackSession({
     hasSeekedInitialRef.current = false;
     setStatus('loading');
     setHasFirstFrame(false);
+    setHasHeadroom(false);
     setBuffering(false);
     setPlaying(false);
     setErrorMessage(null);
@@ -456,6 +445,13 @@ function WebPlaybackSession({
       if (!cancelled && !qualityVerified) confirmHd(true);
     }, 25_000) : null;
 
+    const initialTarget = (duration?: number) => resolveWebPlaybackStart(
+      lastKnownTimeRef.current > 0 || lastKnownDurationRef.current > 0
+        ? lastKnownTimeRef.current : initialPositionRef.current,
+      skipIntroSecRef.current,
+      duration
+    );
+
     const applyInitialSeekAndRate = () => {
       if (cancelled) return;
       if (!isLiveRef.current) {
@@ -467,43 +463,17 @@ function WebPlaybackSession({
       }
       if (!hasSeekedInitialRef.current && !isLiveRef.current) {
         const duration = video.duration;
-        const resumePosition = lastKnownTimeRef.current > 0 || lastKnownDurationRef.current > 0
-          ? lastKnownTimeRef.current
-          : initialPositionRef.current;
-        const initPos =
-          typeof resumePosition === 'number' && Number.isFinite(resumePosition)
-            ? Math.max(0, resumePosition)
-            : 0;
-        const introSec =
-          typeof skipIntroSecRef.current === 'number' && Number.isFinite(skipIntroSecRef.current)
-            ? Math.max(0, skipIntroSecRef.current)
-            : 0;
-
         if (Number.isFinite(duration) && duration > 0) {
-          if (introSec > 0 && initPos < introSec && duration > 10) {
-            const target = Math.min(introSec, Math.max(0, duration - 5));
-            if (target > 1) {
-              try {
-                video.currentTime = target;
-                setIntroToastText(`已自动跳过片头 ${formatClock(target)}`);
-              } catch {
-                // ignore seek error on unseekable stream
-              }
+          const { seconds, skippedIntro } = initialTarget(duration);
+          if (seconds > 0) {
+            try {
+              if (Math.abs(video.currentTime - seconds) > 0.1) video.currentTime = seconds;
+              if (skippedIntro) setIntroToastText(`已自动跳过片头 ${formatClock(seconds)}`);
+            } catch {
+              // Some streams cannot seek until more metadata is available.
             }
-            hasSeekedInitialRef.current = true;
-          } else if (initPos > INITIAL_SEEK_THRESHOLD_SEC) {
-            const clamped = Math.min(initPos, Math.max(0, duration - 2));
-            if (clamped > INITIAL_SEEK_THRESHOLD_SEC) {
-              try {
-                video.currentTime = clamped;
-              } catch {
-                // ignore seek error on unseekable stream
-              }
-            }
-            hasSeekedInitialRef.current = true;
-          } else {
-            hasSeekedInitialRef.current = true;
           }
+          hasSeekedInitialRef.current = true;
         }
       }
       setStatus((prev) => (prev === 'error' ? prev : 'ready'));
@@ -587,8 +557,34 @@ function WebPlaybackSession({
       setPlaying(!video.paused);
     };
 
+    // 只计算播放点所在的连续区间。拖动之后，其他位置的缓存不能用于当前播放。
+    const checkBuffer = () => {
+      if (cancelled || isLive || (isHls && !hlsInstance)) return;
+      let canWarm = false;
+      if (firstFrameSeen && !failed && !video.seeking && !document.hidden && !shouldLimitVideoPrefetch()) {
+        const ranges = video.buffered;
+        const position = video.currentTime;
+        for (let i = 0; i < ranges.length; i++) {
+          if (ranges.start(i) > position) break;
+          const end = ranges.end(i);
+          if (end < position) continue;
+          canWarm = hasPlaybackHeadroom(position, end, video.duration, video.playbackRate, hasSpareBuffer);
+          break;
+        }
+      }
+      if (hasSpareBuffer === canWarm) return;
+      hasSpareBuffer = canWarm;
+      setHasHeadroom(canWarm);
+      if (!canWarm && refreshController) {
+        refreshController.abort();
+        refreshController = undefined;
+        hasPrefetchedNextRef.current = false;
+      }
+    };
+
     const handleWaiting = () => {
       if (cancelled || failed || video.paused) return;
+      checkBuffer();
       scheduleBufferingIndicator();
     };
 
@@ -609,24 +605,28 @@ function WebPlaybackSession({
         clearBufferingIndicator();
       }
       emitProgress(false);
+      checkBuffer();
 
       const duration = video.duration;
       const current = video.currentTime;
       const outroSec = skipOutroSecRef.current;
 
       if (
-        !isLiveRef.current &&
+        hasSpareBuffer &&
+        !video.paused &&
         !hasPrefetchedNextRef.current &&
         hasNextEpisodeRef.current &&
         nextEpisodeUrlRef.current &&
         Number.isFinite(duration) &&
-        duration > 30 &&
+        duration > 180 &&
         Number.isFinite(current) &&
+        (duration - current - outroSec) / Math.max(0.25, video.playbackRate) <= 90 &&
         current / duration >= NEXT_EPISODE_PREFETCH_RATIO
       ) {
         hasPrefetchedNextRef.current = true;
         const nextForPrefetch = resolveWebPrefetchUrl(nextEpisodeUrlRef.current, useProxy);
-        prefetchNextEpisodeManifest(nextForPrefetch);
+        refreshController = new AbortController();
+        void prefetchNextEpisodeManifest(nextForPrefetch, { signal: refreshController.signal });
       }
 
       if (
@@ -716,6 +716,9 @@ function WebPlaybackSession({
     video.addEventListener('canplay', handleCanPlay);
     video.addEventListener('resize', handleResize);
     video.addEventListener('timeupdate', handleTimeUpdate);
+    video.addEventListener('progress', checkBuffer);
+    video.addEventListener('seeking', checkBuffer);
+    document.addEventListener('visibilitychange', checkBuffer);
     video.addEventListener('play', handlePlay);
     video.addEventListener('playing', handlePlaying);
     video.addEventListener('waiting', handleWaiting);
@@ -743,10 +746,15 @@ function WebPlaybackSession({
           video.canPlayType('application/x-mpegURL'),
       );
 
-      if (supportsNativeHls) {
+      // 部分 Chromium/WebView2 也会返回 "maybe"，但原生 HLS 读不到预热的 JS 缓存。
+      const useNative = () => {
         setUsingHlsJs(false);
+        if (!useProxy) video.removeAttribute('crossorigin');
         video.src = activeUrl;
         video.load();
+      };
+      if (supportsNativeHls && (preferNative || isLive || !canUseHlsMediaSource())) {
+        useNative();
         return;
       }
 
@@ -754,27 +762,27 @@ function WebPlaybackSession({
         const Hls = getCachedHlsConstructor() ?? (await preloadHlsModule());
         if (cancelled) return;
         if (!Hls || !Hls.isSupported()) {
+          if (supportsNativeHls) return useNative();
           setUsingHlsJs(false);
           failPlayback('当前浏览器不支持 HLS 流媒体播放。');
           return;
         }
 
         setUsingHlsJs(true);
+        const seekOnStart = !isLive && initialTarget().seconds > 0;
         const hls = new Hls({
           ...buildHlsTuningConfig(Boolean(isLive)),
-          loader: createPrefetchAwareHlsLoader(Hls.DefaultConfig.loader, {
-            onMediaLoadProgress: ({ elapsedMs, loadedBytes, totalBytes }) => {
-              if (cancelled || failed || firstFrameSeen || useProxy || !canProxy || hasTriedSlowProxyRef.current) {
-                return;
-              }
-              if (loadedBytes > firstFragLoadedBytes) {
-                firstFragLoadedBytes = loadedBytes;
-              }
-              if (shouldSwitchSlowDirectToProxy({ elapsedMs, loadedBytes, totalBytes })) {
-                switchSlowDirectToProxy();
-              }
-            },
-          }),
+          ...(seekOnStart ? { autoStartLoad: false } : {}),
+        });
+        // 先让 hls.js 选出支持渐进加载的 FetchLoader。构造时传自定义 loader 会禁用 progressive。
+        if (!isLive) hls.config.loader = createPrefetchAwareHlsLoader(hls.config.loader, {
+          onMediaLoadProgress: ({ elapsedMs, loadedBytes, totalBytes }) => {
+            if (cancelled || failed || firstFrameSeen || useProxy || !canProxy || hasTriedSlowProxyRef.current) return;
+            firstFragLoadedBytes = Math.max(firstFragLoadedBytes, loadedBytes);
+            if (shouldSwitchSlowDirectToProxy({ elapsedMs, loadedBytes, totalBytes })) {
+              switchSlowDirectToProxy();
+            }
+          },
         });
         hlsInstance = hls;
 
@@ -803,17 +811,21 @@ function WebPlaybackSession({
             if (hd) {
               // Keep adaptive switching inside the HD variants while still starting at the best one.
               hd.remove.forEach((index) => hls.removeLevel(index));
-              hls.startLevel = hd.start;
-              hls.currentLevel = hd.start;
-              hls.loadLevel = hd.start;
+              hls.startLevel = shouldLimitVideoPrefetch() ? 0 : hd.start;
             }
-          } else {
+          } else if (!shouldLimitVideoPrefetch()) {
             // 不硬拦截低清/非标比例片源，但多码率流仍默认从最高清档位起播并保留平滑降级空间。
             const best = selectBestHlsLevel(hls.levels);
             if (best !== null) {
               hls.startLevel = best;
-              hls.loadLevel = best;
             }
+          }
+          if (seekOnStart) {
+            // 单码率片单在这里已知总时长。超长片头、过期进度都不能选到片尾以外的分片。
+            const details = hls.levels[0]?.details;
+            const { seconds } = initialTarget(details?.totalduration);
+            hls.config.startPosition = seconds || -1;
+            hls.startLoad(hls.config.startPosition);
           }
         });
 
@@ -822,6 +834,11 @@ function WebPlaybackSession({
 
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
             const httpStatus = data.response?.code;
+            if (supportsNativeHls && !canProxy && !firstFrameSeen && !httpStatus) {
+              // 无跨域响应头的源仍可能允许浏览器用原生媒体元素播放。
+              setPreferNative(true);
+              return;
+            }
             // 直连遇到跨域 / ORB / 防盗链 403 时立即切至本地开发代理并立刻记住该域名，
             // 避免空等多次 startLoad 重试浪费 5~8 秒，并让预热与下一集一步直达代理。
             if (
@@ -889,7 +906,8 @@ function WebPlaybackSession({
       } catch {
         if (!cancelled) {
           setUsingHlsJs(false);
-          failPlayback('播放器引擎初始化失败，请重试。');
+          if (supportsNativeHls) setPreferNative(true);
+          else failPlayback('播放器引擎初始化失败，请重试。');
         }
       }
     };
@@ -898,6 +916,7 @@ function WebPlaybackSession({
 
     return () => {
       cancelled = true;
+      refreshController?.abort();
       clearSlowDirectStallTimer();
       if (qualityTimeout !== null) clearTimeout(qualityTimeout);
       const finalDur =
@@ -918,6 +937,9 @@ function WebPlaybackSession({
       video.removeEventListener('canplay', handleCanPlay);
       video.removeEventListener('resize', handleResize);
       video.removeEventListener('timeupdate', handleTimeUpdate);
+      video.removeEventListener('progress', checkBuffer);
+      video.removeEventListener('seeking', checkBuffer);
+      document.removeEventListener('visibilitychange', checkBuffer);
       video.removeEventListener('play', handlePlay);
       if (bufferingTimer !== null) {
         clearTimeout(bufferingTimer);
@@ -953,7 +975,7 @@ function WebPlaybackSession({
         // ignore cleanup error
       }
     };
-  }, [activeUrl, isHls, isLive, attempt, useProxy, canProxy, emitProgress, enforceHd]);
+  }, [activeUrl, isHls, isLive, attempt, useProxy, canProxy, emitProgress, enforceHd, preferNative]);
 
   const enterFullscreen = useCallback(async () => {
     const stage = stageRef.current;
@@ -1032,6 +1054,7 @@ function WebPlaybackSession({
   useEffect(() => {
     onDisplayControlsChange?.({
       ready,
+      canPrefetch: hasFirstFrame && hasHeadroom && !buffering && (!isHls || usingHlsJs),
       playing: ready && playing,
       muted: muted || volume === 0,
       volume,
@@ -1048,7 +1071,7 @@ function WebPlaybackSession({
       viaProxy: useProxy,
     });
   }, [
-    ready, playing, muted, volume, togglePlayback, seekTo, toggleMute, setVolume, outroCountdownActive,
+    ready, hasFirstFrame, hasHeadroom, buffering, usingHlsJs, playing, muted, volume, togglePlayback, seekTo, toggleMute, setVolume, outroCountdownActive,
     isHls, resolution, useProxy, availableDisplayModes, pipActive, enterFullscreen, handleTogglePip, onDisplayControlsChange,
   ]);
 
@@ -1114,6 +1137,7 @@ function WebPlaybackSession({
     hasTriedSlowProxyRef.current = false;
     slowSwitchFromDirectRef.current = false;
     setUseProxy(false);
+    setPreferNative(false);
     setAttempt((count) => count + 1);
   }, []);
 

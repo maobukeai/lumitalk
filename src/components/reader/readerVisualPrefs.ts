@@ -67,8 +67,8 @@ export const WEREAD_THEMES: Record<
     surface: '#FFFFFF',
     surface2: '#F1F3F5',
     ink: '#22252A',
-    inkMuted: '#6F7580',
-    inkSubtle: '#9FA5AF',
+    inkMuted: '#636974',
+    inkSubtle: '#6B717B',
     divider: 'rgba(34, 37, 42, 0.085)',
     accent: '#195E47',
     accentSoft: 'rgba(25, 94, 71, 0.11)',
@@ -94,8 +94,8 @@ export const WEREAD_THEMES: Record<
     surface: '#FCF8F0',
     surface2: '#ECE3D3',
     ink: '#2F261D',
-    inkMuted: '#7B6F60',
-    inkSubtle: '#A59888',
+    inkMuted: '#6B5F50',
+    inkSubtle: '#736656',
     divider: 'rgba(47, 38, 29, 0.09)',
     accent: '#195E47',
     accentSoft: 'rgba(25, 94, 71, 0.11)',
@@ -121,8 +121,8 @@ export const WEREAD_THEMES: Record<
     surface: '#F4EBD8',
     surface2: '#E1D2B6',
     ink: '#382A1C',
-    inkMuted: '#76614A',
-    inkSubtle: '#9E886F',
+    inkMuted: '#6A553E',
+    inkSubtle: '#725C43',
     divider: 'rgba(56, 42, 28, 0.11)',
     accent: '#1D5E46',
     accentSoft: 'rgba(29, 94, 70, 0.12)',
@@ -148,8 +148,8 @@ export const WEREAD_THEMES: Record<
     surface: '#ECF5ED',
     surface2: '#D2E4D4',
     ink: '#1E3123',
-    inkMuted: '#546E5B',
-    inkSubtle: '#809986',
+    inkMuted: '#4A6451',
+    inkSubtle: '#526B58',
     divider: 'rgba(30, 49, 35, 0.09)',
     accent: '#195E47',
     accentSoft: 'rgba(25, 94, 71, 0.12)',
@@ -175,8 +175,8 @@ export const WEREAD_THEMES: Record<
     surface: '#FFF7F8',
     surface2: '#F1E2E5',
     ink: '#362228',
-    inkMuted: '#82646D',
-    inkSubtle: '#AC8F97',
+    inkMuted: '#785A63',
+    inkSubtle: '#7E6169',
     divider: 'rgba(54, 34, 40, 0.085)',
     accent: '#9E435B',
     accentSoft: 'rgba(158, 67, 91, 0.11)',
@@ -202,8 +202,8 @@ export const WEREAD_THEMES: Record<
     surface: '#F3F8FB',
     surface2: '#DAE6EE',
     ink: '#1E2D3A',
-    inkMuted: '#586E80',
-    inkSubtle: '#8499AA',
+    inkMuted: '#4E6476',
+    inkSubtle: '#566B7C',
     divider: 'rgba(30, 45, 58, 0.09)',
     accent: '#236387',
     accentSoft: 'rgba(35, 99, 135, 0.11)',
@@ -229,8 +229,8 @@ export const WEREAD_THEMES: Record<
     surface: '#F5F6F8',
     surface2: '#DFE2E8',
     ink: '#252A31',
-    inkMuted: '#68707B',
-    inkSubtle: '#979EA9',
+    inkMuted: '#58606B',
+    inkSubtle: '#5F6671',
     divider: 'rgba(37, 42, 49, 0.085)',
     accent: '#195E47',
     accentSoft: 'rgba(25, 94, 71, 0.11)',
@@ -256,8 +256,8 @@ export const WEREAD_THEMES: Record<
     surface: '#222427',
     surface2: '#2A2D31',
     ink: '#B4B6BA',
-    inkMuted: '#7C8087',
-    inkSubtle: '#585C63',
+    inkMuted: '#90949B',
+    inkSubtle: '#868A91',
     divider: 'rgba(255, 255, 255, 0.08)',
     accent: '#67C59B',
     accentSoft: 'rgba(103, 197, 155, 0.14)',
@@ -283,8 +283,8 @@ export const WEREAD_THEMES: Record<
     surface: '#1C2634',
     surface2: '#243142',
     ink: '#B4C3D4',
-    inkMuted: '#78899E',
-    inkSubtle: '#526275',
+    inkMuted: '#8495AA',
+    inkSubtle: '#7C8C9F',
     divider: 'rgba(180, 206, 236, 0.09)',
     accent: '#6CB8E6',
     accentSoft: 'rgba(108, 184, 230, 0.14)',
@@ -310,8 +310,8 @@ export const WEREAD_THEMES: Record<
     surface: '#141517',
     surface2: '#1D1F22',
     ink: '#9FA2A6',
-    inkMuted: '#6D7178',
-    inkSubtle: '#4B4E54',
+    inkMuted: '#83878E',
+    inkSubtle: '#7D8086',
     divider: 'rgba(255, 255, 255, 0.085)',
     accent: '#67C59B',
     accentSoft: 'rgba(103, 197, 155, 0.14)',
@@ -385,6 +385,17 @@ function shiftHex(hex: string, delta: number): string {
   return `#${toHex(rgb[0])}${toHex(rgb[1])}${toHex(rgb[2])}`;
 }
 
+// Keep small page numbers and navigation legible even on a custom mid-tone paper.
+function customPageInk(paperBg: string, targetRatio: number): string {
+  const useWhite = computeContrastRatio(paperBg, '#ffffff') > computeContrastRatio(paperBg, '#000000');
+  const end = useWhite ? '#ffffff' : '#000000';
+  for (let offset = 144; offset > 0; offset -= 4) {
+    const candidate = shiftHex(end, useWhite ? -offset : offset);
+    if (computeContrastRatio(paperBg, candidate) >= targetRatio) return candidate;
+  }
+  return end;
+}
+
 export function resolveWeReadTheme(
   key: WeReadPaperTheme,
   customColors?: CustomThemeColors
@@ -407,8 +418,8 @@ export function resolveWeReadTheme(
     surface: shiftHex(paperBg, isDark ? 8 : 6),
     surface2: shiftHex(paperBg, isDark ? 18 : -11),
     ink,
-    inkMuted: isDark ? 'rgba(218, 222, 228, 0.65)' : 'rgba(46, 38, 30, 0.62)',
-    inkSubtle: isDark ? 'rgba(218, 222, 228, 0.44)' : 'rgba(46, 38, 30, 0.42)',
+    inkMuted: customPageInk(paperBg, 5.4),
+    inkSubtle: customPageInk(paperBg, 4.85),
     divider: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(38, 32, 24, 0.09)',
     accent: isDark ? '#67C59B' : '#195E47',
     accentSoft: isDark ? 'rgba(103, 197, 155, 0.14)' : 'rgba(25, 94, 71, 0.11)',
@@ -552,6 +563,8 @@ export interface ReaderVisualPrefs {
 export interface NoteHighlightAppearance {
   color: HighlightColorKey;
   style: HighlightStyleKey;
+  /** Exact selection within a section, absent on notes created before range tracking. */
+  cfi?: string;
 }
 
 export const DEFAULT_READER_VISUAL_PREFS: ReaderVisualPrefs = {
@@ -754,7 +767,9 @@ export function loadNoteHighlightStyles(): Record<string, NoteHighlightAppearanc
       if (!v || typeof v !== 'object') continue;
       const obj = v as Record<string, unknown>;
       if (isHlColor(obj.color) && isHlStyle(obj.style)) {
-        out[k] = { color: obj.color, style: obj.style };
+        const cfi = typeof obj.cfi === 'string' && obj.cfi.length <= 1024 &&
+          obj.cfi.startsWith('epubcfi(') && obj.cfi.endsWith(')') ? obj.cfi : undefined;
+        out[k] = { color: obj.color, style: obj.style, ...(cfi ? { cfi } : {}) };
       }
     }
     return out;
@@ -768,7 +783,8 @@ export function saveNoteHighlightStyle(
   appearance: NoteHighlightAppearance
 ): Record<string, NoteHighlightAppearance> {
   const current = loadNoteHighlightStyles();
-  const next = { ...current, [noteId]: appearance };
+  // Recoloring a note from the bookshelf only supplies its new appearance.
+  const next = { ...current, [noteId]: { ...current[noteId], ...appearance } };
   const storage = getSafeWebStorage();
   if (storage) {
     try {

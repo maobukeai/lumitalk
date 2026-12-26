@@ -99,6 +99,8 @@ export interface ToggleMediaFavoriteInput {
 
 let favoritesMemory: string[] = [];
 let richFavoritesMemory = new Map<string, MediaFavoriteRecord>();
+// 播放器每次开剧都会查收藏。原始内容未变时复用已校验的数据，跨窗口改动仍可即时识别。
+let richFavoritesRaw: string | undefined;
 
 function getFavoritesStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
   try {
@@ -316,6 +318,7 @@ function readRichRecords(): MediaFavoriteRecord[] {
   if (storage) {
     try {
       const raw = storage.getItem(MEDIA_FAVORITES_STORAGE_KEY);
+      if (raw && raw === richFavoritesRaw) return Array.from(richFavoritesMemory.values());
       if (raw) {
         const parsed: unknown = JSON.parse(raw);
         if (Array.isArray(parsed)) {
@@ -325,10 +328,12 @@ function readRichRecords(): MediaFavoriteRecord[] {
               .filter((entry): entry is MediaFavoriteRecord => entry !== null)
           );
           richFavoritesMemory = new Map(clean.map((rec) => [rec.key, rec]));
+          richFavoritesRaw = raw;
           return clean;
         }
       } else {
         richFavoritesMemory.clear();
+        richFavoritesRaw = undefined;
         return [];
       }
     } catch {
@@ -340,11 +345,14 @@ function readRichRecords(): MediaFavoriteRecord[] {
 
 function persistRichRecords(records: MediaFavoriteRecord[]): void {
   const trimmed = sortAndTrimRich(records);
+  richFavoritesRaw = undefined;
   richFavoritesMemory = new Map(trimmed.map((rec) => [rec.key, rec]));
   const storage = getFavoritesStorage();
   if (storage) {
     try {
-      storage.setItem(MEDIA_FAVORITES_STORAGE_KEY, JSON.stringify(trimmed));
+      const raw = JSON.stringify(trimmed);
+      storage.setItem(MEDIA_FAVORITES_STORAGE_KEY, raw);
+      richFavoritesRaw = raw;
     } catch {
       // If quota exceeded due to large snapshots, retry persisting metadata-only entries.
       try {
@@ -501,6 +509,7 @@ export function clearDramaFavorites(): void {
   storage?.removeItem(MEDIA_FAVORITES_STORAGE_KEY);
   favoritesMemory = [];
   richFavoritesMemory.clear();
+  richFavoritesRaw = undefined;
 }
 
 export function clearMediaFavorites(): void {

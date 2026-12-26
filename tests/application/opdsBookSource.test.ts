@@ -189,6 +189,90 @@ describe('OPDS 1.2 / 2.0 第三方书源支持与安全隔离', () => {
     expect(second.coverUrl).toBeUndefined(); // 过滤掉 data: 占位图
   });
 
+  it('OPDS 嵌套导航只多读一个同源分组，首选分类成功后取消备用请求', async () => {
+    const requested: string[] = [];
+    const discarded = vi.fn();
+    const nav = (...links: string[]) => Response.json({
+      metadata: SAMPLE_OPDS_20_JSON.metadata,
+      navigation: links.map((href) => ({ href, title: '分类', type: 'application/opds+json' })),
+    });
+    const fetchImpl: BookSourceFetchLike = async (url, init) => {
+      const path = new URL(url).pathname;
+      requested.push(path);
+      if (path === '/opds') return nav('/top', '/top', '/extra', '/unused');
+      if (path === '/top') return nav('/first');
+      if (path === '/first') return Response.json(SAMPLE_OPDS_20_JSON);
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          discarded(path);
+          reject(new Error('abort'));
+        }, { once: true });
+      });
+    };
+    const { catalog } = await fetchCatalog({
+      catalogUrl: 'https://library.example/opds', authType: 'none', fetchImpl,
+    });
+    expect(catalog.books.map((book) => book.title)).toEqual(['高效演讲指南']);
+    expect(requested).toEqual(['/opds', '/top', '/extra', '/first']);
+    expect(discarded).toHaveBeenCalledExactlyOnceWith('/extra');
+  });
+
+  it('切源后终止同一层尚未完成的 OPDS 分组，不再发送预览或访问剩余分组', async () => {
+    const controller = new AbortController();
+    const started: string[] = [];
+    const stopped: string[] = [];
+    const onCatalogPreview = vi.fn();
+    const fetchImpl: BookSourceFetchLike = async (url, init) => {
+      if (url.endsWith('/opds')) return Response.json({
+        metadata: SAMPLE_OPDS_20_JSON.metadata,
+        navigation: ['/a', '/b', '/c'].map((href) => ({ href, title: '分类', type: 'application/opds+json' })),
+      });
+      const path = new URL(url).pathname;
+      started.push(path);
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          stopped.push(path);
+          reject(new Error('abort'));
+        }, { once: true });
+      });
+    };
+    const result = fetchCatalog({
+      catalogUrl: 'https://library.example/opds', authType: 'none', signal: controller.signal, fetchImpl, onCatalogPreview,
+    });
+    await vi.waitFor(() => expect(started).toEqual(['/a', '/b']));
+    controller.abort();
+    await expect(result).rejects.toThrow('取消');
+    expect(stopped).toEqual(['/a', '/b']);
+    expect(started).toHaveLength(2);
+    expect(onCatalogPreview).not.toHaveBeenCalled();
+  });
+
+  it('同一 OPDS 单书链接只请求一次，详情逆序抵达也按原书序展示', async () => {
+    const first = Promise.withResolvers<Response>();
+    const root = 'https://library.example/ebooks/search.opds';
+    const entry = SAMPLE_OPDS_12_STUB_FEED.match(/<entry>[\s\S]+?<\/entry>/)?.[0] ?? '';
+    const feed = SAMPLE_OPDS_12_STUB_FEED.replace(entry, entry + entry + entry.replaceAll('23962', '23963'));
+    const detail = (text: string) => new Response(text, { headers: { 'Content-Type': 'application/atom+xml' } });
+    const mock = vi.fn(async (url: string) => {
+      if (url.startsWith(root)) return detail(feed);
+      if (url.endsWith('23962.opds')) return first.promise;
+      return detail(SAMPLE_OPDS_12_BOOK_DETAIL.replaceAll('23962', '23963').replaceAll('西遊記', '第二本'));
+    });
+    const onCatalogPreview = vi.fn();
+    const result = fetchCatalog({ catalogUrl: root, authType: 'none', fetchImpl: mock, onCatalogPreview });
+    try {
+      await vi.waitFor(() => expect(onCatalogPreview).toHaveBeenCalledOnce());
+      expect(onCatalogPreview).toHaveBeenCalledWith(expect.objectContaining({
+        books: [expect.objectContaining({ title: '第二本' })],
+      }));
+    } finally {
+      first.resolve(detail(SAMPLE_OPDS_12_BOOK_DETAIL));
+    }
+    const { catalog } = await result;
+    expect(mock).toHaveBeenCalledTimes(3);
+    expect(catalog.books.map((book) => book.title)).toEqual(['西遊記', '第二本']);
+  });
+
   it('fetchCatalog 自动跟随同源单书 OPDS 存根并去重优选 EPUB3 图文版，同时拒绝跨源抓取', async () => {
     const requestedUrls: string[] = [];
     const fetchImpl: BookSourceFetchLike = vi.fn(async (url) => {

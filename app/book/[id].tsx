@@ -127,7 +127,6 @@ import {
   type ReadingNoteItem,
 } from '../../src/state/useAppStore';
 import { radius, resolveTouchHitSlop, typography } from '../../src/theme/tokens';
-import { useAppTheme } from '../../src/components/useAppTheme';
 
 interface FlatBookSection {
   card: KnowledgeItem;
@@ -690,15 +689,9 @@ export default function BookDetailScreen(): React.JSX.Element {
     }
   }, [initialized, loading, bootstrap]);
 
-  const { isDark: isAppObsidian } = useAppTheme();
   const safeInsets = useSafeAreaInsets();
   const [sepiaMode, setSepiaMode] = useState(false);
-  const paperTheme: ReaderPaperTheme =
-    readerNightMode || (isAppObsidian && !sepiaMode)
-      ? 'night'
-      : sepiaMode
-        ? 'sepia'
-        : 'day';
+  const paperTheme: ReaderPaperTheme = readerNightMode ? 'night' : sepiaMode ? 'sepia' : 'day';
   const palette =
     paperTheme === 'night'
       ? NIGHT_PALETTE
@@ -4511,7 +4504,7 @@ export default function BookDetailScreen(): React.JSX.Element {
                 <Pressable
                   onPress={() => setDistilledPanelExpanded((prev) => !prev)}
                   accessibilityRole="button"
-                  accessibilityState={{ expanded: distilledPanelExpanded }}
+                  aria-expanded={distilledPanelExpanded}
                   style={styles.collapsibleHeader}
                 >
                   <View style={styles.collapsibleHeaderCopy}>
@@ -4662,7 +4655,7 @@ export default function BookDetailScreen(): React.JSX.Element {
                       <Pressable
                         onPress={() => setNoteExpanded((prev) => !prev)}
                         accessibilityRole="button"
-                        accessibilityState={{ expanded: noteExpanded }}
+                        aria-expanded={noteExpanded}
                         style={styles.noteInlineHeader}
                       >
                         <View style={styles.collapsibleHeaderCopy}>
@@ -5707,7 +5700,7 @@ export default function BookDetailScreen(): React.JSX.Element {
                 hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
                 accessibilityLabel="排版与纸色切换"
-                accessibilityState={{ expanded: typographyOpen }}
+                aria-expanded={typographyOpen}
                 style={({ pressed }) => [
                   styles.dockToolBtn,
                   typographyOpen && { backgroundColor: palette.accentSoft },

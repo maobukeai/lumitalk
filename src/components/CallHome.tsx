@@ -8,10 +8,10 @@ import {
   PanResponder,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
-  type LayoutChangeEvent,
   type ViewStyle,
 } from 'react-native';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
@@ -20,7 +20,9 @@ import { BookIcon, KeyboardIcon, LockIcon, PhoneOffIcon, ShuffleIcon, SparkIcon 
 import { VoiceOrb } from './VoiceOrb';
 import { useReduceMotion, useResponsiveLayout } from './ScreenShell';
 import { useAppTheme } from './useAppTheme';
+import { useIndicatorTrack, useSlidingIndicator } from './useSlidingIndicator';
 import { resolveTouchHitSlop } from '../theme/tokens';
+import { callHomeLayout } from '../theme/viewport';
 
 export const VOICE_SCOPE_SEGMENTS: readonly {
   readonly scope: VoiceBookScope;
@@ -63,43 +65,13 @@ export function ScopeSegmentedBar({
 }: ScopeSegmentedBarProps): React.JSX.Element {
   const { palette, isDark } = useAppTheme();
   const reduceMotion = useReduceMotion();
-  const [trackWidth, setTrackWidth] = React.useState(0);
+  const { slotWidth, trackProps } = useIndicatorTrack(VOICE_SCOPE_SEGMENTS.length);
   const activeIndex = Math.max(
     0,
     VOICE_SCOPE_SEGMENTS.findIndex((item) => item.scope === value)
   );
   const activeMeta = VOICE_SCOPE_SEGMENTS[activeIndex] ?? VOICE_SCOPE_SEGMENTS[0]!;
-  const slotWidth = trackWidth > 0 ? trackWidth / VOICE_SCOPE_SEGMENTS.length : 0;
-  const thumbX = React.useRef(new Animated.Value(0)).current;
-  const hasMeasuredRef = React.useRef(false);
-  const useNativeDriver = Platform.OS !== 'web';
-
-  React.useEffect(() => {
-    if (slotWidth <= 0) return;
-    const target = activeIndex * slotWidth;
-    thumbX.stopAnimation();
-    if (!hasMeasuredRef.current || reduceMotion) {
-      hasMeasuredRef.current = true;
-      thumbX.setValue(target);
-      return;
-    }
-    const anim = Animated.spring(thumbX, {
-      toValue: target,
-      damping: 20,
-      stiffness: 260,
-      mass: 0.78,
-      useNativeDriver,
-    });
-    anim.start();
-    return () => anim.stop();
-  }, [activeIndex, slotWidth, thumbX, reduceMotion, useNativeDriver]);
-
-  const handleTrackLayout = (e: LayoutChangeEvent) => {
-    const nextWidth = e.nativeEvent.layout.width;
-    if (nextWidth > 0 && Math.abs(nextWidth - trackWidth) > 0.5) {
-      setTrackWidth(nextWidth);
-    }
-  };
+  const thumbX = useSlidingIndicator(activeIndex, slotWidth, reduceMotion);
 
   return (
     <View style={s.scopeWrap}>
@@ -121,7 +93,7 @@ export function ScopeSegmentedBar({
         accessibilityRole="radiogroup"
         accessibilityLabel="依据范围"
       >
-        <View style={s.scopeInner} onLayout={handleTrackLayout}>
+        <View style={s.scopeInner} {...trackProps}>
           {slotWidth > 0 ? (
             <Animated.View
               pointerEvents="none"
@@ -146,10 +118,11 @@ export function ScopeSegmentedBar({
                 onPress={() => onChange(item.scope)}
                 hitSlop={resolveTouchHitSlop(34)}
                 accessibilityRole="radio"
-                accessibilityState={{ selected, checked: selected, disabled }}
+                aria-checked={selected}
                 accessibilityLabel={item.fullLabel}
                 style={({ pressed }) => [
                   s.scopeBtn,
+                  slotWidth > 0 && slotWidth < 80 && { paddingHorizontal: 2 },
                   selected &&
                     slotWidth <= 0 && {
                       backgroundColor: isDark ? 'rgba(62, 207, 158, 0.16)' : '#FFFFFF',
@@ -159,6 +132,7 @@ export function ScopeSegmentedBar({
               >
                 <Text
                   numberOfLines={1}
+                  adjustsFontSizeToFit
                   style={[
                     s.scopeBtnText,
                     { color: palette.muted },
@@ -203,9 +177,14 @@ export function PhoneGlyph({ size = 22, color = '#FFFFFF' }) {
   );
 }
 
+const shortExerciseLabels: Record<SpokenExercise, string> = {
+  scene: '情景', recall: '问答', retell: '复述', recite: '朗读',
+};
+
 interface Props {
   orbStyle: VoiceOrbStyle;
   book: React.ReactNode;
+  hasBook: boolean;
   notices: React.ReactNode;
   scenarioRole: string;
   exercise: SpokenExercise;
@@ -243,6 +222,10 @@ export type DockProps = Pick<Props, 'busy' | 'privateSection' | 'connected' | 'r
 export function CallDock(p: DockProps) {
   const { palette, isDark } = useAppTheme();
   const { width, height } = useResponsiveLayout();
+  const { compactDock, landscape } = callHomeLayout(width, height);
+  const tight = landscape && width < 568;
+  const reduced = useReduceMotion();
+  const pressedStyle = reduced ? { opacity: 0.78 } : s.pressed;
   const label = p.busy ? '取消呼叫' : p.privateSection ? '设置本节权限' :
     !p.connected ? '连接语音 AI' : p.retry ? '重新拨打' : '开始语音对话';
   const hint = p.busy ? '正在连接，接通后会开启麦克风' :
@@ -285,21 +268,21 @@ export function CallDock(p: DockProps) {
   const webCardLiftProps = Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as object) : {};
 
   return (
-    <View style={s.dock}>
+    <View style={[s.dock, compactDock && { gap: 2 }]}>
       {height >= 690 && <Text style={[s.guide, { color: palette.muted }]} numberOfLines={2}>{hint}</Text>}
       <ScopeSegmentedBar
         value={p.bookScope}
         onChange={p.onSelectScope}
         disabled={p.busy}
       />
-      <View style={s.controls}>
+      <View style={[s.controls, compactDock && { gap: 6 }]}>
         <Pressable
           {...webCardLiftProps}
           onPress={p.onBookScope}
           disabled={p.busy}
           accessibilityRole="button"
           accessibilityLabel={`查看原文与依据，当前范围：${p.scope}`}
-          style={({ pressed }) => [s.tool, toolGlassStyle, pressed && s.pressed]}
+          style={({ pressed }) => [s.tool, compactDock && s.toolCompact, toolGlassStyle, pressed && pressedStyle]}
         >
           <BookIcon size={19} color={palette.pine} strokeWidth={1.95} />
           <Text style={[s.toolText, { color: palette.pine }]} numberOfLines={1}>原文</Text>
@@ -310,16 +293,23 @@ export function CallDock(p: DockProps) {
           accessibilityLabel={label}
           accessibilityHint={p.connected ? '通话接通后直接说话，可以随时打断或静音' : undefined}
           onPress={p.busy ? p.onCancel : p.onDial}
-          style={({ pressed }) => [s.dial, dialGlassStyle, pressed && s.pressed]}
+          style={({ pressed }) => [s.dial, compactDock && s.dialCompact, dialGlassStyle, pressed && pressedStyle]}
         >
-          {p.busy ? (
+          {tight ? null : p.busy ? (
             <PhoneOffIcon size={19} color={dialFg} />
           ) : p.privateSection ? (
             <LockIcon size={18} color={dialFg} />
           ) : (
             <PhoneGlyph size={21} color={dialFg} />
           )}
-          <Text style={[s.dialText, { color: dialFg }, width < 350 && { fontSize: 15 }]}>{label}</Text>
+          <Text
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.8}
+            style={[s.dialText, { color: dialFg }, compactDock && { fontSize: tight ? 14 : 15 }]}
+          >
+            {label}
+          </Text>
         </Pressable>
         <Pressable
           {...webCardLiftProps}
@@ -327,7 +317,7 @@ export function CallDock(p: DockProps) {
           onPress={p.onKeyboard}
           accessibilityLabel="切换到打字练习"
           accessibilityRole="button"
-          style={({ pressed }) => [s.tool, toolGlassStyle, pressed && s.pressed]}
+          style={({ pressed }) => [s.tool, compactDock && s.toolCompact, toolGlassStyle, pressed && pressedStyle]}
         >
           <KeyboardIcon size={20} color={palette.pine} />
           <Text style={[s.toolText, { color: palette.pine }]}>打字</Text>
@@ -339,7 +329,8 @@ export function CallDock(p: DockProps) {
 
 export function CallHome(p: Props) {
   const { palette, isDark } = useAppTheme();
-  const { width, height, isWide } = useResponsiveLayout();
+  const { width, height } = useResponsiveLayout();
+  const { columns, landscape, gap, columnDiameter } = callHomeLayout(width, height);
   const sysReduceMotion = useReduceMotion();
   const reduceMotion = p.reduceMotion || sysReduceMotion;
   const tiny = height < 715 || width < 350;
@@ -357,21 +348,17 @@ export function CallHome(p: Props) {
   }, [p.exercise, rawQuote]);
   const isLongQuoteNarrow = width <= 375 && (displayQuote.length > 26 || p.exercise === 'recite');
   const condensed = height < 800 || p.compact || isLongQuoteNarrow;
-  // Reserve the prompt and dial controls first. Visible sphere + ring + shadow
-  // span ~1.04x diameter while the outer canvas glow (1.32x) safely overflows
-  // with overflow:'visible', preventing the orb from shrinking tiny on 360x791dp.
+  // Use the actual remaining height after status bars, notices and the dial dock.
   const orbCanvasHeightRatio = 1.32;
-  const orbFitRatio = 1.04;
-  const [space, setSpace] = React.useState(0);
+  const [space, setSpace] = React.useState<number | null>(null);
   const desired = Math.floor(
     Math.min(
       width * 0.44,
       tiny ? 114 : height < 810 ? 138 : condensed ? 152 : height > 890 ? 193 : 178
     )
   );
-  const size = isWide
-    ? 212
-    : Math.min(desired, space > 0 ? Math.max(56, Math.floor((space - 4) / orbFitRatio)) : desired);
+  const targetSize = columns ? columnDiameter : desired;
+  const size = space === null ? targetSize : Math.min(targetSize, Math.max(0, Math.floor((space - 4) / 1.09)));
   const state = p.busy ? 'connecting' : 'idle';
   const hasAiSceneAction = p.exercise === 'scene' && Boolean(p.onGenerateScenarios);
 
@@ -381,37 +368,28 @@ export function CallHome(p: Props) {
     0,
     spokenExercises.findIndex((item) => item.id === p.exercise)
   );
-  const [practiceTrackWidth, setPracticeTrackWidth] = React.useState(0);
-  const [webTabRects, setWebTabRects] = React.useState<
-    Partial<Record<SpokenExercise, { x: number; width: number }>>
-  >({});
-  const tabNodeRefs = React.useRef<Partial<Record<SpokenExercise, unknown>>>({});
+  const { slotWidth, trackProps } = useIndicatorTrack(spokenExercises.length);
   const swipeStageNodeRef = React.useRef<unknown>(null);
-  const [indicatorReadyAnimate, setIndicatorReadyAnimate] = React.useState(false);
-  const [liveIndicatorOffsetX, setLiveIndicatorOffsetX] = React.useState(0);
-  const [isDraggingExercise, setIsDraggingExercise] = React.useState(false);
-  const indicatorInitializedRef = React.useRef(false);
   const suppressClickUntilRef = React.useRef(0);
-  const exerciseIndicatorX = React.useRef(new Animated.Value(0)).current;
+  const markerBaseX = useSlidingIndicator(activeExerciseIndex, slotWidth, reduceMotion);
+  const markerDragX = React.useRef(new Animated.Value(0)).current;
+  const markerX = React.useMemo(
+    () => Animated.add(markerBaseX, markerDragX),
+    [markerBaseX, markerDragX]
+  );
   const promptSlideX = React.useRef(new Animated.Value(0)).current;
   const promptSlideOpacity = React.useRef(new Animated.Value(1)).current;
   const prevExerciseIndexRef = React.useRef(activeExerciseIndex);
-  const exerciseStateRef = React.useRef({
+  const exerciseState = {
     activeIndex: activeExerciseIndex,
     busy: p.busy,
     onExercise: p.onExercise,
     reduceMotion,
     stageWidth: Math.max(260, width),
-    slotWidth: practiceTrackWidth > 0 ? practiceTrackWidth / spokenExercises.length : 84,
-  });
-  exerciseStateRef.current = {
-    activeIndex: activeExerciseIndex,
-    busy: p.busy,
-    onExercise: p.onExercise,
-    reduceMotion,
-    stageWidth: Math.max(260, width),
-    slotWidth: practiceTrackWidth > 0 ? practiceTrackWidth / spokenExercises.length : 84,
+    slotWidth,
   };
+  const exerciseStateRef = React.useRef(exerciseState);
+  exerciseStateRef.current = exerciseState;
 
   const computeDampedSwipeOffset = React.useCallback((rawDx: number, activeIdx: number) => {
     const atLeftEdge = activeIdx === 0 && rawDx > 0;
@@ -427,29 +405,30 @@ export function CallHome(p: Props) {
       const { activeIndex, reduceMotion: reduced, stageWidth, slotWidth } = exerciseStateRef.current;
       const dampedDx = computeDampedSwipeOffset(rawDx, activeIndex);
       if (!reduced) {
-        promptSlideX.stopAnimation();
-        promptSlideOpacity.stopAnimation();
         promptSlideX.setValue(dampedDx);
         promptSlideOpacity.setValue(Math.max(0.62, 1 - Math.abs(dampedDx) / 260));
-        const indicatorShift = (-dampedDx / Math.max(240, stageWidth)) * slotWidth;
-        if (Platform.OS === 'web') {
-          setIsDraggingExercise(true);
-          setLiveIndicatorOffsetX(indicatorShift);
-        }
+        markerDragX.setValue((-dampedDx / stageWidth) * slotWidth);
       }
     },
-    [computeDampedSwipeOffset, promptSlideX, promptSlideOpacity]
+    [computeDampedSwipeOffset, markerDragX, promptSlideX, promptSlideOpacity]
   );
 
   const settleSwipeGesture = React.useCallback(
     (rawDx: number, velocityX: number, didDrag: boolean) => {
       const { activeIndex, busy, onExercise, reduceMotion: reduced } = exerciseStateRef.current;
-      if (Platform.OS === 'web') {
-        setIsDraggingExercise(false);
-        setLiveIndicatorOffsetX(0);
-      }
-      if (didDrag) {
-        suppressClickUntilRef.current = Date.now() + 360;
+      if (!didDrag) return;
+      suppressClickUntilRef.current = Date.now() + 360;
+      if (reduced) {
+        markerDragX.setValue(0);
+      } else {
+        Animated.spring(markerDragX, {
+          toValue: 0,
+          damping: 25,
+          stiffness: 320,
+          mass: 0.78,
+          isInteraction: false,
+          useNativeDriver: Platform.OS !== 'web',
+        }).start();
       }
 
       const goNext =
@@ -470,31 +449,29 @@ export function CallHome(p: Props) {
         return;
       }
 
-      if (didDrag) {
-        if (reduced) {
-          promptSlideX.setValue(0);
-          promptSlideOpacity.setValue(1);
-          return;
-        }
-        const useNative = Platform.OS !== 'web';
-        Animated.parallel([
-          Animated.spring(promptSlideX, {
-            toValue: 0,
-            damping: 22,
-            stiffness: 300,
-            mass: 0.72,
-            useNativeDriver: useNative,
-          }),
-          Animated.timing(promptSlideOpacity, {
-            toValue: 1,
-            duration: 180,
-            easing: Easing.out(Easing.cubic),
-            useNativeDriver: useNative,
-          }),
-        ]).start();
+      if (reduced) {
+        promptSlideX.setValue(0);
+        promptSlideOpacity.setValue(1);
+        return;
       }
+      const useNative = Platform.OS !== 'web';
+      Animated.parallel([
+        Animated.spring(promptSlideX, {
+          toValue: 0,
+          damping: 22,
+          stiffness: 300,
+          mass: 0.72,
+          useNativeDriver: useNative,
+        }),
+        Animated.timing(promptSlideOpacity, {
+          toValue: 1,
+          duration: 180,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: useNative,
+        }),
+      ]).start();
     },
-    [promptSlideX, promptSlideOpacity]
+    [markerDragX, promptSlideX, promptSlideOpacity]
   );
 
   // Web 端（含真机手机浏览器）直接挂载原生 touchstart/touchmove/touchend + mouse 监听：
@@ -560,7 +537,10 @@ export function CallHome(p: Props) {
     };
 
     const onTouchStart = (e: TouchEvent) => {
-      if (e.touches.length !== 1) return;
+      if (e.touches.length !== 1) {
+        finish(true);
+        return;
+      }
       const t = e.touches[0]!;
       begin(t.clientX, t.clientY, true);
     };
@@ -594,6 +574,7 @@ export function CallHome(p: Props) {
       if (!active || isTouchSource) return;
       finish(false);
     };
+    const cancelSwipe = () => finish(true);
     const onClickCapture = (e: MouseEvent) => {
       if (Date.now() < suppressClickUntilRef.current) {
         e.stopPropagation();
@@ -608,6 +589,7 @@ export function CallHome(p: Props) {
     node.addEventListener('mousedown', onMouseDown);
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('blur', cancelSwipe);
     node.addEventListener('click', onClickCapture, true);
 
     return () => {
@@ -618,96 +600,22 @@ export function CallHome(p: Props) {
       node.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('blur', cancelSwipe);
       node.removeEventListener('click', onClickCapture, true);
     };
-  }, [isWide, applyLiveSwipeMove, settleSwipeGesture]);
-
-  const measureWebExerciseTabs = React.useCallback(() => {
-    if (Platform.OS !== 'web') return;
-    const next: Partial<Record<SpokenExercise, { x: number; width: number }>> = {};
-    let changed = false;
-    for (const item of spokenExercises) {
-      const node = tabNodeRefs.current[item.id] as
-        | { offsetLeft?: number; offsetWidth?: number }
-        | null
-        | undefined;
-      if (
-        node &&
-        typeof node.offsetLeft === 'number' &&
-        typeof node.offsetWidth === 'number' &&
-        node.offsetWidth > 0
-      ) {
-        next[item.id] = { x: node.offsetLeft, width: node.offsetWidth };
-      }
-    }
-    if (Object.keys(next).length === 0) return;
-    setWebTabRects((prev) => {
-      for (const item of spokenExercises) {
-        const a = prev[item.id];
-        const b = next[item.id];
-        if (!a || !b || Math.abs(a.x - b.x) >= 0.5 || Math.abs(a.width - b.width) >= 0.5) {
-          changed = true;
-          break;
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, []);
-
-  React.useEffect(() => {
-    if (Platform.OS !== 'web') return undefined;
-    measureWebExerciseTabs();
-    const raf = requestAnimationFrame(measureWebExerciseTabs);
-    return () => cancelAnimationFrame(raf);
-  }, [width, isWide, tiny, measureWebExerciseTabs]);
-
-  const activeIndicatorX = React.useMemo(() => {
-    const webRect = Platform.OS === 'web' ? webTabRects[p.exercise] : undefined;
-    if (webRect && webRect.width > 0) {
-      return webRect.x + Math.max(0, (webRect.width - EXERCISE_MARKER_WIDTH) / 2);
-    }
-    if (practiceTrackWidth <= 0) return null;
-    const slotW = practiceTrackWidth / spokenExercises.length;
-    return activeExerciseIndex * slotW + Math.max(0, (slotW - EXERCISE_MARKER_WIDTH) / 2);
-  }, [p.exercise, webTabRects, practiceTrackWidth, activeExerciseIndex]);
-
-  React.useEffect(() => {
-    if (activeIndicatorX === null) return undefined;
-    if (!indicatorInitializedRef.current) {
-      indicatorInitializedRef.current = true;
-      exerciseIndicatorX.setValue(activeIndicatorX);
-      if (Platform.OS === 'web') {
-        const raf = requestAnimationFrame(() => setIndicatorReadyAnimate(true));
-        return () => cancelAnimationFrame(raf);
-      }
-      return undefined;
-    }
-    if (Platform.OS === 'web') return undefined;
-    if (reduceMotion) {
-      exerciseIndicatorX.setValue(activeIndicatorX);
-      return undefined;
-    }
-    const anim = Animated.spring(exerciseIndicatorX, {
-      toValue: activeIndicatorX,
-      damping: 18,
-      stiffness: 260,
-      mass: 0.72,
-      useNativeDriver: true,
-    });
-    anim.start();
-    return () => anim.stop();
-  }, [activeIndicatorX, reduceMotion, exerciseIndicatorX]);
+  }, [columns, applyLiveSwipeMove, settleSwipeGesture]);
 
   // 切换模式时，话题区顺着切换方向弹性滑入
   React.useEffect(() => {
     const prevIdx = prevExerciseIndexRef.current;
-    if (prevIdx === activeExerciseIndex) return undefined;
     prevExerciseIndexRef.current = activeExerciseIndex;
     if (reduceMotion) {
+      markerDragX.setValue(0);
       promptSlideX.setValue(0);
       promptSlideOpacity.setValue(1);
       return undefined;
     }
+    if (prevIdx === activeExerciseIndex) return undefined;
     const direction = activeExerciseIndex > prevIdx ? 1 : -1;
     const useNative = Platform.OS !== 'web';
     promptSlideX.stopAnimation();
@@ -731,7 +639,7 @@ export function CallHome(p: Props) {
     ]);
     anim.start();
     return () => anim.stop();
-  }, [activeExerciseIndex, reduceMotion, promptSlideX, promptSlideOpacity]);
+  }, [activeExerciseIndex, reduceMotion, markerDragX, promptSlideX, promptSlideOpacity]);
 
   // 原生 Android / iOS 全屏跟手左右滑动切换相邻模式（Web 端由上方原生 DOM 触控监听器接管）
   const exerciseSwipeResponder = React.useMemo(
@@ -761,21 +669,14 @@ export function CallHome(p: Props) {
     <View
       testID="callhome-exercise-tabs"
       accessibilityRole="tablist"
-      onLayout={(e: LayoutChangeEvent) => {
-        const w = e.nativeEvent.layout.width;
-        if (w > 0) setPracticeTrackWidth((prev) => (Math.abs(prev - w) < 0.5 ? prev : w));
-        measureWebExerciseTabs();
-      }}
-      style={[s.practice, condensed && { paddingBottom: 5 }, isWide && { alignSelf: 'flex-start' }]}
+      {...trackProps}
+      style={[s.practice, condensed && { paddingBottom: 5 }, columns && { alignSelf: 'flex-start' }]}
     >
       {spokenExercises.map(item => {
         const selected = item.id === p.exercise;
         return (
           <Pressable
             key={item.id}
-            ref={(node) => {
-              tabNodeRefs.current[item.id] = node;
-            }}
             testID={`callhome-exercise-tab-${item.id}`}
             onPress={() => {
               if (Date.now() < suppressClickUntilRef.current) return;
@@ -783,11 +684,11 @@ export function CallHome(p: Props) {
             }}
             disabled={p.busy}
             accessibilityRole="tab"
-            accessibilityState={{ selected, disabled: p.busy }}
+            aria-selected={selected}
             accessibilityLabel={item.label}
             style={({ pressed }) => [
               s.tab,
-              condensed && { minHeight: 36, paddingTop: 4, paddingBottom: 3 },
+              condensed && { minHeight: 40, paddingTop: 4, paddingBottom: 3 },
               Platform.OS === 'web'
                 ? ({ outlineStyle: 'none', cursor: p.busy ? 'default' : 'pointer' } as unknown as ViewStyle)
                 : null,
@@ -797,58 +698,38 @@ export function CallHome(p: Props) {
             <Text
               numberOfLines={1}
               adjustsFontSizeToFit
+              maxFontSizeMultiplier={1.15}
               style={[
                 s.tabLabel,
                 { color: palette.muted },
-                tiny && { fontSize: 13 },
+                tiny && { fontSize: landscape && width < 520 ? 12 : 13 },
                 selected && { fontWeight: '700', color: palette.ink },
                 Platform.OS === 'web' && !reduceMotion
                   ? ({ transition: 'color 200ms ease, transform 220ms cubic-bezier(0.22, 1.24, 0.36, 1)' } as unknown as ViewStyle)
                   : null,
               ]}
             >
-              {item.label}
+              {slotWidth > 0 && slotWidth < 58 ? shortExerciseLabels[item.id] : item.label}
             </Text>
           </Pressable>
         );
       })}
 
-      {activeIndicatorX !== null ? (
-        Platform.OS === 'web' ? (
-          <View
-            pointerEvents="none"
-            testID="callhome-exercise-indicator"
-            style={[
-              s.slidingMarker,
-              {
-                width: EXERCISE_MARKER_WIDTH,
-                backgroundColor: palette.warm,
-                transform: [{ translateX: activeIndicatorX + liveIndicatorOffsetX }],
-                boxShadow: `0 2px 10px ${warmGlow}`,
-              } as unknown as ViewStyle,
-              indicatorReadyAnimate && !reduceMotion && !isDraggingExercise
-                ? ({
-                    transition:
-                      'transform 320ms cubic-bezier(0.22, 1.26, 0.36, 1), background-color 200ms ease',
-                    willChange: 'transform',
-                  } as unknown as ViewStyle)
-                : null,
-            ]}
-          />
-        ) : (
-          <Animated.View
-            pointerEvents="none"
-            testID="callhome-exercise-indicator"
-            style={[
-              s.slidingMarker,
-              {
-                width: EXERCISE_MARKER_WIDTH,
-                backgroundColor: palette.warm,
-                transform: [{ translateX: exerciseIndicatorX }],
-              },
-            ]}
-          />
-        )
+      {slotWidth > 0 ? (
+        <Animated.View
+          pointerEvents="none"
+          testID="callhome-exercise-indicator"
+          style={[
+            s.slidingMarker,
+            {
+              left: (slotWidth - EXERCISE_MARKER_WIDTH) / 2,
+              width: EXERCISE_MARKER_WIDTH,
+              backgroundColor: palette.warm,
+              transform: [{ translateX: markerX }],
+            },
+            Platform.OS === 'web' && { boxShadow: `0 2px 10px ${warmGlow}` },
+          ]}
+        />
       ) : null}
     </View>
   );
@@ -859,7 +740,8 @@ export function CallHome(p: Props) {
         s.prompt,
         condensed && !tiny && { paddingTop: 2, gap: 5 },
         tiny && { paddingTop: 0, gap: 4 },
-        isWide && s.widePrompt,
+        columns && s.widePrompt,
+        landscape && { paddingTop: 0, gap: 4 },
         {
           opacity: Animated.multiply(p.fade, promptSlideOpacity),
           transform: [
@@ -873,14 +755,14 @@ export function CallHome(p: Props) {
       <View
         style={[
           s.roleRow,
-          hasAiSceneAction && !isWide && s.roleRowStacked,
-          isWide && { justifyContent: 'flex-start' },
+          hasAiSceneAction && (!columns || width < 840) && s.roleRowStacked,
+          columns && { justifyContent: 'flex-start' },
         ]}
       >
         <View
           style={[
             s.roleMetaGroup,
-            isWide && { justifyContent: 'flex-start' },
+            columns && { justifyContent: 'flex-start' },
           ]}
         >
           <Text style={[s.role, { color: palette.pine }]} numberOfLines={1}>
@@ -904,7 +786,7 @@ export function CallHome(p: Props) {
           <View
             style={[
               s.scenarioActionsGroup,
-              isWide && { justifyContent: 'flex-start' },
+              columns && { justifyContent: 'flex-start' },
             ]}
           >
             <Pressable
@@ -987,18 +869,27 @@ export function CallHome(p: Props) {
           condensed && { fontSize: 19, lineHeight: 28 },
           isLongQuoteNarrow && { fontSize: 18, lineHeight: 26, letterSpacing: 0.15 },
           tiny && { fontSize: 17, lineHeight: 24 },
-          isWide && s.wideQuote,
+          columns && s.wideQuote,
+          columns && width < 960 && { fontSize: 26, lineHeight: 38 },
+          landscape && { fontSize: width < 720 ? 17 : 20, lineHeight: width < 720 ? 24 : 28 },
         ]}
-        numberOfLines={isWide ? 5 : 3}
+        numberOfLines={p.exercise === 'scene' ? undefined : columns && !landscape ? 5 : 3}
       >
         {p.exercise === 'scene' ? `“${displayQuote}”` : displayQuote}
       </Text>
     </Animated.View>
   );
   const sphere = (
-    <View style={[s.center, { minHeight: isWide ? 350 : tiny ? 82 : 124 }]}
-      onLayout={isWide ? undefined : e => setSpace(Math.floor(e.nativeEvent.layout.height))}>
-      <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, s.orb]}>
+    <View
+      style={[
+        s.center,
+        columns
+          ? { height: Math.ceil(columnDiameter * (landscape ? 1.14 : 1.4)), flexShrink: 1 }
+          : { flexGrow: 1, minHeight: height < 460 ? 0 : tiny ? 46 : 100 },
+      ]}
+      onLayout={e => setSpace(Math.floor(e.nativeEvent.layout.height))}
+    >
+      {size >= 24 && <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, s.orb]}>
         <Pressable
           onPress={() => {
             if (Date.now() < suppressClickUntilRef.current) return;
@@ -1010,20 +901,21 @@ export function CallHome(p: Props) {
           accessibilityRole="button"
           accessibilityLabel={p.busy ? '正在连接语音服务' : '开始对话'}
           accessibilityHint={p.privateSection ? '设置本节权限' : p.connected ? '开始语音对话' : '连接语音 AI'}
+          hitSlop={resolveTouchHitSlop(Math.round(size * orbCanvasHeightRatio))}
           style={[s.orb, { height: size * orbCanvasHeightRatio, width: size * 1.9, overflow: 'visible' }]}
         >
           <Animated.View pointerEvents="none" style={{ transform: [{ scale: p.scale }], overflow: 'visible' }}>
-            <VoiceOrb orbStyle={p.orbStyle} state={state} diameter={size} reduceMotion={p.reduceMotion} />
+            <VoiceOrb orbStyle={p.orbStyle} state={state} diameter={size} reduceMotion={reduceMotion} statusLabel="" />
           </Animated.View>
         </Pressable>
-      </View>
+      </View>}
     </View>
   );
   const caption = p.caption && !p.busy ? (
     <Animated.View
       style={[
         s.goal,
-        isWide && { alignSelf: 'flex-start' },
+        columns && { alignSelf: 'flex-start', paddingHorizontal: 0 },
         {
           opacity: promptSlideOpacity,
           transform: [{ translateX: promptSlideX }],
@@ -1036,16 +928,41 @@ export function CallHome(p: Props) {
           s.caption,
           { color: palette.muted },
           tiny && { fontSize: 13, lineHeight: 19 },
-          isWide && { textAlign: 'left' },
+          columns && { textAlign: 'left' },
         ]}
-        numberOfLines={3}
       >
         {p.caption}
       </Text>
     </Animated.View>
   ) : null;
-  if (isWide) return (
-    <View style={s.desktop}>
+  // Only the prompt scrolls when text or notices are tall. The call controls
+  // stay in reach, including on landscape phones with a gesture navigation bar.
+  const bookAfterPrompt = landscape && height < 376 && !p.hasBook;
+  const conversation = (
+    <ScrollView
+      style={s.promptScroll}
+      contentContainerStyle={[
+        s.promptContent,
+        columns && !landscape && s.promptContentWide,
+        condensed && !tiny && !columns && { gap: 5 },
+        (tiny || landscape) && { gap: 4 },
+      ]}
+      showsVerticalScrollIndicator
+      keyboardShouldPersistTaps="handled"
+    >
+      {!bookAfterPrompt && p.book}
+      {practice}
+      {p.notices}
+      {prompt}
+      {caption}
+      {bookAfterPrompt && p.book}
+    </ScrollView>
+  );
+  if (columns) return (
+    <View
+      testID="callhome-columns"
+      style={[s.desktop, { gap, paddingBottom: landscape ? 0 : height < 720 ? 16 : 44 }]}
+    >
       <View
         ref={(node) => {
           swipeStageNodeRef.current = node;
@@ -1054,10 +971,11 @@ export function CallHome(p: Props) {
           s.left,
           Platform.OS === 'web' ? ({ touchAction: 'pan-y' } as unknown as ViewStyle) : null,
         ]}
+        {...(Platform.OS !== 'web' ? exerciseSwipeResponder.panHandlers : {})}
       >
-        {p.book}{practice}{p.notices}{prompt}{caption}
+        {conversation}
       </View>
-      <View style={s.right}>{sphere}{controls}</View>
+      <View style={[s.right, landscape && { gap: 4 }]}>{sphere}{controls}</View>
     </View>
   );
   return (
@@ -1074,23 +992,22 @@ export function CallHome(p: Props) {
       ]}
       {...(Platform.OS !== 'web' ? exerciseSwipeResponder.panHandlers : {})}
     >
-      {p.book}
-      {practice}
-      {p.notices}
-      {prompt}
-      {caption}
+      {conversation}
       {sphere}
     </View>
   );
 }
 
 const s = StyleSheet.create({
-  wrap: { flexGrow: 1, alignItems: 'stretch', gap: 8, paddingBottom: 0 },
-  desktop: { flexGrow: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', gap: 48, paddingBottom: 64 },
-  left: { flex: 1, maxWidth: 512, gap: 20 },
-  right: { flex: 1, maxWidth: 456, gap: 32 },
+  wrap: { flex: 1, minHeight: 0, alignItems: 'stretch', gap: 8 },
+  desktop: { flex: 1, minHeight: 0, flexDirection: 'row', alignItems: 'stretch', justifyContent: 'space-around' },
+  left: { flex: 1, minWidth: 0, maxWidth: 512, justifyContent: 'center' },
+  right: { flex: 1, minWidth: 0, maxWidth: 456, justifyContent: 'center', gap: 20 },
+  promptScroll: { flexGrow: 0, flexShrink: 1, minHeight: 0, marginHorizontal: -12 },
+  promptContent: { gap: 8, paddingHorizontal: 12, paddingVertical: 2 },
+  promptContentWide: { gap: 20, paddingVertical: 16 },
   practice: { position: 'relative', alignSelf: 'center', flexDirection: 'row', alignItems: 'center', width: '100%', maxWidth: 368, paddingBottom: 7 },
-  tab: { flex: 1, minHeight: 40, alignItems: 'center', justifyContent: 'center', paddingTop: 6, paddingBottom: 4 },
+  tab: { flex: 1, minWidth: 0, minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingTop: 6, paddingBottom: 4 },
   tabLabel: { color: '#60726A', fontSize: 14, fontWeight: '500' },
   slidingMarker: { position: 'absolute', left: 0, bottom: 2, height: 3, width: 24, borderRadius: 999 },
   prompt: { paddingTop: 4, paddingHorizontal: 10, alignItems: 'center', gap: 6 },
@@ -1141,14 +1058,16 @@ const s = StyleSheet.create({
         } as object)
       : {}),
   },
-  center: { flexGrow: 1, width: '100%' },
+  center: { minHeight: 0, width: '100%' },
   dock: { width: '100%', gap: 6 },
   orb: { alignItems: 'center', justifyContent: 'center' },
   orbit: { position: 'absolute', alignItems: 'center', justifyContent: 'center' },
   guide: { paddingTop: 2, fontSize: 13, lineHeight: 19, color: '#586963', textAlign: 'center' },
   controls: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, width: '100%', maxWidth: 444, paddingHorizontal: 2, paddingVertical: 4 },
   dial: { borderRadius: 32, backgroundColor: '#12634F', minHeight: 60, paddingHorizontal: 12, flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  dialText: { color: 'white', fontSize: 17, lineHeight: 24, fontWeight: '700', letterSpacing: 0.4, textAlign: 'center' },
+  dialCompact: { minHeight: 50, gap: 5, paddingHorizontal: 6 },
+  dialText: { flexShrink: 1, color: 'white', fontSize: 17, lineHeight: 24, fontWeight: '700', letterSpacing: 0.4, textAlign: 'center' },
+  toolCompact: { width: 48, minHeight: 50, borderRadius: 18, gap: 2, paddingVertical: 4 },
   tool: { width: 60, minHeight: 60, borderRadius: 22, gap: 3, paddingVertical: 6, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFFD9', borderWidth: 1, borderColor: '#E1E9E2' },
   toolText: { color: '#315D51', fontSize: 12, lineHeight: 16, fontWeight: '600' },
   pressed: { opacity: 0.76, transform: [{ scale: 0.96 }] },

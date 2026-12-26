@@ -994,6 +994,10 @@ async function resolveSeriesEpisodes(
       throw new Error('番茄/红果官方未返回该剧集的分集列表。');
     }
     if (useCache) {
+      if (seriesEpisodesCache.size >= 48 && !seriesEpisodesCache.has(seriesId)) {
+        const oldest = seriesEpisodesCache.keys().next().value;
+        if (oldest) seriesEpisodesCache.delete(oldest);
+      }
       seriesEpisodesCache.set(seriesId, { episodes, expiresAt: Date.now() + EPISODES_CACHE_TTL_MS });
     }
     return episodes;
@@ -1047,6 +1051,7 @@ export async function resolveFanqiePlaybackUrl(
       itemId = parsed.itemId;
     } else {
       const episodes = await resolveSeriesEpisodes(parsed.seriesId, options);
+      checkDramaAbort(options?.signal);
       const target = episodes.get(parsed.epIndex);
       if (!target) {
         throw new Error(`未找到第 ${parsed.epIndex} 集的官方视频 ID。`);

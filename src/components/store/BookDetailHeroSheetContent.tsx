@@ -574,7 +574,7 @@ export function BookDetailHeroSheetContent({
                 onPress={() => setDescExpanded((v) => !v)}
                 hitSlop={resolveTouchHitSlop(28)}
                 accessibilityRole="button"
-                accessibilityState={{ expanded: descExpanded }}
+                aria-expanded={descExpanded}
                 style={styles.descToggleBtn}
               >
                 <Text style={[styles.descToggleText, { color: palette.pine }]}>
@@ -710,7 +710,7 @@ export function BookDetailHeroSheetContent({
                 onPress={handleTogglePreview}
                 hitSlop={resolveTouchHitSlop(32)}
                 accessibilityRole="button"
-                accessibilityState={{ expanded: previewExpanded }}
+                aria-expanded={previewExpanded}
                 accessibilityLabel={previewExpanded ? '收起正文试读' : '展开正文试读'}
                 style={({ pressed }) => [
                   styles.previewTogglePill,
@@ -807,7 +807,7 @@ export function BookDetailHeroSheetContent({
                 onPress={() => setTechExpanded((v) => !v)}
                 hitSlop={resolveTouchHitSlop(28)}
                 accessibilityRole="button"
-                accessibilityState={{ expanded: techExpanded }}
+                aria-expanded={techExpanded}
                 accessibilityLabel={techExpanded ? '收起图书信息与校验' : '展开图书信息与校验'}
                 style={styles.techInlineBtn}
               >
@@ -943,7 +943,7 @@ export function BookDetailHeroSheetContent({
               onPress={() => setTechExpanded((v) => !v)}
               hitSlop={resolveTouchHitSlop(28)}
               accessibilityRole="button"
-              accessibilityState={{ expanded: techExpanded }}
+              aria-expanded={techExpanded}
               style={styles.previewHeadRow}
             >
               <Text style={[styles.previewTitle, { color: palette.ink }]}>图书信息与校验</Text>

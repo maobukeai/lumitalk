@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { HlsConfig } from 'hls.js';
 import {
   clearPrefetchCacheForTest,
+  createPrefetchAwareHlsLoader,
   forgetProxyPreferredHost,
   isHlsStreamLikeUrl,
   isMp4StreamLikeUrl,
   lookupPrefetchedHlsResource,
   prefetchNextEpisodeManifest,
   rememberProxyPreferredHost,
+  resolveWebPlaybackStart,
   resolveWebPrefetchUrl,
   shouldPreferProxyForUrl,
   shouldSwitchSlowDirectToProxy,
@@ -19,8 +22,210 @@ describe('videoPlaybackTuning 短剧预加载与代理缓存键一致性', () =>
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('首次取片与断点、片头跳过用同一目标，不为极短视频跳过片头', () => {
+    expect(resolveWebPlaybackStart(15, 10, 24)).toEqual({ seconds: 15, skippedIntro: false });
+    expect(resolveWebPlaybackStart(0, 60, 24)).toEqual({ seconds: 19, skippedIntro: true });
+    expect(resolveWebPlaybackStart(0, 60, 9).seconds).toBe(0);
+    expect(resolveWebPlaybackStart(100, 0, 24).seconds).toBe(22);
+    expect(resolveWebPlaybackStart(3, 0, 120).seconds).toBe(0);
+    expect(resolveWebPlaybackStart(NaN, Infinity).seconds).toBe(0);
+    expect(resolveWebPlaybackStart(0, 60).seconds).toBe(60);
+  });
+
+  it('普通片源的滚动清单只交接一次，不缓存窗口开头的旧分片，点播仍可复用', async () => {
+    vi.useFakeTimers();
+    const url = 'https://fixture.example/live/index.m3u8';
+    const playlist = '#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:40\n#EXTINF:2,\nf.ts\n';
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(playlist))
+      .mockResolvedValueOnce(new Response(playlist.replace(':40', ':41')))
+      .mockResolvedValueOnce(new Response(playlist + '#EXT-X-ENDLIST\n'));
+    vi.stubGlobal('fetch', fetch);
+    await prefetchNextEpisodeManifest(url);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect((await lookupPrefetchedHlsResource(url, 'text'))?.data).toContain('SEQUENCE:40');
+    expect(lookupPrefetchedHlsResource(url, 'text')).toBeNull();
+    await prefetchNextEpisodeManifest(url);
+    await vi.advanceTimersByTimeAsync(1_010);
+    expect(lookupPrefetchedHlsResource(url, 'text')).toBeNull();
+    await prefetchNextEpisodeManifest(url, { warmSegments: false });
+    await vi.advanceTimersByTimeAsync(2_000);
+    for (let i = 0; i < 2; i++) {
+      expect((await lookupPrefetchedHlsResource(url, 'text'))?.data).toContain('#EXT-X-ENDLIST');
+    }
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('主清单可升级为首片预热，完整 0/0 分片通过 progressive 回调只交付一次，字节范围另走网络', async () => {
+    const url = 'https://fixture.example/show/index.m3u8';
+    const fragment = 'https://fixture.example/show/s0.ts';
+    const bytes = new Uint8Array([0x47, 1, 2, 3]);
+    const fetchMock = vi.fn(async (path: string) =>
+      new Response(path === url ? '#EXTM3U\n#EXTINF:2,\ns0.ts\n#EXT-X-ENDLIST' : bytes));
+    vi.stubGlobal('fetch', fetchMock);
+    await prefetchNextEpisodeManifest(url, { warmSegments: false });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await prefetchNextEpisodeManifest(url);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    const network = vi.fn();
+    class Loader {
+      stats = { loading: {} };
+      load(...args: unknown[]) { network(...args); }
+      abort() {}
+      destroy() {}
+    }
+    const Wrapped = createPrefetchAwareHlsLoader(Loader as unknown as HlsConfig['loader'], { onMediaLoadProgress: vi.fn() });
+    const create = () => new Wrapped({} as HlsConfig);
+    type LoadArgs = Parameters<InstanceType<HlsConfig['loader']>['load']>;
+    const onProgress = vi.fn();
+    const onSuccess = vi.fn();
+    const args = [
+      { url: fragment, responseType: 'arraybuffer', rangeStart: 0, rangeEnd: 0 },
+      { highWaterMark: 10_000 },
+      { onProgress, onSuccess },
+    ] as unknown as LoadArgs;
+    create().load(...args);
+    await Promise.resolve();
+    expect(network).not.toHaveBeenCalled();
+    expect(onProgress).toHaveBeenCalledTimes(1);
+    expect(new Uint8Array(onProgress.mock.calls[0]![2])).toEqual(bytes);
+    expect(onSuccess.mock.calls[0]![0].data.byteLength).toBe(0);
+    const cancelled = create();
+    cancelled.load(...args);
+    cancelled.abort();
+    await Promise.resolve();
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    create().load({ ...args[0], rangeEnd: 2 }, args[1], { ...args[2], onProgress: undefined });
+    expect(network).toHaveBeenCalledTimes(1);
+    expect(network.mock.calls[0]![2].onProgress).toBeUndefined();
+  });
+
+  it('切集先接管正在下载的清单，随后旧播放器退出不会造成重新请求', async () => {
+    const url = 'https://fixture.example/next.m3u8';
+    const response = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn((_url: string, _init: RequestInit) => response.promise);
+    vi.stubGlobal('fetch', fetchMock);
+    const previous = new AbortController();
+    const background = prefetchNextEpisodeManifest(url, { signal: previous.signal });
+    const clicked = prefetchNextEpisodeManifest(url, { preconnectOnlySegments: true });
+    previous.abort();
+    const foreground = lookupPrefetchedHlsResource(url, 'text');
+    expect(fetchMock.mock.calls[0]![1].signal?.aborted).toBe(false);
+    response.resolve(new Response('#EXTM3U\n#EXTINF:2,\ns0.ts'));
+    await Promise.all([background, clicked]);
+    expect((await foreground)?.data).toContain('#EXTM3U');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['small', 'large', 'stalled'])('接管已选择剧集的小分片，大分片和停滞请求交还流式下载 (%s)', async (scenario) => {
+    vi.useFakeTimers();
+    const url = 'https://fixture.example/next.m3u8';
+    const segment = 'https://fixture.example/s0.ts';
+    const response = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn(async (path: string, _init: RequestInit) =>
+      path === url ? new Response('#EXTM3U\n#EXTINF:2,\ns0.ts') : response.promise);
+    vi.stubGlobal('fetch', fetchMock);
+    const previous = new AbortController();
+    const background = prefetchNextEpisodeManifest(url, { signal: previous.signal });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const clicked = prefetchNextEpisodeManifest(url, { preconnectOnlySegments: true });
+    previous.abort();
+    const foreground = lookupPrefetchedHlsResource(segment, 'arraybuffer');
+    expect(foreground).not.toBeNull();
+    if (scenario === 'stalled') await vi.advanceTimersByTimeAsync(350);
+    response.resolve(new Response(new Uint8Array(16), {
+      headers: { 'content-length': scenario === 'large' ? '1000000' : '16' },
+    }));
+    await Promise.all([background, clicked]);
+    if (scenario === 'small') {
+      expect((await foreground)?.bytes).toBe(16);
+    } else {
+      expect(await foreground).toBeNull();
+      expect(fetchMock.mock.calls[1]![1].signal?.aborted).toBe(true);
+      expect(lookupPrefetchedHlsResource(segment, 'arraybuffer')).toBeNull();
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('预取网络忽略取消时，前台等待有上限，迟到的清单不能写回缓存', async () => {
+    vi.useFakeTimers();
+    const url = 'https://fixture.example/slow.m3u8';
+    const response = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn((_url: string, _init: RequestInit) => response.promise);
+    vi.stubGlobal('fetch', fetchMock);
+    const background = prefetchNextEpisodeManifest(url);
+    const joined = lookupPrefetchedHlsResource(url, 'text');
+    expect(joined).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(1_250);
+    await expect(joined).resolves.toBeNull();
+    expect(fetchMock.mock.calls[0]![1].signal?.aborted).toBe(true);
+    response.resolve(new Response('#EXTM3U\n#EXTINF:2,\ns0.ts'));
+    await background;
+    expect(lookupPrefetchedHlsResource(url, 'text')).toBeNull();
+  });
+
+  it('不缓存错误页、部分响应、超大切片，不把 BYTERANGE 当完整文件预取', async () => {
+    const url = 'https://fixture.example/bad.m3u8';
+    const manifest = '#EXTM3U\n#EXTINF:2,\ns0.ts\n#EXTINF:2,\ns1.ts';
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response('<html>Bad Gateway</html>'))
+      .mockResolvedValueOnce(new Response(manifest))
+      .mockResolvedValueOnce(new Response('half', { status: 206 }))
+      .mockResolvedValueOnce(new Response('oversized', { headers: { 'content-length': '7000000' } }))
+      .mockResolvedValueOnce(new Response('#EXTM3U\n#EXTINF:3,\n#EXT-X-BYTERANGE:256@0\nbig.mp4'));
+    vi.stubGlobal('fetch', fetchMock);
+    await prefetchNextEpisodeManifest(url);
+    expect(lookupPrefetchedHlsResource(url, 'text')).toBeNull();
+    await prefetchNextEpisodeManifest(url);
+    expect(lookupPrefetchedHlsResource('https://fixture.example/s0.ts', 'arraybuffer')).toBeNull();
+    expect(lookupPrefetchedHlsResource('https://fixture.example/s1.ts', 'arraybuffer')).toBeNull();
+    await prefetchNextEpisodeManifest('https://fixture.example/range.m3u8');
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
+  it('3G 网络不抢先下载高码率子清单，网络恢复后可继续预热', async () => {
+    const master = 'https://fixture.example/master.m3u8';
+    const playlist = '#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=640x360\nlow.m3u8\n' +
+      '#EXT-X-STREAM-INF:RESOLUTION=1920x1080\nhigh.m3u8\n';
+    const connection = { effectiveType: '3g' };
+    vi.stubGlobal('navigator', { connection });
+    const fetch = vi.fn(async (url: string) => new Response(url === master ? playlist : '#EXTM3U\n#EXT-X-ENDLIST'));
+    vi.stubGlobal('fetch', fetch);
+    await prefetchNextEpisodeManifest(master, { preconnectOnlySegments: true });
+    expect(fetch).toHaveBeenCalledOnce();
+    connection.effectiveType = '4g';
+    await prefetchNextEpisodeManifest(master);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([master, 'https://fixture.example/high.m3u8']);
+  });
+
+  it('省流量时不预取分片或 MP4 文件，过期清单可以重新拉取', async () => {
+    vi.useFakeTimers();
+    const url = 'https://fixture.example/save.m3u8';
+    vi.stubGlobal('navigator', { connection: { saveData: true } });
+    const fetchMock = vi.fn(async () => new Response('#EXTM3U\n#EXTINF:3,\ns.ts'));
+    vi.stubGlobal('fetch', fetchMock);
+    await prefetchNextEpisodeManifest(url);
+    await prefetchNextEpisodeManifest('https://fixture.example/file.mp4');
+    await prefetchNextEpisodeManifest(url);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(181_000);
+    expect(lookupPrefetchedHlsResource(url, 'text')).toBeNull();
+    await prefetchNextEpisodeManifest(url);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('桌面端已准备好的本地媒体不再额外拷贝开头的文件内容', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    await prefetchNextEpisodeManifest('http://qingyu-media.localhost/file?path=demo.mp4');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('同时识别裸 URL 与本地开发代理 rewrite=hls URL', () => {

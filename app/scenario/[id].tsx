@@ -505,7 +505,7 @@ export default function ScenarioScreen(): React.JSX.Element {
 
             <Text style={styles.eyebrow}>你会怎么回应？（进阶演练）</Text>
 
-            <View style={styles.optionsList}>
+            <View style={styles.optionsList} accessibilityRole="radiogroup" accessibilityLabel="进阶演练回应">
               {activeDynamicTurn.result.turn.options.map((opt) => {
                 const isSelected =
                   activeDynamicTurn.selectedOptionId === opt.id;
@@ -517,8 +517,8 @@ export default function ScenarioScreen(): React.JSX.Element {
                     onPress={() =>
                       handleSelectDynamicOption(activeDynamicTurn.id, opt.id)
                     }
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: isSelected }}
+                    accessibilityRole="radio"
+                    aria-checked={isSelected}
                     style={({ pressed }) => [
                       styles.optionBtn,
                       isSelected &&
@@ -593,7 +593,7 @@ export default function ScenarioScreen(): React.JSX.Element {
 
             <Text style={styles.eyebrow}>你会怎么回应？</Text>
 
-            <View style={styles.optionsList}>
+            <View style={styles.optionsList} accessibilityRole="radiogroup" accessibilityLabel="情景回应">
               {currentNode.options.map((opt) => {
                 const isSelected = selectedOptionId === opt.id;
                 return (
@@ -602,8 +602,8 @@ export default function ScenarioScreen(): React.JSX.Element {
                     {...cardLiftProps}
                     disabled={finished || settling}
                     onPress={() => setSelectedOptionId(opt.id)}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: isSelected }}
+                    accessibilityRole="radio"
+                    aria-checked={isSelected}
                     style={({ pressed }) => [
                       styles.optionBtn,
                       isSelected &&
@@ -762,7 +762,7 @@ export default function ScenarioScreen(): React.JSX.Element {
         <View style={{ gap: 8, paddingBottom: 12 }}>
           {sources.map(card => (
             <Pressable key={card.id} {...cardLiftProps} accessibilityRole="radio"
-              accessibilityLabel={`参考${card.title}`} accessibilityState={{ checked: card.id === reference?.id }}
+              accessibilityLabel={`参考${card.title}`} aria-checked={card.id === reference?.id}
               style={[styles.refOption, card.id === reference?.id && styles.refActive]}
               onPress={() => { setSourceId(card.id); setSheet(null); }}>
               <View style={{ flex: 1, gap: 4 }}>

@@ -78,6 +78,11 @@ describe('shared frosted glass reader system V3', () => {
       expect(frosted.isDark).toBe(novelTheme.isDark);
       expect(frosted.glassDrawerBg).toContain('linear-gradient');
       expect(frosted.glassBarBg).toContain('rgba(');
+      for (const kind of ['island', 'dock', 'pill'] as const) {
+        const css = getFloatingIslandGlassCss(frosted, kind);
+        const opacity = css.backgroundColor?.match(/,\s*([\d.]+)\)$/)?.[1];
+        expect(Number(opacity)).toBeGreaterThanOrEqual(0.9);
+      }
       // Ensure translucent chromeBg on novel themes (never 0.96+ opaque slab)
       const alphaMatch = /rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\)/.exec(novelTheme.chromeBg);
       expect(alphaMatch).not.toBeNull();

@@ -274,6 +274,10 @@ export async function resolveHuangguoPlaybackUrl(
     if (!mainUrl) {
       throw new Error('黄果短剧未返回有效的播放地址，请稍后重试。');
     }
+    if (playbackUrlCache.size >= 128 && !playbackUrlCache.has(cacheKey)) {
+      const oldest = playbackUrlCache.keys().next().value;
+      if (oldest) playbackUrlCache.delete(oldest);
+    }
     playbackUrlCache.set(cacheKey, {
       url: mainUrl,
       expiresAt: Date.now() + PLAYBACK_CACHE_TTL_MS,

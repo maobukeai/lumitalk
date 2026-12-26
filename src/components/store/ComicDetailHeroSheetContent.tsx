@@ -801,7 +801,7 @@ export function ComicDetailHeroSheetContent({
                     onPress={() => setDescExpanded((v) => !v)}
                     hitSlop={resolveTouchHitSlop(28)}
                     accessibilityRole="button"
-                    accessibilityState={{ expanded: descExpanded }}
+                    aria-expanded={descExpanded}
                     style={styles.descToggleHit}
                   >
                     <Text style={[styles.descToggleText, { color: palette.pine }]}>
@@ -946,7 +946,7 @@ export function ComicDetailHeroSheetContent({
                 onPress={handleTogglePreview}
                 hitSlop={resolveTouchHitSlop(32)}
                 accessibilityRole="button"
-                accessibilityState={{ expanded: previewExpanded }}
+                aria-expanded={previewExpanded}
                 accessibilityLabel={previewExpanded ? '收起画风试看' : '展开画风试看'}
                 style={({ pressed }) => [
                   styles.previewTogglePill,

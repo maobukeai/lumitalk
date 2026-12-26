@@ -393,7 +393,7 @@ function EpisodeTabs({
             key={label}
             onPress={() => onChange(label)}
             accessibilityRole="tab"
-            accessibilityState={{ selected: current }}
+            aria-selected={current}
             onLayout={(event) => {
               offsets.current.set(label, event.nativeEvent.layout.x);
               if (current) revealSelection();
@@ -904,7 +904,7 @@ function EpisodePanelBody({
             />
             <Pressable
               accessibilityRole="tab"
-              accessibilityState={{ selected: dockTab === 'episodes' }}
+              aria-selected={dockTab === 'episodes'}
               onPress={() => setDockTab('episodes')}
               style={styles.segTabBtn}
             >
@@ -921,7 +921,7 @@ function EpisodePanelBody({
             </Pressable>
             <Pressable
               accessibilityRole="tab"
-              accessibilityState={{ selected: dockTab === 'detail' }}
+              aria-selected={dockTab === 'detail'}
               onPress={() => setDockTab('detail')}
               style={styles.segTabBtn}
             >

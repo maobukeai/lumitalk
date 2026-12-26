@@ -550,7 +550,7 @@ export function StoreChannelOnboardingCard({
               >
                 {!isWide ? (
                   <>
-                    {/* 手机 360dp 窄屏改两行排布：顶行「小图标 + 完整源名 + 徽章 + 启用」，底行简介与标签铺满全宽，彻底消除截断 */}
+                    {/* Keep the source name and action together, with all badges on the next row. */}
                     <View style={styles.presetTopLine}>
                       <View style={[styles.iconSquircleCompact, { backgroundColor: accentSoft }]}>
                         <OnboardingPresetGlyph kind={display.icon} color={accentColor} size={14} />
@@ -558,20 +558,10 @@ export function StoreChannelOnboardingCard({
                       <View style={styles.presetTitleRow}>
                         <Text
                           style={[styles.presetTitle, { color: palette.ink }]}
-                          numberOfLines={1}
+                          numberOfLines={2}
                         >
                           {display.name}
                         </Text>
-                        {effectiveBadge ? (
-                          <View style={[styles.presetBadge, { backgroundColor: accentSoft }]}>
-                            <Text
-                              style={[styles.presetBadgeText, { color: accentColor }, WEB_NOWRAP_STYLE]}
-                              numberOfLines={1}
-                            >
-                              {effectiveBadge}
-                            </Text>
-                          </View>
-                        ) : null}
                       </View>
                       <View
                         {...(display.isPrimary ? webPrimaryCtaAttr : webCtaAttr)}
@@ -623,6 +613,13 @@ export function StoreChannelOnboardingCard({
                     </Text>
 
                     <View style={[styles.tagRow, styles.tagRowWrap]}>
+                      {effectiveBadge ? (
+                        <View style={[styles.presetBadge, { backgroundColor: accentSoft }]}>
+                          <Text style={[styles.presetBadgeText, { color: accentColor }, WEB_NOWRAP_STYLE]}>
+                            {effectiveBadge}
+                          </Text>
+                        </View>
+                      ) : null}
                       {speedPill && speedColors ? (
                         <View
                           testID={`store-onboard-speed-${preset.id}`}

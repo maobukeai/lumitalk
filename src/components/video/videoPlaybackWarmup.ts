@@ -10,6 +10,7 @@
  *    上滑切剧显著缩短等待。
  */
 
+import { SharedRequestPool } from '../../infrastructure/video/sharedRequestPool';
 import {
   isFanqiePlaybackPlaceholder,
   parseFanqiePlaceholder,
@@ -20,9 +21,13 @@ import {
 import {
   HUANGGUO_ORIGIN,
   isHuangguoPlaybackPlaceholder,
+  peekResolvedHuangguoPlaybackUrl,
   resolveHuangguoPlaybackUrl,
 } from '../../infrastructure/video/huangguoDramaSource';
 import {
+  canUseHlsMediaSource,
+  isMp4StreamLikeUrl,
+  shouldLimitVideoPrefetch,
   preconnectStreamOrigin,
   prefetchNextEpisodeManifest,
   preloadHlsModule,
@@ -87,11 +92,9 @@ export function warmVideoChannelCatalog(
   items: readonly WarmableVideoItem[],
   options?: { isWeb?: boolean }
 ): void {
-  if (options?.isWeb) {
-    void preloadHlsModule();
-  }
-  if (!items.length) return;
+  if (!items.length || shouldLimitVideoPrefetch()) return;
 
+  let needsHls = false;
   let fanqieWarmed = false;
   let huangguoPreconnected = false;
   const preconnectedCountLimit = 3;
@@ -115,6 +118,7 @@ export function warmVideoChannelCatalog(
       continue;
     }
 
+    if (options?.isWeb && !needsHls && !isMp4StreamLikeUrl(url)) needsHls = true;
     if (isHuangguoPlaybackPlaceholder(url)) {
       if (!huangguoPreconnected) {
         huangguoPreconnected = true;
@@ -128,6 +132,7 @@ export function warmVideoChannelCatalog(
       directPreconnected += 1;
     }
   }
+  if (needsHls && canUseHlsMediaSource()) void preloadHlsModule();
 }
 
 /**
@@ -139,56 +144,130 @@ export function warmVideoPlaybackTarget(
   watchRecord?: WarmableWatchRecord | null,
   options?: { isWeb?: boolean }
 ): void {
-  if (options?.isWeb) {
-    void preloadHlsModule();
-  }
-  if (video.isLive) {
-    const liveEp = pickTargetEpisodeForWarmup(video, watchRecord);
-    if (liveEp?.url) preconnectStreamOrigin(liveEp.url);
-    return;
-  }
+  const url = pickTargetEpisodeForWarmup(video, watchRecord)?.url;
+  if (!url) return;
+  if (options?.isWeb && !isMp4StreamLikeUrl(url) && canUseHlsMediaSource()) void preloadHlsModule();
+  if (video.isLive) preconnectStreamOrigin(url);
+  else warmEpisode(url, options?.isWeb);
+}
 
-  const targetEp = pickTargetEpisodeForWarmup(video, watchRecord);
-  const rawUrl = targetEp?.url ?? '';
+const episodeRequests = new SharedRequestPool<string>();
+let clickIntent: AbortController | undefined;
+
+/** 点击和后台切集共用解析。点击先接管，再取消旧播放器的后台任务。 */
+export function resolvePlaybackEpisode(url: string, signal?: AbortSignal): Promise<string> {
+  const resolve = isFanqiePlaybackPlaceholder(url) ? resolveFanqiePlaybackUrl
+    : isHuangguoPlaybackPlaceholder(url) ? resolveHuangguoPlaybackUrl : null;
+  if (!resolve) return Promise.resolve(url);
+  return episodeRequests.run(url, signal, (shared) => resolve(url, { signal: shared }));
+}
+
+export function warmEpisode(rawUrl: string, isWeb = true): void {
   if (!rawUrl) return;
-
-  if (isFanqiePlaybackPlaceholder(rawUrl)) {
-    warmFanqieEngine();
-    void resolveFanqiePlaybackUrl(rawUrl).catch(() => {
-      // 点击瞬间预热失败静默跳过，播放器挂载后会正常重试并展示错误
-    });
-    return;
-  }
-
-  if (isHuangguoPlaybackPlaceholder(rawUrl)) {
-    void resolveHuangguoPlaybackUrl(rawUrl)
+  const useMediaCache = isWeb && (typeof document === 'undefined' || canUseHlsMediaSource());
+  const fanqie = isFanqiePlaybackPlaceholder(rawUrl);
+  const huangguo = isHuangguoPlaybackPlaceholder(rawUrl);
+  // 已解析的地址必须在当前点击栈内标记接管。即使只等一个微任务，旧面板也可能先取消预取。
+  const cached = huangguo ? peekResolvedHuangguoPlaybackUrl(rawUrl) : null;
+  if (fanqie || (huangguo && !cached)) {
+    if (fanqie) warmFanqieEngine();
+    const intent = new AbortController();
+    const task = resolvePlaybackEpisode(rawUrl, intent.signal);
+    clickIntent?.abort();
+    clickIntent = intent;
+    // 覆盖点击到弹层订阅之间的间隙。旧点击失效时不能把前台播放器一并取消。
+    const timeout = setTimeout(() => intent.abort(), 2_000);
+    void task
       .then((realUrl) => {
-        prefetchNextEpisodeManifest(resolveWebPrefetchUrl(realUrl), { preconnectOnlySegments: true });
+        if (!intent.signal.aborted && !fanqie && useMediaCache) {
+          void prefetchNextEpisodeManifest(resolveWebPrefetchUrl(realUrl), { preconnectOnlySegments: true });
+        }
       })
-      .catch(() => {
-        // 静默跳过
+      .catch(() => {})
+      .finally(() => {
+        clearTimeout(timeout);
+        if (clickIntent === intent) clickIntent = undefined;
       });
     return;
   }
 
-  preconnectStreamOrigin(rawUrl);
+  clickIntent?.abort();
+  clickIntent = undefined;
+  const url = cached ?? rawUrl;
+  preconnectStreamOrigin(url);
   // 点击影片瞬间仅预热清单/子清单/密钥并提前建连切片 CDN，不抢先用 arrayBuffer() 阻塞首帧流式解码
-  prefetchNextEpisodeManifest(resolveWebPrefetchUrl(rawUrl), { preconnectOnlySegments: true });
+  if (useMediaCache) void prefetchNextEpisodeManifest(resolveWebPrefetchUrl(url), { preconnectOnlySegments: true });
+}
+
+/** 同一播放器只安排一个后台队列。首帧、缓冲和切集都由上层控制。 */
+export function schedulePlaybackWarmup(options: {
+  episodes: readonly WarmableVideoEpisode[];
+  currentIndex: number;
+  nextDrama?: WarmableVideoItem | null;
+  nextDramaEpisode?: WarmableVideoEpisode;
+  isWeb: boolean;
+  forceProxy: boolean;
+}): (() => void) | undefined {
+  const { episodes, currentIndex, isWeb, forceProxy } = options;
+  // 原生端由 VideoPlayer 直接准备可接管的播放器实例。
+  if (!isWeb || currentIndex < 0 || shouldLimitVideoPrefetch()) return;
+  const nextUrl = episodes[currentIndex + 1]?.url;
+  // 连续切集时只准备同剧内容，避免下部剧的分集请求反复被取消。
+  const nextDrama = currentIndex === episodes.length - 1 ? options.nextDrama : null;
+  if (!nextUrl && !nextDrama) return;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const run = async () => {
+    if (nextUrl) {
+      try {
+        const resolved = await resolvePlaybackEpisode(nextUrl, signal);
+        if (signal.aborted) return;
+        await prefetchNextEpisodeManifest(resolveWebPrefetchUrl(resolved, forceProxy), { signal });
+      } catch {
+        // 下一集解析失败不影响当前播放。
+      }
+    }
+    if (signal.aborted) return;
+    if (nextDrama) warmNextDramaCandidate(nextDrama, {
+      signal, forceProxy, isWeb, warmSegments: true,
+      episode: options.nextDramaEpisode,
+    });
+    const second = episodes[currentIndex + 2]?.url;
+    if (second && !isFanqiePlaybackPlaceholder(second) && !isHuangguoPlaybackPlaceholder(second)) {
+      void prefetchNextEpisodeManifest(resolveWebPrefetchUrl(second, forceProxy), { signal, warmSegments: false });
+    }
+  };
+  const timer = setTimeout(() => { void run(); }, 250);
+  return () => {
+    clearTimeout(timer);
+    controller.abort();
+  };
 }
 
 /**
- * 短剧沉浸播放空闲时，轻量预热列表里下一部短剧的第 1 集元数据（不动大文件带宽）。
+ * 在最后一集提前准备下一部的首片，其余时间只取首集元数据。
  */
 export function warmNextDramaCandidate(
   nextDrama: WarmableVideoItem | null | undefined,
-  options?: { signal?: AbortSignal; forceProxy?: boolean }
+  options?: {
+    signal?: AbortSignal;
+    forceProxy?: boolean;
+    isWeb?: boolean;
+    warmSegments?: boolean;
+    episode?: WarmableVideoEpisode;
+  }
 ): void {
   if (!nextDrama || nextDrama.isLive || options?.signal?.aborted) return;
-  const firstEp = pickTargetEpisodeForWarmup(nextDrama);
+  const firstEp = options?.episode ?? pickTargetEpisodeForWarmup(nextDrama);
   const rawUrl = firstEp?.url ?? '';
   if (!rawUrl) return;
 
   if (isFanqiePlaybackPlaceholder(rawUrl)) {
+    if (options?.isWeb && options.warmSegments) {
+      // 末集且当前缓冲充足时才准备下一部的实际播放地址。桌面端解析后已生成本地文件。
+      void resolvePlaybackEpisode(rawUrl, options.signal).catch(() => {});
+      return;
+    }
     const parsed = parseFanqiePlaceholder(rawUrl);
     const seriesId = parsed?.kind === 'series' ? parsed.seriesId : nextDrama.id;
     prefetchFanqieSeriesEpisodes(seriesId, { signal: options?.signal });
@@ -196,12 +275,18 @@ export function warmNextDramaCandidate(
   }
 
   if (isHuangguoPlaybackPlaceholder(rawUrl)) {
-    void resolveHuangguoPlaybackUrl(rawUrl, { signal: options?.signal }).catch(() => {
-      // 静默跳过
-    });
+    // 短效地址留到末集再解析，避免每次切集取消又重发同一请求。
+    if (!options?.isWeb || !options.warmSegments) {
+      preconnectStreamOrigin(HUANGGUO_ORIGIN);
+      return;
+    }
+    void resolvePlaybackEpisode(rawUrl, options.signal).then((url) =>
+      prefetchNextEpisodeManifest(resolveWebPrefetchUrl(url, options.forceProxy), { signal: options.signal })
+    ).catch(() => {});
     return;
   }
 
+  if (options?.isWeb === false) return;
   const targetUrl = resolveWebPrefetchUrl(rawUrl, Boolean(options?.forceProxy));
-  prefetchNextEpisodeManifest(targetUrl, { signal: options?.signal, warmSegments: false });
+  void prefetchNextEpisodeManifest(targetUrl, { signal: options?.signal, warmSegments: Boolean(options?.warmSegments) });
 }

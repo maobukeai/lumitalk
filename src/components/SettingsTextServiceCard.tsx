@@ -300,7 +300,7 @@ export function SettingsTextServiceCard({
             <Text style={[s.headTitle, { color: palette.ink }]} numberOfLines={1}>
               文字服务
             </Text>
-            <Text style={[s.headSub, { color: palette.muted }]} numberOfLines={1}>
+            <Text style={[s.headSub, { color: palette.muted }]}>
               用于打字练习、问答和复盘，语音单独设置
             </Text>
           </View>
@@ -502,7 +502,7 @@ export function SettingsTextServiceCard({
         <Pressable
           testID="text-service-adv-toggle"
           accessibilityRole="button"
-          accessibilityState={{ expanded: showAdvanced }}
+          aria-expanded={showAdvanced}
           accessibilityLabel={showAdvanced ? '收起高级接口设置' : '展开自定义名称与接口地址'}
           onPress={() => setManualAdvOpen(!showAdvanced)}
           hitSlop={resolveTouchHitSlop(32)}
@@ -516,8 +516,7 @@ export function SettingsTextServiceCard({
         >
           <Text
             style={[s.advHostText, s.monoText, { color: palette.muted }]}
-            numberOfLines={1}
-            ellipsizeMode="middle"
+            numberOfLines={2}
           >
             接口 ·{' '}
             {hostDisplay.length > 21
@@ -864,6 +863,7 @@ const s = StyleSheet.create({
   fetchPill: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 40,
     gap: 5,
     paddingHorizontal: 10,
     paddingVertical: 4,
@@ -878,6 +878,7 @@ const s = StyleSheet.create({
     gap: 10,
   },
   advToggleBar: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',

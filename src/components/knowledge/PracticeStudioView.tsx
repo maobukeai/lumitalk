@@ -426,7 +426,7 @@ export function PracticeStudioView({
             onPress={() => onChangeSubTab('quiz')}
             hitSlop={resolveTouchHitSlop(34)}
             accessibilityRole="tab"
-            accessibilityState={{ selected: subTab === 'quiz' }}
+            aria-selected={subTab === 'quiz'}
             testID="practice-subtab-quiz"
             style={[styles.subTabBtn, WEB_NO_OUTLINE_STYLE]}
           >
@@ -452,7 +452,7 @@ export function PracticeStudioView({
             onPress={() => onChangeSubTab('scenarios')}
             hitSlop={resolveTouchHitSlop(34)}
             accessibilityRole="tab"
-            accessibilityState={{ selected: subTab === 'scenarios' }}
+            aria-selected={subTab === 'scenarios'}
             testID="practice-subtab-scenarios"
             style={[styles.subTabBtn, WEB_NO_OUTLINE_STYLE]}
           >

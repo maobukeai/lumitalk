@@ -103,10 +103,15 @@ export function buildSectionXhtml(
   const eyebrowText = titleMatchesChapter
     ? `${hasRawSource ? '原文' : '精读'} · 第 ${globalIndex + 1} / ${Math.max(1, totalSections)} 节`
     : `${chapterLine} · 第 ${globalIndex + 1} / ${Math.max(1, totalSections)} 节`;
+  // Keep the imported section counter together without changing the selected text.
+  const heading = escapeXml(card.title.trim() || chapter.chapterTitle).replace(
+    /·\s*第\s*\d{1,6}\s*\/\s*\d{1,6}\s*节$/u,
+    '<span class="lt-section-number">$&</span>'
+  );
 
   const bodyParts: string[] = [
     `<div class="lt-kicker">${escapeXml(eyebrowText)}</div>`,
-    `<h1 class="lt-title">${escapeXml(card.title.trim() || chapter.chapterTitle)}</h1>`,
+    `<h1 class="lt-title">${heading}</h1>`,
   ];
 
   if (hasRawSource) {
@@ -175,6 +180,18 @@ export function buildSectionXhtml(
   <title>${escapeXml(card.title)}</title>
   <style>
     body { margin: 0; padding: 0; }
+    .lt-title, .lt-subheading, .lt-kicker {
+      overflow-wrap: anywhere;
+      text-wrap: balance;
+      line-break: strict;
+    }
+    .lt-section-number {
+      display: inline-block;
+      white-space: nowrap;
+      font-size: 0.72em;
+      font-weight: 600;
+      letter-spacing: 0;
+    }
     .lt-kicker {
       font-size: 0.72em;
       font-weight: 700;

@@ -43,7 +43,7 @@ export function ReviewSchedule(p: Props) {
                 <Pressable
                   key={period}
                   accessibilityRole="tab"
-                  accessibilityState={{ selected: active }}
+                  aria-selected={active}
                   accessibilityLabel={label}
                   hitSlop={resolveTouchHitSlop(36)}
                   onPress={() => { setView(period); setLimit(4); }}

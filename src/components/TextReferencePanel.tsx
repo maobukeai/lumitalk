@@ -44,7 +44,7 @@ export function TextReferencePanel({ delivery, book, onToggle }: {
       </View>
       {text && <Text style={[s.text, { color: palette.muted }]} numberOfLines={expanded ? undefined : 4}>{text}</Text>}
       {!!text && text.length > 75 && (
-        <Pressable accessibilityRole="button" hitSlop={resolveTouchHitSlop(38)} accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)} style={s.link}>
+        <Pressable accessibilityRole="button" hitSlop={resolveTouchHitSlop(38)} aria-expanded={expanded} onPress={() => setExpanded(!expanded)} style={s.link}>
           <Text style={[s.linkText, { color: palette.pine }]}>{expanded ? '收起' : '查看完整参考内容'}</Text>
         </Pressable>
       )}

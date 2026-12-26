@@ -3,6 +3,7 @@ import {
   classifyVideoCategory,
   cleanVideoText,
   fetchMacCmsCatalog,
+  isMacCmsCatalogUrl,
   fetchVideoCatalogText,
   getWebDevProxyOrigin,
   M3U_MAX_RESPONSE_BYTES,
@@ -14,6 +15,9 @@ import {
   type MacCmsVideo,
 } from './macCmsClient';
 import { getVerifiedIptvChannels, IPTV_UNIFIED_CATALOG_URL, IPTV_UNIFIED_SECTIONS } from './verifiedIptvChannels';
+import { yieldForInput } from '../yieldForInput';
+import { SharedRequestPool } from './sharedRequestPool';
+import { createCatalogPreview } from './catalogPreview';
 import { getVideoResolutionTier } from './videoResolution';
 
 const M3U_PLAYLIST_PATH = /\.(?:m3u8?)$/i;
@@ -39,7 +43,7 @@ const GENERAL_M3U_GROUPS = new Set([
 ]);
 
 interface CachedPlaylist {
-  text: string;
+  records: ParsedM3uRecords;
   expiresAt: number;
 }
 
@@ -50,6 +54,7 @@ interface ParsedM3uRecords {
 }
 
 const playlistCache = new Map<string, CachedPlaylist>();
+const playlistRequests = new SharedRequestPool<ParsedM3uRecords>();
 
 function parseM3uUrl(value: string): URL | null {
   const url = parsePublicVideoHttpUrl(value);
@@ -122,11 +127,12 @@ export interface ParseM3uPlaylistOptions {
   adultSource?: boolean;
 }
 
-function parseM3uPlaylistRecords(
+function* parseM3uPlaylistRecords(
   text: string,
   sourceUrl: URL,
-  adultSource: boolean
-): ParsedM3uRecords {
+  adultSource: boolean,
+  allowYield: boolean,
+): Generator<ParsedM3uRecords, ParsedM3uRecords> {
   const normalized = text.replace(/^\uFEFF/, '');
   const hasHeader = /#EXTM3U\b/i.test(normalized);
   const hasEntries = /#EXTINF:/i.test(normalized);
@@ -134,7 +140,7 @@ function parseM3uPlaylistRecords(
     throw new Error('影视源未返回有效的 M3U 播放列表。');
   }
 
-  const lines = normalized.split(/\r?\n/);
+  const lines = normalized.split('\n');
   const allChannels: MacCmsVideo[] = [];
   const categories: MacCmsCategory[] = [];
   const seenCategories = new Set<string>();
@@ -143,6 +149,7 @@ function parseM3uPlaylistRecords(
   const originalTitles = new Map<string, string>();
   const originBase = new URL('/', sourceUrl);
   const verifiedChannels = getVerifiedIptvChannels(sourceUrl);
+  const verifiedByChannel = verifiedChannels && new Map(verifiedChannels.map((entry) => [`${entry[0]}\n${entry[1]}`, entry]));
 
   let pendingMeta: {
     title: string;
@@ -151,8 +158,17 @@ function parseM3uPlaylistRecords(
     tvgId: string | null;
   } | null = null;
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
+  const parsed = { items: allChannels, categories, originalTitles };
+  // 保留正在匹配的 EXTINF 元数据，让出主线程时即使切在频道名与地址之间也不会丢条目。
+  let deadline = Date.now() + 8;
+  let batchStart = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (allowYield && i > 0 && i % 128 === 0 && (i - batchStart >= 1536 || Date.now() >= deadline)) {
+      yield parsed;
+      batchStart = i;
+      deadline = Date.now() + 8;
+    }
+    const line = lines[i]!.trim();
     if (!line) continue;
 
     if (/^#EXTINF:/i.test(line)) {
@@ -178,8 +194,8 @@ function parseM3uPlaylistRecords(
     const streamUrl = parsePublicVideoHttpUrl(line, sourceUrl);
     if (!streamUrl || streamUrl.protocol !== 'https:') continue;
     if (MEDIA_SEGMENT_PATH.test(streamUrl.pathname)) continue;
-    const measured = verifiedChannels?.find(([tvgId, href]) => tvgId === meta.tvgId && href === streamUrl.href);
-    if (verifiedChannels && !measured) continue;
+    const measured = verifiedByChannel?.get(`${meta.tvgId}\n${streamUrl.href}`);
+    if (verifiedByChannel && !measured) continue;
     if (seenStreamUrls.has(streamUrl.href)) continue;
     seenStreamUrls.add(streamUrl.href);
 
@@ -251,11 +267,7 @@ function parseM3uPlaylistRecords(
     });
   }
 
-  return {
-    items: allChannels,
-    categories,
-    originalTitles,
-  };
+  return parsed;
 }
 
 function filterAndPaginateM3uRecords(
@@ -265,7 +277,7 @@ function filterAndPaginateM3uRecords(
   const categoryFilter = options?.categoryId?.trim().toLowerCase() ?? '';
   const queryFilter = options?.query?.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().toLowerCase().slice(0, 100) ?? '';
 
-  const filtered = records.items.filter((channel) => {
+  const filtered = !categoryFilter && !queryFilter ? records.items : records.items.filter((channel) => {
     if (categoryFilter && (channel.category ?? '').toLowerCase() !== categoryFilter) {
       return false;
     }
@@ -285,7 +297,11 @@ function filterAndPaginateM3uRecords(
   const total = filtered.length;
   const pageCount = Math.max(1, Math.ceil(total / M3U_PAGE_SIZE));
   const start = (page - 1) * M3U_PAGE_SIZE;
-  const items = filtered.slice(start, start + M3U_PAGE_SIZE);
+  // 仅复制当前页，调用方修改条目时不会污染已解析的缓存。
+  const items = filtered.slice(start, start + M3U_PAGE_SIZE).map((item) => ({
+    ...item,
+    lines: item.lines.map((line) => ({ ...line, episodes: line.episodes.map((ep) => ({ ...ep })) })),
+  }));
   const nextPage = page < pageCount && items.length > 0 ? page + 1 : null;
 
   return {
@@ -294,7 +310,7 @@ function filterAndPaginateM3uRecords(
     pageCount,
     total,
     nextPage,
-    categories: records.categories,
+    categories: records.categories.map((category) => ({ ...category })),
   };
 }
 
@@ -303,31 +319,42 @@ export function parseM3uPlaylist(
   sourceUrl: URL,
   options?: ParseM3uPlaylistOptions
 ): MacCmsCatalogPage {
-  const records = parseM3uPlaylistRecords(text, sourceUrl, options?.adultSource ?? false);
-  return filterAndPaginateM3uRecords(records, options);
+  const parser = parseM3uPlaylistRecords(text, sourceUrl, options?.adultSource ?? false, false);
+  return filterAndPaginateM3uRecords(parser.next().value, options);
 }
 
-function getCachedPlaylist(urlKey: string): string | null {
+function playlistKey(url: URL, adult?: boolean): string {
+  return `${adult ? 'adult' : 'general'}:${url.href}`;
+}
+
+function getCachedPlaylist(urlKey: string): ParsedM3uRecords | null {
   const entry = playlistCache.get(urlKey);
   if (!entry) return null;
   if (entry.expiresAt <= Date.now()) {
     playlistCache.delete(urlKey);
     return null;
   }
-  return entry.text;
+  playlistCache.delete(urlKey);
+  playlistCache.set(urlKey, entry);
+  return entry.records;
 }
 
-function setCachedPlaylist(urlKey: string, text: string): void {
+function setCachedPlaylist(urlKey: string, records: ParsedM3uRecords): void {
+  // 大型 IPTV 列表的对象比原始文本更占空间，按频道数和源数同时限制。
+  const maxChannels = 25_000;
+  if (records.items.length > maxChannels) return;
   if (playlistCache.has(urlKey)) {
     playlistCache.delete(urlKey);
   }
   playlistCache.set(urlKey, {
-    text,
+    records,
     expiresAt: Date.now() + M3U_CACHE_TTL_MS,
   });
-  while (playlistCache.size > M3U_CACHE_MAX_ENTRIES) {
+  let channels = Array.from(playlistCache.values()).reduce((sum, entry) => sum + entry.records.items.length, 0);
+  while (playlistCache.size > M3U_CACHE_MAX_ENTRIES || channels > maxChannels) {
     const oldestKey = playlistCache.keys().next().value;
     if (oldestKey === undefined) break;
+    channels -= playlistCache.get(oldestKey)!.records.items.length;
     playlistCache.delete(oldestKey);
   }
 }
@@ -344,7 +371,10 @@ function isAllowedM3uResponseUrl(responseUrl: string, sourceOrigin: string, prox
   return parsePublicVideoHttpUrl(responseUrl)?.origin === sourceOrigin;
 }
 
-export async function fetchM3uCatalog(params: MacCmsCatalogParams): Promise<MacCmsCatalogPage> {
+export async function fetchM3uCatalog(
+  params: MacCmsCatalogParams,
+  onPreview?: (page: MacCmsCatalogPage) => void,
+): Promise<MacCmsCatalogPage> {
   const source = parseM3uUrl(params.catalogUrl);
   if (!source) throw new Error('请输入免登录的 HTTPS M3U 播放列表地址。');
 
@@ -359,9 +389,9 @@ export async function fetchM3uCatalog(params: MacCmsCatalogParams): Promise<MacC
 
   const isUnifiedIptv = source.href === IPTV_UNIFIED_CATALOG_URL;
   if (!isUnifiedIptv) {
-    const cachedText = getCachedPlaylist(source.href);
-    if (cachedText !== null) {
-      return parseM3uPlaylist(cachedText, source, {
+    const cached = getCachedPlaylist(playlistKey(source, params.adultSource));
+    if (cached) {
+      return filterAndPaginateM3uRecords(cached, {
         page,
         query: params.query,
         categoryId: params.categoryId,
@@ -390,27 +420,43 @@ export async function fetchM3uCatalog(params: MacCmsCatalogParams): Promise<MacC
 
   const loadSingle = async (target: URL, signal: AbortSignal): Promise<ParsedM3uRecords> => {
     if (signal.aborted) throw cancelled;
-    const cachedText = getCachedPlaylist(target.href);
-    if (cachedText !== null) {
-      return parseM3uPlaylistRecords(cachedText, target, params.adultSource ?? false);
-    }
+    const cacheKey = playlistKey(target, params.adultSource);
+    const cached = getCachedPlaylist(cacheKey);
+    if (cached) return cached;
 
-    const fetchTarget = proxyOrigin ? buildDevProxyUrl(proxyOrigin, target.href) : target.href;
-    const text = await fetchVideoCatalogText({
-      url: fetchTarget,
-      fetchFn,
-      signal,
-      cancelledError: cancelled,
-      accept: 'application/vnd.apple.mpegurl, audio/mpegurl, text/plain, */*',
-      proxyOrigin,
-      sourceLabel: '直播源',
-      isAllowedResponseUrl: (url) => isAllowedM3uResponseUrl(url, target.origin, proxyOrigin),
-      maxBytes: M3U_MAX_RESPONSE_BYTES,
-    });
-    if (signal.aborted) throw cancelled;
-    const records = parseM3uPlaylistRecords(text, target, params.adultSource ?? false);
-    setCachedPlaylist(target.href, text);
-    return records;
+    const read = async (sharedSignal: AbortSignal) => {
+      const fetchTarget = proxyOrigin ? buildDevProxyUrl(proxyOrigin, target.href) : target.href;
+      const text = await fetchVideoCatalogText({
+        url: fetchTarget,
+        fetchFn,
+        signal: sharedSignal,
+        cancelledError: cancelled,
+        accept: 'application/vnd.apple.mpegurl, audio/mpegurl, text/plain, */*',
+        proxyOrigin,
+        sourceLabel: '直播源',
+        isAllowedResponseUrl: (url) => isAllowedM3uResponseUrl(url, target.origin, proxyOrigin),
+        maxBytes: M3U_MAX_RESPONSE_BYTES,
+      });
+      if (sharedSignal.aborted) throw cancelled;
+      const parser = parseM3uPlaylistRecords(text, target, params.adultSource ?? false, true);
+      let part = parser.next();
+      let offered = false;
+      while (!part.done) {
+        if (!offered && !isUnifiedIptv && onPreview && !params.categoryId && !params.query &&
+            page === 1 && part.value.items.length >= M3U_PAGE_SIZE && !controller.signal.aborted) {
+          offered = true;
+          onPreview({ ...filterAndPaginateM3uRecords(part.value, { page: 1 }), nextPage: null });
+        }
+        await yieldForInput();
+        if (sharedSignal.aborted) throw cancelled;
+        part = parser.next();
+      }
+      const records = part.value;
+      setCachedPlaylist(cacheKey, records);
+      return records;
+    };
+    // 分组筛选、翻页和搜索共享原始频道表，各自只复制需要显示的一页。
+    return params.fetchImpl ? read(signal) : playlistRequests.run(cacheKey, signal, read);
   };
 
   const loadSection = async ([href, label]: readonly [string, string]) => {
@@ -437,20 +483,8 @@ export async function fetchM3uCatalog(params: MacCmsCatalogParams): Promise<MacC
     }
   };
 
-  const load = async () => {
-    if (!isUnifiedIptv) {
-      const records = await loadSingle(source, controller.signal);
-      return filterAndPaginateM3uRecords(records, {
-        page,
-        query: params.query,
-        categoryId: params.categoryId,
-        adultSource: params.adultSource,
-      });
-    }
-
-    // Cache individual successes so a future refresh can retry any missing section.
-    const sectionResults = await Promise.allSettled(IPTV_UNIFIED_SECTIONS.map(loadSection));
-
+  type Section = Awaited<ReturnType<typeof loadSection>>;
+  const mergeSections = (sectionResults: Array<PromiseSettledResult<Section> | undefined>) => {
     const seenStreamUrls = new Set<string>();
     const seenIds = new Set<string>();
     const mergedItems: MacCmsVideo[] = [];
@@ -460,6 +494,7 @@ export async function fetchM3uCatalog(params: MacCmsCatalogParams): Promise<MacC
     let firstError: unknown = null;
 
     for (const [index, res] of sectionResults.entries()) {
+      if (!res) continue;
       if (res.status === 'rejected') {
         const section = IPTV_UNIFIED_SECTIONS[index];
         if (section) unavailableSections.push(section[1]);
@@ -513,9 +548,31 @@ export async function fetchM3uCatalog(params: MacCmsCatalogParams): Promise<MacC
       : catalog;
   };
 
+  const preview = createCatalogPreview(controller.signal, page === 1 && !params.query ? onPreview : undefined);
+  const load = async () => {
+    if (!isUnifiedIptv) {
+      const records = await loadSingle(source, controller.signal);
+      return filterAndPaginateM3uRecords(records, {
+        page, query: params.query, categoryId: params.categoryId, adultSource: params.adultSource,
+      });
+    }
+    // 合并同时返回的分组。慢分组只影响完整目录，用户可先点击已返回的频道。
+    const arrivals: Array<PromiseFulfilledResult<Section> | undefined> = [];
+    const tasks = IPTV_UNIFIED_SECTIONS.map(async (section, index) => {
+      const value = await loadSection(section);
+      if (onPreview && page === 1 && !params.query && value.records.items.length && !controller.signal.aborted) {
+        arrivals[index] = { status: 'fulfilled', value };
+        preview.schedule(() => mergeSections(arrivals));
+      }
+      return value;
+    });
+    return mergeSections(await Promise.allSettled(tasks));
+  };
+
   try {
     return await Promise.race([load(), interruption]);
   } finally {
+    preview.close();
     clearTimeout(timeout);
     params.signal?.removeEventListener('abort', abort);
   }
@@ -524,7 +581,24 @@ export async function fetchM3uCatalog(params: MacCmsCatalogParams): Promise<MacC
 import { fetchHuangguoCatalog, isHuangguoCatalogUrl } from './huangguoDramaSource';
 import { fetchFanqieManjuCatalog, isFanqieOfficialManjuCatalogUrl } from './fanqieDramaSource';
 
-export async function fetchVideoSourceCatalog(params: MacCmsCatalogParams): Promise<MacCmsCatalogPage> {
+const catalogRequests = new SharedRequestPool<MacCmsCatalogPage>();
+
+export async function fetchVideoSourceCatalog(
+  params: MacCmsCatalogParams, onPreview?: (page: MacCmsCatalogPage) => void,
+): Promise<MacCmsCatalogPage> {
+  if (onPreview && isM3uPlaylistUrl(params.catalogUrl)) return fetchM3uCatalog(params, onPreview);
+  if (onPreview && params.categoryId && isMacCmsCatalogUrl(params.catalogUrl)) {
+    return fetchMacCmsCatalog(params, onPreview);
+  }
+  if (params.fetchImpl) return requestCatalog(params);
+  const key = JSON.stringify([
+    params.catalogUrl, params.page ?? 1, params.categoryId, params.query, params.sortMode,
+    Boolean(params.adultSource), Boolean(params.skipCategoryHydrate), params.timeoutMs,
+  ]);
+  return catalogRequests.run(key, params.signal, (signal) => requestCatalog({ ...params, signal }));
+}
+
+async function requestCatalog(params: MacCmsCatalogParams): Promise<MacCmsCatalogPage> {
   if (isFanqieOfficialManjuCatalogUrl(params.catalogUrl)) {
     return fetchFanqieManjuCatalog(params);
   }

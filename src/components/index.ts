@@ -104,6 +104,7 @@ export {
   XLARGE_BREAKPOINT,
   useReduceMotion,
   useResponsiveLayout,
+  useTabContentInset,
   type ActionButtonProps,
   type BadgeProps,
   type BadgeTone,

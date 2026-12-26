@@ -41,6 +41,7 @@ import type {
 } from '../../state/useAppStore';
 import { buildWebnovelTocEntries } from '../../domain/webnovelDirectory';
 import { ReaderAaIsland } from './ReaderAaIsland';
+import { selectionPopoverLayout } from './selectionGeometry';
 import type { WeReadFoliateReaderProps } from './WeReadFoliateReader';
 import {
   IconAutoPlay,
@@ -73,7 +74,6 @@ import {
 import {
   buildTintedFrostedTokens,
   FROSTED_GLASS_SHARED_CSS,
-  FROSTED_GLASS_THEMES,
   getFloatingIslandGlassCss,
   getFloatingIslandInnerChipBg,
   getFloatingIslandRimColor,
@@ -170,12 +170,14 @@ interface FoliateViewElement extends HTMLElement {
   goLeft: () => Promise<void>;
   goRight: () => Promise<void>;
   getCFI: (index: number, range?: Range) => string;
+  resolveCFI: (cfi: string) => { index: number; anchor: (doc: Document) => Range };
   deselect: () => void;
   addAnnotation: (annotation: Record<string, unknown>, remove?: boolean) => Promise<unknown>;
   deleteAnnotation: (annotation: Record<string, unknown>) => Promise<unknown>;
 }
 
 interface ActiveSelectionState {
+  touchSelection?: boolean;
   cardId: string;
   sectionIndex: number;
   paraIdx: number | null;
@@ -291,6 +293,25 @@ function findTextRangeInDoc(doc: Document, phrase: string): Range | null {
   } catch {
     return null;
   }
+}
+
+function findNoteRange(
+  view: FoliateViewElement,
+  doc: Document,
+  sectionIndex: number,
+  passage: string,
+  cfi?: string,
+): Range | null {
+  if (cfi) {
+    try {
+      const location = view.resolveCFI(cfi);
+      const range = location.index === sectionIndex ? location.anchor(doc) : null;
+      if (range && range.toString().replace(/\s+/g, ' ').trim() === passage.trim()) return range;
+    } catch {
+      // The chapter may have been reimported or reformatted.
+    }
+  }
+  return findTextRangeInDoc(doc, passage);
 }
 
 function getRangeViewportRect(range: Range): ActiveSelectionState['rect'] {
@@ -430,6 +451,9 @@ function ensureReaderStyleTag(): void {
   max-width: 790px;
 }
 .lt-wr-foliate-host {
+  /* Match srcdoc's default scheme so Chromium keeps the iframe transparent.
+     Paper and ink (including night mode) are painted by the reader itself. */
+  color-scheme: light;
   flex: 1;
   min-height: 0;
   width: 100%;
@@ -1540,6 +1564,9 @@ export function WeReadFoliateReader(
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280
   );
+  const [viewportHeight, setViewportHeight] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerHeight : 800
+  );
   const [paperCardWidth, setPaperCardWidth] = useState<number>(1000);
   const isDesktop = viewportWidth >= 900;
 
@@ -1547,14 +1574,18 @@ export function WeReadFoliateReader(
     const el = shellRef.current;
     if (el && typeof ResizeObserver !== 'undefined') {
       let rafId = 0;
+      const measure = () => {
+        if (el.clientWidth > 0) setViewportWidth(el.clientWidth);
+        if (el.clientHeight > 0) setViewportHeight(el.clientHeight);
+      };
       const update = () => {
         if (rafId) cancelAnimationFrame(rafId);
         rafId = requestAnimationFrame(() => {
           rafId = 0;
-          if (el.clientWidth > 0) setViewportWidth(el.clientWidth);
+          measure();
         });
       };
-      if (el.clientWidth > 0) setViewportWidth(el.clientWidth);
+      measure();
       const ro = new ResizeObserver(update);
       ro.observe(el);
       return () => {
@@ -1563,7 +1594,10 @@ export function WeReadFoliateReader(
       };
     }
     if (typeof window === 'undefined') return;
-    const onResize = () => setViewportWidth(window.innerWidth);
+    const onResize = () => {
+      setViewportWidth(window.innerWidth);
+      setViewportHeight(window.innerHeight);
+    };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
@@ -1587,7 +1621,7 @@ export function WeReadFoliateReader(
     []
   );
 
-  const { isDark: appIsDark, palette: appPalette } = useAppTheme();
+  const { palette: appPalette } = useAppTheme();
   const activeThemeKey: WeReadPaperTheme = readerNightMode
     ? visualPrefs.nightPaperTheme
     : visualPrefs.dayPaperTheme;
@@ -1595,16 +1629,12 @@ export function WeReadFoliateReader(
     () => resolveWeReadTheme(activeThemeKey, visualPrefs.customColors),
     [activeThemeKey, visualPrefs.customColors]
   );
-  const chromeDark = appIsDark || theme.isDark;
-  const chromeRim = chromeDark ? appPalette.specularRim : appPalette.hairlineStrong;
+  const chromeRim = theme.isDark ? appPalette.specularRim : appPalette.hairlineStrong;
   const webGlassBlur: React.CSSProperties = {
     backdropFilter: 'blur(20px) saturate(160%)',
     WebkitBackdropFilter: 'blur(20px) saturate(160%)',
   };
   const glass = useMemo(() => {
-    if (chromeDark && !theme.isDark) {
-      return FROSTED_GLASS_THEMES.dark;
-    }
     return buildTintedFrostedTokens({
       paperBg: theme.paperBg,
       isDark: theme.isDark,
@@ -1614,7 +1644,6 @@ export function WeReadFoliateReader(
       inkMuted: theme.inkMuted,
     });
   }, [
-    chromeDark,
     theme.paperBg,
     theme.isDark,
     theme.accent,
@@ -1987,6 +2016,7 @@ export function WeReadFoliateReader(
     return `
       @namespace epub "http://www.idpf.org/2007/ops";
       html, body {
+        color-scheme: light;
         background: transparent !important;
         color: ${t.ink} !important;
         font-family: ${ff} !important;
@@ -2232,10 +2262,12 @@ export function WeReadFoliateReader(
       }
 
       const sectionNotes = bookReadingNotesRef.current.filter(
-        (n) => n.cardId === section.card.id && n.passage.trim().length >= 2
+        (n) => n.cardId === section.card.id && n.passage.trim().length > 0
       );
       for (const note of sectionNotes) {
-        const range = findTextRangeInDoc(entry.doc, note.passage);
+        const range = findNoteRange(
+          view, entry.doc, sectionIndex, note.passage, noteStylesRef.current[note.id]?.cfi
+        );
         if (!range) continue;
         try {
           const cfi = view.getCFI(sectionIndex, range);
@@ -2332,12 +2364,30 @@ export function WeReadFoliateReader(
             };
           });
 
-          const handleSelectionEnd = () => {
-            setTimeout(() => {
+          let selectionTimer: number | undefined;
+          let touchSelection = false;
+          let draggingMouse = false;
+          doc.addEventListener('pointerdown', e => {
+            touchSelection = e.pointerType === 'touch' || e.pointerType === 'pen';
+            draggingMouse = e.pointerType === 'mouse' && e.button === 0;
+          });
+          doc.addEventListener('touchstart', () => { touchSelection = true; }, { passive: true });
+          const readSelection = (delay: number) => {
+            window.clearTimeout(selectionTimer);
+            selectionTimer = window.setTimeout(() => {
+              if (cancelled || view !== viewRef.current || !doc.defaultView ||
+                thoughtOpenRef.current || modalOpenRef.current || draggingMouse) return;
               const sel = doc.defaultView?.getSelection();
-              if (!sel || sel.isCollapsed) return;
+              if (!sel || sel.isCollapsed || !sel.rangeCount) {
+                const current = selectionRef.current;
+                // Applying a color deselects the text but keeps the saved note's toolbar open.
+                if (current?.touchSelection && !current.existingNote && current.sectionIndex === index) {
+                  setSelection(null);
+                }
+                return;
+              }
               const text = sel.toString().replace(/\s+/g, ' ').trim();
-              if (text.length < 2) return;
+              if (!text) return;
               const range = sel.getRangeAt(0);
               const section = flatSectionsRef.current[index];
               if (!section) return;
@@ -2351,9 +2401,11 @@ export function WeReadFoliateReader(
                   : null;
               const cfi = view.getCFI(index, range);
               const rect = getRangeViewportRect(range);
+              const renderedId = renderedCfiToNoteIdRef.current.get(cfi);
               const existingNote =
                 bookReadingNotesRef.current.find(
-                  (n) => n.cardId === section.card.id && n.passage.trim() === text
+                  (n) => n.cardId === section.card.id &&
+                    (renderedId ? n.id === renderedId : noteStylesRef.current[n.id]?.cfi === cfi)
                 ) ?? null;
               if (existingNote) {
                 const app = noteStylesRef.current[existingNote.id];
@@ -2365,6 +2417,7 @@ export function WeReadFoliateReader(
               setDesktopAaOpen(false);
               setMobileAaOpen(false);
               setSelection({
+                touchSelection,
                 cardId: section.card.id,
                 sectionIndex: index,
                 paraIdx,
@@ -2373,11 +2426,18 @@ export function WeReadFoliateReader(
                 rect,
                 existingNote,
               });
-            }, 24);
+            }, delay);
           };
 
-          doc.addEventListener('mouseup', handleSelectionEnd);
-          doc.addEventListener('touchend', handleSelectionEnd);
+          // Android and iOS drag their own selection handles without sending
+          // another touchend to the book frame. Wait for the range to settle.
+          doc.addEventListener('selectionchange', () => readSelection(90));
+          doc.addEventListener('mouseup', () => {
+            draggingMouse = false;
+            readSelection(24);
+          });
+          doc.addEventListener('pointercancel', () => { draggingMouse = false; });
+          doc.addEventListener('touchend', () => readSelection(60));
 
           doc.addEventListener('click', (e: MouseEvent) => {
             if (justHitAnnotationRef.current) return;
@@ -3451,6 +3511,7 @@ export function WeReadFoliateReader(
       const nextMap = saveNoteHighlightStyle(selection.existingNote.id, {
         color: nextColor,
         style: nextStyle,
+        cfi: selection.cfi,
       });
       setNoteStyles(nextMap);
       await onUpdateHighlightNote(
@@ -3473,6 +3534,7 @@ export function WeReadFoliateReader(
         const nextMap = saveNoteHighlightStyle(created.id, {
           color: nextColor,
           style: nextStyle,
+          cfi: selection.cfi,
         });
         setNoteStyles(nextMap);
         if (keepPopover) {
@@ -3502,6 +3564,7 @@ export function WeReadFoliateReader(
 
   const handleOpenThoughtComposer = () => {
     if (!selection) return;
+    if (selection.touchSelection) viewRef.current?.deselect();
     const existingText =
       selection.existingNote && selection.existingNote.note !== '原文划线摘录'
         ? selection.existingNote.note
@@ -3519,6 +3582,7 @@ export function WeReadFoliateReader(
         const nextMap = saveNoteHighlightStyle(selection.existingNote.id, {
           color: hlColor,
           style: hlStyle,
+          cfi: selection.cfi,
         });
         setNoteStyles(nextMap);
         await onUpdateHighlightNote(
@@ -3535,11 +3599,10 @@ export function WeReadFoliateReader(
           color: hlColor,
           style: hlStyle,
         });
-        if (created) {
-          setNoteStyles(
-            saveNoteHighlightStyle(created.id, { color: hlColor, style: hlStyle })
-          );
-        }
+        if (!created) return;
+        setNoteStyles(
+          saveNoteHighlightStyle(created.id, { color: hlColor, style: hlStyle, cfi: selection.cfi })
+        );
       }
       setThoughtSavedFlash(true);
       await new Promise<void>((resolve) => {
@@ -5141,23 +5204,10 @@ export function WeReadFoliateReader(
   // ---- 计算方案 A 宣纸轻雾悬浮双舱定位与指向小三角偏移 ----
   const popoverLayout = useMemo(() => {
     if (!popoverSnapshot) return null;
-    const estW = 314;
-    const estH = 104;
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
-    const centerX = popoverSnapshot.rect.left + popoverSnapshot.rect.width / 2;
-    const left = Math.max(10, Math.min(vw - estW - 10, centerX - estW / 2));
-    const placeBottom = popoverSnapshot.rect.top - estH - 14 < 12;
-    const top = placeBottom
-      ? popoverSnapshot.rect.bottom + 12
-      : popoverSnapshot.rect.top - estH - 12;
-    const caretDx = Math.max(-96, Math.min(96, Math.round(centerX - (left + estW / 2))));
-    return {
-      left,
-      top: Math.max(10, top),
-      placeBottom,
-      caretDx,
-    };
-  }, [popoverSnapshot]);
+    return selectionPopoverLayout(
+      popoverSnapshot.rect, viewportWidth, viewportHeight, Boolean(popoverSnapshot.touchSelection),
+    );
+  }, [popoverSnapshot, viewportWidth, viewportHeight]);
 
   const layoutLabelMap: Record<DesktopReaderLayout, string> = {
     spread: '双栏纸书',
@@ -5198,6 +5248,9 @@ export function WeReadFoliateReader(
       {/* ============ 形态一：桌面网页端左侧方案 A 轻雾悬浮书架边栏 ============ */}
       {isDesktop ? (
         <aside
+          id="lt-wr-desktop-toc"
+          aria-label="目录与笔记"
+          inert={!desktopSidebarOpen}
           data-toc-drawer="desktop"
           className={`lt-wr-sidebar lt-frosted-grain${desktopSidebarOpen ? '' : ' collapsed'}`}
           style={{
@@ -5258,6 +5311,8 @@ export function WeReadFoliateReader(
                 className="lt-wr-pill-btn"
                 onClick={() => setDesktopSidebarOpen((prev) => !prev)}
                 aria-label="展开或收起目录栏"
+                aria-expanded={desktopSidebarOpen}
+                aria-controls="lt-wr-desktop-toc"
                 style={{
                   ...(desktopSidebarOpen
                     ? { background: glass.accentSoft, backdropFilter: 'blur(14px) saturate(185%)', WebkitBackdropFilter: 'blur(14px) saturate(185%)' }
@@ -5291,7 +5346,7 @@ export function WeReadFoliateReader(
               <span
                 style={{
                   fontSize: 12,
-                  color: theme.inkSubtle,
+                  color: theme.inkMuted,
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
@@ -5721,6 +5776,7 @@ export function WeReadFoliateReader(
                   <input
                     className="lt-frosted-slider"
                     type="range"
+                    aria-label="全书阅读进度"
                     min={0}
                     max={1000}
                     value={Math.round(
@@ -6031,6 +6087,7 @@ export function WeReadFoliateReader(
                     <input
                       className="lt-frosted-slider"
                       type="range"
+                      aria-label="全书阅读进度"
                       min={0}
                       max={1000}
                       value={Math.round(
@@ -6451,6 +6508,11 @@ export function WeReadFoliateReader(
                   const activeHlHex = HIGHLIGHT_COLORS[hlColor]?.hex ?? HIGHLIGHT_COLORS.amber.hex;
                   const darkIsland = glass.isDark;
                   const draftCount = thoughtDraft.trim().length;
+                  const compactEditor = viewportHeight < 380;
+                  const minimalEditor = viewportHeight < 265;
+                  // Landscape Android WebViews can leave just 70 dp above the keyboard.
+                  const inlineEditor = viewportHeight < 185;
+                  const oneLine = viewportHeight < 96;
                   const canExpandQuote = thoughtSnapshot.text.trim().length > 42;
                   const quickChips = isDesktop
                     ? THOUGHT_QUICK_CHIPS
@@ -6533,10 +6595,15 @@ export function WeReadFoliateReader(
                           position: 'absolute',
                           left: 12,
                           right: 12,
-                          bottom: isDesktop
+                          bottom: inlineEditor ? 4 : isDesktop
                             ? 22
                             : 'calc(12px + env(safe-area-inset-bottom, 0px))',
-                          maxWidth: isDesktop ? 520 : 460,
+                          maxWidth: inlineEditor ? 700 : isDesktop ? 520 : 460,
+                          maxHeight: inlineEditor ? 'calc(100% - 8px)' :
+                            'calc(100% - 24px - env(safe-area-inset-bottom, 0px))',
+                          boxSizing: 'border-box',
+                          overflowY: 'auto',
+                          overscrollBehavior: 'contain',
                           margin: '0 auto',
                           zIndex: 48,
                           ...islandSurfaceStyle,
@@ -6544,17 +6611,18 @@ export function WeReadFoliateReader(
                           WebkitBackdropFilter: 'blur(24px) saturate(148%)',
                           color: glass.ink,
                           borderRadius: 22,
-                          padding: isDesktop ? '16px 18px 16px' : '14px 15px 14px',
+                          padding: inlineEditor ? '4px 6px' : compactEditor ? '8px 12px' : isDesktop ? '16px 18px' : '14px 15px',
                           display: 'flex',
-                          flexDirection: 'column',
-                          gap: 10,
+                          flexDirection: inlineEditor ? 'row' : 'column',
+                          alignItems: inlineEditor ? 'center' : 'stretch',
+                          gap: compactEditor ? 6 : 10,
                         }}
                       >
                         {/* 1. 紧凑顶栏：呼吸色点 + 标题 | 四色标 + 关闭 */}
                         <div
                           className="lt-thought-stagger-1"
                           style={{
-                            display: 'flex',
+                            display: inlineEditor ? 'none' : 'flex',
                             justifyContent: 'space-between',
                             alignItems: 'center',
                             gap: 8,
@@ -6660,10 +6728,11 @@ export function WeReadFoliateReader(
                           className="lt-thought-stagger-2"
                           style={{
                             borderRadius: 13,
-                            padding: '8px 12px',
+                            padding: compactEditor ? '4px 10px' : '8px 12px',
                             background: quoteBoxBg,
                             border: `1px solid ${quoteBoxBorder}`,
-                            display: 'flex',
+                            display: minimalEditor ? 'none' : 'flex',
+                            flexShrink: 0,
                             alignItems: 'flex-start',
                             gap: 10,
                           }}
@@ -6721,7 +6790,9 @@ export function WeReadFoliateReader(
                           className="lt-thought-stagger-3 lt-thought-input-shell"
                           style={{
                             borderRadius: 14,
-                            padding: '10px 12px 8px',
+                            flex: inlineEditor ? '1 1 0' : '0 0 auto',
+                            minWidth: 0,
+                            padding: compactEditor ? '6px 10px' : '10px 12px 8px',
                             background: inputBg,
                             border: `1px solid ${inputBorder}`,
                             boxShadow: inputFocusHalo,
@@ -6733,7 +6804,8 @@ export function WeReadFoliateReader(
                           <textarea
                             ref={thoughtTextareaRef}
                             data-testid="thought-composer-input"
-                            rows={3}
+                            aria-label="阅读想法"
+                            rows={oneLine ? 1 : compactEditor ? 2 : 3}
                             value={thoughtDraft}
                             onFocus={() => setThoughtInputFocused(true)}
                             onBlur={() => setThoughtInputFocused(false)}
@@ -6747,26 +6819,26 @@ export function WeReadFoliateReader(
                                 setThoughtOpen(false);
                               }
                             }}
-                            placeholder="记下读到这里时的启发，或打算怎么用在下次沟通里…"
+                            placeholder={inlineEditor ? '写下想法…' : '记下读到这里时的启发，或打算怎么用在下次沟通里…'}
                             autoFocus
                             style={{
                               width: '100%',
-                              minHeight: 74,
-                              maxHeight: 160,
+                              minHeight: oneLine ? 24 : compactEditor ? 48 : 74,
+                              maxHeight: oneLine ? 24 : compactEditor ? 64 : 160,
                               border: 'none',
                               background: 'transparent',
                               color: glass.ink,
                               padding: 0,
                               fontFamily: 'inherit',
-                              fontSize: 13.5,
-                              lineHeight: 1.68,
+                              fontSize: isDesktop ? 14 : 16,
+                              lineHeight: compactEditor ? 1.5 : 1.68,
                               resize: 'none',
                               outline: 'none',
                             }}
                           />
                           <div
                             style={{
-                              display: 'flex',
+                              display: minimalEditor ? 'none' : 'flex',
                               alignItems: 'center',
                               justifyContent: 'space-between',
                               gap: 8,
@@ -6813,7 +6885,7 @@ export function WeReadFoliateReader(
                                 fontSize: 11,
                                 fontVariantNumeric: 'tabular-nums',
                                 color: glass.muted,
-                                opacity: draftCount > 0 ? 0.76 : 0.5,
+                                opacity: 1,
                                 flexShrink: 0,
                               }}
                             >
@@ -6825,8 +6897,10 @@ export function WeReadFoliateReader(
                         {/* 4. 底栏：提示 + 取消 / 保存想法 */}
                         <div
                           className="lt-thought-stagger-4"
+                          onMouseDown={event => { if (inlineEditor) event.preventDefault(); }}
                           style={{
                             display: 'flex',
+                            flexShrink: 0,
                             alignItems: 'center',
                             justifyContent: 'space-between',
                             gap: 8,
@@ -6836,10 +6910,9 @@ export function WeReadFoliateReader(
                             style={{
                               fontSize: 11,
                               color: glass.muted,
-                              opacity: 0.62,
                             }}
                           >
-                            {isDesktop ? '⌘ / Ctrl + Enter 快速保存 · Esc 关闭' : '自动附带当前划线'}
+                            {inlineEditor ? null : isDesktop ? '⌘ / Ctrl + Enter 快速保存 · Esc 关闭' : '自动附带当前划线'}
                           </span>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                             <button
@@ -6915,6 +6988,8 @@ export function WeReadFoliateReader(
                 className="lt-wr-ctrl-btn"
                 data-tip="目录与笔记"
                 aria-label="目录与笔记"
+                aria-expanded={desktopSidebarOpen}
+                aria-controls="lt-wr-desktop-toc"
                 onClick={() => {
                   setDesktopAaOpen(false);
                   setDesktopSidebarOpen((prev) => !prev);

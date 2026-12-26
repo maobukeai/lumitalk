@@ -29,10 +29,38 @@ import {
 } from '../src/components/ScreenShell';
 import { useAppStore } from '../src/state/useAppStore';
 import { useAppTheme } from '../src/components/useAppTheme';
+import { useWebKeyboardInset } from '../src/components/useSoftKeyboardVisible';
 import { DesktopFloatingTitlebar } from '../src/components/DesktopWindowControls';
 import { RootOverlayPortalProvider } from '../src/components/RootOverlayPortal';
 import { isRealtimeVoiceTransport } from '../src/domain/types';
 import { isTauriDesktop } from '../src/platform/desktopRuntime';
+import { attachWebControlKeys } from '../src/platform/webControlKeys';
+
+// 浏览器路由还在下载页面模块时，就可以读取本地数据库和源配置。
+// 放在微任务中，避免在 React 解析路由组件时同步修改状态。
+function bootstrapIfNeeded() {
+  const state = useAppStore.getState();
+  if (!state.initialized && !state.loading) void state.bootstrap();
+}
+
+if (Platform.OS === 'web' && typeof document !== 'undefined' && typeof window !== 'undefined' &&
+    !(typeof process !== 'undefined' && process.env?.VITEST)) {
+  void Promise.resolve().then(bootstrapIfNeeded);
+  // 浏览器已知目标页，布局和页面可以同时取回，避免嵌套路由逐层发起网络请求。
+  const path = window.location.pathname.replace(/^\/(?:\(tabs\)\/?)?/, '').replace(/\/$/, '');
+  if (['', 'speak', 'store', 'knowledge', 'care'].includes(path)) {
+    void import('./(tabs)/_layout').catch(() => {});
+    if (path === '') {
+      void import('./index').catch(() => {});
+      void import('./(tabs)/index').catch(() => {});
+    }
+    const page = path === 'store' ? import('./(tabs)/store')
+      : path === 'knowledge' ? import('./(tabs)/knowledge')
+      : path === 'care' ? import('./(tabs)/care')
+      : import('./(tabs)/speak');
+    void page.catch(() => {});
+  }
+}
 
 interface BrowserDocumentLike {
   visibilityState?: string;
@@ -69,7 +97,7 @@ function useDarkReadingSurface(): boolean {
   const pathname = usePathname();
   const night = useAppStore(s => s.readerNightMode);
   const uiTheme = useAppStore(s => s.uiTheme);
-  return uiTheme === 'obsidian' || (night && pathname.startsWith('/book/'));
+  return pathname.startsWith('/book/') ? night : uiTheme === 'obsidian';
 }
 
 function AppStatusBar() {
@@ -186,10 +214,10 @@ function GlobalToastHost(): React.JSX.Element {
 
 export default function RootLayout(): React.JSX.Element {
   const { palette } = useAppTheme();
-  const bootstrap = useAppStore((s) => s.bootstrap);
   const initialized = useAppStore((s) => s.initialized);
   const refreshDateIfNeeded = useAppStore((s) => s.refreshDateIfNeeded);
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const keyboardInset = useWebKeyboardInset();
   const useFramedWebMobile =
     Platform.OS === 'web' && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
   const phoneSpec = getFramedWebMobileSpec();
@@ -197,9 +225,10 @@ export default function RootLayout(): React.JSX.Element {
     ? resolveFramedWebMobileScale(windowWidth, windowHeight)
     : 1;
 
+  useEffect(bootstrapIfNeeded, []);
   useEffect(() => {
-    void bootstrap();
-  }, [bootstrap]);
+    if (Platform.OS === 'web') return attachWebControlKeys();
+  }, []);
 
   // 应用初始化完成后静默检查一次 GitHub 新版本（Vitest 测试环境跳过真实网络请求）
   useEffect(() => {
@@ -294,6 +323,7 @@ export default function RootLayout(): React.JSX.Element {
       style={[
         styles.root,
         { backgroundColor: palette.canvas },
+        !useFramedWebMobile && keyboardInset > 0 && { paddingBottom: keyboardInset },
         useFramedWebMobile && [
           styles.webPhoneScreen,
           { borderRadius: phoneSpec.cutout === 'punch_hole' ? 36 : 38 },

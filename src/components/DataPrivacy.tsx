@@ -3,7 +3,6 @@ import {
   Platform,
   Pressable,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
@@ -37,6 +36,7 @@ import { privacyUrl, releasesUrl } from '../platform/contentReport';
 import { SheetModal, useReduceMotion } from './ScreenShell';
 import { ensureDataVaultWebMotionCss } from './SettingsDataVaultCard';
 import { useAppTheme } from './useAppTheme';
+import { SwitchControl } from './SwitchIndicator';
 
 const WEB_NOWRAP_STYLE: TextStyle | undefined =
   Platform.OS === 'web'
@@ -306,7 +306,7 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
               仅请求 GitHub 公开版本信息，不上传个人数据
             </Text>
           </View>
-          <Switch
+          <SwitchControl
             accessibilityLabel="启动时自动检查更新"
             value={autoCheckUpdates}
             onValueChange={(next) => void setAutoCheckUpdates(next)}
@@ -335,7 +335,7 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
               晴语 LumiTalk
             </Text>
             <Text style={[s.detail, { color: palette.muted }]} numberOfLines={1}>
-              作者 {APP_AUTHOR} · github.com/maobukeai/lumitalk
+              作者 {APP_AUTHOR}
             </Text>
           </View>
           <View style={s.extWrap}>
@@ -483,7 +483,7 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
               >
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityState={{ expanded: open }}
+                  aria-expanded={open}
                   onPress={() => setLicense(open ? null : i)}
                   style={s.licenseRow}
                 >

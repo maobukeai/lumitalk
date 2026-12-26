@@ -44,7 +44,6 @@ import { VideoLoadingOverlay } from './VideoLoadingOverlay';
 import {
   isHuangguoPlaybackPlaceholder,
   peekResolvedHuangguoPlaybackUrl,
-  resolveHuangguoPlaybackUrl,
 } from '../../infrastructure/video/huangguoDramaSource';
 import {
   VideoPlayerOverlay,
@@ -54,11 +53,10 @@ import {
 } from './VideoPlayerOverlay';
 import {
   computeLongPressBoostRate,
-  prefetchNextEpisodeManifest,
   resolveRotatedCanvasDimensions,
   resolveVideoLayoutMode,
-  resolveWebPrefetchUrl,
 } from './videoPlaybackTuning';
+import { resolvePlaybackEpisode, schedulePlaybackWarmup, warmEpisode } from './videoPlaybackWarmup';
 import { VideoPlaybackOptions } from './VideoPlaybackOptions';
 import {
   VideoEpisodePanel,
@@ -82,7 +80,6 @@ import {
 type SleepTimerOption = 'off' | 'end_of_episode' | '30m' | '60m';
 
 const MOBILE_SPEED_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
-const PREFETCH_AHEAD_COUNT = 2;
 
 export interface VideoSeriesPrefsPatch {
   skipIntroSec?: number;
@@ -438,21 +435,19 @@ function ViewingSession({
   useEffect(() => {
     if (!activeEpisode || !needsDynamicResolve) return;
     const reqKey = activeEpisode.url;
-    if (resolveAttempt === 0) {
-      const cachedUrl = peekResolvedHuangguoPlaybackUrl(reqKey);
-      if (cachedUrl) {
-        setResolvedPlayState({ key: reqKey, url: cachedUrl, error: null });
-        return;
-      }
+    const cachedUrl = peekResolvedHuangguoPlaybackUrl(reqKey);
+    if (cachedUrl) {
+      setResolvedPlayState({ key: reqKey, url: cachedUrl, error: null });
+      return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     setResolvedPlayState({ key: reqKey, url: null, error: null });
-    void resolveHuangguoPlaybackUrl(reqKey)
+    void resolvePlaybackEpisode(reqKey, controller.signal)
       .then((realUrl) => {
-        if (!cancelled) setResolvedPlayState({ key: reqKey, url: realUrl, error: null });
+        if (!controller.signal.aborted) setResolvedPlayState({ key: reqKey, url: realUrl, error: null });
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setResolvedPlayState({
             key: reqKey,
             url: null,
@@ -460,9 +455,7 @@ function ViewingSession({
           });
         }
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [activeEpisode, needsDynamicResolve, resolveAttempt]);
   const effectiveMediaUrl = needsDynamicResolve
     ? (syncCachedUrl ?? (resolvedPlayState.key === activeEpisode?.url ? resolvedPlayState.url : null))
@@ -471,46 +464,14 @@ function ViewingSession({
     ? resolvedPlayState.error
     : null;
 
-  const currentVideoReady = Boolean(displayControls?.ready);
+  const canPrefetch = Boolean(displayControls?.canPrefetch);
   const currentVideoViaProxy = Boolean(displayControls?.viaProxy);
   useEffect(() => {
-    if (!effectiveMediaUrl || isLive || activeEpisodeIndex < 0 || episodes.length <= 1) return;
-    const upcoming = episodes.slice(
-      activeEpisodeIndex + 1,
-      activeEpisodeIndex + 1 + PREFETCH_AHEAD_COUNT
-    );
-    if (upcoming.length === 0) return;
-    let cancelled = false;
-    const controller = new AbortController();
-    const isHuangguoUpcoming = upcoming.some((nextEp) => isHuangguoPlaybackPlaceholder(nextEp.url));
-    // 严格等当前集首帧就绪后再预热下一集清单与首片，绝不与首帧争抢下行带宽
-    if (!currentVideoReady && !isHuangguoUpcoming) return;
-    const delayMs = isHuangguoUpcoming ? 0 : 350;
-    const timer = setTimeout(() => {
-      void (async () => {
-        for (const nextEp of upcoming) {
-          if (cancelled || controller.signal.aborted) break;
-          if (!nextEp?.url) continue;
-          try {
-            const resolvedUrl = isHuangguoPlaybackPlaceholder(nextEp.url)
-              ? await resolveHuangguoPlaybackUrl(nextEp.url, { signal: controller.signal })
-              : nextEp.url;
-            if (cancelled || controller.signal.aborted) break;
-            prefetchNextEpisodeManifest(resolveWebPrefetchUrl(resolvedUrl, currentVideoViaProxy), {
-              signal: controller.signal,
-            });
-          } catch {
-            // 静默跳过预热失败
-          }
-        }
-      })();
-    }, delayMs);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [effectiveMediaUrl, isLive, activeEpisodeIndex, episodes, currentVideoReady, currentVideoViaProxy]);
+    if (!effectiveMediaUrl || isLive || !canPrefetch || activeEpisodeIndex < 0) return;
+    return schedulePlaybackWarmup({
+      episodes, currentIndex: activeEpisodeIndex, isWeb: Platform.OS === 'web', forceProxy: currentVideoViaProxy,
+    });
+  }, [effectiveMediaUrl, isLive, activeEpisodeIndex, episodes, canPrefetch, currentVideoViaProxy]);
   const playbackKey = JSON.stringify([selectedLineId, selectedEpisodeId]);
   playbackKeyRef.current = playbackKey;
   const hasEpisodes = !isLive && episodes.length > 1;
@@ -528,6 +489,7 @@ function ViewingSession({
       setBoostPlaybackRate(null);
       const ep = episodes[nextIndex];
       if (!ep || nextIndex === activeEpisodeIndex) return;
+      warmEpisode(ep.url, Platform.OS === 'web');
       setSelectedEpisodeId(ep.id);
       setResumePositionSec(0);
       timeSnapshotRef.current = { currentSec: 0, durationSec: 0 };
@@ -554,6 +516,7 @@ function ViewingSession({
         matchIndex >= 0 ||
         (targetLine.episodes.length === episodes.length && targetIndex === activeEpisodeIndex);
       const position = isSameEpisode && !video.isLive ? timeSnapshotRef.current.currentSec : 0;
+      if (!video.isLive) warmEpisode(matchedEp.url, Platform.OS === 'web');
       setSelectedLineId(targetLine.id);
       setSelectedEpisodeId(matchedEp.id);
       setResumePositionSec(Math.floor(position));
@@ -1381,7 +1344,9 @@ function ViewingSession({
                                 autoPipOnBackground={autoPipOnBackground}
                                 hasPrevEpisode={hasPrevEpisode}
                                 hasNextEpisode={hasNextEpisode}
-                                nextEpisodeUrl={nextEpisodeUrl}
+                                nextEpisodeUrl={Platform.OS === 'web' ? nextEpisodeUrl : nextEpisodeRawUrl}
+                                nextEpisodeType={episodes[activeEpisodeIndex + 1]?.contentType}
+                                nextEpisodeTitle={hasNextEpisode ? `${video.title} ${episodes[activeEpisodeIndex + 1]?.title}` : undefined}
                                 onPrevEpisode={
                                   hasPrevEpisode
                                     ? () => selectEpisodeByIndex(activeEpisodeIndex - 1)

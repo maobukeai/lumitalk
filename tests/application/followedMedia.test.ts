@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildFollowedMediaEntries,
   formatFollowedMediaProgress,
@@ -64,6 +64,40 @@ const sampleMovie: MacCmsVideo = {
 describe('影视收藏与短剧追剧全链路存储与编排（followedMedia + dramaFavorites）', () => {
   beforeEach(() => {
     clearMediaFavorites();
+  });
+
+  it('重复打开收藏复用已校验的分集，返回副本并识别其他窗口的改动', () => {
+    const data = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => data.set(key, value),
+      removeItem: (key: string) => data.delete(key),
+    });
+    try {
+      toggleMediaFavorite({ sourceId: 'a', kind: 'video', video: sampleMovie });
+      const key = 'lumitalk.media.favorites.v1';
+      const first = data.get(key)!;
+      const parse = vi.spyOn(JSON, 'parse');
+      try {
+        const copy = loadMediaFavorites()[0]!;
+        copy.videoSnapshot!.lines[0]!.episodes.splice(0);
+        expect(isMediaFavorite('a', sampleMovie.id)).toBe(true);
+        expect(loadMediaFavorites()[0]!.videoSnapshot?.lines[0]!.episodes).toHaveLength(1);
+        expect(parse.mock.calls.filter(([raw]) => raw === first)).toHaveLength(0);
+        data.set(key, '[]');
+        expect(isMediaFavorite('a', sampleMovie.id)).toBe(false);
+        data.set(key, first);
+        expect(loadMediaFavorites()).toHaveLength(1);
+        expect(isMediaFavorite('a', sampleMovie.id)).toBe(true);
+        expect(parse.mock.calls.filter(([raw]) => raw === first)).toHaveLength(1);
+        data.delete(key);
+        expect(loadMediaFavorites()).toEqual([]);
+      } finally {
+        parse.mockRestore();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('toggleMediaFavorite 分别持久化短剧与影视收藏，并兼容旧版追剧键同步与移除', () => {

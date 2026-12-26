@@ -755,7 +755,7 @@ export default function CoachSessionScreen(): React.JSX.Element {
           <Pressable
             onPress={() => setGoalExpanded((prev) => !prev)}
             accessibilityRole="button"
-            accessibilityState={{ expanded: goalExpanded }}
+            aria-expanded={goalExpanded}
             style={styles.contextPaper}
           >
             <View style={styles.contextHeaderRow}>

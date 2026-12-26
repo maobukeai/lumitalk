@@ -103,6 +103,15 @@ describe('foliateBookAdapter', () => {
     expect(xhtml).toContain('记忆口诀');
   });
 
+  it('keeps a section counter intact while escaping the book title and preserving its text', () => {
+    const title = '第一章 A < B · 第 12/20 节';
+    const card = makeSampleCard({ title });
+    const chapter = { chapterId: 'ch-1', chapterIndex: 1, chapterTitle: '第一章 A < B', cards: [card] };
+    const xhtml = buildSectionXhtml({ card, chapter, globalIndex: 11, indexInChapter: 11 }, 20);
+    expect(xhtml).toContain('第一章 A &lt; B <span class="lt-section-number">· 第 12/20 节</span>');
+    expect(xhtml).toContain('<title>第一章 A &lt; B · 第 12/20 节</title>');
+  });
+
   it('builds a virtual FoliateBook with accurate TOC, section sizes, and href/fragment resolution', () => {
     const c1 = makeSampleCard({ id: 'sec-1', title: '序章' });
     const c2 = makeSampleCard({ id: 'sec-2', chapterIndex: 2, chapterTitle: '第二章 提问', title: '用怎么代替为什么' });
@@ -226,6 +235,21 @@ describe('foliateBookAdapter', () => {
 });
 
 describe('readerVisualPrefs', () => {
+  it('keeps small page labels readable on every preset and custom paper', () => {
+    const papers = [
+      ...WEREAD_THEME_LIST.map(key => WEREAD_THEMES[key]),
+      ...['#fffefe', '#abcdef', '#737373', '#777777', '#808080', '#080706'].map(paperBg =>
+        resolveWeReadTheme('custom', { paperBg, ink: '#26231a' })
+      ),
+    ];
+    for (const theme of papers) {
+      for (const ink of [theme.inkMuted, theme.inkSubtle]) {
+        expect(ink).toMatch(/^#[a-f\d]{6}$/i);
+        expect(computeContrastRatio(theme.paperBg, ink)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
   it('exposes all 10 editorial preset themes, custom theme resolver, and contrast calculation', () => {
     expect(WEREAD_THEME_LIST).toEqual([
       'white',
@@ -287,6 +311,11 @@ describe('readerVisualPrefs', () => {
       expect(loadNoteHighlightStyles()).toEqual({
         'note-1': { color: 'mint', style: 'highlight' },
       });
+
+      const cfi = 'epubcfi(/6/2!/4/6/1,:6,:7)';
+      saveNoteHighlightStyle('note-1', { color: 'mint', style: 'highlight', cfi });
+      saveNoteHighlightStyle('note-1', { color: 'blue', style: 'underline' });
+      expect(loadNoteHighlightStyles()['note-1']).toEqual({ color: 'blue', style: 'underline', cfi });
 
       removeNoteHighlightStyle('note-1');
       expect(loadNoteHighlightStyles()).toEqual({});

@@ -1,3 +1,5 @@
+import { SharedRequestPool } from './sharedRequestPool';
+import { createCatalogPreview } from './catalogPreview';
 import { hasSensitiveCredentialsInUrl } from '../../domain/serviceAddress';
 import { getLocalProxyOrigin } from '../../platform/desktopRuntime';
 import { decodeXmlEntities } from '../bookSource/opdsParser';
@@ -101,6 +103,7 @@ const GENERAL_CATEGORY = new Set([
 ]);
 const GENERAL_SERIES = /^(?:(?:连续|連續|电视|電視|国产|國產|大陆|大陸|港台|港澳|香港|台湾|台灣|欧美|歐美|海外|韩国|韓國|日本|泰国|泰國|马泰|馬泰|日|韩|韓|网|網|短)[剧劇]|(?:国产|國產|中国|中國|大陆|大陸|港台|欧美|歐美|韩国|韓國|日韩|日韓|日本|海外)?(?:综艺|綜藝|动漫|動漫)(?:片)?)$/u;
 
+const categoryRequests = new SharedRequestPool<MacCmsCategory[] | null>();
 const categoryCache = new Map<string, { categories: MacCmsCategory[]; expiresAt: number }>();
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -588,6 +591,10 @@ async function hydrateMacCmsCategories(
     if (!data || (data.code !== 1 && data.code !== '1')) return null;
     const { categories } = parseCategoriesFromClassList(data.class, false);
     if (categories.length === 0 || controller.signal.aborted) return null;
+    if (categoryCache.size >= 128 && !categoryCache.has(cacheKey)) {
+      const oldest = categoryCache.keys().next().value;
+      if (oldest) categoryCache.delete(oldest);
+    }
     categoryCache.set(cacheKey, { categories, expiresAt: now + CATEGORY_CACHE_TTL_MS });
     return adultSource
       ? categories.map((cat) => ({ ...cat, adult: true }))
@@ -609,11 +616,17 @@ export async function fetchMacCmsCategories(
 ): Promise<MacCmsCategory[] | null> {
   const source = parseCatalogUrl(params.catalogUrl);
   if (!source || params.signal?.aborted) return null;
-  return hydrateMacCmsCategories(
+  const load = (signal: AbortSignal) => hydrateMacCmsCategories(
     source, false, params.fetchImpl ? null : getWebDevProxyOrigin(),
-    params.fetchImpl ?? globalThis.fetch.bind(globalThis),
-    params.signal ?? new AbortController().signal, CATEGORY_HYDRATE_TIMEOUT_MS
+    params.fetchImpl ?? globalThis.fetch.bind(globalThis), signal, CATEGORY_HYDRATE_TIMEOUT_MS
   );
+  if (params.fetchImpl) return load(params.signal ?? new AbortController().signal);
+  try {
+    return await categoryRequests.run(getCategoryCacheKey(source), params.signal, load);
+  } catch (error) {
+    if (params.signal?.aborted) return null;
+    throw error;
+  }
 }
 
 export function clearMacCmsCategoryCache(): void {
@@ -629,7 +642,10 @@ function compareUpdatedAtDesc(a: MacCmsVideo, b: MacCmsVideo): number {
   return timeB.localeCompare(timeA);
 }
 
+const detailTextRequests = new SharedRequestPool<string>();
+
 async function fetchSingleMacCmsDetailPage(params: {
+  shareRequest: boolean;
   source: URL;
   page: number;
   categoryId: number | null;
@@ -651,16 +667,20 @@ async function fetchSingleMacCmsDetailPage(params: {
     ? buildDevProxyUrl(params.proxyOrigin, requestUrl.href)
     : requestUrl.href;
 
-  const content = await fetchVideoCatalogText({
+  const read = (signal: AbortSignal) => fetchVideoCatalogText({
     url: fetchTarget,
     fetchFn: params.fetchFn,
-    signal: params.signal,
+    signal,
     cancelledError: params.cancelledError,
     accept: 'application/json',
     proxyOrigin: params.proxyOrigin,
     sourceLabel: '影视源',
     isAllowedResponseUrl: (url) => isAllowedResponseUrl(url, params.source.origin, params.proxyOrigin),
   });
+  // 父分类和单独点击可能落在同一个接口，只共用相同地址和分级的在途正文。
+  const content = params.shareRequest
+    ? await detailTextRequests.run(`${params.adultSource ? 'adult' : 'general'}:${fetchTarget}`, params.signal, read)
+    : await read(params.signal);
   const payload = parseCatalogBody(content);
   const parsed = parseCatalogPage(payload, params.source, params.page, params.adultSource);
   const payloadRecord = asRecord(payload);
@@ -668,7 +688,34 @@ async function fetchSingleMacCmsDetailPage(params: {
   return { parsed, hasPayloadClasses };
 }
 
-export async function fetchMacCmsCatalog(params: MacCmsCatalogParams): Promise<MacCmsCatalogPage> {
+function mergeCategoryPages(parent: MacCmsCatalogPage, children: Array<MacCmsCatalogPage | undefined>): MacCmsCatalogPage {
+  const items = new Map(parent.items.map((item) => [item.id, item]));
+  let hasNext = false;
+  let pageCount = parent.pageCount;
+  let total: number | null = null;
+  for (const child of children) {
+    if (!child) continue;
+    for (const item of child.items) {
+      if (!items.has(item.id)) items.set(item.id, item);
+    }
+    if (child.nextPage !== null) hasNext = true;
+    pageCount = Math.max(pageCount, child.pageCount);
+    if (child.total !== null) total = (total ?? 0) + child.total;
+  }
+  if (items.size <= parent.items.length) return parent;
+  return {
+    ...parent,
+    items: [...items.values()].sort(compareUpdatedAtDesc),
+    pageCount: Math.max(parent.page, pageCount),
+    total: Math.max(items.size, total ?? 0),
+    nextPage: hasNext && parent.page < MAX_PAGE ? parent.page + 1 : null,
+  };
+}
+
+export async function fetchMacCmsCatalog(
+  params: MacCmsCatalogParams,
+  onPreview?: (page: MacCmsCatalogPage) => void,
+): Promise<MacCmsCatalogPage> {
   const source = parseCatalogUrl(params.catalogUrl);
   if (!source) throw new Error('请输入免登录的 HTTPS MacCMS 影视目录地址。');
   const page = params.page ?? 1;
@@ -711,6 +758,7 @@ export async function fetchMacCmsCatalog(params: MacCmsCatalogParams): Promise<M
   const deadline = Date.now() + effectiveTimeoutMs;
   const timeout = setTimeout(() => interrupt(new Error('影视目录请求超时，请稍后重试。')), effectiveTimeoutMs);
 
+  const preview = createCatalogPreview(controller.signal, page === 1 && !query ? onPreview : undefined);
   const load = async (): Promise<MacCmsCatalogPage> => {
     const cachedCategories = categoryCache.get(getCategoryCacheKey(source));
     const hasFreshCachedCategories = Boolean(cachedCategories && cachedCategories.expiresAt > Date.now());
@@ -723,6 +771,7 @@ export async function fetchMacCmsCatalog(params: MacCmsCatalogParams): Promise<M
 
     // 首屏无分类缓存时并发发起 `ac=detail` 与 `ac=list`（detail 优先发包），把不带 class 表的源首屏耗时降为 max(detail, list)
     const detailPromise = fetchSingleMacCmsDetailPage({
+      shareRequest: !params.fetchImpl,
       source,
       page,
       categoryId: resolvedCategoryId,
@@ -788,6 +837,8 @@ export async function fetchMacCmsCatalog(params: MacCmsCatalogParams): Promise<M
       !hasFreshCachedCategories &&
       (needsParentFanoutCheck || (!params.skipCategoryHydrate && page === 1 && !query));
 
+    if (needsParentFanoutCheck && parsed.items.length) preview.schedule(() => parsed);
+
     // A working detail page is still usable if optional category metadata is slow.
     const categoryTimeout = needsParentFanoutCheck
       ? CATEGORY_HYDRATE_TIMEOUT_MS
@@ -822,63 +873,27 @@ export async function fetchMacCmsCatalog(params: MacCmsCatalogParams): Promise<M
         adultSource
       );
       if (childIds.length > 0) {
-        const settled = await Promise.allSettled(
-          childIds.map((childId) =>
-            fetchSingleMacCmsDetailPage({
-              source,
-              page,
-              categoryId: Number(childId),
-              query: undefined,
-              adultSource,
-              proxyOrigin,
-              fetchFn,
-              signal: controller.signal,
-              cancelledError: cancelled,
-            })
-          )
-        );
-
-        const mergedById = new Map<string, MacCmsVideo>();
-        for (const directItem of parsed.items) {
-          mergedById.set(directItem.id, directItem);
-        }
-
-        let anyChildHasNext = false;
-        let maxChildPageCount = parsed.pageCount;
-        let summedTotal = 0;
-        let hasTotal = false;
-
-        for (const result of settled) {
-          if (result.status !== 'fulfilled') continue;
-          const childPage = result.value.parsed;
-          for (const item of childPage.items) {
-            if (!mergedById.has(item.id)) {
-              mergedById.set(item.id, item);
-            }
-          }
-          if (childPage.nextPage !== null) {
-            anyChildHasNext = true;
-          }
-          if (childPage.pageCount > maxChildPageCount) {
-            maxChildPageCount = childPage.pageCount;
-          }
-          if (childPage.total !== null) {
-            summedTotal += childPage.total;
-            hasTotal = true;
-          }
-        }
-
-        const mergedItems = Array.from(mergedById.values()).sort(compareUpdatedAtDesc);
-        if (mergedItems.length > parsed.items.length) {
-          return {
-            items: mergedItems,
+        // 保持分组原顺序，先返回的一组可以立即播放；后续分组按更新日期合并、去重。
+        const pages: Array<MacCmsCatalogPage | undefined> = [];
+        const buildPage = () => mergeCategoryPages(parsed, pages);
+        await Promise.allSettled(childIds.map(async (childId, index) => {
+          const result = await fetchSingleMacCmsDetailPage({
+            shareRequest: !params.fetchImpl,
+            source,
             page,
-            pageCount: Math.max(page, maxChildPageCount),
-            total: hasTotal ? Math.max(mergedItems.length, summedTotal) : mergedItems.length,
-            nextPage: anyChildHasNext && page < MAX_PAGE ? page + 1 : null,
-            categories: parsed.categories,
-          };
-        }
+            categoryId: Number(childId),
+            query: undefined,
+            adultSource,
+            proxyOrigin,
+            fetchFn,
+            signal: controller.signal,
+            cancelledError: cancelled,
+          });
+          if (controller.signal.aborted) return;
+          pages[index] = result.parsed;
+          if (result.parsed.items.length) preview.schedule(buildPage);
+        }));
+        return buildPage();
       }
     }
 
@@ -888,6 +903,7 @@ export async function fetchMacCmsCatalog(params: MacCmsCatalogParams): Promise<M
   try {
     return await Promise.race([load(), interruption]);
   } finally {
+    preview.close();
     clearTimeout(timeout);
     params.signal?.removeEventListener('abort', abort);
   }

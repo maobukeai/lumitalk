@@ -31,6 +31,8 @@ export interface FrostedGlassTokens {
   readonly label: string;
   readonly isDark: boolean;
   readonly canvas: string;
+  /** Paper tint behind text controls when the browser cannot blur the book iframe. */
+  readonly islandBase?: string;
   readonly glassBarBg: string;
   readonly glassBarFallback: string;
   readonly glassBottomBg: string;
@@ -264,6 +266,7 @@ export function buildTintedFrostedTokens(options: {
   if (!rgb) {
     return {
       ...base,
+      islandBase: base.glassPillFallback,
       ...(options.accent ? { accent: options.accent } : {}),
       ...(options.ink ? { ink: options.ink } : {}),
       ...(options.inkMuted ? { muted: options.inkMuted } : {}),
@@ -274,6 +277,7 @@ export function buildTintedFrostedTokens(options: {
     return {
       ...base,
       canvas: options.paperBg,
+      islandBase: rgbaOf(rgb, 10, 0.94),
       glassBarBg: `linear-gradient(180deg, ${rgbaOf(rgb, 14, 0.72)} 0%, ${rgbaOf(rgb, 6, 0.58)} 100%)`,
       glassBarFallback: rgbaOf(rgb, 10, 0.95),
       glassBottomBg: `linear-gradient(180deg, ${rgbaOf(rgb, 8, 0.62)} 0%, ${rgbaOf(rgb, 2, 0.78)} 100%)`,
@@ -305,6 +309,7 @@ export function buildTintedFrostedTokens(options: {
   return {
     ...base,
     canvas: options.paperBg,
+    islandBase: rgbaOf(hi, 0, 0.92),
     glassBarBg: `linear-gradient(180deg, ${rgbaOf(hi, 0, 0.78)} 0%, ${rgbaOf(mid, 0, 0.66)} 100%)`,
     glassBarFallback: rgbaOf(hi, 0, 0.95),
     glassBottomBg: `linear-gradient(180deg, ${rgbaOf(hi, 0, 0.70)} 0%, ${rgbaOf(mid, 0, 0.84)} 100%)`,
@@ -450,7 +455,7 @@ export function getFloatingIslandGlassCss(
         : 'linear-gradient(150deg, rgba(28, 36, 44, 0.54) 0%, rgba(15, 21, 27, 0.40) 100%)';
     return {
       backgroundImage: bg,
-      backgroundColor: 'transparent',
+      backgroundColor: tokens.islandBase ?? 'transparent',
       backdropFilter: backdrop,
       WebkitBackdropFilter: backdrop,
       boxShadow: isDock
@@ -464,7 +469,7 @@ export function getFloatingIslandGlassCss(
     : 'linear-gradient(150deg, rgba(255, 255, 255, 0.54) 0%, rgba(246, 243, 236, 0.38) 100%)';
   return {
     backgroundImage: bg,
-    backgroundColor: 'transparent',
+    backgroundColor: tokens.islandBase ?? 'transparent',
     backdropFilter: backdrop,
     WebkitBackdropFilter: backdrop,
     boxShadow: isDock

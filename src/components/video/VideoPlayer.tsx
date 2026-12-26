@@ -1,7 +1,9 @@
-import { useEvent, useEventListener } from 'expo';
-import { isPictureInPictureSupported, useVideoPlayer, VideoView, type VideoTrack } from 'expo-video';
+import { useEvent, useEventListener, useReleasingSharedObject } from 'expo';
+import { createVideoPlayer, isPictureInPictureSupported, VideoView, type VideoTrack } from 'expo-video';
+import { hasPlaybackHeadroom, PlaybackStandby } from './playbackStandby';
+import { resolvePlaybackEpisode } from './videoPlaybackWarmup';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { classifyVideoDimensions, HD_QUALITY_ERROR } from '../../infrastructure/video/videoResolution';
 import { colors, radius, resolveTouchHitSlop, spacing, typography } from '../../theme/tokens';
 import type { VideoFrameResolution, VideoPlayerProps } from './videoPlayerTypes';
@@ -9,7 +11,6 @@ import { VideoLoadingOverlay } from './VideoLoadingOverlay';
 import {
   buildNativeBufferOptions,
   buildNativeSeekTolerance,
-  prefetchNextEpisodeManifest,
   resolveVideoLoadingPresentation,
   shouldShowAmbientPoster,
   VIDEO_BUFFERING_DEBOUNCE_MS,
@@ -17,6 +18,7 @@ import {
 
 export type { VideoPlayerDisplayControls, VideoPlayerProps } from './videoPlayerTypes';
 
+const standby = new PlaybackStandby<ReturnType<typeof createVideoPlayer>>();
 const INITIAL_SEEK_THRESHOLD_SEC = 3;
 const PROGRESS_THROTTLE_MS = 3000;
 const OUTRO_MIN_DURATION_SEC = 90;
@@ -90,7 +92,10 @@ function PlaybackAttempt({
   autoPipOnBackground = false,
   integratedControls = false,
   hasNextEpisode = false,
-  nextEpisodeUrl = null,
+  nextEpisodeUrl,
+  nextEpisodeType,
+  nextEpisodeTitle,
+  nextEpisodePosterUrl,
   onNextEpisode,
   onPlaybackRateChange,
   onDisplayControlsChange,
@@ -145,46 +150,28 @@ function PlaybackAttempt({
   hasNextEpisodeRef.current = hasNextEpisode;
   outroCancelledRef.current = outroCancelled;
 
-  // 原生端 ExoPlayer / AVPlayer 无法读取 JS 内存里的 hlsRamCache，跳过无效的 JS 切片预下载，节省移动流量与带宽
-  useEffect(() => {
-    if (Platform.OS !== 'web') return;
-    if (!nextEpisodeUrl || isLive || nextEpisodeUrl.startsWith('file://')) return;
-    const controller = new AbortController();
-    prefetchNextEpisodeManifest(nextEpisodeUrl, { signal: controller.signal });
-    return () => {
-      controller.abort();
-    };
-  }, [nextEpisodeUrl, isLive]);
+  const player = useReleasingSharedObject(() => {
+    const instance = standby.take(mediaUrl) ?? createVideoPlayer({
+      uri: mediaUrl, contentType, metadata: { title, artwork: posterUrl || undefined },
+    });
+    instance.timeUpdateEventInterval = 1;
+    instance.preservesPitch = true;
+    try {
+      instance.bufferOptions = buildNativeBufferOptions(isLive, mediaUrl);
+      instance.seekTolerance = buildNativeSeekTolerance();
+    } catch {
+      // Older runtimes may lack buffer options.
+    }
+    if (!isLive) instance.playbackRate = initialRate;
+    instance.muted = enforceHd || initialMuted;
+    if (Number.isFinite(initialVolume)) instance.volume = Math.min(1, Math.max(0, initialVolume));
+    return instance;
+  }, [mediaUrl, contentType]);
 
-  const player = useVideoPlayer(
-    {
-      uri: mediaUrl,
-      contentType,
-      metadata: {
-        title,
-        artwork: posterUrl || undefined,
-      },
-    },
-    (instance) => {
-      instance.timeUpdateEventInterval = 1;
-      instance.preservesPitch = true;
-      try {
-        instance.bufferOptions = buildNativeBufferOptions(isLive, mediaUrl);
-        instance.seekTolerance = buildNativeSeekTolerance();
-      } catch {
-        // Ignore unsupported native buffer options in older runtimes.
-      }
-      if (!isLive) {
-        instance.playbackRate = initialRate;
-      }
-      // Adaptive players may only identify their actual decoded track after starting.
-      instance.muted = enforceHd || initialMuted;
-      if (Number.isFinite(initialVolume)) instance.volume = Math.min(1, Math.max(0, initialVolume));
-      if (enforceHd || autoPlay) {
-        instance.play();
-      }
-    },
-  );
+  useEffect(() => {
+    if (enforceHd || autoPlay) player.play();
+    return () => player.pause();
+  }, [player, enforceHd, autoPlay]);
 
   const { status } = useEvent(player, 'statusChange', { status: player.status });
   const { isPlaying } = useEvent(player, 'playingChange', { isPlaying: player.playing });
@@ -192,6 +179,12 @@ function PlaybackAttempt({
   const { volume } = useEvent(player, 'volumeChange', { volume: player.volume });
   const [hasBeenReady, setHasBeenReady] = useState(false);
   const [hadFirstFrame, setHadFirstFrame] = useState(false);
+  const [hasHeadroom, setHasHeadroom] = useState(false);
+  const [foreground, setForeground] = useState(() => AppState.currentState !== 'background');
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => setForeground(state === 'active'));
+    return () => subscription.remove();
+  }, []);
   const [buffering, setBuffering] = useState(false);
   useEffect(() => {
     setHasBeenReady(false);
@@ -210,6 +203,62 @@ function PlaybackAttempt({
     return () => clearTimeout(timer);
   }, [hasBeenReady, status]);
   const playbackError = status === 'error';
+  const canPrefetch = foreground && hadFirstFrame && hasHeadroom && !buffering && !playbackError;
+  const candidateRef = useRef<{ uri: string; discard(): void } | null>(null);
+  const releaseCandidate = useCallback(() => {
+    candidateRef.current?.discard();
+    candidateRef.current = null;
+  }, []);
+  // 清理跟随播放目标的生命周期。拖动或缓冲时已准备好的四秒数据无需再下载。
+  useEffect(() => releaseCandidate, [releaseCandidate, mediaUrl, nextEpisodeUrl, nextEpisodeType, type]);
+  useEffect(() => {
+    if (!foreground || playbackError || isLive || !nextEpisodeUrl || nextEpisodeUrl === mediaUrl) {
+      releaseCandidate();
+      return;
+    }
+    const pending = candidateRef.current;
+    if (pending) {
+      if (canPrefetch || standby.isReady(pending.uri)) return;
+      if (!hasHeadroom) {
+        releaseCandidate();
+        return;
+      }
+      // 已缓存区间内跳转时 ExoPlayer 也可能短暂进入 loading。
+      // 给已发出的首片一次完成的机会，持续卡顿时仍然中止未完成的下载。
+      const timer = setTimeout(() => {
+        if (candidateRef.current === pending && !standby.isReady(pending.uri)) releaseCandidate();
+      }, 350);
+      return () => clearTimeout(timer);
+    }
+    if (!canPrefetch) return;
+    const controller = new AbortController();
+    void resolvePlaybackEpisode(nextEpisodeUrl, controller.signal).then((uri) => {
+      if (controller.signal.aborted || uri === mediaUrl) return;
+      const discard = standby.prepare(uri, () => {
+        const candidate = createVideoPlayer({
+          uri,
+          contentType: resolveContentType(uri, nextEpisodeType ?? type),
+          metadata: { title: nextEpisodeTitle, artwork: (nextEpisodePosterUrl ?? posterUrl) || undefined },
+        });
+        try {
+          candidate.muted = true;
+          candidate.bufferOptions = {
+            ...buildNativeBufferOptions(false, uri),
+            preferredForwardBufferDuration: 4,
+            maxBufferBytes: 6 * 1024 * 1024,
+            prioritizeTimeOverSizeThreshold: false,
+          };
+        } catch (error) {
+          candidate.release();
+          throw error;
+        }
+        return candidate;
+      });
+      candidateRef.current = { uri, discard };
+    }).catch(() => {}); // 资源不足、解析失败时仍可正常冷启动。
+    return () => controller.abort();
+  }, [canPrefetch, hasHeadroom, foreground, playbackError, isLive, nextEpisodeUrl, nextEpisodeType, nextEpisodeTitle,
+    mediaUrl, type, posterUrl, nextEpisodePosterUrl, releaseCandidate]);
   const ready =
     hdGate === 'verified' &&
     (status === 'readyToPlay' || (hasBeenReady && status === 'loading'));
@@ -285,6 +334,7 @@ function PlaybackAttempt({
   useEffect(() => {
     onDisplayControlsChange?.({
       ready,
+      canPrefetch,
       playing: ready && isPlaying,
       muted: muted || volume === 0,
       volume,
@@ -301,7 +351,7 @@ function PlaybackAttempt({
       viaProxy: false,
     });
   }, [
-    contentType, ready, resolution, integratedControls, enterFullscreen, onDisplayControlsChange,
+    contentType, ready, canPrefetch, resolution, integratedControls, enterFullscreen, onDisplayControlsChange,
     supportsPip, pipActive, togglePictureInPicture,
     isPlaying, muted, volume, togglePlayback, seekTo, setVolume, toggleMute, outroCountdownActive,
   ]);
@@ -488,11 +538,16 @@ function PlaybackAttempt({
     }
   });
 
-  useEventListener(player, 'timeUpdate', ({ currentTime }) => {
+  useEventListener(player, 'timeUpdate', ({ currentTime, bufferedPosition }) => {
     if (hdGateRef.current !== 'verified' || hasAutoSkippedOutroRef.current || !Number.isFinite(currentTime) || currentTime < 0) return;
     const duration =
       Number.isFinite(player.duration) && player.duration > 0 ? player.duration : 0;
     updateSnapshot(currentTime, duration);
+    if (!isLive) {
+      setHasHeadroom((started) =>
+        hasPlaybackHeadroom(currentTime, bufferedPosition, duration, initialRate, started)
+      );
+    }
 
     const now = Date.now();
     if (now - lastProgressSentAtRef.current >= PROGRESS_THROTTLE_MS) {

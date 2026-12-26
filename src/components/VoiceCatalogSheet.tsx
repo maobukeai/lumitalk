@@ -605,7 +605,7 @@ export function VoiceCatalogSheet({
                     <Pressable
                       accessibilityRole="radio"
                       accessibilityLabel={`选择音色 ${ui.title}`}
-                      accessibilityState={{ checked: isSelected }}
+                      aria-checked={isSelected}
                       onPress={() => setSelectedId(item.id)}
                       style={({ pressed }) => [
                         styles.leftTouchable,
@@ -723,7 +723,7 @@ export function VoiceCatalogSheet({
                       <Pressable
                         accessibilityRole="radio"
                         accessibilityLabel={`选中音色 ${ui.title}`}
-                        accessibilityState={{ checked: isSelected }}
+                        aria-checked={isSelected}
                         hitSlop={resolveTouchHitSlop(24)}
                         onPress={() => setSelectedId(item.id)}
                         style={[

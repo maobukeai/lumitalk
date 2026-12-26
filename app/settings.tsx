@@ -25,14 +25,13 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
-  useWindowDimensions,
   type ViewStyle,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { SwitchIndicator } from '../src/components/SwitchIndicator';
 import {
   isOpenAIRealtimeDirectEndpoint,
   liveDestination,
@@ -64,7 +63,6 @@ import {
   FlameIcon,
   GhostButton,
   LockIcon,
-  MOBILE_WEB_FRAME_BREAKPOINT,
   MicIcon,
   PlusIcon,
   PrimaryButton,
@@ -129,6 +127,7 @@ import {
 } from '../src/state/useAppStore';
 import { colors, dawnPalette, resolveTouchHitSlop, typography, type AppSurfacePalette } from '../src/theme/tokens';
 import { useAppTheme } from '../src/components/useAppTheme';
+import { useIndicatorTrack, useSlidingIndicator } from '../src/components/useSlidingIndicator';
 
 const GEMINI_LIVE_TEMPLATE: AIProviderTemplate =
   AI_PROVIDER_TEMPLATES.find((p) => p.id === 'gemini-live') ??
@@ -683,12 +682,11 @@ function buildEndpointTestSignature(fields: {
 export default function SettingsScreen(): React.JSX.Element {
   const secretLocation = credentialStorageNotice(getAppRuntime().secretStore).label;
   const router = useRouter();
-  const { isWide, horizontalPadding } = useResponsiveLayout();
+  const { isWide, horizontalPadding, width } = useResponsiveLayout();
   const { theme: uiTheme, isDark: isObsidianTheme, palette: activePalette, setTheme: setUiTheme } = useAppTheme();
   const styles = useMemo(() => createStyles(activePalette, isObsidianTheme), [activePalette, isObsidianTheme]);
   const iconPineColor = activePalette.pine;
   const iconMutedColor = activePalette.muted;
-  const switchFalseTrack = isObsidianTheme ? 'rgba(255, 255, 255, 0.16)' : 'rgba(31,38,34,0.16)';
   const { section, sourceTab, market } = useLocalSearchParams<{
     section?: string;
     sourceTab?: string;
@@ -2481,9 +2479,6 @@ export default function SettingsScreen(): React.JSX.Element {
   );
 
   // ---- 8B · 墨韵四舱控制台 UI 状态与动效 ----
-  const { width: windowWidth } = useWindowDimensions();
-  const useFramedWebMobile =
-    Platform.OS === 'web' && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
   const reduceMotion = useReduceMotion();
   const useNativeDriver = Platform.OS !== 'web';
 
@@ -2491,12 +2486,14 @@ export default function SettingsScreen(): React.JSX.Element {
   const hasAppUpdateAvailable = useAppStore(
     (s) => s.updateCheckStatus === 'available' && s.updateRelease !== null
   );
-  const [segTrackWidth, setSegTrackWidth] = useState(0);
+  const { slotWidth: segThumbWidth, trackProps: settingsTrackProps } = useIndicatorTrack(
+    SETTINGS_CABINS.length, isObsidianTheme ? 5 : 4,
+  );
+  const segThumbTranslateX = useSlidingIndicator(activeCabin, segThumbWidth, reduceMotion);
   const cabinScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(
     null
   );
 
-  const segAnim = useRef(new Animated.Value(tab)).current;
   const cabinOpacity = useRef(new Animated.Value(1)).current;
   const cabinTranslateY = useRef(new Animated.Value(0)).current;
   const pulseAnim = useRef(new Animated.Value(1)).current;
@@ -2861,24 +2858,14 @@ export default function SettingsScreen(): React.JSX.Element {
     setActiveCabin(next);
     cabinScrollRef.current?.scrollTo({ y: 0, animated: false });
 
-    segAnim.stopAnimation();
     cabinOpacity.stopAnimation();
     cabinTranslateY.stopAnimation();
 
     if (reduceMotion) {
-      segAnim.setValue(next);
       cabinOpacity.setValue(1);
       cabinTranslateY.setValue(0);
       return;
     }
-
-    Animated.spring(segAnim, {
-      toValue: next,
-      damping: 20,
-      stiffness: 260,
-      mass: 0.78,
-      useNativeDriver,
-    }).start();
 
     cabinOpacity.setValue(0);
     cabinTranslateY.setValue(7);
@@ -2900,23 +2887,8 @@ export default function SettingsScreen(): React.JSX.Element {
 
   useEffect(() => {
     setActiveCabin(tab);
-    segAnim.setValue(tab);
     cabinScrollRef.current?.scrollTo({ y: 0, animated: false });
-  }, [tab, segAnim]);
-
-  const segThumbWidth = segTrackWidth > 6 ? (segTrackWidth - 6) / 4 : 0;
-  const segThumbTranslateX =
-    segThumbWidth > 0
-      ? segAnim.interpolate({
-          inputRange: [0, 1, 2, 3],
-          outputRange: [
-            0,
-            segThumbWidth,
-            segThumbWidth * 2,
-            segThumbWidth * 3,
-          ],
-        })
-      : 0;
+  }, [tab]);
 
   const webInputNoOutline =
     Platform.OS === 'web'
@@ -3004,7 +2976,7 @@ export default function SettingsScreen(): React.JSX.Element {
       : isObsidianTheme
         ? 'rgba(117, 168, 232, 0.36)'
         : 'rgba(53, 97, 146, 0.28)';
-    const warmAccentColor = isObsidianTheme ? '#F4A66C' : '#C86A36';
+    const warmAccentColor = isObsidianTheme ? '#F4A66C' : '#A34C1E';
     const stageWarmWash =
       Platform.OS === 'web'
         ? ({
@@ -3149,7 +3121,7 @@ export default function SettingsScreen(): React.JSX.Element {
             {...webVoiceBtnAttr}
           >
             <Text style={styles.voiceStageActionSecondaryText} numberOfLines={1}>
-              切换语音球样式
+              语音球样式
             </Text>
             <ChevronIcon size={13} color={iconMutedColor} />
           </Pressable>
@@ -3193,7 +3165,7 @@ export default function SettingsScreen(): React.JSX.Element {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={advanced ? '收起高级设置' : '高级设置'}
-              accessibilityState={{ expanded: advanced }}
+              aria-expanded={advanced}
               disabled={voiceBusy}
               onPress={() => {
                 setAdvanced((value) => !value);
@@ -3297,7 +3269,7 @@ export default function SettingsScreen(): React.JSX.Element {
                       styles.voiceEngineTitle,
                       selected && { color: itemAccent },
                     ]}
-                    numberOfLines={1}
+                    numberOfLines={2}
                     adjustsFontSizeToFit
                     minimumFontScale={0.86}
                   >
@@ -3951,7 +3923,9 @@ export default function SettingsScreen(): React.JSX.Element {
             void setVoiceLiveCoachingEnabled(!voiceLiveCoachingEnabled)
           }
           accessibilityRole="switch"
-          accessibilityState={{ checked: voiceLiveCoachingEnabled }}
+          accessibilityLabel="实时纠正提示"
+          accessibilityHint="练习中给出简短建议，关闭后专注对话"
+          aria-checked={voiceLiveCoachingEnabled}
           style={[styles.voicePrefRow, webInputNoOutline]}
           {...(Platform.OS === 'web'
             ? ({ dataSet: { voicePrefRow: '1' } } as Record<string, unknown>)
@@ -3963,11 +3937,9 @@ export default function SettingsScreen(): React.JSX.Element {
               练习中给出简短建议，关闭后专注对话
             </Text>
           </View>
-          <Switch
+          <SwitchIndicator
             value={voiceLiveCoachingEnabled}
-            onValueChange={(next) => void setVoiceLiveCoachingEnabled(next)}
-            trackColor={{ false: switchFalseTrack, true: isObsidianTheme ? activePalette.pineDark : PINE_GREEN }}
-            thumbColor="#FFFFFF"
+            activeColor={isObsidianTheme ? activePalette.pineDark : PINE_GREEN}
           />
         </Pressable>
 
@@ -3976,7 +3948,9 @@ export default function SettingsScreen(): React.JSX.Element {
         <Pressable
           onPress={() => handleToggleAllowUserNote(!allowUserNoteInVoiceTools)}
           accessibilityRole="switch"
-          accessibilityState={{ checked: allowUserNoteInVoiceTools }}
+          accessibilityLabel="允许 AI 使用读书批注"
+          accessibilityHint="开启后，通话中可发送与问题相关的个人批注"
+          aria-checked={allowUserNoteInVoiceTools}
           style={[styles.voicePrefRow, webInputNoOutline]}
           {...(Platform.OS === 'web'
             ? ({ dataSet: { voicePrefRow: '1' } } as Record<string, unknown>)
@@ -3990,11 +3964,9 @@ export default function SettingsScreen(): React.JSX.Element {
                 : '关闭时，语音检索不会发送个人批注'}
             </Text>
           </View>
-          <Switch
+          <SwitchIndicator
             value={allowUserNoteInVoiceTools}
-            onValueChange={handleToggleAllowUserNote}
-            trackColor={{ false: switchFalseTrack, true: activePalette.warm }}
-            thumbColor="#FFFFFF"
+            activeColor={activePalette.warm}
           />
         </Pressable>
       </View>
@@ -4152,6 +4124,7 @@ export default function SettingsScreen(): React.JSX.Element {
         <View
           style={[
             styles.sourceMediaChipRow,
+            width < 375 && { gap: 4 },
             isWide && styles.sourceMediaChipRowWide,
           ]}
           accessibilityRole="tablist"
@@ -4168,10 +4141,11 @@ export default function SettingsScreen(): React.JSX.Element {
                 key={kind}
                 accessibilityRole="tab"
                 accessibilityLabel={`${kindVisual.shortLabel}源，已配 ${count} 个`}
-                accessibilityState={{ selected: active }}
+                aria-selected={active}
                 onPress={() => handleSwitchSourceMediaTab(kind)}
                 style={({ pressed }) => [
                   styles.sourceMediaChip,
+                  width < 375 && { paddingHorizontal: 3, gap: 3 },
                   isWide && styles.sourceMediaChipWide,
                   active && {
                     backgroundColor: kindSoft,
@@ -4481,7 +4455,7 @@ export default function SettingsScreen(): React.JSX.Element {
                       hitSlop={resolveTouchHitSlop(32)}
                       accessibilityRole="button"
                       accessibilityLabel={`更多操作：${heroName}`}
-                      accessibilityState={{ expanded: heroMenuOpen }}
+                      aria-expanded={heroMenuOpen}
                       style={({ pressed }) => [
                         styles.sourceMoreBtn,
                         heroMenuOpen && {
@@ -4790,7 +4764,7 @@ export default function SettingsScreen(): React.JSX.Element {
                             hitSlop={resolveTouchHitSlop(32)}
                             accessibilityRole="button"
                             accessibilityLabel={`更多操作：${sourceName}`}
-                            accessibilityState={{ expanded: menuOpen }}
+                            aria-expanded={menuOpen}
                             style={({ pressed }) => [
                               styles.sourceMoreBtn,
                               menuOpen && {
@@ -5457,11 +5431,10 @@ export default function SettingsScreen(): React.JSX.Element {
         ]}
       >
         <SafeAreaView
-          edges={useFramedWebMobile ? ['bottom'] : ['top', 'bottom']}
+          edges={['top', 'bottom', 'left', 'right']}
           style={[
             styles.safeRoot,
             isWide && styles.safeRootWide,
-            useFramedWebMobile && styles.framedWebTopInset,
           ]}
         >
           {/* 顶部丝绸导航栏 */}
@@ -5517,12 +5490,9 @@ export default function SettingsScreen(): React.JSX.Element {
             <View style={styles.segWrap}>
               <View
                 style={styles.segBar}
-                onLayout={(e) => {
-                  const w = e.nativeEvent.layout.width;
-                  if (Math.abs(w - segTrackWidth) > 0.5) {
-                    setSegTrackWidth(w);
-                  }
-                }}
+                accessibilityRole="tablist"
+                accessibilityLabel="设置分类"
+                {...settingsTrackProps}
               >
                 {segThumbWidth > 0 ? (
                   <Animated.View
@@ -5548,7 +5518,7 @@ export default function SettingsScreen(): React.JSX.Element {
                       accessibilityLabel={
                         showUpdateDot ? `${tab.label}，有新版本可更新` : tab.label
                       }
-                      accessibilityState={{ selected: active }}
+                      aria-selected={active}
                       style={[
                         styles.segBtn,
                         Platform.OS === 'web'
@@ -5584,98 +5554,106 @@ export default function SettingsScreen(): React.JSX.Element {
             ]}
           >
             {isWide ? (
-              <View style={styles.wideSidebar} accessibilityRole="tablist">
-                <Text style={styles.wideSidebarKicker}>配置分类</Text>
-                {SETTINGS_CABINS.map((tab) => {
-                  const active = activeCabin === tab.key;
-                  const showUpdateDot = tab.key === 3 && hasAppUpdateAvailable;
-                  return (
-                    <Pressable
-                      key={tab.key}
-                      testID={`settings-wide-tab-${tab.key}`}
-                      onPress={() => handleSelectCabin(tab.key)}
-                      accessibilityRole="tab"
-                      accessibilityLabel={
-                        showUpdateDot ? `${tab.label}，有新版本可更新` : tab.label
-                      }
-                      accessibilityState={{ selected: active }}
-                      style={({ pressed }) => [
-                        styles.wideSidebarItem,
-                        active && styles.wideSidebarItemActive,
-                        Platform.OS === 'web'
-                          ? ({ outlineStyle: 'none' } as unknown as ViewStyle)
-                          : null,
-                        pressed && { opacity: 0.85 },
-                      ]}
-                    >
-                      <View style={styles.wideSidebarItemHead}>
-                        <Text
-                          style={[
-                            styles.wideSidebarItemLabel,
-                            active && styles.wideSidebarItemLabelActive,
+              <ScrollView
+                style={styles.sidebarScroll}
+                showsVerticalScrollIndicator={false}
+                contentContainerStyle={{ paddingBottom: 24 }}
+              >
+                <View style={styles.wideSidebar}>
+                  <Text style={styles.wideSidebarKicker}>配置分类</Text>
+                  <View accessibilityRole="tablist" accessibilityLabel="设置分类" style={{ gap: 6 }}>
+                    {SETTINGS_CABINS.map((tab) => {
+                      const active = activeCabin === tab.key;
+                      const showUpdateDot = tab.key === 3 && hasAppUpdateAvailable;
+                      return (
+                        <Pressable
+                          key={tab.key}
+                          testID={`settings-wide-tab-${tab.key}`}
+                          onPress={() => handleSelectCabin(tab.key)}
+                          accessibilityRole="tab"
+                          accessibilityLabel={
+                            showUpdateDot ? `${tab.label}，有新版本可更新` : tab.label
+                          }
+                          aria-selected={active}
+                          style={({ pressed }) => [
+                            styles.wideSidebarItem,
+                            active && styles.wideSidebarItemActive,
+                            Platform.OS === 'web'
+                              ? ({ outlineStyle: 'none' } as unknown as ViewStyle)
+                              : null,
+                            pressed && { opacity: 0.85 },
                           ]}
                         >
-                          {tab.label}
-                        </Text>
-                        {showUpdateDot ? (
-                          <View style={styles.wideSidebarUpdateDot} />
-                        ) : null}
-                      </View>
+                          <View style={styles.wideSidebarItemHead}>
+                            <Text
+                              style={[
+                                styles.wideSidebarItemLabel,
+                                active && styles.wideSidebarItemLabelActive,
+                              ]}
+                            >
+                              {tab.label}
+                            </Text>
+                            {showUpdateDot ? (
+                              <View style={styles.wideSidebarUpdateDot} />
+                            ) : null}
+                          </View>
+                          <Text
+                            style={[
+                              styles.wideSidebarItemHint,
+                              active && styles.wideSidebarItemHintActive,
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {tab.hint}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                  <View style={[styles.wideSidebarDivider, { backgroundColor: activePalette.hairline }]} />
+                  <Text style={styles.wideSidebarKicker}>外观与空间</Text>
+                  <View accessibilityRole="radiogroup" accessibilityLabel="外观" style={styles.wideSidebarToggleRow}>
+                    <Pressable
+                      onPress={() => void setUiTheme('dawn')}
+                      hitSlop={resolveTouchHitSlop(40)}
+                      accessibilityRole="radio"
+                      aria-checked={uiTheme === 'dawn'}
+                      style={[
+                        styles.wideSidebarPill,
+                        uiTheme === 'dawn' && { backgroundColor: activePalette.pine, borderColor: activePalette.pine },
+                      ]}
+                    >
                       <Text
                         style={[
-                          styles.wideSidebarItemHint,
-                          active && styles.wideSidebarItemHintActive,
+                          styles.wideSidebarPillText,
+                          { color: uiTheme === 'dawn' ? '#FFFFFF' : activePalette.ink },
                         ]}
-                        numberOfLines={1}
                       >
-                        {tab.hint}
+                        朝霞
                       </Text>
                     </Pressable>
-                  );
-                })}
-                <View style={[styles.wideSidebarDivider, { backgroundColor: activePalette.hairline }]} />
-                <Text style={styles.wideSidebarKicker}>外观与空间</Text>
-                <View style={styles.wideSidebarToggleRow}>
-                  <Pressable
-                    onPress={() => void setUiTheme('dawn')}
-                    hitSlop={resolveTouchHitSlop(40)}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: uiTheme === 'dawn' }}
-                    style={[
-                      styles.wideSidebarPill,
-                      uiTheme === 'dawn' && { backgroundColor: activePalette.pine, borderColor: activePalette.pine },
-                    ]}
-                  >
-                    <Text
+                    <Pressable
+                      onPress={() => void setUiTheme('obsidian')}
+                      hitSlop={resolveTouchHitSlop(40)}
+                      accessibilityRole="radio"
+                      aria-checked={uiTheme === 'obsidian'}
                       style={[
-                        styles.wideSidebarPillText,
-                        { color: uiTheme === 'dawn' ? '#FFFFFF' : activePalette.ink },
+                        styles.wideSidebarPill,
+                        uiTheme === 'obsidian' && { backgroundColor: activePalette.pine, borderColor: activePalette.pine },
                       ]}
                     >
-                      朝霞
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => void setUiTheme('obsidian')}
-                    hitSlop={resolveTouchHitSlop(40)}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: uiTheme === 'obsidian' }}
-                    style={[
-                      styles.wideSidebarPill,
-                      uiTheme === 'obsidian' && { backgroundColor: activePalette.pine, borderColor: activePalette.pine },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.wideSidebarPillText,
-                        { color: uiTheme === 'obsidian' ? '#0A0B0E' : activePalette.ink },
-                      ]}
-                    >
-                      暗夜琉璃
-                    </Text>
-                  </Pressable>
+                      <Text
+                        style={[
+                          styles.wideSidebarPillText,
+                          { color: uiTheme === 'obsidian' ? '#0A0B0E' : activePalette.ink },
+                        ]}
+                      >
+                        暗夜琉璃
+                      </Text>
+                    </Pressable>
+                  </View>
                 </View>
-              </View>
+              </ScrollView>
             ) : null}
 
             {/* 当前激活舱位滚动区 */}
@@ -6215,14 +6193,14 @@ export default function SettingsScreen(): React.JSX.Element {
         scrollRef={marketResultsScroll}
         toolbar={
           <View style={styles.marketModalTopControls}>
-            <View style={styles.marketKindSegment}>
+            <View accessibilityRole="tablist" accessibilityLabel="来源类型" style={styles.marketKindSegment}>
               {(['book', 'comic', 'video'] as const).map((kind) => {
                 const active = marketKind === kind;
                 return (
                   <Pressable
                     key={kind}
                     accessibilityRole="tab"
-                    accessibilityState={{ selected: active }}
+                    aria-selected={active}
                     onPress={() => {
                       if (active) return;
                       setSourceMediaTab(kind);
@@ -6425,7 +6403,7 @@ export default function SettingsScreen(): React.JSX.Element {
                     disabled={Boolean(addingPresetId || savingBookSource || isCurrent)}
                     onPress={() => void handleQuickAddCuratedPreset(preset)}
                     accessibilityRole="button"
-                    accessibilityState={{ busy: isBusy, disabled: Boolean(addingPresetId || savingBookSource || isCurrent) }}
+                    aria-busy={isBusy}
                     accessibilityLabel={`${actionLabel} ${preset.label}`}
                     style={({ pressed }) => [
                       alreadyAdded
@@ -6531,12 +6509,17 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     settingsBodyWide: {
       flexDirection: 'row',
-      alignItems: 'flex-start',
+      alignItems: 'stretch',
       gap: 24,
       paddingTop: 8,
     },
-    wideSidebar: {
+    sidebarScroll: {
       width: 236,
+      flexGrow: 0,
+      flexShrink: 0,
+    },
+    wideSidebar: {
+      width: '100%',
       flexShrink: 0,
       backgroundColor: isDark ? palette.surfaceTranslucent : 'rgba(255, 255, 255, 0.78)',
       borderRadius: 20,
@@ -6614,9 +6597,6 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     wideSidebarPillText: {
       fontSize: 12,
       fontWeight: '700',
-    },
-    framedWebTopInset: {
-      paddingTop: 36,
     },
     actionLink: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center' },
     actionText: { color: palette.pine, fontSize: 13, fontWeight: '700' },
@@ -6756,6 +6736,8 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
 
     cabinScroll: {
       flex: 1,
+      minWidth: 0,
+      minHeight: 0,
     },
     cabinScrollContent: {
       paddingHorizontal: 16,
@@ -8163,7 +8145,8 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     sourceMediaChip: {
       flex: 1,
-      minHeight: 38,
+      minWidth: 0,
+      minHeight: 44,
       paddingHorizontal: 8,
       paddingVertical: 8,
       borderRadius: 999,
@@ -8746,8 +8729,8 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     voiceStageActionPrimary: {
       flex: 1,
-      minHeight: 40,
-      paddingHorizontal: 12,
+      minHeight: 44,
+      paddingHorizontal: 8,
       paddingVertical: 9,
       borderRadius: 14,
       flexDirection: 'row',
@@ -8765,8 +8748,8 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     },
     voiceStageActionSecondary: {
       flex: 1,
-      minHeight: 40,
-      paddingHorizontal: 12,
+      minHeight: 44,
+      paddingHorizontal: 8,
       paddingVertical: 9,
       borderRadius: 14,
       flexDirection: 'row',

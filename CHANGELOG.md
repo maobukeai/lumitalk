@@ -1,5 +1,22 @@
 # 晴语版本记录
 
+## 5.20.0
+
+2026-12-27 发布。Android 包名为 `com.lumitalk.app`，版本码为 `52000`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。
+
+### 响应式布局与全端交互动效升级（双端同步）
+
+- **视口自适应与滑动指示器**：新增 `src/theme/viewport.ts`、`SwitchIndicator.tsx`、`useSlidingIndicator.ts`、`preloadComponent.tsx`、`BookSourceWelcome.tsx`、`webControlKeys.ts` 与 `responsiveUi.test.ts`；全面升级 `store.tsx`、`CallHome.tsx`、`ScreenShell.tsx`、`knowledge.tsx`、`settings.tsx`、`care/[id].tsx` 与多标签页布局手感。
+
+### 书库目录与视频播放性能重构
+
+- **共享请求池与播放预热调优**：新增 `catalogBookIndex.ts`、`videoCatalogLoad.ts`、`catalogValidation.ts`、`catalogPreview.ts`、`sharedRequestPool.ts`、`yieldForInput.ts`、`playbackStandby.ts`、`PlaybackSheets.tsx`、`benchmark-playback.mjs` 与 `docs/playback-performance.md`。
+- **客户端与播放器升级**：大幅优化 `videoPlaybackTuning.ts`、`videoPlaybackWarmup.ts`、`videoCatalogCache.ts`、`m3uPlaylistClient.ts`、`macCmsClient.ts`、双端 `VideoPlayer`、`ShortDramaPlayerSheet`、`VideoDetailSheet`、`bookSourceClient.ts` 与 `bookSourceStore.ts`。
+
+### 阅读器选区与视觉体验打磨
+
+- 新增 `selectionGeometry.ts`，升级 `WeReadFoliateReader.web.tsx`、`foliateBookAdapter.ts`、`readerVisualPrefs.ts`、`frostedGlass.ts` 与 `OrbArtwork.web.tsx`。
+
 ## 5.19.0
 
 2026-12-26 发布。Android 包名为 `com.lumitalk.app`，版本码为 `51900`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。

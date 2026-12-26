@@ -52,7 +52,7 @@ export function buildReadingBreakdownSummary(
   if (stats.interests > 0) candidates.push(`${stats.interests} 偏好`);
 
   if (candidates.length === 0) {
-    return '阅读进度、笔记、收藏等 6 项明细';
+    return '阅读、笔记与收藏等 6 项';
   }
   return `含 ${candidates.slice(0, 4).join(' · ')}`;
 }

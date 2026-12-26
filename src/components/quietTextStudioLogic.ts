@@ -67,8 +67,8 @@ export function resolvePresetVisualTone(dimension: Dimension): PresetVisualTone 
   }
 }
 
-export function buildPresetMetaHint(offlineAvailable: boolean): string {
-  return offlineAvailable ? '支持离线练 · 含复盘' : '在线模型对练 · 含复盘';
+export function buildPresetMetaHint(isTextOnlineReady: boolean): string {
+  return isTextOnlineReady ? '在线对练 · 含复盘' : '需连接文字 AI';
 }
 
 export function formatTextConnectionSubtitle(

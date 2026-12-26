@@ -7,7 +7,6 @@ import {
   Platform,
   Pressable,
   StyleSheet,
-  Switch,
   Text,
   View,
   useWindowDimensions,
@@ -26,6 +25,7 @@ import {
 import { LocalVoiceHelp } from '../src/components/LocalVoiceHelp';
 import { ScreenShell, useReduceMotion } from '../src/components/ScreenShell';
 import { useAppTheme } from '../src/components/useAppTheme';
+import { SwitchIndicator } from '../src/components/SwitchIndicator';
 import { GeminiSetupSheet } from '../src/components/GeminiSetupSheet';
 import { OpenAISetupSheet } from '../src/components/OpenAISetupSheet';
 import { VoiceCatalogSheet } from '../src/components/VoiceCatalogSheet';
@@ -361,29 +361,22 @@ function SettingRow({
   isDark: boolean;
 }) {
   return (
-    <View style={staticRowStyles.settingRow}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`切换${title}`}
-        onPress={() => onChange(!value)}
-        style={staticRowStyles.copy}
-      >
+    <Pressable
+      accessibilityRole="switch"
+      accessibilityLabel={title}
+      accessibilityHint={detail}
+      aria-checked={value}
+      onPress={() => onChange(!value)}
+      style={staticRowStyles.settingRow}
+    >
+      <View style={staticRowStyles.copy}>
         <Text style={[staticRowStyles.rowTitle, { color: palette.ink }]}>{title}</Text>
-        <Text style={[staticRowStyles.rowDesc, { color: palette.muted }]} numberOfLines={1}>
+        <Text style={[staticRowStyles.rowDesc, { color: palette.muted }]}>
           {detail}
         </Text>
-      </Pressable>
-      <Switch
-        accessibilityLabel={title}
-        value={value}
-        trackColor={{
-          false: isDark ? 'rgba(255,255,255,0.16)' : 'rgba(25,40,34,0.16)',
-          true: isDark ? '#26A876' : palette.pine,
-        }}
-        thumbColor="#FFFFFF"
-        onValueChange={onChange}
-      />
-    </View>
+      </View>
+      <SwitchIndicator value={value} activeColor={isDark ? '#26A876' : palette.pine} />
+    </Pressable>
   );
 }
 
@@ -1128,7 +1121,7 @@ export default function SpeechSettingsScreen() {
                   testID={`speech-tab-${key}`}
                   onPress={() => setActiveTab(key)}
                   accessibilityRole="tab"
-                  accessibilityState={{ selected }}
+                  aria-selected={selected}
                   accessibilityLabel={label}
                   hitSlop={resolveTouchHitSlop(36)}
                   style={styles.segmentBtn}
@@ -1201,7 +1194,7 @@ export default function SpeechSettingsScreen() {
                           <Pressable
                             accessibilityRole="radio"
                             accessibilityLabel={`选择 ${label}（${tone}）`}
-                            accessibilityState={{ checked: selected }}
+                            aria-checked={selected}
                             onPress={() => {
                               if (selected) return;
                               stopPreview();
@@ -1417,7 +1410,7 @@ export default function SpeechSettingsScreen() {
                           <Pressable
                             accessibilityRole="radio"
                             accessibilityLabel={`${id}，${tone}，${gender}`}
-                            accessibilityState={{ checked: selected }}
+                            aria-checked={selected}
                             onPress={() =>
                               update({
                                 geminiLiveVoiceId: id,
@@ -1557,7 +1550,7 @@ export default function SpeechSettingsScreen() {
                         <Pressable
                           key={opt.value}
                           accessibilityRole="radio"
-                          accessibilityState={{ checked: chosen }}
+                          aria-checked={chosen}
                           accessibilityLabel={`朗读语速 ${opt.value} 倍，${opt.shortLabel}`}
                           hitSlop={resolveTouchHitSlop(36)}
                           onPress={() => update({ ttsRate: opt.value })}
@@ -1643,7 +1636,7 @@ export default function SpeechSettingsScreen() {
 
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityState={{ expanded: offline }}
+                    aria-expanded={offline}
                     onPress={browseLocal}
                     style={({ pressed }) => [
                       styles.offlineToggleRow,
@@ -1688,7 +1681,7 @@ export default function SpeechSettingsScreen() {
                               <Pressable
                                 key={v?.id ?? 'auto'}
                                 accessibilityRole="radio"
-                                accessibilityState={{ checked: chosen }}
+                                aria-checked={chosen}
                                 onPress={() => update({ localTtsVoiceId: v?.id ?? null })}
                                 style={[
                                   styles.localVoiceRow,

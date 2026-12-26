@@ -11,6 +11,7 @@
 
 import { buildLocalProxyUrl, getLocalProxyOrigin } from '../../platform/desktopRuntime';
 import { isOfficialComicReaderUrl, isUnavailableCuratedSource } from '../../content/curatedBookSources';
+import { validateBookCatalog } from './catalogValidation';
 import { isHuangguoCatalogUrl } from '../video/huangguoDramaSource';
 import { isFanqieOfficialManjuCatalogUrl } from '../video/fanqieDramaSource';
 import { isM3uPlaylistUrl } from '../video/m3uPlaylistClient';
@@ -319,6 +320,8 @@ export interface FetchBookSourceCatalogParams {
   isSearchRequest?: boolean;
   /** 直接获取型 OPDS 分页自动预取目标本数（默认 100，设为 0 关闭预取） */
   autoPrefetchTargetBooks?: number;
+  /** 仅展示已校验的首批结果，完整目录仍通过返回值交付。 */
+  onCatalogPreview?: (catalog: BookSourceCatalog) => void;
 }
 
 export interface FetchBookSourceCatalogResult {
@@ -1324,7 +1327,7 @@ function buildSensitiveList(params: {
 async function runWithConcurrency<T, R>(
   items: readonly T[],
   concurrency: number,
-  worker: (item: T) => Promise<R>
+  worker: (item: T, index: number) => Promise<R>
 ): Promise<R[]> {
   const results = new Array<R>(items.length);
   let cursor = 0;
@@ -1335,7 +1338,7 @@ async function runWithConcurrency<T, R>(
         const idx = cursor;
         cursor += 1;
         if (idx >= items.length) break;
-        results[idx] = await worker(items[idx]!);
+        results[idx] = await worker(items[idx]!, idx);
       }
     }
   );
@@ -1355,6 +1358,20 @@ export async function fetchCatalog(
     timeoutMs,
     params.signal
   );
+
+  // 子目录很快时只提交最终结果。慢源至多多渲染一次，避免每本书抵达都重排整个书城。
+  let previewTimer: ReturnType<typeof setTimeout> | undefined;
+  const schedulePreview = (build: () => BookSourceCatalog) => {
+    if (!params.onCatalogPreview || params.isSearchRequest || signal.aborted || previewTimer !== undefined) return;
+    previewTimer = setTimeout(() => {
+      if (signal.aborted) return;
+      const preview = build();
+      const result = BookSourceCatalogSchema.safeParse({
+        ...preview, books: preview.books.slice(0, 60), nextPageUrl: undefined,
+      });
+      if (result.success && result.data.books.length) params.onCatalogPreview?.(result.data);
+    }, 50);
+  };
 
   try {
     const normalizedCatalogUrl = enhanceMangaDexCatalogUrl(
@@ -1522,7 +1539,8 @@ export async function fetchCatalog(
     });
 
     const fetchFeedText = async (
-      targetUrl: string
+      targetUrl: string,
+      requestSignal = signal
     ): Promise<{ text: string; contentType: string | null; wpTotalResults?: number; wpTotalPages?: number }> => {
       const targetParsed = assertHttpOrHttpsUrl(targetUrl, '书源目录地址');
       const sameOrigin = targetParsed.origin === parsedUrl.origin;
@@ -1537,7 +1555,7 @@ export async function fetchCatalog(
       const response = await fetchFn(targetParsed.toString(), {
         method: 'GET',
         headers,
-        signal,
+        signal: requestSignal,
         ...(publicCatalog ? { credentials: 'omit', redirect: 'error' } : {}),
       });
       if (anonymousGitHub && hasUnexpectedGitHubResponseUrl(response, targetParsed)) {
@@ -1607,9 +1625,12 @@ export async function fetchCatalog(
       }
 
       // 优先解析同源单书存根列表（如 Gutenberg search.opds 中的 /ebooks/<id>.opds），不人为限制本页数量
+      const seenStubs = new Set<string>();
       const sameOriginStubs = rootFeed.bookDetailLinks.filter((link) => {
         try {
-          return new URL(link.href).origin === parsedUrl.origin;
+          if (seenStubs.has(link.href) || new URL(link.href).origin !== parsedUrl.origin) return false;
+          seenStubs.add(link.href);
+          return true;
         } catch {
           return false;
         }
@@ -1620,15 +1641,18 @@ export async function fetchCatalog(
           10_000,
           Math.floor(timeoutMs * OPDS_STUB_SOFT_DEADLINE_RATIO)
         );
-        const collectedStubs: ParsedOpdsFeed[] = [];
-        const fallbackBooks: BookSourceBookItem[] = [];
+        // 详情并发完成时仍然保持源目录的顺序；预览和最终结果各合并一次。
+        let readyCount = 0;
+        const feedSlots: ParsedOpdsFeed[] = [];
+        const fallbackSlots: BookSourceBookItem[] = [];
+        const preview = () => buildCatalogFromOpdsFeeds(rootFeed, feedSlots.filter(Boolean), fallbackSlots.filter(Boolean));
         await runWithConcurrency(
           sameOriginStubs,
           OPDS_SUBFEED_CONCURRENCY,
-          async (stub) => {
+          async (stub, index) => {
             if (signal.aborted) return null;
             const pastSoftDeadline =
-              collectedStubs.length >= 10 &&
+              readyCount >= 10 &&
               Date.now() - startedAt >= softDeadlineMs;
             if (!pastSoftDeadline) {
               try {
@@ -1639,20 +1663,27 @@ export async function fetchCatalog(
                   subDoc.contentType
                 );
                 if (parsedSub && parsedSub.books.length > 0) {
-                  collectedStubs.push(parsedSub);
+                  feedSlots[index] = parsedSub;
+                  readyCount++;
+                  schedulePreview(preview);
                   return parsedSub;
                 }
               } catch {
                 // 单个存根拉取失败时尝试使用存根元数据兜底
               }
             }
+            if (signal.aborted) return null;
             const synthesized = synthesizeBookFromOpdsStub(stub);
             if (synthesized) {
-              fallbackBooks.push(synthesized);
+              fallbackSlots[index] = synthesized;
+              schedulePreview(preview);
             }
             return null;
           }
         );
+        if (params.signal?.aborted) throw new Error('已取消拉取书源目录。');
+        const collectedStubs = feedSlots.filter(Boolean);
+        const fallbackBooks = fallbackSlots.filter(Boolean);
         return collectedStubs.length > 0 || fallbackBooks.length > 0
           ? { feeds: collectedStubs, fallbackBooks }
           : { feeds: [rootFeed], fallbackBooks: [] };
@@ -1663,55 +1694,71 @@ export async function fetchCatalog(
         return { feeds: [rootFeed], fallbackBooks: [] };
       }
 
-      // 其次按优先级跟随同源导航目录（最多 2 个子目录，如 Popular / New / All Books）
-      const sameOriginNavs = rootFeed.navigationLinks
-        .filter((link) => {
+      // 其次按优先级跟随同源导航目录（如 Popular / New / All Books）。
+      const sameOriginNavs = [...new Set(rootFeed.navigationLinks.map((link) => link.href))]
+        .filter((href) => {
           try {
-            return new URL(link.href).origin === parsedUrl.origin;
+            return new URL(href).origin === parsedUrl.origin;
           } catch {
             return false;
           }
         })
         .slice(0, OPDS_MAX_NAV_SUBFEEDS);
 
-      if (sameOriginNavs.length === 0) {
+      if (sameOriginNavs.length === 0 || signal.aborted) {
         return { feeds: [rootFeed], fallbackBooks: [] };
       }
 
+      // 只多读一个相邻分组。快分组可先展示，最终书序、分页和嵌套目录仍按导航优先级选择。
       const collected: ParsedOpdsFeed[] = [];
       const collectedFallbacks: BookSourceBookItem[] = [];
-      for (const nav of sameOriginNavs) {
-        if (signal.aborted) break;
+      const available: ParsedOpdsFeed[] = [];
+      const navigation = new AbortController();
+      const stop = () => navigation.abort();
+      signal.addEventListener('abort', stop, { once: true });
+      const readGroup = async (index: number) => {
+        const href = sameOriginNavs[index];
+        if (!href || navigation.signal.aborted) return null;
         try {
-          const subDoc = await fetchFeedText(nav.href);
-          const subParsed = parseOpdsDocument(
-            subDoc.text,
-            nav.href,
-            subDoc.contentType
-          );
-          if (!subParsed) continue;
+          const doc = await fetchFeedText(href, navigation.signal);
+          if (navigation.signal.aborted) return null;
+          const feed = parseOpdsDocument(doc.text, href, doc.contentType);
+          if (feed?.books.length) {
+            available[index] = feed;
+            schedulePreview(() => buildCatalogFromOpdsFeeds(rootFeed, available.filter(Boolean)));
+          }
+          return feed;
+        } catch {
+          return null;
+        }
+      };
+      try {
+        let pending = readGroup(0);
+        for (let i = 0; i < sameOriginNavs.length && !signal.aborted; i++) {
+          const current = pending;
+          pending = readGroup(i + 1);
+          const subParsed = await current;
+          if (!subParsed || signal.aborted) continue;
           if (subParsed.books.length > 0) {
             collected.push(subParsed);
-            if (subParsed.nextPageUrl && !rootFeed.nextPageUrl) {
-              rootFeed.nextPageUrl = subParsed.nextPageUrl;
-            }
+            rootFeed.nextPageUrl ??= subParsed.nextPageUrl;
           } else if (depth < 2) {
             const nested = await resolveOpdsSubFeeds(subParsed, depth + 1);
             const withBooks = nested.feeds.filter((f) => f.books.length > 0);
             if (withBooks.length > 0 || nested.fallbackBooks.length > 0) {
               collected.push(...withBooks);
               collectedFallbacks.push(...nested.fallbackBooks);
-              if (subParsed.nextPageUrl && !rootFeed.nextPageUrl) {
-                rootFeed.nextPageUrl = subParsed.nextPageUrl;
-              }
+              rootFeed.nextPageUrl ??= subParsed.nextPageUrl;
               break;
             }
           }
-        } catch {
-          // 单个子目录失败时优雅继续尝试下一个
         }
+      } finally {
+        signal.removeEventListener('abort', stop);
+        stop();
       }
 
+      if (params.signal?.aborted) throw new Error('已取消拉取书源目录。');
       return collected.length > 0 || collectedFallbacks.length > 0
         ? { feeds: collected, fallbackBooks: collectedFallbacks }
         : { feeds: [rootFeed], fallbackBooks: [] };
@@ -1752,6 +1799,7 @@ export async function fetchCatalog(
         return initialCatalog;
       }
 
+      schedulePreview(() => initialCatalog);
       const fetchAndBuildPage = async (
         pageUrl: string
       ): Promise<BookSourceCatalog | null> => {
@@ -2165,6 +2213,7 @@ export async function fetchCatalog(
     if (novel17kSource) {
       const baseCatalog = parse17kCatalog(text, parsedUrl);
       if (parsedUrl.toString() === NOVEL_17K_UNIFIED_CATALOG_URL && !params.isSearchRequest) {
+        schedulePreview(() => baseCatalog);
         const extraResults = await Promise.allSettled(
           NOVEL_17K_EXTRA_GENRE_URLS.map(async (genreUrl) => {
             const subDoc = await fetchFeedText(genreUrl);
@@ -2190,6 +2239,7 @@ export async function fetchCatalog(
     if (deqixsSource) {
       const baseCatalog = parseDeqixsCatalog(text, parsedUrl);
       if (parsedUrl.toString() === DEQIXS_UNIFIED_CATALOG_URL && !params.isSearchRequest) {
+        schedulePreview(() => baseCatalog);
         const extraResults = await Promise.allSettled(
           DEQIXS_EXTRA_GENRE_URLS.map(async (genreUrl) => {
             const subDoc = await fetchFeedText(genreUrl);
@@ -2224,6 +2274,7 @@ export async function fetchCatalog(
       };
       const baseCatalog = parseLibgenCatalog(text, parsedUrl);
       if (parsedUrl.toString() === LIBGEN_CATALOG_URL && !params.isSearchRequest) {
+        schedulePreview(() => baseCatalog);
         const extraResults = await Promise.allSettled(
           LIBGEN_EXTRA_SECTION_URLS.map(async (sectionUrl) => {
             const subHtml = await fetchWithMirror(sectionUrl);
@@ -2277,6 +2328,7 @@ export async function fetchCatalog(
     if (txt80Source) {
       const baseCatalog = parseTxt80Catalog(text, parsedUrl);
       if (parsedUrl.toString() === TXT80_CATALOG_URL && !params.isSearchRequest) {
+        schedulePreview(() => baseCatalog);
         const extraResults = await Promise.allSettled(
           TXT80_EXTRA_SECTION_URLS.map(async (sectionUrl) => {
             const subDoc = await fetchFeedText(sectionUrl);
@@ -2322,6 +2374,7 @@ export async function fetchCatalog(
             : undefined;
           let mergedUnified = false;
           if (unifiedSpec && rawCatalog.books.length > 0) {
+            schedulePreview(() => rawCatalog);
             const extraResults = await Promise.allSettled(
               unifiedSpec.extras.map(async (section) => {
                 const subDoc = await fetchFeedText(section.url);
@@ -2428,7 +2481,7 @@ export async function fetchCatalog(
       };
     }
 
-    const validatedV1 = BookSourceCatalogSchema.safeParse(rawJson);
+    const validatedV1 = await validateBookCatalog(rawJson, signal);
     if (validatedV1.success) {
       return {
         catalog: validatedV1.data,
@@ -2485,6 +2538,7 @@ export async function fetchCatalog(
       )
     );
   } finally {
+    if (previewTimer !== undefined) clearTimeout(previewTimer);
     cleanup();
   }
 }

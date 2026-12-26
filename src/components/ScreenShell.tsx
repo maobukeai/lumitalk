@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -40,6 +40,8 @@ import {
   type LayoutBreakpoint,
 } from '../theme/tokens';
 import { useAppTheme } from './useAppTheme';
+import { useModalViewport } from './useSoftKeyboardVisible';
+import { MOBILE_TAB_BAR_HEIGHT, sheetMetrics, tabContentInset } from '../theme/viewport';
 import { FrostedGlassBackdrop } from './FrostedGlassBackdrop';
 import { BackIcon } from './Icons';
 import { isTauriDesktop } from '../platform/desktopRuntime';
@@ -52,9 +54,12 @@ export const WIDE_MAX_WIDTH = 1200;
 export const MEDIUM_MAX_WIDTH = 768;
 export const NARROW_DETAIL_MAX_WIDTH = 768;
 export const MOBILE_MAX_WIDTH = 592;
-/** 移动端悬浮底栏安全留白基准（供 4 个主 Tab 统一引用，叠加 insets.bottom） */
-export const MOBILE_TAB_BAR_HEIGHT = 64;
-export const MOBILE_TAB_BAR_CLEARANCE = 96;
+export { MOBILE_TAB_BAR_CLEARANCE, MOBILE_TAB_BAR_HEIGHT } from '../theme/viewport';
+
+export function useTabContentInset(isWide: boolean): number {
+  const insets = useContext(SafeAreaInsetsContext);
+  return tabContentInset(isWide, insets?.bottom ?? 0);
+}
 
 export interface FramedWebMobileSafeInsets {
   readonly top: number;
@@ -297,110 +302,75 @@ export function useResponsiveLayout(): ResponsiveLayoutInfo {
   };
 }
 
-interface MediaQueryListLike {
-  matches: boolean;
-  addEventListener?: (event: 'change', listener: (e: { matches: boolean }) => void) => void;
-  removeEventListener?: (event: 'change', listener: (e: { matches: boolean }) => void) => void;
-  addListener?: (listener: (e: { matches: boolean }) => void) => void;
-  removeListener?: (listener: (e: { matches: boolean }) => void) => void;
+// Cards, controls and the voice orb share one system subscription. A delayed native
+// read must never overwrite a newer accessibility event or a remounted listener.
+const motionListeners = new Set<() => void>();
+let motionValue = false;
+let stopMotionListener: (() => void) | undefined;
+
+function motionQuery() {
+  return Platform.OS === 'web' && typeof window !== 'undefined'
+    ? window.matchMedia?.('(prefers-reduced-motion: reduce)')
+    : undefined;
 }
 
-function readWebReduceMotion(): boolean {
-  if (Platform.OS !== 'web') {
-    return false;
-  }
-  const win = (globalThis as { window?: { matchMedia?: (q: string) => MediaQueryListLike } })
-    .window;
-  try {
-    return Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-  } catch {
-    return false;
-  }
+function getMotionValue(): boolean {
+  return motionListeners.size ? motionValue : (motionQuery()?.matches ?? motionValue);
 }
 
-/**
- * 监听系统「减少动态效果」设置（兼容 Android / iOS AccessibilityInfo 与 Web prefers-reduced-motion）。
- * 若传入显式 boolean `override`，则直接以该值为准。
- */
+function listenForMotion() {
+  const notify = (enabled: boolean) => {
+    if (motionValue === enabled) return;
+    motionValue = enabled;
+    motionListeners.forEach(update => update());
+  };
+  const query = motionQuery();
+  if (query) {
+    const change = (event: MediaQueryListEvent) => notify(event.matches);
+    motionValue = query.matches;
+    if (query.addEventListener) {
+      query.addEventListener('change', change);
+      return () => query.removeEventListener('change', change);
+    }
+    query.addListener(change);
+    return () => query.removeListener(change);
+  }
+
+  let pending = true;
+  const subscription = AccessibilityInfo?.addEventListener?.('reduceMotionChanged', enabled => {
+    pending = false;
+    notify(enabled);
+  });
+  AccessibilityInfo?.isReduceMotionEnabled?.().then(enabled => {
+    if (pending) notify(enabled);
+  }).catch(() => {});
+  return () => {
+    pending = false;
+    subscription?.remove();
+  };
+}
+
+function subscribeMotion(update: () => void) {
+  motionListeners.add(update);
+  if (motionListeners.size === 1) stopMotionListener = listenForMotion();
+  return () => {
+    motionListeners.delete(update);
+    if (!motionListeners.size) {
+      stopMotionListener?.();
+      stopMotionListener = undefined;
+    }
+  };
+}
+
+const noMotionListener = () => () => {};
+
 export function useReduceMotion(override?: boolean): boolean {
-  const [systemReduceMotion, setSystemReduceMotion] = useState<boolean>(() =>
-    readWebReduceMotion(),
+  const system = useSyncExternalStore(
+    override === undefined ? subscribeMotion : noMotionListener,
+    getMotionValue,
+    () => false,
   );
-
-  useEffect(() => {
-    if (override !== undefined) {
-      return;
-    }
-
-    let cancelled = false;
-    let subscription: { remove?: () => void } | undefined;
-
-    if (typeof AccessibilityInfo?.isReduceMotionEnabled === 'function') {
-      AccessibilityInfo.isReduceMotionEnabled()
-        .then((enabled) => {
-          if (!cancelled) {
-            setSystemReduceMotion(Boolean(enabled) || readWebReduceMotion());
-          }
-        })
-        .catch(() => {
-          // 忽略测试环境或不支持平台的读取失败
-        });
-    }
-
-    if (typeof AccessibilityInfo?.addEventListener === 'function') {
-      try {
-        subscription = AccessibilityInfo.addEventListener(
-          'reduceMotionChanged',
-          (enabled: boolean) => {
-            if (!cancelled) {
-              setSystemReduceMotion(Boolean(enabled));
-            }
-          },
-        );
-      } catch {
-        // 忽略测试环境不支持监听的情况
-      }
-    }
-
-    let webMql: MediaQueryListLike | undefined;
-    const handleWebChange = (event: { matches: boolean }): void => {
-      if (!cancelled) {
-        setSystemReduceMotion(Boolean(event.matches));
-      }
-    };
-
-    if (Platform.OS === 'web') {
-      const win = (globalThis as { window?: { matchMedia?: (q: string) => MediaQueryListLike } })
-        .window;
-      try {
-        webMql = win?.matchMedia?.('(prefers-reduced-motion: reduce)');
-        if (webMql) {
-          setSystemReduceMotion(Boolean(webMql.matches));
-          if (typeof webMql.addEventListener === 'function') {
-            webMql.addEventListener('change', handleWebChange);
-          } else if (typeof webMql.addListener === 'function') {
-            webMql.addListener(handleWebChange);
-          }
-        }
-      } catch {
-        // 忽略无 matchMedia 环境
-      }
-    }
-
-    return () => {
-      cancelled = true;
-      subscription?.remove?.();
-      if (webMql) {
-        if (typeof webMql.removeEventListener === 'function') {
-          webMql.removeEventListener('change', handleWebChange);
-        } else if (typeof webMql.removeListener === 'function') {
-          webMql.removeListener(handleWebChange);
-        }
-      }
-    };
-  }, [override]);
-
-  return override !== undefined ? override : systemReduceMotion;
+  return override ?? system;
 }
 
 // ---------------------------------------------------------------------------
@@ -849,7 +819,7 @@ export function PrimaryButton({
       disabled={isDisabled}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
-      accessibilityState={{ disabled: isDisabled, busy: loading }}
+      aria-busy={loading}
       testID={testID}
       style={({ pressed }) => [
         styles.btnPrimary,
@@ -913,7 +883,7 @@ export function SecondaryButton({
       disabled={isDisabled}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
-      accessibilityState={{ disabled: isDisabled, busy: loading }}
+      aria-busy={loading}
       testID={testID}
       style={({ pressed }) => [
         styles.btnSecondary,
@@ -1266,10 +1236,10 @@ export function ToastBanner({
   };
   const effectiveReduceMotion = useReduceMotion(reduceMotion);
 
-  // 防遮挡定位：
-  // 1) 顶部若偏移量不足以避开桌面 76px 顶栏 + PageHeader（h1 与「安静文字/语音练习/设置」按钮），
-  //    自动收敛为底部悬浮胶囊并抬高至底部导航栏上方，确保 320px~1440px 宽度下均不遮挡导航与标题。
-  // 2) 若调用方显式传入足以避开标题栏的安全 top 偏移，则尊重其顶部定位。
+  // Keep the last message mounted until the exit animation finishes.
+  const [lastMessage, setLastMessage] = useState(message);
+  const displayMessage = isShown ? message : lastMessage;
+  const hasMessage = Boolean(displayMessage);
   const safeTopClearance = isWide
     ? safeInsets.top + 176
     : safeInsets.top + (isCompact ? 56 : 52);
@@ -1292,47 +1262,34 @@ export function ToastBanner({
   const useNativeDriver = Platform.OS !== 'web';
 
   useEffect(() => {
-    opacity.stopAnimation();
-    translateY.stopAnimation();
+    if (isShown) setLastMessage(message);
+  }, [isShown, message]);
 
-    if (effectiveReduceMotion) {
-      // 减少动态效果模式：取消弹跳位移，改为直接淡显
-      translateY.setValue(0);
+  useEffect(() => {
+    if (!hasMessage) return;
+    const duration = effectiveReduceMotion ? 90 : isShown ? 190 : 145;
+    if (effectiveReduceMotion) translateY.setValue(0);
+    const animation = Animated.parallel([
       Animated.timing(opacity, {
         toValue: isShown ? 1 : 0,
-        duration: 120,
-        easing: Easing.linear,
-        useNativeDriver,
-      }).start();
-      return;
-    }
-
-    Animated.parallel([
-      Animated.timing(opacity, {
-        toValue: isShown ? 1 : 0,
-        duration: 200,
-        easing: Easing.out(Easing.cubic),
+        duration,
+        easing: Easing.out(Easing.quad),
         useNativeDriver,
       }),
       Animated.timing(translateY, {
-        toValue: isShown ? 0 : hiddenShift,
-        duration: 200,
-        easing: Easing.out(Easing.cubic),
+        toValue: effectiveReduceMotion || isShown ? 0 : hiddenShift,
+        duration,
+        easing: isShown ? Easing.out(Easing.cubic) : Easing.in(Easing.quad),
         useNativeDriver,
       }),
-    ]).start();
-  }, [
-    effectiveReduceMotion,
-    hiddenShift,
-    isShown,
-    opacity,
-    translateY,
-    useNativeDriver,
-  ]);
+    ]);
+    animation.start(({ finished }) => {
+      if (finished && !isShown) setLastMessage(null);
+    });
+    return () => animation.stop();
+  }, [effectiveReduceMotion, hasMessage, hiddenShift, isShown, opacity, translateY, useNativeDriver]);
 
-  if (!message) {
-    return null;
-  }
+  if (!displayMessage) return null;
 
   const horizontalMargin = isCompact ? 12 : 16;
   const maxPillWidth = Math.min(480, Math.max(220, width - horizontalMargin * 2));
@@ -1376,7 +1333,7 @@ export function ToastBanner({
           },
         ]}
       >
-        <Text style={[styles.toastText, isDark && { color: palette.ink }]}>{message}</Text>
+        <Text style={[styles.toastText, isDark && { color: palette.ink }]}>{displayMessage}</Text>
       </Animated.View>
     </View>
   );
@@ -1388,6 +1345,8 @@ export function ToastBanner({
 
 export interface SheetModalProps {
   visible: boolean;
+  /** 高频操作的弹层仅淡入，按钮从第一帧开始保持在最终位置。 */
+  entrance?: 'slide' | 'fade';
   onClose: () => void;
   title?: string;
   subtitle?: string;
@@ -1411,6 +1370,7 @@ export function SheetModal(props: SheetModalProps): React.JSX.Element | null {
 
 function SheetModalContent({
   visible,
+  entrance = 'slide',
   onClose,
   title,
   subtitle,
@@ -1436,17 +1396,33 @@ function SheetModalContent({
   const framedScale = useFramedWebMobile
     ? resolveFramedWebMobileScale(windowWidth, windowHeight)
     : 1;
-  const maxPanelHeight = Math.max(300, Math.round(height * maxHeightRatio));
+  const { visibleHeight, onLayout: measureViewport, keyboardPadding } = useModalViewport(height, useFramedWebMobile);
+  const { short, topGap, bottomGap, maxHeight: maxPanelHeight } = sheetMetrics(
+    visibleHeight, maxHeightRatio, isWide, insets?.top ?? 0, bottom,
+  );
+  // Keep the search input in the same tree when the IME opens, so it retains focus.
+  const scrollToolbar = !isWide || (Platform.OS === 'web' && typeof window !== 'undefined' ? window.innerHeight : height) < 530;
+  const scrollFooter = short && (Boolean(toolbar) || maxPanelHeight < 340);
+  const toolbarNode = toolbar ? <View style={[styles.sheetToolbar, styles.sheetLayerAbove]}>{toolbar}</View> : null;
+  const footerNode = footer ? <View style={[styles.sheetFooter, styles.sheetLayerAbove]}>{footer}</View> : null;
   const [retainedHeight, setRetainedHeight] = useState(0);
+  const scrollSize = useRef({ viewport: 0, content: 0 });
+  const [canScroll, setCanScroll] = useState(false);
+  const measureScroll = (key: 'viewport' | 'content', value: number) => {
+    const size = scrollSize.current;
+    size[key] = value;
+    setCanScroll(size.viewport > 0 && size.content > size.viewport + 1);
+  };
   useEffect(() => {
     if (!visible || !keepHeightOnFilter) setRetainedHeight(0);
   }, [visible, keepHeightOnFilter]);
   const useNativeDriver = Platform.OS !== 'web';
   const isWeb = Platform.OS === 'web';
-  const startOffsetY = isWide ? 32 : 128;
+  const fadeOnly = entrance === 'fade';
+  const startOffsetY = fadeOnly ? 0 : isWide ? 14 : 56;
 
-  const backdropOpacity = useRef(new Animated.Value(0)).current;
-  const panelTranslateY = useRef(new Animated.Value(startOffsetY)).current;
+  const [backdropOpacity] = useState(() => new Animated.Value(fadeOnly ? 0.65 : 0));
+  const [panelTranslateY] = useState(() => new Animated.Value(startOffsetY));
   const [webEntered, setWebEntered] = useState(() => !isWeb || reduceMotion);
 
   useEffect(() => {
@@ -1479,15 +1455,16 @@ function SheetModalContent({
       panelTranslateY.setValue(0);
       return;
     }
-    backdropOpacity.setValue(0);
+    backdropOpacity.setValue(fadeOnly ? 0.65 : 0);
     panelTranslateY.setValue(startOffsetY);
-    Animated.parallel([
-      Animated.timing(backdropOpacity, {
-        toValue: 1,
-        duration: 180,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver,
-      }),
+    const fade = Animated.timing(backdropOpacity, {
+      toValue: 1,
+      duration: fadeOnly ? 110 : 180,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver,
+    });
+    const animation = fadeOnly ? fade : Animated.parallel([
+      fade,
       Animated.spring(panelTranslateY, {
         toValue: 0,
         damping: 28,
@@ -1495,25 +1472,32 @@ function SheetModalContent({
         mass: 0.72,
         useNativeDriver,
       }),
-    ]).start();
-  }, [backdropOpacity, isWeb, panelTranslateY, reduceMotion, startOffsetY, useNativeDriver, visible]);
+    ]);
+    animation.start();
+    return () => animation.stop();
+  }, [backdropOpacity, fadeOnly, isWeb, panelTranslateY, reduceMotion, startOffsetY, useNativeDriver, visible]);
 
   const sheetPalette = effectiveNightMode ? obsidianPalette : dawnPalette;
 
   const sheetContent = (
     <Animated.View
+      onLayout={measureViewport}
       style={[
         styles.sheetBackdrop,
         effectiveNightMode && styles.sheetBackdropDark,
         isWide ? styles.sheetBackdropWide : styles.sheetBackdropNarrow,
-        !isWide && !isWeb && { paddingTop: (insets?.top ?? 0) + 8 },
+        {
+          paddingTop: topGap,
+          paddingBottom: bottomGap,
+          paddingLeft: Math.max(isWide ? 24 : 0, insets?.left ?? 0),
+          paddingRight: Math.max(isWide ? 24 : 0, insets?.right ?? 0),
+        },
         isWeb
           ? ({
-              opacity: webEntered ? 1 : 0,
-              willChange: 'opacity',
+              opacity: webEntered ? 1 : fadeOnly ? 0.65 : 0,
               transition: reduceMotion
                 ? 'none'
-                : 'opacity 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+                : fadeOnly ? 'opacity 110ms ease-out' : 'opacity 180ms cubic-bezier(0.22, 1, 0.36, 1)',
             } as unknown as ViewStyle)
           : { opacity: backdropOpacity },
       ]}
@@ -1533,7 +1517,9 @@ function SheetModalContent({
           styles.sheetPanel,
           isWide ? styles.sheetPanelWide : styles.sheetPanelNarrow,
           keepHeightOnFilter && { minHeight: Math.min(retainedHeight, maxPanelHeight) },
-          !isWide && bottom > 12 && { paddingBottom: bottom + 12 },
+          { paddingHorizontal: isWide ? 24 : windowWidth < 360 || short ? 14 : 20 },
+          short && { paddingTop: 8, paddingBottom: 10 },
+          !isWide && bottom > 0 && { paddingBottom: Math.max(short ? 10 : 20, bottom + 8) },
           Platform.OS === 'ios'
             ? { backgroundColor: 'transparent' }
             : isWeb
@@ -1560,15 +1546,18 @@ function SheetModalContent({
             ...(isWeb
               ? ({
                   transform: [
-                    { translateY: webEntered ? 0 : isWide ? 28 : 96 },
+                    { translateY: webEntered ? 0 : startOffsetY },
+                    { scale: webEntered || !isWide || fadeOnly ? 1 : 0.975 },
                   ],
-                  willChange: 'transform',
                   transition: reduceMotion
                     ? 'none'
                     : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
                 } as unknown as ViewStyle)
               : {
-                  transform: [{ translateY: panelTranslateY }],
+                  transform: [
+                    { translateY: panelTranslateY },
+                    { scale: isWide && !fadeOnly ? backdropOpacity.interpolate({ inputRange: [0, 1], outputRange: [0.975, 1] }) : 1 },
+                  ],
                 }),
           },
         ]}
@@ -1587,7 +1576,7 @@ function SheetModalContent({
             { backgroundColor: sheetPalette.specularRim },
           ]}
         />
-        {!isWide ? (
+        {!isWide && !short ? (
           <View
             style={[
               styles.sheetHandle,
@@ -1600,6 +1589,7 @@ function SheetModalContent({
           <View
             style={[
               styles.sheetHeaderRow,
+              short && { marginBottom: 6 },
               (!subtitle || Boolean(headerContent)) && { alignItems: 'center' },
               Boolean(headerContent) && { gap: 8 },
               styles.sheetLayerAbove,
@@ -1610,6 +1600,7 @@ function SheetModalContent({
             ) : (
               <View style={styles.sheetHeaderCopy}>
                 <Text
+                  numberOfLines={short ? 1 : 2}
                   style={[styles.sheetTitle, { color: sheetPalette.ink }]}
                   accessibilityRole="header"
                 >
@@ -1642,7 +1633,8 @@ function SheetModalContent({
                     ? sheetPalette.hairline
                     : 'rgba(24, 52, 40, 0.08)',
                 },
-                pressed && { opacity: 0.72, transform: [{ scale: 0.92 }] },
+                pressed && { opacity: 0.72 },
+                pressed && !reduceMotion && { transform: [{ scale: 0.94 }] },
               ]}
             >
               <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
@@ -1656,17 +1648,22 @@ function SheetModalContent({
             </Pressable>
           </View>
         ) : null}
-        {toolbar ? <View style={[styles.sheetToolbar, styles.sheetLayerAbove]}>{toolbar}</View> : null}
+        {!scrollToolbar && toolbarNode}
         <ScrollView
           ref={scrollRef}
-          showsVerticalScrollIndicator={false}
+          tabIndex={isWeb && canScroll ? 0 : undefined}
+          onLayout={isWeb ? e => measureScroll('viewport', e.nativeEvent.layout.height) : undefined}
+          onContentSizeChange={isWeb ? (_, h) => measureScroll('content', h) : undefined}
+          showsVerticalScrollIndicator={short || !isWide}
           keyboardShouldPersistTaps="handled"
-          style={styles.sheetLayerAbove}
+          style={[styles.sheetLayerAbove, styles.sheetScroll]}
           contentContainerStyle={styles.sheetScrollContent}
         >
+          {scrollToolbar && toolbarNode}
           {children}
+          {scrollFooter && footerNode}
         </ScrollView>
-        {footer ? <View style={[styles.sheetFooter, styles.sheetLayerAbove]}>{footer}</View> : null}
+        {!scrollFooter && footerNode}
       </Animated.View>
     </Animated.View>
   );
@@ -1682,7 +1679,7 @@ function SheetModalContent({
     >
       <KeyboardAvoidingView
         behavior={Platform.OS === 'web' ? undefined : 'padding'}
-        style={styles.modalFlex}
+        style={[styles.modalFlex, keyboardPadding]}
       >
         {useFramedWebMobile ? (
           <View style={styles.webSheetViewportOuter}>
@@ -1908,6 +1905,8 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bg.subtle,
   },
   btnSecondaryText: {
+    flexShrink: 1,
+    textAlign: 'center',
     color: colors.text.primary,
     fontSize: 14,
     fontWeight: '500',
@@ -2134,6 +2133,10 @@ const styles = StyleSheet.create({
     color: dawnPalette.subtle,
     marginTop: 4,
     lineHeight: 18,
+  },
+  sheetScroll: {
+    minHeight: 0,
+    flexShrink: 1,
   },
   sheetScrollContent: {
     paddingBottom: 4,
