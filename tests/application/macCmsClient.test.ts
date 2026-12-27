@@ -1,6 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getCuratedVideoQuality, getVideoSourceAccess } from '../../src/application/videoSourceAccess';
-import { CURATED_VIDEO_SOURCE_PRESETS } from '../../src/content/curatedBookSources';
+import {
+  getCuratedVideoQuality,
+  getCuratedVideoResolutions,
+  getVideoSourceAccess,
+  hasPlayableVideoItems,
+} from '../../src/application/videoSourceAccess';
+import { getVideoSourceSections } from '../../src/application/videoSourceSections';
+import { probeAddedSourcesInPool } from '../../src/application/sourceRecommendationEngine';
+import {
+  CURATED_VIDEO_SOURCE_PRESETS,
+  getCuratedPresetsByMediaKind,
+  isAdultCuratedSource,
+} from '../../src/content/curatedBookSources';
 import {
   clearMacCmsCategoryCache,
   fetchMacCmsCategories,
@@ -102,7 +113,7 @@ describe('MacCMS video catalogs', () => {
     const premium = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === 'lebo-adult-vod')!;
     const mixedHd = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === '360zy-vod')!;
     const restored = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === 'guangsu-vod')!;
-    const retired = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === 'jszy-vod')!;
+    const retired = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === 'lovedan-vod')!;
     expect(getCuratedVideoQuality(premium)).toBe('premium');
     expect(getCuratedVideoQuality(mixedHd)).toBe('hd');
     expect(getCuratedVideoQuality(restored)).toBe('hd');
@@ -154,7 +165,7 @@ describe('MacCMS video catalogs', () => {
     const iptvCn = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === 'iptv-cn-public')!;
     const iptvMovies = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === 'iptv-movies')!;
     const nasa = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === 'nasa-space-videos')!;
-    const jszy = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === 'jszy-vod')!;
+    const retiredVod = CURATED_VIDEO_SOURCE_PRESETS.find((preset) => preset.id === 'lovedan-vod')!;
 
     expect(iptvCn.adapterStatus).toBe('ready');
     expect(iptvCn.videoProtocol).toBe('m3u_iptv');
@@ -171,7 +182,7 @@ describe('MacCMS video catalogs', () => {
       catalogUrl: m3uCatalogUrl,
     })).toEqual({ canBrowse: false, adult: false, protocol: null });
     expect(getVideoSourceAccess(nasa)).toEqual({ canBrowse: false, adult: false, protocol: null });
-    expect(getVideoSourceAccess(jszy)).toEqual({ canBrowse: false, adult: false, protocol: null });
+    expect(getVideoSourceAccess(retiredVod)).toEqual({ canBrowse: false, adult: false, protocol: null });
   });
 
   it('loads and paginates a Chinese search with a public anonymous request', async () => {
@@ -944,4 +955,121 @@ describe('videoWatchHistory persistence and LRU', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(String(fetchMock.mock.calls[0]?.[0])).toContain('ac=detail');
   });
+
+  it('keeps all 15 video_adult and 24 video_cn_vod offered presets compatible with project routing and adult isolation', () => {
+    const offered = getCuratedPresetsByMediaKind('video');
+    const adultPresets = offered.filter((p) => p.categoryId === 'video_adult');
+    const vodPresets = offered.filter((p) => p.categoryId === 'video_cn_vod');
+
+    expect(adultPresets).toHaveLength(15);
+    expect(vodPresets).toHaveLength(24);
+
+    for (const preset of adultPresets) {
+      expect(isMacCmsCatalogUrl(preset.catalogUrl)).toBe(true);
+      expect(getVideoSourceAccess(preset)).toEqual({ canBrowse: true, adult: true, protocol: 'mac_cms' });
+      expect(isAdultCuratedSource(preset)).toBe(true);
+      expect(getVideoSourceSections(preset, [])).toEqual([{ section: 'adult', categoryId: null }]);
+      expect(getCuratedVideoQuality(preset)).toBe(preset.videoQuality);
+      expect(getCuratedVideoResolutions(preset)?.length).toBeGreaterThan(0);
+    }
+
+    const nonCollidingVodIds = [
+      'dytt-vod', 'subo-vod', 'xigua-vod', 'ikun-vod',
+      'hongniu-vod', 'jszy-vod', 'jyzy-vod', 'maotai-vod',
+    ];
+    for (const id of nonCollidingVodIds) {
+      const preset = vodPresets.find((p) => p.id === id);
+      expect(preset, `missing ${id}`).toBeDefined();
+      expect(isMacCmsCatalogUrl(preset!.catalogUrl)).toBe(true);
+      expect(getVideoSourceAccess(preset!)).toEqual({ canBrowse: true, adult: false, protocol: 'mac_cms' });
+      expect(isAdultCuratedSource(preset!)).toBe(false);
+      expect(getVideoSourceSections(preset!, [])).toEqual([{ section: 'vod', categoryId: null }]);
+    }
+  });
+});
+
+describe.runIf(process.env.LUMITALK_LIVE_SOURCE_CHECK === '1')('Live MacCMS integration verification', () => {
+  it('fetches playable catalogs, detects sections, and probes speed for all 15 18+ and 8 new/restored VOD sources', async () => {
+    const offered = getCuratedPresetsByMediaKind('video');
+    const targets = offered.filter((p) =>
+      p.categoryId === 'video_adult' ||
+      ['dytt-vod', 'subo-vod', 'xigua-vod', 'ikun-vod', 'hongniu-vod', 'jszy-vod', 'jyzy-vod', 'maotai-vod'].includes(p.id)
+    );
+    expect(targets).toHaveLength(23);
+
+    const probes = await probeAddedSourcesInPool(
+      targets.map((p) => ({
+        id: p.id,
+        name: p.name,
+        catalogUrl: p.catalogUrl,
+        authType: p.authType,
+        mediaKind: p.mediaKind,
+        enabled: true,
+        createdAt: '2026-12-28T00:00:00Z',
+        updatedAt: '2026-12-28T00:00:00Z',
+      })),
+      'video',
+      (src) => targets.find((t) => t.id === src.id),
+      { concurrency: 4, forceRefresh: true, timeoutMs: 8000 }
+    );
+
+    const results: Array<{
+      id: string;
+      name: string;
+      adult: boolean;
+      probeStatus: string;
+      httpStatus: number | null;
+      latencyMs: number | null;
+      itemCount: number;
+      playable: boolean;
+      sections: string[];
+      sampleStream: string | null;
+    }> = [];
+
+    for (let i = 0; i < targets.length; i += 4) {
+      const batch = targets.slice(i, i + 4);
+      const batchRes = await Promise.all(
+        batch.map(async (preset) => {
+          const probe = probes[preset.id];
+          const page = await fetchVideoSourceCatalog({
+            catalogUrl: preset.catalogUrl,
+            page: 1,
+            adultSource: preset.adult === true,
+            timeoutMs: 12000,
+          });
+          const playable = hasPlayableVideoItems(page.items);
+          const sections = getVideoSourceSections(preset, page.categories ?? []);
+          return {
+            id: preset.id,
+            name: preset.name,
+            adult: Boolean(preset.adult),
+            probeStatus: probe?.status ?? 'missing',
+            httpStatus: probe?.httpStatus ?? null,
+            latencyMs: probe?.latencyMs ?? null,
+            itemCount: page.items.length,
+            playable,
+            sections: sections.map((s) => s.section),
+            sampleStream: page.items.find((it) => it.lines.length > 0)?.lines[0]?.episodes[0]?.url ?? null,
+          };
+        })
+      );
+      results.push(...batchRes);
+    }
+
+    console.table(results.map(({ id, name, adult, probeStatus, httpStatus, latencyMs, itemCount, playable, sections }) => ({
+      id, name, adult, probeStatus, httpStatus, latencyMs, itemCount, playable, sections: sections.join(','),
+    })));
+
+    for (const r of results) {
+      expect(r.probeStatus, `${r.id} probe`).toBe('online');
+      expect(r.itemCount, `${r.id} items`).toBeGreaterThan(0);
+      expect(r.playable, `${r.id} playable`).toBe(true);
+      expect(r.sampleStream, `${r.id} stream`).toMatch(/^https:\/\/.*\.(?:m3u8|mp4)$/i);
+      if (r.adult) {
+        expect(r.sections).toEqual(['adult']);
+      } else {
+        expect(r.sections.length).toBeGreaterThan(0);
+      }
+    }
+  }, 60_000);
 });

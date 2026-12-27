@@ -7,7 +7,6 @@ import {
   StyleSheet,
   Text,
   View,
-  type ImageSourcePropType,
 } from 'react-native';
 import { Tabs, usePathname, useRouter, type Href } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -43,8 +42,9 @@ import { useAppStore } from '../../src/state/useAppStore';
 import { dawnPalette, resolveTouchHitSlop, typography } from '../../src/theme/tokens';
 import { useAppTheme } from '../../src/components/useAppTheme';
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const BRAND_ICON: ImageSourcePropType = require('../../assets/brand/signature.png');
+import { brandArtwork } from '../../src/theme/brandArtwork';
+import { presets, tint } from '../../src/theme/presets';
+import { PresetTabIcon } from '../../src/components/PresetTabIcon';
 
 type TabRouteName = 'index' | 'store' | 'knowledge' | 'care';
 
@@ -178,7 +178,7 @@ function WideTopHeader(): React.JSX.Element {
   const pathname = usePathname();
   const router = useRouter();
   const { horizontalPadding, width, height } = useResponsiveLayout();
-  const { palette, isDark, toggleTheme } = useAppTheme();
+  const { palette, isDark, toggleTheme, icon } = useAppTheme();
   const reduceMotion = useReduceMotion();
   const hasUpdate = useAppStore(
     (s) => s.updateCheckStatus === 'available' && s.updateRelease !== null
@@ -232,7 +232,7 @@ function WideTopHeader(): React.JSX.Element {
           style={[styles.brandBlock, isDesktopShell && { minWidth: 172 }]}
         >
           <Image
-            source={BRAND_ICON}
+            source={brandArtwork[icon].mark} fadeDuration={0}
             style={styles.brandIcon}
             resizeMode="cover"
           />
@@ -275,14 +275,14 @@ function WideTopHeader(): React.JSX.Element {
               {
                 width: slotWidth,
                 backgroundColor: palette.pineIndicator,
-                borderColor: isDark ? palette.pineBorder : 'rgba(25, 94, 71, 0.12)',
+                borderColor: isDark ? palette.pineBorder : tint(palette.pine, 0.12),
                 transform: [{ translateX: indicatorX }],
               },
               Platform.OS === 'web'
                 ? ({
                     boxShadow: isDark
                       ? '0 0 18px rgba(76, 224, 168, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.24)'
-                      : '0 2px 8px rgba(25, 94, 71, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.86)',
+                      : `0 2px 8px ${tint(palette.pine, 0.08)}, inset 0 1px 0 rgba(255, 255, 255, 0.86)`,
                   } as Record<string, unknown>)
                 : null,
             ]}
@@ -307,11 +307,10 @@ function WideTopHeader(): React.JSX.Element {
                   pressed && styles.topNavBtnPressed,
                 ]}
               >
-                <IconComp
-                  size={16}
-                  color={isActive ? palette.pine : palette.navInactive}
-                  strokeWidth={isActive ? 2.1 : 1.75}
-                />
+                {palette.preset === 'classic' ? (
+                  <IconComp size={16} color={isActive ? palette.pine : palette.navInactive}
+                    strokeWidth={isActive ? 2.1 : 1.75} />
+                ) : <PresetTabIcon tab={item.name} palette={palette} active={isActive} />}
                 <Text
                   style={[
                     styles.topNavLabel,
@@ -335,7 +334,7 @@ function WideTopHeader(): React.JSX.Element {
             onPress={() => void toggleTheme()}
             hitSlop={isDesktopShell ? resolveTouchHitSlop(40) : undefined}
             accessibilityRole="button"
-            accessibilityLabel={isDark ? '切换到朝霞宣纸浅色主题' : '切换到暗夜琉璃深色主题'}
+            accessibilityLabel={isDark ? '切换到浅色模式' : '切换到深色模式'}
             style={({ pressed }) => [
               styles.avatarBtn,
               {
@@ -428,16 +427,18 @@ function MobileBottomTabBar({
   const reduceMotion = useReduceMotion();
   const { select, activeIndex } = useTabSwitch(activeTab, onSelect);
   const bottomPad = Math.max(insets.bottom, 12);
+  const classic = palette.preset === 'classic';
+  const navRadius = presets[palette.preset].corners.navigation;
   const nativePillBg = useNativeGlassContainerBg(
-    isDark ? 'rgba(20, 26, 24, 0.88)' : 'rgba(255, 253, 249, 0.90)'
+    !classic ? palette.glassPillBg : isDark ? 'rgba(20, 26, 24, 0.88)' : 'rgba(255, 253, 249, 0.90)'
   );
 
   const { slotWidth, trackProps } = useIndicatorTrack(TAB_ITEMS.length);
   const indicatorX = useSlidingIndicator(activeIndex, slotWidth, reduceMotion);
 
-  const inactiveTabColor = isDark ? '#A5B6AF' : palette.navInactive;
-  const scrimTopColor = isDark ? 'rgba(11, 14, 17, 0)' : 'rgba(250, 248, 244, 0)';
-  const scrimMidColor = isDark ? 'rgba(11, 14, 17, 0.72)' : 'rgba(250, 248, 244, 0.76)';
+  const inactiveTabColor = isDark && classic ? '#A5B6AF' : palette.navInactive;
+  const scrimTopColor = tint(palette.canvas, 0);
+  const scrimMidColor = tint(palette.canvas, isDark ? 0.72 : 0.76);
   const scrimEndColor = palette.canvas;
 
   return (
@@ -476,9 +477,10 @@ function MobileBottomTabBar({
         style={[
           styles.bottomPill,
           {
+            borderRadius: navRadius,
             backgroundColor:
               Platform.OS === 'web'
-                ? isDark
+                ? !classic ? palette.glassPillBg : isDark
                   ? 'rgba(16, 22, 20, 0.90)'
                   : 'rgba(255, 253, 249, 0.88)'
                 : nativePillBg,
@@ -486,12 +488,16 @@ function MobileBottomTabBar({
           },
           Platform.OS === 'web'
             ? ({
-                backgroundImage: isDark
+                backgroundImage: !classic
+                  ? `linear-gradient(180deg, ${palette.surfaceElevated} 0%, ${palette.glassNavBg} 100%)`
+                  : isDark
                   ? 'linear-gradient(180deg, rgba(26, 34, 30, 0.94) 0%, rgba(15, 21, 19, 0.88) 100%)'
                   : 'linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(250, 247, 240, 0.84) 100%)',
                 backdropFilter: 'blur(26px) saturate(180%)',
                 WebkitBackdropFilter: 'blur(26px) saturate(180%)',
-                boxShadow: isDark
+                boxShadow: !classic
+                  ? `0 10px 28px ${tint(palette.ink, isDark ? 0.045 : 0.085)}, 0 0 0 1px ${palette.hairline}, inset 0 1px 0 ${palette.specularRim}`
+                  : isDark
                   ? '0 12px 34px rgba(0, 0, 0, 0.56), 0 0 18px rgba(53, 211, 148, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.18)'
                   : '0 10px 28px rgba(24, 36, 30, 0.08), 0 0 0 0.75px rgba(25, 94, 71, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.96)',
               } as Record<string, unknown>)
@@ -514,7 +520,7 @@ function MobileBottomTabBar({
               styles.liquidRibbonGlow,
               {
                 backgroundImage:
-                  'linear-gradient(90deg, rgba(76,224,168,0.10) 0%, rgba(90,152,255,0.08) 50%, rgba(76,224,168,0.08) 100%)',
+                  `linear-gradient(90deg, ${tint(palette.pine, 0.10)} 0%, ${palette.ambientGlowSecondary} 50%, ${tint(palette.pine, 0.08)} 100%)`,
               } as unknown as Record<string, unknown>,
             ]}
           />
@@ -530,16 +536,17 @@ function MobileBottomTabBar({
               style={[
                 styles.bottomSlidingPill,
                 {
+                  borderRadius: navRadius - 4,
                   width: slotWidth,
                   backgroundColor: palette.pineIndicator,
-                  borderColor: isDark ? palette.pineBorder : 'rgba(25, 94, 71, 0.12)',
+                  borderColor: isDark ? palette.pineBorder : tint(palette.pine, 0.12),
                   transform: [{ translateX: indicatorX }],
                 },
                 Platform.OS === 'web'
                   ? ({
                       boxShadow: isDark
-                        ? '0 0 20px rgba(76, 224, 168, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.24)'
-                        : '0 2px 8px rgba(25, 94, 71, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.86)',
+                        ? `0 0 20px ${tint(palette.pine, 0.24)}, inset 0 1px 0 rgba(255, 255, 255, 0.24)`
+                        : `0 2px 8px ${tint(palette.pine, 0.08)}, inset 0 1px 0 rgba(255, 255, 255, 0.86)`,
                     } as Record<string, unknown>)
                   : null,
               ]}
@@ -564,11 +571,10 @@ function MobileBottomTabBar({
                   pressed && (reduceMotion ? styles.avatarBtnPressedStatic : styles.bottomTabBtnPressed),
                 ]}
               >
-                <IconComp
-                  size={16}
-                  color={isActive ? palette.pine : inactiveTabColor}
-                  strokeWidth={isActive ? 2.0 : 1.75}
-                />
+                {palette.preset === 'classic' ? (
+                  <IconComp size={16} color={isActive ? palette.pine : inactiveTabColor}
+                    strokeWidth={isActive ? 2.0 : 1.75} />
+                ) : <PresetTabIcon tab={item.name} palette={palette} active={isActive} />}
                 <Text
                   style={[
                     styles.bottomTabLabel,

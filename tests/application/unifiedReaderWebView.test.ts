@@ -18,6 +18,7 @@ describe('unified mobile WebView foliate-js reader bundle', () => {
     expect(READER_WEBVIEW_HTML).toContain('foliate-view');
     expect(READER_WEBVIEW_HTML).toContain('__LUMITALK_FOLIATE_PRELOADED__');
     expect(READER_WEBVIEW_HTML).toContain('__LUMITALK_READER_BRIDGE__');
+    expect(READER_WEBVIEW_HTML).toContain('hostPreset');
     expect(READER_WEBVIEW_HTML).toContain('lumitalk.reader.visualPrefs.v1');
     expect(READER_WEBVIEW_HTML).toContain('lumitalk.reader.noteHighlightStyles.v1');
     expect(READER_WEBVIEW_HTML).toContain('开口练');

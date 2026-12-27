@@ -975,7 +975,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       borderColor: palette.pineBorder,
     },
     rewriteAudioPillSageActive: {
-      backgroundColor: isDark ? '#18755A' : '#397658',
+      backgroundColor: palette.primarySolid,
       borderColor: palette.pineBorder,
     },
     rewriteAudioPillWarm: {
@@ -1184,7 +1184,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       flexShrink: 0,
     },
     turnPlayCircleSage: {
-      backgroundColor: isDark ? '#18755A' : '#397658',
+      backgroundColor: palette.primarySolid,
     },
     turnPlayCircleWarm: {
       backgroundColor: isDark ? palette.warm : '#E8732A',

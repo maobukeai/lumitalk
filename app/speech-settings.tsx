@@ -19,9 +19,12 @@ import {
   CheckIcon,
   ChevronIcon,
   LockIcon,
-  SoundWaveIcon,
   SparkIcon,
 } from '../src/components/Icons';
+import {
+  LivingVoiceWaveIcon,
+  VoiceWaveMedallion,
+} from '../src/components/LivingVoiceWaveIcon';
 import { LocalVoiceHelp } from '../src/components/LocalVoiceHelp';
 import { ScreenShell, useReduceMotion } from '../src/components/ScreenShell';
 import { useAppTheme } from '../src/components/useAppTheme';
@@ -244,105 +247,6 @@ function resolveVoiceAccent(voiceId: string, isDark: boolean): string {
   const [, , , ink] = getVoicePaletteEntry(voiceId);
   if (isDark) return '#46D99E';
   return ink;
-}
-
-function VoiceWaveBars({
-  voiceId,
-  color,
-  playing,
-  size = 'row',
-  reduceMotion,
-}: {
-  voiceId: string;
-  color: string;
-  playing: boolean;
-  size?: 'hero' | 'row';
-  reduceMotion: boolean;
-}) {
-  const [, , , , rawBars] = getVoicePaletteEntry(voiceId);
-  const bars = rawBars.slice(0, 4);
-  const scale = size === 'hero' ? 0.78 : 0.62;
-  const delays = ['0s', '0.15s', '0.28s', '0.1s'];
-  const pulseAnim = useRef(new Animated.Value(1)).current;
-
-  useEffect(() => {
-    if (Platform.OS === 'web' || !playing || reduceMotion) {
-      pulseAnim.stopAnimation();
-      pulseAnim.setValue(1);
-      return;
-    }
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnim, {
-          toValue: 0.45,
-          duration: 320,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulseAnim, {
-          toValue: 1,
-          duration: 320,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: true,
-        }),
-      ])
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [playing, reduceMotion, pulseAnim]);
-
-  return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: size === 'hero' ? 3 : 2.5 }}>
-      {bars.map((h, i) => {
-        const barH = Math.max(6, Math.round(h * scale));
-        if (Platform.OS === 'web') {
-          return (
-            <View
-              key={i}
-              {...(playing && !reduceMotion
-                ? ({ dataSet: { speechEq: 'active' } } as Record<string, unknown>)
-                : {})}
-              style={[
-                {
-                  width: size === 'hero' ? 3 : 2.5,
-                  height: barH,
-                  borderRadius: 3,
-                  backgroundColor: color,
-                },
-                playing && !reduceMotion
-                  ? ({ animationDelay: delays[i % delays.length] } as unknown as ViewStyle)
-                  : null,
-              ]}
-            />
-          );
-        }
-        return (
-          <Animated.View
-            key={i}
-            style={{
-              width: size === 'hero' ? 3 : 2.5,
-              height: barH,
-              borderRadius: 3,
-              backgroundColor: color,
-              transform: [
-                {
-                  scaleY:
-                    playing && !reduceMotion && i % 2 === 1
-                      ? pulseAnim
-                      : playing && !reduceMotion
-                        ? pulseAnim.interpolate({
-                            inputRange: [0.45, 1],
-                            outputRange: [1, 0.5],
-                          })
-                        : 1,
-                },
-              ],
-            }}
-          />
-        );
-      })}
-    </View>
-  );
 }
 
 function SettingRow({
@@ -780,7 +684,7 @@ export default function SpeechSettingsScreen() {
             : '试听'
       : '试听';
 
-  const accent = isDark ? '#35D394' : palette.pine;
+  const accent = palette.pine;
   const accentInk = isDark ? '#081C14' : '#FFFFFF';
   const warmAccentInk = isDark ? '#F4C078' : '#B54A18';
 
@@ -812,8 +716,8 @@ export default function SpeechSettingsScreen() {
           Platform.OS === 'web'
             ? ({
                 backgroundImage: isDark
-                  ? `radial-gradient(ellipse 84% 42% at 22% 0%, ${hexToRgba(activeVoiceAccent, 0.16)} 0%, transparent 65%), radial-gradient(ellipse 74% 44% at 86% 36%, rgba(53,211,148,0.10) 0%, transparent 66%)`
-                  : `radial-gradient(ellipse 86% 42% at 16% 0%, rgba(25,94,71,0.08) 0%, transparent 65%), radial-gradient(ellipse 82% 40% at 86% 24%, ${hexToRgba(activeVoiceAccent, 0.11)} 0%, transparent 64%)`,
+                  ? `radial-gradient(ellipse 84% 42% at 22% 0%, ${hexToRgba(activeVoiceAccent, 0.16)} 0%, transparent 65%), radial-gradient(ellipse 74% 44% at 86% 36%, ${hexToRgba(palette.pine, 0.1)} 0%, transparent 66%)`
+                  : `radial-gradient(ellipse 86% 42% at 16% 0%, ${hexToRgba(palette.pine, 0.08)} 0%, transparent 65%), radial-gradient(ellipse 82% 40% at 86% 24%, ${hexToRgba(activeVoiceAccent, 0.11)} 0%, transparent 64%)`,
               } as unknown as ViewStyle)
             : null,
         ]}
@@ -911,6 +815,7 @@ export default function SpeechSettingsScreen() {
               ? ({
                   dataSet: {
                     speechHero: '1',
+                    livingWaveTrigger: '1',
                     ...(!reduceMotion ? { speechEnter: '1' } : {}),
                   },
                 } as Record<string, unknown>)
@@ -947,29 +852,15 @@ export default function SpeechSettingsScreen() {
 
             <View style={styles.heroTopRow}>
               <View style={styles.heroLead}>
-                <View
-                  style={[
-                    styles.heroWaveMedallion,
-                    {
-                      backgroundColor: hexToRgba(
-                        activeVoiceAccent,
-                        isDark ? 0.2 : 0.13
-                      ),
-                      borderColor: hexToRgba(
-                        activeVoiceAccent,
-                        isDark ? 0.34 : 0.24
-                      ),
-                    },
-                  ]}
-                >
-                  <VoiceWaveBars
-                    voiceId={activeVoiceId}
-                    color={activeVoiceAccent}
-                    playing={isHeroBusy}
-                    size="hero"
-                    reduceMotion={reduceMotion}
-                  />
-                </View>
+                <VoiceWaveMedallion
+                  testID="speech-hero-wave-medallion"
+                  voiceId={activeVoiceId}
+                  color={activeVoiceAccent}
+                  mode={isHeroBusy ? 'playing' : 'ambient'}
+                  variant="hero"
+                  isDark={isDark}
+                  reduceMotion={reduceMotion}
+                />
 
                 <View style={styles.heroCopy}>
                   <View style={styles.heroBadgeRow}>
@@ -1201,25 +1092,18 @@ export default function SpeechSettingsScreen() {
                               update({ openAIRealtimeVoiceId: id });
                             }}
                             style={styles.voiceLeftTouch}
+                            {...(Platform.OS === 'web'
+                              ? ({ dataSet: { livingWaveTrigger: '1' } } as Record<string, unknown>)
+                              : {})}
                           >
-                            <View
-                              style={[
-                                styles.rowWaveMedallion,
-                                {
-                                  backgroundColor: hexToRgba(
-                                    rowAccent,
-                                    isDark ? 0.2 : 0.13
-                                  ),
-                                },
-                              ]}
-                            >
-                              <VoiceWaveBars
-                                voiceId={id}
-                                color={rowAccent}
-                                playing={previewing}
-                                reduceMotion={reduceMotion}
-                              />
-                            </View>
+                            <VoiceWaveMedallion
+                              voiceId={id}
+                              color={rowAccent}
+                              mode={previewing ? 'playing' : selected ? 'ambient' : 'idle'}
+                              variant="row"
+                              isDark={isDark}
+                              reduceMotion={reduceMotion}
+                            />
                             <View style={styles.voiceCopy}>
                               <View style={[styles.voiceTitleRow, { flexWrap: 'wrap', rowGap: 4 }]}>
                                 <Text style={styles.voiceTitle} numberOfLines={1}>
@@ -1421,25 +1305,18 @@ export default function SpeechSettingsScreen() {
                               styles.voiceLeftTouch,
                               pressed && { opacity: 0.8 },
                             ]}
+                            {...(Platform.OS === 'web'
+                              ? ({ dataSet: { livingWaveTrigger: '1' } } as Record<string, unknown>)
+                              : {})}
                           >
-                            <View
-                              style={[
-                                styles.rowWaveMedallion,
-                                {
-                                  backgroundColor: hexToRgba(
-                                    rowAccent,
-                                    isDark ? 0.22 : 0.13
-                                  ),
-                                },
-                              ]}
-                            >
-                              <VoiceWaveBars
-                                voiceId={id}
-                                color={rowAccent}
-                                playing={isRowPreviewActive}
-                                reduceMotion={reduceMotion}
-                              />
-                            </View>
+                            <VoiceWaveMedallion
+                              voiceId={id}
+                              color={rowAccent}
+                              mode={isRowPreviewActive ? 'playing' : selected ? 'ambient' : 'idle'}
+                              variant="row"
+                              isDark={isDark}
+                              reduceMotion={reduceMotion}
+                            />
 
                             <View style={styles.voiceCopy}>
                               <View style={[styles.voiceTitleRow, { flexWrap: 'wrap', rowGap: 4 }]}>
@@ -1704,7 +1581,13 @@ export default function SpeechSettingsScreen() {
                             ]}
                             onPress={previewOfflineVoice}
                           >
-                            <SoundWaveIcon size={15} color={accent} />
+                            <LivingVoiceWaveIcon
+                              color={accent}
+                              mode={previewStage === 'offline' ? 'playing' : 'ambient'}
+                              size="mini"
+                              reduceMotion={reduceMotion}
+                              isDark={isDark}
+                            />
                             <Text style={styles.offlinePreviewText}>
                               {previewStage === 'offline' ? '停止试听' : '试听本机音色'}
                             </Text>
@@ -1754,15 +1637,15 @@ export default function SpeechSettingsScreen() {
 }
 
 function createStyles(palette: AppSurfacePalette, isDark: boolean) {
-  const accent = isDark ? '#35D394' : palette.pine;
+  const accent = palette.pine;
   const dividerColor = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(27, 38, 33, 0.07)';
   const glassBase: ViewStyle = {
-    backgroundColor: isDark ? 'rgba(28, 34, 31, 0.92)' : 'rgba(255, 253, 249, 0.95)',
+    backgroundColor: palette.preset !== 'classic' ? palette.surfaceElevated : isDark ? 'rgba(28, 34, 31, 0.92)' : 'rgba(255, 253, 249, 0.95)',
     borderWidth: 1,
-    borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(25, 94, 71, 0.11)',
+    borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : hexToRgba(palette.pine, 0.11),
     ...(Platform.OS === 'web'
       ? ({
-          backgroundImage: isDark
+          backgroundImage: palette.preset !== 'classic' ? 'none' : isDark
             ? 'linear-gradient(180deg, rgba(31, 38, 35, 0.92) 0%, rgba(23, 29, 26, 0.96) 100%)'
             : 'linear-gradient(180deg, rgba(255, 253, 249, 0.96) 0%, rgba(249, 246, 238, 0.98) 100%)',
           backdropFilter: 'blur(22px) saturate(155%)',
@@ -1815,9 +1698,9 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       borderRadius: 20,
       alignItems: 'center',
       justifyContent: 'center',
-      backgroundColor: isDark ? 'rgba(28, 34, 31, 0.90)' : 'rgba(255, 253, 249, 0.92)',
+      backgroundColor: palette.preset !== 'classic' ? palette.surfaceElevated : isDark ? 'rgba(28, 34, 31, 0.90)' : 'rgba(255, 253, 249, 0.92)',
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(25, 94, 71, 0.11)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : hexToRgba(palette.pine, 0.11),
     },
     pageTitle: {
       fontFamily: DAWN_SERIF,
@@ -1836,8 +1719,8 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       borderWidth: 1,
     },
     statusPillReady: {
-      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.13)' : 'rgba(25, 94, 71, 0.08)',
-      borderColor: isDark ? 'rgba(53, 211, 148, 0.24)' : 'rgba(25, 94, 71, 0.14)',
+      backgroundColor: isDark ? hexToRgba(palette.pine, 0.13) : hexToRgba(palette.pine, 0.08),
+      borderColor: isDark ? hexToRgba(palette.pine, 0.24) : hexToRgba(palette.pine, 0.14),
     },
     statusPillIdle: {
       backgroundColor: isDark ? 'rgba(232, 150, 59, 0.16)' : 'rgba(232, 150, 59, 0.12)',
@@ -1930,7 +1813,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 8,
       paddingVertical: 2,
       borderRadius: radius.pill,
-      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(25, 94, 71, 0.06)',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.07)' : hexToRgba(palette.pine, 0.06),
       alignSelf: 'flex-start',
     },
     modelPillText: {
@@ -2002,9 +1885,9 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       position: 'relative',
       flexDirection: 'row',
       alignItems: 'center',
-      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(25, 94, 71, 0.06)',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : hexToRgba(palette.pine, 0.06),
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(25, 94, 71, 0.10)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : hexToRgba(palette.pine, 0.10),
       borderRadius: 16,
       padding: 3,
     },
@@ -2045,7 +1928,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       color: palette.muted,
     },
     segmentLabelActive: {
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
       fontWeight: '700',
     },
 
@@ -2121,7 +2004,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 11,
       paddingVertical: 10,
       borderRadius: 16,
-      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.038)' : 'rgba(25, 94, 71, 0.032)',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.038)' : hexToRgba(palette.pine, 0.032),
       borderWidth: 1,
       borderColor: 'transparent',
     },
@@ -2187,7 +2070,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       borderRadius: radius.pill,
       backgroundColor: isDark ? 'rgba(255, 255, 255, 0.08)' : '#FFFFFF',
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(25, 94, 71, 0.12)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : hexToRgba(palette.pine, 0.12),
       flexShrink: 0,
     },
     inlinePlayText: {
@@ -2212,7 +2095,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 8,
       paddingVertical: 2.5,
       borderRadius: radius.pill,
-      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.14)' : 'rgba(25, 94, 71, 0.08)',
+      backgroundColor: isDark ? hexToRgba(palette.pine, 0.14) : hexToRgba(palette.pine, 0.08),
     },
     rateCurrentText: {
       fontFamily: MONO_FONT,
@@ -2230,8 +2113,8 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       minHeight: 46,
       borderRadius: 13,
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(25, 94, 71, 0.08)',
-      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(25, 94, 71, 0.045)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : hexToRgba(palette.pine, 0.08),
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.055)' : hexToRgba(palette.pine, 0.045),
       alignItems: 'center',
       justifyContent: 'center',
       paddingVertical: 6,
@@ -2259,7 +2142,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       width: 32,
       height: 32,
       borderRadius: 10,
-      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.14)' : 'rgba(25, 94, 71, 0.08)',
+      backgroundColor: isDark ? hexToRgba(palette.pine, 0.14) : hexToRgba(palette.pine, 0.08),
       alignItems: 'center',
       justifyContent: 'center',
       flexShrink: 0,
@@ -2275,10 +2158,10 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 12,
       minHeight: 42,
       borderRadius: 12,
-      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(25, 94, 71, 0.035)',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.04)' : hexToRgba(palette.pine, 0.035),
     },
     localVoiceRowActive: {
-      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.14)' : 'rgba(25, 94, 71, 0.09)',
+      backgroundColor: isDark ? hexToRgba(palette.pine, 0.14) : hexToRgba(palette.pine, 0.09),
     },
     localVoiceText: {
       fontSize: 12.5,
@@ -2294,7 +2177,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       alignItems: 'center',
       marginTop: 4,
       borderRadius: 13,
-      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.14)' : 'rgba(25, 94, 71, 0.08)',
+      backgroundColor: isDark ? hexToRgba(palette.pine, 0.14) : hexToRgba(palette.pine, 0.08),
     },
     offlinePreviewText: {
       fontSize: 12.5,

@@ -19,7 +19,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { useAppStore, type ReadingNoteItem } from '../state/useAppStore';
-import { resolveTouchHitSlop } from '../theme/tokens';
+import { getAppPalette, resolveTouchHitSlop } from '../theme/tokens';
 import { FrostedGlassBackdrop, useNativeGlassContainerBg } from './FrostedGlassBackdrop';
 import { FROSTED_GLASS_THEMES, getFrostedSurfaceStyle } from './reader/frostedGlass';
 import {
@@ -242,7 +242,7 @@ function TrashGlyph({ color, size = 14 }: { color: string; size?: number }) {
 }
 
 export function ReadingNoteEditor({ item, night, onClose }: Props) {
-  const { isDark: globalDark } = useAppTheme();
+  const { isDark: globalDark, palette: globalPalette } = useAppTheme();
   const effectiveDark = night ?? globalDark;
   const reduceMotion = useReduceMotion();
   const insets = useSafeAreaInsets();
@@ -292,7 +292,7 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
   const activeHlHex = HIGHLIGHT_COLORS[hlColor]?.hex ?? HIGHLIGHT_COLORS.amber.hex;
   const red = effectiveDark ? '#FF8E82' : '#AE3A24';
   const dangerBg = effectiveDark ? '#C94A3B' : '#B53D29';
-  const saveBg = effectiveDark ? '#35D394' : '#195E47';
+  const saveBg = getAppPalette(effectiveDark ? 'obsidian' : 'dawn', globalPalette.preset).pine;
   const saveInk = effectiveDark ? '#091D15' : '#FFFFFF';
   const headerDotColor = confirm === 'delete' ? red : confirm === 'discard' ? '#E8963B' : activeHlHex;
 
@@ -697,7 +697,7 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
             {sourceLabel && !tight ? (
               <Text
                 {...(isWeb ? ({ dataSet: { ltNoteStagger: '1' } } as object) : null)}
-                style={[s.sourceText, { color: effectiveDark ? '#6FF0BC' : '#195E47' }]}
+                style={[s.sourceText, { color: saveBg }]}
                 numberOfLines={1}
               >
                 {sourceLabel}

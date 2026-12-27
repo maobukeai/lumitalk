@@ -23,6 +23,7 @@ import type {
 import { buildDevProxyUrl, cleanVideoText, getWebDevProxyOrigin } from './macCmsClient';
 import { tryLoadNativeFqapi } from '../../platform/nativeFqapi';
 import { checkDramaAbort, runDramaRequest } from './dramaRequest';
+import { SharedRequestPool } from './sharedRequestPool';
 
 export const FANQIE_OFFICIAL_MANJU_CATALOG_URL = 'https://hongguoduanju.com/category/comic-drama';
 export const FANQIE_OFFICIAL_DRAMA_CATALOG_URL = 'https://hongguoduanju.com/category/real-drama';
@@ -52,7 +53,7 @@ interface TargetChannelConfig {
 
 const feedCursorCache = new Map<string, { cellId: string; sessionId: string; nextOffset: number; seenIds: Set<string> }>();
 const seriesEpisodesCache = new Map<string, { episodes: Map<number, string>; expiresAt: number }>();
-const inflightSeriesEpisodes = new Map<string, Promise<Map<number, string>>>();
+let inflightSeriesEpisodes = new SharedRequestPool<Map<number, string>>();
 const resolvedPlaybackCache = new Map<string, { url: string; expiresAt: number }>();
 const inflightPlaybackMap = new Map<string, Promise<string>>();
 const EPISODES_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -482,7 +483,12 @@ async function fetchFqJson(
     const native = tryLoadNativeFqapi();
     if (native) {
       const { path: cleanPath, query } = splitPathAndQuery(path);
-      const envelopeRaw = await native.dispatchJson(cleanPath, query);
+      // 分集目录和地址查询的原生任务不可取消。连滑时前台和预载只发一次，各自检查取消状态。
+      const info = !query && /^\/api\/v1\/(?:manga\/)?videos\/\d{6,24}$/.test(cleanPath);
+      const envelopeRaw = info
+        ? await runDramaRequest(inflightPlaybackMap, `info:${cleanPath}`, undefined,
+          () => native.dispatchJson(cleanPath, query))
+        : await native.dispatchJson(cleanPath, query);
       checkDramaAbort(options.signal);
       const envelope = asRecord(parseJsonWithBigInts(envelopeRaw));
       const status = Number(envelope?.status ?? 500);
@@ -978,8 +984,10 @@ async function resolveSeriesEpisodes(
     if (cached && cached.expiresAt > Date.now()) return cached.episodes;
   }
 
-  return runDramaRequest(inflightSeriesEpisodes, seriesId, options, async () => {
-    const payload = await fetchFqJson(`/api/v1/manga/videos/${seriesId}`, options);
+  // 同一目录只解析一次。开播先订阅时，会先于邻集拿到 ID，避免两个预读抢在它前面请求地址。
+  const pool = inflightSeriesEpisodes;
+  const read = async (signal?: AbortSignal) => {
+    const payload = await fetchFqJson(`/api/v1/manga/videos/${seriesId}`, { ...options, signal });
     const data = asRecord(payload.data);
     const list = Array.isArray(data?.item_data_list) ? data!.item_data_list : [];
     // 按原始集号查找内容 ID，缺失的一集保留空位。
@@ -993,7 +1001,7 @@ async function resolveSeriesEpisodes(
     if (episodes.size === 0) {
       throw new Error('番茄/红果官方未返回该剧集的分集列表。');
     }
-    if (useCache) {
+    if (useCache && pool === inflightSeriesEpisodes) {
       if (seriesEpisodesCache.size >= 48 && !seriesEpisodesCache.has(seriesId)) {
         const oldest = seriesEpisodesCache.keys().next().value;
         if (oldest) seriesEpisodesCache.delete(oldest);
@@ -1001,7 +1009,8 @@ async function resolveSeriesEpisodes(
       seriesEpisodesCache.set(seriesId, { episodes, expiresAt: Date.now() + EPISODES_CACHE_TTL_MS });
     }
     return episodes;
-  });
+  };
+  return useCache ? pool.run(seriesId, options?.signal, read) : read(options?.signal);
 }
 
 function getFanqieCacheKey(parsed: ReturnType<typeof parseFanqiePlaceholder>): string | null {
@@ -1030,6 +1039,157 @@ export function peekResolvedFanqiePlaybackUrl(placeholderUrl: string): string | 
   return null;
 }
 
+interface EpisodeLocation { itemId: string; srcPath: string }
+type EpisodeTarget = NonNullable<ReturnType<typeof parseFanqiePlaceholder>>;
+type PlaybackOptions = { signal?: AbortSignal; fetchImpl?: (url: string, init?: RequestInit) => Promise<Response> };
+let locationRequests = new SharedRequestPool<EpisodeLocation>();
+const preparedLocations = new Map<string, { expiresAt: number; value?: EpisodeLocation }>();
+
+async function fetchEpisodeLocation(parsed: EpisodeTarget, options?: PlaybackOptions): Promise<EpisodeLocation> {
+  let itemId: string;
+  if (parsed.kind === 'item') {
+    itemId = parsed.itemId;
+  } else {
+    const episodes = await resolveSeriesEpisodes(parsed.seriesId, options);
+    checkDramaAbort(options?.signal);
+    const target = episodes.get(parsed.epIndex);
+    if (!target) throw new Error(`未找到第 ${parsed.epIndex} 集的官方视频 ID。`);
+    itemId = target;
+  }
+  const payload = await fetchFqJson(`/api/v1/videos/${itemId}`, options);
+  checkDramaAbort(options?.signal);
+  const srcPath = cleanVideoText(payload.video_url, 256);
+  if (!srcPath || !srcPath.startsWith('/src/')) throw new Error('番茄/红果官方未返回可播放的解密视频流。');
+  return { itemId, srcPath };
+}
+
+function readEpisodeLocation(parsed: EpisodeTarget, key: string | null, options?: PlaybackOptions) {
+  if (!key || options?.fetchImpl) return fetchEpisodeLocation(parsed, options);
+  const prepared = preparedLocations.get(key);
+  if (!prepared || prepared.expiresAt <= Date.now()) return fetchEpisodeLocation(parsed, options);
+  if (prepared.value) return Promise.resolve(prepared.value);
+  return locationRequests.run(key, options?.signal, async (signal) => {
+    const value = await fetchEpisodeLocation(parsed, { signal });
+    prepared.value = value;
+    return value;
+  });
+}
+
+/** 只读小体积的分集信息。生成本地文件仍由 resolveFanqiePlaybackUrl 负责。 */
+export async function prepareFanqieEpisodeLocation(placeholderUrl: string, signal?: AbortSignal): Promise<void> {
+  checkDramaAbort(signal);
+  const parsed = parseFanqiePlaceholder(placeholderUrl);
+  const key = getFanqieCacheKey(parsed);
+  if (!parsed || !key || peekResolvedFanqiePlaybackUrl(placeholderUrl)) return;
+  const existing = preparedLocations.get(key);
+  if (!existing || existing.expiresAt <= Date.now()) {
+    preparedLocations.delete(key);
+    while (preparedLocations.size >= 4) preparedLocations.delete(preparedLocations.keys().next().value!);
+    preparedLocations.set(key, { expiresAt: Date.now() + 60_000 });
+  }
+  await readEpisodeLocation(parsed, key, { signal });
+}
+
+// 安卓媒体线程池有四个位置。原生写入提交后无法取消，超出容量的任务留在这里，
+// 滑过或退出时可以直接撤掉。已经开始的同一文件仍能被新播放器接管。
+const MAX_NATIVE_WRITES = 4;
+const writing = new Map<string, Promise<string>>();
+const waitingForWrite = new Set<() => void>();
+// 刚滑走时原生层可能仍在写。回滑仍要查询最新地址，仅相同地址可短暂接管已完成的文件。
+let completedAfterLeave = new Map<string, { uri: string; expires: number }>();
+
+// 只记录最近两次实际交付的耗时，不记录地址。被滑过的集仍能反映原生写入速度。
+type FileWrite = { at: number; ms: number; skipped?: boolean };
+let busyUntil = 0;
+let lastFileIntent: { at: number; seriesId: string; epIndex: number } | undefined;
+let lastWrite: FileWrite | undefined;
+let previousWrite: FileWrite | undefined;
+
+export function getFanqieWriteProgress() {
+  return { latest: lastWrite, previous: previousWrite, free: MAX_NATIVE_WRITES - writing.size, waiting: waitingForWrite.size };
+}
+
+function resetWriteProgress() {
+  completedAfterLeave = new Map();
+  previousWrite = lastWrite = undefined;
+  busyUntil = 0;
+  lastFileIntent = undefined;
+}
+
+function noteFileWrite(began: number, skipped: boolean) {
+  const at = Date.now();
+  const ms = at - began;
+  // 连续两份文件都在滑走后才完成，且并发时越来越慢，才认为旧下载正在争抢带宽。
+  // 固定响应较慢时仍允许立即提交当前集。顺利交付一份文件后马上恢复。
+  const slower = lastWrite?.skipped && lastWrite.ms >= 850 && ms - lastWrite.ms >= 150 &&
+    began < lastWrite.at && at >= lastWrite.at && at - lastWrite.at <= 1500;
+  busyUntil = skipped && ms >= 950 && (slower || at < busyUntil) ? at + 3600 : 0;
+  previousWrite = lastWrite;
+  lastWrite = { at, ms, skipped };
+}
+
+function waitForSelection(signal: AbortSignal, gap: number) {
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, Math.max(280, Math.min(460, gap + 85)));
+    signal.addEventListener('abort', finish, { once: true });
+  });
+}
+
+async function writeEpisodeFile(
+  key: string, target: EpisodeTarget, signal: AbortSignal | undefined, start: () => Promise<string>,
+) {
+  const recent = completedAfterLeave;
+  const finished = recent.get(key);
+  if (finished && finished.expires > Date.now()) return finished.uri;
+  if (signal && !writing.has(key)) {
+    const now = Date.now();
+    const previous = lastFileIntent;
+    lastFileIntent = target.kind === 'series' ? { at: now, seriesId: target.seriesId, epIndex: target.epIndex } : undefined;
+    // 只有同一部剧的连续前进才合并。换剧、回看和跨集跳转立即提交。
+    const gap = previous && target.kind === 'series' && previous.seriesId === target.seriesId &&
+      previous.epIndex + 1 === target.epIndex ? now - previous.at : 0;
+    if (now < busyUntil && gap > 0 && gap <= 450) {
+      await waitForSelection(signal, gap);
+      checkDramaAbort(signal);
+    }
+  }
+  while (!writing.has(key) && writing.size >= MAX_NATIVE_WRITES) {
+    await new Promise<void>((resolve) => {
+      const wake = () => {
+        waitingForWrite.delete(wake);
+        signal?.removeEventListener('abort', wake);
+        resolve();
+      };
+      waitingForWrite.add(wake);
+      signal?.addEventListener('abort', wake, { once: true });
+    });
+    checkDramaAbort(signal);
+  }
+  try {
+    const uri = await runDramaRequest(writing, key, undefined, async () => {
+      const began = Date.now();
+      const result = await start();
+      if (recent === completedAfterLeave && result.startsWith('file:///')) {
+        noteFileWrite(began, Boolean(signal?.aborted));
+      }
+      return result;
+    });
+    if (signal?.aborted && uri.startsWith('file:///')) {
+      recent.set(key, { uri, expires: Date.now() + 8_000 });
+      if (recent.size > MAX_NATIVE_WRITES) recent.delete(recent.keys().next().value!);
+    }
+    return uri;
+  } finally {
+    // 同一文件可能有多个等候者，唤醒后重新判断地址和可用位置。
+    for (const wake of waitingForWrite) wake();
+  }
+}
+
 export async function resolveFanqiePlaybackUrl(
   placeholderUrl: string,
   options?: { signal?: AbortSignal; fetchImpl?: (url: string, init?: RequestInit) => Promise<Response> }
@@ -1045,36 +1205,24 @@ export async function resolveFanqiePlaybackUrl(
     if (cached && cached.expiresAt > Date.now()) return cached.url;
   }
 
+  const locations = locationRequests;
   return runDramaRequest(inflightPlaybackMap, cacheKey, options, async () => {
-    let itemId: string;
-    if (parsed.kind === 'item') {
-      itemId = parsed.itemId;
-    } else {
-      const episodes = await resolveSeriesEpisodes(parsed.seriesId, options);
-      checkDramaAbort(options?.signal);
-      const target = episodes.get(parsed.epIndex);
-      if (!target) {
-        throw new Error(`未找到第 ${parsed.epIndex} 集的官方视频 ID。`);
-      }
-      itemId = target;
-    }
-
-    const payload = await fetchFqJson(`/api/v1/videos/${itemId}`, options);
-    const srcPath = cleanVideoText(payload.video_url, 256);
-    if (!srcPath || !srcPath.startsWith('/src/')) {
-      throw new Error('番茄/红果官方未返回可播放的解密视频流。');
-    }
+    const { itemId, srcPath } = await readEpisodeLocation(parsed, cacheKey, options);
+    checkDramaAbort(options?.signal);
+    if (useCache && cacheKey && locations === locationRequests) preparedLocations.delete(cacheKey);
     let resolved: string;
     if (!options?.fetchImpl) {
       const native = tryLoadNativeFqapi();
+      // 原生写文件不会随上一次滑动取消。划回同集时复用在途写入，地址改变则另取。
       resolved = native
-        ? await native.resolveMp4FileUri(itemId, srcPath)
+        ? await writeEpisodeFile(`${itemId}:${srcPath}`, parsed, options?.signal,
+          () => native.resolveMp4FileUri(itemId, srcPath))
         : `${getFqApiBase()}${srcPath}`;
     } else {
       resolved = `http://127.0.0.1:18921${srcPath}`;
     }
     checkDramaAbort(options?.signal);
-    if (useCache && cacheKey) {
+    if (useCache && cacheKey && locations === locationRequests) {
       rememberResolvedPlayback(cacheKey, resolved);
       rememberResolvedPlayback(`item:${itemId}`, resolved);
     }
@@ -1085,14 +1233,23 @@ export async function resolveFanqiePlaybackUrl(
 export function invalidateFanqiePlaybackUrl(placeholderUrl: string): void {
   const parsed = parseFanqiePlaceholder(placeholderUrl);
   const key = getFanqieCacheKey(parsed);
-  if (key) resolvedPlaybackCache.delete(key);
+  if (key) {
+    resolvedPlaybackCache.delete(key);
+    preparedLocations.delete(key);
+    // 重试需绕过短时缓存，分离仍未完成的旧写入持有的引用。
+    resetWriteProgress();
+  }
 }
 
 export function clearFanqieManjuCache(): void {
   feedCursorCache.clear();
   seriesEpisodesCache.clear();
-  inflightSeriesEpisodes.clear();
+  // 已经在读取的旧目录或地址可以完成，但清缓存后的点击必须从新目录取 ID。
+  inflightSeriesEpisodes = new SharedRequestPool();
+  locationRequests = new SharedRequestPool();
   resolvedPlaybackCache.clear();
   inflightPlaybackMap.clear();
+  resetWriteProgress();
+  preparedLocations.clear();
   engineWarmupPromise = null;
 }

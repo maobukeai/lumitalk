@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- SunRays -->
+  <g><path stroke="#FFB03C" stroke-width="14" stroke-linecap="round" d="M66 32L74 44 M124 11L125 24"/></g>
+  <!-- Spark -->
+  <path transform="translate(198 43) scale(1.05)" fill="#FFB03C" d="M0-20C2-20 2.6-17.8 3.3-15.2C5.3-7.6 8-5.2 15.8-3.1C18-2.5 20-2 20 0C20 2 18 2.5 15.8 3.1C8 5.2 5.3 7.6 3.3 15.2C2.6 17.8 2 20 0 20S-2.6 17.8-3.3 15.2C-5.3 7.6-8 5.2-15.8 3.1C-18 2.5-20 2-20 0C-20-2-18-2.5-15.8-3.1C-8-5.2-5.3-7.6-3.3-15.2C-2.6-17.8-2-20 0-20Z"/>
+  <!-- Sun -->
+  <defs>
+    <linearGradient id="qyskysun" x1="37%" y1="1%" x2="55%" y2="91%"><stop offset="0" stop-color="#FFDF77"/><stop offset="0.5" stop-color="#FFB747"/><stop offset="1" stop-color="#FF8052"/></linearGradient>
+    <radialGradient id="qyskysunlight" cx="34%" cy="8%" r="68%"><stop stop-color="#FFFEC2" stop-opacity="0.44"/><stop offset="1" stop-color="#FFFEC2" stop-opacity="0"/></radialGradient>
+    <radialGradient id="qyskycheek" cx="50%" cy="50%" r="49%"><stop stop-color="#FF8052" stop-opacity="0.24"/><stop offset="1" stop-color="#FF8052" stop-opacity="0"/></radialGradient>
+  </defs>
+  <g>
+  <path d="M48 128C48 84 84 46 128 46S208 84 208 128C208 172 172 208 128 208S48 172 48 128Z" fill="url(#qyskysun)"/>
+  <path d="M48 128C48 84 84 46 128 46S208 84 208 128C208 172 172 208 128 208S48 172 48 128Z" fill="url(#qyskysunlight)"/>
+  <path d="M58 108C63 75 93 52 123 52" stroke-linecap="round" stroke="white" stroke-width="4" fill="none" opacity=".32"/>
+  <g transform="translate(128 100)">
+  <g fill="url(#qyskycheek)"><ellipse cx="-48" cy="16" rx="16" ry="9"/><ellipse cx="48" cy="16" rx="16" ry="9"/></g>
+  <g stroke="#563329" stroke-linecap="round" fill="none">
+  
+  <path stroke-width="8.5" d="M-12 18.5C-6 27 6 27 12 18.5"/>
+  </g>
+  </g></g>
+  <!-- Eyes -->
+  <g transform="translate(128 100)"><g stroke="#563329" stroke-linecap="round" fill="none"><path stroke-width="13.5" d="M-31 -5.8V5.8 M31 -5.8V5.8"/></g></g>
+  <!-- RightPage -->
+  <defs>
+    <linearGradient id="qyskyfirst" x1="18%" y1="0%" x2="77%" y2="70%"><stop offset="0" stop-color="#8BE6FC"/><stop offset="1" stop-color="#47BFFF"/></linearGradient>
+    <linearGradient id="qyskysecond" x1="54%" y1="0%" x2="22%" y2="82%"><stop offset="0" stop-color="#71BDFF"/><stop offset="1" stop-color="#508FFF"/></linearGradient>
+    <linearGradient id="qyskyright" x1="83%" y1="3%" x2="21%" y2="99%"><stop offset="0" stop-color="#508EFF"/><stop offset="0.5" stop-color="#4457EB"/><stop offset="1" stop-color="#272F98"/></linearGradient>
+  </defs>
+  <g>
+  <path fill="url(#qyskysecond)" d="M126 219L121 180C135 154 167 130 207 118Q221 114 219 129L210 181Z"/>
+  <path fill="url(#qyskyfirst)" d="M129 213L126 172C109 150 79 133 46 127Q33 124 34 139L42 191Z"/>
+  <path fill="#BDE9FF" d="M128 227L38 194L24 152Q20 138 33 139C71 142 105 159 126 184C147 156 184 137 217 133Q233 131 229 147L217 189Z"/>
+  <path fill="url(#qyskyright)" d="M121 232L123 197C145 170 192 148 234 142C246 140 251 147 248 160L239 194Q236 206 222 207C185 210 157 221 138 230Q129 235 121 232Z"/>
+  <path fill="#fff" opacity=".17" d="M126 194C145 170 192 148 234 142Q246 140 248 149Q245 143 235 145C197 152 149 176 126 202Z"/>
+  </g>
+  <!-- LeftPage -->
+  <defs>
+    <linearGradient id="qyskyleft" x1="13%" y1="4%" x2="80%" y2="100%"><stop offset="0" stop-color="#58D6FB"/><stop offset="0.5" stop-color="#308DF8"/><stop offset="1" stop-color="#3459D8"/></linearGradient>
+    <linearGradient id="qyskyedge" x1="14%" y1="85%" x2="94%" y2="24%"><stop offset="0" stop-color="#308DF8"/><stop offset="1" stop-color="#272F98"/></linearGradient>
+  </defs>
+  <g>
+  <path fill="url(#qyskyedge)" d="M51 206L97 220L58 242Q45 249 47 235Z"/>
+  <path fill="url(#qyskyleft)" d="M131 233Q128 217 126 193C107 169 60 150 19 147Q3 146 8 164L17 196Q20 206 32 207C75 211 99 221 119 231Q124 234 131 233Z"/>
+  <path fill="#fff" opacity=".16" d="M8 161Q4 146 19 147C60 150 107 169 126 193L126 198C101 172 54 153 20 150Q8 150 8 161Z"/>
+  </g>
+</svg>

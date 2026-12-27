@@ -165,7 +165,9 @@ function EditorialDetailContent({
 }
 
 /**
- * 手机竖屏 App 专属：对标腾讯视频 / 爱奇艺 App 的「单行横滑快捷选集卡片 + 全部 N 集 >」入口
+ * 手机竖屏 App 专属：外置快速选集网格卡片
+ * 直接在播放页下方以自适应多行网格（每段 30 集，5/6 列整行对齐）+ 分段胶囊 + 正倒序切换展示，
+ * 避免下方大面积留白并省去反复打开二级抽屉；右上角保留搜索/全屏选集入口。
  */
 export function VideoMobileEpisodeStrip({
   video,
@@ -185,12 +187,42 @@ export function VideoMobileEpisodeStrip({
   onOpenAllEpisodes: () => void;
 }): React.JSX.Element | null {
   const glass = useVideoGlassTokens();
-  const { entries, byDate } = useMemo(() => indexEpisodes(activeLine), [activeLine]);
+  const { entries, groups, byDate } = useMemo(() => indexEpisodes(activeLine), [activeLine]);
   const lines = useMemo(
     () => video.lines.filter((line) => line.episodes.length > 0),
     [video.lines]
   );
   const hasEpisodes = !video.isLive && entries.length > 1;
+  const currentGroup = useMemo(
+    () => groups.find((group) => group.entries.some((entry) => entry.index === activeEpisodeIndex)),
+    [groups, activeEpisodeIndex]
+  );
+  const [selectedGroup, setSelectedGroup] = useState(currentGroup?.label ?? groups[0]?.label ?? '');
+  const [descending, setDescending] = useState(false);
+  const [expandedTitles, setExpandedTitles] = useState(false);
+  const [gridWidth, setGridWidth] = useState(336);
+  const prevLineIdRef = useRef(activeLine?.id);
+  const prevEpIndexRef = useRef(activeEpisodeIndex);
+
+  useEffect(() => {
+    const lineChanged = prevLineIdRef.current !== activeLine?.id;
+    const epChanged = prevEpIndexRef.current !== activeEpisodeIndex;
+    prevLineIdRef.current = activeLine?.id;
+    prevEpIndexRef.current = activeEpisodeIndex;
+    if (lineChanged) {
+      setExpandedTitles(false);
+      setSelectedGroup(currentGroup?.label ?? groups[0]?.label ?? '');
+      return;
+    }
+    if (epChanged && currentGroup) {
+      setSelectedGroup(currentGroup.label);
+      return;
+    }
+    if (!groups.some((g) => g.label === selectedGroup)) {
+      setSelectedGroup(currentGroup?.label ?? groups[0]?.label ?? '');
+    }
+  }, [activeLine?.id, activeEpisodeIndex, currentGroup, groups, selectedGroup]);
+
   const watchedCount = useMemo(() => {
     let count = 0;
     for (const ep of entries) {
@@ -199,10 +231,52 @@ export function VideoMobileEpisodeStrip({
     return count;
   }, [entries, activeEpisodeIndex, watchedSet]);
 
+  const palette: PanelPalette = useMemo(
+    () => ({
+      ink: glass.ink,
+      ink2: glass.ink2,
+      muted: glass.muted,
+      cardBg: glass.cardBg,
+      recessedBg: glass.recessedBg,
+      border: glass.border,
+      segActiveBg: glass.segActiveBg,
+      segActiveInk: glass.segActiveInk,
+      segActiveShadow: glass.segActiveShadow,
+      accent: glass.accent,
+      accentBright: glass.accentBright,
+      accentSoft: glass.accentSoft,
+      accentBorder: glass.accentBorder,
+      watchedBg: glass.isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(24, 52, 40, 0.045)',
+      watchedInk: glass.isDark ? '#7E9088' : '#72857C',
+    }),
+    [glass]
+  );
+
+  const tabs = useMemo(() => (descending ? [...groups].reverse() : groups), [groups, descending]);
+  const activeGroupLabel = groups.some((g) => g.label === selectedGroup)
+    ? selectedGroup
+    : (currentGroup?.label ?? groups[0]?.label ?? '');
+
+  const { rows, dateColumns, numberColumns } = useMemo(() => {
+    const groupEntries = groups.find((group) => group.label === activeGroupLabel)?.entries ?? entries;
+    const ordered = descending ? [...groupEntries].reverse() : groupEntries;
+    return layoutEpisodes(ordered, gridWidth, false);
+  }, [groups, activeGroupLabel, entries, descending, gridWidth]);
+
   if (!hasEpisodes && lines.length <= 1) return null;
 
-  const watchedBg = glass.isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(24, 52, 40, 0.045)';
-  const watchedInk = glass.isDark ? '#7E9088' : '#72857C';
+  const isTitleHeavy = rows.length > 6 && rows.every((r) => r.kind === 'title');
+  const visibleRows = isTitleHeavy && !expandedTitles ? rows.slice(0, 6) : rows;
+  const hiddenTitleRows = rows.length - visibleRows.length;
+
+  const toggleOrder = () => {
+    const nextDesc = !descending;
+    setDescending(nextDesc);
+    if (tabs.length > 1) {
+      setSelectedGroup(tabs[tabs.length - 1]?.label ?? activeGroupLabel);
+    }
+  };
+
   const webGrainProps = Platform.OS === 'web' ? ({ dataSet: { videoFrostedGrain: '1' } } as object) : {};
   const noScrollProps =
     Platform.OS === 'web' ? ({ dataSet: { videoNoScrollbar: '1' } } as object) : {};
@@ -213,7 +287,7 @@ export function VideoMobileEpisodeStrip({
       testID="video-mobile-episode-strip"
       style={[styles.mobileStripCard, getVideoFrostedCardStyle(glass, 'popover')]}
     >
-      {/* Header Row: 选集 · 已看 X/N   |   全部 N 集 > */}
+      {/* Header Row: 选集 · 共 N 集 · 已看 X/N  |  正倒序 + 搜索/全部 */}
       {hasEpisodes ? (
         <View style={styles.mobileStripHeader}>
           <View style={styles.mobileStripTitleWrap}>
@@ -224,18 +298,50 @@ export function VideoMobileEpisodeStrip({
               共 {entries.length} {byDate ? '期' : '集'} · 已看 {watchedCount}/{entries.length}
             </Text>
           </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`查看全部 ${entries.length} ${byDate ? '期' : '集'}`}
-            testID="video-mobile-all-episodes-btn"
-            onPress={onOpenAllEpisodes}
-            style={({ pressed }) => [styles.mobileAllBtn, pressed && styles.pressed]}
-          >
-            <Text style={[styles.mobileAllText, { color: glass.accentBright }]}>
-              全部 {entries.length} {byDate ? '期' : '集'}
-            </Text>
-            <ChevronIcon size={13} color={glass.accentBright} />
-          </Pressable>
+          <View style={styles.mobileHeaderActions}>
+            <Pressable
+              hitSlop={resolveTouchHitSlop(28)}
+              accessibilityRole="button"
+              accessibilityLabel={descending ? '切换正序' : '切换倒序'}
+              testID="video-mobile-order-toggle"
+              onPress={toggleOrder}
+              style={({ pressed }) => [
+                styles.mobileHeaderPill,
+                { backgroundColor: glass.cardBg, borderColor: glass.border },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Svg width={11} height={11} viewBox="0 0 24 24" fill="none" stroke={glass.ink2} strokeWidth={2.1}>
+                <Path
+                  d={
+                    descending
+                      ? 'M7 20V4M3 8l4-4 4 4M17 4v16M13 16l4 4 4-4'
+                      : 'M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4'
+                  }
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </Svg>
+              <Text style={[styles.mobileHeaderPillText, { color: glass.ink2 }]}>
+                {descending ? '倒序' : '正序'}
+              </Text>
+            </Pressable>
+            <Pressable
+              hitSlop={resolveTouchHitSlop(28)}
+              accessibilityRole="button"
+              accessibilityLabel={`搜索与查看全部 ${entries.length} ${byDate ? '期' : '集'}`}
+              testID="video-mobile-all-episodes-btn"
+              onPress={onOpenAllEpisodes}
+              style={({ pressed }) => [
+                styles.mobileHeaderPill,
+                { backgroundColor: glass.accentSoft, borderColor: glass.accentBorder },
+                pressed && styles.pressed,
+              ]}
+            >
+              <SearchIcon size={11} color={glass.accentBright} />
+              <Text style={[styles.mobileAllText, { color: glass.accentBright }]}>搜集</Text>
+            </Pressable>
+          </View>
         </View>
       ) : null}
 
@@ -281,71 +387,79 @@ export function VideoMobileEpisodeStrip({
         </ScrollView>
       ) : null}
 
-      {/* Single-Row Horizontally Swipeable Episode Tiles */}
+      {/* Range Segment Tabs (1–30 / 31–60 / ...) exposed directly outside */}
+      {hasEpisodes && tabs.length > 1 ? (
+        <View style={styles.mobileRangeWrap}>
+          <EpisodeTabs
+            key={descending ? 'm-desc' : 'm-asc'}
+            groups={tabs}
+            selected={activeGroupLabel}
+            onChange={(label) => {
+              setSelectedGroup(label);
+              setExpandedTitles(false);
+            }}
+            palette={palette}
+          />
+        </View>
+      ) : null}
+
+      {/* Inline Adaptive Episode Grid (30 episodes per range, 5/6 aligned columns) */}
       {hasEpisodes ? (
-        <ScrollView
-          {...noScrollProps}
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.mobileTileStrip}
+        <View
+          testID="video-mobile-episode-grid"
+          style={styles.mobileGridWrap}
+          onLayout={({ nativeEvent }) => {
+            if (nativeEvent.layout.width > 0) setGridWidth(nativeEvent.layout.width);
+          }}
         >
-          {(() => {
-            const MAX_STRIP = 60;
-            let start = 0;
-            if (entries.length > MAX_STRIP && activeEpisodeIndex >= 0) {
-              const activePos = entries.findIndex((e) => e.index === activeEpisodeIndex);
-              if (activePos >= 0) {
-                start = Math.max(0, Math.min(entries.length - MAX_STRIP, activePos - Math.floor(MAX_STRIP / 2)));
-              }
-            }
-            return entries.slice(start, start + MAX_STRIP);
-          })().map((entry) => {
-            const current = entry.index === activeEpisodeIndex;
-            const seen = !current && watchedSet.has(entry.id);
-            const label = episodeLabel(entry, true);
-            const wideTile = label.length > 4;
+          {visibleRows.map((row, rowIndex) => {
+            const dated = row.kind === 'date';
+            const columns = dated ? dateColumns : numberColumns;
+            const gap = 6;
+            const cellWidth = Math.max(
+              42,
+              Math.floor(((dated ? gridWidth - 38 : gridWidth) - gap * (columns - 1)) / columns)
+            );
+            const monthLabel = dated && visibleRows[rowIndex - 1]?.month !== row.month;
             return (
-              <Pressable
-                key={entry.id}
-                accessibilityRole="button"
-                accessibilityLabel={(current ? '当前播放 ' : '播放 ') + entry.title}
-                accessibilityState={{ selected: current }}
-                onPress={() => onSelectEpisode(entry.index)}
-                style={({ pressed }) => [
-                  styles.mobileQuickTile,
-                  wideTile && styles.mobileQuickTileWide,
-                  {
-                    backgroundColor: current
-                      ? glass.accentSoft
-                      : seen
-                        ? watchedBg
-                        : glass.cardBg,
-                    borderColor: current ? glass.accentBorder : glass.border,
-                    borderWidth: current ? 1.5 : 1,
-                  },
-                  pressed && styles.pressed,
-                ]}
-              >
-                {current ? <SoundWaveIcon size={11} color={glass.accentBright} /> : null}
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    styles.tileText,
-                    { color: current ? glass.accentBright : seen ? watchedInk : glass.ink },
-                    current && styles.boldText,
-                  ]}
-                >
-                  {label}
-                </Text>
-                {seen ? (
-                  <View style={styles.tileCheck}>
-                    <CheckIcon size={9} color={glass.accent} strokeWidth={2.6} />
-                  </View>
+              <View key={rowIndex} style={[styles.cells, { gap }]}>
+                {dated ? (
+                  <Text style={[styles.month, { color: palette.muted }]}>
+                    {monthLabel ? row.month + '月' : ''}
+                  </Text>
                 ) : null}
-              </Pressable>
+                {row.entries.map((entry) => (
+                  <EpisodeButton
+                    key={entry.id}
+                    entry={entry}
+                    tileWidth={row.kind === 'title' ? undefined : cellWidth}
+                    current={entry.index === activeEpisodeIndex}
+                    watched={entry.index !== activeEpisodeIndex && watchedSet.has(entry.id)}
+                    palette={palette}
+                    onPress={() => onSelectEpisode(entry.index)}
+                  />
+                ))}
+              </View>
             );
           })}
-        </ScrollView>
+          {hiddenTitleRows > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`展开剩余 ${hiddenTitleRows} 集`}
+              onPress={() => setExpandedTitles(true)}
+              style={({ pressed }) => [
+                styles.mobileExpandBtn,
+                { backgroundColor: glass.recessedBg, borderColor: glass.border },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={[styles.mobileExpandText, { color: glass.accentBright }]}>
+                展开剩余 {hiddenTitleRows} {byDate ? '期' : '集'}
+              </Text>
+              <ChevronIcon size={12} color={glass.accentBright} />
+            </Pressable>
+          ) : null}
+        </View>
       ) : null}
     </View>
   );
@@ -1173,36 +1287,46 @@ const styles = StyleSheet.create({
   mobileStripTitleWrap: { flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 },
   mobileStripTitle: { fontSize: 14, fontWeight: '800' },
   mobileStripSub: { fontSize: 11.5, fontVariant: ['tabular-nums'], flexShrink: 1 },
-  mobileAllBtn: {
+  mobileHeaderActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 2,
+    gap: 6,
     flexShrink: 0,
-    paddingVertical: 2,
   },
-  mobileAllText: { fontSize: 12, fontWeight: '700' },
+  mobileHeaderPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    height: 28,
+    paddingHorizontal: 9,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  mobileHeaderPillText: { fontSize: 11.5, fontWeight: '600' },
+  mobileAllText: { fontSize: 11.5, fontWeight: '700' },
   mobileLineRow: { flexDirection: 'row', alignItems: 'center', gap: 8, zIndex: 1 },
   mobileLineChip: {
-    minHeight: 32,
-    paddingHorizontal: 12,
+    minHeight: 30,
+    paddingHorizontal: 11,
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
   mobileLineText: { fontSize: 12, fontWeight: '600' },
-  mobileTileStrip: { flexDirection: 'row', alignItems: 'center', gap: 7, zIndex: 1 },
-  mobileQuickTile: {
-    position: 'relative',
-    minWidth: 46,
-    height: 42,
-    paddingHorizontal: 10,
-    borderRadius: 12,
+  mobileRangeWrap: { zIndex: 1 },
+  mobileGridWrap: { gap: 6, minWidth: 0, zIndex: 1 },
+  mobileExpandBtn: {
+    marginTop: 2,
+    height: 34,
+    borderRadius: 11,
+    borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 3,
+    gap: 4,
   },
-  mobileQuickTileWide: { minWidth: 72 },
+  mobileExpandText: { fontSize: 12, fontWeight: '700' },
   pressed: { opacity: 0.72 },
   empty: { fontSize: 13, lineHeight: 22, textAlign: 'center', paddingVertical: 18 },
 });

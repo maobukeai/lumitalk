@@ -1,5 +1,21 @@
 # 晴语版本记录
 
+## 5.21.0
+
+2026-12-28 发布。Android 包名为 `com.lumitalk.app`，版本码为 `52100`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。
+
+### 影视播放体验与移动端界面全面升级（双端同步）
+
+- **3.0x 极速倍速与超薄横排倍速胶囊**：全端播放器（影视、短剧倍速循环、Web 端与历史倍速记忆）统一支持 `0.5x ~ 3.0x`；横屏/桌面倍速弹层重做为贴底单行横向半透胶囊条（`334×40px`），自带 `3.0x` 琥珀暖金高亮，竖屏抽屉同步收紧为 4 列紧凑网格。
+- **Android 横屏透明断层修复与紧凑全览播放设置**：修复 Android 90° 旋转横屏下底栏与浮层毛玻璃出现半截透明断层的问题；横屏播放设置浮窗重构为单行全览紧凑面板（比例、自动连播、片头/片尾跳过、定时关闭一屏直达不截断）。
+- **手机竖屏外置多行快选集与 3 列猜你喜欢**：手机竖屏播放页选集由单行横滑升级为外置自适应多行网格（每段 30 集 + 分段胶囊 + 正倒序切换 + 搜集入口）；「猜你喜欢 · 同源精选」在手机端调整为 3 列 × 2 行紧凑海报网格。
+- **进度拖动预览与短剧原生连滑队列**：新增进度条拖动缩略预览 `VideoSeekPreview.tsx`、Android 原生连滑短剧播放舞台 `AndroidDramaStage.tsx` 与本地视频待命队列。
+
+### 外观预设、动态图标、离线下载与漫画缓冲（双端同步）
+
+- **外观预设与 6 款动态品牌图标**：新增 `app/appearance.tsx`、`modules/qingyu-appearance`（Android 原生图标切换插件）、6 套内置品牌图标与启动屏；全新重构应用更新弹窗（`AppUpdateModal.tsx` + `UpdateBrandMedallion.tsx`），品牌徽章实时同步当前设置图标；新增灵动音色声波图标 `LivingVoiceWaveIcon.tsx`。
+- **离线下载中心与漫画双缓冲预加载**：新增 `app/downloads.tsx`、`modules/qingyu-offline`、`src/infrastructure/offline/` 与离线应用壳；新增漫画首图瞬开与双缓冲预加载引擎（`comicBuffer.ts` / `comicOpeningImage.ts`）以及书城横向筛选栏 `HorizontalChipRail.tsx`。
+
 ## 5.20.0
 
 2026-12-27 发布。Android 包名为 `com.lumitalk.app`，版本码为 `52000`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。

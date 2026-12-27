@@ -12,6 +12,7 @@ import {
   mapDramaGestureDelta,
   resetDramaFavoritesForTest,
   resolveDramaAspectMode,
+  resolveDramaGestureAxis,
   resolveDramaInitialPlayback,
   resolveDramaStageLayout,
   resolveDramaSwipeAction,
@@ -21,6 +22,26 @@ import {
   toggleDramaFavorite,
 } from '../../src/components/video/shortDramaPlayerLogic';
 import type { VideoItemLike } from '../../src/components/video/VideoPosterCard';
+
+describe('短剧横竖屏的手势方向', () => {
+  const axis = (visualDx: number, visualDy: number, landscape = false, startX = 60) =>
+    resolveDramaGestureAxis({ landscape, stageWidth: 360, startX, visualDx, visualDy });
+
+  it('竖屏保留上下滑切集，忽略轻触和没有明确方向的手势', () => {
+    expect(axis(3, 6)).toBe('none');
+    expect(axis(12, 12)).toBe('none');
+    expect(axis(-40, 5)).toBe('seek');
+    expect(axis(80, -15)).toBe('seek');
+    expect(axis(12, -68)).toBe('episode');
+    expect(axis(-15, 60)).toBe('episode');
+  });
+
+  it('横屏保留左右分区的亮度、音量手势', () => {
+    expect(axis(-64, 6, true)).toBe('seek');
+    expect(axis(4, -44, true)).toBe('brightness');
+    expect(axis(-2, 42, true, 300)).toBe('volume');
+  });
+});
 
 const sampleDrama: VideoItemLike = {
   id: 'drama-101',
@@ -127,13 +148,14 @@ describe('短剧沉浸式竖屏播放器逻辑（shortDramaPlayerLogic）', () =
     ).toEqual({ type: 'none' });
   });
 
-  it('cycleDramaPlaybackRate 按抖音/红果常见档位循环切换', () => {
+  it('cycleDramaPlaybackRate 按抖音/红果常见档位循环切换（含 3.0x 极速档）', () => {
     expect(cycleDramaPlaybackRate(1)).toBe(1.25);
     expect(cycleDramaPlaybackRate(1.25)).toBe(1.5);
     expect(cycleDramaPlaybackRate(1.5)).toBe(2);
-    expect(cycleDramaPlaybackRate(2)).toBe(0.75);
+    expect(cycleDramaPlaybackRate(2)).toBe(3);
+    expect(cycleDramaPlaybackRate(3)).toBe(0.75);
     expect(cycleDramaPlaybackRate(0.75)).toBe(1);
-    expect(cycleDramaPlaybackRate(3)).toBe(1.25);
+    expect(cycleDramaPlaybackRate(4)).toBe(1.25);
   });
 
   it('resolveDramaInitialPlayback 支持续播、已完成归零和默认首集', () => {
@@ -415,6 +437,11 @@ describe('短剧沉浸式竖屏播放器逻辑（shortDramaPlayerLogic）', () =
     expect(
       computeLandscapeSeekTarget({ startSec: 30, durationSec: 180, visualDx: 200, stageWidth: 800 })
     ).toEqual({ targetSec: 57, deltaSec: 27 });
+    const fine = computeLandscapeSeekTarget({
+      startSec: 10.25, durationSec: 30, visualDx: -25, stageWidth: 400,
+    });
+    expect(fine.targetSec).toBeCloseTo(8.375);
+    expect(fine.deltaSec).toBeCloseTo(-1.875);
     expect(
       computeLandscapeSeekTarget({ startSec: 10, durationSec: 180, visualDx: -500, stageWidth: 800 })
     ).toEqual({ targetSec: 0, deltaSec: -10 });

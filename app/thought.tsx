@@ -460,7 +460,7 @@ export default function ThoughtScreen(): React.JSX.Element {
     return null;
   };
 
-  const accent = isDark ? '#35D394' : palette.pine;
+  const accent = palette.pine;
   const accentInk = isDark ? '#081C14' : '#FFFFFF';
 
   const nativeViewStyle =
@@ -524,7 +524,7 @@ export default function ThoughtScreen(): React.JSX.Element {
           backLabel="返回"
           right={
             <View style={styles.privacyPill}>
-              <LockIcon size={11.5} color={isDark ? '#6FF0BC' : palette.pine} />
+              <LockIcon size={11.5} color={palette.pine} />
               <Text style={styles.privacyPillText}>本机私密</Text>
             </View>
           }
@@ -895,7 +895,7 @@ export default function ThoughtScreen(): React.JSX.Element {
                     : {})}
                 >
                   <View style={styles.emptyMedallion}>
-                    <SparkIcon size={18} color={isDark ? '#6FF0BC' : palette.pine} />
+                    <SparkIcon size={18} color={palette.pine} />
                   </View>
                   <Text {...DAWN_SERIF_WEB_ATTR} style={styles.emptyTitle}>
                     还没有保存过思维手账
@@ -913,7 +913,7 @@ export default function ThoughtScreen(): React.JSX.Element {
                     ]}
                   >
                     <Text style={styles.emptyActionText}>去写第一篇</Text>
-                    <ChevronIcon size={13} color={isDark ? '#6FF0BC' : palette.pine} />
+                    <ChevronIcon size={13} color={palette.pine} />
                   </Pressable>
                 </View>
               ) : (
@@ -1001,7 +1001,7 @@ export default function ThoughtScreen(): React.JSX.Element {
                         >
                           <CopyIcon
                             size={12.5}
-                            color={isDark ? '#6FF0BC' : palette.pine}
+                            color={palette.pine}
                           />
                           <Text style={styles.historyCopyText}>复制复盘</Text>
                         </Pressable>
@@ -1076,7 +1076,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     privacyPillText: {
       fontSize: 11,
       fontWeight: '700',
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
     },
 
     // 顶部 2 段弹簧滑块
@@ -1128,7 +1128,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       color: palette.muted,
     },
     segmentLabelActive: {
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
       fontWeight: '700',
     },
 
@@ -1184,7 +1184,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       fontVariant: ['tabular-nums'],
     },
     progressCountTextDone: {
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
     },
     progressRibbon: {
       flexDirection: 'row',
@@ -1318,7 +1318,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
               : '0 8px 22px rgba(25, 94, 71, 0.22)',
           } as unknown as ViewStyle)
         : {
-            shadowColor: '#195E47',
+            shadowColor: palette.pine,
             shadowOpacity: 0.22,
             shadowRadius: 10,
             shadowOffset: { width: 0, height: 4 },
@@ -1388,7 +1388,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     emptyActionText: {
       fontSize: 12.5,
       fontWeight: '700',
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
     },
     historyGlassCard: {
       ...glassCardBase,
@@ -1415,7 +1415,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     historyBadgeText: {
       fontSize: 11,
       fontWeight: '700',
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
     },
     historyDateText: {
       fontSize: 11.5,
@@ -1483,7 +1483,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     historyCopyText: {
       fontSize: 11.5,
       fontWeight: '700',
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
     },
   });
 }

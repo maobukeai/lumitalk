@@ -148,11 +148,12 @@ export function computeSeekPreviewFromDrag(params: {
   const fullWidthSpanSec = Math.min(safeDur, Math.max(45, Math.min(180, safeDur * 0.25)));
   const rawDelta = (logicalDx / safeW) * fullWidthSpanSec;
   const targetSec = Math.max(0, Math.min(safeDur, safeStart + rawDelta));
-  const deltaSec = Math.round(targetSec - safeStart);
+  const deltaSec = targetSec - safeStart;
   const cancelled = logicalDy <= -GESTURE_SEEK_CANCEL_UP_PX;
 
   return {
-    targetSec: Math.round(targetSec),
+    // Keep sub-second precision for a continuous playhead on short clips.
+    targetSec,
     deltaSec,
     cancelled,
   };

@@ -22,7 +22,7 @@ export function ShelfCoverEditor({ book, onClose }: Props) {
   const working = useRef(false);
   const original = existing ? book.sourceCoverUri : book.coverUri;
   const changed = draft !== existing;
-  const primaryBg = isDark ? '#18755A' : palette.pine;
+  const primaryBg = palette.primarySolid;
   const errorColor = isDark ? '#FF9A85' : '#A94225';
   const glassShadow = Platform.OS === 'web'
     ? ({

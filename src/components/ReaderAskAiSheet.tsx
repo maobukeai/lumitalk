@@ -20,7 +20,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { sanitizeTextForExternal } from '../application/voiceUseCases';
-import { resolveTouchHitSlop } from '../theme/tokens';
+import { getAppPalette, resolveTouchHitSlop } from '../theme/tokens';
 import { ContentReport } from './ContentReport';
 import { FrostedGlassBackdrop, useNativeGlassContainerBg } from './FrostedGlassBackdrop';
 import { BookIcon, BookmarkIcon, CheckIcon, ChevronIcon, LockIcon, MicIcon, SparkIcon } from './Icons';
@@ -278,7 +278,7 @@ function SendArrowGlyph({ color, size = 13 }: { color: string; size?: number }) 
 }
 
 export function ReaderAskAiSheet(p: ReaderAskAiSheetProps) {
-  const { isDark: globalDark } = useAppTheme();
+  const { isDark: globalDark, palette: globalPalette } = useAppTheme();
   const dark = p.nightMode ?? globalDark;
   const reduceMotion = useReduceMotion();
   const insets = useSafeAreaInsets();
@@ -317,7 +317,7 @@ export function ReaderAskAiSheet(p: ReaderAskAiSheetProps) {
 
   const glass = dark ? FROSTED_GLASS_THEMES.dark : FROSTED_GLASS_THEMES.paper;
   const nativeCardBg = useNativeGlassContainerBg(glass.glassDrawerFallback);
-  const accent = dark ? '#35D394' : '#195E47';
+  const accent = getAppPalette(dark ? 'obsidian' : 'dawn', globalPalette.preset).pine;
   const accentInk = dark ? '#091D15' : '#FFFFFF';
   const amberHex = '#E8963B';
   const amberInk = dark ? '#F4C078' : '#A65D14';

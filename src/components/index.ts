@@ -190,6 +190,17 @@ export {
 } from './AudiobookBar';
 
 export { AppUpdateModal } from './AppUpdateModal';
+export {
+  UpdateBrandMedallion,
+  type UpdateBrandMedallionProps,
+} from './UpdateBrandMedallion';
+
+export {
+  LivingVoiceWaveIcon,
+  VoiceWaveMedallion,
+  type LivingVoiceWaveIconProps,
+  type VoiceWaveMedallionProps,
+} from './LivingVoiceWaveIcon';
 
 export {
   syncWebUiThemeDocument,

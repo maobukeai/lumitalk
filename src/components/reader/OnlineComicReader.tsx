@@ -1,7 +1,9 @@
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
+  AppState,
+  Dimensions,
   Easing,
   Image,
   Modal,
@@ -51,7 +53,18 @@ import {
 } from '../FrostedGlassBackdrop';
 import { useReduceMotion, useResponsiveLayout } from '../ScreenShell';
 import { useAppTheme } from '../useAppTheme';
+import { ComicDownloadButton } from '../downloads/DownloadPicker';
+import { useLocalMedia } from '../downloads/useDownloads';
+import { mediaDownloads } from '../../infrastructure/offline/queue';
+import { partKey, type SavedMedia } from '../../infrastructure/offline/model';
+import { offlinePages } from '../../infrastructure/offline/playback';
 import { resolveTouchHitSlop } from '../../theme/tokens';
+import {
+  ComicChapterBuffer, buildStripRows, comicPageAtOffset, getComicConnection, getStripOffsets,
+  reflowStrip, shouldPrepareComicChapter, stripPageHeight,
+} from './comicBuffer';
+import { useComicConnection, useComicPageTurn, useComicWindow } from './useComicBuffer';
+import { AndroidComicFiles, openingSource, prepareAndroidOpening, prepareOpeningImage } from './comicOpeningImage';
 import { ComicPageNavigator } from './ComicPageNavigator';
 import { BrightnessPillarSheet } from './BrightnessPillarSheet';
 import { ReaderSettingsBentoSheet } from './ReaderSettingsBentoSheet';
@@ -63,7 +76,6 @@ import {
   getComicImageHeaders,
   resolveComicImageUrlForWeb,
   resolveRecommendedComicPrefs,
-  shouldPreloadNextChapter,
   type ComicCanvasTheme,
   type ComicPageRef,
   type ComicReadingDirection,
@@ -92,11 +104,6 @@ const COMIC_READER_PREFS_KEY_V1 = 'lumitalk.onlineComic.prefs.v1';
 const COMIC_READER_PREFS_KEY = 'lumitalk.onlineComic.prefs.v2';
 const ONLINE_COMIC_CSS_ID = 'lumitalk-online-comic-frosted-css';
 const VISIBLE_IMAGE_TIMEOUT_MS = 15_000;
-const NATIVE_STRIP_PAGES_BEFORE = 1;
-const NATIVE_STRIP_PAGES_AFTER = 3;
-/** Web 条漫视窗虚拟化边界：长章节仅挂载当前页前后窗口内的 <img>，防止百页长漫解码 ~1.4GB 位图卡顿/OOM */
-const WEB_STRIP_PAGES_BEFORE = 6;
-const WEB_STRIP_PAGES_AFTER = 10;
 const MANWA_DECRYPT_CACHE_LIMIT = 12;
 const manwaDecodedUriCache = new Map<string, string>();
 
@@ -749,6 +756,80 @@ export interface OnlineComicProgressPayload {
   totalPages: number;
 }
 
+export interface ComicOpening {
+  firstPage: Promise<ComicChapterPreviewResult>;
+  controller: AbortController;
+  buffer: ComicChapterBuffer;
+  adopted: boolean;
+  requestedPage?: ComicPageRef;
+  hintedPage?: ComicPageRef;
+  images?: { chapter: string; index: number; cancel: () => void };
+}
+
+function comicChapterKey(protocol: string | undefined, id: string, dataSaver: boolean) {
+  return JSON.stringify([protocol, id, dataSaver]);
+}
+
+function savedComicChapter(book: BookSourceBookItem, source: BookSourceConfig, chapter: ComicPreviewChapter) {
+  return mediaDownloads.snapshot().rows.get(partKey({
+    kind: 'comic', sourceId: source.id, workId: book.id, partId: chapter.id,
+  }))?.saved;
+}
+
+export async function prepareComicOpening(
+  opening: ComicOpening, book: BookSourceBookItem, source: BookSourceConfig, catalog: BookSourceCatalog | null,
+  chapter: ComicPreviewChapter, pageIndex: number,
+) {
+  const { signal } = opening.controller;
+  const canPrepare = () => !signal.aborted && !opening.adopted && getComicConnection() === 'normal' &&
+    (Platform.OS === 'web' || AppState.currentState === 'active');
+  if (!canPrepare()) return;
+  const wide = Platform.OS === 'android' ? Dimensions.get('window').width >= 760
+    : Platform.OS === 'web' && typeof window !== 'undefined' && window.innerWidth >= 760;
+  const prefs = loadSavedOnlineComicPrefs(book.comicReadingHint, wide);
+  if (prefs.dataSaver) return;
+  const protocol = detectComicPreviewProtocol(book, source, catalog) ?? undefined;
+  // 只在详情预读时等本机索引。已下载的话由阅读器直接打开，避免网络页图抢先写入共享缓存。
+  if (!mediaDownloads.snapshot().loaded) await mediaDownloads.load();
+  if (!canPrepare() || savedComicChapter(book, source, chapter)) return;
+  const key = comicChapterKey(protocol, chapter.id, false);
+  const pages = await opening.buffer.get(key,
+    (signal) => resolveOnlineComicChapterPages({ book, source, chapter, protocol, dataSaver: false, signal }));
+  if (!canPrepare() || !pages.length) return;
+  const index = clampComicPageIndex(pageIndex, pages.length);
+  if (Platform.OS === 'android') {
+    // 只终止图片预取。目录和页图清单仍可交给阅读器。
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    opening.requestedPage = pages[index];
+    opening.images = { chapter: key, index, cancel };
+    signal.addEventListener('abort', cancel, { once: true });
+    const visibility = AppState.addEventListener('change', state => { if (state !== 'active') cancel(); });
+    const pressure = AppState.addEventListener('memoryWarning', cancel);
+    try {
+      return await prepareAndroidOpening(pages, index, controller.signal, canPrepare, () => {
+        opening.hintedPage = pages[index];
+      }, wide && prefs.mode === 'spread');
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      visibility.remove();
+      pressure.remove();
+      if (opening.images?.cancel === cancel) opening.images = undefined;
+    }
+  }
+  if (Platform.OS !== 'web') return prepareOpeningImage(pages[index], signal);
+  // 复用浏览器低优先级的图片请求。普通分页和条漫最多取三张，双页封面后紧跟一跨。
+  let indices = [index, index + 1, index + 2];
+  if (wide && prefs.mode === 'spread') {
+    const spreads = buildComicSpreads(pages, { mode: 'spread', direction: prefs.direction, coverAlone: true });
+    const at = findSpreadIndexForPage(spreads, index);
+    const current = spreads[at]!.pageIndices;
+    indices = current.length > 1 ? current : current.concat(spreads[at + 1]?.pageIndices ?? []);
+  }
+  const prepared = await Promise.all(indices.map((i) => prepareOpeningImage(pages[i], signal)));
+  if (prepared.filter(Boolean).length >= 2) opening.hintedPage = pages[index];
+}
+
 export interface OnlineComicReaderProps {
   visible: boolean;
   book: BookSourceBookItem | null;
@@ -757,6 +838,8 @@ export interface OnlineComicReaderProps {
   initialChapterIndex?: number;
   initialChapterId?: string;
   initialChapterPreview?: ComicChapterPreviewResult;
+  offlineParts?: SavedMedia[];
+  opening?: ComicOpening;
   initialPageIndex?: number;
   followed?: boolean;
   onToggleFollow?: () => void;
@@ -978,44 +1061,8 @@ function formatChapterName(chapter: ComicPreviewChapter | null): string {
   return `第 ${chapter.index + 1} 话`;
 }
 
-function warmNextChapterImages(urls: readonly string[]): void {
-  if (Platform.OS === 'web') {
-    const ImgCtor = (globalThis as { Image?: new () => HTMLImageElement }).Image;
-    if (!ImgCtor) return;
-    for (const raw of urls) {
-      const resolved = resolveComicImageUrlForWeb(raw);
-      if (!resolved) continue;
-      try {
-        const img = new ImgCtor();
-        img.fetchPriority = 'low';
-        img.decoding = 'async';
-        img.src = resolved;
-      } catch {
-        // ignore prefetch errors
-      }
-    }
-    return;
-  }
-  // 原生 Android / iOS：静默预拉前几页进图片缓存（避免切话白屏）
-  for (const raw of urls) {
-    const trimmed = raw.trim();
-    if (!/^https?:\/\//i.test(trimmed)) continue;
-    try {
-      void Image.prefetch(trimmed).catch(() => {});
-    } catch {
-      // ignore prefetch errors
-    }
-  }
-}
-
 function stripPageRatio(page: ComicPageRef): number {
   return page.width && page.height && page.height > 0 ? page.width / page.height : 0.7;
-}
-
-function stripPageHeight(containerWidth: number, viewportHeight: number, ratio: number): number {
-  return containerWidth > 0
-    ? Math.round(containerWidth / Math.max(0.18, Math.min(3.5, ratio)))
-    : Math.round(viewportHeight * 0.9);
 }
 
 interface ComicStreamPageImageProps {
@@ -1026,8 +1073,11 @@ interface ComicStreamPageImageProps {
   viewportHeight: number;
   containerWidth: number;
   current: boolean;
-  shouldDecrypt?: boolean;
-  onImageMeasured?: (pageIndex: number, aspectRatio: number) => void;
+  fileOnly?: boolean;
+  slotKey: string;
+  onSettled: (key: string, width?: number, height?: number) => void;
+  onProgress?: AndroidComicFiles['onProgress'];
+  onImageMeasured?: (pageIndex: number, width: number, height: number) => void;
   onRetry: () => void;
   onCanvasTap?: () => void;
 }
@@ -1040,36 +1090,49 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
   viewportHeight,
   containerWidth,
   current,
-  shouldDecrypt,
+  fileOnly,
+  slotKey,
+  onSettled,
+  onProgress,
   onImageMeasured,
   onRetry,
   onCanvasTap,
 }: ComicStreamPageImageProps): React.JSX.Element {
   const [useFallbackSrc, setUseFallbackSrc] = useState(false);
   const [forceProxy, setForceProxy] = useState(false);
-  const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>(page.src || page.fallbackSrc || page.offlineFile ? 'loading' : 'error');
   const [decodedImageUri, setDecodedImageUri] = useState('');
-  const [measuredRatio, setMeasuredRatio] = useState<number>(() =>
-    stripPageRatio(page)
-  );
+  const [retried, setRetried] = useState(false);
+  const failedInBackground = useRef(false);
+  const [measured, setMeasured] = useState<{ width: number; height: number }>();
+  const measuredRatio = measured ? measured.width / measured.height : stripPageRatio(page);
 
-  const activeRawSrc =
+  const local = useLocalMedia(page.offlineFile);
+  useEffect(() => { if (local?.error) setStatus('error'); }, [local?.error]);
+  const activeRawSrc = page.offlineFile ? local?.url ?? '' :
     useFallbackSrc && page.fallbackSrc ? page.fallbackSrc : page.src ?? page.fallbackSrc ?? '';
 
+  // 节点按章节、画质与重试次数区分。命中缓存时 onLoad 可能早于首次 effect，不能再把已显示的图设回 loading。
   useEffect(() => {
-    setUseFallbackSrc(false);
-    setForceProxy(false);
-    setDecodedImageUri('');
-    setStatus(activeRawSrc ? 'loading' : 'error');
-  }, [page.src, page.fallbackSrc]);
+    if (status !== 'error') return;
+    if (!current && !retried) failedInBackground.current = true;
+    if (current && failedInBackground.current && !retried && activeRawSrc) {
+      // 后台一次短暂断线不应把错误卡片带到前台。只在用户真正翻到时重试一次。
+      setRetried(true);
+      setUseFallbackSrc(false);
+      setForceProxy(false);
+      setStatus('loading');
+      return;
+    }
+    onSettled(slotKey);
+  }, [status, onSettled, slotKey, current, retried, activeRawSrc]);
 
   useEffect(() => {
     if (page.contentTransform !== 'manwa_aes128_cbc') {
       setDecodedImageUri('');
       return;
     }
-    const activeDecrypt = shouldDecrypt ?? current;
-    if (!activeDecrypt || !activeRawSrc) return;
+    if (!activeRawSrc) return;
     const cacheKey = `${Platform.OS}:${activeRawSrc}`;
     const cachedUri = manwaDecodedUriCache.get(cacheKey);
     if (cachedUri) {
@@ -1084,7 +1147,10 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
       : activeRawSrc;
     setStatus('loading');
     setDecodedImageUri('');
-    const deadline = setTimeout(() => controller.abort(), VISIBLE_IMAGE_TIMEOUT_MS);
+    const deadline = setTimeout(() => {
+      controller.abort();
+      setStatus('error');
+    }, VISIBLE_IMAGE_TIMEOUT_MS);
     const nativeHeaders = Platform.OS === 'web' ? undefined : getComicImageHeaders(activeRawSrc);
     void fetch(requestUrl, {
       method: 'GET',
@@ -1099,6 +1165,7 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
       const decoded = await decodeManwaImageAsync(new Uint8Array(await response.arrayBuffer()), {
         includeBase64: Platform.OS !== 'web',
       });
+      if (controller.signal.aborted) return '';
       if (Platform.OS === 'web') {
         const buffer = decoded.bytes.buffer.slice(
           decoded.bytes.byteOffset,
@@ -1120,7 +1187,7 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
       clearTimeout(deadline);
       controller.abort();
     };
-  }, [activeRawSrc, current, shouldDecrypt, page.contentTransform]);
+  }, [activeRawSrc, page.contentTransform, retried]);
 
   const resolvedUri = useMemo(() => {
     if (!activeRawSrc) return '';
@@ -1134,14 +1201,26 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
       setStatus('loaded');
       const w = e?.nativeEvent?.source?.width;
       const h = e?.nativeEvent?.source?.height;
+      onSettled(slotKey, w, h);
       if (typeof w === 'number' && typeof h === 'number' && w > 0 && h > 0) {
-        const ratio = w / h;
-        setMeasuredRatio(ratio);
-        onImageMeasured?.(page.index, ratio);
+        setMeasured({ width: w, height: h });
       }
     },
-    [onImageMeasured, page.index]
+    [onSettled, slotKey]
   );
+
+  // 预载下一话时没有当前话的测量回调，切话后补交尺寸，避免条漫滚过后占位高度突然变化。
+  useLayoutEffect(() => {
+    if (status === 'loaded' && measured) onImageMeasured?.(page.index, measured.width, measured.height);
+  }, [status, page.index, onImageMeasured, measured]);
+
+  const handleWebLoad = useCallback((event: React.SyntheticEvent<HTMLImageElement>) => {
+    const image = event.currentTarget;
+    const { naturalWidth: w, naturalHeight: h } = image;
+    handleLoad({ nativeEvent: { source: { width: w, height: h } } });
+    // 首批图片可能在首图报告尺寸之前完成。超大图不主动要求浏览器解码。
+    if (!current && !fileOnly && w * h * 4 <= 30 * 1024 * 1024) void image.decode?.().catch(() => {});
+  }, [current, fileOnly, handleLoad]);
 
   const handleError = useCallback(() => {
     // 1. Auto-fallback to proxy once on Web if not yet proxied
@@ -1164,30 +1243,37 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
   }, [activeRawSrc, forceProxy, page.fallbackSrc, page.src, resolvedUri, useFallbackSrc]);
 
   useEffect(() => {
-    if (!current || status !== 'loading' || !resolvedUri) return;
+    if (status !== 'loading' || !resolvedUri) return;
     const deadline = setTimeout(handleError, VISIBLE_IMAGE_TIMEOUT_MS);
     return () => clearTimeout(deadline);
   }, [current, status, resolvedUri, handleError]);
 
+  // 条漫成功、加载中和失败三种状态使用同一高度，避免上一页失败时把当前页推离视口。
+  const computedHeight = variant === 'webtoon'
+    ? stripPageHeight(containerWidth, viewportHeight, measuredRatio) : viewportHeight;
   if (status === 'error' || (!resolvedUri && status !== 'loading')) {
+    const compact = variant === 'webtoon' && computedHeight < 220;
     return (
       <View
         style={[
           styles.pageErrorCard,
-          {
-            backgroundColor: theme.panelBg,
-            borderColor: theme.border,
-            minHeight: variant === 'webtoon' ? 220 : Math.min(360, viewportHeight * 0.55),
-          },
+          { backgroundColor: theme.panelBg, borderColor: theme.border },
+          variant === 'webtoon'
+            ? { height: computedHeight, marginVertical: 0, paddingVertical: compact ? 0 : 24 }
+            : { minHeight: Math.min(360, viewportHeight * 0.55) },
         ]}
       >
-        <ImageBrokenIcon color={theme.muted} />
-        <Text style={[styles.pageErrorTitle, { color: theme.ink }]}>
-          第 {pageNumber} 页图片加载失败
-        </Text>
-        <Text style={[styles.pageErrorSub, { color: theme.muted }]}>
-          可能是图床网络波动或防盗链限制
-        </Text>
+        {!compact && (
+          <>
+            <ImageBrokenIcon color={theme.muted} />
+            <Text style={[styles.pageErrorTitle, { color: theme.ink }]}>
+              第 {pageNumber} 页图片加载失败
+            </Text>
+            <Text style={[styles.pageErrorSub, { color: theme.muted }]}>
+              可能是图床网络波动或防盗链限制
+            </Text>
+          </>
+        )}
         <Pressable
           onPress={onRetry}
           accessibilityRole="button"
@@ -1199,19 +1285,25 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
           ]}
         >
           <RefreshIcon size={13} color="#FFFFFF" strokeWidth={2.2} />
-          <Text style={styles.pageRetryBtnText}>重新加载页图</Text>
+          <Text style={styles.pageRetryBtnText}>{compact ? `重新加载第 ${pageNumber} 页` : '重新加载页图'}</Text>
         </Pressable>
       </View>
     );
   }
 
-  if (variant === 'webtoon') {
-    const computedHeight = stripPageHeight(containerWidth, viewportHeight, measuredRatio);
+  if (!resolvedUri) {
+    return (
+      <View style={[styles.pagedImageSlot, { height: computedHeight, width: '100%' }]}>
+        {current ? <ActivityIndicator size="small" color={theme.accent} /> : null}
+      </View>
+    );
+  }
 
+  if (variant === 'webtoon') {
     if (Platform.OS === 'web') {
       return (
         <View style={[styles.webtoonPageBox, { minHeight: computedHeight }]}>
-          {status === 'loading' ? (
+          {current && status === 'loading' ? (
             <View
               style={[
                 StyleSheet.absoluteFill,
@@ -1229,27 +1321,20 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
             key={resolvedUri}
             src={resolvedUri}
             alt={page.alt || `第 ${pageNumber} 页`}
-            loading={current ? 'eager' : 'lazy'}
+            loading="eager"
             fetchPriority={current ? 'high' : 'auto'}
             width={Math.round(containerWidth || viewportHeight * 0.65)}
             height={computedHeight}
             decoding="async"
             onClick={onCanvasTap}
-            onLoad={(ev) => {
-              const target = ev.currentTarget;
-              setStatus('loaded');
-              if (target.naturalWidth > 0 && target.naturalHeight > 0) {
-                const ratio = target.naturalWidth / target.naturalHeight;
-                setMeasuredRatio(ratio);
-                onImageMeasured?.(page.index, ratio);
-              }
-            }}
+            onLoad={handleWebLoad}
             onError={handleError}
             style={{
-              display: 'block',
+              display: fileOnly ? 'none' : 'block',
               opacity: status === 'loaded' ? 1 : 0,
               width: '100%',
-              height: 'auto',
+              height: computedHeight,
+              objectFit: 'contain',
               userSelect: 'none',
               backgroundColor: theme.bg,
               cursor: onCanvasTap ? 'pointer' : 'default',
@@ -1264,19 +1349,21 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
         onPress={onCanvasTap}
         style={[styles.webtoonPageBox, { height: computedHeight }]}
       >
-        {status === 'loading' ? (
+        {current && status === 'loading' ? (
           <View style={[StyleSheet.absoluteFill, styles.pageLoadingOverlay]}>
             <ActivityIndicator size="small" color={theme.accent} />
           </View>
         ) : null}
         <Image
           key={resolvedUri}
+          fadeDuration={0}
           source={(() => {
             const headers = getComicImageHeaders(activeRawSrc);
             return headers ? { uri: resolvedUri, headers } : { uri: resolvedUri };
           })()}
           resizeMode="contain"
           onLoad={handleLoad}
+          onProgress={current && status === 'loading' ? onProgress : undefined}
           onError={handleError}
           style={{ width: '100%', height: computedHeight }}
         />
@@ -1289,7 +1376,7 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
   if (Platform.OS === 'web') {
     return (
       <View pointerEvents="none" style={[styles.pagedImageSlot, { height: maxPageHeight }]}>
-        {status === 'loading' ? (
+        {current && status === 'loading' ? (
           <View style={[StyleSheet.absoluteFill, styles.pageLoadingOverlay]}>
             <ActivityIndicator size="small" color={theme.accent} />
             <Text style={[styles.pageNumHint, { color: theme.muted }]}>
@@ -1301,18 +1388,13 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
           key={resolvedUri}
           src={resolvedUri}
           alt={page.alt || `第 ${pageNumber} 页`}
-          fetchPriority="high"
+          loading="eager"
+          fetchPriority={current ? 'high' : 'low'}
           decoding="async"
-          onLoad={(ev) => {
-            const target = ev.currentTarget;
-            setStatus('loaded');
-            if (target.naturalWidth > 0 && target.naturalHeight > 0) {
-              onImageMeasured?.(page.index, target.naturalWidth / target.naturalHeight);
-            }
-          }}
+          onLoad={handleWebLoad}
           onError={handleError}
           style={{
-            display: 'block',
+            display: fileOnly ? 'none' : 'block',
             opacity: status === 'loaded' ? 1 : 0,
             maxWidth: '100%',
             maxHeight: maxPageHeight,
@@ -1328,19 +1410,21 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
 
   return (
     <View pointerEvents="none" style={[styles.pagedImageSlot, { height: maxPageHeight, width: '100%' }]}>
-      {status === 'loading' ? (
+      {current && status === 'loading' ? (
         <View style={[StyleSheet.absoluteFill, styles.pageLoadingOverlay]}>
           <ActivityIndicator size="small" color={theme.accent} />
         </View>
       ) : null}
       <Image
         key={resolvedUri}
+        fadeDuration={0}
         source={(() => {
           const headers = getComicImageHeaders(activeRawSrc);
           return headers ? { uri: resolvedUri, headers } : { uri: resolvedUri };
         })()}
         resizeMode="contain"
         onLoad={handleLoad}
+        onProgress={current && status === 'loading' ? onProgress : undefined}
         onError={handleError}
         style={{ width: '100%', height: maxPageHeight }}
       />
@@ -1351,7 +1435,7 @@ const ComicStreamPageImage = React.memo(function ComicStreamPageImageImpl({
 export function OnlineComicReader(props: OnlineComicReaderProps): React.JSX.Element | null {
   if (!props.visible || !props.book || !props.source) return null;
   // 切书或切换同名书的来源时，先丢弃上次会话的章节与页码，再创建新会话。
-  const key = JSON.stringify([props.source.id, props.book.id]);
+  const key = JSON.stringify([props.source.id, props.source.catalogUrl, props.book.id, props.book.downloadUrl ?? props.book.path]);
   return <OnlineComicSession key={key} {...props} />;
 }
 
@@ -1363,6 +1447,8 @@ function OnlineComicSession({
   initialChapterIndex = 0,
   initialChapterId,
   initialChapterPreview,
+  offlineParts,
+  opening,
   initialPageIndex = 0,
   followed = false,
   onToggleFollow,
@@ -1371,13 +1457,19 @@ function OnlineComicSession({
   testID,
 }: OnlineComicReaderProps): React.JSX.Element {
   const insets = useContext(SafeAreaInsetsContext);
+  const isWeb = Platform.OS === 'web';
+  const topSafePad = isWeb ? 0 : insets?.top ?? 0;
+  const stripPaddingTop = topSafePad + 64;
   const { width, height } = useResponsiveLayout();
   const reduceMotion = useReduceMotion();
   const isWide = width >= 760;
-  const previewProtocol = book && source ? detectComicPreviewProtocol(book, source, catalog) ?? undefined : undefined;
-  const supportsQualityToggle = supportsComicDataSaverQuality(previewProtocol);
+  const previewProtocol = offlineParts ? offlineParts[0]?.protocol :
+    book && source ? detectComicPreviewProtocol(book, source, catalog) ?? undefined : undefined;
+  const supportsQualityToggle = !offlineParts && supportsComicDataSaverQuality(previewProtocol);
+  const canDownload = Boolean(previewProtocol && !offlineParts);
+  useEffect(() => { if (canDownload) void mediaDownloads.load(); }, [canDownload]);
   const hasTopRightControls =
-    supportsQualityToggle || Boolean(onToggleFollow) || (Platform.OS === 'web' && isTauriDesktop());
+    canDownload || supportsQualityToggle || Boolean(onToggleFollow) || (Platform.OS === 'web' && isTauriDesktop());
 
   const [prefs, setPrefs] = useState<OnlineComicPrefs>(() =>
     loadSavedOnlineComicPrefs(book?.comicReadingHint, isWide)
@@ -1560,28 +1652,51 @@ function OnlineComicSession({
 
   // Active chapter & page state
   const [activeChapterIdx, setActiveChapterIdx] = useState(0);
-  const [loadedPages, setLoadedPages] = useState<{ chapterId: string; pages: ComicPageRef[] } | null>(null);
+  const [loadedPages, setLoadedPages] = useState<{ key: string; pages: ComicPageRef[] } | null>(null);
+  const [upcoming, setUpcoming] = useState<{ key: string; pages: ComicPageRef[] } | null>(null);
+  const [chapterBuffer] = useState(() => opening?.buffer ?? new ComicChapterBuffer());
+  const connection = useComicConnection(prefs.dataSaver);
   const [pagesLoading, setPagesLoading] = useState(false);
   const [pagesError, setPagesError] = useState<string | null>(null);
   const [pagesReloadTick, setPagesReloadTick] = useState(0);
   const refreshChapterPages = useRef(false);
-  const [currentPageIndex, setCurrentPageIndex] = useState(0);
+  const [turn, recordPageTurn] = useComicPageTurn();
+  const currentPageIndex = turn.index;
   const sliderWidthsRef = useRef<Record<string, number>>({});
   const [webtoonContainerWidth, setWebtoonContainerWidth] = useState(0);
 
   const webtoonScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const webtoonContentHeightRef = useRef(0);
   const webtoonViewportHeightRef = useRef(0);
-  const prefetchedPagesRef = useRef<Map<string, { pages: ComicPageRef[]; fetchedAt: number }>>(
-    new Map()
-  );
-  const COMIC_PREFETCH_TTL_MS = 10 * 60 * 1000;
-  const preloadingChapterKeysRef = useRef<Set<string>>(new Set());
   const pagePositionsRef = useRef<number[]>([]);
+  // 阅读进度用屏幕内一条参考线定位。图片窗口须覆盖整个视口，否则换页时还看得见的上一张会消失。
+  const [stripRange, setStripRange] = useState({ visible: [] as number[], reverse: false });
+  const { visible: visibleStrip } = stripRange;
+  const stripRangeRef = useRef(stripRange);
+  const updateVisibleStrip = useCallback((offset: number, viewport: number, movement = 0) => {
+    const positions = pagePositionsRef.current;
+    if (!positions.length || viewport <= 0) return;
+    const top = Math.max(0, offset - stripPaddingTop);
+    const first = comicPageAtOffset(positions, positions.length, top);
+    const last = comicPageAtOffset(positions, positions.length, offset - stripPaddingTop + viewport - 1);
+    const { visible: previous, reverse: wasReversing } = stripRangeRef.current;
+    // 仅在用户确实回滑时调整预载，避免尺寸校正或滚动抖动让窗口反复切换。
+    const reverse = Platform.OS !== 'web' && first > 0 &&
+      (movement < -4 || (wasReversing && movement <= 4 && previous[0] === first));
+    if (previous[0] === first && previous[previous.length - 1] === last && reverse === wasReversing) return;
+    const visible = Array.from({ length: last - first + 1 }, (_, i) => first + i);
+    stripRangeRef.current = { visible, reverse };
+    setStripRange(stripRangeRef.current);
+  }, [stripPaddingTop]);
   const restoreWebtoonPageRef = useRef<number | null>(null);
-  const webtoonScrollTargetRef = useRef<{ pageIndex: number; offset: number; previousOffset?: number } | null>(null);
+  const webtoonScrollTargetRef = useRef<{
+    pageIndex: number; offset: number; withinPage: number; previousOffset?: number;
+  } | null>(null);
   const readingPageRef = useRef(Math.max(0, initialPageIndex));
   const webtoonColumnWidthRef = useRef(0);
+  const stripLayoutRef = useRef<{
+    key: string; width: number; height: number; padding: number; offsets: number[];
+  } | null>(null);
   const lastSavedKeyRef = useRef<string>('');
   const onSaveProgressRef = useRef(onSaveProgress);
   onSaveProgressRef.current = onSaveProgress;
@@ -1590,23 +1705,25 @@ function OnlineComicSession({
   const effectiveMode: ComicReadingMode =
     prefs.mode === 'spread' && !isWide ? 'single' : prefs.mode;
 
-  const setReadingPage = useCallback((index: number) => {
+  const setReadingPage = useCallback((index: number, forwardAt = 0, measured = 0) => {
     readingPageRef.current = index;
-    setCurrentPageIndex(index);
-  }, []);
+    recordPageTurn(index, forwardAt, measured);
+  }, [recordPageTurn]);
 
-  const scrollWebtoonToOffset = useCallback((pageIndex: number, offset: number) => {
+  const scrollWebtoonToOffset = useCallback((pageIndex: number, offset: number, withinPage = 0) => {
     const scrollView = webtoonScrollRef.current;
     if (!scrollView) return;
     const y = Math.max(0, offset);
     const previous = webtoonScrollTargetRef.current;
+    scrollOffsetRef.current = y;
     webtoonScrollTargetRef.current = {
-      pageIndex,
+      pageIndex, withinPage,
       offset: y,
       previousOffset: previous?.pageIndex === pageIndex ? previous.offset : undefined,
     };
+    updateVisibleStrip(y, webtoonViewportHeightRef.current);
     scrollView.scrollTo({ y, animated: false });
-  }, []);
+  }, [updateVisibleStrip]);
 
   const updatePrefs = useCallback(
     (
@@ -1653,9 +1770,15 @@ function OnlineComicSession({
       book, source, catalog, offset, limit: 60, signal: controller.signal, forceRefresh,
     });
     const loadInitialChapters = async () => {
+      if (offlineParts && initialChapterPreview) return initialChapterPreview;
       let page = !forceRefresh && initialChapterPreview?.chapters.length
         ? initialChapterPreview
-        : await fetchChapterPage(0);
+        : !forceRefresh && opening
+          ? await opening.firstPage.catch((error) => {
+            if (controller.signal.aborted) throw error;
+            return fetchChapterPage(0);
+          })
+          : await fetchChapterPage(0);
       const loaded = new Map(page.chapters.map((chapter) => [chapter.id, chapter]));
       let offset = 0;
       let fetchedPages = 0;
@@ -1701,7 +1824,7 @@ function OnlineComicSession({
       cancelled = true;
       controller.abort();
     };
-  }, [visible, book, source, catalog, initialChapterIndex, initialChapterId, initialChapterPreview, chaptersReloadTick]);
+  }, [visible, book, source, catalog, initialChapterIndex, initialChapterId, initialChapterPreview, offlineParts, opening, chaptersReloadTick]);
 
   const handleLoadMoreChapters = useCallback(async () => {
     if (!visible || !book || !source || chapterPageRequest.current || !hasMoreChapters || nextChapterOffset === undefined) return;
@@ -1754,9 +1877,12 @@ function OnlineComicSession({
   }, [visible, book, source, catalog, hasMoreChapters, nextChapterOffset, loadMoreChaptersError]);
 
   const activeChapter = chapters[activeChapterIdx] ?? null;
+  const chapterKey = useCallback((chapter: ComicPreviewChapter) =>
+    comicChapterKey(previewProtocol, chapter.id, effectiveDataSaver), [previewProtocol, effectiveDataSaver]);
+  const activeKey = activeChapter ? chapterKey(activeChapter) : '';
   const pages = useMemo(
-    () => loadedPages && loadedPages.chapterId === activeChapter?.id ? loadedPages.pages : [],
-    [loadedPages, activeChapter?.id]
+    () => loadedPages?.key === activeKey ? loadedPages.pages : [],
+    [loadedPages, activeKey]
   );
   const mangaDexCredit = previewProtocol === 'mangadex_v5'
     ? activeChapter?.scanlationCredit
@@ -1770,12 +1896,32 @@ function OnlineComicSession({
     setPagesReloadTick((n) => n + 1);
   }, []);
 
-  // 2. Resolve ONLY the active chapter's image pages on demand
+  const nearEnd = shouldPrepareComicChapter(currentPageIndex, pages.length, effectiveMode === 'spread', connection);
+  const upcomingChapter = visible && nearEnd ? chapters[activeChapterIdx + 1] : undefined;
+  const upcomingKey = upcomingChapter ? chapterKey(upcomingChapter) : undefined;
+  const requestChapter = useCallback((chapter: ComicPreviewChapter, refresh = false) => {
+    if (!book || !source) return Promise.reject(new Error('漫画来源不可用'));
+    return chapterBuffer.get(chapterKey(chapter), async (signal) => {
+      const local = offlineParts ? offlineParts.find(p => p.partId === chapter.id) :
+        savedComicChapter(book, source, chapter);
+      if (local) return offlinePages(local);
+      if (offlineParts) throw new Error('此话没有保存到本机。');
+      return resolveOnlineComicChapterPages({
+        book, source, chapter, protocol: previewProtocol, dataSaver: effectiveDataSaver, signal, forceRefresh: refresh,
+      });
+    }, refresh);
+  }, [book, source, previewProtocol, effectiveDataSaver, chapterBuffer, chapterKey, offlineParts]);
+
+  useEffect(() => () => chapterBuffer.clear(), [chapterBuffer]);
+  useEffect(() => {
+    // 下一话变为当前话时保留原来的下载。旧话的迟到结果不会覆盖新选择。
+    if (activeKey) chapterBuffer.retain(activeKey, upcomingKey);
+  }, [activeKey, upcomingKey, chapterBuffer]);
+
   useEffect(() => {
     if (!visible || !book || !source || !activeChapter) return;
     const forceRefresh = refreshChapterPages.current;
     refreshChapterPages.current = false;
-    const cacheKey = `${activeChapter.id}::${effectiveDataSaver ? 'saver' : 'hd'}`;
     const showPages = (chapterPages: ComicPageRef[]) => {
       const previousPage = readingPageRef.current;
       const startPage = clampComicPageIndex(previousPage, chapterPages.length);
@@ -1789,148 +1935,97 @@ function OnlineComicSession({
         }
       }
       setReadingPage(startPage);
-      setLoadedPages({ chapterId: activeChapter.id, pages: chapterPages });
+      setLoadedPages({ key: activeKey, pages: chapterPages });
       setPagesLoading(false);
     };
-    const cachedEntry = prefetchedPagesRef.current.get(cacheKey);
-    const cachedFresh =
-      cachedEntry &&
-      cachedEntry.pages.length > 0 &&
-      Date.now() - cachedEntry.fetchedAt < COMIC_PREFETCH_TTL_MS
-        ? cachedEntry.pages
-        : null;
-    if (cachedEntry && !cachedFresh) {
-      prefetchedPagesRef.current.delete(cacheKey);
-    }
-    if (!forceRefresh && cachedFresh) {
-      setPagesError(null);
-      showPages(cachedFresh);
+    const ready = !forceRefresh && chapterBuffer.peek(activeKey);
+    setPagesError(null);
+    if (ready) {
+      showPages(ready);
       return;
     }
-
-    const controller = new AbortController();
     let cancelled = false;
     setPagesLoading(true);
-    setPagesError(null);
     setLoadedPages(null);
     pagePositionsRef.current = [];
+    void requestChapter(activeChapter, forceRefresh).then((result) => {
+      if (!cancelled) showPages(result);
+    }).catch((err) => {
+      if (cancelled) return;
+      setPagesError(err instanceof Error && err.message.trim() ? err.message : '解析本话漫画图片失败，请点击重试。');
+      setPagesLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [visible, book, source, activeChapter, activeKey, chapterBuffer, requestChapter, pagesReloadTick, scrollWebtoonToOffset, setReadingPage]);
 
-    resolveOnlineComicChapterPages({
-      protocol: previewProtocol,
-      book,
-      source,
-      chapter: activeChapter,
-      dataSaver: effectiveDataSaver,
-      signal: controller.signal,
-      forceRefresh,
-    })
-      .then((resolvedPages) => {
-        if (cancelled) return;
-        prefetchedPagesRef.current.set(cacheKey, {
-          pages: resolvedPages,
-          fetchedAt: Date.now(),
-        });
-        showPages(resolvedPages);
-      })
-      .catch((err) => {
-        if (cancelled || controller.signal.aborted) return;
-        setPagesError(
-          err instanceof Error && err.message.trim()
-            ? err.message
-            : '解析本话漫画图片失败，请点击重试。'
-        );
-        setPagesLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [visible, book, source, previewProtocol, activeChapter, effectiveDataSaver, pagesReloadTick, scrollWebtoonToOffset, setReadingPage]);
-
-  // 3. Resolve the next chapter near its end without competing for current page image bandwidth.
   useEffect(() => {
-    if (!visible || pages.length === 0) return;
+    if (!upcomingChapter || !upcomingKey) {
+      setUpcoming(null);
+      return;
+    }
+    let cancelled = false;
+    void requestChapter(upcomingChapter).then((result) => {
+      if (!cancelled && result.length) setUpcoming({ key: upcomingKey, pages: result });
+    }).catch(() => {}); // 预取失败保持当前话，打开目标章节时可重试。
+    return () => { cancelled = true; };
+  }, [upcomingChapter, upcomingKey, requestChapter]);
 
-    // Pre-resolve next chapter silently when near the end (regardless of autoNextChapter, so manual swipes are instant too)
-    if (
-      book &&
-      source &&
-      hasNextChapter &&
-      shouldPreloadNextChapter(currentPageIndex, pages.length)
-    ) {
-      const nextChapter = chapters[activeChapterIdx + 1];
-      if (!nextChapter) return;
-      const nextKey = `${nextChapter.id}::${effectiveDataSaver ? 'saver' : 'hd'}`;
-      const existingNext = prefetchedPagesRef.current.get(nextKey);
-      const nextStillFresh =
-        existingNext &&
-        Date.now() - existingNext.fetchedAt < COMIC_PREFETCH_TTL_MS;
-      if (nextStillFresh || preloadingChapterKeysRef.current.has(nextKey)) {
-        return;
-      }
-      preloadingChapterKeysRef.current.add(nextKey);
-      const controller = new AbortController();
-      resolveOnlineComicChapterPages({
-        protocol: previewProtocol,
-        book,
-        source,
-        chapter: nextChapter,
-        dataSaver: effectiveDataSaver,
-        signal: controller.signal,
-      })
-        .then((nextPages) => {
-          if (controller.signal.aborted || nextPages.length === 0) return;
-          prefetchedPagesRef.current.set(nextKey, {
-            pages: nextPages,
-            fetchedAt: Date.now(),
-          });
-          const warmFirstThree = nextPages
-            .slice(0, 3)
-            .map((p) => p.src)
-            .filter((s): s is string => Boolean(s));
-          warmNextChapterImages(warmFirstThree);
-        })
-        .catch(() => {
-          // silent background prefetch never interrupts reading
-        })
-        .finally(() => {
-          preloadingChapterKeysRef.current.delete(nextKey);
-        });
+  useEffect(() => {
+    if (nearEnd && !hasNextChapter && hasMoreChapters && !loadingMoreChapters && !loadMoreChaptersError) {
+      void handleLoadMoreChapters();
+    }
+  }, [nearEnd, hasNextChapter, hasMoreChapters, loadingMoreChapters, loadMoreChaptersError, handleLoadMoreChapters]);
+
+  // 第一次显示立即存档。连续滚动合并写入，并在收起、切后台或退出前保存最后位置。
+  const pendingProgress = useRef<OnlineComicProgressPayload | null>(null);
+  const lastWriteTime = useRef(-Infinity);
+  const flushProgress = useCallback(() => {
+    if (!pendingProgress.current) return;
+    const progress = pendingProgress.current;
+    pendingProgress.current = null;
+    lastWriteTime.current = Date.now();
+    onSaveProgressRef.current?.(progress);
+  }, []);
+  useEffect(() => {
+    if (Platform.OS === 'web') {
+      const onHide = () => { if (document.hidden) flushProgress(); };
+      document.addEventListener('visibilitychange', onHide);
+      window.addEventListener('pagehide', flushProgress);
       return () => {
-        controller.abort();
+        document.removeEventListener('visibilitychange', onHide);
+        window.removeEventListener('pagehide', flushProgress);
+        flushProgress();
       };
     }
-    return undefined;
-  }, [
-    visible,
-    book,
-    source,
-    previewProtocol,
-    chapters,
-    activeChapterIdx,
-    hasNextChapter,
-    currentPageIndex,
-    pages,
-    effectiveDataSaver,
-    prefs.autoNextChapter,
-  ]);
+    const listener = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') flushProgress();
+    });
+    return () => {
+      listener.remove();
+      flushProgress();
+    };
+  }, [flushProgress]);
 
-  // 4. Persist lightweight watch progress on page / chapter updates
   useEffect(() => {
     if (!visible || !activeChapter || pages.length === 0) return;
     const clampedPage = clampComicPageIndex(currentPageIndex, pages.length);
     const saveKey = `${activeChapter.id}:${clampedPage}:${pages.length}`;
     if (lastSavedKeyRef.current === saveKey) return;
     lastSavedKeyRef.current = saveKey;
-    onSaveProgressRef.current?.({
+    pendingProgress.current = {
       chapterId: activeChapter.id,
       chapterTitle: formatChapterName(activeChapter),
       chapterIndex: activeChapterIdx,
       pageIndex: clampedPage,
       totalPages: pages.length,
-    });
-  }, [visible, activeChapter, activeChapterIdx, currentPageIndex, pages.length]);
+    };
+    if (Date.now() - lastWriteTime.current >= 750) {
+      flushProgress();
+      return;
+    }
+    const timer = setTimeout(flushProgress, 180);
+    return () => clearTimeout(timer);
+  }, [visible, activeChapter, activeChapterIdx, currentPageIndex, pages.length, flushProgress]);
 
   const spreads = useMemo(
     () =>
@@ -1947,6 +2042,103 @@ function OnlineComicSession({
     [spreads, currentPageIndex]
   );
   const currentSpread = spreads[currentSpreadIndex] ?? null;
+  const nextPages = upcoming && upcoming.key === upcomingKey ? upcoming.pages : undefined;
+  const slotPrefix = (key: string) => pagesReloadTick + ':' + key;
+  const [paced, setPaced] = useState(false);
+  const [fileBuffer] = useState(() => Platform.OS === 'android' ? new AndroidComicFiles(setPaced) : undefined);
+  const canKeepFile = useCallback((index: number, next: boolean) =>
+    Boolean(openingSource((next ? nextPages : pages)?.[index])), [pages, nextPages]);
+  const { slots, onSettled, currentBytes, measuredBytes } = useComicWindow({
+    canKeepFile: Platform.OS === 'web' && !offlineParts ? canKeepFile : undefined,
+    paced,
+    reverse: stripRange.reverse,
+    rapidBytes: turn.rapid && effectiveMode === 'single' ? turn.bytes : 0,
+    hinted: Boolean(opening?.hintedPage && opening.hintedPage === pages[currentPageIndex]),
+    chapterKey: slotPrefix(activeKey), total: pages.length,
+    displayIndices: effectiveMode === 'webtoon' && visibleStrip.includes(currentPageIndex)
+      ? visibleStrip : currentSpread?.displayOrderIndices ?? [],
+    nextKey: upcomingKey && slotPrefix(upcomingKey), nextCount: nextPages?.length,
+    strip: effectiveMode === 'webtoon', spread: !offlineParts && effectiveMode === 'spread', connection,
+  });
+  // 切话由文件窗口接管同一地址的请求，重试、改阅读模式或退出才清空。
+  useEffect(() => () => fileBuffer?.clear(), [fileBuffer, pagesReloadTick, effectiveMode]);
+  useEffect(() => {
+    if (!fileBuffer) return;
+    // 详情页准备的内容只跟随开读位置，切到别的话或跳页后让带宽留给新目标。
+    const images = opening?.images;
+    if (images && (!visible || connection !== 'normal' || (activeKey && (
+      images.chapter !== activeKey || Math.abs(currentPageIndex - images.index) > 4
+    )))) images.cancel();
+    if (!visible || offlineParts || connection !== 'normal') {
+      fileBuffer.clear();
+      return;
+    }
+    const strip = effectiveMode === 'webtoon';
+    const edge = currentPageIndex + (strip ? 4 : 5);
+    const full = slots.some(slot => !slot.upcoming && slot.index === edge);
+    const extended = Boolean(opening?.hintedPage && opening.hintedPage === pages[currentPageIndex]);
+    const direct = !opening?.requestedPage || opening.requestedPage !== pages[currentPageIndex];
+    // 双页按阅读顺序定位跨页。右开漫画的显示顺序与页码相反，续读也可能从一跨中的第二页开始。
+    const pair = effectiveMode === 'spread' ? currentSpread?.pageIndices : undefined;
+    const spread = pair?.length
+      ? { count: pair.length, mounted: slots.filter(slot => !slot.upcoming).map(slot => slot.index) }
+      : undefined;
+    const start = pair?.[0] ?? currentPageIndex;
+    fileBuffer.update(pages, start, {
+      full, extended, strip, direct, measuredBytes, spread, chapter: activeKey,
+      upcoming: nextPages ? { pages: nextPages, mounted: slots.filter(slot => slot.upcoming).map(slot => slot.index) } : undefined,
+    });
+  }, [fileBuffer, visible, offlineParts, effectiveMode, connection, activeKey, pagesReloadTick, pages, currentPageIndex,
+    currentSpread, slots, opening, measuredBytes, nextPages]);
+
+  const webtoonEffectiveWidth = webtoonContainerWidth ||
+    (prefs.webtoonMaxWidth > 0 ? Math.min(width, prefs.webtoonMaxWidth) : width);
+  const stripOffsets = useMemo(
+    () => effectiveMode === 'webtoon' ? getStripOffsets(pages, webtoonEffectiveWidth, height) : [],
+    [effectiveMode, pages, webtoonEffectiveWidth, height]
+  );
+  const stripRows = useMemo(() => buildStripRows(slots, stripOffsets), [stripOffsets, slots]);
+
+  useLayoutEffect(() => {
+    const previous = stripLayoutRef.current;
+    const layout = { key: activeKey, width: webtoonEffectiveWidth, height, padding: stripPaddingTop, offsets: stripOffsets };
+    stripLayoutRef.current = stripOffsets.length ? layout : null;
+    if (!stripOffsets.length) return;
+    const restore = restoreWebtoonPageRef.current;
+    if (restore == null && previous?.key === activeKey &&
+        (previous.width !== layout.width || previous.height !== layout.height)) {
+      // Web 的最后一次滚动可能尚未经过 RN 的节流回调。旋转时直接读取滚动容器的位置。
+      const scroll = webtoonScrollRef.current as unknown as { getScrollableNode?: () => HTMLElement } | null;
+      const actualY = isWeb ? scroll?.getScrollableNode?.()?.scrollTop : undefined;
+      const anchor = reflowStrip(previous, layout, actualY ?? scrollOffsetRef.current);
+      if (anchor) {
+        pagePositionsRef.current = stripOffsets.slice(0, -1);
+        if (readingPageRef.current !== anchor.pageIndex) setReadingPage(anchor.pageIndex);
+        scrollWebtoonToOffset(anchor.pageIndex, anchor.offset, anchor.withinPage);
+        return;
+      }
+    }
+    const intent = webtoonScrollTargetRef.current;
+    const target = restore ?? intent?.pageIndex ?? readingPageRef.current;
+    const previousTop = pagePositionsRef.current[target];
+    pagePositionsRef.current = stripOffsets.slice(0, -1);
+    const top = pagePositionsRef.current[target];
+    if (top === undefined) return;
+    // 真实尺寸替换预估高度时，读者仍应看到同一页的同一行，包括从中间向回读。
+    if (restore == null && !intent && (previousTop === undefined || previousTop === top)) {
+      updateVisibleStrip(scrollOffsetRef.current, webtoonViewportHeightRef.current || height);
+      return;
+    }
+    const within = restore != null ? 0 : intent?.withinPage ?? (scrollOffsetRef.current - (previousTop ?? top));
+    const y = Math.max(0, top + within);
+    restoreWebtoonPageRef.current = null;
+    if (intent?.pageIndex !== target || Math.abs(intent.offset - y) >= 1) {
+      scrollWebtoonToOffset(target, y, within);
+    } else {
+      updateVisibleStrip(y, webtoonViewportHeightRef.current || height);
+    }
+  }, [stripOffsets, scrollWebtoonToOffset, updateVisibleStrip, height, activeKey, webtoonEffectiveWidth,
+    stripPaddingTop, isWeb, setReadingPage]);
   const isAtLastPage =
     effectiveMode === 'webtoon'
       ? pages.length > 0 && currentPageIndex >= pages.length - 1
@@ -1960,10 +2152,18 @@ function OnlineComicSession({
       pagePositionsRef.current = [];
       restoreWebtoonPageRef.current = null;
       webtoonScrollTargetRef.current = null;
+      const key = chapterKey(chapters[nextIdx]!);
+      const cached = chapterBuffer.peek(key);
+      // 同一次提交中替换页面和章节，保留已下载的图片节点，不经过空白的中间帧。
+      if (cached) {
+        setLoadedPages({ key, pages: cached });
+        setPagesError(null);
+        setPagesLoading(false);
+      }
       setActiveChapterIdx(nextIdx);
       setReadingPage(0);
     },
-    [chapters.length, activeChapterIdx, setReadingPage]
+    [chapters, activeChapterIdx, setReadingPage, chapterBuffer, chapterKey]
   );
 
   const goToPage = useCallback(
@@ -2002,13 +2202,17 @@ function OnlineComicSession({
       }
       const nextPage = spreads[nextSpreadIdx]?.pageIndices[0];
       if (typeof nextPage === 'number') {
-        setReadingPage(nextPage);
+        const forward = !isWeb && delta === 1 && effectiveMode === 'single' && connection === 'normal';
+        setReadingPage(nextPage, forward ? Date.now() : 0, currentBytes);
       }
     },
     [
       effectiveMode,
       goToPage,
       currentPageIndex,
+      connection,
+      currentBytes,
+      isWeb,
       spreads,
       currentSpreadIndex,
       hasPrevChapter,
@@ -2068,6 +2272,7 @@ function OnlineComicSession({
       if (activePanel || pages.length === 0 || restoreWebtoonPageRef.current !== null) return;
       const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
       const offsetY = contentOffset.y;
+      const movement = offsetY - scrollOffsetRef.current;
       scrollOffsetRef.current = offsetY;
       webtoonContentHeightRef.current = contentSize.height;
       webtoonViewportHeightRef.current = layoutMeasurement.height;
@@ -2075,53 +2280,47 @@ function OnlineComicSession({
       const maxOffset = Math.max(0, contentSize.height - layoutH);
       const scrollTarget = webtoonScrollTargetRef.current;
       if (scrollTarget !== null) {
-        // A layout update can leave a queued event from the old position of the same page.
-        if (Math.abs(offsetY - Math.min(scrollTarget.offset, maxOffset)) < 2 ||
-            (scrollTarget.previousOffset !== undefined &&
-              Math.abs(offsetY - Math.min(scrollTarget.previousOffset, maxOffset)) < 2)) return;
+        // 跳到最后一张短图时实际滚动位置会被限制，屏内可能还露着上一页。
+        if (Math.abs(offsetY - Math.min(scrollTarget.offset, maxOffset)) < 2) {
+          updateVisibleStrip(offsetY, layoutH);
+          return;
+        }
+        if (scrollTarget.previousOffset !== undefined &&
+            Math.abs(offsetY - Math.min(scrollTarget.previousOffset, maxOffset)) < 2) return;
         webtoonScrollTargetRef.current = null;
       }
+      updateVisibleStrip(offsetY, layoutH, movement);
       if (offsetY > 0 && offsetY >= maxOffset - 2) {
         if (readingPageRef.current !== pages.length - 1) setReadingPage(pages.length - 1);
         return;
       }
-      const probeY = offsetY + layoutH * 0.35;
-      const positions = pagePositionsRef.current;
-      let detected = 0;
-      for (let i = 0; i < pages.length; i += 1) {
-        const y = positions[i];
-        if (typeof y === 'number' && y <= probeY) {
-          detected = i;
-        }
-      }
+      const probeY = offsetY - stripPaddingTop + layoutH * 0.35;
+      const detected = comicPageAtOffset(pagePositionsRef.current, pages.length, probeY);
       if (detected !== readingPageRef.current) {
         setReadingPage(detected);
       }
     },
-    [activePanel, pages.length, setReadingPage]
+    [activePanel, pages.length, setReadingPage, stripPaddingTop, updateVisibleStrip]
   );
 
   const handleWebtoonColumnLayout = useCallback((event: LayoutChangeEvent) => {
     const columnWidth = Math.round(event.nativeEvent.layout.width);
     if (columnWidth <= 0 || columnWidth === webtoonColumnWidthRef.current) return;
-    if (webtoonColumnWidthRef.current > 0 && readingPageRef.current > 0) {
-      restoreWebtoonPageRef.current = readingPageRef.current;
-    }
     webtoonColumnWidthRef.current = columnWidth;
     setWebtoonContainerWidth(columnWidth);
   }, []);
 
-  const handlePageMeasured = useCallback((pageIdx: number, ratio: number) => {
+  const handlePageMeasured = useCallback((pageIdx: number, width: number, height: number) => {
     // Update width/height hint for wide spread detection in paged/spread modes
     setLoadedPages((prev) => {
-      if (!prev || prev.chapterId !== activeChapter?.id) return prev;
+      if (!prev || prev.key !== activeKey) return prev;
       const existing = prev.pages[pageIdx];
-      if (!existing || (existing.width && existing.height)) return prev;
+      if (!existing || (existing.width === width && existing.height === height)) return prev;
       const next = [...prev.pages];
-      next[pageIdx] = { ...existing, width: Math.round(ratio * 1000), height: 1000 };
+      next[pageIdx] = { ...existing, width, height };
       return { ...prev, pages: next };
     });
-  }, [activeChapter?.id]);
+  }, [activeKey]);
 
   // Smooth Auto-Scroll loop for Webtoon mode
   useEffect(() => {
@@ -2236,7 +2435,6 @@ function OnlineComicSession({
   }, [activePanel]);
 
   const { isDark: appIsDark, palette: appPalette } = useAppTheme();
-  const isWeb = Platform.OS === 'web';
   const canvasGlass = theme.glass;
   const chromeDark = appIsDark || canvasGlass.isDark;
   const glass = chromeDark && !canvasGlass.isDark ? FROSTED_GLASS_THEMES.dark : canvasGlass;
@@ -2277,10 +2475,7 @@ function OnlineComicSession({
         WebkitBackdropFilter: 'blur(20px) saturate(160%)',
       } as object)
     : undefined;
-  const topSafePad = isWeb ? 0 : insets?.top ?? 0;
   const bottomSafePad = isWeb ? 0 : insets?.bottom ?? 0;
-  const webtoonEffectiveWidth =
-    prefs.webtoonMaxWidth > 0 ? Math.min(width, prefs.webtoonMaxWidth) : width;
 
   const progressRatio =
     pages.length > 1 ? Math.max(0, Math.min(1, currentPageIndex / (pages.length - 1))) : pages.length === 1 ? 1 : 0;
@@ -2487,7 +2682,7 @@ function OnlineComicSession({
                     ]}
                   >
                     <ActivityIndicator size="large" color={glass.accent} />
-                    <Text style={[styles.statusTitle, { color: glass.ink }]}>正在连接在线漫画目录…</Text>
+                    <Text style={[styles.statusTitle, { color: glass.ink }]}>{offlineParts ? '正在打开本机漫画…' : '正在连接在线漫画目录…'}</Text>
                   </View>
                 </View>
               ) : chaptersError ? (
@@ -2575,6 +2770,7 @@ function OnlineComicSession({
                   style={styles.canvasFlex}
                   onLayout={(ev) => {
                     webtoonViewportHeightRef.current = ev.nativeEvent.layout.height;
+                    updateVisibleStrip(scrollOffsetRef.current, webtoonViewportHeightRef.current);
                   }}
                   onContentSizeChange={(_w, h) => {
                     webtoonContentHeightRef.current = h;
@@ -2582,12 +2778,12 @@ function OnlineComicSession({
                   contentContainerStyle={[
                     styles.webtoonScrollContent,
                     {
-                      paddingTop: topSafePad + 64,
+                      paddingTop: stripPaddingTop,
                       paddingBottom: bottomSafePad + 132,
                     },
                   ]}
                   onScroll={handleWebtoonScroll}
-                  scrollEventThrottle={120}
+                  scrollEventThrottle={32}
                   showsVerticalScrollIndicator={false}
                 >
                   <View
@@ -2600,61 +2796,39 @@ function OnlineComicSession({
                       },
                     ]}
                   >
-                    {pages.map((page, idx) => (
-                      <View
-                        key={`${activeChapter?.id ?? 'ch'}-p-${idx}`}
-                        onLayout={(ev: LayoutChangeEvent) => {
-                          const y = ev.nativeEvent.layout.y;
-                          pagePositionsRef.current[idx] = y;
-                          const target = webtoonScrollTargetRef.current;
-                          if (
-                            restoreWebtoonPageRef.current === idx ||
-                            (target?.pageIndex === idx && Math.abs(target.offset - y) >= 2)
-                          ) {
-                            restoreWebtoonPageRef.current = null;
-                            scrollWebtoonToOffset(idx, y);
-                          }
-                        }}
-                        style={styles.webtoonPageWrap}
-                      >
-                        {(() => {
-                          const before = Platform.OS === 'web' ? WEB_STRIP_PAGES_BEFORE : NATIVE_STRIP_PAGES_BEFORE;
-                          const after = Platform.OS === 'web' ? WEB_STRIP_PAGES_AFTER : NATIVE_STRIP_PAGES_AFTER;
-                          const inWindow =
-                            idx >= currentPageIndex - before && idx <= currentPageIndex + after;
-                          if (!inWindow) {
-                            return (
-                              <View
-                                style={{
-                                  height: stripPageHeight(
-                                    webtoonContainerWidth || webtoonEffectiveWidth,
-                                    height,
-                                    stripPageRatio(page)
-                                  ),
-                                }}
-                              />
-                            );
-                          }
-                          return (
-                            <ComicStreamPageImage
-                              page={page}
-                              pageNumber={idx + 1}
-                              variant="webtoon"
-                              theme={theme}
-                              viewportHeight={height}
-                              containerWidth={webtoonContainerWidth || webtoonEffectiveWidth}
-                              current={idx === currentPageIndex}
-                              shouldDecrypt={
-                                idx >= currentPageIndex - 1 && idx <= currentPageIndex + 3
-                              }
-                              onImageMeasured={handlePageMeasured}
-                              onRetry={retryActivePages}
-                              onCanvasTap={handleCanvasTap}
-                            />
-                          );
-                        })()}
-                      </View>
-                    ))}
+                    {stripRows.map((row) => {
+                      if ('height' in row) return <View key={row.key} style={{ height: row.height }} />;
+                      const { slot, key } = row;
+                      const page = (slot.upcoming ? nextPages : pages)?.[slot.index];
+                      if (!page) return null;
+                      return (
+                        <View
+                          key={key}
+                          pointerEvents={slot.upcoming ? 'none' : 'auto'}
+                          accessibilityElementsHidden={slot.upcoming}
+                          importantForAccessibility={slot.upcoming ? 'no-hide-descendants' : 'auto'}
+                          aria-hidden={slot.upcoming || undefined}
+                          style={[styles.webtoonPageWrap, slot.upcoming && styles.bufferedImage]}
+                        >
+                          <ComicStreamPageImage
+                            slotKey={key}
+                            fileOnly={slot.fileOnly}
+                            onSettled={onSettled}
+                            onProgress={fileBuffer?.onProgress}
+                            page={page}
+                            pageNumber={slot.index + 1}
+                            variant="webtoon"
+                            theme={theme}
+                            viewportHeight={height}
+                            containerWidth={webtoonEffectiveWidth}
+                            current={slot.visible}
+                            onImageMeasured={slot.upcoming ? undefined : handlePageMeasured}
+                            onRetry={retryActivePages}
+                            onCanvasTap={handleCanvasTap}
+                          />
+                        </View>
+                      );
+                    })}
                     {renderChapterEndBar()}
                   </View>
                 </ScrollView>
@@ -2694,27 +2868,35 @@ function OnlineComicSession({
                     style={styles.pagedImagesRow}
                     onLayout={(event) => setPagedAreaHeight(Math.round(event.nativeEvent.layout.height))}
                   >
-                    {currentSpread?.displayOrderIndices.map((pageIdx) => {
-                      const page = pages[pageIdx];
+                    {slots.map((slot) => {
+                      const page = (slot.upcoming ? nextPages : pages)?.[slot.index];
                       if (!page) return null;
                       return (
                         <View
-                          key={`${activeChapter?.id ?? 'ch'}-sp-${pageIdx}`}
-                          pointerEvents="box-none"
+                          key={slot.key}
+                          pointerEvents={slot.visible ? 'box-none' : 'none'}
+                          accessibilityElementsHidden={!slot.visible}
+                          importantForAccessibility={slot.visible ? 'auto' : 'no-hide-descendants'}
+                          aria-hidden={!slot.visible || undefined}
                           style={[
                             styles.pagedSpreadCell,
-                            currentSpread.displayOrderIndices.length > 1 && styles.pagedSpreadHalf,
+                            (currentSpread?.displayOrderIndices.length ?? 0) > 1 && styles.pagedSpreadHalf,
+                            !slot.visible && styles.bufferedImage,
                           ]}
                         >
                           <ComicStreamPageImage
+                            slotKey={slot.key}
+                            fileOnly={slot.fileOnly}
+                            onSettled={onSettled}
+                            onProgress={fileBuffer?.onProgress}
                             page={page}
-                            pageNumber={pageIdx + 1}
+                            pageNumber={slot.index + 1}
                             variant="paged"
                             theme={theme}
                             viewportHeight={pagedAreaHeight || Math.max(1, height - 180)}
                             containerWidth={width}
-                            current
-                            onImageMeasured={handlePageMeasured}
+                            current={slot.visible}
+                            onImageMeasured={slot.upcoming ? undefined : handlePageMeasured}
                             onRetry={retryActivePages}
                           />
                         </View>
@@ -2833,9 +3015,9 @@ function OnlineComicSession({
                             </Text>
                           ) : null}
                         </View>
-                        {mangaDexCredit ? (
+                        {mangaDexCredit || offlineParts ? (
                           <Text style={[styles.topCredit, { color: glass.muted }]} numberOfLines={1}>
-                            {mangaDexCredit}
+                            {offlineParts ? '离线阅读' + (mangaDexCredit ? ' · ' + mangaDexCredit : '') : mangaDexCredit}
                           </Text>
                         ) : null}
                       </View>
@@ -2875,6 +3057,12 @@ function OnlineComicSession({
                         />
                         <FrostedGrainOverlay />
 
+                        {canDownload && previewProtocol && book && source && activeChapter ? (
+                          <ComicDownloadButton
+                            target={{ book, source, protocol: previewProtocol }} chapter={activeChapter}
+                            index={activeChapterIdx} color={glass.accentBright} notify={flashToast}
+                          />
+                        ) : null}
                         {supportsQualityToggle ? (
                           <Animated.View style={{ transform: [{ scale: qualityBounceAnim }], zIndex: 1 }}>
                             <Pressable
@@ -3492,6 +3680,7 @@ const styles = StyleSheet.create({
 
   // Webtoon Vertical Strip
   webtoonScrollContent: {
+    ...(Platform.OS === 'web' ? { overflowAnchor: 'none' } : {}),
     alignItems: 'center',
     flexGrow: 1,
   },
@@ -3530,6 +3719,7 @@ const styles = StyleSheet.create({
     gap: 6,
     zIndex: 8,
   },
+  bufferedImage: { position: 'absolute', top: 0, left: 0, width: '100%', opacity: 0 },
   pagedSpreadCell: {
     flex: 1,
     alignItems: 'center',

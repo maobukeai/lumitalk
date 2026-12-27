@@ -17,6 +17,8 @@ import {
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import Svg, { Path } from 'react-native-svg';
 import { BookIcon, KeyboardIcon, LockIcon, PhoneOffIcon, ShuffleIcon, SparkIcon } from './Icons';
+import { LinearGradient } from 'expo-linear-gradient';
+import { presets, tint } from '../theme/presets';
 import { VoiceOrb } from './VoiceOrb';
 import { useReduceMotion, useResponsiveLayout } from './ScreenShell';
 import { useAppTheme } from './useAppTheme';
@@ -101,9 +103,9 @@ export function ScopeSegmentedBar({
                 s.scopeThumb,
                 {
                   width: slotWidth,
-                  backgroundColor: isDark ? 'rgba(62, 207, 158, 0.16)' : '#FFFFFF',
+                  backgroundColor: isDark ? palette.pineSoft : palette.surface,
                   borderWidth: 1,
-                  borderColor: isDark ? 'rgba(62, 207, 158, 0.28)' : palette.specularRim,
+                  borderColor: isDark ? palette.pineBorder : palette.specularRim,
                   transform: [{ translateX: thumbX }],
                 },
               ]}
@@ -125,7 +127,7 @@ export function ScopeSegmentedBar({
                   slotWidth > 0 && slotWidth < 80 && { paddingHorizontal: 2 },
                   selected &&
                     slotWidth <= 0 && {
-                      backgroundColor: isDark ? 'rgba(62, 207, 158, 0.16)' : '#FFFFFF',
+                      backgroundColor: isDark ? palette.pineSoft : palette.surface,
                     },
                   pressed && !disabled && { opacity: 0.76 },
                 ]}
@@ -232,9 +234,12 @@ export function CallDock(p: DockProps) {
     p.privateSection ? '本节仅限本机，尚未授权在线使用' :
     p.retry ? '准备好后，点下方重新拨打' :
     p.connected ? '直接开口就好，想插话时随时说' : '首次连接需要配置语音 AI（支持 Google / OpenAI）';
+  const corners = presets[palette.preset].corners;
+  const useGradient = !p.busy && !isDark && palette.preset !== 'classic';
   const dialBg = p.busy ? (isDark ? '#D65244' : '#BD4233') : palette.pine;
   const dialFg = p.busy ? '#FFFFFF' : isDark ? '#0B1311' : '#FFFFFF';
   const toolGlassStyle: object = {
+    borderRadius: Math.min(22, corners.button),
     backgroundColor: palette.surfaceTranslucent,
     borderColor: palette.specularRim,
     ...(Platform.OS === 'web'
@@ -249,6 +254,7 @@ export function CallDock(p: DockProps) {
   };
   const dialGlassStyle: object = {
     backgroundColor: dialBg,
+    borderRadius: corners.button,
     borderWidth: 1,
     borderColor: p.busy
       ? 'rgba(255, 255, 255, 0.22)'
@@ -259,7 +265,9 @@ export function CallDock(p: DockProps) {
       ? {
           boxShadow: p.busy
             ? '0 10px 24px rgba(189, 66, 51, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.24)'
-            : isDark
+            : palette.preset !== 'classic'
+              ? `0 8px 22px ${tint(dialBg, isDark ? 0.19 : 0.25)}, inset 0 1px 0 rgba(255, 255, 255, 0.25)`
+              : isDark
               ? '0 12px 30px rgba(62, 207, 158, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.36)'
               : '0 10px 24px rgba(18, 99, 79, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
         }
@@ -295,13 +303,18 @@ export function CallDock(p: DockProps) {
           onPress={p.busy ? p.onCancel : p.onDial}
           style={({ pressed }) => [s.dial, compactDock && s.dialCompact, dialGlassStyle, pressed && pressedStyle]}
         >
-          {tight ? null : p.busy ? (
+          {useGradient && (
+            <LinearGradient pointerEvents="none" start={{ x: 0, y: 0.2 }} end={{ x: 1, y: 0.85 }}
+              colors={[palette.primarySolid, presets[palette.preset].deep]}
+              style={[StyleSheet.absoluteFill, { borderRadius: corners.button }]} />
+          )}
+          {!tight && <View pointerEvents="none">{p.busy ? (
             <PhoneOffIcon size={19} color={dialFg} />
           ) : p.privateSection ? (
             <LockIcon size={18} color={dialFg} />
           ) : (
             <PhoneGlyph size={21} color={dialFg} />
-          )}
+          )}</View>}
           <Text
             numberOfLines={1}
             adjustsFontSizeToFit
@@ -663,7 +676,7 @@ export function CallHome(p: Props) {
     [applyLiveSwipeMove, settleSwipeGesture]
   );
 
-  const warmGlow = isDark ? 'rgba(255, 166, 94, 0.45)' : 'rgba(224, 114, 56, 0.36)';
+  const warmGlow = tint(palette.warm, isDark ? 0.45 : 0.36);
   const controls = <CallDock {...p} />;
   const practice = (
     <View
@@ -774,7 +787,7 @@ export function CallHome(p: Props) {
                 s.customTag,
                 {
                   backgroundColor: palette.pineSoft,
-                  borderColor: isDark ? 'rgba(62, 207, 158, 0.26)' : 'rgba(17, 105, 84, 0.18)',
+                  borderColor: palette.pineBorder,
                 },
               ]}
             >
@@ -822,7 +835,7 @@ export function CallHome(p: Props) {
                 s.aiSceneBtn,
                 {
                   backgroundColor: palette.pineSoft,
-                  borderColor: isDark ? 'rgba(62, 207, 158, 0.24)' : 'rgba(17, 105, 84, 0.14)',
+                  borderColor: palette.pineBorder,
                 },
                 (p.busy || p.generatingScenarios) && { opacity: 0.55 },
                 pressed && s.pressed,

@@ -972,7 +972,7 @@ export default function CoachSessionScreen(): React.JSX.Element {
 
 function createStyles(palette: AppSurfacePalette, isDark: boolean) {
   const warmAccentText = isDark ? palette.warm : palette.warmDeep;
-  const primarySolid = isDark ? '#18755A' : palette.pine;
+  const primarySolid = palette.primarySolid;
   const dangerText = isDark ? '#FF9A85' : '#A8351C';
   const glassShadow = Platform.OS === 'web'
     ? ({

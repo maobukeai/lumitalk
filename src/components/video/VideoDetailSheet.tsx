@@ -40,6 +40,10 @@ import {
 import { resolveTouchHitSlop } from '../../theme/tokens';
 import { isMediaFavorite, toggleMediaFavorite } from '../../infrastructure/video/dramaFavorites';
 import { VideoPlayer, type VideoPlayerDisplayControls } from './VideoPlayer';
+import { EpisodeDownloads } from '../downloads/DownloadPicker';
+import { useLocalMedia } from '../downloads/useDownloads';
+import { mediaDownloads } from '../../infrastructure/offline/queue';
+import { partKey, type SavedMedia } from '../../infrastructure/offline/model';
 import { VideoLoadingOverlay } from './VideoLoadingOverlay';
 import {
   isHuangguoPlaybackPlaceholder,
@@ -55,6 +59,8 @@ import {
   computeLongPressBoostRate,
   resolveRotatedCanvasDimensions,
   resolveVideoLayoutMode,
+  sanitizeSelectablePlaybackRate,
+  VIDEO_PLAYBACK_RATES,
 } from './videoPlaybackTuning';
 import { resolvePlaybackEpisode, schedulePlaybackWarmup, warmEpisode } from './videoPlaybackWarmup';
 import { VideoPlaybackOptions } from './VideoPlaybackOptions';
@@ -79,7 +85,7 @@ import {
 
 type SleepTimerOption = 'off' | 'end_of_episode' | '30m' | '60m';
 
-const MOBILE_SPEED_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+const MOBILE_SPEED_RATES = VIDEO_PLAYBACK_RATES;
 
 export interface VideoSeriesPrefsPatch {
   skipIntroSec?: number;
@@ -107,6 +113,7 @@ export interface VideoWatchProgressPayload {
 export interface VideoDetailSheetProps {
   visible: boolean;
   video: VideoItemLike | null;
+  offlineParts?: SavedMedia[];
   sourceName?: string;
   sourceId: string;
   enforceHd?: boolean;
@@ -206,6 +213,7 @@ function VideoFavoriteHeartIcon({
 
 function ViewingSession({
   video,
+  offlineParts,
   sourceName,
   sourceId,
   enforceHd,
@@ -287,10 +295,9 @@ function ViewingSession({
   const [selectedLineId, setSelectedLineId] = useState(initial.lineId);
   const [selectedEpisodeId, setSelectedEpisodeId] = useState(initial.episodeId);
   const [resumePositionSec, setResumePositionSec] = useState(initial.position);
-  const [playbackRate, setPlaybackRate] = useState(() => {
-    const rate = watchRecord?.playbackRate ?? 1;
-    return rate >= 0.5 && rate <= 2 ? rate : 1;
-  });
+  const [playbackRate, setPlaybackRate] = useState(() =>
+    sanitizeSelectablePlaybackRate(watchRecord?.playbackRate)
+  );
   const [boostPlaybackRate, setBoostPlaybackRate] = useState<number | null>(null);
   const boostPlaybackRateRef = useRef<number | null>(null);
   boostPlaybackRateRef.current = boostPlaybackRate;
@@ -420,8 +427,16 @@ function ViewingSession({
   const episodes = activeLine?.episodes ?? [];
   const activeEpisodeIndex = episodes.findIndex((ep) => ep.id === selectedEpisodeId);
   const activeEpisode = episodes[activeEpisodeIndex];
+  // 仅在打开或切集时选取本地文件，当前集下载完成不会打断正在播放的网络视频。
+  const localEpisode = useMemo(() => {
+    if (!activeEpisode || !activeLine || isLive) return undefined;
+    if (offlineParts) return offlineParts.find(p => p.lineId === activeLine.id && p.partId === activeEpisode.id);
+    return mediaDownloads.snapshot().rows.get(partKey({
+      kind: 'video', sourceId, workId: video.id, lineId: activeLine.id, partId: activeEpisode.id,
+    }))?.saved;
+  }, [activeEpisode, activeLine, isLive, sourceId, video.id, offlineParts]);
   const needsDynamicResolve = Boolean(
-    activeEpisode && isHuangguoPlaybackPlaceholder(activeEpisode.url)
+    !offlineParts && !localEpisode && activeEpisode && isHuangguoPlaybackPlaceholder(activeEpisode.url)
   );
   const [resolvedPlayState, setResolvedPlayState] = useState<{ key: string; url: string | null; error: string | null }>({
     key: '',
@@ -457,21 +472,23 @@ function ViewingSession({
       });
     return () => controller.abort();
   }, [activeEpisode, needsDynamicResolve, resolveAttempt]);
-  const effectiveMediaUrl = needsDynamicResolve
+  const localMedia = useLocalMedia(localEpisode, resolveAttempt);
+  const effectiveMediaUrl = localEpisode ? localMedia?.url : needsDynamicResolve
     ? (syncCachedUrl ?? (resolvedPlayState.key === activeEpisode?.url ? resolvedPlayState.url : null))
     : (activeEpisode?.url ?? null);
-  const resolveError = needsDynamicResolve && !syncCachedUrl && resolvedPlayState.key === activeEpisode?.url
-    ? resolvedPlayState.error
-    : null;
+  const resolveError = localEpisode ? localMedia?.error :
+    offlineParts ? '本集尚未下载。' :
+      needsDynamicResolve && !syncCachedUrl && resolvedPlayState.key === activeEpisode?.url
+        ? resolvedPlayState.error : null;
 
   const canPrefetch = Boolean(displayControls?.canPrefetch);
   const currentVideoViaProxy = Boolean(displayControls?.viaProxy);
   useEffect(() => {
-    if (!effectiveMediaUrl || isLive || !canPrefetch || activeEpisodeIndex < 0) return;
+    if (!effectiveMediaUrl || localEpisode || isLive || !canPrefetch || activeEpisodeIndex < 0) return;
     return schedulePlaybackWarmup({
       episodes, currentIndex: activeEpisodeIndex, isWeb: Platform.OS === 'web', forceProxy: currentVideoViaProxy,
     });
-  }, [effectiveMediaUrl, isLive, activeEpisodeIndex, episodes, canPrefetch, currentVideoViaProxy]);
+  }, [effectiveMediaUrl, localEpisode, isLive, activeEpisodeIndex, episodes, canPrefetch, currentVideoViaProxy]);
   const playbackKey = JSON.stringify([selectedLineId, selectedEpisodeId]);
   playbackKeyRef.current = playbackKey;
   const hasEpisodes = !isLive && episodes.length > 1;
@@ -489,7 +506,7 @@ function ViewingSession({
       setBoostPlaybackRate(null);
       const ep = episodes[nextIndex];
       if (!ep || nextIndex === activeEpisodeIndex) return;
-      warmEpisode(ep.url, Platform.OS === 'web');
+      if (ep.url) warmEpisode(ep.url, Platform.OS === 'web');
       setSelectedEpisodeId(ep.id);
       setResumePositionSec(0);
       timeSnapshotRef.current = { currentSec: 0, durationSec: 0 };
@@ -514,9 +531,9 @@ function ViewingSession({
       if (!matchedEp) return;
       const isSameEpisode =
         matchIndex >= 0 ||
-        (targetLine.episodes.length === episodes.length && targetIndex === activeEpisodeIndex);
+        (Boolean(matchedEp.url) && targetLine.episodes.length === episodes.length && targetIndex === activeEpisodeIndex);
       const position = isSameEpisode && !video.isLive ? timeSnapshotRef.current.currentSec : 0;
-      if (!video.isLive) warmEpisode(matchedEp.url, Platform.OS === 'web');
+      if (!video.isLive && matchedEp.url) warmEpisode(matchedEp.url, Platform.OS === 'web');
       setSelectedLineId(targetLine.id);
       setSelectedEpisodeId(matchedEp.id);
       setResumePositionSec(Math.floor(position));
@@ -574,7 +591,7 @@ function ViewingSession({
   );
 
   const effectivePlaybackRate = boostPlaybackRate ?? playbackRate;
-  const nextEpisodeRawUrl = hasNextEpisode ? (episodes[activeEpisodeIndex + 1]?.url ?? '') : '';
+  const nextEpisodeRawUrl = hasNextEpisode && !localEpisode ? (episodes[activeEpisodeIndex + 1]?.url ?? '') : '';
   const nextEpisodeUrl = nextEpisodeRawUrl
     ? isHuangguoPlaybackPlaceholder(nextEpisodeRawUrl)
       ? peekResolvedHuangguoPlaybackUrl(nextEpisodeRawUrl)
@@ -646,7 +663,7 @@ function ViewingSession({
         lineId: activeLine.id,
         episodeId: activeEpisode.id,
         episodeTitle: activeEpisode.title,
-        episodeIndex: Math.max(0, activeEpisodeIndex),
+        episodeIndex: localEpisode?.index ?? Math.max(0, activeEpisodeIndex),
         positionSec: Math.max(0, Math.floor(currentSec)),
         durationSec: Math.max(0, Math.floor(durationSec)),
         rating: video.rating,
@@ -657,6 +674,7 @@ function ViewingSession({
     },
     [
       video,
+      localEpisode,
       activeLine,
       activeEpisode,
       activeEpisodeIndex,
@@ -814,6 +832,11 @@ function ViewingSession({
   }, [insets, rotateCanvas]);
 
   const episodeTitle = activeEpisode?.title.replace(/^第?(\d{4})(\d{2})(\d{2})期/, '$1.$2.$3');
+  const downloadBar = activeLine && activeEpisode ? (
+    <EpisodeDownloads key={activeLine.id} target={{ video, line: activeLine, sourceId, sourceName }}
+      current={activeEpisodeIndex} dark={glassTheme === 'dark'} local={Boolean(localEpisode)}
+      offlineOnly={Boolean(offlineParts)} />
+  ) : null;
   const caption = hasEpisodes && episodeTitle ? `${video.title} · ${episodeTitle}` : video.title;
   const remarksLabel = formatVideoRemarks(video.remarks);
   const factsText = Array.from(
@@ -837,7 +860,12 @@ function ViewingSession({
     }
     if (pane === 'lines') {
       return (
-        <View style={styles.popLinesList}>
+        <ScrollView
+          style={styles.popLinesScroll}
+          contentContainerStyle={styles.popLinesList}
+          showsVerticalScrollIndicator={false}
+          nestedScrollEnabled
+        >
           {availableLines.map((line) => {
             const active = activeLine?.id === line.id;
             return (
@@ -865,7 +893,7 @@ function ViewingSession({
               </Pressable>
             );
           })}
-        </View>
+        </ScrollView>
       );
     }
     if (pane === 'settings') {
@@ -909,6 +937,7 @@ function ViewingSession({
         <View style={styles.sheetRateGrid}>
           {MOBILE_SPEED_RATES.map((rate) => {
             const active = Math.abs(rate - playbackRate) < 0.01;
+            const isTurbo = rate >= 2.99;
             return (
               <Pressable
                 key={rate}
@@ -936,7 +965,7 @@ function ViewingSession({
                 >
                   {formatPlaybackRateLabel(rate)}
                 </Text>
-                {rate === 1 || rate === 2 ? (
+                {rate === 1 || isTurbo ? (
                   <Text style={[styles.sheetRateSub, { color: glass.muted }]}>
                     {rate === 1 ? '正常' : '极速'}
                   </Text>
@@ -1318,6 +1347,7 @@ function ViewingSession({
                           <>
                             <FrostedBlurTarget
                               targetRef={stageBlurTargetRef}
+                              disabled={Platform.OS === 'android' && rotateCanvas}
                               style={StyleSheet.absoluteFill}
                             >
                               <VideoPlayer
@@ -1367,7 +1397,9 @@ function ViewingSession({
                                 hasAlternateLines={availableLines.length > 1}
                               />
                             </FrostedBlurTarget>
-                            <FrostedBlurTargetContext.Provider value={stageBlurTargetRef}>
+                            <FrostedBlurTargetContext.Provider
+                              value={Platform.OS === 'android' && rotateCanvas ? null : stageBlurTargetRef}
+                            >
                               <VideoPlayerOverlay
                                 key={'overlay-' + playbackKey}
                                 controls={displayControls}
@@ -1465,8 +1497,8 @@ function ViewingSession({
                               <VideoLoadingOverlay
                                 visible
                                 variant="initial"
-                                title="正在解析片源"
-                                subtitle="准备高清剧集"
+                                title={localEpisode ? '正在打开离线视频' : '正在解析片源'}
+                                subtitle={localEpisode ? '读取本机文件' : '准备高清剧集'}
                               />
                             </View>
                           )
@@ -1604,6 +1636,7 @@ function ViewingSession({
                             </View>
                           </View>
 
+                          {downloadBar}
                           {suggestions ? (
                             <View style={styles.belowTheater}>{suggestions}</View>
                           ) : null}
@@ -1754,6 +1787,7 @@ function ViewingSession({
                             ) : null}
                           </View>
 
+                          {downloadBar}
                           {/* Card 2: Single-Row Horizontally Swipeable Quick Episode Strip + 全部 N 集 > */}
                           <VideoMobileEpisodeStrip
                             video={video}
@@ -2126,6 +2160,7 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   actionBtnText: { fontSize: 12, fontWeight: '600' },
+  popLinesScroll: { flexGrow: 0, flexShrink: 1, minHeight: 0 },
   popLinesList: { gap: 3 },
   popLineRow: {
     paddingHorizontal: 10,
@@ -2190,11 +2225,11 @@ const styles = StyleSheet.create({
   },
   sheetBodyScroll: { flexGrow: 0, zIndex: 1 },
   sheetBodyContent: { paddingBottom: 6 },
-  sheetRateGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  sheetRateGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   sheetRateCell: {
-    width: '31.2%',
-    height: 46,
-    borderRadius: 14,
+    width: '23.2%',
+    height: 42,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },

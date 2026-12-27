@@ -131,20 +131,25 @@ describe('短剧选集', () => {
   it('番茄播放和预取同时请求分集时，取消预取只影响该请求', async () => {
     const episode = buildFanqieSeriesPlaceholder('555555', 1);
     const controller = new AbortController();
+    let releaseList!: (response: Response) => void;
+    let sharedAborted = false;
     vi.stubGlobal('fetch', vi.fn()
       .mockImplementationOnce((_url: string, init: RequestInit) =>
-        new Promise<Response>((_, reject) => {
-          init.signal?.addEventListener('abort', () => reject(new DOMException('取消', 'AbortError')));
+        new Promise<Response>((resolve, reject) => {
+          releaseList = resolve;
+          init.signal?.addEventListener('abort', () => {
+            sharedAborted = true;
+            reject(new DOMException('取消', 'AbortError'));
+          });
         }))
-      .mockResolvedValueOnce(Response.json({ data: { item_data_list: [{ item_id: '111111' }] } }))
       .mockResolvedValueOnce(Response.json({ video_url: '/src/111111.mp4' })));
     const prefetch = resolveFanqiePlaybackUrl(episode, { signal: controller.signal });
     const playback = resolveFanqiePlaybackUrl(episode);
     controller.abort();
-    await Promise.all([
-      expect(prefetch).rejects.toMatchObject({ name: 'AbortError' }),
-      expect(playback).resolves.toContain('/src/111111.mp4'),
-    ]);
+    await expect(prefetch).rejects.toMatchObject({ name: 'AbortError' });
+    expect(sharedAborted).toBe(false);
+    releaseList(Response.json({ data: { item_data_list: [{ item_id: '111111' }] } }));
+    await expect(playback).resolves.toContain('/src/111111.mp4');
   });
 
   it('分集请求失败后释放共享任务，允许立即重试', async () => {

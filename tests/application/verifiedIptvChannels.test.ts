@@ -7,7 +7,7 @@ import {
   IPTV_UNIFIED_SECTIONS,
   parseM3uPlaylist,
 } from '../../src/infrastructure/video/m3uPlaylistClient';
-import { getVerifiedIptvChannels } from '../../src/infrastructure/video/verifiedIptvChannels';
+import { getVerifiedIptvChannels, JIMOHUAXUE_CN_ALL_URL } from '../../src/infrastructure/video/verifiedIptvChannels';
 import { loadVideoFirstPage } from '../../src/application/videoCatalogLoad';
 import { clearVideoCatalogSnapshots, loadVideoCatalogSnapshot, type VideoCatalogSnapshot } from '../../src/infrastructure/video/videoCatalogCache';
 
@@ -147,6 +147,44 @@ describe('verified curated IPTV quality', () => {
     expect(custom.total).toBe(2);
     expect(custom.unavailableSections).toBeUndefined();
     expect(custom.items[0]).toMatchObject({ title: 'Same ID (4K)', remarks: '直播 · 4K' });
+  });
+
+  it('allows dynamic aggregated live catalogs to pass new HTTPS channels and merge backup lines', () => {
+    const dynamicUrl = new URL(JIMOHUAXUE_CN_ALL_URL);
+    const playlist = [
+      '#EXTM3U',
+      '#EXTINF:-1 tvg-id="CCTV1.cn" group-title="央视频道",CCTV-1 综合 [1080p]',
+      'https://shangyan-livod-cdn.cmsrict.com/gitv_live/G_CCTV-1-HQ/G_CCTV-1-HQ.m3u8',
+      '#EXTINF:-1 tvg-id="CCTV1.cn" group-title="央视频道",CCTV-1 [720p]',
+      'https://backup.example.com/cctv1/index.m3u8',
+      '#EXTINF:-1 tvg-id="CCTV14.cn" group-title="央视频道",CCTV-4 [1080p]',
+      'https://live.example.com/cctv4/index.m3u8',
+      '#EXTINF:-1 tvg-id="CCTV14.cn" group-title="央视频道",CCTV-14 少儿 [1080p]',
+      'https://live.example.com/cctv14/index.m3u8',
+      '#EXTINF:-1 tvg-id="NewSat.cn" group-title="卫视频道",新上线卫视 [1080p]',
+      'https://live.example.com/new_sat/index.m3u8',
+      '#EXTINF:-1 tvg-id="BSTV.hk" group-title="港澳台",BSTV (India) [720p]',
+      'https://live.example.com/bstv-india/index.m3u8',
+      '#EXTINF:-1 tvg-id="GoodTV.tw" group-title="港澳台",Good TV (Taiwan) [720p]',
+      'https://live.example.com/goodtv-tw/index.m3u8',
+      '#EXTINF:-1 tvg-id="HttpOnly.cn" group-title="卫视频道",明文HTTP台 [1080p]',
+      'http://insecure.example.com/live.m3u8',
+    ].join('\n');
+
+    const catalog = parseM3uPlaylist(playlist, dynamicUrl);
+    expect(catalog.total).toBe(5);
+    expect(catalog.categories?.map((c) => c.label)).toEqual(['央视频道', '卫视频道', '港澳台']);
+    expect(catalog.items.map((item) => item.title)).toEqual([
+      'CCTV-1 综合',
+      'CCTV-4',
+      'CCTV-14 少儿',
+      '新上线卫视',
+      'Good TV (Taiwan)',
+    ]);
+    expect(catalog.items[0]?.lines.map((line) => line.label)).toEqual(['线路 1 · 1080p', '线路 2 · 720p']);
+    expect(catalog.items[0]?.remarks).toBe('直播 · 1080p');
+    expect(catalog.items[2]?.lines[0]?.episodes[0]?.url).toBe('https://live.example.com/cctv14/index.m3u8');
+    expect(catalog.items[3]?.remarks).toBe('直播 · 1080p');
   });
 
   it('keeps each curated public IPTV preset tied to enough measured HD channels', () => {

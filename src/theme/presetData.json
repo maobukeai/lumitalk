@@ -1,0 +1,164 @@
+{
+  "iris": {
+    "corners": {
+      "card": 23,
+      "button": 23,
+      "navigation": 25
+    },
+    "name": "鸢尾星光",
+    "iconName": "星光翻页",
+    "canvas": "#F8F7FF",
+    "ink": "#272143",
+    "muted": "#66617C",
+    "primary": "#6843CB",
+    "deep": "#5032A5",
+    "soft": "#EDE8FF",
+    "warm": "#F88D46",
+    "warmText": "#A04412",
+    "warmSoft": "#FFF0E4",
+    "light": "#8885FF",
+    "ribbon": "#B7C8FF",
+    "night": {
+      "canvas": "#110F20",
+      "surface": "#1E1B32",
+      "raised": "#2A2542",
+      "primary": "#C4ACFF",
+      "warm": "#FFB779"
+    }
+  },
+  "classic": {
+    "corners": {
+      "card": 22,
+      "button": 32,
+      "navigation": 999
+    },
+    "name": "青松暖纸",
+    "iconName": "书页朝阳",
+    "canvas": "#FAF8F4",
+    "ink": "#1B211E",
+    "muted": "#5C6661",
+    "primary": "#195E47",
+    "deep": "#144B38",
+    "soft": "#E8F4EF",
+    "warm": "#EE7842",
+    "warmText": "#AC491D",
+    "warmSoft": "#FFF2E6",
+    "light": "#49B498",
+    "ribbon": "#AEDFCB",
+    "night": {
+      "canvas": "#0A0B0E",
+      "surface": "#14171F",
+      "raised": "#1B202B",
+      "primary": "#4CE0A8",
+      "warm": "#FF8A4C"
+    }
+  },
+  "mint": {
+    "corners": {
+      "card": 28,
+      "button": 32,
+      "navigation": 999
+    },
+    "name": "薄荷晨光",
+    "iconName": "薄荷新叶",
+    "canvas": "#F2FAF8",
+    "ink": "#122F33",
+    "muted": "#49696A",
+    "primary": "#00786F",
+    "deep": "#005F59",
+    "soft": "#D8F4EE",
+    "warm": "#F3A037",
+    "warmText": "#904A06",
+    "warmSoft": "#FFF3D8",
+    "light": "#2EC9AB",
+    "ribbon": "#96EAD7",
+    "night": {
+      "canvas": "#081719",
+      "surface": "#10272A",
+      "raised": "#1B3739",
+      "primary": "#69E2CA",
+      "warm": "#FFC86B"
+    }
+  },
+  "sky": {
+    "corners": {
+      "card": 17,
+      "button": 18,
+      "navigation": 20
+    },
+    "name": "晴空海岸",
+    "iconName": "晴空书页",
+    "canvas": "#F4F8FF",
+    "ink": "#192C4D",
+    "muted": "#526583",
+    "primary": "#285AC4",
+    "deep": "#1D449B",
+    "soft": "#E2EDFF",
+    "warm": "#F6953B",
+    "warmText": "#9D480A",
+    "warmSoft": "#FFF2E0",
+    "light": "#3E9DF7",
+    "ribbon": "#94DCFF",
+    "night": {
+      "canvas": "#0A1326",
+      "surface": "#162440",
+      "raised": "#203252",
+      "primary": "#93C6FF",
+      "warm": "#FFB764"
+    }
+  },
+  "coral": {
+    "corners": {
+      "card": 27,
+      "button": 32,
+      "navigation": 999
+    },
+    "name": "珊瑚晚霞",
+    "iconName": "晚霞流光",
+    "canvas": "#FFF6F4",
+    "ink": "#421F2C",
+    "muted": "#795866",
+    "primary": "#BA3659",
+    "deep": "#95294D",
+    "soft": "#FFE4E9",
+    "warm": "#EF7540",
+    "warmText": "#9D401A",
+    "warmSoft": "#FFECE2",
+    "light": "#FF796F",
+    "ribbon": "#FFB194",
+    "night": {
+      "canvas": "#1E101A",
+      "surface": "#311D29",
+      "raised": "#432837",
+      "primary": "#FF9EB4",
+      "warm": "#FFB17C"
+    }
+  },
+  "twilight": {
+    "corners": {
+      "card": 18,
+      "button": 17,
+      "navigation": 21
+    },
+    "name": "月白星夜",
+    "iconName": "星夜之书",
+    "canvas": "#F3F5FC",
+    "ink": "#1C2349",
+    "muted": "#535D80",
+    "primary": "#41479F",
+    "deep": "#2A316E",
+    "soft": "#E3E5FD",
+    "warm": "#D69826",
+    "warmText": "#80520D",
+    "warmSoft": "#FFF3D2",
+    "light": "#7674DD",
+    "ribbon": "#A4B4FF",
+    "night": {
+      "canvas": "#090D21",
+      "surface": "#171C39",
+      "raised": "#23294B",
+      "primary": "#B0BDFF",
+      "warm": "#FFDD8D"
+    }
+  }
+}

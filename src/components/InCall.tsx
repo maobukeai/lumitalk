@@ -157,7 +157,7 @@ export function InCallControls(p: Actions) {
   const compact = route !== 'system' && width < 372;
   const Mic = p.muted ? MicOffIcon : MicIcon;
   const idleIconColor = palette.pine;
-  const activeBg = isDark ? '#18755A' : palette.pine;
+  const activeBg = palette.primarySolid;
   const dangerBg = isDark ? '#C94436' : '#D94B3C';
   const dangerText = isDark ? '#FF9A8B' : '#A63529';
   const circleShadow = Platform.OS === 'web'

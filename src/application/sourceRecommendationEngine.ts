@@ -54,6 +54,8 @@ export const SMART_VIDEO_CANDIDATE_IDS = [
   'changzhang-vod',
   'hhzy-vod',
   'huya-vod',
+  'jimohuaxue-cn-all',
+  'best-fan-iptv',
   'iptv-cn-public',
   'vbskycn-iptv4',
 ] as const;
@@ -85,7 +87,7 @@ const CHANNEL_CANDIDATE_IDS: Record<SmartRecommendChannel, readonly string[]> = 
 };
 
 const DEFAULT_FALLBACK_IDS: Record<SmartRecommendChannel, readonly string[]> = {
-  video: ['360zy-vod', 'diyizy-vod', 'iptv-cn-public'],
+  video: ['360zy-vod', 'diyizy-vod', 'jimohuaxue-cn-all'],
   drama: ['hongguo-official-drama', '360zy-drama', 'fanqie-official-manju'],
   comic: ['zaimanhua-guoman', 'bzmanga-guoman', 'kanman-guoman'],
 };

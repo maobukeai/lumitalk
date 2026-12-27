@@ -14,7 +14,12 @@ import {
   type MacCmsCategory,
   type MacCmsVideo,
 } from './macCmsClient';
-import { getVerifiedIptvChannels, IPTV_UNIFIED_CATALOG_URL, IPTV_UNIFIED_SECTIONS } from './verifiedIptvChannels';
+import {
+  getVerifiedIptvChannels,
+  IPTV_UNIFIED_CATALOG_URL,
+  IPTV_UNIFIED_SECTIONS,
+  isDynamicVerifiedIptvCatalog,
+} from './verifiedIptvChannels';
 import { yieldForInput } from '../yieldForInput';
 import { SharedRequestPool } from './sharedRequestPool';
 import { createCatalogPreview } from './catalogPreview';
@@ -24,6 +29,22 @@ const M3U_PLAYLIST_PATH = /\.(?:m3u8?)$/i;
 const MEDIA_SEGMENT_PATH = /\.(?:ts|m4s|aac|key|vtt|srt)$/i;
 const PROGRESSIVE_PATH = /\.(?:mp4|m4v|webm|mov)$/i;
 const RESOLUTION_TAG = /\b(4K|2160p|1440p|1080p|720p|576p|480p|360p|HD|SD)\b/i;
+const DYNAMIC_FOREIGN_REGION_TAG =
+  /\((?:India|Pakistan|Romania|New Zealand|United States|United Kingdom|Turkiye|Turkey|France|Germany|Lebanon|Chile|Iraq|Czech Republic|Hungary|Indonesia|Thailand|Malaysia|Singapore|Vietnam|Philippines|Japan|Korea|Russia|Spain|Italy|Brazil|Mexico|Canada|Australia|Poland|Netherlands|Greece|Ukraine|Saudi Arabia|UAE|Qatar)\)/i;
+const CCTV_STANDARD_CHANNEL =
+  /^CCTV-?(\d{1,2})(?:\s*(?:综合|财经|综艺|中文国际|体育|电影|国防军事|电视剧|纪录|科教|戏曲|社会与法|新闻|少儿|音乐|农业农村|奥林匹克))?$/i;
+
+function getDynamicChannelMergeKey(catKey: string, cleanedTitle: string): string {
+  const cctv = CCTV_STANDARD_CHANNEL.exec(cleanedTitle);
+  if (cctv) return `${catKey}::cctv-${cctv[1]}`;
+  if (/^CCTV-?5\+/i.test(cleanedTitle)) return `${catKey}::cctv-5+`;
+  if (/^CCTV-?4K\b/i.test(cleanedTitle)) return `${catKey}::cctv-4k`;
+  const normalized = cleanedTitle
+    .replace(/\s+/g, '')
+    .replace(/(?:频道|台)$/u, '')
+    .toLowerCase();
+  return `${catKey}::${normalized || cleanedTitle.toLowerCase()}`;
+}
 const M3U_PAGE_SIZE = 60;
 const M3U_CACHE_TTL_MS = 5 * 60 * 1000;
 const M3U_CACHE_MAX_ENTRIES = 20;
@@ -147,8 +168,10 @@ function* parseM3uPlaylistRecords(
   const seenStreamUrls = new Set<string>();
   const seenIds = new Set<string>();
   const originalTitles = new Map<string, string>();
+  const mergedDynamicByKey = new Map<string, MacCmsVideo>();
   const originBase = new URL('/', sourceUrl);
   const verifiedChannels = getVerifiedIptvChannels(sourceUrl);
+  const dynamicCatalog = isDynamicVerifiedIptvCatalog(sourceUrl);
   const verifiedByChannel = verifiedChannels && new Map(verifiedChannels.map((entry) => [`${entry[0]}\n${entry[1]}`, entry]));
 
   let pendingMeta: {
@@ -195,7 +218,16 @@ function* parseM3uPlaylistRecords(
     if (!streamUrl || streamUrl.protocol !== 'https:') continue;
     if (MEDIA_SEGMENT_PATH.test(streamUrl.pathname)) continue;
     const measured = verifiedByChannel?.get(`${meta.tvgId}\n${streamUrl.href}`);
-    if (verifiedByChannel && !measured) continue;
+    if (verifiedByChannel && !measured && !dynamicCatalog) continue;
+
+    const cleanedTitle =
+      meta.title
+        .replace(/\s*\[(?:\d{3,4}p|4K|8K|HD|SD)\]/gi, '')
+        .replace(/\s*\((?:\d{3,4}p|4K|HD|SD)\)$/i, '')
+        .replace(/\s+(?:\d{3,4}p|4K|HD|SD)$/i, '')
+        .trim() || meta.tvgId || '直播频道';
+
+    if (dynamicCatalog && DYNAMIC_FOREIGN_REGION_TAG.test(cleanedTitle)) continue;
     if (seenStreamUrls.has(streamUrl.href)) continue;
     seenStreamUrls.add(streamUrl.href);
 
@@ -210,22 +242,7 @@ function* parseM3uPlaylistRecords(
       });
     }
 
-    const baseId = meta.tvgId ? `m3u-${meta.tvgId}` : `m3u-${allChannels.length + 1}`;
-    let id = baseId;
-    if (seenIds.has(id)) {
-      id = `${baseId}-${allChannels.length + 1}`;
-    }
-    seenIds.add(id);
-
-    const title = measured?.[5] ?? (measured
-      ? meta.title
-          .replace(/\s*\((?:\d{3,4}p|4K|HD|SD)\)$/i, '')
-          .replace(/\s+(?:\d{3,4}p|4K|HD|SD)$/i, '')
-          .trim() || meta.tvgId || '直播频道'
-      : meta.title);
-    if (measured?.[5]) {
-      originalTitles.set(id, meta.title.replace(new RegExp(RESOLUTION_TAG.source, 'gi'), '').trim());
-    }
+    const title = measured?.[5] ?? (measured || dynamicCatalog ? cleanedTitle : meta.title);
     const verifiedLiveResolution = measured ? getVideoResolutionTier(measured[2], measured[3]) : null;
     const resolution = verifiedLiveResolution ?? RESOLUTION_TAG.exec(meta.title)?.[1];
     const codecLabel = verifiedLiveResolution === '4K' && measured?.[4] === 'hevc' ? ' · HEVC' : '';
@@ -234,7 +251,62 @@ function* parseM3uPlaylistRecords(
       ? 'progressive'
       : 'hls';
 
-    allChannels.push({
+    const dynamicMergeKey = dynamicCatalog ? getDynamicChannelMergeKey(catKey, cleanedTitle) : null;
+    if (dynamicMergeKey) {
+      const existing = mergedDynamicByKey.get(dynamicMergeKey);
+      if (existing) {
+        if (!existing.posterUrl && meta.logoUrl) {
+          existing.posterUrl = meta.logoUrl;
+        }
+        if (measured?.[5]) {
+          existing.title = measured[5];
+        } else if (
+          cleanedTitle.length > existing.title.length &&
+          cleanedTitle.toLowerCase().startsWith(existing.title.toLowerCase())
+        ) {
+          existing.title = cleanedTitle;
+        }
+        if (verifiedLiveResolution && !existing.verifiedLiveResolution) {
+          existing.verifiedLiveResolution = verifiedLiveResolution;
+          existing.remarks = remarks;
+        }
+        const prevRaw = originalTitles.get(existing.id) ?? '';
+        const extraRaw = meta.title.replace(new RegExp(RESOLUTION_TAG.source, 'gi'), '').trim();
+        if (extraRaw && !prevRaw.includes(extraRaw)) {
+          originalTitles.set(existing.id, prevRaw ? `${prevRaw} ${extraRaw}` : extraRaw);
+        }
+        if (existing.lines.length < 8) {
+          const lineIndex = existing.lines.length + 1;
+          const lineId = `line-${lineIndex}`;
+          existing.lines.push({
+            id: lineId,
+            label: resolution ? `线路 ${lineIndex} · ${resolution}` : `线路 ${lineIndex}`,
+            episodes: [
+              {
+                id: `${lineId}-episode-1`,
+                title: '正在直播',
+                url: streamUrl.href,
+                contentType,
+              },
+            ],
+          });
+        }
+        continue;
+      }
+    }
+
+    const baseId = meta.tvgId ? `m3u-${meta.tvgId}` : `m3u-${allChannels.length + 1}`;
+    let id = baseId;
+    if (seenIds.has(id)) {
+      id = `${baseId}-${allChannels.length + 1}`;
+    }
+    seenIds.add(id);
+
+    if (measured?.[5]) {
+      originalTitles.set(id, meta.title.replace(new RegExp(RESOLUTION_TAG.source, 'gi'), '').trim());
+    }
+
+    const channelRecord: MacCmsVideo = {
       id,
       title,
       category: meta.group,
@@ -253,7 +325,7 @@ function* parseM3uPlaylistRecords(
       lines: [
         {
           id: 'line-1',
-          label: '直播线路',
+          label: dynamicCatalog ? (resolution ? `线路 1 · ${resolution}` : '线路 1') : '直播线路',
           episodes: [
             {
               id: 'line-1-episode-1',
@@ -264,7 +336,11 @@ function* parseM3uPlaylistRecords(
           ],
         },
       ],
-    });
+    };
+    if (dynamicMergeKey) {
+      mergedDynamicByKey.set(dynamicMergeKey, channelRecord);
+    }
+    allChannels.push(channelRecord);
   }
 
   return parsed;

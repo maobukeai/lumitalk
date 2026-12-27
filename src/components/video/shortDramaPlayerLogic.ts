@@ -1,6 +1,6 @@
 import type { VideoItemLike, VideoWatchHintLike } from './VideoPosterCard';
 
-export const DRAMA_PLAYBACK_RATES = [1, 1.25, 1.5, 2, 0.75] as const;
+export const DRAMA_PLAYBACK_RATES = [1, 1.25, 1.5, 2, 3, 0.75] as const;
 
 export type DramaSwipeAction =
   | { type: 'episode'; index: number }
@@ -47,6 +47,43 @@ export function formatDramaRateLabel(rate: number): string {
   return Number.isInteger(rate) ? `${rate.toFixed(1)}x` : `${rate}x`;
 }
 
+/** 同一次触控板手势会带一串递减的惯性事件。方向反转或出现新的独立滚动才重新计数。 */
+export class DramaWheelGesture {
+  private lastTime = -Infinity;
+  private distance = 0;
+  private consumed = false;
+
+  push(now: number, deltaY: number, deltaMode: number): 'next' | 'prev' | null {
+    if (!Number.isFinite(deltaY) || !deltaY) return null;
+    const pixels = deltaY * (deltaMode === 1 ? 16 : deltaMode === 2 ? 480 : 1);
+    if (now - this.lastTime >= 125 || this.distance * pixels < 0) {
+      this.distance = 0;
+      this.consumed = false;
+    }
+    this.lastTime = now;
+    this.distance += pixels;
+    if (this.consumed || Math.abs(this.distance) < 40) return null;
+    this.consumed = true;
+    return pixels > 0 ? 'next' : 'prev';
+  }
+}
+
+/** 原生线程繁忙时 move 事件可能被合并，松手时仍有按下/抬起的屏幕坐标。 */
+export function resolveDramaReleaseDy(
+  dy: number,
+  threshold: number,
+  start: { x: number; y: number },
+  end: { pageX: number; pageY: number },
+): number {
+  if (Math.abs(dy) >= threshold) return dy;
+  const dx = end.pageX - start.x;
+  const travel = end.pageY - start.y;
+  if (!Number.isFinite(dx) || !Number.isFinite(travel) || Math.abs(travel) <= threshold ||
+      Math.abs(travel) < Math.abs(dx) * 1.3) return dy;
+  if (Math.abs(dy) >= 10 && travel * dy < 0) return dy;
+  return travel;
+}
+
 export function resolveDramaSwipeAction(params: {
   direction: 'next' | 'prev';
   activeEpisodeIndex: number;
@@ -71,6 +108,18 @@ export function resolveDramaSwipeAction(params: {
     return { type: 'drama', index: currentDramaIndex - 1 };
   }
   return { type: 'none' };
+}
+
+/** 回滑时优先上一集。只有已落盘的分集文件才允许在单候播位换方向。 */
+export function dramaPreviewTargets<T extends { contentType: string }>(
+  episodes: readonly T[], index: number, nextDrama: T | undefined, movingBack: boolean, cachedPrevious = false,
+): [T | undefined, T | undefined] {
+  const next = episodes[index + 1];
+  const previous = episodes[index - 1];
+  if (movingBack && previous && next && (cachedPrevious || (previous.contentType === 'hls' && next.contentType === 'hls'))) {
+    return [previous, next];
+  }
+  return [next ?? nextDrama, next ? episodes[index + 2] ?? nextDrama : undefined];
 }
 
 export function resolveDramaInitialPlayback(
@@ -289,6 +338,7 @@ export function buildDramaBottomMetaLine(params: {
 }
 
 export type LandscapeGestureAxis = 'none' | 'seek' | 'brightness' | 'volume';
+export type DramaGestureAxis = LandscapeGestureAxis | 'episode';
 export type LandscapeTapZone = 'left' | 'center' | 'right';
 
 /**
@@ -392,9 +442,23 @@ export function resolveLandscapeGestureAxis(params: {
   return 'none';
 }
 
-/**
- * 计算横屏左右滑动快进/快退的目标秒数与相对偏移量（自适应剧集总时长，避免短片拖过头或长片拖不动）。
- */
+/** Resolve once per gesture. A horizontal drag must never turn into an episode swipe. */
+export function resolveDramaGestureAxis(params: {
+  landscape: boolean;
+  visualDx: number;
+  visualDy: number;
+  startX: number;
+  stageWidth: number;
+}): DramaGestureAxis {
+  if (params.landscape) return resolveLandscapeGestureAxis(params);
+  const x = Math.abs(params.visualDx);
+  const y = Math.abs(params.visualDy);
+  if (x >= 12 && x > y * 1.2) return 'seek';
+  if (y >= 10 && y > x * 1.2) return 'episode';
+  return 'none';
+}
+
+/** 计算横滑的目标秒数与相对偏移量，跨度随剧集长度调整。 */
 export function computeLandscapeSeekTarget(params: {
   startSec: number;
   durationSec: number;
@@ -410,8 +474,8 @@ export function computeLandscapeSeekTarget(params: {
   const rawDelta = (params.visualDx / safeWidth) * spanSec;
   const targetSec = Math.max(0, Math.min(duration, safeStart + rawDelta));
   return {
-    targetSec: Math.round(targetSec * 10) / 10,
-    deltaSec: Math.round(targetSec - safeStart),
+    targetSec,
+    deltaSec: targetSec - safeStart,
   };
 }
 

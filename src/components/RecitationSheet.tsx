@@ -440,7 +440,7 @@ export function RecitationSheet({
   onConnect,
   onClose,
 }: Props) {
-  const { isDark: globalDark } = useAppTheme();
+  const { isDark: globalDark, palette: globalPalette } = useAppTheme();
   const effectiveDark = night ?? globalDark;
   const reduceMotion = useReduceMotion();
   const insets = useContext(SafeAreaInsetsContext);
@@ -451,10 +451,7 @@ export function RecitationSheet({
   const isWeb = Platform.OS === 'web';
   const useFramedWebMobile = isWeb && windowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
 
-  const palette = useMemo(
-    () => getAppPalette(effectiveDark ? 'obsidian' : 'dawn'),
-    [effectiveDark]
-  );
+  const palette = getAppPalette(effectiveDark ? 'obsidian' : 'dawn', globalPalette.preset);
   const frostedTokens = effectiveDark
     ? FROSTED_GLASS_THEMES.dark
     : FROSTED_GLASS_THEMES.paper;

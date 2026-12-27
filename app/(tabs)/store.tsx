@@ -87,26 +87,34 @@ import {
 import {
   formatCompactStoreSourceLabel,
   isCoralChannelAccent,
+  storeHeaderLayout,
 } from '../../src/components/store/storeHeaderLogic';
 import type { SourcePreviewContent } from '../../src/components/store/SourcePreviewCard';
 import { VideoSuggestions } from '../../src/components/video/VideoSuggestions';
 import { VideoListRow, VideoPosterCard } from '../../src/components/video/VideoPosterCard';
 import { shouldLimitVideoPrefetch } from '../../src/components/video/videoPlaybackTuning';
-import {
-  warmVideoChannelCatalog,
-  warmVideoPlaybackTarget,
-} from '../../src/components/video/videoPlaybackWarmup';
+import { DramaOpeningView, scheduleDramaOpening, warmVideoSelection } from '../../src/components/video/dramaOpening';
+import { warmVideoChannelCatalog } from '../../src/components/video/videoPlaybackWarmup';
 import type {
   VideoSeriesPrefsPatch,
   VideoWatchProgressPayload,
 } from '../../src/components/video/VideoDetailSheet';
-import type { OnlineComicProgressPayload } from '../../src/components/reader/OnlineComicReader';
+import { preloadComponent } from '../../src/components/preloadComponent';
+import type { BookSourceConfig } from '../../src/domain/types';
+import { ComicChapterBuffer } from '../../src/components/reader/comicBuffer';
+import { ChapterDownloads, ComicVolumeDownloads } from '../../src/components/downloads/DownloadPicker';
+import { comicVolumeRequests } from '../../src/infrastructure/offline/requests';
+import type { ComicOpening, OnlineComicProgressPayload } from '../../src/components/reader/OnlineComicReader';
 
-const LazyOnlineComicReader = React.lazy(() =>
-  import('../../src/components/reader/OnlineComicReader').then((m) => ({
-    default: m.OnlineComicReader,
-  }))
+const loadComicReader = () => import('../../src/components/reader/OnlineComicReader');
+const { Component: LazyOnlineComicReader, preload: preloadOnlineComicReader } = preloadComponent(() =>
+  loadComicReader().then((m) => m.OnlineComicReader)
 );
+
+function comicPreviewKey(source: Pick<BookSourceConfig, 'id' | 'catalogUrl'>, book: BookSourceBookItem) {
+  return JSON.stringify([source.id, source.catalogUrl, book.id, book.downloadUrl ?? book.path]);
+}
+
 import {
   LazyShortDramaPlayerSheet,
   LazyVideoDetailSheet,
@@ -258,23 +266,11 @@ import {
   type DialogueScenarioTemplate,
   type EnhancedBookShelfItem,
 } from '../../src/state/useAppStore';
-import { colors, dawnPalette, radius, resolveTouchHitSlop, typography } from '../../src/theme/tokens';
+import { tint } from '../../src/theme/presets';
+import { colors, pageGlow, radius, resolveTouchHitSlop, typography, type AppSurfacePalette } from '../../src/theme/tokens';
 import { useAppTheme } from '../../src/components/useAppTheme';
+import { DownloadShortcut } from '../../src/components/downloads/DownloadShortcut';
 
-// 2A1 朝霞画廊（Dawn Gallery Pro）视觉常量（引用统一 dawnPalette）
-const PAPER_CANVAS = dawnPalette.canvas;
-const PAPER_SURFACE = Platform.OS === 'android' ? dawnPalette.surfaceAndroid : dawnPalette.surfaceTranslucent;
-const PAPER_SURFACE_SOLID = dawnPalette.surface;
-const INK_GREEN = dawnPalette.pine;
-const INK_GREEN_DARK = dawnPalette.pineDark;
-const INK_GREEN_SOFT = dawnPalette.pineSoftTint;
-const INK_GREEN_SOFT_SOLID = dawnPalette.pineSoft;
-const WARM_ORANGE = dawnPalette.warm;
-const WARM_ORANGE_SOFT = dawnPalette.warmSoft;
-const CARD_BORDER = dawnPalette.hairline;
-const DAWN_INK = dawnPalette.ink;
-const DAWN_MUTED = dawnPalette.muted;
-const DAWN_SUBTLE = dawnPalette.subtle;
 const DAWN_SERIF = Platform.OS === 'web' ? 'serif' : typography.fontFamily.serif;
 
 const DAWN_SERIF_WEB_ATTR =
@@ -518,6 +514,8 @@ const Dawn3DBookCover = React.memo(function Dawn3DBookCover({
   showFloorShadow = false,
   shelved = false,
 }: Dawn3DBookCoverProps): React.JSX.Element {
+  const { palette } = useAppTheme();
+  const styles = storeStyles(palette);
   const rawCoverUri = coverUri?.trim() ?? '';
   const [proxiedCoverUri, setProxiedCoverUri] = useState<string | null>(null);
   const proxyFallback = proxiedCoverUri === rawCoverUri;
@@ -796,9 +794,10 @@ const STORE_CHANNELS = [
   { id: 'drama', label: '短剧' },
 ] as const;
 type StoreTabChannel = (typeof STORE_CHANNELS)[number]['id'];
-const CHANNEL_MARKER_WIDTH = 22;
+const CHANNEL_MARKER_WIDTH = 18;
 
 interface VideoSearchGroup {
+  adult?: boolean;
   sourceId: string;
   sourceName: string;
   items: MacCmsVideo[];
@@ -957,6 +956,7 @@ function InlineDownloadStageBar({
   unit?: 'bytes' | 'chapters';
 }): React.JSX.Element {
   const { isDark, palette } = useAppTheme();
+  const styles = storeStyles(palette);
   const reduceMotion = useReduceMotion();
   const [checkScale] = useState(() => new Animated.Value(1));
   const activeIdx = getStageIndex(stage);
@@ -1101,9 +1101,8 @@ export default function BookstoreScreen(): React.JSX.Element {
   const reduceMotion = useReduceMotion();
   const { isWide, isMedium, isCompact, width, horizontalPadding } = useResponsiveLayout();
   const tabInset = useTabContentInset(isWide);
-  // Four channel tabs and four independent touch targets need separate rows on phones.
-  const stackedHeader = width < 500;
   const { isDark: isObsidianTheme, palette: activePalette } = useAppTheme();
+  const styles = storeStyles(activePalette);
   const gridColumns =
     width >= 1240 ? 6 : width >= 1020 ? 5 : width >= 630 ? 4 : width < 349 ? 2 : 3;
   const gridContentWidth = Math.max(
@@ -1336,6 +1335,7 @@ export default function BookstoreScreen(): React.JSX.Element {
     initialChapterIndex: number;
     initialChapterId?: string;
     initialChapterPreview?: ComicChapterPreviewResult;
+    opening?: ComicOpening;
     initialPageIndex: number;
   } | null>(null);
   const [activePlayback, setActivePlayback] = useState<{
@@ -1560,11 +1560,12 @@ export default function BookstoreScreen(): React.JSX.Element {
   const comicPreviewRetryTarget = useRef<string | null>(null);
   const [comicPreviewLoadingMore, setComicPreviewLoadingMore] = useState(false);
   const [comicPreviewLoadMoreError, setComicPreviewLoadMoreError] = useState<string | null>(null);
-  const comicPreviewRequest = useRef<{
-    key: string;
-    controller: AbortController;
-    firstPage: Promise<ComicChapterPreviewResult> | null;
-  } | null>(null);
+  const comicPreviewRequest = useRef<(ComicOpening & { key: string }) | null>(null);
+  const opening = onlineComicSession?.opening;
+  useEffect(() => () => {
+    opening?.controller.abort();
+    opening?.buffer.clear();
+  }, [opening]);
   const comicPreviewPagePending = useRef(false);
   const [addingToShelf, setAddingToShelf] = useState<boolean>(false);
   const [startingDialogue, setStartingDialogue] = useState<boolean>(false);
@@ -1581,8 +1582,12 @@ export default function BookstoreScreen(): React.JSX.Element {
     null
   );
   const { slotWidth: channelSlotWidth, trackProps: channelTrackProps } = useIndicatorTrack(STORE_CHANNELS.length);
+  // Web lets the compositor move the underline while the new channel mounts.
+  // Native keeps the existing spring on the UI thread.
   const channelThumbX = useSlidingIndicator(
-    STORE_CHANNELS.findIndex(tab => tab.id === activeChannel), channelSlotWidth, reduceMotion,
+    STORE_CHANNELS.findIndex(tab => tab.id === activeChannel),
+    channelSlotWidth,
+    reduceMotion || Platform.OS === 'web',
   );
   const [islandPopAnim] = useState(() => new Animated.Value(1));
   const [categoryPanelAnim] = useState(() => new Animated.Value(0));
@@ -1841,6 +1846,7 @@ export default function BookstoreScreen(): React.JSX.Element {
   const isVideoChannel = activeChannel === 'video';
   const isDramaChannel = activeChannel === 'drama';
   const isStreamVideoChannel = isVideoChannel || isDramaChannel;
+  const header = storeHeaderLayout(width, horizontalPadding, isWide, isComicChannel || isVideoChannel);
   const activeStreamChannelSources = isDramaChannel ? dramaChannelSources : videoChannelSources;
   const activeChannelSources = isComicChannel
     ? comicChannelSources
@@ -2809,6 +2815,16 @@ export default function BookstoreScreen(): React.JSX.Element {
     () => filteredVideoItems.slice(0, renderedLibraryCount),
     [filteredVideoItems, renderedLibraryCount]
   );
+  const prepareDrama = isDramaChannel && !resolvedActiveVideoSource?.adult && !selectedVideo
+    ? scheduleDramaOpening : undefined;
+  const firstDrama = prepareDrama && !searchOpen && !historySheetVisible && !followedComicsSheetVisible &&
+    visibleVideoItems[0]?.rating !== 'adult'
+    ? visibleVideoItems[0] : undefined;
+  useFocusEffect(useCallback(() => {
+    if (!firstDrama) return;
+    return scheduleDramaOpening(firstDrama, activeVideoWatchById.get(firstDrama.id));
+  }, [firstDrama, activeVideoWatchById]));
+
   const compactVideo = width < 560;
   const videoGridColumns = videoBrowseMode === 'live' ? (compactVideo ? 2 : isWide ? 4 : 3) : gridColumns;
 
@@ -2919,7 +2935,7 @@ export default function BookstoreScreen(): React.JSX.Element {
         }
       }
       if (merged.length > 0) {
-        groups.push({ sourceId: src.id, sourceName: src.name, items: merged });
+        groups.push({ sourceId: src.id, sourceName: src.name, items: merged, adult: src.adult });
       }
     }
     return q.length > 0
@@ -3512,7 +3528,7 @@ export default function BookstoreScreen(): React.JSX.Element {
       : `最多下载 ${MAINLAND_NOVEL_IMPORT_CHAPTER_LIMIT} 个免费章节`
     : undefined;
   const selectedPreviewKey = selectedBook && selectedBookSource
-    ? `${selectedBookSource.id}:${selectedBookSource.catalogUrl}:${selectedBook.id}:${selectedBook.downloadUrl ?? selectedBook.path}`
+    ? comicPreviewKey(selectedBookSource, selectedBook)
     : '';
   const comicPreview = comicPreviewResult?.key === selectedPreviewKey ? comicPreviewResult.result : null;
   const selectedComicHasNoReadableChapters = Boolean(
@@ -3573,15 +3589,28 @@ export default function BookstoreScreen(): React.JSX.Element {
       signal: controller.signal,
       forceRefresh,
     });
-    const request = { key: selectedPreviewKey, controller, firstPage };
+    const request = {
+      key: selectedPreviewKey, controller, firstPage, buffer: new ComicChapterBuffer(), adopted: false,
+    };
     comicPreviewRequest.current = request;
+    void preloadOnlineComicReader().catch(() => {});
+    void Promise.all([firstPage, loadComicReader()]).then(([preview, reader]) => {
+      if (controller.signal.aborted || request.adopted || isAdultCuratedSource(selectedBookSource)) return;
+      const saved = getComicWatchRecord(selectedBookSource.id, selectedBook.id);
+      const chapter = saved?.chapterId
+        ? preview.chapters.find(({ id }) => id === saved.chapterId)
+        : preview.chapters[saved?.chapterIndex ?? 0];
+      if (chapter) return reader.prepareComicOpening(
+        request, selectedBook, selectedBookSource, selectedBookCatalog, chapter, saved?.pageIndex ?? 0,
+      );
+    }).catch(() => {});
     void firstPage
       .then((res) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || request.adopted) return;
         setComicPreview({ key: selectedPreviewKey, result: res });
       })
       .catch((err: unknown) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || request.adopted) return;
         setComicPreviewError(
           err instanceof Error && err.message.trim()
             ? err.message
@@ -3589,12 +3618,14 @@ export default function BookstoreScreen(): React.JSX.Element {
         );
       })
       .finally(() => {
-        if (comicPreviewRequest.current === request) comicPreviewRequest.current.firstPage = null;
-        if (!controller.signal.aborted) setComicPreviewLoading(false);
+        if (!controller.signal.aborted && !request.adopted) setComicPreviewLoading(false);
       });
 
     return () => {
-      controller.abort();
+      if (!request.adopted) {
+        controller.abort();
+        request.buffer.clear();
+      }
       if (comicPreviewRequest.current === request) comicPreviewRequest.current = null;
       comicPreviewPagePending.current = false;
     };
@@ -3623,7 +3654,7 @@ export default function BookstoreScreen(): React.JSX.Element {
         offset,
         signal: controller.signal,
       });
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || comicPreviewRequest.current?.controller !== controller) return;
       setComicPreview((previous) => {
         if (previous?.key !== selectedPreviewKey) return previous;
         const chapterKey = (chapter: ComicPreviewChapter) => selectedComicProtocol === 'mangadex_v5'
@@ -4318,7 +4349,13 @@ export default function BookstoreScreen(): React.JSX.Element {
       setSelectedBook(null);
       setSelectedBookSourceId(null);
       setDetailError(null);
+      const request = comicPreviewRequest.current;
+      const source = bookSources.find((item) => item.id === targetSourceId);
+      const shared = request && source && !request.controller.signal.aborted &&
+        request.key === comicPreviewKey(source, book) ? request : undefined;
+      if (shared) shared.adopted = true;
       setOnlineComicSession({
+        opening: shared,
         book,
         sourceId: targetSourceId,
         initialChapterIndex,
@@ -4327,7 +4364,7 @@ export default function BookstoreScreen(): React.JSX.Element {
         initialPageIndex,
       });
     },
-    [activeSourceId]
+    [activeSourceId, bookSources]
   );
 
   const handleToggleOnlineComicFollow = useCallback(
@@ -4397,6 +4434,14 @@ export default function BookstoreScreen(): React.JSX.Element {
     [showToast]
   );
 
+  const comicHistoryDirty = useRef(false);
+  useEffect(() => {
+    if (!onlineComicSession && comicHistoryDirty.current) {
+      comicHistoryDirty.current = false;
+      setComicWatchHistory(loadComicWatchHistory());
+    }
+  }, [onlineComicSession]);
+
   const handleSaveOnlineComicProgress = useCallback(
     (payload: OnlineComicProgressPayload) => {
       if (!onlineComicSession) return;
@@ -4417,7 +4462,8 @@ export default function BookstoreScreen(): React.JSX.Element {
         comicReadingHint: book.comicReadingHint,
         downloadUrl: book.downloadUrl,
       });
-      setComicWatchHistory(loadComicWatchHistory());
+      // 页面仍覆盖在书架上，退出时再刷新历史列表。
+      comicHistoryDirty.current = true;
     },
     [onlineComicSession, bookSourceCatalogs, resolveCoverUri]
   );
@@ -4437,7 +4483,7 @@ export default function BookstoreScreen(): React.JSX.Element {
       const targetSourceId = sourceIdOverride ?? activeVideoSourceId;
       const existingRecord = targetSourceId ? getVideoWatchRecord(targetSourceId, video.id) : null;
       // 点击瞬间立刻触发目标集预解析与首片预热，与 Modal 展开动画并行抢出 200ms~1.5s
-      warmVideoPlaybackTarget(video, existingRecord, { isWeb: Platform.OS === 'web' });
+      warmVideoSelection(video, existingRecord);
       setActivePlayback({ video, sourceId: targetSourceId, watchRecord: existingRecord, catalog });
     },
     [activeVideoSourceId, cancelVideoResume]
@@ -4467,6 +4513,7 @@ export default function BookstoreScreen(): React.JSX.Element {
               video={video}
               aboveFold={index < 4}
               watchRecord={activeVideoWatchById.get(video.id)}
+              onPrepare={prepareDrama}
               onPress={pressForVideo(video)}
             />
           ))}
@@ -4486,6 +4533,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   aboveFold={rowIndex === 0}
                   width={comicGridWidth}
                   watchRecord={activeVideoWatchById.get(video.id)}
+                  onPrepare={prepareDrama}
                   onPress={pressForVideo(video)}
                 />
               </View>
@@ -4497,7 +4545,7 @@ export default function BookstoreScreen(): React.JSX.Element {
         ))}
       </View>
     );
-  }, [visibleVideoItems, libraryViewMode, activeVideoWatchById, pressForVideo, videoGridColumns,
+  }, [visibleVideoItems, libraryViewMode, activeVideoWatchById, pressForVideo, videoGridColumns, prepareDrama,
     isCompact, videoBrowseMode, comicGridWidth]);
 
   const openHistorySheet = useCallback((filter: StoreHistoryFilter) => {
@@ -6648,7 +6696,7 @@ export default function BookstoreScreen(): React.JSX.Element {
 
   const leadCoverColor = leadBook
     ? resolveDimensionCoverColor(leadBook.dimension, leadBook.coverColor)
-    : INK_GREEN;
+    : activePalette.pine;
   const leadAuraRgba = hexToRgba(leadCoverColor, 0.12);
 
   const sourceNoun = isDramaChannel ? '剧源' : isVideoChannel ? '片源' : isComicChannel ? '漫源' : '书源';
@@ -6671,14 +6719,12 @@ export default function BookstoreScreen(): React.JSX.Element {
     : activePalette.pineSoft;
   const channelAccentGlow = isChannelCoral
     ? 'rgba(255, 107, 61, 0.42)'
-    : isObsidianTheme
-      ? 'rgba(76, 224, 168, 0.45)'
-      : 'rgba(25, 94, 71, 0.34)';
+    : tint(activePalette.pine, isObsidianTheme ? 0.45 : 0.34);
   const compactSourceLabel = formatCompactStoreSourceLabel({
     sourceName: currentSource?.name,
     channel: activeChannel,
     isAllSources: isBookAllSourcesActive,
-    maxLength: isWide || stackedHeader ? (width < 350 ? 7 : 10) : 5,
+    maxLength: header.maxLength,
   });
   const activeChannelFollowCount = isComicChannel
     ? followedComicEntries.length
@@ -6787,7 +6833,7 @@ export default function BookstoreScreen(): React.JSX.Element {
           StyleSheet.absoluteFill,
           Platform.OS === 'web'
             ? ({
-                backgroundImage: isObsidianTheme
+                backgroundImage: activePalette.preset !== 'classic' ? pageGlow(activePalette) : isObsidianTheme
                   ? isDramaChannel
                     ? 'radial-gradient(ellipse 84% 44% at 62% 5%, rgba(255,118,72,0.16) 0%, transparent 66%), radial-gradient(ellipse 72% 40% at 14% 18%, rgba(255,168,122,0.08) 0%, transparent 68%)'
                     : 'radial-gradient(ellipse 84% 42% at 50% 6%, rgba(76,224,168,0.13) 0%, transparent 66%), radial-gradient(ellipse 76% 44% at 86% 18%, rgba(90,152,255,0.08) 0%, transparent 68%)'
@@ -6840,10 +6886,14 @@ export default function BookstoreScreen(): React.JSX.Element {
           {/* Equal slots keep the selected channel centered when the font weight changes. */}
           <View
             testID="store-ac2-top-bar"
-            style={[styles.ac2TopBar, isWide && styles.ac2TopBarWide, stackedHeader && styles.ac2TopBarStacked]}
+            style={[
+              styles.ac2TopBar,
+              isWide && styles.ac2TopBarWide,
+              { marginHorizontal: header.margin, gap: header.gap },
+            ]}
           >
             <View
-              style={[styles.ac2ChannelTabsRow, !stackedHeader && { width: isWide ? 256 : 208 }]}
+              style={[styles.ac2ChannelTabsRow, { width: header.slot * STORE_CHANNELS.length }]}
               accessibilityRole="tablist"
               accessibilityLabel="书城频道"
               {...channelTrackProps}
@@ -6864,12 +6914,12 @@ export default function BookstoreScreen(): React.JSX.Element {
                     ]}
                   >
                     <Text
-                      maxFontSizeMultiplier={1.15}
+                      maxFontSizeMultiplier={Math.min(1.15, (header.slot - 1) / (2 * header.activeSize))}
                       numberOfLines={1}
                       style={[
                         styles.ac2ChannelTabText,
                         {
-                          fontSize: selected ? (isWide ? 19 : 17) : 15,
+                          fontSize: selected ? header.activeSize : header.inactiveSize,
                           fontWeight: selected ? '800' : '600',
                           color: selected
                             ? activePalette.ink
@@ -6900,19 +6950,22 @@ export default function BookstoreScreen(): React.JSX.Element {
                     },
                     Platform.OS === 'web' && ({
                       boxShadow: `0 2px 10px ${channelAccentGlow}`,
+                      transitionProperty: 'transform',
+                      transitionDuration: reduceMotion ? '0ms' : '240ms',
+                      transitionTimingFunction: 'cubic-bezier(.22,.86,.26,1.06)',
                     } as ViewStyle),
                   ]}
                 />
               )}
             </View>
 
-            {/* AC-2 统一四联灵动冰玻岛：[源名▾ | 追更/管理 | 历史 | 搜索] */}
+            {/* 漫画与影视在空间足够时额外提供本机下载入口。 */}
             <Animated.View
               testID="store-ac2-dynamic-island"
               {...webAc2IslandAttr}
               style={[
                 styles.ac2DynamicIsland,
-                stackedHeader && { alignSelf: 'stretch' },
+                { paddingHorizontal: header.islandPadding, height: isWide ? 36 : 34 },
                 {
                   backgroundColor: activePalette.surfaceElevated,
                   borderColor: isObsidianTheme
@@ -6926,6 +6979,7 @@ export default function BookstoreScreen(): React.JSX.Element {
               <Pressable
                 testID="store-island-source-btn"
                 onPress={() => setSourceMarketMode(currentSource ? 'switch' : 'discover')}
+                hitSlop={{ top: 6, bottom: 6 }}
                 accessibilityRole="button"
                 accessibilityLabel={
                   currentSource
@@ -6935,13 +6989,12 @@ export default function BookstoreScreen(): React.JSX.Element {
                 aria-expanded={sourceMarketMode !== null}
                 style={({ pressed }) => [
                   styles.ac2IslandSourceBtn,
-                  stackedHeader && styles.ac2IslandSourceBtnStacked,
-                  isWide && styles.ac2IslandSourceBtnWide,
+                  { maxWidth: header.sourceMaxWidth, paddingHorizontal: header.sourcePadding, flexShrink: 1, minWidth: 0 },
                   pressed && styles.tactilePressed,
                 ]}
               >
                 <Text
-                  maxFontSizeMultiplier={1.12}
+                  maxFontSizeMultiplier={header.sourceFontScale}
                   numberOfLines={1}
                   style={[
                     styles.ac2IslandSourceText,
@@ -6966,14 +7019,16 @@ export default function BookstoreScreen(): React.JSX.Element {
                 <Pressable
                   testID="store-book-manage-btn"
                   onPress={() => router.push('/settings?section=books' as Href)}
+                  hitSlop={{ top: 6, bottom: 6 }}
                   accessibilityRole="button"
                   accessibilityLabel="管理书源"
                   style={({ pressed }) => [
                     styles.ac2IslandIconBtn,
+                    { width: header.toolWidth },
                     pressed && styles.tactilePressed,
                   ]}
                 >
-                  <SettingsIcon size={18} color={activePalette.ink} strokeWidth={2} />
+                  <SettingsIcon size={14} color={activePalette.ink} strokeWidth={2} />
                 </Pressable>
               ) : (
                 <Pressable
@@ -6998,6 +7053,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                       setFollowedMediaSheetKind('video');
                     }
                   }}
+                  hitSlop={{ top: 6, bottom: 6 }}
                   accessibilityRole="button"
                   accessibilityLabel={
                     isComicChannel
@@ -7014,11 +7070,12 @@ export default function BookstoreScreen(): React.JSX.Element {
                   }
                   style={({ pressed }) => [
                     styles.ac2IslandIconBtn,
+                    { width: header.toolWidth },
                     pressed && styles.tactilePressed,
                   ]}
                 >
                   <Ac2HeartGlyph
-                    size={18}
+                    size={14}
                     color={activeChannelFollowCount > 0 ? channelAccentColor : activePalette.ink}
                     filled={activeChannelFollowCount > 0}
                   />
@@ -7037,17 +7094,22 @@ export default function BookstoreScreen(): React.JSX.Element {
                 </Pressable>
               )}
 
+              {header.downloadTool ? (
+                <DownloadShortcut toolbarWidth={header.toolWidth} />
+              ) : null}
               <Pressable
                 testID="store-history-btn"
                 onPress={() => openHistorySheet(activeChannel)}
+                hitSlop={{ top: 6, bottom: 6 }}
                 accessibilityRole="button"
                 accessibilityLabel="阅读与观看历史"
                 style={({ pressed }) => [
                   styles.ac2IslandIconBtn,
+                  { width: header.toolWidth },
                   pressed && styles.tactilePressed,
                 ]}
               >
-                <ClockIcon size={18} color={activePalette.ink} strokeWidth={2} />
+                <ClockIcon size={14} color={activePalette.ink} strokeWidth={2} />
                 {unifiedHistoryItems.length > 0 ? (
                   <View
                     style={[
@@ -7074,6 +7136,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                   setSearchScope(totalSources > 1 ? 'all' : 'current');
                   setSearchOpen(true);
                 }}
+                hitSlop={{ top: 6, bottom: 6 }}
                 accessibilityRole="button"
                 accessibilityLabel={
                   !canOpenChannelSearch
@@ -7086,11 +7149,12 @@ export default function BookstoreScreen(): React.JSX.Element {
                 }
                 style={({ pressed }) => [
                   styles.ac2IslandIconBtn,
+                  { width: header.toolWidth },
                   !canOpenChannelSearch && { opacity: 0.68 },
                   pressed && styles.tactilePressed,
                 ]}
               >
-                <SearchIcon size={18} color={activePalette.ink} />
+                <SearchIcon size={14} color={activePalette.ink} />
               </Pressable>
             </Animated.View>
           </View>
@@ -7314,7 +7378,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                               ? activePalette.pine
                               : isComicChannel
                                 ? COMIC_SLATE
-                                : INK_GREEN
+                                : activePalette.pine
                             : isObsidianTheme
                               ? 'rgba(255, 255, 255, 0.06)'
                               : '#F4F1EA',
@@ -7324,7 +7388,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                               ? activePalette.pine
                               : isComicChannel
                                 ? COMIC_SLATE
-                                : INK_GREEN
+                                : activePalette.pine
                             : activePalette.hairline,
                       },
                       pressed && styles.tactilePressed,
@@ -7368,7 +7432,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                       ? activePalette.pine
                       : isComicChannel
                         ? COMIC_SLATE
-                        : INK_GREEN;
+                        : activePalette.pine;
                     return (
                       <Pressable
                         key={cat.id}
@@ -8462,7 +8526,7 @@ export default function BookstoreScreen(): React.JSX.Element {
             style={[
               styles.searchInputWrap,
               {
-                backgroundColor: isObsidianTheme ? 'rgba(255, 255, 255, 0.06)' : PAPER_SURFACE_SOLID,
+                backgroundColor: isObsidianTheme ? 'rgba(255, 255, 255, 0.06)' : activePalette.surface,
                 borderColor: activePalette.hairlineStrong,
               },
             ]}
@@ -8728,6 +8792,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                               key={`${group.sourceId}-${video.id}`}
                               video={video}
                               sourceBadge={group.sourceName}
+                              onPrepare={group.adult ? undefined : prepareDrama}
                               watchRecord={
                                 videoWatchByCompositeKey.get(
                                   `${group.sourceId}::${video.id}`
@@ -8769,7 +8834,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                 {videoCurrentSearchResults.length === 0 ? (
                   <View style={styles.searchEmptyBox}>
                     {remoteSearching ? (
-                      <ActivityIndicator size="small" color={INK_GREEN} style={{ marginBottom: 8 }} />
+                      <ActivityIndicator size="small" color={activePalette.pine} style={{ marginBottom: 8 }} />
                     ) : null}
                     <Text style={[styles.searchEmptyText, { color: activePalette.subtle }]}>
                       {remoteSearching
@@ -8784,6 +8849,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                         key={video.id}
                         video={video}
                         watchRecord={activeVideoWatchById.get(video.id) ?? null}
+                        onPrepare={prepareDrama}
                         highlightQuery={searchQuery}
                         onPress={() => {
                           setSearchOpen(false);
@@ -8861,7 +8927,7 @@ export default function BookstoreScreen(): React.JSX.Element {
               {crossSourceSearchGroups.length === 0 ? (
                 <View style={styles.searchEmptyBox}>
                   {remoteSearching ? (
-                    <ActivityIndicator size="small" color={INK_GREEN} style={{ marginBottom: 8 }} />
+                    <ActivityIndicator size="small" color={activePalette.pine} style={{ marginBottom: 8 }} />
                   ) : null}
                   <Text style={[styles.searchEmptyText, { color: activePalette.subtle }]}>
                     {remoteSearching
@@ -8894,7 +8960,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                                     ? activePalette.pineSoft
                                     : groupIsComic
                                       ? COMIC_SLATE_SOFT
-                                      : INK_GREEN_SOFT_SOLID,
+                                      : activePalette.pineSoft,
                               },
                             ]}
                           >
@@ -8907,7 +8973,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                                       ? activePalette.pine
                                       : groupIsComic
                                         ? COMIC_SLATE
-                                        : INK_GREEN,
+                                        : activePalette.pine,
                                 },
                               ]}
                               numberOfLines={1}
@@ -9060,7 +9126,7 @@ export default function BookstoreScreen(): React.JSX.Element {
               {searchResults.length === 0 ? (
                 <View style={styles.searchEmptyBox}>
                   {remoteSearching ? (
-                    <ActivityIndicator size="small" color={INK_GREEN} style={{ marginBottom: 8 }} />
+                    <ActivityIndicator size="small" color={activePalette.pine} style={{ marginBottom: 8 }} />
                   ) : null}
                   <Text style={[styles.searchEmptyText, { color: activePalette.subtle }]}>
                     {remoteSearching
@@ -9203,6 +9269,27 @@ export default function BookstoreScreen(): React.JSX.Element {
             sourceName={selectedBookSource?.name}
             isCompact={isCompact}
             isOnlineComic={isSelectedOnlineComic}
+            downloadActions={selectedComicProtocol && selectedBookSource && comicPreview?.chapters.length ? (
+              <ChapterDownloads
+                key={selectedPreviewKey}
+                target={{ book: selectedBook, source: selectedBookSource, protocol: selectedComicProtocol,
+                  adult: isAdultCuratedSource(selectedBookSource) }}
+                preview={comicPreview}
+                currentChapterId={selectedOnlineComicRecord?.chapterId}
+              />
+            ) : selectedBookSource && selectedBook.format === 'comic' && !selectedComicProtocol ? (
+              <ComicVolumeDownloads key={selectedPreviewKey} load={async signal => {
+                const service = getAppRuntime().services.bookSource;
+                const catalog = selectedBookCatalog ?? (await service.loadCatalog(selectedBookSource.id, { signal })).catalog;
+                const { bytes } = await service.downloadBookForPreview({
+                  sourceId: selectedBookSource.id, book: selectedBook, catalog, signal,
+                });
+                return comicVolumeRequests({
+                  book: selectedBook, source: selectedBookSource, protocol: catalog.protocol ?? 'lumitalk_v1',
+                  adult: isAdultCuratedSource(selectedBookSource),
+                }, bytes);
+              }} />
+            ) : null}
             hasNoReadableChapters={selectedComicHasNoReadableChapters}
             followed={isSelectedOnlineComicFollowed}
             imported={Boolean(selectedBookImportedId)}
@@ -9560,6 +9647,7 @@ export default function BookstoreScreen(): React.JSX.Element {
             initialChapterIndex={onlineComicSession.initialChapterIndex ?? 0}
             initialChapterId={onlineComicSession.initialChapterId}
             initialChapterPreview={onlineComicSession.initialChapterPreview}
+            opening={onlineComicSession.opening}
             initialPageIndex={onlineComicSession.initialPageIndex ?? 0}
             followed={Boolean(
               comicWatchByCompositeKey.get(
@@ -9578,6 +9666,7 @@ export default function BookstoreScreen(): React.JSX.Element {
         </React.Suspense>
       ) : null}
 
+      {Platform.OS === 'android' && prepareDrama ? <DramaOpeningView /> : null}
       {/* 短剧专用：抖音/红果风格全屏沉浸竖屏播放器；影视继续使用 16:9 剧院播放器（按需懒加载） */}
       {selectedVideo !== null
         ? (() => {
@@ -9753,7 +9842,32 @@ const SILK_PILL_SHADOW_WEB: ViewStyle =
         elevation: 1,
       };
 
-const styles = StyleSheet.create({
+// 同一配色下，所有封面和列表项复用一份样式表。
+const styleCache = new WeakMap<AppSurfacePalette, ReturnType<typeof createStoreStyles>>();
+function storeStyles(palette: AppSurfacePalette) {
+  let cached = styleCache.get(palette);
+  if (!cached) {
+    cached = createStoreStyles(palette);
+    styleCache.set(palette, cached);
+  }
+  return cached;
+}
+
+function createStoreStyles(palette: AppSurfacePalette) {
+  const PAPER_CANVAS = palette.canvas;
+  const PAPER_SURFACE = Platform.OS === 'android' ? palette.surfaceAndroid : palette.surfaceTranslucent;
+  const PAPER_SURFACE_SOLID = palette.surface;
+  const INK_GREEN = palette.pine;
+  const INK_GREEN_DARK = palette.pineDark;
+  const INK_GREEN_SOFT = palette.pineSoftTint;
+  const INK_GREEN_SOFT_SOLID = palette.pineSoft;
+  const WARM_ORANGE = palette.warm;
+  const WARM_ORANGE_SOFT = palette.warmSoft;
+  const CARD_BORDER = palette.hairline;
+  const DAWN_INK = palette.ink;
+  const DAWN_MUTED = palette.muted;
+  const DAWN_SUBTLE = palette.subtle;
+  return StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: PAPER_CANVAS,
@@ -11647,13 +11761,6 @@ const styles = StyleSheet.create({
     marginBottom: 12,
     minHeight: 42,
   },
-  ac2TopBarStacked: {
-    flexDirection: 'column',
-    alignItems: 'stretch',
-    gap: 6,
-    marginTop: 0,
-    marginBottom: 14,
-  },
   ac2ChannelTabsRow: {
     position: 'relative',
     flexDirection: 'row',
@@ -11661,7 +11768,7 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   ac2ChannelTabBtn: {
-    minHeight: 44,
+    minHeight: 38,
     flex: 1,
     minWidth: 0,
     paddingBottom: 4,
@@ -11674,7 +11781,7 @@ const styles = StyleSheet.create({
   },
   ac2SlidingIndicator: {
     position: 'absolute',
-    bottom: 0,
+    bottom: 2,
     left: 0,
     height: 3,
     borderRadius: 999,
@@ -11682,10 +11789,8 @@ const styles = StyleSheet.create({
   ac2DynamicIsland: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 46,
     borderRadius: 999,
     borderWidth: 0.75,
-    paddingHorizontal: 4,
     flexShrink: 0,
     ...(Platform.OS === 'web'
       ? ({
@@ -11697,23 +11802,12 @@ const styles = StyleSheet.create({
   ac2IslandSourceBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    minHeight: 44,
+    gap: 2,
+    height: 32,
     borderRadius: 999,
-    maxWidth: 100,
-  },
-  ac2IslandSourceBtnStacked: {
-    flex: 1,
-    minWidth: 0,
-    maxWidth: '100%',
-  },
-  ac2IslandSourceBtnWide: {
-    maxWidth: 136,
-    paddingHorizontal: 9,
   },
   ac2IslandSourceText: {
-    fontSize: 14,
+    fontSize: 12,
     fontWeight: '700',
     flexShrink: 1,
   },
@@ -11729,9 +11823,8 @@ const styles = StyleSheet.create({
   },
   ac2IslandIconBtn: {
     position: 'relative',
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    height: 32,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -11829,4 +11922,5 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     flexShrink: 0,
   },
-});
+  });
+}

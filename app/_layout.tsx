@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AppState,
   KeyboardAvoidingView,
@@ -18,6 +18,7 @@ import {
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
 import { AppUpdateModal } from '../src/components/AppUpdateModal';
+import { AppLaunch } from '../src/components/launch/AppLaunch';
 import {
   MOBILE_WEB_FRAME_BREAKPOINT,
   MOBILE_WEB_FRAME_MAX_HEIGHT,
@@ -28,7 +29,8 @@ import {
   useResponsiveLayout,
 } from '../src/components/ScreenShell';
 import { useAppStore } from '../src/state/useAppStore';
-import { useAppTheme } from '../src/components/useAppTheme';
+import { AppearanceStatusPreview, syncWebUiThemeDocument, useAppTheme } from '../src/components/useAppTheme';
+import { syncAndroidLaunch, syncWebIcon } from '../src/platform/appearanceIcon';
 import { useWebKeyboardInset } from '../src/components/useSoftKeyboardVisible';
 import { DesktopFloatingTitlebar } from '../src/components/DesktopWindowControls';
 import { RootOverlayPortalProvider } from '../src/components/RootOverlayPortal';
@@ -43,22 +45,22 @@ function bootstrapIfNeeded() {
   if (!state.initialized && !state.loading) void state.bootstrap();
 }
 
+let initialPage: Promise<unknown> | undefined;
 if (Platform.OS === 'web' && typeof document !== 'undefined' && typeof window !== 'undefined' &&
     !(typeof process !== 'undefined' && process.env?.VITEST)) {
   void Promise.resolve().then(bootstrapIfNeeded);
   // 浏览器已知目标页，布局和页面可以同时取回，避免嵌套路由逐层发起网络请求。
   const path = window.location.pathname.replace(/^\/(?:\(tabs\)\/?)?/, '').replace(/\/$/, '');
   if (['', 'speak', 'store', 'knowledge', 'care'].includes(path)) {
-    void import('./(tabs)/_layout').catch(() => {});
+    const modules: Promise<unknown>[] = [import('./(tabs)/_layout')];
     if (path === '') {
-      void import('./index').catch(() => {});
-      void import('./(tabs)/index').catch(() => {});
+      modules.push(import('./index'), import('./(tabs)/index'));
     }
     const page = path === 'store' ? import('./(tabs)/store')
       : path === 'knowledge' ? import('./(tabs)/knowledge')
       : path === 'care' ? import('./(tabs)/care')
       : import('./(tabs)/speak');
-    void page.catch(() => {});
+    initialPage = Promise.allSettled([...modules, page]);
   }
 }
 
@@ -93,15 +95,16 @@ function formatStatusClock(date: Date = new Date()): string {
   return `${hh}:${mm}`;
 }
 
-function useDarkReadingSurface(): boolean {
+function useDarkReadingSurface(previewDark?: boolean): boolean {
   const pathname = usePathname();
   const night = useAppStore(s => s.readerNightMode);
   const uiTheme = useAppStore(s => s.uiTheme);
+  if (pathname === '/appearance' && previewDark !== undefined) return previewDark;
   return pathname.startsWith('/book/') ? night : uiTheme === 'obsidian';
 }
 
-function AppStatusBar() {
-  return <StatusBar style={useDarkReadingSurface() ? 'light' : 'dark'} />;
+function AppStatusBar({ previewDark }: { previewDark?: boolean }) {
+  return <StatusBar style={useDarkReadingSurface(previewDark) ? 'light' : 'dark'} />;
 }
 
 function DesktopTitlebar(): React.JSX.Element | null {
@@ -130,9 +133,9 @@ function DesktopTitlebar(): React.JSX.Element | null {
   return <DesktopFloatingTitlebar dark={isDarkReading} overlay={inCall || pathname.startsWith('/book/')} />;
 }
 
-function WebPhoneStatusBar(): React.JSX.Element {
+function WebPhoneStatusBar({ previewDark }: { previewDark?: boolean }): React.JSX.Element {
   const [clock, setClock] = useState<string>(() => formatStatusClock());
-  const isDarkStatusBar = useDarkReadingSurface();
+  const isDarkStatusBar = useDarkReadingSurface(previewDark);
   const inkColor = isDarkStatusBar ? '#E9EFEA' : '#1B211E';
   const phoneSpec = getFramedWebMobileSpec();
 
@@ -213,8 +216,16 @@ function GlobalToastHost(): React.JSX.Element {
 }
 
 export default function RootLayout(): React.JSX.Element {
-  const { palette } = useAppTheme();
+  const { palette, theme, preset, icon, density } = useAppTheme();
+  useEffect(() => syncWebUiThemeDocument(theme, density, preset), [theme, density, preset]);
+  useEffect(() => syncWebIcon(icon), [icon]);
+  const [previewDark, setPreviewDark] = useState<boolean>();
+  const [launching, setLaunching] = useState(true);
+  const finishLaunch = useCallback(() => setLaunching(false), []);
   const initialized = useAppStore((s) => s.initialized);
+  useEffect(() => {
+    if (initialized) void syncAndroidLaunch(preset, theme, icon);
+  }, [initialized, preset, theme, icon]);
   const refreshDateIfNeeded = useAppStore((s) => s.refreshDateIfNeeded);
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const keyboardInset = useWebKeyboardInset();
@@ -331,31 +342,36 @@ export default function RootLayout(): React.JSX.Element {
       ]}
     >
       <RootOverlayPortalProvider>
-        <AppStatusBar />
+        <AppStatusBar previewDark={previewDark} />
         <DesktopTitlebar />
-        <Stack
-          screenOptions={{
-            headerShown: false,
-            contentStyle: { backgroundColor: palette.canvas },
-          }}
-        >
-          <Stack.Screen name="index" />
-          <Stack.Screen name="(tabs)" />
-          <Stack.Screen name="thought" />
-          <Stack.Screen name="knowledge/[id]" />
-          <Stack.Screen name="quiz/index" />
-          <Stack.Screen name="scenario/[id]" />
-          <Stack.Screen name="coach/session" />
-          <Stack.Screen name="care/[id]" />
-          <Stack.Screen name="settings" />
-          <Stack.Screen name="video" />
-          <Stack.Screen name="comic-discovery" />
-          <Stack.Screen name="speech-settings" />
-        </Stack>
-        {useFramedWebMobile ? <WebPhoneStatusBar /> : null}
+        <AppearanceStatusPreview.Provider value={setPreviewDark}>
+          <Stack
+            screenOptions={{
+              headerShown: false,
+              contentStyle: { backgroundColor: palette.canvas },
+            }}
+          >
+            <Stack.Screen name="index" />
+            <Stack.Screen name="(tabs)" />
+            <Stack.Screen name="thought" />
+            <Stack.Screen name="knowledge/[id]" />
+            <Stack.Screen name="quiz/index" />
+            <Stack.Screen name="scenario/[id]" />
+            <Stack.Screen name="coach/session" />
+            <Stack.Screen name="care/[id]" />
+            <Stack.Screen name="settings" />
+            <Stack.Screen name="appearance" />
+            <Stack.Screen name="downloads" />
+            <Stack.Screen name="video" />
+            <Stack.Screen name="comic-discovery" />
+            <Stack.Screen name="speech-settings" />
+          </Stack>
+        </AppearanceStatusPreview.Provider>
+        {useFramedWebMobile ? <WebPhoneStatusBar previewDark={previewDark} /> : null}
       </RootOverlayPortalProvider>
       <GlobalToastHost />
       <AppUpdateModal />
+      {launching ? <AppLaunch initialPage={initialPage} onFinish={finishLaunch} /> : null}
     </View>
   );
 

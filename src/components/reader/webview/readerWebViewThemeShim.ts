@@ -1,15 +1,16 @@
 import { useSyncExternalStore } from 'react';
-import { dawnPalette, obsidianPalette, type AppSurfacePalette } from '../../../theme/tokens';
+import { dawnPalette, getAppPalette, type AppSurfacePalette } from '../../../theme/tokens';
+import type { UiPreset } from '../../../domain/types';
 
 export type UiThemeMode = 'dawn' | 'obsidian';
 
-let currentThemeMode: UiThemeMode = 'dawn';
+let currentPalette = dawnPalette;
 const listeners = new Set<() => void>();
 
-export function setWebViewHostThemeMode(mode: UiThemeMode): void {
-  const next: UiThemeMode = mode === 'obsidian' ? 'obsidian' : 'dawn';
-  if (next === currentThemeMode) return;
-  currentThemeMode = next;
+export function setWebViewHostThemeMode(mode: UiThemeMode, preset: UiPreset = currentPalette.preset): void {
+  const next = getAppPalette(mode === 'obsidian' ? 'obsidian' : 'dawn', preset);
+  if (next === currentPalette) return;
+  currentPalette = next;
   for (const listener of listeners) listener();
 }
 
@@ -20,8 +21,8 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-function getSnapshot(): UiThemeMode {
-  return currentThemeMode;
+function getSnapshot(): AppSurfacePalette {
+  return currentPalette;
 }
 
 export function useAppTheme(): {
@@ -31,12 +32,11 @@ export function useAppTheme(): {
   toggleTheme: () => void;
   setTheme: (mode: UiThemeMode) => void;
 } {
-  const mode = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const isDark = mode === 'obsidian';
+  const palette = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   return {
-    isDark,
-    theme: mode,
-    palette: isDark ? obsidianPalette : dawnPalette,
+    isDark: palette.isDark,
+    theme: palette.isDark ? 'obsidian' : 'dawn',
+    palette,
     toggleTheme: () => {},
     setTheme: () => {},
   };

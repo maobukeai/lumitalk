@@ -4,6 +4,7 @@ import {
   clearPrefetchCacheForTest,
   createPrefetchAwareHlsLoader,
   forgetProxyPreferredHost,
+  getWarmDramaStart,
   isHlsStreamLikeUrl,
   isMp4StreamLikeUrl,
   lookupPrefetchedHlsResource,
@@ -80,13 +81,16 @@ describe('videoPlaybackTuning 短剧预加载与代理缓存键一致性', () =>
       abort() {}
       destroy() {}
     }
-    const Wrapped = createPrefetchAwareHlsLoader(Loader as unknown as HlsConfig['loader'], { onMediaLoadProgress: vi.fn() });
+    const onMediaCacheHit = vi.fn();
+    const Wrapped = createPrefetchAwareHlsLoader(Loader as unknown as HlsConfig['loader'], {
+      onMediaLoadProgress: vi.fn(), onMediaCacheHit,
+    });
     const create = () => new Wrapped({} as HlsConfig);
     type LoadArgs = Parameters<InstanceType<HlsConfig['loader']>['load']>;
     const onProgress = vi.fn();
     const onSuccess = vi.fn();
     const args = [
-      { url: fragment, responseType: 'arraybuffer', rangeStart: 0, rangeEnd: 0 },
+      { url: fragment, responseType: 'arraybuffer', rangeStart: 0, rangeEnd: 0, type: 'media-fragment', frag: { sn: 0 } },
       { highWaterMark: 10_000 },
       { onProgress, onSuccess },
     ] as unknown as LoadArgs;
@@ -104,6 +108,12 @@ describe('videoPlaybackTuning 短剧预加载与代理缓存键一致性', () =>
     create().load({ ...args[0], rangeEnd: 2 }, args[1], { ...args[2], onProgress: undefined });
     expect(network).toHaveBeenCalledTimes(1);
     expect(network.mock.calls[0]![2].onProgress).toBeUndefined();
+    expect(onMediaCacheHit).toHaveBeenCalledOnce();
+    for (const change of [{ frag: { sn: 'initSegment' } }, { type: 'key' }]) {
+      create().load({ ...args[0], ...change } as LoadArgs[0], args[1], args[2]);
+    }
+    await Promise.resolve();
+    expect(onMediaCacheHit).toHaveBeenCalledOnce();
   });
 
   it('切集先接管正在下载的清单，随后旧播放器退出不会造成重新请求', async () => {
@@ -152,6 +162,52 @@ describe('videoPlaybackTuning 短剧预加载与代理缓存键一致性', () =>
       expect(lookupPrefetchedHlsResource(segment, 'arraybuffer')).toBeNull();
     }
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { host: 'fixture.example', playlistMs: 410, elapsed: 0, wait: 424, reused: true },
+    { host: 'other.example', playlistMs: 410, elapsed: 0, wait: 340, reused: false },
+    { host: 'fixture.example', playlistMs: 410, elapsed: 230, wait: 340, reused: false },
+    { host: 'fixture.example', playlistMs: 900, elapsed: 0, wait: 660, reused: false },
+    { host: 'fixture.example', playlistMs: 160, elapsed: 0, wait: 850, reused: true, busy: true },
+    { host: 'fixture.example', playlistMs: 160, elapsed: 0, wait: 910, reused: false, busy: true },
+    { host: 'other.example', playlistMs: 160, elapsed: 0, wait: 340, reused: false, busy: true },
+  ])('按同源清单响应时间接管首片 $host +$playlistMs/$elapsed/$wait', async ({ host, playlistMs, elapsed, wait, reused, busy }) => {
+    vi.useFakeTimers();
+    const url = 'https://fixture.example/index.m3u8';
+    const segment = 'https://' + host + '/s0.ts';
+    const manifest = Promise.withResolvers<Response>();
+    const body = Promise.withResolvers<Response>();
+    const fetch = vi.fn((path: string, _init: RequestInit) => path === url ? manifest.promise : body.promise);
+    vi.stubGlobal('fetch', fetch);
+    const warming = prefetchNextEpisodeManifest(url, {
+      previousStart: busy ? { origin: 'https://fixture.example', elapsedMs: 780 } : undefined,
+    });
+    await vi.advanceTimersByTimeAsync(playlistMs);
+    manifest.resolve(new Response('#EXTM3U\n#EXTINF:2,\n' + segment));
+    await vi.advanceTimersByTimeAsync(elapsed + 1);
+    await prefetchNextEpisodeManifest(url, { preconnectOnlySegments: true });
+    const foreground = lookupPrefetchedHlsResource(segment, 'arraybuffer');
+    expect(foreground).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(wait);
+    expect(fetch.mock.calls[1]?.[1].signal?.aborted).toBe(!reused);
+    body.resolve(new Response(new Uint8Array(16), { headers: { 'content-length': '16' } }));
+    await warming;
+    expect((await foreground)?.bytes).toBe(reused ? 16 : undefined);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('大首片的实际耗时会限制后续并发，但不会延长首片的等待上限', async () => {
+    vi.useFakeTimers();
+    const url = 'https://fixture.example/big/index.m3u8';
+    const body = Promise.withResolvers<Response>();
+    vi.stubGlobal('fetch', vi.fn(async (path: string) =>
+      path === url ? new Response('#EXTM3U\n#EXTINF:2,\ns0.ts') : body.promise));
+    const warm = prefetchNextEpisodeManifest(url);
+    await vi.advanceTimersByTimeAsync(760);
+    body.resolve(new Response(new Uint8Array(800_000), { headers: { 'content-length': '800000' } }));
+    await warm;
+    expect(getWarmDramaStart(url)).toEqual({ elapsedMs: 760, origin: undefined });
   });
 
   it('预取网络忽略取消时，前台等待有上限，迟到的清单不能写回缓存', async () => {

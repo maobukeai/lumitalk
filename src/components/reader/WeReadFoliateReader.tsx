@@ -243,7 +243,7 @@ export function isDomWebViewAvailable(): boolean {
 export function WeReadFoliateReader(
   props: WeReadFoliateReaderProps
 ): React.JSX.Element {
-  const { theme: hostThemeMode, palette } = useAppTheme();
+  const { theme: hostThemeMode, preset: hostPreset, palette } = useAppTheme();
   const DomWebView = useMemo(() => loadDomWebViewComponent(), []);
   const webViewRef = useRef<DomWebViewRef | null>(null);
   const propsRef = useRef(props);
@@ -341,8 +341,9 @@ export function WeReadFoliateReader(
         : null,
       webnovelPendingChapterIndex: p.webnovelPendingChapterIndex ?? null,
       hostThemeMode,
+      hostPreset,
     };
-  }, [hostThemeMode]);
+  }, [hostThemeMode, hostPreset]);
 
   const postToWebView = useCallback((message: Record<string, unknown>) => {
     const ref = webViewRef.current;
@@ -402,6 +403,7 @@ export function WeReadFoliateReader(
     props.webnovelContinuation?.error,
     props.webnovelPendingChapterIndex,
     hostThemeMode,
+    hostPreset,
   ]);
 
   const dynSignature = useMemo(() => JSON.stringify(dynPayload), [dynPayload]);
@@ -416,6 +418,7 @@ export function WeReadFoliateReader(
       type: 'init',
       storageSeed: readSeededReaderStorage(),
       hostThemeMode,
+      hostPreset,
       bookData: buildBookPayload(),
       dyn: { ...dynPayload, ...fastDynPayload },
     });
@@ -805,7 +808,7 @@ export function WeReadFoliateReader(
             { backgroundColor: props.readerNightMode ? '#1C1D1F' : '#F7F1E4' },
           ]}
         >
-          <ActivityIndicator color={props.readerNightMode ? '#67C59B' : '#195E47'} />
+          <ActivityIndicator color={palette.pine} />
         </View>
       ) : null}
     </View>

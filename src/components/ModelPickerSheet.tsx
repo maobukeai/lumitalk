@@ -46,7 +46,7 @@ export function ModelPickerSheet({
   onApplyModel,
 }: ModelPickerSheetProps): React.JSX.Element | null {
   const { palette, isDark } = useAppTheme();
-  const primaryBg = isDark ? '#18755A' : palette.pine;
+  const primaryBg = palette.primarySolid;
   const errorColor = isDark ? '#FF9A85' : '#9F2F1F';
   const cardLiftProps = Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as object) : null;
   const glassShadow = Platform.OS === 'web'

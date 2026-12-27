@@ -1,10 +1,16 @@
 import type { ReactNode } from 'react';
-import { Platform, Pressable, StyleSheet, Text, TextInput, View, type ViewStyle } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, TextInput, View, type TextStyle, type ViewStyle } from 'react-native';
 import type { CuratedSourceCategoryId, VideoSourceResolution } from '../../content/curatedBookSources';
 import { resolveTouchHitSlop } from '../../theme/tokens';
 import { SearchIcon } from '../Icons';
 import { useAppTheme } from '../useAppTheme';
 import { useSoftKeyboardVisible } from '../useSoftKeyboardVisible';
+import { HorizontalChipRail } from './HorizontalChipRail';
+
+const WEB_NOWRAP_TEXT: TextStyle | null =
+  Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as unknown as TextStyle) : null;
+const WEB_NO_OUTLINE_STYLE: ViewStyle | null =
+  Platform.OS === 'web' ? ({ outlineStyle: 'none' } as unknown as ViewStyle) : null;
 
 export type SourceMarketFilter = 'all' | 'added' | CuratedSourceCategoryId;
 export type SourceMarketResolution = 'all' | VideoSourceResolution;
@@ -91,77 +97,100 @@ export function SourceMarketFilters({
         ) : null}
       </View>
       {showCategories && showFilters ? (
-        <View accessibilityRole="radiogroup" accessibilityLabel="来源分类" style={styles.choices}>
-          {choices.map(({ key, label, count }) => {
-            const selected = filter === key;
-            return (
-              <Pressable
-                key={key}
-                accessibilityRole="radio"
-                aria-checked={selected}
-                hitSlop={resolveTouchHitSlop(36)}
-                onPress={() => onChangeFilter(key)}
-                {...webPillAttr}
-                style={({ pressed }) => [
-                  styles.choice,
-                  {
-                    backgroundColor: selected ? resolvedAccent : neutralChipBg,
-                    borderColor: selected ? resolvedAccent : palette.hairline,
-                  },
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.choiceText,
-                    { color: selected ? selectedTextColor : palette.muted },
-                    selected && styles.selectedTextWeight,
+        <HorizontalChipRail
+          activeKey={filter}
+          accessibilityRole="radiogroup"
+          accessibilityLabel="来源分类"
+          contentContainerStyle={styles.choicesContent}
+        >
+          {(registerLayout) =>
+            choices.map(({ key, label, count }) => {
+              const selected = filter === key;
+              return (
+                <Pressable
+                  key={key}
+                  accessibilityRole="radio"
+                  aria-checked={selected}
+                  hitSlop={resolveTouchHitSlop(34)}
+                  onLayout={(event) => registerLayout(key, event.nativeEvent.layout)}
+                  onPress={() => onChangeFilter(key)}
+                  {...webPillAttr}
+                  style={({ pressed }) => [
+                    styles.choice,
+                    WEB_NO_OUTLINE_STYLE,
+                    {
+                      backgroundColor: selected ? resolvedAccent : neutralChipBg,
+                      borderColor: selected ? resolvedAccent : palette.hairline,
+                    },
+                    pressed && styles.choicePressed,
                   ]}
                 >
-                  {showCounts ? `${label} (${count})` : label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.choiceText,
+                      WEB_NOWRAP_TEXT,
+                      { color: selected ? selectedTextColor : palette.muted },
+                      selected && styles.selectedTextWeight,
+                    ]}
+                  >
+                    {showCounts ? `${label} (${count})` : label}
+                  </Text>
+                </Pressable>
+              );
+            })
+          }
+        </HorizontalChipRail>
       ) : null}
       {showResolution || (!keyboardOpen && trailingAction) ? (
         <View style={styles.subActionRow}>
           {showResolution && resolutionFilter ? (
-            <View accessibilityRole="radiogroup" accessibilityLabel="抽测画质" style={[styles.choices, styles.resolutionChoices]}>
-              {(['all', ...resolutionFilter.choices] as const).map((value) => {
-                const selected = resolutionFilter.value === value;
-                return (
-                  <Pressable
-                    key={value}
-                    accessibilityRole="radio"
-                    aria-checked={selected}
-                    hitSlop={resolveTouchHitSlop(32)}
-                    onPress={() => resolutionFilter.onChange(value)}
-                    {...webPillAttr}
-                    style={({ pressed }) => [
-                      styles.resolutionChoice,
-                      {
-                        backgroundColor: selected ? resolvedAccentSoft : 'transparent',
-                        borderColor: selected ? resolvedAccentBorder : palette.hairline,
-                      },
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        styles.choiceText,
-                        { color: selected ? resolvedAccent : palette.muted },
-                        selected && styles.selectedTextWeight,
+            <HorizontalChipRail
+              activeKey={resolutionFilter.value}
+              accessibilityRole="radiogroup"
+              accessibilityLabel="抽测画质"
+              style={styles.resolutionRail}
+              contentContainerStyle={styles.resolutionChoices}
+              fadePx={14}
+            >
+              {(registerLayout) =>
+                (['all', ...resolutionFilter.choices] as const).map((value) => {
+                  const selected = resolutionFilter.value === value;
+                  return (
+                    <Pressable
+                      key={value}
+                      accessibilityRole="radio"
+                      aria-checked={selected}
+                      hitSlop={resolveTouchHitSlop(32)}
+                      onLayout={(event) => registerLayout(value, event.nativeEvent.layout)}
+                      onPress={() => resolutionFilter.onChange(value)}
+                      {...webPillAttr}
+                      style={({ pressed }) => [
+                        styles.resolutionChoice,
+                        WEB_NO_OUTLINE_STYLE,
+                        {
+                          backgroundColor: selected ? resolvedAccentSoft : 'transparent',
+                          borderColor: selected ? resolvedAccentBorder : palette.hairline,
+                        },
+                        pressed && styles.pressed,
                       ]}
                     >
-                      {value === 'all' ? '全部' : value}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          styles.choiceText,
+                          WEB_NOWRAP_TEXT,
+                          { color: selected ? resolvedAccent : palette.muted },
+                          selected && styles.selectedTextWeight,
+                        ]}
+                      >
+                        {value === 'all' ? '全部' : value}
+                      </Text>
+                    </Pressable>
+                  );
+                })
+              }
+            </HorizontalChipRail>
           ) : (
             <View style={styles.subActionSpacer} />
           )}
@@ -187,30 +216,49 @@ const styles = StyleSheet.create({
   },
   searchInput: { flex: 1, minWidth: 0, minHeight: 40, fontSize: 13.5, padding: 0 },
   clear: { fontWeight: '700', fontSize: 12, paddingVertical: 8, paddingHorizontal: 4 },
-  choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  choicesContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 1,
+  },
   choice: {
+    minHeight: 32,
+    paddingHorizontal: 13,
     borderRadius: 999,
-    paddingHorizontal: 12,
-    minHeight: 36,
-    justifyContent: 'center',
     borderWidth: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    flexShrink: 0,
+  },
+  choicePressed: {
+    opacity: 0.78,
+    transform: [{ scale: 0.95 }],
   },
   pressed: { opacity: 0.78 },
   choiceText: { fontSize: 12, fontWeight: '600' },
   selectedTextWeight: { fontWeight: '700' },
-  resolutionChoices: { gap: 4, flexShrink: 1, flexWrap: 'wrap' },
+  resolutionRail: { flex: 1, minWidth: 0 },
+  resolutionChoices: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 1,
+  },
   resolutionChoice: {
     borderRadius: 8,
     paddingHorizontal: 8,
     minHeight: 32,
     justifyContent: 'center',
+    alignItems: 'center',
     borderWidth: 1,
+    flexShrink: 0,
   },
   subActionRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     gap: 6,
   },
   subActionSpacer: {

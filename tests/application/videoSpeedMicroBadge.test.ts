@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   SPEED_BOOST_TIERS,
+  VIDEO_PLAYBACK_RATES,
   formatSpeedMicroLabel,
   resolveSpeedVisualProfile,
+  sanitizeSelectablePlaybackRate,
 } from '../../src/components/video/videoPlaybackTuning';
 
 describe('VideoSpeedMicroBadge pure logic', () => {
@@ -38,5 +40,15 @@ describe('VideoSpeedMicroBadge pure logic', () => {
 
   it('exposes the 3 boost slide tiers in ascending order', () => {
     expect(SPEED_BOOST_TIERS).toEqual([1.5, 2.0, 3.0]);
+  });
+
+  it('includes 3.0x in selectable video playback rates and preserves 3.0x saved prefs', () => {
+    expect(VIDEO_PLAYBACK_RATES).toEqual([0.5, 0.75, 1, 1.25, 1.5, 2, 3]);
+    expect(sanitizeSelectablePlaybackRate(3)).toBe(3);
+    expect(sanitizeSelectablePlaybackRate(1.5)).toBe(1.5);
+    expect(sanitizeSelectablePlaybackRate(0.5)).toBe(0.5);
+    expect(sanitizeSelectablePlaybackRate(0.2)).toBe(1);
+    expect(sanitizeSelectablePlaybackRate(5)).toBe(1);
+    expect(sanitizeSelectablePlaybackRate(undefined)).toBe(1);
   });
 });

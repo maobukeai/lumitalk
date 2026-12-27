@@ -66,13 +66,15 @@ import {
   useAppStore,
   validateGoodThingsInput,
 } from '../../src/state/useAppStore';
-import { colors, dawnPalette, radius, resolveTouchHitSlop, typography, type AppSurfacePalette } from '../../src/theme/tokens';
+import { colors, pageGlow, radius, resolveTouchHitSlop, typography, type AppSurfacePalette } from '../../src/theme/tokens';
+import { AppearanceButton } from '../../src/components/AppearanceButton';
+import { tint } from '../../src/theme/presets';
 import { useAppTheme } from '../../src/components/useAppTheme';
+import { DownloadShortcut } from '../../src/components/downloads/DownloadShortcut';
 import { SwitchControl } from '../../src/components/SwitchIndicator';
 import { useIndicatorTrack, useSlidingIndicator } from '../../src/components/useSlidingIndicator';
 
 // 4B 晴窗个人馆（Personal Atelier）字体与兼容引用
-const INK_GREEN = dawnPalette.pine;
 const DAWN_SERIF = Platform.OS === 'web' ? 'serif' : typography.fontFamily.serif;
 
 const DAWN_SERIF_WEB_ATTR =
@@ -301,7 +303,7 @@ function parseLocalDateForDisplay(dateStr: string): Date {
 export default function PersonalCenterScreen(): React.JSX.Element {
   const router = useRouter();
   const reduceMotion = useReduceMotion();
-  const { isWide } = useResponsiveLayout();
+  const { isWide, width } = useResponsiveLayout();
   const { fontScale } = useWindowDimensions();
   const tabInset = useTabContentInset(isWide);
   const { theme: uiTheme, isDark: isObsidianTheme, palette: activePalette, setTheme: setUiTheme, toggleTheme } = useAppTheme();
@@ -698,7 +700,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
           StyleSheet.absoluteFill,
           Platform.OS === 'web'
             ? ({
-                backgroundImage: isObsidianTheme
+                backgroundImage: activePalette.preset !== 'classic' ? pageGlow(activePalette) : isObsidianTheme
                   ? 'radial-gradient(ellipse 84% 42% at 50% 8%, rgba(76,224,168,0.14) 0%, transparent 66%), radial-gradient(ellipse 74% 46% at 88% 72%, rgba(90,152,255,0.10) 0%, transparent 68%)'
                   : 'radial-gradient(ellipse 88% 44% at 50% 48%, rgba(255,176,120,0.11) 0%, transparent 68%), radial-gradient(ellipse 94% 50% at 10% 4%, rgba(25,94,71,0.11) 0%, transparent 66%)',
               } as unknown as ViewStyle)
@@ -746,6 +748,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
 
             {!isWide ? (
               <View style={styles.topActionRow}>
+                {(width >= 418 || !streak.currentStreak) && <AppearanceButton compact />}
                 <Pressable
                   testID="care-top-theme-toggle"
                   onPress={() => {
@@ -754,7 +757,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   }}
                   hitSlop={resolveTouchHitSlop(38)}
                   accessibilityRole="button"
-                  accessibilityLabel={isObsidianTheme ? '切换到朝霞宣纸浅色主题' : '切换到暗夜琉璃深色主题'}
+                  accessibilityLabel={isObsidianTheme ? '切换到浅色模式' : '切换到深色模式'}
                   {...(Platform.OS === 'web'
                     ? ({ dataSet: { careThemeBtn: '1' } } as Record<string, unknown>)
                     : {})}
@@ -1231,7 +1234,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                           pressed && styles.tactilePressed,
                         ]}
                       >
-                        <PlusIcon size={12} color={isObsidianTheme ? '#6FF0BC' : activePalette.pine} strokeWidth={2.4} />
+                        <PlusIcon size={12} color={activePalette.pine} strokeWidth={2.4} />
                         <Text style={styles.customAddPillText}>自定义</Text>
                       </Pressable>
                     </View>
@@ -1533,7 +1536,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                     >
                       <PlusIcon
                         size={14}
-                        color={isObsidianTheme ? '#6FF0BC' : activePalette.pine}
+                        color={activePalette.pine}
                       />
                       <Text style={styles.addProfileDashedText}>新建用心人物档案</Text>
                     </Pressable>
@@ -1588,7 +1591,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   >
                     <ChevronIcon
                       size={11.5}
-                      color={isObsidianTheme ? '#6FF0BC' : activePalette.pine}
+                      color={activePalette.pine}
                     />
                   </View>
                 </Pressable>
@@ -1649,14 +1652,25 @@ export default function PersonalCenterScreen(): React.JSX.Element {
 
             <View style={styles.prefsInlineDivider} />
 
-            {/* 2. 视觉主题（单行紧凑切换） */}
+            {(isWide || (width < 418 && streak.currentStreak > 0)) && <>
+              <AppearanceButton />
+              <View style={styles.prefsInlineDivider} />
+            </>}
+            <View style={styles.prefsInlineThemeRow}>
+              <View style={styles.prefsInlineTitleGroup}>
+                <Text style={styles.prefsInlineTitle}>本机内容</Text>
+                <Text style={styles.prefsInlineHint}>漫画与影视</Text>
+              </View>
+              <DownloadShortcut />
+            </View>
+            <View style={styles.prefsInlineDivider} />
             <View style={styles.prefsInlineThemeRow}>
               <View style={styles.prefsInlineTitleGroup}>
                 <Text style={styles.prefsInlineTitle} numberOfLines={1}>
-                  视觉主题
+                  明暗模式
                 </Text>
                 <Text style={styles.prefsInlineHint} numberOfLines={1}>
-                  {isObsidianTheme ? '暗夜琉璃' : '朝霞宣纸'}
+                  {isObsidianTheme ? '深色' : '浅色'}
                 </Text>
               </View>
               <View accessibilityRole="radiogroup" accessibilityLabel="外观" style={styles.prefsInlineSegTrack}>
@@ -1681,7 +1695,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                       uiTheme === 'dawn' && styles.prefsInlineSegTextActive,
                     ]}
                   >
-                    朝霞
+                    浅色
                   </Text>
                 </Pressable>
                 <Pressable
@@ -1705,7 +1719,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                       uiTheme === 'obsidian' && styles.prefsInlineSegTextActive,
                     ]}
                   >
-                    暗夜
+                    深色
                   </Text>
                 </Pressable>
               </View>
@@ -1730,7 +1744,7 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                 accessibilityLabel="展开或收起成长分段舱"
                 trackColor={{
                   false: isObsidianTheme ? 'rgba(255,255,255,0.16)' : 'rgba(25,40,34,0.16)',
-                  true: isObsidianTheme ? activePalette.pineDark : INK_GREEN,
+                  true: activePalette.primarySolid,
                 }}
                 thumbColor="#FFFFFF"
               />
@@ -1794,9 +1808,9 @@ export default function PersonalCenterScreen(): React.JSX.Element {
                   ]}
                 >
                   {hasNewAppUpdate ? (
-                    <DownloadIcon size={13} color={isObsidianTheme ? '#6FF0BC' : activePalette.pine} strokeWidth={2.1} />
+                    <DownloadIcon size={13} color={activePalette.pine} strokeWidth={2.1} />
                   ) : (
-                    <RefreshIcon size={13} color={isObsidianTheme ? '#6FF0BC' : activePalette.pine} />
+                    <RefreshIcon size={13} color={activePalette.pine} />
                   )}
                   <Text style={styles.aboutCompactBtnText}>
                     {isCheckingAppUpdate ? '检查中' : hasNewAppUpdate ? '更新' : '检查更新'}
@@ -2191,8 +2205,8 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
           shadowOffset: { width: 0, height: 2 },
           elevation: 1,
         };
-  const pineSolid = isDark ? '#18755A' : palette.pine;
-  const warmText = isDark ? palette.warm : '#B54A18';
+  const pineSolid = palette.primarySolid;
+  const warmText = isDark ? palette.warm : palette.warmDeep;
   const dangerColor = isDark ? '#FF7B66' : colors.status.danger;
 
   return StyleSheet.create({
@@ -2241,14 +2255,14 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 9,
       paddingVertical: 3,
       borderRadius: radius.pill,
-      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.14)' : 'rgba(25, 94, 71, 0.08)',
+      backgroundColor: isDark ? tint(palette.pine, 0.14) : tint(palette.pine, 0.08),
       borderWidth: isDark ? 1 : 0,
-      borderColor: isDark ? 'rgba(53, 211, 148, 0.24)' : 'transparent',
+      borderColor: isDark ? tint(palette.pine, 0.24) : 'transparent',
     },
     streakPillText: {
       fontSize: 11,
       fontWeight: '700',
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
     },
     topActionRow: {
       flexDirection: 'row',
@@ -2259,9 +2273,9 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       width: 38,
       height: 38,
       borderRadius: 19,
-      backgroundColor: isDark ? 'rgba(28, 34, 31, 0.90)' : 'rgba(255, 253, 249, 0.92)',
+      backgroundColor: palette.preset !== 'classic' ? palette.surfaceElevated : isDark ? 'rgba(28, 34, 31, 0.90)' : 'rgba(255, 253, 249, 0.92)',
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(25, 94, 71, 0.11)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : tint(palette.pine, 0.11),
       alignItems: 'center',
       justifyContent: 'center',
       flexShrink: 0,
@@ -2293,14 +2307,14 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     growthCapsuleCard: {
       borderRadius: 22,
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(25, 94, 71, 0.11)',
-      backgroundColor: isDark ? 'rgba(28, 34, 31, 0.92)' : 'rgba(255, 253, 249, 0.94)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : tint(palette.pine, 0.11),
+      backgroundColor: palette.preset !== 'classic' ? palette.surfaceElevated : isDark ? 'rgba(28, 34, 31, 0.92)' : 'rgba(255, 253, 249, 0.94)',
       padding: 13,
       gap: 12,
       marginBottom: 12,
       ...(Platform.OS === 'web'
         ? ({
-            backgroundImage: isDark
+            backgroundImage: palette.preset !== 'classic' ? 'none' : isDark
               ? 'linear-gradient(180deg, rgba(31, 38, 35, 0.92) 0%, rgba(23, 29, 26, 0.96) 100%)'
               : 'linear-gradient(180deg, rgba(255, 253, 249, 0.95) 0%, rgba(249, 246, 238, 0.98) 100%)',
             backdropFilter: 'blur(22px) saturate(155%)',
@@ -2317,9 +2331,9 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       alignItems: 'center',
       borderRadius: 15,
       padding: 3,
-      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(25, 94, 71, 0.065)',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : tint(palette.pine, 0.065),
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(25, 94, 71, 0.08)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : tint(palette.pine, 0.08),
     },
     growthSegThumb: {
       position: 'absolute',
@@ -2361,7 +2375,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       color: palette.muted,
     },
     growthSegLabelActive: {
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
       fontWeight: '700',
     },
     growthPaneBody: {
@@ -2378,7 +2392,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 12,
       paddingVertical: 10,
       borderRadius: 15,
-      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(25, 94, 71, 0.04)',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.045)' : tint(palette.pine, 0.04),
     },
     capsuleFooterRow: {
       flexDirection: 'row',
@@ -2402,7 +2416,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     capsuleFooterLinkText: {
       fontSize: 11.5,
       fontWeight: '600',
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
     },
     radarPaneStack: {
       gap: 10,
@@ -2415,7 +2429,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 12,
       paddingVertical: 10,
       borderRadius: 14,
-      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(25, 94, 71, 0.045)',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.045)' : tint(palette.pine, 0.045),
     },
     moreTrendsCompactLabel: {
       flex: 1,
@@ -2436,7 +2450,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 11,
       paddingVertical: 10,
       borderRadius: 15,
-      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(25, 94, 71, 0.04)',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.045)' : tint(palette.pine, 0.04),
     },
     avatarBoxCompact: {
       width: 36,
@@ -2482,28 +2496,28 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       borderRadius: 14,
       borderWidth: 1,
       borderStyle: 'dashed',
-      borderColor: isDark ? 'rgba(53, 211, 148, 0.30)' : 'rgba(25, 94, 71, 0.24)',
-      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.06)' : 'rgba(25, 94, 71, 0.03)',
+      borderColor: isDark ? tint(palette.pine, 0.30) : tint(palette.pine, 0.24),
+      backgroundColor: isDark ? tint(palette.pine, 0.06) : tint(palette.pine, 0.03),
     },
     addProfileDashedText: {
       fontSize: 12.5,
       fontWeight: '700',
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
     },
 
     // 方案 A · 外置紧凑版「话题与外观偏好」一体冰玻卡
     prefsInlineCard: {
       borderRadius: 20,
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(25, 94, 71, 0.11)',
-      backgroundColor: isDark ? 'rgba(28, 34, 31, 0.92)' : 'rgba(255, 253, 249, 0.94)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : tint(palette.pine, 0.11),
+      backgroundColor: palette.preset !== 'classic' ? palette.surfaceElevated : isDark ? 'rgba(28, 34, 31, 0.92)' : 'rgba(255, 253, 249, 0.94)',
       paddingHorizontal: 14,
       paddingVertical: 12,
       gap: 10,
       marginBottom: 12,
       ...(Platform.OS === 'web'
         ? ({
-            backgroundImage: isDark
+            backgroundImage: palette.preset !== 'classic' ? 'none' : isDark
               ? 'linear-gradient(180deg, rgba(31, 38, 35, 0.92) 0%, rgba(23, 29, 26, 0.96) 100%)'
               : 'linear-gradient(180deg, rgba(255, 253, 249, 0.95) 0%, rgba(249, 246, 238, 0.98) 100%)',
             backdropFilter: 'blur(20px) saturate(150%)',
@@ -2548,13 +2562,13 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 9,
       paddingVertical: 4,
       borderRadius: radius.pill,
-      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.13)' : 'rgba(25, 94, 71, 0.075)',
+      backgroundColor: isDark ? tint(palette.pine, 0.13) : tint(palette.pine, 0.075),
       flexShrink: 0,
     },
     prefsInlinePickText: {
       fontSize: 11.5,
       fontWeight: '700',
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
     },
     prefsInlineTopicRail: {
       flexDirection: 'row',
@@ -2568,14 +2582,14 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 11,
       paddingVertical: 5,
       borderRadius: radius.pill,
-      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(25, 94, 71, 0.045)',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : tint(palette.pine, 0.045),
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(25, 94, 71, 0.09)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.09)' : tint(palette.pine, 0.09),
       justifyContent: 'center',
     },
     prefsInlineChipActive: {
-      backgroundColor: isDark ? '#35D394' : pineSolid,
-      borderColor: isDark ? '#35D394' : pineSolid,
+      backgroundColor: isDark ? palette.pine : pineSolid,
+      borderColor: isDark ? palette.pine : pineSolid,
       ...(Platform.OS === 'web'
         ? ({
             boxShadow: isDark
@@ -2590,7 +2604,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       color: palette.ink,
     },
     prefsInlineChipTextActive: {
-      color: isDark ? '#081C14' : '#FFFFFF',
+      color: isDark ? palette.canvas : '#FFFFFF',
       fontWeight: '700',
     },
     prefsInlineDivider: {
@@ -2609,9 +2623,9 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       alignItems: 'center',
       padding: 3,
       borderRadius: 12,
-      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(25, 94, 71, 0.06)',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : tint(palette.pine, 0.06),
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(25, 94, 71, 0.08)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : tint(palette.pine, 0.08),
       gap: 3,
       flexShrink: 0,
     },
@@ -2624,7 +2638,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 10,
     },
     prefsInlineSegBtnActive: {
-      backgroundColor: isDark ? '#35D394' : pineSolid,
+      backgroundColor: isDark ? palette.pine : pineSolid,
       ...(Platform.OS === 'web'
         ? ({
             boxShadow: isDark
@@ -2639,7 +2653,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       color: palette.muted,
     },
     prefsInlineSegTextActive: {
-      color: isDark ? '#081C14' : '#FFFFFF',
+      color: isDark ? palette.canvas : '#FFFFFF',
       fontWeight: '700',
     },
     prefsInlineSwitchRow: {
@@ -2654,8 +2668,8 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     aboutCompactCard: {
       borderRadius: 18,
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(25, 94, 71, 0.10)',
-      backgroundColor: isDark ? 'rgba(28, 34, 31, 0.86)' : 'rgba(255, 253, 249, 0.88)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : tint(palette.pine, 0.10),
+      backgroundColor: palette.preset !== 'classic' ? palette.surfaceElevated : isDark ? 'rgba(28, 34, 31, 0.86)' : 'rgba(255, 253, 249, 0.88)',
       paddingHorizontal: 14,
       paddingVertical: 11,
       gap: 10,
@@ -2701,7 +2715,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     aboutCompactBtnText: {
       fontSize: 11.5,
       fontWeight: '700',
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
     },
     aboutUpdateBanner: {
       flexDirection: 'row',
@@ -3081,7 +3095,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       height: 26,
       borderRadius: 13,
       borderWidth: 1.75,
-      borderColor: isDark ? 'rgba(182, 214, 198, 0.48)' : 'rgba(25, 94, 71, 0.36)',
+      borderColor: isDark ? 'rgba(182, 214, 198, 0.48)' : tint(palette.pine, 0.36),
       backgroundColor: isDark ? palette.surfaceSubtle : '#FFFFFF',
       alignItems: 'center',
       justifyContent: 'center',

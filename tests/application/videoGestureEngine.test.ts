@@ -59,6 +59,12 @@ describe('videoGestureEngine', () => {
     expect(mid.deltaSec).toBe(90);
     expect(mid.cancelled).toBe(false);
 
+    const fine = computeSeekPreviewFromDrag({
+      startSec: 12.25, durationSec: 30, logicalDx: 25, logicalDy: 0, stageWidth: 400,
+    });
+    expect(fine.targetSec).toBeCloseTo(14.125);
+    expect(fine.deltaSec).toBeCloseTo(1.875);
+
     // Dragging up >= 68px enters cancel zone
     const cancelled = computeSeekPreviewFromDrag({
       startSec: 600,

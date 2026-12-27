@@ -45,7 +45,6 @@ import { useAppStore } from '../../src/state/useAppStore';
 import { useAppTheme } from '../../src/components/useAppTheme';
 import { radius, typography, type AppSurfacePalette } from '../../src/theme/tokens';
 
-const PINE_GREEN = '#195E47';
 const DAWN_ORANGE = '#E4692D';
 const DAWN_SERIF_STACK =
   '"Songti SC", "STSong", "Source Han Serif SC", "Noto Serif SC", "NSimSun", "SimSun", Georgia, serif';
@@ -63,21 +62,21 @@ function formatNextReviewLabel(item: KnowledgeItem, todayDate: string): string {
   return `下次复习 ${item.nextReviewAt}`;
 }
 
-function getMasteryPillSpec(mastery: MasteryLevel): {
+function getMasteryPillSpec(mastery: MasteryLevel, palette: AppSurfacePalette): {
   label: string;
   bg: string;
   color: string;
 } {
   if (mastery === 'mastered') {
-    return { label: '已内化', bg: '#E8F4EF', color: '#195E47' };
+    return { label: '已内化', bg: palette.pineSoft, color: palette.pine };
   }
   if (mastery === 'review') {
-    return { label: '待复习', bg: '#FFF1E7', color: '#C4521B' };
+    return { label: '待复习', bg: palette.warmSoft, color: palette.isDark ? palette.warm : palette.warmDeep };
   }
   if (mastery === 'learning') {
-    return { label: '学习中', bg: '#E8F4EF', color: '#195E47' };
+    return { label: '学习中', bg: palette.pineSoft, color: palette.pine };
   }
-  return { label: '尚未精读', bg: '#E8F4EF', color: '#195E47' };
+  return { label: '尚未精读', bg: palette.pineSoft, color: palette.pine };
 }
 
 function MiniDawnVoiceOrb({
@@ -414,7 +413,7 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
   }
 
   const unread = kb.mastery === 'new';
-  const masterySpec = getMasteryPillSpec(kb.mastery);
+  const masterySpec = getMasteryPillSpec(kb.mastery, palette);
   const rawSourceText = kb.rawSourceText?.trim() ?? '';
   const hasRawSource = rawSourceText.length > 0;
   const sectionTitle = kb.sectionTitle?.trim() ?? '';
@@ -508,7 +507,7 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
             >
               <LockIcon
                 size={13}
-                color={kb.localOnly ? PINE_GREEN : '#4A5752'}
+                color={kb.localOnly ? palette.pine : palette.muted}
               />
             </Pressable>
 
@@ -790,7 +789,7 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
               >
                 <CheckIcon
                   size={13}
-                  color={!unread ? PINE_GREEN : '#3D4A45'}
+                  color={!unread ? palette.pine : palette.muted}
                 />
                 <Text
                   style={[
@@ -833,7 +832,7 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
                   Platform.OS === 'web'
                     ? ({
                         backgroundImage:
-                          'linear-gradient(135deg, #227458, #195E47)',
+                          `linear-gradient(135deg, ${palette.primarySolid}, ${isDark ? palette.primarySolid : palette.pineDark})`,
                         boxShadow: '0 4px 12px rgba(25,94,71,0.22)',
                       } as unknown as ViewStyle)
                     : null,
@@ -886,7 +885,7 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
                 <Text style={styles.privSwitchTitle}>仅在本机使用</Text>
                 <Text style={styles.privSwitchSub}>{kb.localOnly ? '本节不参与在线练习。' : '已允许在线使用本节。'}</Text>
               </View>
-              <SwitchIndicator value={Boolean(kb.localOnly)} activeColor={PINE_GREEN} />
+              <SwitchIndicator value={Boolean(kb.localOnly)} activeColor={palette.primarySolid} />
             </Pressable>
             <TextInput value={noteDraft} onChangeText={setNoteDraft} multiline maxLength={4000}
               textAlignVertical="top" placeholder="写下你的理解，或下次想试试的说法…"
@@ -1402,7 +1401,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       color: pineColor,
     },
     dockBtnPine: {
-      backgroundColor: isDark ? '#18755A' : PINE_GREEN,
+      backgroundColor: palette.primarySolid,
     },
     dockBtnPineText: {
       fontSize: 12,

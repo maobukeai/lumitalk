@@ -641,7 +641,19 @@ export const VOICE_ORB_STYLES = ['sunset', 'tide', 'sunny'] as const;
 export type VoiceOrbStyle = (typeof VOICE_ORB_STYLES)[number];
 export const DEFAULT_VOICE_ORB_STYLE: VoiceOrbStyle = 'tide';
 
-/** 全站双主题：朝霞宣纸（默认） / 暗夜琉璃（Obsidian Glass） */
+/** 配色风格、应用图标和明暗模式独立保存。auto 表示使用风格的配套图标。 */
+export const UI_PRESETS = ['iris', 'classic', 'mint', 'sky', 'coral', 'twilight'] as const;
+export type UiPreset = (typeof UI_PRESETS)[number];
+export type UiIcon = 'auto' | UiPreset;
+export const DEFAULT_UI_PRESET: UiPreset = 'iris';
+
+export interface UiAppearance {
+  uiPreset: UiPreset;
+  uiIcon: UiIcon;
+  uiTheme: UiThemeMode;
+}
+
+/** 两种明暗模式可配合任意风格使用。 */
 export const UI_THEMES = ['dawn', 'obsidian'] as const;
 export type UiThemeMode = (typeof UI_THEMES)[number];
 export const DEFAULT_UI_THEME: UiThemeMode = 'dawn';
@@ -705,6 +717,8 @@ export interface BackupReaderPreferences {
   readerLineHeight?: ReaderLineHeightPreset;
   readerFontFamily?: ReaderFontFamilyPreset;
   voiceOrbStyle?: VoiceOrbStyle;
+  uiPreset?: UiPreset;
+  uiIcon?: UiIcon;
   uiTheme?: UiThemeMode;
   uiDensity?: UiDensityMode;
 }

@@ -29,6 +29,8 @@ export interface ComicPageRef {
   fallbackSrc?: string;
   /** 本地二进制资产键（.cbz / 图片 EPUB，存入 comicAssetStore） */
   assetKey?: string;
+  /** 在线漫画离线副本，仅在本机恢复，不写入书籍正文清单。 */
+  offlineFile?: { id: string; file: import('../../infrastructure/offline/model').SavedFile };
   mimeType?: string;
   width?: number;
   height?: number;

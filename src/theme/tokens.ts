@@ -4,6 +4,9 @@
  * 纯 TypeScript 常量，零 React / React Native / I/O 依赖。
  */
 
+import type { UiPreset } from '../domain/types';
+import { presets, tint } from './presets';
+
 export const colors = {
   bg: {
     canvas: '#FAF7F2',
@@ -39,6 +42,8 @@ export const colors = {
  * 同时保持下方 v2.0 `colors` 字段向后兼容。
  */
 export interface AppSurfacePalette {
+  readonly preset: UiPreset;
+  readonly primarySolid: string;
   readonly mode: 'dawn' | 'obsidian';
   readonly isDark: boolean;
   readonly canvas: string;
@@ -71,6 +76,8 @@ export interface AppSurfacePalette {
 }
 
 export const dawnPalette: AppSurfacePalette = {
+  preset: 'classic',
+  primarySolid: '#195E47',
   mode: 'dawn',
   isDark: false,
   canvas: '#FAF8F4',
@@ -107,6 +114,8 @@ export const dawnPalette: AppSurfacePalette = {
  * 深黑曜石画布（#0A0B0E）+ 1px 镜面亮边 + 柔和翡翠松绿与暖琥珀流光背衬。
  */
 export const obsidianPalette: AppSurfacePalette = {
+  preset: 'classic',
+  primarySolid: '#18755A',
   mode: 'obsidian',
   isDark: true,
   canvas: '#0A0B0E',
@@ -138,8 +147,53 @@ export const obsidianPalette: AppSurfacePalette = {
   glassPillBg: 'rgba(22, 26, 36, 0.76)',
 };
 
-export function getAppPalette(mode: 'dawn' | 'obsidian'): AppSurfacePalette {
-  return mode === 'obsidian' ? obsidianPalette : dawnPalette;
+const paletteCache = new Map<string, AppSurfacePalette>();
+
+/** 与原生柔光层共用色值，保持换页时的画布连续。 */
+export function pageGlow(palette: AppSurfacePalette) {
+  return `radial-gradient(ellipse 92% 48% at 10% 4%, ${palette.ambientGlowPrimary} 0%, transparent 67%), radial-gradient(ellipse 90% 47% at 55% 49%, ${palette.ambientGlowSecondary} 0%, transparent 72%)`;
+}
+
+// 同一搭配总是返回同一个对象，避免频繁重建各页面的 StyleSheet。
+export function getAppPalette(mode: 'dawn' | 'obsidian', preset: UiPreset = 'classic'): AppSurfacePalette {
+  const isDark = mode === 'obsidian';
+  const base = isDark ? obsidianPalette : dawnPalette;
+  if (preset === 'classic' || !Object.prototype.hasOwnProperty.call(presets, preset)) return base;
+  const key = preset + '-' + mode;
+  const cached = paletteCache.get(key);
+  if (cached) return cached;
+  const style = presets[preset];
+  const vision = isDark ? style.night : style;
+  const { canvas, primary: pine, warm } = vision;
+  const surface = isDark ? style.night.surface : '#FFFFFF';
+  const palette: AppSurfacePalette = {
+    ...base, preset, canvas, surface, pine, warm,
+    primarySolid: style.primary,
+    surfaceAndroid: surface,
+    surfaceTranslucent: tint(surface, isDark ? 0.86 : 0.88),
+    surfaceSubtle: isDark ? style.night.raised : style.soft,
+    surfaceElevated: tint(isDark ? style.night.raised : surface, 0.96),
+    ink: isDark ? '#F6F6FE' : style.ink,
+    muted: isDark ? '#BEC1D2' : style.muted,
+    subtle: isDark ? '#A3ABC0' : style.muted,
+    navInactive: isDark ? '#B0B7CD' : style.muted,
+    pineDark: isDark ? style.night.primary : style.deep,
+    pineSoft: isDark ? tint(pine, 0.15) : style.soft,
+    pineSoftTint: tint(pine, isDark ? 0.12 : 0.075),
+    pineIndicator: tint(pine, isDark ? 0.16 : 0.095),
+    pineBorder: tint(pine, isDark ? 0.36 : 0.22),
+    warmDeep: isDark ? warm : style.warmText,
+    warmSoft: isDark ? tint(warm, 0.14) : style.warmSoft,
+    warmBorder: tint(warm, isDark ? 0.36 : 0.28),
+    hairline: isDark ? base.hairline : tint(style.deep, 0.09),
+    hairlineStrong: isDark ? base.hairlineStrong : tint(style.deep, 0.16),
+    ambientGlowPrimary: tint(isDark ? pine : style.light, isDark ? 0.16 : 0.15),
+    ambientGlowSecondary: tint(warm, isDark ? 0.10 : 0.12),
+    glassNavBg: tint(canvas, isDark ? 0.87 : 0.9),
+    glassPillBg: tint(surface, isDark ? 0.86 : 0.88),
+  };
+  paletteCache.set(key, palette);
+  return palette;
 }
 
 export interface DensitySpacingProfile {

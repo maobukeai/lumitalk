@@ -23,6 +23,7 @@ import {
   CURRICULUM_STATUSES,
   CUSTOM_CHECKIN_SCHEDULES,
   DEFAULT_UI_DENSITY,
+  DEFAULT_UI_PRESET,
   DEFAULT_UI_THEME,
   DEFAULT_VOICE_ORB_STYLE,
   DIMENSIONS,
@@ -41,6 +42,7 @@ import {
   REWARD_SOURCE_TYPES,
   SCENARIO_OPTION_QUALITIES,
   UI_DENSITIES,
+  UI_PRESETS,
   UI_THEMES,
   USER_INTEREST_IDS,
   VOICE_AUDIO_MIME_TYPES,
@@ -669,6 +671,8 @@ export const ReaderLineHeightPresetSchema = z.enum(READER_LINE_HEIGHT_PRESETS);
 export const ReaderFontFamilyPresetSchema = z.enum(READER_FONT_FAMILY_PRESETS);
 // 新版本备份中未识别的外观可安全回退，不阻止其余阅读记录恢复。
 export const VoiceOrbStylePreferenceSchema = z.enum(VOICE_ORB_STYLES).catch(DEFAULT_VOICE_ORB_STYLE);
+export const UiPresetSchema = z.enum(UI_PRESETS).catch(DEFAULT_UI_PRESET);
+export const UiIconSchema = z.enum(['auto', ...UI_PRESETS]).catch('auto');
 export const UiThemeModeSchema = z.enum(UI_THEMES).catch(DEFAULT_UI_THEME);
 export const UiDensityModeSchema = z.enum(UI_DENSITIES).catch(DEFAULT_UI_DENSITY);
 export const UserInterestIdSchema = z.enum(USER_INTEREST_IDS);
@@ -759,6 +763,8 @@ export const BackupReaderPreferencesSchema = z
     readerLineHeight: ReaderLineHeightPresetSchema.optional(),
     readerFontFamily: ReaderFontFamilyPresetSchema.optional(),
     voiceOrbStyle: VoiceOrbStylePreferenceSchema.optional(),
+    uiPreset: UiPresetSchema.optional(),
+    uiIcon: UiIconSchema.optional(),
     uiTheme: UiThemeModeSchema.optional(),
     uiDensity: UiDensityModeSchema.optional(),
   })

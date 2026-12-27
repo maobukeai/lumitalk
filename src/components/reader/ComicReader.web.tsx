@@ -14,13 +14,13 @@
  *    - 点击画面中央随时隐藏/呼出顶部与底部悬浮控制栏，完整接入晴语的书签、章节目录与进度记录。
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useAppTheme } from '../useAppTheme';
 import { resolveMangaDexChapterPages } from '../../infrastructure/bookSource/comicSourceParser';
-import {
-  getComicAssetUrl,
-  revokeComicAssetUrlsForBook,
-} from '../../infrastructure/storage/comicAssetStore';
+import { revokeComicAssetUrlsForBook } from '../../infrastructure/storage/comicAssetStore';
+import { useComicAsset } from './useComicAsset';
+import { comicPageAtOffset } from './comicBuffer';
+import { useComicConnection, useComicPageList, useComicWindow } from './useComicBuffer';
 import {
   buildComicSpreads,
   clampComicPageIndex,
@@ -541,23 +541,30 @@ function ensureComicStyleTag(): void {
 
 interface ComicSmartImageProps {
   page: ComicPageRef;
-  assetUrl?: string;
+  assetBookId?: string;
   className?: string;
   style?: React.CSSProperties;
   alt: string;
+  slotKey?: string;
+  current?: boolean;
+  onSettled?: (key: string, width?: number, height?: number) => void;
   onMeasure?: (index: number, width: number, height: number) => void;
 }
 
 function ComicSmartImage({
   page,
-  assetUrl,
+  assetBookId,
   className,
   style,
   alt,
   onMeasure,
+  slotKey,
+  current = true,
+  onSettled,
 }: ComicSmartImageProps) {
   const [stage, setStage] = useState<'primary' | 'proxy' | 'fallback' | 'failed'>('primary');
-  const [loaded, setLoaded] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const assetUrl = useComicAsset(assetBookId, page.assetKey, retry);
 
   const primarySrc = useMemo(() => {
     if (page.assetKey) return assetUrl ?? '';
@@ -565,9 +572,9 @@ function ComicSmartImage({
   }, [assetUrl, page.assetKey, page.src]);
 
   useEffect(() => {
-    setStage('primary');
-    setLoaded(false);
-  }, [primarySrc, page.index]);
+    if (assetUrl === null) setStage('failed');
+    if (slotKey && (stage === 'failed' || assetUrl === null)) onSettled?.(slotKey);
+  }, [assetUrl, stage, slotKey, onSettled]);
 
   const effectiveSrc = useMemo(() => {
     if (stage === 'primary') return primarySrc;
@@ -585,7 +592,8 @@ function ComicSmartImage({
       <div
         style={{
           width: '100%',
-          minHeight: 280,
+          minHeight: className === 'lt-comic-webtoon-img' ? (style?.aspectRatio ? 0 : 560) : 280,
+          aspectRatio: style?.aspectRatio,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -623,6 +631,7 @@ function ComicSmartImage({
           onClick={(e) => {
             e.stopPropagation();
             setStage('primary');
+            setRetry((value) => value + 1);
           }}
           style={{
             border: '1px solid rgba(255,255,255,0.18)',
@@ -647,18 +656,16 @@ function ComicSmartImage({
     <img
       src={effectiveSrc}
       alt={alt}
-      loading="lazy"
+      loading="eager"
+      fetchPriority={current ? 'high' : 'low'}
       decoding="async"
       referrerPolicy="no-referrer"
       className={className}
-      style={{
-        ...style,
-        opacity: loaded ? 1 : 0.35,
-        transition: 'opacity 0.2s ease',
-      }}
+      style={style}
       onLoad={(e) => {
-        setLoaded(true);
         const img = e.currentTarget;
+        if (!current) void img.decode?.().catch(() => {});
+        if (slotKey) onSettled?.(slotKey, img.naturalWidth, img.naturalHeight);
         if (img.naturalWidth > 0 && img.naturalHeight > 0) {
           onMeasure?.(page.index, img.naturalWidth, img.naturalHeight);
         }
@@ -684,84 +691,49 @@ function ComicSmartImage({
 interface WebtoonWindowedPageProps {
   page: ComicPageRef;
   index: number;
-  forceMounted: boolean;
-  scrollRootRef: React.RefObject<HTMLDivElement | null>;
+  slotKey?: string;
+  current: boolean;
+  onSettled: NonNullable<ComicSmartImageProps['onSettled']>;
   registerNode: (index: number, el: HTMLDivElement | null) => void;
-  assetUrl?: string;
+  assetBookId?: string;
   alt: string;
   caption?: string;
   captionStyle: React.CSSProperties;
   onMeasure?: (index: number, width: number, height: number) => void;
 }
 
-/**
- * 条漫视口窗口回收容器：前后各保留约 2.5 屏高清预解码窗口，
- * 滑出窗口的旧页面保留测量宽高占位并卸载 `<img>`，释放 GPU 解码纹理（肉眼零闪白）。
- */
-function WebtoonWindowedPage({
+/** 只更新窗口边缘的图片。远处的节点只承担布局和直接跳页定位。 */
+const WebtoonWindowedPage = React.memo(function WebtoonWindowedPage({
   page,
   index,
-  forceMounted,
-  scrollRootRef,
+  slotKey,
+  current,
+  onSettled,
   registerNode,
-  assetUrl,
+  assetBookId,
   alt,
   caption,
   captionStyle,
   onMeasure,
 }: WebtoonWindowedPageProps) {
-  const localRef = useRef<HTMLDivElement | null>(null);
-  const [nearViewport, setNearViewport] = useState<boolean>(forceMounted || index < 6);
-  const [measuredHeight, setMeasuredHeight] = useState<number>(0);
-
-  useEffect(() => {
-    if (forceMounted) {
-      setNearViewport(true);
-    }
-  }, [forceMounted]);
-
-  useEffect(() => {
-    const el = localRef.current;
-    if (!el || typeof IntersectionObserver !== 'function') {
-      setNearViewport(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (!entry) return;
-        if (!entry.isIntersecting && el.offsetHeight > 0) {
-          setMeasuredHeight(el.offsetHeight);
-        }
-        setNearViewport(entry.isIntersecting);
-      },
-      {
-        root: scrollRootRef.current ?? null,
-        rootMargin: '250% 0px 250% 0px',
-        threshold: 0,
-      }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [scrollRootRef, index]);
-
-  const shouldRenderImg = nearViewport || forceMounted;
+  const register = useCallback((el: HTMLDivElement | null) => registerNode(index, el), [index, registerNode]);
   const placeholderStyle: React.CSSProperties = page.width && page.height
     ? { aspectRatio: `${page.width} / ${page.height}`, width: '100%' }
-    : { minHeight: measuredHeight > 0 ? measuredHeight : 560, width: '100%' };
+    : { minHeight: 560, width: '100%' };
 
   return (
     <div
-      ref={(el) => {
-        localRef.current = el;
-        registerNode(index, el);
-      }}
+      ref={register}
+      data-page={index}
       className="lt-comic-webtoon-page"
     >
-      {shouldRenderImg ? (
+      {slotKey ? (
         <ComicSmartImage
           page={page}
-          assetUrl={assetUrl}
+          slotKey={slotKey}
+          onSettled={onSettled}
+          assetBookId={assetBookId}
+          current={current}
           className="lt-comic-webtoon-img"
           style={
             page.width && page.height
@@ -787,7 +759,7 @@ function WebtoonWindowedPage({
       ) : null}
     </div>
   );
-}
+});
 
 const COMIC_WEB_PILLAR_TICKS = [20, 40, 60, 80] as const;
 
@@ -1031,14 +1003,16 @@ export function ComicReader({
     []
   );
 
-  const [pages, setPages] = useState<ComicPageRef[]>(manifest?.pages ?? []);
   const [measuredDims, setMeasuredDims] = useState<
     Record<number, { width: number; height: number }>
   >({});
-  const [assetUrls, setAssetUrls] = useState<Record<number, string>>({});
+  const connection = useComicConnection(prefs.dataSaver);
   const [loadingChapter, setLoadingChapter] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const progressKey = JSON.stringify([book.id, activeCard.id]);
+  const chapterKey = progressKey + ':' + prefs.dataSaver + ':' + reloadNonce;
+  const { pages, setPages } = useComicPageList(chapterKey);
 
   const [currentPageIdx, setCurrentPageIdx] = useState(0);
   const [zoomScale, setZoomScale] = useState(1);
@@ -1048,7 +1022,6 @@ export function ComicReader({
   const wheelCooldownRef = useRef(0);
   const currentPageIdxRef = useRef(0);
   const restoredChapterIdRef = useRef<string | null>(null);
-  const lastLoadedChapterIdRef = useRef<string | null>(null);
   const lastReloadNonceRef = useRef(reloadNonce);
   const pendingWebtoonScrollPageRef = useRef<number | null>(null);
   const isProgrammaticScrollRef = useRef(false);
@@ -1126,23 +1099,23 @@ export function ComicReader({
   }, [manifest?.assetBookId]);
 
   // 加载当前章节图片列表（本地 CBZ / 远程直链 / MangaDex at-home 动态拉取 + 缓存复用 + 断页续读）
-  useEffect(() => {
+  useLayoutEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
-    const isSameChapter = lastLoadedChapterIdRef.current === activeCard.id;
+    // 加载失败或被取消的章节还没有恢复页码，重试时仍要读该话的记录。
+    const isSameChapter = restoredChapterIdRef.current === progressKey;
     const isManualReload = reloadNonce !== lastReloadNonceRef.current;
     lastReloadNonceRef.current = reloadNonce;
 
     let desiredPage = currentPageIdxRef.current;
     if (!isSameChapter) {
       flushPendingProgressSave();
-      lastLoadedChapterIdRef.current = activeCard.id;
+      pendingWebtoonScrollPageRef.current = null;
       restoredChapterIdRef.current = null;
       const saved = loadComicPageProgress(book.id, activeCard.id);
       desiredPage = saved?.pageIndex ?? 0;
       setZoomScale(1);
       setMeasuredDims({});
-      setAssetUrls({});
       if (desiredPage === 0 && scrollContainerRef.current) {
         scrollContainerRef.current.scrollTop = 0;
       }
@@ -1154,10 +1127,8 @@ export function ComicReader({
       setPages(loadedPages);
       setCurrentPageIdx(targetIdx);
       currentPageIdxRef.current = targetIdx;
-      restoredChapterIdRef.current = activeCard.id;
-      if (!isSameChapter && targetIdx > 0) {
-        pendingWebtoonScrollPageRef.current = targetIdx;
-      }
+      restoredChapterIdRef.current = progressKey;
+      pendingWebtoonScrollPageRef.current = targetIdx > 0 ? targetIdx : null;
     };
 
     async function loadCurrentChapter() {
@@ -1171,18 +1142,6 @@ export function ComicReader({
       if (manifest.pages.length > 0) {
         setLoadingChapter(false);
         applyLoadedPages(manifest.pages);
-        if (manifest.assetBookId) {
-          const urls: Record<number, string> = {};
-          for (let i = 0; i < manifest.pages.length; i += 1) {
-            const p = manifest.pages[i]!;
-            if (!p.assetKey) continue;
-            const resolved = await getComicAssetUrl(manifest.assetBookId, p.assetKey);
-            if (resolved && !cancelled) {
-              urls[i] = resolved;
-            }
-          }
-          if (!cancelled) setAssetUrls(urls);
-        }
         return;
       }
 
@@ -1235,12 +1194,12 @@ export function ComicReader({
       cancelled = true;
       controller.abort();
     };
-  }, [activeCard.id, book.id, flushPendingProgressSave, manifest, prefs.dataSaver, reloadNonce]);
+  }, [activeCard.id, book.id, flushPendingProgressSave, manifest, prefs.dataSaver, reloadNonce, progressKey, setPages]);
 
   const enrichedPages = useMemo<ComicPageRef[]>(() => {
     return pages.map((p, idx) => {
       const dim = measuredDims[idx];
-      if (!dim) return p;
+      if (!dim || (p.width && p.height)) return p;
       return {
         ...p,
         width: p.width ?? dim.width,
@@ -1287,14 +1246,14 @@ export function ComicReader({
       window.cancelAnimationFrame(rafId);
       rafId = 0;
     };
-  }, [activeCard.id, effectiveMode, loadingChapter, pages.length]);
+  }, [chapterKey, effectiveMode, loadingChapter, pages.length]);
 
   // 持久化当前章节页码进度（翻页即时保存，条漫滚动 150ms 防抖保存）
   useEffect(() => {
     if (
       loadingChapter ||
       pages.length === 0 ||
-      restoredChapterIdRef.current !== activeCard.id
+      restoredChapterIdRef.current !== progressKey
     ) {
       return;
     }
@@ -1322,11 +1281,12 @@ export function ComicReader({
     flushPendingProgressSave,
     loadingChapter,
     pages.length,
+    progressKey,
   ]);
 
   // 阅读到 >= 70%（或最后 3 页）时静默预解析下一话 MangaDex 节点并预热前 2 页图片
   const shouldPreloadNext = Boolean(
-    nextSection &&
+    connection === 'normal' && nextSection &&
       !loadingChapter &&
       !loadError &&
       pages.length > 0 &&
@@ -1412,6 +1372,41 @@ export function ComicReader({
   );
 
   const activeSpread = spreads[activeSpreadIdx] ?? null;
+  const registerNode = useCallback((index: number, el: HTMLDivElement | null) => {
+    if (el) pageNodeRefs.current.set(index, el);
+    else pageNodeRefs.current.delete(index);
+  }, []);
+  const captionStyle = useMemo<React.CSSProperties>(() => ({
+    backgroundColor: theme.surface, border: '1px solid ' + theme.border, color: theme.muted,
+  }), [theme.surface, theme.border, theme.muted]);
+  const [inView, setInView] = useState<number[]>([]);
+  const strip = effectiveMode === 'webtoon';
+  useEffect(() => {
+    if (!strip || loadingChapter || !scrollContainerRef.current || typeof IntersectionObserver !== 'function') return;
+    // 一章共用一个观察器。可见页全部保留，屏幕外的解码与资产读取都由同一窗口限流。
+    const visible = new Set<number>();
+    const observer = new IntersectionObserver((entries) => {
+      let changed = false;
+      for (const entry of entries) {
+        const index = Number((entry.target as HTMLElement).dataset.page);
+        if (visible.has(index) === entry.isIntersecting) continue;
+        if (entry.isIntersecting) visible.add(index);
+        else visible.delete(index);
+        changed = true;
+      }
+      if (changed) setInView([...visible].sort((a, b) => a - b));
+    }, { root: scrollContainerRef.current });
+    pageNodeRefs.current.forEach((node) => observer.observe(node));
+    return () => observer.disconnect();
+  }, [chapterKey, loadingChapter, strip, pages.length]);
+  const displayIndices = useMemo(() => strip
+    ? (inView.includes(currentPageIdx) ? inView : [currentPageIdx])
+    : activeSpread?.displayOrderIndices ?? [], [strip, inView, currentPageIdx, activeSpread]);
+  const { slots: pagedSlots, onSettled } = useComicWindow({
+    chapterKey: chapterKey + (strip ? ':strip' : ':page'),
+    total: enrichedPages.length, displayIndices, strip, connection,
+  });
+  const stripSlots = useMemo(() => new Map(pagedSlots.map((slot) => [slot.index, slot])), [pagedSlots]);
 
   const handleMeasurePage = useCallback(
     (index: number, width: number, height: number) => {
@@ -1554,26 +1549,13 @@ export function ComicReader({
     if (!container || enrichedPages.length === 0) return;
     const rect = container.getBoundingClientRect();
     const probeY = rect.top + rect.height * 0.35;
-    let bestIdx = currentPageIdx;
-    let bestDist = Number.POSITIVE_INFINITY;
-    for (let i = 0; i < enrichedPages.length; i += 1) {
-      const node = pageNodeRefs.current.get(i);
-      if (!node) continue;
-      const r = node.getBoundingClientRect();
-      if (r.top <= probeY && r.bottom >= probeY) {
-        bestIdx = i;
-        break;
-      }
-      const dist = Math.abs(r.top - probeY);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestIdx = i;
-      }
-    }
-    if (bestIdx !== currentPageIdx) {
-      setCurrentPageIdx(bestIdx);
-    }
-  }, [currentPageIdx, effectiveMode, enrichedPages.length]);
+    const bestIdx = comicPageAtOffset(
+      (index) => pageNodeRefs.current.get(index)?.getBoundingClientRect().top,
+      enrichedPages.length,
+      probeY,
+    );
+    if (bestIdx !== currentPageIdxRef.current) setCurrentPageIdx(bestIdx);
+  }, [effectiveMode, enrichedPages.length]);
 
   // 翻页模式下支持滚轮快速切页
   const handlePagedWheel = useCallback(
@@ -2036,23 +2018,17 @@ export function ComicReader({
           >
             {enrichedPages.map((page, idx) => (
               <WebtoonWindowedPage
-                key={`${activeCard.id}-p-${idx}`}
+                key={`${activeCard.id}-${prefs.dataSaver}-${reloadNonce}-p-${idx}`}
                 page={page}
                 index={idx}
-                forceMounted={Math.abs(idx - currentPageIdx) <= 4}
-                scrollRootRef={scrollContainerRef}
-                registerNode={(pageIdx, el) => {
-                  if (el) pageNodeRefs.current.set(pageIdx, el);
-                  else pageNodeRefs.current.delete(pageIdx);
-                }}
-                assetUrl={assetUrls[idx]}
+                current={stripSlots.get(idx)?.visible ?? false}
+                slotKey={stripSlots.get(idx)?.key}
+                onSettled={onSettled}
+                registerNode={registerNode}
+                assetBookId={manifest?.assetBookId}
                 alt={page.alt || `${chapterDisplayTitle} 第 ${idx + 1} 页`}
                 caption={page.alt}
-                captionStyle={{
-                  backgroundColor: theme.surface,
-                  border: `1px solid ${theme.border}`,
-                  color: theme.muted,
-                }}
+                captionStyle={captionStyle}
                 onMeasure={handleMeasurePage}
               />
             ))}
@@ -2184,13 +2160,16 @@ export function ComicReader({
                 transform: `scale(${zoomScale})`,
               }}
             >
-              {activeSpread.displayOrderIndices.map((pIdx) => {
+              {pagedSlots.map((slot) => {
+                const pIdx = slot.index;
                 const page = enrichedPages[pIdx];
                 if (!page) return null;
                 return (
                   <div
-                    key={`${activeCard.id}-spread-p-${pIdx}`}
+                    key={slot.key}
+                    aria-hidden={!slot.visible || undefined}
                     style={{
+                      ...(!slot.visible && { position: 'absolute', opacity: 0, pointerEvents: 'none', inset: 0, overflow: 'hidden' }),
                       display: 'flex',
                       flexDirection: 'column',
                       alignItems: 'center',
@@ -2198,7 +2177,10 @@ export function ComicReader({
                   >
                     <ComicSmartImage
                       page={page}
-                      assetUrl={assetUrls[pIdx]}
+                      assetBookId={manifest?.assetBookId}
+                      slotKey={slot.key}
+                      current={slot.visible}
+                      onSettled={onSettled}
                       className="lt-comic-paged-img"
                       style={imgFitStyle}
                       alt={page.alt || `${chapterDisplayTitle} 第 ${pIdx + 1} 页`}

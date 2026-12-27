@@ -1,10 +1,12 @@
-import type { VoiceOrbStyle } from '../../domain/types';
+import type { UiPreset, VoiceOrbStyle } from '../../domain/types';
+import { orbInk } from './orbPalette';
 import type { OrbPose } from './motion';
 
 type Ctx = CanvasRenderingContext2D;
 type Stops = [number, string][];
 type Paint = string | CanvasGradient;
 interface Frame extends OrbPose {
+  preset: UiPreset;
   breath: number;
   voice: number;
   level?: number;
@@ -114,6 +116,7 @@ export function drawOrb(
   level: number | undefined,
   hideGlyph: boolean,
   compact: boolean,
+  preset: UiPreset = 'classic',
 ) {
   c.save();
   c.lineCap = 'round';
@@ -122,6 +125,7 @@ export function drawOrb(
   const amplitude = level ?? voice(t);
   const m: Frame = {
     ...pose,
+    preset,
     level,
     hideGlyph,
     detail: compact ? 0.62 : 1,
@@ -136,13 +140,14 @@ export function drawOrb(
 }
 // Project the tilted ring in two passes so the far arc disappears behind the sphere.
 function drawSunset(c: Ctx, t: number, m: Frame) {
+  const ink = (c: string) => orbInk(m.preset, c);
   const { breath: b, listen: l, think: k, speak: s, energy: e, detail: d } = m;
   const bob = 0.85 * b + 0.16 * sin(2.5 * t + 0.67) + 0.55 * e;
   const y = -2 - 4.5 * bob;
   const scale = 1 + 0.014 * b + 0.036 * e - 0.025 * k;
   fog(c, 11, 10, 180, 135, '#ffb368', 0.17 + 0.065 * e);
   fog(c, -40, -24, 135, 119, '#ffcf73', 0.14);
-  fog(c, 77, -45, 100, 80, '#68cbb7', 0.065 + 0.075 * l, -0.2);
+  fog(c, 77, -45, 100, 80, ink('#68cbb7'), 0.065 + 0.075 * l, -0.2);
   floor(c, 109, 83, bob, '#cf7029');
   c.save();
   c.translate(0, y);
@@ -190,15 +195,15 @@ function drawSunset(c: Ctx, t: number, m: Frame) {
             [0.16, '#ffa04b'],
             [0.39, '#ffd391'],
             [0.56, '#fff3ce'],
-            [0.73, '#a3e7ce'],
-            [0.91, '#43b79e'],
-            [1, '#258d7b'],
+            [0.73, ink('#a3e7ce')],
+            [0.91, ink('#43b79e')],
+            [1, ink('#258d7b')],
           ]
         : [
             [0, '#f3a963'],
             [0.43, '#ffe0ac'],
-            [0.69, '#94d8bf'],
-            [1, '#28977e'],
+            [0.69, ink('#94d8bf')],
+            [1, ink('#28977e')],
           ],
     );
     const p = band(start, end, 0),
@@ -232,16 +237,16 @@ function drawSunset(c: Ctx, t: number, m: Frame) {
           [1, '#fffef3'],
         ]);
         stroke(c, band(u, u + 0.65, 0, 28), trail, 2.3);
-        fog(c, x, y, size * 3.3, size * 3.3, green ? '#64efc6' : '#ffb558', 0.42);
+        fog(c, x, y, size * 3.3, size * 3.3, green ? ink('#64efc6') : '#ffb558', 0.42);
         fog(c, x - 0.5, y - 1, size * 1.8, size * 1.8, '#fffffc', 0.85);
         pearl(
           c,
           x,
           y,
           size,
-          green ? '#dbfff4' : '#fffbdc',
-          green ? '#58cba8' : '#ffb449',
-          green ? '#158871' : '#e2692d',
+          green ? ink('#dbfff4') : '#fffbdc',
+          green ? ink('#58cba8') : '#ffb449',
+          green ? ink('#158871') : '#e2692d',
         );
       });
     }
@@ -251,7 +256,7 @@ function drawSunset(c: Ctx, t: number, m: Frame) {
   }
   function ripple(inbound: boolean, strength: number) {
     if (strength < 0.01) return;
-    const tint = inbound ? '#25aa8c' : '#fb893f';
+    const tint = inbound ? ink('#25aa8c') : '#fb893f';
     const grad = lin(c, 0, -74, 0, 74, [
       [0, tint + '00'],
       [0.29, tint + 'c4'],
@@ -371,14 +376,15 @@ function drawSunset(c: Ctx, t: number, m: Frame) {
 }
 // The surface, caustic highlights and outer ripples share a moving contour.
 function drawTide(c: Ctx, t: number, m: Frame) {
+  const ink = (c: string) => orbInk(m.preset, c);
   const { breath: b, listen: l, think: k, speak: s, energy: e, detail: d } = m;
   const bob = 0.68 * b + 0.32 * cos(t * 1.88 + 0.6) + 0.24 * e;
   const u = t * 1.44,
     phase = 0.92 * t - 0.37 * sin(0.79 * t);
   const size = 84 + 1.65 * b + 3.5 * e - 4 * k;
-  fog(c, 0, 3, 169, 130, '#42d0bb', 0.13);
+  fog(c, 0, 3, 169, 130, ink('#42d0bb'), 0.13);
   fog(c, 63, -13, 97, 115, '#ffd28d', 0.13, -0.18);
-  floor(c, 107, 93, bob, '#348e7b');
+  floor(c, 107, 93, bob, ink('#348e7b'));
   c.save();
   c.translate(0, -2 - bob * 3.2);
   const center = new Path2D(),
@@ -405,8 +411,8 @@ function drawTide(c: Ctx, t: number, m: Frame) {
   caustic.closePath();
   haze.closePath();
   const light = lin(c, -84, -40, 75, 60, [
-    [0, '#309f9d'],
-    [0.23, '#a2eedd'],
+    [0, ink('#309f9d')],
+    [0.23, ink('#a2eedd')],
     [0.55, '#fafffa'],
     [0.87, '#ffcb80'],
     [1, '#e8a764'],
@@ -434,10 +440,10 @@ function drawTide(c: Ctx, t: number, m: Frame) {
     return p;
   }
   const wash = lin(c, -178, 0, 178, 0, [
-    [0, '#27b69700'],
-    [0.09, '#55bfae'],
-    [0.32, '#26a18a'],
-    [0.57, '#a3eae4'],
+    [0, ink('#27b69700')],
+    [0.09, ink('#55bfae')],
+    [0.32, ink('#26a18a')],
+    [0.57, ink('#a3eae4')],
     [0.74, '#edaf5e'],
     [0.89, '#ffb466'],
     [1, '#f0904700'],
@@ -450,12 +456,12 @@ function drawTide(c: Ctx, t: number, m: Frame) {
     }
   });
   const base = lin(c, 24, -87, -14, 88, [
-    [0, '#ebfff7'],
-    [0.17, '#acf3d8'],
-    [0.48, '#2bb69b'],
-    [0.72, '#067c80'],
-    [0.91, '#19aa9f'],
-    [1, '#c3f3db'],
+    [0, ink('#ebfff7')],
+    [0.17, ink('#acf3d8')],
+    [0.48, ink('#2bb69b')],
+    [0.72, ink('#067c80')],
+    [0.91, ink('#19aa9f')],
+    [1, ink('#c3f3db')],
   ]);
   fill(c, center, base);
   c.save();
@@ -463,9 +469,9 @@ function drawTide(c: Ctx, t: number, m: Frame) {
   fog(c, -36, -43, 64, 74, '#f7fff2', 0.69, 0.3);
   fog(c, 45, -43, 66, 67, '#ffe6b9', 0.96 - 0.27 * l);
   fog(c, 67, -17, 43, 57, '#ffbd83', 0.76, -0.39);
-  fog(c, -10, -3, 78, 67, '#067d84', 0.93 + 0.06 * l);
-  fog(c, 10, 25, 70, 68, '#067687', 0.62 + 0.27 * e);
-  fog(c, -80, 11, 27, 78, '#61d9da', 0.82);
+  fog(c, -10, -3, 78, 67, ink('#067d84'), 0.93 + 0.06 * l);
+  fog(c, 10, 25, 70, 68, ink('#067687'), 0.62 + 0.27 * e);
+  fog(c, -80, 11, 27, 78, ink('#61d9da'), 0.82);
   function current(j: number, time: number) {
     const path = new Path2D();
     const amplitude = 13 + 5 * e + 4 * s + 2 * sin(time + j);
@@ -484,26 +490,26 @@ function drawTide(c: Ctx, t: number, m: Frame) {
   }
   const layers: Stops[] = [
     [
-      [0, '#d3fff58f'],
-      [0.28, '#3ee2c688'],
-      [0.72, '#34bdcb19'],
-      [1, '#00827b00'],
+      [0, ink('#d3fff58f')],
+      [0.28, ink('#3ee2c688')],
+      [0.72, ink('#34bdcb19')],
+      [1, ink('#00827b00')],
     ],
     [
-      [0, '#6cf1d7ec'],
-      [0.42, '#4ac1c2a0'],
-      [0.68, '#07738840'],
-      [1, '#1aacc400'],
+      [0, ink('#6cf1d7ec')],
+      [0.42, ink('#4ac1c2a0')],
+      [0.68, ink('#07738840')],
+      [1, ink('#1aacc400')],
     ],
     [
       [0, '#ede8a9b8'],
-      [0.46, '#9aedd5db'],
-      [0.78, '#74e2cd39'],
+      [0.46, ink('#9aedd5db')],
+      [0.78, ink('#74e2cd39')],
       [1, '#ffe29644'],
     ],
     [
       [0, '#fcffceab'],
-      [0.5, '#e0ffe78e'],
+      [0.5, ink('#e0ffe78e')],
       [0.78, '#ffd48e66'],
       [1, '#fff5da82'],
     ],
@@ -516,9 +522,9 @@ function drawTide(c: Ctx, t: number, m: Frame) {
     q.closePath();
     fill(c, q, lin(c, -11, 3 + j * 9, 12, 82, layers[j]!));
     const rim = lin(c, -85, 0, 85, 0, [
-      [0, '#eafffa6e'],
+      [0, ink('#eafffa6e')],
       [0.34, '#fffef30f'],
-      [0.68, '#eafff484'],
+      [0.68, ink('#eafff484')],
       [1, '#fbfff401'],
     ]);
     stroke(c, p, rim, 1.05);
@@ -528,11 +534,11 @@ function drawTide(c: Ctx, t: number, m: Frame) {
       }
     });
   }
-  fog(c, -68, 48, 39, 19, '#67eedc', 0.94, 0.88);
+  fog(c, -68, 48, 39, 19, ink('#67eedc'), 0.94, 0.88);
   fog(c, 25, 77, 73, 17, '#f9ffd9', 0.8, -0.27);
   fog(c, 73, 37, 39, 18, '#ffdc91', 0.77, -1.02);
   fog(c, -16, -76, 60, 23, '#ffffff', 0.68, -0.22);
-  fog(c, 0, -2, 65, 38, '#00565e', 0.46 + 0.15 * s + 0.12 * l);
+  fog(c, 0, -2, 65, 38, ink('#00565e'), 0.46 + 0.15 * s + 0.12 * l);
   fill(
     c,
     center,
@@ -550,7 +556,7 @@ function drawTide(c: Ctx, t: number, m: Frame) {
       [0, '#ffffffdc'],
       [0.28, '#ffffff16'],
       [0.6, '#ffffff28'],
-      [0.78, '#efffff8e'],
+      [0.78, ink('#efffff8e')],
       [1, '#fffaea3a'],
     ]),
     1.35,
@@ -576,8 +582,8 @@ function drawTide(c: Ctx, t: number, m: Frame) {
     c,
     center,
     lin(c, -82, 0, 82, 0, [
-      [0, '#5db9b4af'],
-      [0.2, '#e0fcf9ed'],
+      [0, ink('#5db9b4af')],
+      [0.2, ink('#e0fcf9ed')],
       [0.46, '#fffef8'],
       [0.77, '#fffcd999'],
       [1, '#f6c67d9e'],
@@ -592,7 +598,7 @@ function drawTide(c: Ctx, t: number, m: Frame) {
         const amp = 12.5 + 3.2 * sin(3.1 * t + 0.1 * x) + 5.8 * l + 13.8 * e;
         line.lineTo(x, -amp * bell(x / 20) * sin(0.232 * x - travel));
       }
-      stroke(c, line, '#06665e20', 6);
+      stroke(c, line, ink('#06665e20'), 6);
       stroke(c, line, '#ffffff', 3.8);
     });
   if (!m.hideGlyph) dots(c, t, ease(k));
@@ -603,14 +609,15 @@ function drawTide(c: Ctx, t: number, m: Frame) {
       const x = r * cos(q),
         y = r * sin(q),
         s = 3.95 + 0.62 * sin(t * 3 + j) + (1 - j);
-      fog(c, x, y, 11, 11, j ? '#4abca4' : '#f3ba63', 0.3);
-      pearl(c, x, y, s, '#fffff9', j ? '#70ddc5' : '#ffd587', j ? '#36a994' : '#eb9e59');
+      fog(c, x, y, 11, 11, j ? ink('#4abca4') : '#f3ba63', 0.3);
+      pearl(c, x, y, s, '#fffff9', j ? ink('#70ddc5') : '#ffd587', j ? ink('#36a994') : '#eb9e59');
     }
   });
   c.restore();
 }
 // Tilt and blink independently of the book. The mouth follows the output meter.
 function drawSunny(c: Ctx, t: number, m: Frame) {
+  const ink = (c: string) => orbInk(m.preset, c);
   const { breath: b, listen: l, think: k, speak: s, energy: e, detail: d } = m;
   const bob = 0.81 * b + 0.19 * sin(2.6 * t) + 0.39 * e;
   const tilt =
@@ -618,8 +625,8 @@ function drawSunny(c: Ctx, t: number, m: Frame) {
   const lift = -6 - 4.8 * bob + 5 * k - 3 * l - 3 * s;
   const amber = '#fba23a';
   fog(c, 0, -23, 145, 120, '#ffc661', 0.19);
-  fog(c, 0, 54, 134, 67, '#44c4a0', 0.085);
-  floor(c, 111, 103, bob, '#337763');
+  fog(c, 0, 54, 134, 67, ink('#44c4a0'), 0.085);
+  floor(c, 111, 103, bob, ink('#337763'));
   c.save();
   c.translate(0, lift);
   function echo(side: number) {
@@ -634,7 +641,7 @@ function drawSunny(c: Ctx, t: number, m: Frame) {
       alpha(c, amp * amp * (0.69 * l + 0.82 * s) * d, () => {
         const p = new Path2D();
         p.arc(0, 0, radius, -0.132 - 0.055 * amp, 0.132 + 0.055 * amp);
-        stroke(c, p, l > 0.5 ? '#48b997' : amber, 2 + 1.5 * amp + 2.6 * e);
+        stroke(c, p, l > 0.5 ? ink('#48b997') : amber, 2 + 1.5 * amp + 2.6 * e);
       });
     }
     c.restore();
@@ -717,7 +724,7 @@ function drawSunny(c: Ctx, t: number, m: Frame) {
   );
   const look = 0.9 * sin(0.98 * t) - 4 * l + 7 * k;
   c.translate(look, -6 - 1.7 * b - 6 * k);
-  const ink = '#593321';
+  const smileInk = '#593321';
   for (let side of [-1, 1]) {
     const x = side * 27;
     fog(c, side * 43, 13, 17, 10, '#ff5240', 0.64 + 0.13 * e, 0.16 * side);
@@ -764,8 +771,8 @@ function drawSunny(c: Ctx, t: number, m: Frame) {
     y,
   );
   smile.closePath();
-  fill(c, smile, ink);
-  stroke(c, smile, ink, 4.02);
+  fill(c, smile, smileInk);
+  stroke(c, smile, smileInk, 4.02);
   if (oo > 0.22) {
     c.save();
     c.clip(smile);
@@ -827,19 +834,19 @@ function drawSunny(c: Ctx, t: number, m: Frame) {
       -1,
       left
         ? [
-            [0, '#066b60'],
-            [0.11, '#0b9279'],
-            [0.36, '#10ac89'],
-            [0.69, '#31c398'],
-            [0.95, '#56cea6'],
-            [1, '#8ce7c5'],
+            [0, ink('#066b60')],
+            [0.11, ink('#0b9279')],
+            [0.36, ink('#10ac89')],
+            [0.69, ink('#31c398')],
+            [0.95, ink('#56cea6')],
+            [1, ink('#8ce7c5')],
           ]
         : [
-            [0, '#096557'],
-            [0.17, '#0c917a'],
-            [0.56, '#12a58c'],
-            [0.88, '#12a28d'],
-            [1, '#39ccb1'],
+            [0, ink('#096557')],
+            [0.17, ink('#0c917a')],
+            [0.56, ink('#12a58c')],
+            [0.88, ink('#12a28d')],
+            [1, ink('#39ccb1')],
           ],
     );
     fill(c, cover, shade);
@@ -849,23 +856,23 @@ function drawSunny(c: Ctx, t: number, m: Frame) {
       c,
       cover,
       lin(c, 60, -13, 65, 47, [
-        [0, '#b9fff090'],
-        [0.18, '#53e7b632'],
-        [0.55, '#00635427'],
-        [0.94, '#004f4a9f'],
-        [1, '#03605272'],
+        [0, ink('#b9fff090')],
+        [0.18, ink('#53e7b632')],
+        [0.55, ink('#00635427')],
+        [0.94, ink('#004f4a9f')],
+        [1, ink('#03605272')],
       ]),
     );
-    fog(c, left ? 73 : 64, -9, 46, 23, '#ceffe6', left ? 0.4 : 0.16, -0.31);
-    fog(c, 6, 43, 10, 43, '#003c35', 0.24);
-    stroke(c, new Path2D('M0 12 Q36 -12 89 -14'), '#c7fff39c', 1.5);
-    stroke(c, new Path2D('M3 58 Q42 36 82 37 Q92 37 92 28'), '#025d51ad', 2.4);
+    fog(c, left ? 73 : 64, -9, 46, 23, ink('#ceffe6'), left ? 0.4 : 0.16, -0.31);
+    fog(c, 6, 43, 10, 43, ink('#003c35'), 0.24);
+    stroke(c, new Path2D('M0 12 Q36 -12 89 -14'), ink('#c7fff39c'), 1.5);
+    stroke(c, new Path2D('M3 58 Q42 36 82 37 Q92 37 92 28'), ink('#025d51ad'), 2.4);
     c.restore();
     if (left) {
       const tab = new Path2D('M54 -12 Q64 -14 70 -15 L70 11 Q70 14 67 12 L62 8 L56 15 Q54 16 54 14Z');
       c.save();
       c.translate(-0.6, 1.8);
-      fill(c, tab, '#17584b33');
+      fill(c, tab, ink('#17584b33'));
       c.restore();
       fill(
         c,
@@ -882,7 +889,7 @@ function drawSunny(c: Ctx, t: number, m: Frame) {
   halfBook(true);
   halfBook(false);
   const spine = new Path2D('M0 9.5 V57');
-  stroke(c, spine, '#04534980', 1.3);
+  stroke(c, spine, ink('#04534980'), 1.3);
   c.restore();
   c.restore();
 }

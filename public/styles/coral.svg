@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- SunRays -->
+  <g><path transform="translate(156 21) scale(0.55)" fill="#FFB669" d="M0-20C2-20 2.6-17.8 3.3-15.2C5.3-7.6 8-5.2 15.8-3.1C18-2.5 20-2 20 0C20 2 18 2.5 15.8 3.1C8 5.2 5.3 7.6 3.3 15.2C2.6 17.8 2 20 0 20S-2.6 17.8-3.3 15.2C-5.3 7.6-8 5.2-15.8 3.1C-18 2.5-20 2-20 0C-20-2-18-2.5-15.8-3.1C-8-5.2-5.3-7.6-3.3-15.2C-2.6-17.8-2-20 0-20Z"/></g>
+  <!-- Spark -->
+  <path transform="translate(198 43) scale(1.2)" fill="#FFA861" d="M0-20C2-20 2.6-17.8 3.3-15.2C5.3-7.6 8-5.2 15.8-3.1C18-2.5 20-2 20 0C20 2 18 2.5 15.8 3.1C8 5.2 5.3 7.6 3.3 15.2C2.6 17.8 2 20 0 20S-2.6 17.8-3.3 15.2C-5.3 7.6-8 5.2-15.8 3.1C-18 2.5-20 2-20 0C-20-2-18-2.5-15.8-3.1C-8-5.2-5.3-7.6-3.3-15.2C-2.6-17.8-2-20 0-20Z"/>
+  <!-- Sun -->
+  <defs>
+    <linearGradient id="qycoralsun" x1="37%" y1="1%" x2="55%" y2="91%"><stop offset="0" stop-color="#FFE196"/><stop offset="0.5" stop-color="#FFB669"/><stop offset="1" stop-color="#FF8267"/></linearGradient>
+    <radialGradient id="qycoralsunlight" cx="34%" cy="8%" r="68%"><stop stop-color="#FFFEC2" stop-opacity="0.44"/><stop offset="1" stop-color="#FFFEC2" stop-opacity="0"/></radialGradient>
+    <radialGradient id="qycoralcheek" cx="50%" cy="50%" r="49%"><stop stop-color="#FF8267" stop-opacity="0.24"/><stop offset="1" stop-color="#FF8267" stop-opacity="0"/></radialGradient>
+  </defs>
+  <g>
+  <path d="M39 135a86 86 0 1 1 172 0Q201 198 128 201Q62 195 39 135Z" fill="url(#qycoralsun)"/>
+  <path d="M39 135a86 86 0 1 1 172 0Q201 198 128 201Q62 195 39 135Z" fill="url(#qycoralsunlight)"/>
+  
+  <g transform="translate(125 107)">
+  <g fill="url(#qycoralcheek)"><ellipse cx="-48" cy="16" rx="16" ry="9"/><ellipse cx="48" cy="16" rx="16" ry="9"/></g>
+  <g stroke="#622D2F" stroke-linecap="round" fill="none">
+  
+  <path stroke-width="8.5" d="M-12 18.5C-6 27 6 27 12 18.5"/>
+  </g>
+  </g></g>
+  <!-- Eyes -->
+  <g transform="translate(125 107)"><g stroke="#622D2F" stroke-linecap="round" fill="none"><path stroke-width="13.5" d="M-31 -5.8V5.8 M31 -5.8V5.8"/></g></g>
+  <!-- RightPage -->
+  <defs>
+    <linearGradient id="qycoralsecond" x1="54%" y1="0%" x2="22%" y2="82%"><stop offset="0" stop-color="#FF8DA8"/><stop offset="1" stop-color="#E44674"/></linearGradient>
+    <linearGradient id="qycoralright" x1="83%" y1="3%" x2="21%" y2="99%"><stop offset="0" stop-color="#FF8A86"/><stop offset="0.5" stop-color="#F34261"/><stop offset="1" stop-color="#B81955"/></linearGradient>
+  </defs>
+  <g>
+  <path fill="url(#qycoralsecond)" d="M94 204C132 193 151 128 217 116Q231 113 229 127L217 175Q161 216 94 204Z"/>
+  <path fill="#FFEBDC" opacity=".9" d="M109 223C145 190 170 140 225 132Q240 130 237 146L221 161Q163 190 146 214Z"/>
+  <path fill="url(#qycoralright)" d="M56 203C150 234 154 150 235 141Q252 139 247 156C229 217 185 236 126 232Q70 231 56 203Z"/>
+  </g>
+  <!-- LeftPage -->
+  <defs>
+    <linearGradient id="qycoralfirst" x1="18%" y1="0%" x2="77%" y2="70%"><stop offset="0" stop-color="#FFC494"/><stop offset="1" stop-color="#FF9967"/></linearGradient>
+    <linearGradient id="qycoralleft" x1="13%" y1="4%" x2="80%" y2="100%"><stop offset="0" stop-color="#FFBA81"/><stop offset="0.5" stop-color="#FF765F"/><stop offset="1" stop-color="#E8325B"/></linearGradient>
+  </defs>
+  <g>
+  <path fill="url(#qycoralfirst)" d="M146 215C131 169 96 145 47 134Q32 131 34 144L37 166L84 185Z"/>
+  <path fill="#FFEBDC" d="M140 219Q93 148 32 143Q19 142 21 158L44 188Z"/>
+  <path fill="url(#qycoralleft)" d="M10 164Q6 149 21 150C94 152 118 220 189 221Q161 236 125 234Q106 233 91 229Q86 228 80 231L52 243Q40 248 43 235L47 216Q48 212 44 209Q20 193 10 164Z"/>
+  <path fill="#fff" opacity=".36" d="M10 164Q6 149 21 150C94 152 118 220 189 221C111 221 85 155 21 153Q9 153 10 164Z"/>
+  </g>
+</svg>

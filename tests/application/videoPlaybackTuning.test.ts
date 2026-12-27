@@ -128,17 +128,18 @@ describe('videoPlaybackTuning', () => {
     expect(seek.toleranceAfter).toBe(0.5);
   });
 
-  it('always computes multi-column VideoSuggestions layout without overflowing narrow mobile widths', () => {
+  it('always computes 3-column mobile & multi-column wide VideoSuggestions layout without overflowing', () => {
     for (const gridWidth of [280, 310, 330, 340, 360, 420]) {
       const m = computeVideoSuggestionLayout(gridWidth);
-      expect(m.columns).toBe(2);
-      expect(m.batchCount).toBe(4);
+      expect(m.columns).toBe(3);
+      expect(m.batchCount).toBe(6);
       expect(m.cellWidth * m.columns + m.gap * (m.columns - 1)).toBeLessThanOrEqual(gridWidth);
-      expect(m.posterWidth).toBeLessThanOrEqual(m.cellWidth - 14);
+      expect(m.posterWidth).toBeLessThanOrEqual(m.cellWidth - 10);
     }
 
     const tablet = computeVideoSuggestionLayout(560);
     expect(tablet.columns).toBe(4);
+    expect(tablet.batchCount).toBe(4);
     expect(tablet.cellWidth * 4 + tablet.gap * 3).toBeLessThanOrEqual(560);
 
     const desktop = computeVideoSuggestionLayout(960);

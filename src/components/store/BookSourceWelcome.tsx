@@ -3,19 +3,23 @@ import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-na
 import Svg, { Circle, Ellipse, Path } from 'react-native-svg';
 import { CompassIcon, PlusIcon } from '../Icons';
 import { useReduceMotion, useResponsiveLayout } from '../ScreenShell';
+import { presets } from '../../theme/presets';
 import { useAppTheme } from '../useAppTheme';
 
 /** An open book and a compass, drawn at the actual size of the available column. */
 function LibraryDrawing({ width, dark }: { width: number; dark: boolean }) {
+  const { preset } = useAppTheme();
+  const art = presets[preset];
+  const classic = preset === 'classic';
   return (
     <View pointerEvents="none" aria-hidden>
       <Svg width={width} height={width * 0.68} viewBox="0 0 300 204" fill="none">
         <Circle cx="146" cy="100" r="97" fill={dark ? '#E1FFEF' : '#FFFFFF'} fillOpacity={dark ? 0.06 : 0.5} />
         <Circle cx="146" cy="100" r="82" stroke="#FFFFFF" strokeOpacity={dark ? 0.22 : 1} strokeWidth="1.4" />
-        <Ellipse cx="149" cy="179" rx="116" ry="10" fill="#12543E" opacity={0.12} />
-        <Circle cx="143" cy="74" r="43" fill="#FFB666" />
+        <Ellipse cx="149" cy="179" rx="116" ry="10" fill={classic ? '#12543E' : art.deep} opacity={0.12} />
+        <Circle cx="143" cy="74" r="43" fill={classic ? '#FFB666' : art.warm} />
         <Path d="M97 72q-7-14-20-6Q63 48 52 70H37q-7 0-7 7h77q-1-5-10-5Z" fill="#FFF9EC" />
-        <Path d="M39 147h179q17 0 17 16t-17 16H39q8-17 0-32Z" fill="#216957" />
+        <Path d="M39 147h179q17 0 17 16t-17 16H39q8-17 0-32Z" fill={classic ? '#216957' : art.deep} />
         <Path d="M46 153h170q12 0 12 10t-12 10H46q6-10 0-20Z" fill="#FFFAED" />
         <Path d="M56 162h138" stroke="#E6D7BE" strokeWidth="2" />
         <Path d="M31 106q62-11 115 28 42-33 110-27l-6 26q-55-10-98 16h-15q-49-27-99-16Z" fill="#F08446" />
@@ -23,14 +27,14 @@ function LibraryDrawing({ width, dark }: { width: number; dark: boolean }) {
         <Path d="M49 75q50-3 97 48 44-48 94-45l-2 46q-45-7-92 18-43-26-94-19Z" fill="#FFFBEF" />
         <Path d="M146 122v20m-78-49q34 3 61 27m-60-13q28 2 45 12m46 3q25-23 59-27" stroke="#DFCCA8" strokeWidth="2.3" strokeLinecap="round" />
         <Path d="M99 136h16v37l-8-6-8 6Z" fill="#F59B42" />
-        <Circle cx="225" cy="121" r="43" fill="#165343" />
-        <Circle cx="225" cy="117" r="40" fill="#FFF5D9" stroke="#2F937C" strokeWidth="5" />
-        <Path d="M225 84v6m0 54v6m-33-33h6m54 0h6" stroke="#357865" strokeWidth="3" strokeLinecap="round" />
+        <Circle cx="225" cy="121" r="43" fill={classic ? '#165343' : art.deep} />
+        <Circle cx="225" cy="117" r="40" fill="#FFF5D9" stroke={classic ? '#2F937C' : art.light} strokeWidth="5" />
+        <Path d="M225 84v6m0 54v6m-33-33h6m54 0h6" stroke={classic ? '#357865' : art.primary} strokeWidth="3" strokeLinecap="round" />
         <Path d="m245 96-13 28-14-14Z" fill="#F27C42" />
-        <Path d="m205 138 13-28 14 14Z" fill="#277B68" />
+        <Path d="m205 138 13-28 14 14Z" fill={classic ? '#277B68' : art.primary} />
         <Circle cx="225" cy="117" r="4" fill="#FFFBEF" />
         <Path d="M218 25q1 12 13 13-12 1-13 13-1-12-13-13 12-1 13-13M26 124q1 8 9 9-8 1-9 9-1-8-9-9 8-1 9-9" fill="#E7A342" />
-        <Path d="M136 20v-9m-40 32-8-6m92 0 7-7" stroke="#EE8745" strokeWidth="4" strokeLinecap="round" />
+        <Path d="M136 20v-9m-40 32-8-6m92 0 7-7" stroke={classic ? '#EE8745' : art.warm} strokeWidth="4" strokeLinecap="round" />
       </Svg>
     </View>
   );
@@ -39,7 +43,8 @@ function LibraryDrawing({ width, dark }: { width: number; dark: boolean }) {
 export function BookSourceWelcome({ onDiscover, onImport }: { onDiscover: () => void; onImport: () => void }) {
   const { width, height, isWide } = useResponsiveLayout();
   const { fontScale } = useWindowDimensions();
-  const { isDark, palette } = useAppTheme();
+  const { isDark, palette, preset } = useAppTheme();
+  const art = presets[preset];
   const reduceMotion = useReduceMotion();
   const row = width >= 640;
   const compact = width < 390 || (row && width < 780);
@@ -50,7 +55,9 @@ export function BookSourceWelcome({ onDiscover, onImport }: { onDiscover: () => 
 
   return (
     <LinearGradient
-      colors={isDark ? ['#142723', '#141E25', '#241F20'] : ['#E1F3EB', '#F6F4E4', '#FDEAD6']}
+      colors={preset === 'classic'
+        ? isDark ? ['#142723', '#141E25', '#241F20'] : ['#E1F3EB', '#F6F4E4', '#FDEAD6']
+        : isDark ? [art.night.raised, art.night.surface, art.night.canvas] : [art.soft, palette.surface, art.warmSoft]}
       start={{ x: 0, y: 0 }}
       end={{ x: 1, y: 0.8 }}
       style={[

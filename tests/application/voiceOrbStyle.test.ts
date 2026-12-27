@@ -107,3 +107,51 @@ it('applies fast selections in order and rolls back a failed save without blocki
   await state().refreshAll();
   expect(state().voiceOrbStyle).toBe('sunset');
 });
+
+it('remembers the palette and a custom icon independently from the orb and reading preferences', async () => {
+  const storage = await open({ voiceOrbStyle: 'sunny', readerFontSize: 22, uiTheme: 'obsidian' });
+  expect(state()).toMatchObject({ uiPreset: 'iris', uiIcon: 'auto', uiTheme: 'obsidian' });
+  const selected = { uiPreset: 'classic', uiIcon: 'iris', uiTheme: 'dawn' } as const;
+  expect(await state().setAppearance(selected)).toBe(true);
+  await state().toggleUiTheme();
+  expect(JSON.parse((await storage.getItem(prefsKey))!)).toMatchObject({
+    ...selected, uiTheme: 'obsidian', voiceOrbStyle: 'sunny', readerFontSize: 22,
+  });
+  resetAppStoreForTests();
+  await state().bootstrap();
+  expect(state()).toMatchObject({ ...selected, uiTheme: 'obsidian', voiceOrbStyle: 'sunny' });
+});
+
+it('restores a whole appearance and preserves it for older backups without style or icon fields', async () => {
+  await open();
+  const saved = { uiPreset: 'coral', uiIcon: 'mint', uiTheme: 'obsidian' } as const;
+  await state().setAppearance(saved);
+  const backup = await state().exportBackup();
+  const prefs = backup.snapshot.readingState!.readerPreferences!;
+  expect(prefs).toMatchObject(saved);
+  const other = { uiPreset: 'sky', uiIcon: 'auto', uiTheme: 'dawn' } as const;
+  await state().setAppearance(other);
+  expect((await state().importBackup(backup.json)).ok).toBe(true);
+  expect(state()).toMatchObject(saved);
+  delete prefs.uiPreset;
+  delete prefs.uiIcon;
+  await state().setAppearance(other);
+  expect((await state().importBackup(backup.snapshot)).ok).toBe(true);
+  expect(state()).toMatchObject({ ...other, uiTheme: 'obsidian' });
+  Object.assign(prefs, { uiPreset: 'unknown', uiIcon: '../invalid' });
+  expect((await state().importBackup(backup.snapshot)).ok).toBe(true);
+  expect(state()).toMatchObject({ uiPreset: 'iris', uiIcon: 'auto' });
+});
+
+it('rolls the three fields back together on storage failure and supports retries', async () => {
+  const old = { uiPreset: 'twilight', uiIcon: 'classic', uiTheme: 'obsidian' } as const;
+  const next = { uiPreset: 'sky', uiIcon: 'auto', uiTheme: 'dawn' } as const;
+  const storage = await open(old);
+  setAppPreferencesStorageForTests({ ...storage, setItem() { throw new Error('quota'); } });
+  expect(await state().setAppearance(next)).toBe(false);
+  expect(state()).toMatchObject(old);
+  expect(state().toast?.message).toContain('风格未能保存');
+  setAppPreferencesStorageForTests(storage);
+  expect(await state().setAppearance(next)).toBe(true);
+  expect(state()).toMatchObject(next);
+});

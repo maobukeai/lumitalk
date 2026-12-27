@@ -12,6 +12,7 @@ import React, {
 import { LinearGradient } from 'expo-linear-gradient';
 import {
   Animated,
+  AppState,
   BackHandler,
   Easing,
   Image,
@@ -23,8 +24,9 @@ import {
   StyleSheet,
   Text,
   View,
-  useWindowDimensions,
+  type KeyDownEvent,
   type LayoutChangeEvent,
+  type ViewStyle,
 } from 'react-native';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import Svg, { Path, Rect } from 'react-native-svg';
@@ -36,7 +38,7 @@ import {
   FrostedGlassBackdrop,
 } from '../FrostedGlassBackdrop';
 import { RootOverlayPortal } from '../RootOverlayPortal';
-import { useReduceMotion } from '../ScreenShell';
+import { useReduceMotion, useResponsiveLayout } from '../ScreenShell';
 import { resolveTouchHitSlop } from '../../theme/tokens';
 import {
   computeSoftwareDimmerOpacity,
@@ -48,6 +50,7 @@ import {
 } from '../../platform/windowBrightness';
 import {
   computeTouchDistance,
+  GESTURE_SEEK_CANCEL_UP_PX,
   computeWheelVolume,
   resolveLongPressBoostRateFromSlide,
   resolvePinchAspectMode,
@@ -70,10 +73,14 @@ import {
 import {
   computeLongPressBoostRate,
   computeScrubSecondsFromDelta,
+  resolveOverlaySafeInsets,
+  sanitizeSelectablePlaybackRate,
 } from './videoPlaybackTuning';
-import { resolvePlaybackEpisode, schedulePlaybackWarmup, warmEpisode } from './videoPlaybackWarmup';
+import { isLocalDramaFile } from './localVideoStandby';
+import { DramaEpisodeBuffer, NativeDramaFiles, resolvePlaybackEpisode, warmEpisode } from './videoPlaybackWarmup';
 import { getVideoWatchRecord } from '../../infrastructure/video/videoWatchHistory';
-import { formatVideoTime } from './VideoPlayerOverlay';
+import { formatVideoTime } from './seekPreview';
+import { useSeekPreview, VideoSeekPreview, type SeekPreviewHandle } from './VideoSeekPreview';
 import { VideoLoadingOverlay } from './VideoLoadingOverlay';
 import { VideoPosterCover, type VideoItemLike } from './VideoPosterCard';
 import { formatVideoRemarks, hasMeaningfulVideoText } from './VideoEpisodePanel';
@@ -88,6 +95,7 @@ import {
   computeLandscapeSeekTarget,
   computeLandscapeVerticalLevel,
   cycleDramaPlaybackRate,
+  dramaPreviewTargets,
   formatDramaCompactTopBadge,
   formatDramaEpisodeBadge,
   formatDramaRateLabel,
@@ -97,14 +105,16 @@ import {
   resolveDramaAspectMode,
   resolveDramaInitialPlayback,
   resolveDramaStageLayout,
+  DramaWheelGesture,
+  resolveDramaReleaseDy,
   resolveDramaSwipeAction,
   resolveDramaVisualPoint,
-  resolveLandscapeGestureAxis,
+  resolveDramaGestureAxis,
   resolveLandscapeTapZone,
   toggleMediaFavorite,
   type DramaAspectPreference,
   type DramaWatchRecordLike,
-  type LandscapeGestureAxis,
+  type DramaGestureAxis,
 } from './shortDramaPlayerLogic';
 
 const ACCENT = '#FF6B3D';
@@ -120,7 +130,6 @@ const LANDSCAPE_SKIP_CHAIN_MS = 680;
 
 type DramaDrawerMode = null | 'episodes' | 'info';
 type LandscapeGestureHud =
-  | { kind: 'seek'; targetSec: number; durationSec: number; deltaSec: number }
   | { kind: 'brightness'; level: number }
   | { kind: 'volume'; level: number; muted: boolean };
 type LandscapeSkipBadge = {
@@ -350,55 +359,33 @@ function SkipArrowsGlyph({
 }
 
 /**
- * 隔离更新的超细互动进度条（仿抖音/红果短剧：平时极细不挡画面，按下拖动时加粗并浮现时间气泡）
+ * 进度条独立刷新，拖动时与画面手势共用顶边时间提示。
  */
 const DramaScrubberBar = forwardRef<
   ScrubberHandle,
   {
     onSeek: (sec: number) => void;
-    hidden?: boolean;
     rotated?: boolean;
-    reduceMotion?: boolean;
+    seekPreviewRef: React.RefObject<SeekPreviewHandle | null>;
   }
->(function DramaScrubberBar({ onSeek, hidden, rotated = false, reduceMotion = false }, ref) {
+>(function DramaScrubberBar({ onSeek, rotated = false, seekPreviewRef }, ref) {
   const [timeState, setTimeState] = useState({ currentSec: 0, durationSec: 0 });
   const [dragging, setDragging] = useState(false);
   const [dragRatio, setDragRatio] = useState(0);
-  const bubbleAnim = useRef(new Animated.Value(0)).current;
   const trackWidthRef = useRef(1);
   const durationRef = useRef(0);
-  const dragRatioRef = useRef(0);
+  const currentSecRef = useRef(0);
+  const dragStartSecRef = useRef(0);
   const grantLocationXRef = useRef(0);
   const rotatedRef = useRef(rotated);
   rotatedRef.current = rotated;
   const onSeekRef = useRef(onSeek);
   onSeekRef.current = onSeek;
 
-  useEffect(() => {
-    if (!dragging) {
-      bubbleAnim.setValue(0);
-      return;
-    }
-    bubbleAnim.setValue(0);
-    const anim = reduceMotion
-      ? Animated.timing(bubbleAnim, {
-          toValue: 1,
-          duration: 90,
-          useNativeDriver: Platform.OS !== 'web',
-        })
-      : Animated.spring(bubbleAnim, {
-          toValue: 1,
-          tension: 280,
-          friction: 18,
-          useNativeDriver: Platform.OS !== 'web',
-        });
-    anim.start();
-    return () => anim.stop();
-  }, [dragging, bubbleAnim, reduceMotion]);
-
   useImperativeHandle(ref, () => ({
     update(currentSec: number, durationSec: number) {
-      if (durationSec > 0) durationRef.current = durationSec;
+      currentSecRef.current = currentSec;
+      if (durationSec > 0 || currentSec === 0) durationRef.current = durationSec;
       setTimeState((prev) => {
         if (
           Math.abs(prev.currentSec - currentSec) < 0.25 &&
@@ -408,7 +395,7 @@ const DramaScrubberBar = forwardRef<
         }
         return {
           currentSec: Math.max(0, currentSec),
-          durationSec: durationSec > 0 ? durationSec : prev.durationSec,
+          durationSec: durationRef.current,
         };
       });
     },
@@ -419,58 +406,61 @@ const DramaScrubberBar = forwardRef<
     return Math.max(0, Math.min(1, locationX / width));
   };
 
-  const panResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => durationRef.current > 0,
-        onMoveShouldSetPanResponder: () => durationRef.current > 0,
-        onPanResponderTerminationRequest: () => false,
-        onPanResponderGrant: (ev) => {
-          const grantX =
-            rotatedRef.current && Platform.OS === 'web'
-              ? ev.nativeEvent.locationY
-              : ev.nativeEvent.locationX;
-          grantLocationXRef.current = grantX;
-          const next = ratioFromLocation(grantX);
-          dragRatioRef.current = next;
-          setDragging(true);
-          setDragRatio(next);
-        },
-        onPanResponderMove: (_ev, gestureState) => {
-          const next = computeScrubSecondsFromDelta({
-            grantLocationX: grantLocationXRef.current,
-            deltaX: gestureState.dx,
-            deltaY: gestureState.dy,
-            trackWidth: trackWidthRef.current,
-            maximum: 1,
-            rotated: rotatedRef.current,
-          });
-          dragRatioRef.current = next;
-          setDragRatio(next);
-        },
-        onPanResponderRelease: (_ev, gestureState) => {
-          const next = computeScrubSecondsFromDelta({
-            grantLocationX: grantLocationXRef.current,
-            deltaX: gestureState.dx,
-            deltaY: gestureState.dy,
-            trackWidth: trackWidthRef.current,
-            maximum: 1,
-            rotated: rotatedRef.current,
-          });
-          dragRatioRef.current = next;
-          setDragging(false);
-          if (durationRef.current > 0) {
-            onSeekRef.current(next * durationRef.current);
-          }
-        },
-        onPanResponderTerminate: () => {
-          setDragging(false);
-        },
-      }),
-    []
-  );
-
-  if (hidden) return null;
+  const panResponder = useMemo(() => {
+    const preview = (ratio: number) => {
+      const targetSec = ratio * durationRef.current;
+      setDragRatio(ratio);
+      seekPreviewRef.current?.show({
+        targetSec, durationSec: durationRef.current, deltaSec: targetSec - dragStartSecRef.current,
+      }, 'timeline');
+    };
+    return PanResponder.create({
+      onStartShouldSetPanResponder: () => durationRef.current > 0,
+      onMoveShouldSetPanResponder: () => durationRef.current > 0,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: (ev) => {
+        const grantX =
+          rotatedRef.current && Platform.OS === 'web'
+            ? ev.nativeEvent.locationY
+            : ev.nativeEvent.locationX;
+        grantLocationXRef.current = grantX;
+        dragStartSecRef.current = currentSecRef.current;
+        setDragging(true);
+        preview(ratioFromLocation(grantX));
+      },
+      onPanResponderMove: (_ev, gestureState) => {
+        const next = computeScrubSecondsFromDelta({
+          grantLocationX: grantLocationXRef.current,
+          deltaX: gestureState.dx,
+          deltaY: gestureState.dy,
+          trackWidth: trackWidthRef.current,
+          maximum: 1,
+          rotated: rotatedRef.current,
+        });
+        preview(next);
+      },
+      onPanResponderRelease: (_ev, gestureState) => {
+        const next = computeScrubSecondsFromDelta({
+          grantLocationX: grantLocationXRef.current,
+          deltaX: gestureState.dx,
+          deltaY: gestureState.dy,
+          trackWidth: trackWidthRef.current,
+          maximum: 1,
+          rotated: rotatedRef.current,
+        });
+        preview(next);
+        seekPreviewRef.current?.finish();
+        setDragging(false);
+        if (durationRef.current > 0) {
+          onSeekRef.current(next * durationRef.current);
+        }
+      },
+      onPanResponderTerminate: () => {
+        seekPreviewRef.current?.dismiss();
+        setDragging(false);
+      },
+    });
+  }, [seekPreviewRef]);
 
   const duration = timeState.durationSec > 0 ? timeState.durationSec : durationRef.current;
   const ratio = dragging
@@ -478,46 +468,60 @@ const DramaScrubberBar = forwardRef<
     : duration > 0
       ? Math.max(0, Math.min(1, timeState.currentSec / duration))
       : 0;
-  const previewSec = dragging ? dragRatio * duration : timeState.currentSec;
+  const playhead = dragging ? ratio * duration : Math.min(timeState.currentSec, duration);
 
-  const bubbleScale = bubbleAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [reduceMotion ? 1 : 0.84, 1],
-  });
-  const bubbleTranslateY = bubbleAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [reduceMotion ? 0 : 8, 0],
-  });
+  const adjust = (seconds: number) => {
+    if (dragging || duration <= 0) return;
+    const targetSec = Math.min(duration, Math.max(0, seconds));
+    seekPreviewRef.current?.show({
+      targetSec, durationSec: duration, deltaSec: targetSec - currentSecRef.current,
+    }, 'timeline', 650);
+    onSeek(targetSec);
+  };
+  const onSliderKey = (event: KeyDownEvent) => {
+    const { key, altKey, ctrlKey, metaKey, shiftKey } = event.nativeEvent;
+    if (altKey || ctrlKey || metaKey) return;
+    const step = shiftKey ? 30 : 5;
+    const current = currentSecRef.current;
+    switch (key) {
+      case 'ArrowUp':
+      case 'ArrowRight': adjust(current + step); break;
+      case 'ArrowDown':
+      case 'ArrowLeft': adjust(current - step); break;
+      case 'Home': adjust(0); break;
+      case 'End': adjust(duration); break;
+      default: return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  };
 
   return (
     <View style={styles.scrubberWrap}>
-      {dragging && duration > 0 ? (
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.scrubberTimeBubble,
-            {
-              opacity: bubbleAnim,
-              transform: [{ translateY: bubbleTranslateY }, { scale: bubbleScale }],
-            },
-          ]}
-        >
-          <View style={styles.scrubberBubbleDot} />
-          <Text style={styles.scrubberTimeCurrent}>{formatVideoTime(previewSec)}</Text>
-          <Text style={styles.scrubberTimeSep}> / </Text>
-          <Text style={styles.scrubberTimeTotal}>{formatVideoTime(duration)}</Text>
-        </Animated.View>
-      ) : null}
       <View
         {...panResponder.panHandlers}
+        onKeyDown={Platform.OS === 'web' ? onSliderKey : undefined}
+        tabIndex={duration > 0 ? 0 : -1}
         onLayout={(ev: LayoutChangeEvent) => {
           trackWidthRef.current = Math.max(1, ev.nativeEvent.layout.width);
         }}
+        testID="drama-timeline-scrubber"
         style={styles.scrubberHitArea}
+        accessible
         accessibilityRole="adjustable"
         accessibilityLabel="播放进度条"
+        aria-valuemin={0}
+        aria-valuemax={Math.floor(duration)}
+        aria-valuenow={Math.floor(playhead)}
+        aria-valuetext={formatVideoTime(playhead) + ' / ' + formatVideoTime(duration)}
+        accessibilityState={{ disabled: duration <= 0 }}
+        accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+        onAccessibilityAction={({ nativeEvent }) => {
+          if (nativeEvent.actionName === 'increment') adjust(currentSecRef.current + 10);
+          if (nativeEvent.actionName === 'decrement') adjust(currentSecRef.current - 10);
+        }}
       >
-        <View style={[styles.scrubberTrack, dragging && styles.scrubberTrackActive]}>
+        <View pointerEvents="none" style={[styles.scrubberTrack, dragging && styles.scrubberTrackActive]}>
           <View
             style={[
               styles.scrubberFill,
@@ -567,7 +571,11 @@ function ShortDramaSession({
 }: ShortDramaPlayerSheetProps & { video: VideoItemLike }): React.JSX.Element {
   const insets = useContext(SafeAreaInsetsContext);
   const reduceMotion = useReduceMotion();
-  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useResponsiveLayout();
+  const seek = useSeekPreview();
+  const seekPreviewRef = seek.ref;
+  const seeking = seek.source !== null;
+  const surfaceSeeking = seek.source === 'surface';
   const dramaBlurTargetRef = useRef<ComponentRef<typeof View> | null>(null);
   const [landscapeMode, setLandscapeMode] = useState(false);
   const { isDesktopFrame, stageWidth, stageHeight, rotateCanvas } = resolveDramaStageLayout({
@@ -579,11 +587,11 @@ function ShortDramaSession({
   const [initial] = useState(() => resolveDramaInitialPlayback(video, watchRecord));
   const [selectedLineId, setSelectedLineId] = useState(initial.lineId);
   const [selectedEpisodeId, setSelectedEpisodeId] = useState(initial.episodeId);
+  const [movingBack, setMovingBack] = useState(false);
   const [resumePositionSec, setResumePositionSec] = useState(initial.positionSec);
-  const [playbackRate, setPlaybackRate] = useState(() => {
-    const saved = watchRecord?.playbackRate ?? 1;
-    return saved >= 0.5 && saved <= 2 ? saved : 1;
-  });
+  const [playbackRate, setPlaybackRate] = useState(() =>
+    sanitizeSelectablePlaybackRate(watchRecord?.playbackRate)
+  );
   const [boostRate, setBoostRate] = useState<number | null>(null);
   const [transientSpeedRate, setTransientSpeedRate] = useState<number | null>(null);
   const transientSpeedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -656,6 +664,10 @@ function ShortDramaSession({
   const scrubberRef = useRef<ScrubberHandle>(null);
   const dragY = useRef(new Animated.Value(0)).current;
   const chromeAnim = useRef(new Animated.Value(1)).current;
+  const seekChromeOpacity = useMemo(
+    () => Animated.multiply(chromeAnim, seek.controlsOpacity),
+    [chromeAnim, seek.controlsOpacity],
+  );
   const drawerAnim = useRef(new Animated.Value(0)).current;
   const enterTopAnim = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current;
   const enterBottomAnim = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current;
@@ -694,8 +706,9 @@ function ShortDramaSession({
     totalSec: number;
     expiresAt: number;
   } | null>(null);
-  const landscapeDragRef = useRef<{
-    axis: LandscapeGestureAxis;
+  const stageDragRef = useRef<{
+    axis: DramaGestureAxis;
+    cancelFile?: (() => void) | null;
     startX: number;
     startSec: number;
     durationSec: number;
@@ -713,7 +726,7 @@ function ShortDramaSession({
   });
   const landscapeGestureHintShownRef = useRef(false);
   const longPressActiveRef = useRef(false);
-  const wheelLockRef = useRef(0);
+  const [wheelGesture] = useState(() => new DramaWheelGesture());
   const playbackKeyRef = useRef('');
 
   const availableLines = useMemo(
@@ -798,29 +811,111 @@ function ShortDramaSession({
         : nextEpisodeRawUrl
     : null;
 
-  const currentEpisodeReady = Boolean(displayControls?.ready);
-  const canPrefetch = Boolean(displayControls?.canPrefetch);
+  const currentControls = displayControls?.mediaUrl === effectiveMediaUrl ? displayControls : null;
+  // 桌面本地文件已完整落盘，不再与下一集竞争源站带宽，可在首帧前接续准备。
+  const localFile = needsFanqieResolve && effectiveMediaUrl && isLocalDramaFile(effectiveMediaUrl) &&
+    isFanqiePlaybackPlaceholder(nextEpisodeRawUrl);
+  const canPrefetch = Boolean(currentControls?.canPrefetch || localFile);
+  // 正在等待本集落盘时，只提前查相邻集的元数据，文件本身不与冷启动竞争。
+  const canResolve = Boolean(currentControls?.canResolve || (
+    Platform.OS === 'android' && needsFanqieResolve && !effectiveMediaUrl && !resolveError &&
+    !enforceHd && video.rating !== 'adult' && AppState.currentState === 'active'
+  ));
   const currentViaProxy = Boolean(displayControls?.viaProxy);
   const nextDramaCandidate = currentDramaIndex >= 0 ? catalog[currentDramaIndex + 1] : null;
   // 最后一集之后有可能继续下一部的观看记录，不应一律加载第一集。
   const canSelectDrama = Boolean(onSelectDrama);
+  const nearSeriesEnd = activeEpisodeIndex + 2 >= episodeCount;
   const nextDramaEpisode = useMemo(() => {
-    if (hasNextEpisode || !nextDramaCandidate || nextDramaCandidate.isLive || !canSelectDrama) return;
+    if (!nearSeriesEnd || !nextDramaCandidate || nextDramaCandidate.isLive || !canSelectDrama) return;
     const record = getVideoWatchRecord(sourceId, nextDramaCandidate.id);
     const target = resolveDramaInitialPlayback(nextDramaCandidate, record);
     return nextDramaCandidate.lines.find((line) => line.id === target.lineId)?.episodes[target.episodeIndex];
-  }, [hasNextEpisode, nextDramaCandidate, sourceId, canSelectDrama]);
-  const standbyEpisode = episodes[activeEpisodeIndex + 1] ?? nextDramaEpisode;
+  }, [nearSeriesEnd, nextDramaCandidate, sourceId, canSelectDrama]);
+  const files = useMemo(() => Platform.OS === 'android' && needsFanqieResolve && video.rating !== 'adult' && !enforceHd
+    ? new NativeDramaFiles() : null, [needsFanqieResolve, enforceHd, video.rating]);
+  const [fileTurn, setFileTurn] = useState<{ index: number; back: boolean }>();
+  const previewBack = fileTurn?.index === activeEpisodeIndex ? fileTurn.back : movingBack;
+  const cachedPrevious = previewBack && files?.canPreviewDirection(
+    episodes[activeEpisodeIndex - 1]?.url, episodes[activeEpisodeIndex + 1]?.url, true,
+  );
+  const [standbyEpisode, followingEpisode] = dramaPreviewTargets(
+    episodes, activeEpisodeIndex, nextDramaEpisode, previewBack && Platform.OS !== 'ios', cachedPrevious,
+  );
+  const fromBeginning = Boolean(effectiveMediaUrl && resumePositionSec === 0 && playbackRate === 1);
+  const later = !movingBack && Platform.OS === 'web' ? episodes[activeEpisodeIndex + 3] : undefined;
+  const laterPlaylist = later?.contentType === 'hls' ? later.url : '';
+  const distant = laterPlaylist && needsHuangguoResolve ? episodes[activeEpisodeIndex + 4] : undefined;
+  const distantPlaylist = distant?.contentType === 'hls' ? distant.url : '';
+  const [episodeBuffer] = useState(() => new DramaEpisodeBuffer());
+  const followingDrama = useMemo(() => {
+    if (Platform.OS !== 'android' || !followingEpisode || isFanqiePlaybackPlaceholder(followingEpisode.url)) return;
+    const show = followingEpisode === nextDramaEpisode ? nextDramaCandidate : video;
+    const playlists = video?.rating !== 'adult' && !movingBack && followingEpisode.contentType === 'hls' && activeEpisodeIndex >= 0
+      ? episodes.slice(activeEpisodeIndex + 3, activeEpisodeIndex + 6).map(episode => episode.contentType === 'hls' ? episode.url : '')
+      : undefined;
+    return { url: followingEpisode.url, type: followingEpisode.contentType, playlists,
+      title: [show?.title, followingEpisode.title].filter(Boolean).join(' '), posterUrl: show?.posterUrl };
+  }, [followingEpisode, nextDramaEpisode, nextDramaCandidate, video, movingBack, episodes, activeEpisodeIndex]);
   useEffect(() => {
-    if (Platform.OS !== 'web' || !effectiveMediaUrl || !canPrefetch) return;
-    return schedulePlaybackWarmup({
-      episodes, currentIndex: activeEpisodeIndex, nextDrama: nextDramaEpisode ? nextDramaCandidate : null,
-      nextDramaEpisode, isWeb: true, forceProxy: currentViaProxy,
+    const clear = () => {
+      files?.clear();
+      episodeBuffer.clear();
+    };
+    const visibility = files && AppState.addEventListener('change', (state) => {
+      if (state !== 'active') clear();
     });
-  }, [effectiveMediaUrl, activeEpisodeIndex, episodes, canPrefetch, currentViaProxy, nextDramaCandidate, nextDramaEpisode]);
+    const pressure = files && AppState.addEventListener('memoryWarning', () => files.reduce());
+    return () => {
+      visibility?.remove();
+      pressure?.remove();
+      clear();
+    };
+  }, [files, episodeBuffer]);
+  useEffect(() => {
+    const urls = [standbyEpisode?.url ?? '', followingEpisode?.url ?? '', laterPlaylist, distantPlaylist];
+    const update = () => episodeBuffer.update(urls, {
+      selected: activeEpisode?.url, fromBeginning, isWeb: Platform.OS === 'web', canPrefetch, canResolve, forceProxy: currentViaProxy,
+    });
+    update();
+    if (Platform.OS !== 'web') return;
+    const connection = (navigator as Navigator & { connection?: EventTarget }).connection;
+    document.addEventListener('visibilitychange', update);
+    connection?.addEventListener?.('change', update);
+    return () => {
+      document.removeEventListener('visibilitychange', update);
+      connection?.removeEventListener?.('change', update);
+    };
+  }, [episodeBuffer, activeEpisode?.url, standbyEpisode?.url, followingEpisode?.url, laterPlaylist, distantPlaylist, fromBeginning, canPrefetch, canResolve, currentViaProxy]);
+  useEffect(() => {
+    if (files && currentControls?.canResolve && fromBeginning && effectiveMediaUrl?.startsWith('file:///') &&
+        activeEpisode?.url && standbyEpisode?.url && AppState.currentState === 'active') {
+      files.begin(activeEpisode.url, standbyEpisode.url);
+    }
+  }, [files, currentControls?.canResolve, fromBeginning, effectiveMediaUrl, activeEpisode?.url, standbyEpisode?.url]);
   const episodeBadge = formatDramaEpisodeBadge(activeEpisode?.title, activeEpisodeIndex, episodeCount);
   const playbackKey = `${selectedLineId}::${selectedEpisodeId}`;
   playbackKeyRef.current = playbackKey;
+
+  // 已预载的集数通常在几帧内开始播放，避免每次滑动都挂载加载动画和暂停按钮。
+  // 首次播放和手动暂停都按本集判断，前一集的状态不能遮住新画面。
+  const [feedbackFor, setFeedbackFor] = useState<string>();
+  const started = Boolean(currentControls?.playing);
+  useEffect(() => {
+    if (started) {
+      setFeedbackFor(playbackKey);
+      return;
+    }
+    const timer = setTimeout(() => setFeedbackFor(playbackKey), 150);
+    return () => clearTimeout(timer);
+  }, [playbackKey, started]);
+  const showFeedback = feedbackFor === playbackKey;
+
+  useEffect(() => {
+    stageDragRef.current.axis = 'none';
+    stageDragRef.current.pendingSeekSec = null;
+    seekPreviewRef.current?.dismiss();
+  }, [playbackKey, landscapeMode, nativePipActive, seekPreviewRef]);
 
   const watchedSet = useMemo(() => {
     const set = new Set<string>(localWatchedIds);
@@ -877,21 +972,35 @@ function ShortDramaSession({
     setDisplayControls(controls);
   }, []);
 
+  const activeEpisodeIndexRef = useRef(activeEpisodeIndex);
+  activeEpisodeIndexRef.current = activeEpisodeIndex;
   const selectEpisodeByIndex = useCallback(
     (nextIndex: number) => {
       const target = episodes[nextIndex];
       if (!target) return;
       setDrawer(null);
       setBoostRate(null);
-      if (nextIndex === activeEpisodeIndex && target.id === activeEpisode?.id) return;
-      warmEpisode(target.url, Platform.OS === 'web');
+      // 同一帧内可能送达多次独立的手势。下一次从刚刚选择的目标继续。
+      if (nextIndex === activeEpisodeIndexRef.current) return;
+      const previous = activeEpisodeIndexRef.current;
+      setMovingBack(nextIndex === previous - 1);
+      activeEpisodeIndexRef.current = nextIndex;
+      warmEpisode(target.url, Platform.OS === 'web', currentViaProxy);
+      if (files && nextIndex === previous + 1 && AppState.currentState === 'active') {
+        files.advance(
+          target.url, episodes[nextIndex + 1]?.url, episodes[nextIndex + 2]?.url,
+          episodes[nextIndex + 3]?.url, episodes[nextIndex + 4]?.url,
+        );
+      } else {
+        files?.clear();
+      }
       setSelectedEpisodeId(target.id);
       setResumePositionSec(0);
       timeSnapshotRef.current = { currentSec: 0, durationSec: 0 };
       scrubberRef.current?.update(0, 0);
       setLocalWatchedIds((prev) => (prev.includes(target.id) ? prev : [...prev, target.id]));
     },
-    [episodes, activeEpisodeIndex, activeEpisode?.id]
+    [episodes, currentViaProxy, files]
   );
 
   const handleSelectLine = useCallback(
@@ -908,13 +1017,15 @@ function ShortDramaSession({
       if (!targetEp) return;
       const keepPos = matchIndex >= 0 ? Math.floor(timeSnapshotRef.current.currentSec) : 0;
       warmEpisode(targetEp.url, Platform.OS === 'web');
+      files?.clear();
+      setMovingBack(false);
       setSelectedLineId(targetLine.id);
       setSelectedEpisodeId(targetEp.id);
       setResumePositionSec(keepPos);
       timeSnapshotRef.current = { currentSec: keepPos, durationSec: 0 };
       showToast(`已切换至「${targetLine.label}」`);
     },
-    [activeLine?.id, availableLines, activeEpisode?.title, activeEpisodeIndex, showToast]
+    [activeLine?.id, availableLines, activeEpisode?.title, activeEpisodeIndex, showToast, files]
   );
 
   const handleCycleLine = useCallback(() => {
@@ -1068,7 +1179,7 @@ function ShortDramaSession({
     (direction: 'next' | 'prev') => {
       const action = resolveDramaSwipeAction({
         direction,
-        activeEpisodeIndex,
+        activeEpisodeIndex: activeEpisodeIndexRef.current,
         episodeCount,
         currentDramaIndex,
         catalogLength: catalog.length,
@@ -1089,19 +1200,32 @@ function ShortDramaSession({
       showToast(direction === 'next' ? '已经是最后一集了' : '已经是第一集了');
       return false;
     },
-    [activeEpisodeIndex, episodeCount, currentDramaIndex, catalog, selectEpisodeByIndex, onSelectDrama, showToast]
+    [episodeCount, currentDramaIndex, catalog, selectEpisodeByIndex, onSelectDrama, showToast]
   );
 
   const performSwipeRef = useRef(performSwipe);
   performSwipeRef.current = performSwipe;
+  const prepareSwipeRef = useRef<(back: boolean) => (() => void) | undefined>(() => undefined);
+  prepareSwipeRef.current = (back) => {
+    if (!files || AppState.currentState !== 'active') return;
+    const index = activeEpisodeIndexRef.current;
+    const current = episodes[index];
+    const next = episodes[index + 1];
+    const following = episodes[index + 2];
+    // 改变方向时趁松手前准备已经落盘的相邻集。手势结束或撤回后由实际选中的集决定方向。
+    if (back !== movingBack && files.canPreviewDirection(episodes[index - 1]?.url, next?.url, back)) {
+      const direction = { index, back };
+      setFileTurn(direction);
+      return () => setFileTurn(previous => previous === direction ? undefined : previous);
+    }
+    if (!back && current && next && following) return files.anticipate(current.url, next.url, following.url);
+  };
   const drawerRef = useRef(drawer);
   drawerRef.current = drawer;
   const cleanModeRef = useRef(cleanMode);
   cleanModeRef.current = cleanMode;
   const displayControlsRef = useRef(displayControls);
   displayControlsRef.current = displayControls;
-  const activeEpisodeIndexRef = useRef(activeEpisodeIndex);
-  activeEpisodeIndexRef.current = activeEpisodeIndex;
   const episodeCountRef = useRef(episodeCount);
   episodeCountRef.current = episodeCount;
   const currentDramaIndexRef = useRef(currentDramaIndex);
@@ -1221,19 +1345,14 @@ function ShortDramaSession({
     return direction === 'next' ? '已是最新一集' : '已是第一集';
   }, []);
 
+  const gestureStartRef = useRef({ x: NaN, y: NaN });
   const stagePanResponder = useMemo(
     () =>
       PanResponder.create({
         onStartShouldSetPanResponder: () => drawerRef.current === null,
         onMoveShouldSetPanResponder: (_ev, gestureState) => {
           if (drawerRef.current !== null) return false;
-          if (landscapeModeRef.current) {
-            return Math.abs(gestureState.dx) > 10 || Math.abs(gestureState.dy) > 10;
-          }
-          return (
-            Math.abs(gestureState.dy) > 12 &&
-            Math.abs(gestureState.dy) > Math.abs(gestureState.dx) * 1.2
-          );
+          return Math.abs(gestureState.dx) > 10 || Math.abs(gestureState.dy) > 10;
         },
         onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: (ev) => {
@@ -1246,7 +1365,8 @@ function ShortDramaSession({
           }
           pinchDistRef.current = 0;
           const { visualX } = resolveVisualTapPoint(ev);
-          landscapeDragRef.current = {
+          gestureStartRef.current = { x: ev.nativeEvent.pageX, y: ev.nativeEvent.pageY };
+          stageDragRef.current = {
             axis: 'none',
             startX: visualX,
             startSec: timeSnapshotRef.current.currentSec,
@@ -1269,6 +1389,11 @@ function ShortDramaSession({
               longPressTimerRef.current = null;
             }
             if (pinchDistRef.current <= 0) {
+              stageDragRef.current.axis = 'none';
+              stageDragRef.current.pendingSeekSec = null;
+              seekPreviewRef.current?.dismiss();
+              setSwipeHint(null);
+              dragY.setValue(0);
               pinchDistRef.current = computeTouchDistance(touches[0]!, touches[1]!);
               return;
             }
@@ -1310,36 +1435,38 @@ function ShortDramaSession({
             }
           }
 
-          if (landscapeModeRef.current) {
-            const drag = landscapeDragRef.current;
-            if (drag.axis === 'none') {
-              const lockedAxis = resolveLandscapeGestureAxis({
+          const drag = stageDragRef.current;
+          if (drag.axis === 'none') {
+            drag.axis = resolveDramaGestureAxis({
+              landscape: landscapeModeRef.current,
+              visualDx,
+              visualDy,
+              startX: drag.startX,
+              stageWidth: stageWidthRef.current,
+            });
+            if (drag.axis === 'none') return;
+          }
+          if (drag.axis === 'seek') {
+            if (drag.durationSec > 0 && displayControlsRef.current?.ready) {
+              const { targetSec, deltaSec } = computeLandscapeSeekTarget({
+                startSec: drag.startSec,
+                durationSec: drag.durationSec,
                 visualDx,
-                visualDy,
-                startX: drag.startX,
                 stageWidth: stageWidthRef.current,
               });
-              if (lockedAxis === 'none') return;
-              drag.axis = lockedAxis;
+              const cancelled = visualDy <= -GESTURE_SEEK_CANCEL_UP_PX;
+              drag.pendingSeekSec = cancelled ? null : targetSec;
+              seekPreviewRef.current?.show({
+                targetSec,
+                durationSec: drag.durationSec,
+                deltaSec,
+                cancelled,
+              }, 'surface');
             }
-            if (drag.axis === 'seek') {
-              if (drag.durationSec > 0) {
-                const { targetSec, deltaSec } = computeLandscapeSeekTarget({
-                  startSec: drag.startSec,
-                  durationSec: drag.durationSec,
-                  visualDx,
-                  stageWidth: stageWidthRef.current,
-                });
-                drag.pendingSeekSec = targetSec;
-                setLandscapeGestureHud({
-                  kind: 'seek',
-                  targetSec,
-                  durationSec: drag.durationSec,
-                  deltaSec,
-                });
-                scrubberRef.current?.update(targetSec, drag.durationSec);
-              }
-            } else if (drag.axis === 'brightness') {
+            return;
+          }
+          if (landscapeModeRef.current) {
+            if (drag.axis === 'brightness') {
               const nextBrightness = computeLandscapeVerticalLevel({
                 startLevel: drag.startBrightness,
                 visualDy,
@@ -1384,13 +1511,19 @@ function ShortDramaSession({
             return;
           }
 
-          if (Math.abs(gestureState.dy) > 10) {
+          if (drag.axis === 'episode' && Math.abs(gestureState.dy) > 10) {
+            if (Platform.OS === 'android' && Math.abs(gestureState.dy) > 72 && drag.cancelFile === undefined) {
+              drag.cancelFile = prepareSwipeRef.current(gestureState.dy > 0) ?? null;
+            }
             const clamped = Math.max(-140, Math.min(140, gestureState.dy * 0.42));
             dragY.setValue(clamped);
             setSwipeHint(describeSwipeHint(gestureState.dy < 0 ? 'next' : 'prev'));
           }
         },
         onPanResponderRelease: (ev, gestureState) => {
+          // 在本次回调内先接管已选中的文件，再清理手势期间的临时方向或未确认的请求。
+          const cancelFile = stageDragRef.current.cancelFile;
+          if (cancelFile) queueMicrotask(cancelFile);
           if (longPressTimerRef.current) {
             clearTimeout(longPressTimerRef.current);
             longPressTimerRef.current = null;
@@ -1406,8 +1539,9 @@ function ShortDramaSession({
             return;
           }
 
-          if (landscapeModeRef.current && landscapeDragRef.current.axis !== 'none') {
-            const drag = landscapeDragRef.current;
+          if (stageDragRef.current.axis === 'seek' ||
+              (landscapeModeRef.current && stageDragRef.current.axis !== 'none')) {
+            const drag = stageDragRef.current;
             if (drag.axis === 'seek' && drag.pendingSeekSec !== null) {
               timeSnapshotRef.current = {
                 ...timeSnapshotRef.current,
@@ -1416,13 +1550,17 @@ function ShortDramaSession({
               displayControlsRef.current?.seekTo(drag.pendingSeekSec);
               scrubberRef.current?.update(drag.pendingSeekSec, drag.durationSec);
             }
-            landscapeDragRef.current.axis = 'none';
-            landscapeDragRef.current.pendingSeekSec = null;
+            if (drag.axis === 'seek') seekPreviewRef.current?.finish();
+            stageDragRef.current.axis = 'none';
+            stageDragRef.current.pendingSeekSec = null;
             setLandscapeGestureHud(null);
             return;
           }
 
-          const dy = gestureState.dy;
+          const threshold = Math.min(72, stageHeight * 0.11);
+          const dy = Platform.OS !== 'web' && !landscapeModeRef.current
+            ? resolveDramaReleaseDy(gestureState.dy, threshold, gestureStartRef.current, ev.nativeEvent)
+            : gestureState.dy;
           const vy = gestureState.vy;
           setSwipeHint(null);
           Animated.spring(dragY, {
@@ -1524,7 +1662,6 @@ function ShortDramaSession({
 
           if (landscapeModeRef.current) return;
 
-          const threshold = Math.min(72, stageHeight * 0.11);
           if (dy < -threshold || vy < -0.55) {
             performSwipeRef.current('next');
           } else if (dy > threshold || vy > 0.55) {
@@ -1532,6 +1669,7 @@ function ShortDramaSession({
           }
         },
         onPanResponderTerminate: () => {
+          stageDragRef.current.cancelFile?.();
           if (longPressTimerRef.current) {
             clearTimeout(longPressTimerRef.current);
             longPressTimerRef.current = null;
@@ -1540,8 +1678,9 @@ function ShortDramaSession({
             longPressActiveRef.current = false;
             setBoostRate(null);
           }
-          landscapeDragRef.current.axis = 'none';
-          landscapeDragRef.current.pendingSeekSec = null;
+          stageDragRef.current.axis = 'none';
+          stageDragRef.current.pendingSeekSec = null;
+          seekPreviewRef.current?.dismiss();
           setLandscapeGestureHud(null);
           setSwipeHint(null);
           Animated.spring(dragY, {
@@ -1550,7 +1689,7 @@ function ShortDramaSession({
           }).start();
         },
       }),
-    [dragY, describeSwipeHint, stageHeight, resolveVisualTapPoint]
+    [dragY, describeSwipeHint, stageHeight, resolveVisualTapPoint, seekPreviewRef]
   );
 
   // Web 键盘 ↑/↓/Space/Esc 与鼠标滚轮切换剧集（抽屉打开时让位给列表滚动）
@@ -1566,6 +1705,10 @@ function ShortDramaSession({
         return;
       }
       if (drawerRef.current) return;
+      // When the slider has focus, arrows adjust time instead of changing the episode.
+      if (ev.key.startsWith('Arrow') && ev.target instanceof Element && ev.target.getAttribute('role') === 'slider') {
+        return;
+      }
       if (ev.key === 'f' || ev.key === 'F') {
         const tag = (ev.target as HTMLElement | null)?.tagName;
         if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
@@ -1622,11 +1765,10 @@ function ShortDramaSession({
         }, 850);
         return;
       }
-      if (Math.abs(ev.deltaY) < 40) return;
-      const now = Date.now();
-      if (now - wheelLockRef.current < 550) return;
-      wheelLockRef.current = now;
-      performSwipeRef.current(ev.deltaY > 0 ? 'next' : 'prev');
+      if (ev.ctrlKey || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
+      ev.preventDefault();
+      const direction = wheelGesture.push(ev.timeStamp, ev.deltaY, ev.deltaMode);
+      if (direction) performSwipeRef.current(direction);
     };
     // 优先处理短剧手势对应的按键，避免方向键同时调节底层播放器的音量或快进两次。
     window.addEventListener('keydown', onKeyDown, true);
@@ -1635,7 +1777,7 @@ function ShortDramaSession({
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('wheel', onWheel);
     };
-  }, [onClose]);
+  }, [onClose, wheelGesture]);
 
   const handleTimeSnapshot = useCallback(
     (currentSec: number, durationSec: number) => {
@@ -1683,9 +1825,10 @@ function ShortDramaSession({
   );
 
   const handleEnded = useCallback(() => {
-    if (!autoNext) return;
+    // 在片尾手动滑走时，旧播放器可能在新一集提交前才报告结束，不能再多跳一集。
+    if (!autoNext || playbackKeyRef.current !== playbackKey || activeEpisodeIndexRef.current !== activeEpisodeIndex) return;
     performSwipe('next');
-  }, [autoNext, performSwipe]);
+  }, [autoNext, performSwipe, playbackKey, activeEpisodeIndex]);
 
   const handleSeek = useCallback(
     (sec: number) => {
@@ -1703,12 +1846,13 @@ function ShortDramaSession({
   }, [activeGroup, reverseOrder]);
 
   const remarks = formatVideoRemarks(video.remarks);
-  const isPaused = Boolean(displayControls?.ready && !displayControls.playing);
+  const isPaused = Boolean(currentControls?.ready && !currentControls.playing);
   const isLandscapeVideo = isLandscapeVideoResolution(displayControls?.resolution);
   const effectiveRate = boostRate ?? playbackRate;
   const isRateBoosted = boostRate !== null || Math.abs(playbackRate - 1) > 0.01;
   const rawTopInset = Math.max(insets?.top ?? 0, Platform.OS === 'ios' ? 44 : 10);
   const rawBottomInset = Math.max(insets?.bottom ?? 0, Platform.OS === 'ios' ? 20 : 8);
+  const seekInsets = resolveOverlaySafeInsets({ fullScreen: true, rotated: rotateCanvas, safeInsets: insets });
   const topInset = landscapeMode ? 10 : rawTopInset;
   const bottomInset = landscapeMode ? 10 : rawBottomInset;
   const sideInset = rotateCanvas ? Math.max(rawTopInset, rawBottomInset, 16) : landscapeMode ? 18 : 0;
@@ -1987,10 +2131,14 @@ function ShortDramaSession({
             isDesktopFrame && !nativePipActive && styles.stageDesktopFrame,
           ]}
         >
-          {/* 1. 全屏竖屏视频层（包在 FrostedBlurTarget 内以支持 Android 硬件实时冰玻模糊） */}
-          <FrostedBlurTarget targetRef={dramaBlurTargetRef} style={StyleSheet.absoluteFill}>
-          {/* 沉浸氛围海报底光：首帧渲染就绪后立即卸载，避免 60fps 播放期全屏 blurRadius GPU 过绘 */}
-          {video.posterUrl && !currentEpisodeReady ? (
+          {/* 1. 全屏竖屏视频层（Android 90° 旋转伪横屏时关闭 BlurTargetView，避免 Dimezis BlurView 截断断层） */}
+          <FrostedBlurTarget
+            targetRef={dramaBlurTargetRef}
+            disabled={Platform.OS === 'android' && effectiveRotateCanvas}
+            style={StyleSheet.absoluteFill}
+          >
+          {/* 解析期间保留一层海报。播放器挂载后由其管理背景，避免同时解码多张全屏模糊图。 */}
+          {video.posterUrl && !effectiveMediaUrl && showFeedback ? (
             <Image
               source={{ uri: video.posterUrl }}
               resizeMode="cover"
@@ -2024,6 +2172,9 @@ function ShortDramaSession({
                   showToolbar={false}
                   hasPrevEpisode={hasPrevEpisode}
                   hasNextEpisode={hasNextEpisode}
+                  shortDrama
+                  deferFeedback={!showFeedback}
+                  followingDrama={followingDrama}
                   nextEpisodeUrl={Platform.OS === 'web' ? nextEpisodeUrl : standbyEpisode?.url}
                   nextEpisodeType={standbyEpisode?.contentType}
                   nextEpisodeTitle={standbyEpisode ? `${hasNextEpisode ? video.title : nextDramaCandidate?.title} ${standbyEpisode.title}` : undefined}
@@ -2053,16 +2204,8 @@ function ShortDramaSession({
                 </View>
               ) : (
                 <View style={StyleSheet.absoluteFill}>
-                  {video.posterUrl ? (
-                    <Image
-                      source={{ uri: video.posterUrl }}
-                      resizeMode="cover"
-                      blurRadius={Platform.OS === 'android' ? 18 : 24}
-                      style={[StyleSheet.absoluteFill, { opacity: 0.42 }]}
-                    />
-                  ) : null}
                   <VideoLoadingOverlay
-                    visible
+                    visible={showFeedback}
                     variant="initial"
                     title="正在解析剧集"
                     subtitle="准备高清画质"
@@ -2097,21 +2240,31 @@ function ShortDramaSession({
           </FrostedBlurTarget>
 
           {!nativePipActive ? (
-          <FrostedBlurTargetContext.Provider value={dramaBlurTargetRef}>
-          {/* 2. 手势层（竖屏：上下滑切集、单击暂停、双击追剧；横屏/清屏：左右滑快进、左亮度右音量、双击左/中/右、长按倍速） */}
+          <FrostedBlurTargetContext.Provider
+            value={Platform.OS === 'android' && effectiveRotateCanvas ? null : dramaBlurTargetRef}
+          >
+          <VideoSeekPreview
+            {...seek.props}
+            drama
+            width={stageWidth}
+            top={seekInsets.top}
+            left={seekInsets.left}
+            right={seekInsets.right}
+          />
+          {/* 竖屏上下滑切集，横竖屏均可左右滑调整进度。 */}
           <View
             {...stagePanResponder.panHandlers}
             testID="drama-stage-gesture-layer"
-            style={StyleSheet.absoluteFill}
+            style={[StyleSheet.absoluteFill, styles.dragSurface]}
             accessibilityLabel={
               landscapeMode
                 ? `${video.title} ${episodeBadge}，左右滑快进快退，左滑亮度右滑音量，双击快退暂停快进，长按倍速`
-                : `${video.title} ${episodeBadge}，上下滑动切换剧集，单击暂停或播放`
+                : `${video.title} ${episodeBadge}，上下滑动切换剧集，左右滑动调整进度，单击暂停或播放`
             }
           />
 
-          {/* 横屏手势实时冰玻反馈胶囊（进度拖拽 / 亮度 / 音量，清屏态同样清晰浮现） */}
-          {landscapeGestureHud ? (
+          {/* 横屏亮度与音量 */}
+          {landscapeGestureHud && !seeking ? (
             <View
               pointerEvents="none"
               testID="drama-landscape-gesture-hud"
@@ -2134,41 +2287,6 @@ function ShortDramaSession({
                   webStyleHandled
                   {...pillBackdropProps}
                 />
-                {landscapeGestureHud.kind === 'seek' ? (
-                  <View style={[styles.landscapeHudSeekBox, styles.zAbove]}>
-                    <View style={styles.landscapeHudSeekTop}>
-                      <Text style={styles.landscapeHudDelta}>
-                        {landscapeGestureHud.deltaSec >= 0
-                          ? `+${landscapeGestureHud.deltaSec}s`
-                          : `${landscapeGestureHud.deltaSec}s`}
-                      </Text>
-                      <Text style={styles.landscapeHudClock}>
-                        {formatVideoTime(landscapeGestureHud.targetSec)}
-                      </Text>
-                      <Text style={styles.landscapeHudClockMuted}>
-                        / {formatVideoTime(landscapeGestureHud.durationSec)}
-                      </Text>
-                    </View>
-                    <View style={styles.landscapeHudBarTrack}>
-                      <View
-                        style={[
-                          styles.landscapeHudBarFill,
-                          {
-                            width: `${Math.max(
-                              0,
-                              Math.min(
-                                100,
-                                (landscapeGestureHud.targetSec /
-                                  Math.max(1, landscapeGestureHud.durationSec)) *
-                                  100
-                              )
-                            ).toFixed(1)}%`,
-                          },
-                        ]}
-                      />
-                    </View>
-                  </View>
-                ) : (
                   <View style={[styles.landscapeHudMeterRow, styles.zAbove]}>
                     {landscapeGestureHud.kind === 'brightness' ? (
                       <SunBrightnessGlyph size={17} color="#FFD28E" />
@@ -2197,13 +2315,12 @@ function ShortDramaSession({
                       {Math.round(Math.max(0, Math.min(1, landscapeGestureHud.level)) * 100)}%
                     </Text>
                   </View>
-                )}
               </View>
             </View>
           ) : null}
 
           {/* 横屏左/右双击快退快进弧形冰玻提示 */}
-          {landscapeSkipBadge ? (
+          {landscapeSkipBadge && !seeking ? (
             <Animated.View
               pointerEvents="none"
               testID="drama-landscape-skip-badge"
@@ -2276,7 +2393,7 @@ function ShortDramaSession({
           ) : null}
 
           {/* 暂停居中晶透冰玻播放圆钮 */}
-          {isPaused ? (
+          {showFeedback && isPaused && !currentControls?.buffering && !seeking ? (
             <View pointerEvents="none" style={styles.centerPauseWrap}>
               <Animated.View
                 {...webCinemaGlassProps}
@@ -2316,14 +2433,14 @@ function ShortDramaSession({
 
           {/* 方案 A · 极简烟透流动倍速微标（长按倍速 / 点选切速统一，自动避让顶栏零遮挡） */}
           <VideoSpeedMicroBadge
-            rate={boostRate ?? transientSpeedRate}
+            rate={seeking ? null : (boostRate ?? transientSpeedRate)}
             top={cleanMode ? topInset + 12 : topInset + 54}
             showTierDots={boostRate !== null}
             testID="drama-speed-micro-badge"
           />
 
           {/* 轻提示 Toast */}
-          {toastText && !swipeHint && !landscapeGestureHud ? (
+          {toastText && !swipeHint && !landscapeGestureHud && !seeking ? (
             <Animated.View
               pointerEvents="none"
               style={[
@@ -2349,7 +2466,7 @@ function ShortDramaSession({
           {/* 3. 上下柔暗角（随清屏丝滑淡出，保证画面白字清晰可读又不压暗画面中央） */}
           <Animated.View
             pointerEvents="none"
-            style={[StyleSheet.absoluteFill, { opacity: chromeAnim }]}
+            style={[StyleSheet.absoluteFill, { opacity: seekChromeOpacity }]}
           >
             <LinearGradient
               pointerEvents="none"
@@ -2371,7 +2488,7 @@ function ShortDramaSession({
 
           {/* 4. 顶部晶透冰玻悬浮导航栏（竖屏采用方案 B+ 极简微标 + 右上双功能胶囊；横屏保留完整剧名） */}
           <Animated.View
-            pointerEvents={cleanMode ? 'none' : 'box-none'}
+            pointerEvents={cleanMode || seeking ? 'none' : 'box-none'}
             accessibilityElementsHidden={cleanMode}
             importantForAccessibility={cleanMode ? 'no-hide-descendants' : 'auto'}
             style={[
@@ -2379,7 +2496,7 @@ function ShortDramaSession({
               {
                 paddingTop: topInset + 4,
                 paddingHorizontal: Math.max(12, sideInset),
-                opacity: Animated.multiply(chromeAnim, enterTopAnim),
+                opacity: Animated.multiply(seekChromeOpacity, enterTopAnim),
                 transform: [{ translateY: Animated.add(topBarTranslateY, enterTopTranslateY) }],
               },
             ]}
@@ -2434,7 +2551,7 @@ function ShortDramaSession({
                   </Text>
                   <View style={[styles.topTitleDivider, styles.zAbove]} />
                   <Text numberOfLines={1} style={[styles.topEpisodeText, styles.zAbove]}>
-                    {episodeBadge}
+                    {currentControls?.buffering ? '正在缓冲' : episodeBadge}
                   </Text>
                   <View style={styles.zAbove}>
                     <ChevronIcon size={12} color="rgba(255,255,255,0.86)" />
@@ -2465,7 +2582,7 @@ function ShortDramaSession({
                     {...pillBackdropProps}
                   />
                   <Text numberOfLines={1} style={[styles.topCompactBadgeText, styles.zAbove]}>
-                    {compactTopBadge}
+                    {currentControls?.buffering ? '正在缓冲' : compactTopBadge}
                   </Text>
                   <View style={styles.zAbove}>
                     <ChevronIcon size={11} color="rgba(255,255,255,0.8)" />
@@ -2621,14 +2738,14 @@ function ShortDramaSession({
           {/* 5. 方案 B+ 右侧 4 颗晶透冰玻操作球（追剧 / 选集 / 等宽倍速 / 清屏） */}
           {!landscapeMode ? (
             <Animated.View
-              pointerEvents={cleanMode ? 'none' : 'box-none'}
+              pointerEvents={cleanMode || seeking ? 'none' : 'box-none'}
               accessibilityElementsHidden={cleanMode}
               importantForAccessibility={cleanMode ? 'no-hide-descendants' : 'auto'}
               style={[
                 styles.rightRail,
                 {
                   bottom: bottomInset + 52,
-                  opacity: chromeAnim,
+                  opacity: seekChromeOpacity,
                   transform: [{ translateX: rightRailTranslateX }],
                 },
               ]}
@@ -2873,7 +2990,7 @@ function ShortDramaSession({
               {
                 right: Math.max(14, sideInset),
                 bottom: bottomInset + 22,
-                opacity: exitCleanOpacity,
+                opacity: Animated.multiply(exitCleanOpacity, seek.controlsOpacity),
                 transform: [{ translateX: exitCleanTranslateX }],
               },
             ]}
@@ -2903,7 +3020,7 @@ function ShortDramaSession({
 
           {/* 6. 方案 B+ 极致纯净底部信息层（零冗余底部胶囊条）+ 贴底超细呼吸进度条 */}
           <Animated.View
-            pointerEvents={cleanMode ? 'none' : 'box-none'}
+            pointerEvents={cleanMode || surfaceSeeking ? 'none' : 'box-none'}
             accessibilityElementsHidden={cleanMode}
             importantForAccessibility={cleanMode ? 'no-hide-descendants' : 'auto'}
             style={[
@@ -2911,13 +3028,16 @@ function ShortDramaSession({
               {
                 paddingBottom: landscapeMode ? bottomInset + 6 : bottomInset + 2,
                 paddingHorizontal: Math.max(14, sideInset),
-                opacity: Animated.multiply(chromeAnim, enterBottomAnim),
+                opacity: Animated.multiply(surfaceSeeking ? seekChromeOpacity : chromeAnim, enterBottomAnim),
                 transform: [{ translateY: Animated.add(bottomBarTranslateY, enterBottomTranslateY) }],
               },
             ]}
           >
             {!landscapeMode && isLandscapeVideo ? (
-              <View style={styles.landscapePromptRow}>
+              <Animated.View
+                pointerEvents={seeking ? 'none' : 'box-none'}
+                style={[styles.landscapePromptRow, { opacity: seek.controlsOpacity }]}
+              >
                 <Pressable
                   {...webCinemaGlassProps}
                   testID="drama-landscape-watch-pill"
@@ -2942,11 +3062,14 @@ function ShortDramaSession({
                   </View>
                   <Text style={[styles.landscapeWatchText, styles.zAbove]}>全屏横屏观看</Text>
                 </Pressable>
-              </View>
+              </Animated.View>
             ) : null}
 
             {!landscapeMode ? (
-              <View style={styles.bottomInfoBox}>
+              <Animated.View
+                pointerEvents={seeking ? 'none' : 'box-none'}
+                style={[styles.bottomInfoBox, { opacity: seek.controlsOpacity }]}
+              >
                 <View style={styles.metaRow}>
                   {bottomMeta.tag ? (
                     <View style={styles.metaCategoryBadge}>
@@ -3008,22 +3131,24 @@ function ShortDramaSession({
                     </Text>
                   ) : null}
                 </Pressable>
-              </View>
+              </Animated.View>
             ) : null}
 
             <DramaScrubberBar
               ref={scrubberRef}
               onSeek={handleSeek}
               rotated={rotateCanvas}
-              reduceMotion={reduceMotion}
+              seekPreviewRef={seekPreviewRef}
             />
 
             {/* 横屏模式下保留底部快捷控台（因右侧操作栏在横屏态隐藏） */}
             {landscapeMode ? (
-              <View
+              <Animated.View
                 {...webCinemaDockProps}
+                pointerEvents={seeking ? 'none' : 'box-none'}
                 style={[
                   styles.quickStrip,
+                  { opacity: seek.controlsOpacity },
                   nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
                 ]}
               >
@@ -3031,6 +3156,7 @@ function ShortDramaSession({
                   variant="cinema"
                   kind="dock"
                   borderRadius={18}
+                  rotated={effectiveRotateCanvas}
                   webStyleHandled
                   {...dockBackdropProps}
                 />
@@ -3115,7 +3241,7 @@ function ShortDramaSession({
                     <Text style={styles.quickNavPrimaryText}>{nextLabel}</Text>
                   </Pressable>
                 </View>
-              </View>
+              </Animated.View>
             ) : null}
           </Animated.View>
 
@@ -3147,6 +3273,7 @@ function ShortDramaSession({
                   kind="pane"
                   borderTopLeftRadius={24}
                   borderTopRightRadius={24}
+                  rotated={effectiveRotateCanvas}
                   webStyleHandled
                   {...paneBackdropProps}
                 />
@@ -3313,6 +3440,7 @@ function ShortDramaSession({
                   kind="pane"
                   borderTopLeftRadius={24}
                   borderTopRightRadius={24}
+                  rotated={effectiveRotateCanvas}
                   webStyleHandled
                   {...paneBackdropProps}
                 />
@@ -3918,41 +4046,11 @@ const styles = StyleSheet.create({
     position: 'relative',
     paddingTop: 2,
   },
-  scrubberTimeBubble: {
-    position: 'absolute',
-    bottom: 28,
-    alignSelf: 'center',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    ...getCinemaGlassStyle('pill'),
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 999,
-  },
-  scrubberBubbleDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: ACCENT,
-  },
-  scrubberTimeCurrent: {
-    color: '#FFFFFF',
-    fontSize: 13.5,
-    fontWeight: '800',
-    fontVariant: ['tabular-nums'],
-  },
-  scrubberTimeSep: {
-    color: 'rgba(255,255,255,0.45)',
-    fontSize: 12,
-  },
-  scrubberTimeTotal: {
-    color: 'rgba(255,255,255,0.78)',
-    fontSize: 13,
-    fontWeight: '600',
-    fontVariant: ['tabular-nums'],
+  dragSurface: {
+    ...(Platform.OS === 'web' ? ({ touchAction: 'none', userSelect: 'none' } as ViewStyle) : {}),
   },
   scrubberHitArea: {
+    ...(Platform.OS === 'web' ? { touchAction: 'none' as const } : {}),
     height: 24,
     justifyContent: 'center',
   },
@@ -4306,45 +4404,6 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     minWidth: 164,
     ...getCinemaGlassStyle('pill'),
-  },
-  landscapeHudSeekBox: {
-    gap: 7,
-    minWidth: 172,
-  },
-  landscapeHudSeekTop: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    justifyContent: 'center',
-    gap: 6,
-  },
-  landscapeHudDelta: {
-    color: '#FF9A78',
-    fontSize: 14,
-    fontWeight: '800',
-    fontVariant: ['tabular-nums'],
-  },
-  landscapeHudClock: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
-  landscapeHudClockMuted: {
-    color: 'rgba(255,255,255,0.68)',
-    fontSize: 12.5,
-    fontWeight: '600',
-    fontVariant: ['tabular-nums'],
-  },
-  landscapeHudBarTrack: {
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: 'rgba(255,255,255,0.24)',
-    overflow: 'hidden',
-  },
-  landscapeHudBarFill: {
-    height: '100%',
-    borderRadius: 2,
-    backgroundColor: ACCENT,
   },
   landscapeHudMeterRow: {
     flexDirection: 'row',

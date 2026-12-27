@@ -62,6 +62,7 @@ import {
   CopyIcon,
   FlameIcon,
   GhostButton,
+  LivingVoiceWaveIcon,
   LockIcon,
   MicIcon,
   PlusIcon,
@@ -125,7 +126,10 @@ import {
   type BackupReadingCounts,
   type BookSourceSummary,
 } from '../src/state/useAppStore';
-import { colors, dawnPalette, resolveTouchHitSlop, typography, type AppSurfacePalette } from '../src/theme/tokens';
+import { colors, pageGlow, resolveTouchHitSlop, typography, type AppSurfacePalette } from '../src/theme/tokens';
+import { applyLauncherIcon } from '../src/platform/appearanceIcon';
+import { iconFor } from '../src/theme/presets';
+import { AppearanceButton } from '../src/components/AppearanceButton';
 import { useAppTheme } from '../src/components/useAppTheme';
 import { useIndicatorTrack, useSlidingIndicator } from '../src/components/useSlidingIndicator';
 
@@ -139,96 +143,6 @@ const REALTIME_VOICE_PROVIDERS = [
 ] as const;
 type RealtimeVoiceProvider = (typeof REALTIME_VOICE_PROVIDERS)[number]['id'];
 
-const VOICE_EQ_BAR_HEIGHTS = [10, 15, 8, 13] as const;
-const VOICE_EQ_BAR_DELAYS = ['0s', '0.18s', '0.34s', '0.12s'] as const;
-
-function VoiceMiniEqBars({
-  color,
-  reduceMotion,
-}: {
-  color: string;
-  reduceMotion: boolean;
-}): React.JSX.Element {
-  const anims = useRef(VOICE_EQ_BAR_HEIGHTS.map(() => new Animated.Value(0.62))).current;
-
-  useEffect(() => {
-    if (Platform.OS === 'web' || reduceMotion) {
-      anims.forEach((a) => a.setValue(0.76));
-      return;
-    }
-    const loops = anims.map((anim, i) =>
-      Animated.loop(
-        Animated.sequence([
-          Animated.delay(i * 110),
-          Animated.timing(anim, {
-            toValue: 1,
-            duration: 520 + i * 70,
-            easing: Easing.inOut(Easing.sin),
-            useNativeDriver: true,
-          }),
-          Animated.timing(anim, {
-            toValue: 0.36,
-            duration: 520 + i * 70,
-            easing: Easing.inOut(Easing.sin),
-            useNativeDriver: true,
-          }),
-        ])
-      )
-    );
-    loops.forEach((l) => l.start());
-    return () => loops.forEach((l) => l.stop());
-  }, [anims, reduceMotion]);
-
-  return (
-    <View
-      pointerEvents="none"
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 2.5,
-        height: 16,
-      }}
-    >
-      {VOICE_EQ_BAR_HEIGHTS.map((h, i) =>
-        Platform.OS === 'web' ? (
-          <View
-            key={i}
-            style={[
-              {
-                width: 2.5,
-                height: h,
-                borderRadius: 2,
-                backgroundColor: color,
-              },
-              !reduceMotion
-                ? ({ animationDelay: VOICE_EQ_BAR_DELAYS[i] } as unknown as ViewStyle)
-                : null,
-            ]}
-            {...(!reduceMotion
-              ? ({ dataSet: { voiceEqBar: '1' } } as Record<string, unknown>)
-              : {})}
-          />
-        ) : (
-          <Animated.View
-            key={i}
-            style={{
-              width: 2.5,
-              height: h,
-              borderRadius: 2,
-              backgroundColor: color,
-              transform: [{ scaleY: anims[i]! }],
-            }}
-          />
-        )
-      )}
-    </View>
-  );
-}
-
-const PINE_GREEN = dawnPalette.pine;
-const PINE_DARK = dawnPalette.pineDark;
-const DAWN_DEEP = dawnPalette.warmDeep;
-const DAWN_SOFT = dawnPalette.warmSoft;
 const DAWN_SERIF_STACK =
   '"Songti SC", "STSong", "Source Han Serif SC", "Noto Serif SC", "NSimSun", "SimSun", Georgia, serif';
 const DAWN_TITLE_FONT =
@@ -2346,6 +2260,7 @@ export default function SettingsScreen(): React.JSX.Element {
     const rawPayload = importRawJsonRef.current;
     setImporting(true);
     try {
+      const before = useAppStore.getState();
       const res = await importBackup(rawPayload);
       if (!res.ok) {
         setImportPreview(null);
@@ -2360,6 +2275,12 @@ export default function SettingsScreen(): React.JSX.Element {
       setImportPreview(null);
       setImportError(null);
       setImportIssues([]);
+      const restored = useAppStore.getState();
+      const icon = iconFor(restored.uiPreset, restored.uiIcon);
+      if (icon !== iconFor(before.uiPreset, before.uiIcon)) {
+        const status = await applyLauncherIcon(icon);
+        if (status === 'failed') showToast('备份已恢复，桌面图标可在「风格与图标」中重新应用。', 'warning');
+      }
     } catch (err) {
       setImportPreview(null);
       setImportError(
@@ -3102,7 +3023,14 @@ export default function SettingsScreen(): React.JSX.Element {
             ]}
             {...webVoiceBtnAttr}
           >
-            <VoiceMiniEqBars color={warmAccentColor} reduceMotion={reduceMotion} />
+            <LivingVoiceWaveIcon
+              color={warmAccentColor}
+              mode="ambient"
+              size="mini"
+              showAmbientGlow
+              reduceMotion={reduceMotion}
+              isDark={isObsidianTheme}
+            />
             <Text style={styles.voiceStageActionPrimaryText} numberOfLines={1}>
               音色与试听
             </Text>
@@ -3939,7 +3867,7 @@ export default function SettingsScreen(): React.JSX.Element {
           </View>
           <SwitchIndicator
             value={voiceLiveCoachingEnabled}
-            activeColor={isObsidianTheme ? activePalette.pineDark : PINE_GREEN}
+            activeColor={activePalette.primarySolid}
           />
         </Pressable>
 
@@ -5002,7 +4930,7 @@ export default function SettingsScreen(): React.JSX.Element {
             <GhostButton
               label={`新建${sourceKindLabel}`}
               tone="warm"
-              icon={<PlusIcon size={12} color={DAWN_DEEP} />}
+              icon={<PlusIcon size={12} color={activePalette.warmDeep} />}
               onPress={() => handleStartNewBookSource()}
             />
           ) : (
@@ -5397,7 +5325,7 @@ export default function SettingsScreen(): React.JSX.Element {
         { backgroundColor: activePalette.canvas },
         Platform.OS === 'web'
           ? ({
-              backgroundImage: isObsidianTheme
+              backgroundImage: activePalette.preset !== 'classic' ? 'none' : isObsidianTheme
                 ? 'linear-gradient(180deg, #0A0B0E 0%, #0D1017 52%, #090B0F 100%)'
                 : 'linear-gradient(180deg, #FBF8F3 0%, #F7F3EC 48%, #FAF7F2 100%)',
             } as unknown as ViewStyle)
@@ -5411,7 +5339,7 @@ export default function SettingsScreen(): React.JSX.Element {
           style={[
             StyleSheet.absoluteFill,
             {
-              backgroundImage: isObsidianTheme
+              backgroundImage: activePalette.preset !== 'classic' ? pageGlow(activePalette) : isObsidianTheme
                 ? 'radial-gradient(280px 210px at 88% 8%, rgba(76, 224, 168, 0.14), transparent 72%), radial-gradient(260px 200px at 10% 18%, rgba(90, 152, 255, 0.12), transparent 74%)'
                 : 'radial-gradient(240px 190px at 88% 6%, rgba(246, 178, 134, 0.24), transparent 72%), radial-gradient(220px 180px at 10% 18%, rgba(169, 211, 192, 0.22), transparent 74%), radial-gradient(260px 220px at 50% 96%, rgba(242, 198, 166, 0.14), transparent 76%)',
             } as unknown as ViewStyle,
@@ -5451,11 +5379,18 @@ export default function SettingsScreen(): React.JSX.Element {
               >
                 <BackIcon size={18} color={activePalette.ink} />
               </Pressable>
-              <Text style={styles.pageTitle} accessibilityRole="header">
-                设置与数据
-              </Text>
+              <View style={{ flexShrink: 1, minWidth: 0 }}>
+                <Text style={styles.pageTitle} numberOfLines={1} adjustsFontSizeToFit accessibilityRole="header">
+                  设置与数据
+                </Text>
+                {width < 492 && topPillLabel ? (
+                  <Text style={{ fontSize: 12, lineHeight: 17, color: isCurrentServiceConfigured ? activePalette.pine : activePalette.muted }}
+                    numberOfLines={1}>{topPillLabel}</Text>
+                ) : null}
+              </View>
             </View>
-            {topPillLabel ? <View
+            {!isWide && <AppearanceButton compact />}
+            {(isWide || width >= 492) && topPillLabel ? <View
               style={[
                 styles.topStatusPill,
                 isCurrentServiceConfigured
@@ -5612,6 +5547,7 @@ export default function SettingsScreen(): React.JSX.Element {
                   </View>
                   <View style={[styles.wideSidebarDivider, { backgroundColor: activePalette.hairline }]} />
                   <Text style={styles.wideSidebarKicker}>外观与空间</Text>
+                  <AppearanceButton />
                   <View accessibilityRole="radiogroup" accessibilityLabel="外观" style={styles.wideSidebarToggleRow}>
                     <Pressable
                       onPress={() => void setUiTheme('dawn')}
@@ -5629,7 +5565,7 @@ export default function SettingsScreen(): React.JSX.Element {
                           { color: uiTheme === 'dawn' ? '#FFFFFF' : activePalette.ink },
                         ]}
                       >
-                        朝霞
+                        浅色
                       </Text>
                     </Pressable>
                     <Pressable
@@ -5648,7 +5584,7 @@ export default function SettingsScreen(): React.JSX.Element {
                           { color: uiTheme === 'obsidian' ? '#0A0B0E' : activePalette.ink },
                         ]}
                       >
-                        暗夜琉璃
+                        深色
                       </Text>
                     </Pressable>
                   </View>
@@ -6447,11 +6383,11 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     : Platform.OS === 'android'
       ? '#FFFEFC'
       : 'rgba(255, 255, 255, 0.88)';
-  const subtleSurface = isDark ? palette.surfaceSubtle : '#FAF8F4';
-  const recessedSurface = isDark ? palette.surfaceSubtle : '#F5F1E9';
+  const subtleSurface = isDark ? palette.surfaceSubtle : palette.canvas;
+  const recessedSurface = isDark ? palette.surfaceSubtle : palette.preset === 'classic' ? '#F5F1E9' : palette.pineSoftTint;
   const solidSurface = isDark ? palette.surfaceSubtle : '#FFFFFF';
-  const pineSolid = isDark ? '#18755A' : palette.pine;
-  const warmAccent = isDark ? palette.warm : '#B85426';
+  const pineSolid = palette.primarySolid;
+  const warmAccent = isDark ? palette.warm : palette.warmDeep;
   const dangerBg = isDark ? 'rgba(255, 110, 92, 0.14)' : '#FCECEB';
   const dangerBorder = isDark ? 'rgba(255, 110, 92, 0.34)' : 'rgba(194, 65, 59, 0.24)';
   const dangerText = isDark ? '#FF8778' : '#C2413B';
@@ -6477,10 +6413,10 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
   const frostedCardBg = isDark
     ? palette.surfaceTranslucent
     : Platform.OS === 'android'
-      ? '#FFFEFC'
+      ? palette.surfaceAndroid
       : 'rgba(255, 255, 255, 0.74)';
   const frostedElevatedBg = isDark
-    ? 'rgba(34, 48, 42, 0.92)'
+    ? palette.preset === 'classic' ? 'rgba(34, 48, 42, 0.92)' : palette.surfaceSubtle
     : 'rgba(255, 255, 255, 0.90)';
   const frostedSoftBg = isDark
     ? 'rgba(255, 255, 255, 0.045)'
@@ -7006,7 +6942,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 16,
       alignItems: 'center',
       justifyContent: 'center',
-      shadowColor: PINE_DARK,
+      shadowColor: palette.pineDark,
       shadowOpacity: 0.22,
       shadowRadius: 10,
       shadowOffset: { width: 0, height: 4 },
@@ -7025,7 +6961,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 16,
       alignItems: 'center',
       justifyContent: 'center',
-      shadowColor: DAWN_DEEP,
+      shadowColor: palette.warmDeep,
       shadowOpacity: 0.24,
       shadowRadius: 10,
       shadowOffset: { width: 0, height: 4 },
@@ -7122,7 +7058,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
 
     /* 舱 1：发音高亮入口卡 */
     speechFeatureCard: {
-      backgroundColor: isDark ? palette.warmSoft : DAWN_SOFT,
+      backgroundColor: palette.warmSoft,
       borderWidth: 1,
       borderColor: palette.warmBorder,
       borderRadius: 18,
@@ -7145,7 +7081,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       backgroundColor: palette.warm,
       alignItems: 'center',
       justifyContent: 'center',
-      shadowColor: DAWN_DEEP,
+      shadowColor: palette.warmDeep,
       shadowOpacity: 0.3,
       shadowRadius: 8,
       shadowOffset: { width: 0, height: 3 },
@@ -8908,7 +8844,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 16,
       paddingVertical: 11,
       backgroundColor: isDark ? palette.pine : pineSolid,
-      shadowColor: isDark ? '#3DD19A' : '#1F5F46',
+      shadowColor: palette.pine,
       shadowOpacity: isDark ? 0.24 : 0.16,
       shadowRadius: 12,
       shadowOffset: { width: 0, height: 4 },

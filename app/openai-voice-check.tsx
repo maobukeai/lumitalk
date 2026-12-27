@@ -457,7 +457,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     flex: { flexGrow: 1 },
     primaryAction: {
       minHeight: 48,
-      backgroundColor: isDark ? '#18755A' : palette.pine,
+      backgroundColor: palette.primarySolid,
       borderWidth: 1,
       borderColor: palette.pineBorder,
     },

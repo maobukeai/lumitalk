@@ -321,7 +321,7 @@ export function SettingsDataVaultCard({
             disabled={audioSwitchDisabled}
             trackColor={{
               false: isDark ? '#2E3645' : '#D2DBD6',
-              true: isDark ? '#277C5D' : '#195E47',
+              true: palette.primarySolid,
             }}
             thumbColor="#FFFFFF"
           />

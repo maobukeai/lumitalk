@@ -16,6 +16,7 @@ import { FrostedGlassBackdrop } from '../FrostedGlassBackdrop';
 import { useReduceMotion } from '../ScreenShell';
 import { getCinemaGlassStyle } from './videoFrostedTheme';
 import { VideoSpeedMicroBadge } from './VideoSpeedMicroBadge';
+import type { SeekPreviewHandle } from './VideoSeekPreview';
 import { LONG_PRESS_BOOST_DELAY_MS } from './videoPlaybackTuning';
 import {
   classifyDragGesture,
@@ -78,23 +79,6 @@ function ensureWebGestureCss(): void {
   document.head.appendChild(el);
 }
 
-function formatSecClock(sec: number): string {
-  const safe = Math.max(0, Math.floor(Number.isFinite(sec) ? sec : 0));
-  const h = Math.floor(safe / 3600);
-  const m = Math.floor((safe % 3600) / 60);
-  const s = safe % 60;
-  const mm = String(m).padStart(2, '0');
-  const ss = String(s).padStart(2, '0');
-  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
-}
-
-function formatDeltaLabel(deltaSec: number): string {
-  const sign = deltaSec >= 0 ? '+' : '-';
-  const abs = Math.abs(Math.round(deltaSec));
-  if (abs < 60) return `${sign}${abs}s`;
-  return `${sign}${formatSecClock(abs)}`;
-}
-
 export type VideoExternalOsdPayload =
   | { kind: 'volume'; value: number; muted: boolean }
   | { kind: 'brightness'; value: number }
@@ -125,6 +109,7 @@ export interface VideoGestureSurfaceProps {
   /** PC 宽屏桌面模式下双击切换全屏；手机或窄屏下左/中/右三分双击 */
   desktopMouseMode?: boolean;
   externalOsd?: VideoExternalOsd | null;
+  seekPreviewRef: React.RefObject<SeekPreviewHandle | null>;
   onSingleTap: () => void;
   onTogglePlayback: () => void;
   onDoubleTapFullscreen?: () => void;
@@ -259,6 +244,7 @@ export function VideoGestureSurface({
   aspectMode = 'contain',
   desktopMouseMode = false,
   externalOsd = null,
+  seekPreviewRef,
   onSingleTap,
   onTogglePlayback,
   onDoubleTapFullscreen,
@@ -275,12 +261,6 @@ export function VideoGestureSurface({
   const hostRef = useRef<React.ComponentRef<typeof View> | null>(null);
 
   // 实时 OSD 展示状态
-  const [seekOsd, setSeekOsd] = useState<{
-    targetSec: number;
-    durationSec: number;
-    deltaSec: number;
-    cancelled: boolean;
-  } | null>(null);
   const [levelOsd, setLevelOsd] = useState<{
     kind: 'brightness' | 'volume';
     value: number;
@@ -296,7 +276,6 @@ export function VideoGestureSurface({
 
   const osdFadeAnim = useRef(new Animated.Value(0)).current;
   const levelHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const seekHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rippleHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const badgeHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const speedHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -385,15 +364,11 @@ export function VideoGestureSurface({
   const flashLevelOsd = useCallback(
     (kind: 'brightness' | 'volume', value: number, isMuted = false, holdMs = 880) => {
       if (levelHideTimerRef.current) clearTimeout(levelHideTimerRef.current);
-      if (seekHideTimerRef.current) {
-        clearTimeout(seekHideTimerRef.current);
-        seekHideTimerRef.current = null;
-      }
+      seekPreviewRef.current?.dismiss();
       if (badgeHideTimerRef.current) {
         clearTimeout(badgeHideTimerRef.current);
         badgeHideTimerRef.current = null;
       }
-      setSeekOsd(null);
       setBadgeOsd(null);
       setLevelOsd({ kind, value, muted: isMuted });
       if (holdMs > 0) {
@@ -403,31 +378,38 @@ export function VideoGestureSurface({
         }, holdMs);
       }
     },
-    []
+    [seekPreviewRef]
   );
 
   const flashSeekOsd = useCallback(
-    (targetSec: number, durSec: number, deltaSec: number, cancelled = false, holdMs = 0) => {
-      if (seekHideTimerRef.current) clearTimeout(seekHideTimerRef.current);
+    (targetSec: number, durationSec: number, deltaSec: number, cancelled = false, holdMs = 0) => {
+      if (speedHideTimerRef.current) {
+        clearTimeout(speedHideTimerRef.current);
+        speedHideTimerRef.current = null;
+        setSpeedOsd(null);
+      }
+      if (rippleHideTimerRef.current) {
+        clearTimeout(rippleHideTimerRef.current);
+        rippleHideTimerRef.current = null;
+        setRippleOsd(null);
+      }
       if (levelHideTimerRef.current) {
         clearTimeout(levelHideTimerRef.current);
         levelHideTimerRef.current = null;
+        setLevelOsd(null);
       }
       if (badgeHideTimerRef.current) {
         clearTimeout(badgeHideTimerRef.current);
         badgeHideTimerRef.current = null;
+        setBadgeOsd(null);
       }
-      setLevelOsd(null);
-      setBadgeOsd(null);
-      setSeekOsd({ targetSec, durationSec: durSec, deltaSec, cancelled });
-      if (holdMs > 0) {
-        seekHideTimerRef.current = setTimeout(() => {
-          seekHideTimerRef.current = null;
-          setSeekOsd(null);
-        }, holdMs);
-      }
+      seekPreviewRef.current?.show(
+        { targetSec, durationSec, deltaSec, cancelled },
+        holdMs > 0 ? 'shortcut' : 'surface',
+        holdMs,
+      );
     },
-    []
+    [seekPreviewRef]
   );
 
   const flashBadgeOsd = useCallback((label: string, holdMs = 1100) => {
@@ -440,19 +422,15 @@ export function VideoGestureSurface({
       clearTimeout(levelHideTimerRef.current);
       levelHideTimerRef.current = null;
     }
-    if (seekHideTimerRef.current) {
-      clearTimeout(seekHideTimerRef.current);
-      seekHideTimerRef.current = null;
-    }
+    seekPreviewRef.current?.dismiss();
     setLevelOsd(null);
-    setSeekOsd(null);
     setSpeedOsd(null);
     setBadgeOsd({ label, nonce: Date.now() });
     badgeHideTimerRef.current = setTimeout(() => {
       badgeHideTimerRef.current = null;
       setBadgeOsd(null);
     }, holdMs);
-  }, []);
+  }, [seekPreviewRef]);
 
   const flashSpeedOsd = useCallback((rate: number, holdMs = 1050) => {
     if (speedHideTimerRef.current) clearTimeout(speedHideTimerRef.current);
@@ -495,7 +473,7 @@ export function VideoGestureSurface({
     }
   }, [externalOsd, flashLevelOsd, flashSeekOsd, flashSpeedOsd, flashBadgeOsd]);
 
-  const anyOsdActive = Boolean(seekOsd || levelOsd || badgeOsd);
+  const anyOsdActive = Boolean(levelOsd || badgeOsd);
   useEffect(() => {
     Animated.timing(osdFadeAnim, {
       toValue: anyOsdActive ? 1 : 0,
@@ -530,7 +508,6 @@ export function VideoGestureSurface({
       clearLongPressTimer();
       if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
       if (levelHideTimerRef.current) clearTimeout(levelHideTimerRef.current);
-      if (seekHideTimerRef.current) clearTimeout(seekHideTimerRef.current);
       if (rippleHideTimerRef.current) clearTimeout(rippleHideTimerRef.current);
       if (badgeHideTimerRef.current) clearTimeout(badgeHideTimerRef.current);
       if (speedHideTimerRef.current) clearTimeout(speedHideTimerRef.current);
@@ -565,7 +542,7 @@ export function VideoGestureSurface({
           durationSec: p.durationSec,
           delta,
         });
-        const deltaSec = Math.round(targetSec - p.currentSec);
+        const deltaSec = targetSec - p.currentSec;
         p.onSeekCommit(targetSec);
         flashSeekOsd(targetSec, p.durationSec, deltaSec, false, 850);
         return;
@@ -670,6 +647,10 @@ export function VideoGestureSurface({
             clearLongPressTimer();
             if (modeRef.current !== 'pinch') {
               if (modeRef.current === 'boost') p.onBoostRateChange(null);
+              if (modeRef.current === 'seek') {
+                lastSeekTargetRef.current = null;
+                seekPreviewRef.current?.dismiss();
+              }
               modeRef.current = 'pinch';
               pinchInitialDistRef.current = computeTouchDistance(touches[0]!, touches[1]!);
               pinchAppliedRef.current = null;
@@ -744,7 +725,7 @@ export function VideoGestureSurface({
               targetSec: preview.targetSec,
               cancelled: preview.cancelled,
             };
-            flashSeekOsd(preview.targetSec, p.durationSec, preview.deltaSec, preview.cancelled, 0);
+            flashSeekOsd(preview.targetSec, p.durationSec, preview.deltaSec, preview.cancelled);
             return;
           }
 
@@ -794,13 +775,10 @@ export function VideoGestureSurface({
           if (activeMode === 'seek') {
             const pendingSeek = lastSeekTargetRef.current;
             lastSeekTargetRef.current = null;
-            setSeekOsd(null);
             if (pendingSeek && !pendingSeek.cancelled) {
               p.onSeekCommit(pendingSeek.targetSec);
-              p.onInteract?.();
-            } else if (pendingSeek?.cancelled) {
-              flashBadgeOsd('已取消进度跳转', 900);
             }
+            seekPreviewRef.current?.finish();
             return;
           }
 
@@ -898,12 +876,12 @@ export function VideoGestureSurface({
           }, GESTURE_DOUBLE_TAP_WINDOW_MS);
         },
         onPanResponderTerminate: () => {
-          setSeekOsd(null);
+          seekPreviewRef.current?.dismiss();
           setLevelOsd(null);
           resetGestureSession();
         },
       }),
-    [clearLongPressTimer, flashBadgeOsd, flashLevelOsd, flashRippleOsd, flashSeekOsd, resetGestureSession, triggerLightHaptic]
+    [clearLongPressTimer, flashBadgeOsd, flashLevelOsd, flashRippleOsd, flashSeekOsd, resetGestureSession, seekPreviewRef, triggerLightHaptic]
   );
 
   const cinemaPillStyle = getCinemaGlassStyle('pill');
@@ -976,58 +954,6 @@ export function VideoGestureSurface({
         </Animated.View>
       ) : null}
 
-      {/* 3. 横滑 / Shift+滚轮 进度预览大卡（支持上滑取消区红晕提示） */}
-      {seekOsd ? (
-        <Animated.View
-          pointerEvents="none"
-          testID="video-osd-seek"
-          {...webOsdPopProps}
-          style={[
-            styles.seekCard,
-            seekOsd.cancelled && styles.seekCardCancel,
-            cinemaPillStyle,
-            { opacity: osdFadeAnim },
-          ]}
-        >
-          <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={18} webStyleHandled />
-          <View style={styles.seekInner}>
-            <View style={styles.seekTopRow}>
-              <Text style={styles.seekTimePrimary}>{formatSecClock(seekOsd.targetSec)}</Text>
-              <Text style={styles.seekTimeDim}> / {formatSecClock(seekOsd.durationSec)}</Text>
-            </View>
-            <View style={styles.seekMetaRow}>
-              <Text
-                style={[
-                  styles.seekDelta,
-                  {
-                    color: seekOsd.cancelled
-                      ? ROSE
-                      : seekOsd.deltaSec >= 0
-                        ? MINT_BRIGHT
-                        : AMBER,
-                  },
-                ]}
-              >
-                {seekOsd.cancelled ? '松手取消跳转' : formatDeltaLabel(seekOsd.deltaSec)}
-              </Text>
-            </View>
-            {seekOsd.durationSec > 0 ? (
-              <View style={styles.seekMiniRail}>
-                <View
-                  style={[
-                    styles.seekMiniFill,
-                    {
-                      width: `${Math.max(0, Math.min(100, (seekOsd.targetSec / seekOsd.durationSec) * 100))}%`,
-                      backgroundColor: seekOsd.cancelled ? ROSE : MINT,
-                    },
-                  ]}
-                />
-              </View>
-            ) : null}
-          </View>
-        </Animated.View>
-      ) : null}
-
       {/* 4. 左右双击 ±10s 水波涟漪反馈 */}
       {rippleOsd ? (
         <View
@@ -1052,7 +978,7 @@ export function VideoGestureSurface({
       ) : null}
 
       {/* 5. 缩放 / 快捷键瞬态冰玻微胶囊 */}
-      {badgeOsd && !seekOsd && !levelOsd ? (
+      {badgeOsd && !levelOsd ? (
         <Animated.View
           key={badgeOsd.nonce}
           pointerEvents="none"
@@ -1113,62 +1039,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
-  },
-  seekCard: {
-    position: 'absolute',
-    alignSelf: 'center',
-    top: '38%',
-    minWidth: 156,
-    borderRadius: 18,
-    paddingHorizontal: 16,
-    paddingVertical: 11,
-    overflow: 'hidden',
-    zIndex: 29,
-  },
-  seekCardCancel: {
-    borderColor: 'rgba(255, 142, 130, 0.42)',
-  },
-  seekInner: {
-    alignItems: 'center',
-    gap: 4,
-    zIndex: 1,
-  },
-  seekTopRow: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-  },
-  seekTimePrimary: {
-    color: '#FFFFFF',
-    fontSize: 17,
-    fontWeight: '800',
-    fontVariant: ['tabular-nums'],
-  },
-  seekTimeDim: {
-    color: 'rgba(255, 255, 255, 0.56)',
-    fontSize: 12,
-    fontWeight: '600',
-    fontVariant: ['tabular-nums'],
-  },
-  seekMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  seekDelta: {
-    fontSize: 12,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
-  seekMiniRail: {
-    marginTop: 3,
-    width: 124,
-    height: 3,
-    borderRadius: 999,
-    backgroundColor: 'rgba(255, 255, 255, 0.22)',
-    overflow: 'hidden',
-  },
-  seekMiniFill: {
-    height: '100%',
-    borderRadius: 999,
   },
   rippleArc: {
     position: 'absolute',

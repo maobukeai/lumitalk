@@ -358,11 +358,14 @@ export async function getComicAssetRecord(
  */
 export async function getComicAssetUrl(
   bookId: string,
-  assetKey: string
+  assetKey: string,
+  // 阅读窗口持有的临时 Blob 随页图卸载立即释放。无 owner 的调用仍沿用书籍级缓存。
+  owner?: AbortSignal
 ): Promise<string | null> {
   const cleanBookId = bookId.trim();
   const cleanAssetKey = assetKey.trim();
   const id = makeRecordId(cleanBookId, cleanAssetKey);
+  if (owner?.aborted) return null;
   const cachedUrl = objectUrlCache.get(id);
   if (cachedUrl) return cachedUrl;
 
@@ -392,7 +395,7 @@ export async function getComicAssetUrl(
   }
 
   const rec = await getComicAssetRecord(cleanBookId, cleanAssetKey);
-  if (!rec) return null;
+  if (!rec || owner?.aborted) return null;
 
   if (
     typeof URL !== 'undefined' &&
@@ -402,7 +405,11 @@ export async function getComicAssetUrl(
     try {
       const blob = new Blob([rec.bytes], { type: rec.mimeType });
       const url = URL.createObjectURL(blob);
-      objectUrlCache.set(id, url);
+      if (owner) {
+        owner.addEventListener('abort', () => URL.revokeObjectURL?.(url), { once: true });
+      } else {
+        objectUrlCache.set(id, url);
+      }
       return url;
     } catch {
       // 回退为 Data URI
@@ -410,7 +417,7 @@ export async function getComicAssetUrl(
   }
 
   const dataUri = bytesToBase64DataUri(new Uint8Array(rec.bytes), rec.mimeType);
-  objectUrlCache.set(id, dataUri);
+  if (!owner) objectUrlCache.set(id, dataUri);
   return dataUri;
 }
 

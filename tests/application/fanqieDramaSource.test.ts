@@ -5,6 +5,8 @@ import {
   FANQIE_OFFICIAL_DRAMA_CATALOG_URL,
   FANQIE_OFFICIAL_MANJU_CATALOG_URL,
   fetchFanqieManjuCatalog,
+  getFanqieWriteProgress,
+  invalidateFanqiePlaybackUrl,
   isFanqieOfficialManjuCatalogUrl,
   isFanqiePlaybackPlaceholder,
   parseFanqiePlaceholder,
@@ -13,6 +15,7 @@ import {
   parseHongguoSsrCategoryHtml,
   parseJsonWithBigInts,
   peekResolvedFanqiePlaybackUrl,
+  prepareFanqieEpisodeLocation,
   resolveFanqiePlaybackUrl,
 } from '../../src/infrastructure/video/fanqieDramaSource';
 import { fetchVideoSourceCatalog } from '../../src/infrastructure/video/m3uPlaylistClient';
@@ -278,6 +281,347 @@ describe('fanqieDramaSource 番茄/红果官方短剧与漫剧适配器', () => 
       expect(resolveMp4FileUri).toHaveBeenCalledTimes(1);
       expect(resolveMp4FileUri).toHaveBeenCalledWith('7617694489640963096', '/src/7617694489640963096.mp4');
     } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('原生首播与邻集预读共享分集目录和同集地址，取消的预读不阻塞前台', async () => {
+    const reply = (body: object) => JSON.stringify({ status: 200, body: JSON.stringify(body) });
+    const episodes = Promise.withResolvers<string>();
+    const location = Promise.withResolvers<string>();
+    const dispatchJson = vi.fn(async (path: string) => {
+      if (path.includes('/manga/')) return episodes.promise;
+      if (path.endsWith('/710001')) return location.promise;
+      return reply({ video_url: '/src/710002.mp4' });
+    });
+    const resolveMp4FileUri = vi.fn(async (id: string) => 'file:///cache/' + id + '.mp4');
+    const spy = vi.spyOn(nativeFqapiMod, 'tryLoadNativeFqapi').mockReturnValue({
+      isAvailable: () => true, initEngine: async () => true, dispatchJson, resolveMp4FileUri,
+      decryptHuangguoCover: async (url) => url,
+    });
+    try {
+      const one = buildFanqieSeriesPlaceholder('700000', 1);
+      const two = buildFanqieSeriesPlaceholder('700000', 2);
+      const old = new AbortController();
+      const playing = resolveFanqiePlaybackUrl(one, { signal: new AbortController().signal });
+      const loading = prepareFanqieEpisodeLocation(one, old.signal);
+      const next = prepareFanqieEpisodeLocation(two);
+      expect(dispatchJson).toHaveBeenCalledTimes(1);
+      episodes.resolve(reply({ data: { item_data_list: [{ item_id: '710001' }, { item_id: '710002' }] } }));
+      await next;
+      expect(dispatchJson).toHaveBeenCalledTimes(3);
+      expect(resolveMp4FileUri).not.toHaveBeenCalled();
+      old.abort();
+      location.resolve(reply({ video_url: '/src/710001.mp4' }));
+      await expect(loading).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(playing).resolves.toBe('file:///cache/710001.mp4');
+      expect(resolveMp4FileUri).toHaveBeenCalledTimes(1);
+      await expect(resolveFanqiePlaybackUrl(two)).resolves.toBe('file:///cache/710002.mp4');
+      expect(dispatchJson).toHaveBeenCalledTimes(3);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([false, true])('并行取分集目录时优先原先的开播请求，取消它不影响邻集（取消 %s）', async cancel => {
+    const episodes = Promise.withResolvers<string>();
+    const reply = (body: object) => JSON.stringify({ status: 200, body: JSON.stringify(body) });
+    const dispatchJson = vi.fn(async (path: string) => path.includes('/manga/')
+      ? episodes.promise : reply({ video_url: '/src/' + path.split('/').pop() + '.mp4' }));
+    const spy = vi.spyOn(nativeFqapiMod, 'tryLoadNativeFqapi').mockReturnValue({
+      isAvailable: () => true, initEngine: async () => true, dispatchJson,
+      resolveMp4FileUri: async id => 'file:///cache/' + id + '.mp4', decryptHuangguoCover: async url => url,
+    });
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      const url = (index: number) => buildFanqieSeriesPlaceholder('730021', index);
+      const controller = new AbortController();
+      const current = resolveFanqiePlaybackUrl(url(1), { signal: controller.signal });
+      const next = [2, 3].map(index => prepareFanqieEpisodeLocation(url(index), new AbortController().signal));
+      const done = cancel ? expect(current).rejects.toMatchObject({ name: 'AbortError' })
+        : expect(current).resolves.toBe('file:///cache/731001.mp4');
+      if (cancel) controller.abort();
+      const body = { data: { item_data_list: [1, 2, 3].map(n => ({ item_id: String(731000 + n) })) } };
+      episodes.resolve(reply(body));
+      await Promise.all([done, ...next]);
+      expect(parse.mock.calls.filter(([raw]) => raw === JSON.stringify(body))).toHaveLength(1);
+      expect(dispatchJson.mock.calls.map(([path]) => path.split('/').pop())).toEqual(
+        cancel ? ['730021', '731002', '731003'] : ['730021', '731001', '731002', '731003'],
+      );
+    } finally {
+      parse.mockRestore();
+      spy.mockRestore();
+    }
+  });
+
+  it('清缓存后晚到的旧目录不覆盖重新开播时拿到的分集 ID', async () => {
+    const old = Promise.withResolvers<string>();
+    const reply = (body: object) => JSON.stringify({ status: 200, body: JSON.stringify(body) });
+    const list = (base: number) => reply({
+      data: { item_data_list: [1, 2, 3].map(n => ({ item_id: String(base + n) })) },
+    });
+    const dispatchJson = vi.fn(async (path: string) => path.includes('/manga/')
+      ? list(737000) : reply({ video_url: '/src/' + path.split('/').pop() + '.mp4' }));
+    dispatchJson.mockImplementationOnce(() => old.promise);
+    const spy = vi.spyOn(nativeFqapiMod, 'tryLoadNativeFqapi').mockReturnValue({
+      isAvailable: () => true, initEngine: async () => true, dispatchJson,
+      resolveMp4FileUri: async id => 'file:///cache/' + id + '.mp4', decryptHuangguoCover: async url => url,
+    });
+    try {
+      const url = (n: number) => buildFanqieSeriesPlaceholder('735001', n);
+      const prefetch = prepareFanqieEpisodeLocation(url(1));
+      clearFanqieManjuCache();
+      const fresh = prepareFanqieEpisodeLocation(url(1));
+      const current = resolveFanqiePlaybackUrl(url(1));
+      await expect(resolveFanqiePlaybackUrl(url(2))).resolves.toBe('file:///cache/737002.mp4');
+      old.resolve(list(736000));
+      await Promise.all([prefetch, fresh]);
+      await expect(current).resolves.toBe('file:///cache/737001.mp4');
+      await expect(resolveFanqiePlaybackUrl(url(3))).resolves.toBe('file:///cache/737003.mp4');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([false, true])('排满原生写入后跳过已划走的集，空位交给当前集，失败也会让位（失败 %s）', async (fail) => {
+    const gate = Promise.withResolvers<string>();
+    const full = Promise.withResolvers<void>();
+    const tail = Promise.withResolvers<string>();
+    const started = Promise.withResolvers<void>();
+    const writes: string[] = [];
+    const dispatchJson = vi.fn(async (path: string) => JSON.stringify({
+      status: 200, body: JSON.stringify({ video_url: '/src/' + path.split('/').pop() + '.mp4' }),
+    }));
+    const resolveMp4FileUri = vi.fn((id: string) => {
+      writes.push(id);
+      if (writes.length === 4) full.resolve();
+      if (id === '730006') {
+        started.resolve();
+        return tail.promise;
+      }
+      return gate.promise;
+    });
+    const spy = vi.spyOn(nativeFqapiMod, 'tryLoadNativeFqapi').mockReturnValue({
+      isAvailable: () => true, initEngine: async () => true, dispatchJson, resolveMp4FileUri,
+      decryptHuangguoCover: async (url) => url,
+    });
+    const play = (n: number, signal?: AbortSignal) =>
+      resolveFanqiePlaybackUrl('https://hongguoduanju.com/__fanqie_ep__/73000' + n + '.mp4', { signal });
+    try {
+      const busy = Promise.allSettled([1, 2, 3, 4].map(n => play(n)));
+      await full.promise;
+      const stale = new AbortController();
+      const skipped = play(5, stale.signal);
+      const current = play(6, new AbortController().signal);
+      const duplicate = play(6, new AbortController().signal);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(writes).toHaveLength(4);
+      stale.abort();
+      await expect(skipped).rejects.toMatchObject({ name: 'AbortError' });
+      if (fail) gate.reject(new Error('write failed'));
+      else gate.resolve('file:///cache/ready.mp4');
+      await busy;
+      await started.promise;
+      tail.resolve('file:///cache/6.mp4');
+      await expect(Promise.all([current, duplicate])).resolves.toEqual(['file:///cache/6.mp4', 'file:///cache/6.mp4']);
+      expect(writes).toEqual(['730001', '730002', '730003', '730004', '730006']);
+    } finally {
+      gate.resolve('file:///cache/ready.mp4');
+      tail.resolve('file:///cache/6.mp4');
+      spy.mockRestore();
+    }
+  });
+
+  it('按真实写入记录耗时，重复订阅、清缓存后的旧回调和远程地址不记一次新交付', async () => {
+    vi.useFakeTimers();
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<string>();
+    const dispatchJson = vi.fn(async (path: string) => JSON.stringify({
+      status: 200, body: JSON.stringify({ video_url: '/src/' + path.split('/').pop() + '.mp4' }),
+    }));
+    const resolveMp4FileUri = vi.fn(async (id: string) => {
+      if (id === '760003') return 'https://fixture.example/video.mp4';
+      started.resolve();
+      return finish.promise;
+    });
+    const spy = vi.spyOn(nativeFqapiMod, 'tryLoadNativeFqapi').mockReturnValue({
+      isAvailable: () => true, initEngine: async () => true, dispatchJson, resolveMp4FileUri,
+      decryptHuangguoCover: async (url) => url,
+    });
+    const play = (n: number) => resolveFanqiePlaybackUrl(
+      'https://hongguoduanju.com/__fanqie_ep__/76000' + n + '.mp4', { signal: new AbortController().signal },
+    );
+    try {
+      const busy = Promise.all([play(1), play(1)]);
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(420);
+      expect(getFanqieWriteProgress().free).toBe(3);
+      finish.resolve('file:///cache/1.mp4');
+      await busy;
+      expect(resolveMp4FileUri).toHaveBeenCalledTimes(1);
+      expect(getFanqieWriteProgress()).toEqual({
+        latest: { at: Date.now(), ms: 420, skipped: false }, previous: undefined, free: 4, waiting: 0,
+      });
+      const late = Promise.withResolvers<string>();
+      resolveMp4FileUri.mockReturnValueOnce(late.promise);
+      const second = play(2);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(getFanqieWriteProgress().free).toBe(3);
+      clearFanqieManjuCache();
+      late.resolve('file:///cache/2.mp4');
+      await second;
+      await play(3);
+      expect(getFanqieWriteProgress().latest).toBeUndefined();
+    } finally {
+      finish.resolve('file:///cache/1.mp4');
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['busy', 'steady', 'delivered', 'clear', 'idle', 'jump', 'back', 'series'] as const)(
+    '只有连续滑过并发变慢的文件时才合并后续连滑，停下能恢复播放（%s）', async mode => {
+      vi.useFakeTimers();
+      const pending = [Promise.withResolvers<string>(), Promise.withResolvers<string>(), Promise.withResolvers<string>()] as const;
+      const dispatchJson = vi.fn(async (path: string) => JSON.stringify({
+        status: 200,
+        body: JSON.stringify(path.includes('/manga/')
+          ? { data: { item_data_list: Array.from({ length: 7 }, (_, i) => ({ item_id: String(750001 + i) })) } }
+          : { video_url: '/src/' + path.split('/').pop() + '.mp4' }),
+      }));
+      const resolveMp4FileUri = vi.fn(async (id: string) => {
+        const job = pending[Number(id.slice(-1)) - 1];
+        return job ? job.promise : 'file:///cache/' + id + '.mp4';
+      });
+      const spy = vi.spyOn(nativeFqapiMod, 'tryLoadNativeFqapi').mockReturnValue({
+        isAvailable: () => true, initEngine: async () => true, dispatchJson, resolveMp4FileUri,
+        decryptHuangguoCover: async (url) => url,
+      });
+      const play = (n: number, owner = new AbortController()) =>
+        resolveFanqiePlaybackUrl(buildFanqieSeriesPlaceholder(mode === 'series' && n === 4 ? '750098' : '750099', n),
+          { signal: owner.signal });
+      const first = new AbortController();
+      const second = new AbortController();
+      const skip = new AbortController();
+      try {
+        const opening = play(1, first);
+        await vi.advanceTimersByTimeAsync(300);
+        const next = play(2, second);
+        await vi.advanceTimersByTimeAsync(700);
+        first.abort();
+        pending[0].resolve('file:///cache/1.mp4');
+        await expect(opening).rejects.toMatchObject({ name: 'AbortError' });
+        await vi.advanceTimersByTimeAsync(200);
+        const third = play(3);
+        await vi.advanceTimersByTimeAsync(mode === 'steady' ? 100 : 300);
+        if (mode !== 'delivered') second.abort();
+        pending[1].resolve('file:///cache/2.mp4');
+        if (mode === 'delivered') await expect(next).resolves.toContain('2.mp4');
+        else await expect(next).rejects.toMatchObject({ name: 'AbortError' });
+        if (mode === 'clear') clearFanqieManjuCache();
+        if (mode === 'idle') await vi.advanceTimersByTimeAsync(500);
+        const target = mode === 'jump' ? 7 : mode === 'back' ? 2 : 4;
+        const fourth = play(target, skip);
+        await vi.advanceTimersByTimeAsync(100);
+        if (mode === 'busy') {
+          expect(resolveMp4FileUri).toHaveBeenCalledTimes(3);
+          skip.abort();
+          await expect(fourth).rejects.toMatchObject({ name: 'AbortError' });
+          const stopping = play(5);
+          await vi.advanceTimersByTimeAsync(279);
+          expect(resolveMp4FileUri).toHaveBeenCalledTimes(3);
+          await vi.advanceTimersByTimeAsync(1);
+          await expect(stopping).resolves.toContain('750005.mp4');
+          await vi.advanceTimersByTimeAsync(20);
+          await expect(play(6)).resolves.toContain('750006.mp4');
+        } else {
+          // 回看可以直接接管刚写完的文件。
+          expect(resolveMp4FileUri).toHaveBeenCalledTimes(mode === 'back' ? 3 : 4);
+          await expect(fourth).resolves.toContain(target + '.mp4');
+        }
+        pending[2].resolve('file:///cache/3.mp4');
+        await expect(third).resolves.toContain('3.mp4');
+      } finally {
+        pending.forEach(job => job.resolve('file:///cache/cleanup.mp4'));
+        spy.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(['same', 'new', 'retry', 'reset', 'expired'])('刚取消的本地文件写完后，回看必须核对地址和有效期（%s）', async (mode) => {
+    const file = Promise.withResolvers<string>();
+    const started = Promise.withResolvers<void>();
+    const url = 'https://hongguoduanju.com/__fanqie_ep__/760039.mp4';
+    let src = '/src/760039.mp4';
+    const dispatchJson = vi.fn(async () => JSON.stringify({
+      status: 200, body: JSON.stringify({ video_url: src }),
+    }));
+    const resolveMp4FileUri = vi.fn().mockImplementationOnce(() => {
+      started.resolve();
+      return file.promise;
+    }).mockResolvedValue('file:///cache/retry.mp4');
+    const spy = vi.spyOn(nativeFqapiMod, 'tryLoadNativeFqapi').mockReturnValue({
+      isAvailable: () => true, initEngine: async () => true, dispatchJson, resolveMp4FileUri,
+      decryptHuangguoCover: async (value) => value,
+    });
+    vi.useFakeTimers();
+    try {
+      const gone = new AbortController();
+      const old = resolveFanqiePlaybackUrl(url, { signal: gone.signal });
+      await started.promise;
+      gone.abort();
+      if (mode === 'reset') clearFanqieManjuCache();
+      file.resolve('file:///cache/previous.mp4');
+      await expect(old).rejects.toMatchObject({ name: 'AbortError' });
+      expect(peekResolvedFanqiePlaybackUrl(url)).toBeNull();
+      if (mode === 'new') src = '/src/760039-new.mp4';
+      if (mode === 'retry') invalidateFanqiePlaybackUrl(url);
+      vi.advanceTimersByTime(mode === 'expired' ? 8000 : 1200);
+      const expected = mode === 'same' ? 'file:///cache/previous.mp4' : 'file:///cache/retry.mp4';
+      await expect(resolveFanqiePlaybackUrl(url)).resolves.toBe(expected);
+      expect(dispatchJson).toHaveBeenCalledTimes(2);
+      expect(resolveMp4FileUri).toHaveBeenCalledTimes(mode === 'same' ? 1 : 2);
+    } finally {
+      vi.useRealTimers();
+      spy.mockRestore();
+    }
+  });
+
+  it.each([false, true])('划回时复用仍在生成的同一份文件，地址变化时重新生成（换地址 %s）', async (changed) => {
+    const file = Promise.withResolvers<string>();
+    const creating = Promise.withResolvers<void>();
+    let path = '/src/7617694487933897752.mp4';
+    const dispatchJson = vi.fn(async () => JSON.stringify({
+      status: 200, body: JSON.stringify({ video_url: path }),
+    }));
+    const resolveMp4FileUri = vi.fn().mockImplementationOnce(() => {
+      creating.resolve();
+      return file.promise;
+    }).mockResolvedValue('file:///cache/new.mp4');
+    const spy = vi.spyOn(nativeFqapiMod, 'tryLoadNativeFqapi').mockReturnValue({
+      isAvailable: () => true, initEngine: async () => true, dispatchJson, resolveMp4FileUri,
+      decryptHuangguoCover: async (url) => url,
+    });
+    try {
+      const ph = 'https://hongguoduanju.com/__fanqie_ep__/7617694487933897752.mp4';
+      const old = new AbortController();
+      const first = resolveFanqiePlaybackUrl(ph, { signal: old.signal });
+      await creating.promise;
+      old.abort();
+      if (changed) path = '/src/7617694487933897752-new.mp4';
+      const next = resolveFanqiePlaybackUrl(ph);
+      // 让两次已模拟的地址解析都完成，文件写入仍被上面的 Promise 挂起。
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(dispatchJson).toHaveBeenCalledTimes(2);
+      file.resolve('file:///cache/first.mp4');
+      await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+      const expected = changed ? 'file:///cache/new.mp4' : 'file:///cache/first.mp4';
+      await expect(next).resolves.toBe(expected);
+      expect(peekResolvedFanqiePlaybackUrl(ph)).toBe(expected);
+      expect(resolveMp4FileUri).toHaveBeenCalledTimes(changed ? 2 : 1);
+    } finally {
+      file.resolve('file:///cache/first.mp4');
       spy.mockRestore();
     }
   });

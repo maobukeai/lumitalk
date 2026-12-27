@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, Keyboard, Linking, Platform, Pressable, StyleSheet,
   Text, TextInput, View,
@@ -11,7 +11,7 @@ import { SheetModal } from './ScreenShell';
 import { getAppRuntime } from '../bootstrap';
 import { configureGoogle, GoogleSetupError } from '../application/googleSetup';
 import { isGoogleVoiceEndpoint } from '../domain/serviceAddress';
-import { getAppPalette, resolveTouchHitSlop } from '../theme/tokens';
+import { getAppPalette, resolveTouchHitSlop, type AppSurfacePalette } from '../theme/tokens';
 import { ChatIcon, LockIcon, MicIcon } from './Icons';
 import { useAppTheme } from './useAppTheme';
 import { SwitchControl } from './SwitchIndicator';
@@ -42,9 +42,10 @@ export async function checkLiveConnection(key: string, signal: AbortSignal, voic
 }
 
 export function GoogleServiceNotice({ night }: { night?: boolean }) {
-  const { isDark: globalDark } = useAppTheme();
+  const { isDark: globalDark, palette: globalPalette } = useAppTheme();
   const effectiveDark = night ?? globalDark;
-  const s = effectiveDark ? nightStyles : dayStyles;
+  const palette = getAppPalette(effectiveDark ? 'obsidian' : 'dawn', globalPalette.preset);
+  const s = useMemo(() => makeStyles(palette), [palette]);
   const [failed, setFailed] = useState(false);
   const url = 'https://ai.google.dev/gemini-api/terms';
   return <View style={s.terms}>
@@ -65,10 +66,10 @@ export function GoogleServiceNotice({ night }: { night?: boolean }) {
 }
 
 export function GeminiSetupSheet({ visible, onClose, onAdvanced, onSaved, needsText, night }: Props) {
-  const { isDark: globalDark } = useAppTheme();
+  const { isDark: globalDark, palette: globalPalette } = useAppTheme();
   const effectiveDark = night ?? globalDark;
-  const palette = getAppPalette(effectiveDark ? 'obsidian' : 'dawn');
-  const s = effectiveDark ? nightStyles : dayStyles;
+  const palette = getAppPalette(effectiveDark ? 'obsidian' : 'dawn', globalPalette.preset);
+  const s = useMemo(() => makeStyles(palette), [palette]);
   const [key, setKey] = useState('');
   const [withText, setWithText] = useState(false);
   const [error, setError] = useState('');
@@ -212,7 +213,7 @@ export function GeminiSetupSheet({ visible, onClose, onAdvanced, onSaved, needsT
               ? '这会替换原来的文字服务和密钥。' : '可以单独在设置里更换文字服务。'}</Text>
           </View>
           <SwitchControl value={withText} disabled={busy} onValueChange={setWithText}
-            trackColor={{ false: effectiveDark ? 'rgba(255, 255, 255, 0.16)' : '#D8DFD8', true: effectiveDark ? '#18755A' : '#147C63' }}
+            trackColor={{ false: effectiveDark ? 'rgba(255, 255, 255, 0.16)' : '#D8DFD8', true: palette.primarySolid }}
             accessibilityLabel="同时用于文字问答和复盘" />
         </View>}
         {needsText && !!activeText && <Text style={s.description}>这会替换原来的文字服务和密钥。</Text>}
@@ -241,8 +242,8 @@ export function GeminiSetupSheet({ visible, onClose, onAdvanced, onSaved, needsT
   );
 }
 
-const makeStyles = (night: boolean) => {
-  const p = getAppPalette(night ? 'obsidian' : 'dawn');
+const makeStyles = (p: AppSurfacePalette) => {
+  const night = p.isDark;
   return StyleSheet.create({
     body: { gap: 16, paddingBottom: 4 },
     terms: { gap: 4, alignItems: 'flex-start' },
@@ -268,7 +269,7 @@ const makeStyles = (night: boolean) => {
       borderRadius: 22,
       width: 44,
       height: 44,
-      backgroundColor: night ? '#18755A' : p.pine,
+      backgroundColor: p.primarySolid,
       borderWidth: night ? 1 : 0,
       borderColor: p.pineBorder,
       alignItems: 'center',
@@ -301,7 +302,7 @@ const makeStyles = (night: boolean) => {
       justifyContent: 'center',
       flexDirection: 'row',
       gap: 8,
-      backgroundColor: night ? '#18755A' : p.pine,
+      backgroundColor: p.primarySolid,
       borderWidth: night ? 1 : 0,
       borderColor: p.pineBorder,
       borderRadius: 26,
@@ -322,5 +323,3 @@ const makeStyles = (night: boolean) => {
   });
 };
 
-const dayStyles = makeStyles(false);
-const nightStyles = makeStyles(true);

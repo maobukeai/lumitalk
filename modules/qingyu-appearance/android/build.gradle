@@ -1,0 +1,20 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.lumitalk.appearance'
+version = '1.0.0'
+
+dependencies {
+  // expo-splash-screen already supplies the splash theme and its AndroidX runtime.
+  compileOnly('androidx.core:core-splashscreen:1.2.0') { transitive = false }
+}
+
+android {
+  namespace "com.lumitalk.appearance"
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+  }
+}

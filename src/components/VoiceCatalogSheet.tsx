@@ -21,7 +21,9 @@ import {
   type LocalizedVoiceDisplay,
 } from '../infrastructure/voice/voiceLocalization';
 import { CheckIcon, RefreshIcon, SearchIcon } from './Icons';
-import { SheetModal } from './ScreenShell';
+import { VoiceWaveMedallion } from './LivingVoiceWaveIcon';
+import { hexToRgbaSafe } from './livingVoiceWaveLogic';
+import { SheetModal, useReduceMotion } from './ScreenShell';
 import { resolveTouchHitSlop, type AppSurfacePalette } from '../theme/tokens';
 import { useAppTheme } from './useAppTheme';
 
@@ -79,7 +81,7 @@ function resolveVoiceAvatarColors(
   palette: AppSurfacePalette,
 ): { bg: string; ink: string } {
   if (isActive) {
-    return { bg: isDark ? '#18755A' : palette.pine, ink: '#FFFFFF' };
+    return { bg: palette.primarySolid, ink: '#FFFFFF' };
   }
   if (!isDark) {
     return { bg: ui.avatarBg, ink: ui.avatarInk };
@@ -106,6 +108,7 @@ export function VoiceCatalogSheet({
   onSelectVoice,
 }: VoiceCatalogSheetProps): React.JSX.Element | null {
   const { palette, isDark } = useAppTheme();
+  const reduceMotion = useReduceMotion();
   const styles = useMemo(() => createStyles(palette, isDark), [palette, isDark]);
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -607,29 +610,35 @@ export function VoiceCatalogSheet({
                       accessibilityLabel={`选择音色 ${ui.title}`}
                       aria-checked={isSelected}
                       onPress={() => setSelectedId(item.id)}
+                      {...(Platform.OS === 'web'
+                        ? ({ dataSet: { livingWaveTrigger: '1' } } as Record<string, unknown>)
+                        : {})}
                       style={({ pressed }) => [
                         styles.leftTouchable,
                         pressed && { opacity: 0.8 },
                       ]}
                     >
-                      <View
-                        style={[
-                          styles.waveAvatar,
-                          { backgroundColor: avatarColors.bg },
-                        ]}
-                      >
-                        {waveBars.map((h, idx) => (
-                          <View
-                            key={idx}
-                            style={{
-                              width: 2.5,
-                              height: h,
-                              borderRadius: 3,
-                              backgroundColor: avatarColors.ink,
-                            }}
-                          />
-                        ))}
-                      </View>
+                      <VoiceWaveMedallion
+                        voiceId={item.id}
+                        customBars={waveBars}
+                        color={avatarColors.ink}
+                        backgroundColor={avatarColors.bg}
+                        borderColor={
+                          isSelected || isThisActivePreview
+                            ? hexToRgbaSafe(avatarColors.ink, 0.28)
+                            : 'transparent'
+                        }
+                        mode={
+                          isThisActivePreview
+                            ? 'playing'
+                            : isSelected
+                              ? 'ambient'
+                              : 'idle'
+                        }
+                        variant="row"
+                        isDark={isDark}
+                        reduceMotion={reduceMotion}
+                      />
 
                       <View style={styles.voiceInfo}>
                         <View style={styles.voiceNameRow}>
@@ -763,7 +772,7 @@ export function VoiceCatalogSheet({
 }
 
 function createStyles(palette: AppSurfacePalette, isDark: boolean) {
-  const primarySolidBg = isDark ? '#18755A' : palette.pine;
+  const primarySolidBg = palette.primarySolid;
   const primarySolidBorder = isDark ? palette.pineBorder : palette.pine;
   const dangerBg = isDark ? 'rgba(255, 118, 92, 0.14)' : '#FFF5F2';
   const dangerBorder = isDark ? 'rgba(255, 118, 92, 0.30)' : 'rgba(171, 56, 39, 0.2)';

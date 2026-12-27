@@ -68,6 +68,20 @@ const PRESET_EDITORIAL_OVERRIDES: Record<string, PresetEditorialOverride> = {
     tags: ['1080P', '高清直连'],
     icon: 'spark',
   },
+  'jimohuaxue-cn-all': {
+    name: '中文全台全覆盖',
+    badge: '全台聚合',
+    shortDesc: '央视全套、全国 31 省卫视与港澳台直连',
+    tags: ['4K / 1080P', '央视 · 卫视'],
+    icon: 'tv',
+  },
+  'best-fan-iptv': {
+    name: 'Best-Fan 央卫高清',
+    badge: '央卫精简',
+    shortDesc: '主流央视与各省高清卫视直连',
+    tags: ['1080P', '央视 · 卫视'],
+    icon: 'tv',
+  },
   'iptv-cn-public': {
     name: 'IPTV 电视直播',
     badge: '4K 直播',

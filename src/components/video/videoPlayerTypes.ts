@@ -4,9 +4,15 @@ export interface VideoFrameResolution {
 }
 
 export interface VideoPlayerDisplayControls {
+  /** 对应的播放地址，避免切集的一帧里复用上一集的缓存状态。 */
+  mediaUrl?: string;
   ready: boolean;
+  /** 首帧之后的缓冲状态，仅用于现有控件的状态文案。 */
+  buffering?: boolean;
   /** 已出首帧且没有缓冲，允许后台加载下一集。 */
   canPrefetch: boolean;
+  /** 短剧首帧已出，允许先取后续的轻量地址。 */
+  canResolve?: boolean;
   playing: boolean;
   muted: boolean;
   volume: number;
@@ -44,10 +50,15 @@ export interface VideoPlayerProps {
   showToolbar?: boolean;
   hasPrevEpisode?: boolean;
   hasNextEpisode?: boolean;
+  /** 短剧的快速连滑需要更早准备下一集。 */
+  shortDrama?: boolean;
+  /** 快速切集时，给已准备的播放器几帧时间直接出画。 */
+  deferFeedback?: boolean;
   nextEpisodeUrl?: string | null;
   nextEpisodeType?: 'hls' | 'progressive';
   nextEpisodeTitle?: string;
   nextEpisodePosterUrl?: string | null;
+  followingDrama?: import('./nativeDramaQueue').DramaTarget & { playlists?: readonly string[] };
   onPrevEpisode?: () => void;
   onNextEpisode?: () => void;
   onPlaybackRateChange?: (rate: number) => void;

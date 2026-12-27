@@ -9,7 +9,7 @@ import {
   setWebViewHostThemeMode,
   type UiThemeMode,
 } from './readerWebViewThemeShim';
-import type { KnowledgeItem } from '../../../domain/types';
+import type { KnowledgeItem, UiPreset } from '../../../domain/types';
 import type {
   EnhancedBookChapterSummary,
   EnhancedBookShelfItem,
@@ -137,6 +137,7 @@ interface DynamicPropsPayload {
   } | null;
   webnovelPendingChapterIndex?: number | null;
   hostThemeMode?: UiThemeMode;
+  hostPreset?: UiPreset;
 }
 
 interface BridgeState {
@@ -153,6 +154,7 @@ type HostMessage =
       type: 'init';
       storageSeed?: Record<string, string | null | undefined>;
       hostThemeMode?: UiThemeMode;
+      hostPreset?: UiPreset;
       bookData: BookPayload;
       dyn: DynamicPropsPayload;
     }
@@ -264,29 +266,29 @@ function applyHostMessage(raw: HostMessage): void {
 
   if (raw.type === 'init') {
     if (raw.storageSeed) seedWebViewStorage(raw.storageSeed);
-    if (raw.hostThemeMode) setWebViewHostThemeMode(raw.hostThemeMode);
-    if (raw.dyn.hostThemeMode) setWebViewHostThemeMode(raw.dyn.hostThemeMode);
+    if (raw.hostThemeMode) setWebViewHostThemeMode(raw.hostThemeMode, raw.hostPreset);
+    if (raw.dyn.hostThemeMode) setWebViewHostThemeMode(raw.dyn.hostThemeMode, raw.dyn.hostPreset);
     latestState = { bookData: hydrateBookPayload(raw.bookData), dyn: raw.dyn };
     stateSetter?.(latestState);
     return;
   }
 
   if (raw.type === 'syncBook') {
-    if (raw.dyn.hostThemeMode) setWebViewHostThemeMode(raw.dyn.hostThemeMode);
+    if (raw.dyn.hostThemeMode) setWebViewHostThemeMode(raw.dyn.hostThemeMode, raw.dyn.hostPreset);
     latestState = { bookData: hydrateBookPayload(raw.bookData), dyn: raw.dyn };
     stateSetter?.(latestState);
     return;
   }
 
   if (raw.type === 'syncProps') {
-    if (raw.dyn.hostThemeMode) setWebViewHostThemeMode(raw.dyn.hostThemeMode);
+    if (raw.dyn.hostThemeMode) setWebViewHostThemeMode(raw.dyn.hostThemeMode, raw.dyn.hostPreset);
     latestState = { bookData: latestState.bookData, dyn: raw.dyn };
     stateSetter?.(latestState);
     return;
   }
 
   if (raw.type === 'patchDyn' && latestState.dyn) {
-    if (raw.patch.hostThemeMode) setWebViewHostThemeMode(raw.patch.hostThemeMode);
+    if (raw.patch.hostThemeMode) setWebViewHostThemeMode(raw.patch.hostThemeMode, raw.patch.hostPreset);
     latestState = {
       bookData: latestState.bookData,
       dyn: { ...latestState.dyn, ...raw.patch },

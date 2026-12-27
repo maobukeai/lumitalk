@@ -463,6 +463,47 @@ function VideoPosterCoverImpl({
 export const VideoPosterCover = React.memo(VideoPosterCoverImpl);
 VideoPosterCover.displayName = 'VideoPosterCover';
 
+type PrepareVideo = (
+  video: VideoItemLike, record: VideoWatchHintLike | null | undefined, intent: 'hover' | 'press',
+) => (() => void) | undefined;
+
+function useVideoCardIntent(video: VideoItemLike, record?: VideoWatchHintLike | null, prepare?: PrepareVideo) {
+  const intent = useMemo(() => {
+    if (!prepare || video.isLive || video.rating === 'adult') return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let hover: (() => void) | undefined;
+    let press: (() => void) | undefined;
+    const reset = () => {
+      clearTimeout(timer);
+      hover?.();
+      press?.();
+      hover = press = undefined;
+    };
+    const start = (kind: 'hover' | 'press') => {
+      clearTimeout(timer);
+      // 悬停只准备清单。随后按下可复用同一请求，并开始取首片，不必等到松开。
+      if (kind === 'press') press ??= prepare(video, record, kind);
+      else if (!press) hover ??= prepare(video, record, kind);
+    };
+    // 按钮可能先收到 pressOut，再收到 onPress。让点击在同一轮事件中先接管网络请求。
+    const leave = () => {
+      clearTimeout(timer);
+      timer = setTimeout(reset, 0);
+    };
+    return { reset, events: {
+      onHoverIn: () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => start('hover'), 160);
+      },
+      onHoverOut: leave,
+      onPressIn: () => start('press'),
+      onPressOut: leave,
+    } };
+  }, [prepare, video, record]);
+  useEffect(() => intent?.reset, [intent]);
+  return intent?.events;
+}
+
 export interface VideoPosterCardProps {
   video: VideoItemLike;
   aboveFold?: boolean;
@@ -471,6 +512,7 @@ export interface VideoPosterCardProps {
   watchRecord?: VideoWatchHintLike | null;
   compact?: boolean;
   highlightQuery?: string;
+  onPrepare?: PrepareVideo;
   onPress: () => void;
   accessibilityLabel?: string;
   style?: StyleProp<ViewStyle>;
@@ -489,6 +531,7 @@ function VideoPosterCardImpl({
   watchRecord,
   compact = false,
   highlightQuery,
+  onPrepare,
   onPress,
   accessibilityLabel,
   style,
@@ -499,6 +542,7 @@ function VideoPosterCardImpl({
     ensureVideoPosterWebCss();
   }, []);
 
+  const intent = useVideoCardIntent(video, watchRecord, onPrepare);
   const watchLabel = useMemo(() => formatWatchProgressPill(watchRecord), [watchRecord]);
   const epCount = video.lines[0]?.episodes.length ?? 0;
   const isNarrowCard = width > 0 && width <= 120;
@@ -544,6 +588,7 @@ function VideoPosterCardImpl({
 
   return (
     <Pressable
+      {...intent}
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={a11yLabel}
@@ -592,6 +637,7 @@ export interface VideoListRowProps {
   watchRecord?: VideoWatchHintLike | null;
   sourceBadge?: string | null;
   highlightQuery?: string;
+  onPrepare?: PrepareVideo;
   onPress: () => void;
   style?: StyleProp<ViewStyle>;
   testID?: string;
@@ -607,11 +653,13 @@ function VideoListRowImpl({
   watchRecord,
   sourceBadge,
   highlightQuery,
+  onPrepare,
   onPress,
   style,
   testID,
 }: VideoListRowProps): React.JSX.Element {
   const { isDark, palette } = useAppTheme();
+  const intent = useVideoCardIntent(video, watchRecord, onPrepare);
   const watchLabel = useMemo(() => formatWatchProgressPill(watchRecord), [watchRecord]);
   const totalEpisodes = video.lines[0]?.episodes.length ?? 0;
 
@@ -641,6 +689,7 @@ function VideoListRowImpl({
 
   return (
     <Pressable
+      {...intent}
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={`播放 ${video.title}`}

@@ -1,12 +1,16 @@
 import { useRouter, type Href } from 'expo-router';
 import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import Svg, { Circle, G, Path, Rect } from 'react-native-svg';
+import { presets, tint } from '../theme/presets';
 import { resolveTouchHitSlop } from '../theme/tokens';
 import { BookIcon, ClockIcon, CompassIcon, MicIcon, SoundWaveIcon } from './Icons';
 import { useReduceMotion, useResponsiveLayout } from './ScreenShell';
 import { useAppTheme } from './useAppTheme';
 
 function ListeningSun({ animate }: { animate: boolean }) {
+  const { preset } = useAppTheme();
+  const color = presets[preset];
+  const classic = preset === 'classic';
   return (
     <View
       pointerEvents="none"
@@ -16,27 +20,27 @@ function ListeningSun({ animate }: { animate: boolean }) {
         : {})}
     >
       <Svg viewBox="0 0 170 138" width="100%" height="100%">
-        <Circle cx={92} cy={79} r={75} fill="#29775F" />
-        <Circle cx={92} cy={79} r={61} fill="#408A72" />
+        <Circle cx={92} cy={79} r={75} fill={classic ? '#29775F' : color.primary} />
+        <Circle cx={92} cy={79} r={61} fill={classic ? '#408A72' : color.light} opacity={classic ? 1 : 0.7} />
         <Path
           d="M24 38l3-8 3 8 8 3-8 3-3 8-3-8-8-3Z M141 24l2-6 2 6 6 2-6 2-2 6-2-6-6-2Z"
           fill="#FFDB98"
         />
         <Path d="M55 77a37 37 0 0 1 74 0" stroke="#FDF6DF" fill="none" strokeWidth={6} />
-        <Circle cx={92} cy={81} r={32} fill="#FFA456" />
-        <Path d="M60 81a32 32 0 0 0 64 0Q95 102 60 81Z" fill="#FF8A46" />
-        <G stroke="#143D35" strokeWidth={3.2} fill="none" strokeLinecap="round">
+        <Circle cx={92} cy={81} r={32} fill={preset === 'twilight' ? '#FFF0AF' : '#FFB265'} />
+        <Path d="M60 81a32 32 0 0 0 64 0Q95 102 60 81Z" fill={classic ? '#FF8A46' : color.warm} />
+        <G stroke={classic ? '#143D35' : '#5E3022'} strokeWidth={3.2} fill="none" strokeLinecap="round">
           <Path d="M77 77q3-5 7 0 M100 77q3-5 7 0 M87 83q5 6 10 0" />
         </G>
-        <Rect x={49} y={69} rx={6} width={13} height={24} fill="#194D42" />
-        <Rect x={122} y={69} rx={6} width={13} height={24} fill="#194D42" />
+        <Rect x={49} y={69} rx={6} width={13} height={24} fill={classic ? '#194D42' : color.deep} />
+        <Rect x={122} y={69} rx={6} width={13} height={24} fill={classic ? '#194D42' : color.deep} />
         <Path d="M15 100Q56 80 92 110Q124 89 165 91V135H16Z" fill="#FFEDD0" />
-        <Path d="M8 104Q48 89 92 115Q126 96 169 99V138H8Z" fill="#7ABFAA" />
-        <Path d="M-2 98Q37 96 92 119Q134 100 172 109V142H-2Z" fill="#195D4E" />
+        <Path d="M8 104Q48 89 92 115Q126 96 169 99V138H8Z" fill={classic ? '#7ABFAA' : color.ribbon} />
+        <Path d="M-2 98Q37 96 92 119Q134 100 172 109V142H-2Z" fill={classic ? '#195D4E' : color.deep} />
         <Path
           d="M0 118 C30 101 63 136 93 125 S146 101 172 117"
           fill="none"
-          stroke="#49977B"
+          stroke={classic ? '#49977B' : color.light}
           strokeWidth="1.4"
         />
       </Svg>
@@ -59,7 +63,11 @@ export function ProfileOverview({ calls, minutes, read, notes, bookmarks }: Prop
   const { fontScale } = useWindowDimensions();
   const actionSpace = width - horizontalPadding * 2 - 18;
   const wrapActions = actionSpace < (48 * fontScale + 10) * 4;
-  const { isDark, palette, spacingProfile } = useAppTheme();
+  const { isDark, palette, spacingProfile, preset } = useAppTheme();
+  const classic = preset === 'classic';
+  const style = presets[preset];
+  const heroStart = isDark ? style.night.raised : style.primary;
+  const heroEnd = isDark ? style.night.surface : style.deep;
 
   const openPractice = (history = false) =>
     router.navigate({
@@ -78,8 +86,8 @@ export function ProfileOverview({ calls, minutes, read, notes, bookmarks }: Prop
     {
       label: '音色设置',
       Icon: SoundWaveIcon,
-      ink: isDark ? '#4CE0A8' : '#146A55',
-      bg: isDark ? 'rgba(76, 224, 168, 0.15)' : '#E1F2E9',
+      ink: palette.pine,
+      bg: palette.pineSoft,
       press: () => router.push('/speech-settings' as Href),
     },
     {
@@ -98,8 +106,8 @@ export function ProfileOverview({ calls, minutes, read, notes, bookmarks }: Prop
     },
   ];
 
-  const cardBg = isDark ? 'rgba(28, 34, 31, 0.92)' : 'rgba(255, 253, 249, 0.94)';
-  const cardBorder = isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(25, 94, 71, 0.11)';
+  const cardBg = !classic ? palette.surfaceTranslucent : isDark ? 'rgba(28, 34, 31, 0.92)' : 'rgba(255, 253, 249, 0.94)';
+  const cardBorder = !classic ? palette.hairline : isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(25, 94, 71, 0.11)';
 
   return (
     <>
@@ -110,14 +118,17 @@ export function ProfileOverview({ calls, minutes, read, notes, bookmarks }: Prop
           s.hero,
           { marginBottom: Math.min(spacingProfile.cardGap, 12) },
           isDark && s.heroObsidian,
+          !classic && { backgroundColor: heroStart, borderColor: palette.pineBorder },
           Platform.OS === 'web'
             ? ({
-                backgroundImage: isDark
+                backgroundImage: !classic
+                  ? `linear-gradient(125deg, ${heroStart} 0%, ${heroEnd} 92%)`
+                  : isDark
                   ? 'linear-gradient(135deg, #132A24 0%, #102026 58%, #151924 100%)'
                   : 'linear-gradient(135deg, #1A6252 0%, #175749 62%, #134A3E 100%)',
                 boxShadow: isDark
                   ? '0 16px 38px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.18)'
-                  : '0 12px 28px rgba(21, 86, 64, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
+                  : `0 12px 28px ${tint(style.deep, 0.18)}, inset 0 1px 0 rgba(255, 255, 255, 0.24)`,
               } as unknown as ViewStyle)
             : null,
         ]}
@@ -164,11 +175,11 @@ export function ProfileOverview({ calls, minutes, read, notes, bookmarks }: Prop
               : {})}
             style={({ pressed }) => [s.dial, pressed && s.pressed]}
           >
-            <MicIcon size={15} color="#174534" />
-            <Text style={s.callText}>{calls ? '接着练' : '去对话'}</Text>
+            <MicIcon size={15} color={classic ? '#174534' : style.ink} />
+            <Text style={[s.callText, !classic && { color: style.ink }]}>{calls ? '接着练' : '去对话'}</Text>
           </Pressable>
         </View>
-        <View style={[s.stats, isDark && s.statsObsidian]}>
+        <View style={[s.stats, isDark && s.statsObsidian, !classic && { backgroundColor: tint(style.night.canvas, isDark ? 0.45 : 0.27) }]}>
           {(
             [
               [read, '已读小节', '/(tabs)/knowledge'],
@@ -205,7 +216,9 @@ export function ProfileOverview({ calls, minutes, read, notes, bookmarks }: Prop
           },
           Platform.OS === 'web'
             ? ({
-                backgroundImage: isDark
+                backgroundImage: !classic
+                  ? `linear-gradient(180deg, ${palette.surfaceElevated} 0%, ${palette.surfaceTranslucent} 100%)`
+                  : isDark
                   ? 'linear-gradient(180deg, rgba(31, 38, 35, 0.92) 0%, rgba(23, 29, 26, 0.96) 100%)'
                   : 'linear-gradient(180deg, rgba(255, 253, 249, 0.95) 0%, rgba(249, 246, 238, 0.98) 100%)',
                 backdropFilter: 'blur(22px) saturate(155%)',

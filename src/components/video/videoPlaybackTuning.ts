@@ -2,7 +2,7 @@
  * 视频播放加载加速、防卡顿缓冲参数与长按倍速纯函数模块（零 React Native / DOM 依赖，便于全量单测）。
  */
 
-import type { HlsConfig } from 'hls.js';
+import type { FragmentLoaderContext, HlsConfig } from 'hls.js';
 import type { BufferOptions, SeekTolerance } from 'expo-video';
 import { DESKTOP_MEDIA_ORIGIN, getLocalProxyOrigin, isTauriDesktop } from '../../platform/desktopRuntime';
 
@@ -12,6 +12,12 @@ export const LONG_PRESS_BOOST_DELAY_MS = 260;
 /** HLS.js 致命网络 / 解码错误最大自动恢复次数 */
 export const MAX_HLS_NETWORK_RECOVERIES = 3;
 export const MAX_HLS_MEDIA_RECOVERIES = 3;
+
+/** 连滑时仅缓冲足够起播和短暂停留的片段。慢速连接、直播仍沿用播放器原配置。 */
+export const DRAMA_PREVIEW_MS = 1200;
+export function dramaStartBufferSeconds(rate: number): number {
+  return Math.ceil(5 * Math.min(4, Math.max(1, Number.isFinite(rate) ? rate : 1)));
+}
 
 /** 清单首片选择和媒体元素首次定位必须使用相同的边界，避免从开头再跳一次。 */
 export function resolveWebPlaybackStart(resume?: number, intro?: number, duration?: number) {
@@ -28,6 +34,18 @@ export function resolveWebPlaybackStart(resume?: number, intro?: number, duratio
 
 /** 触发下一集清单静默预热的当前播放进度阈值（60%） */
 export const NEXT_EPISODE_PREFETCH_RATIO = 0.6;
+
+/** 播放器可选常规倍速档位（支持 0.5x ~ 3.0x，含 3.0x 极速档） */
+export const VIDEO_PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 3] as const;
+export const MAX_SELECTABLE_PLAYBACK_RATE = 3;
+
+/** 归一化持久化保存或外部传入的常规播放倍速（允许 0.5x ~ 3.0x，非法回退 1.0x） */
+export function sanitizeSelectablePlaybackRate(rate: unknown): number {
+  if (typeof rate === 'number' && Number.isFinite(rate) && rate >= 0.5 && rate <= MAX_SELECTABLE_PLAYBACK_RATE) {
+    return Math.round(rate * 100) / 100;
+  }
+  return 1;
+}
 
 /**
  * 计算长按倍速时的临时倍率：
@@ -307,6 +325,8 @@ function isLikelyHlsKeyUrl(rawUrl: string): boolean {
 
 interface CachedHlsAsset {
   finalUrl: string;
+  responseMs?: number;
+  transferMs?: number;
   text?: string;
   buffer?: ArrayBuffer;
   bytes: number;
@@ -325,6 +345,7 @@ const HLS_RAM_CACHE_MAX_ENTRIES = 32;
 const hlsRamCache = new Map<string, CachedHlsAsset>();
 interface PendingHlsAsset {
   controller: AbortController;
+  handoffUntil: number;
   episode: string;
   selected: boolean;
   preferStreaming: boolean;
@@ -378,9 +399,37 @@ function peekHlsRamAsset(url: string): CachedHlsAsset | null {
   return hit;
 }
 
+/** 慢源上，地址、清单和首片的三次往返可能跨过两次连续滑动。 */
+export function hlsPlaylistLead(url: string): number {
+  const cached = peekHlsRamAsset(url);
+  if (!cached?.text || cached.rolling) return 0;
+  const ms = cached.responseMs ?? 0;
+  return ms >= 320 ? 2 : ms >= 150 ? 1 : 0;
+}
+
+/** 已缓存可独立播放的普通首片时，点击后就能准备下一集。多码率、范围和初始化段仍等播放器确认。 */
+export function getWarmDramaStart(url: string): { origin?: string; elapsedMs: number } | undefined {
+  const manifest = peekHlsRamAsset(url);
+  const text = manifest?.text;
+  if (!manifest || !text || manifest.rolling || /^#EXT-X-(STREAM-INF|KEY|MAP|BYTERANGE):/im.test(text)) return;
+  const seconds = Number(text.match(/^#EXTINF:\s*([0-9.]+)/im)?.[1]);
+  if (!(seconds >= 1.5)) return;
+  const first = extractFirstHlsSegmentUrls(text, manifest.finalUrl, 1)[0];
+  if (!first) return;
+  const fragment = peekHlsRamAsset(first);
+  if (!fragment?.buffer) return;
+  // 大片段也应限制并行预取，但不能用它的耗时延长前台接管的等待。
+  return {
+    origin: fragment.bytes <= SMALL_SEGMENT_BYTES ? new URL(first).origin : undefined,
+    elapsedMs: fragment.transferMs ?? 0,
+  };
+}
+
 const PREFETCH_TIMEOUT_MS = 5_000;
 const FOREGROUND_HANDOFF_MS = 1_200;
 const SMALL_SEGMENT_HANDOFF_MS = 320;
+const MAX_SEGMENT_HANDOFF_MS = 650;
+const MAX_BUSY_HANDOFF_MS = 900;
 const SMALL_SEGMENT_BYTES = 512 * 1024;
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 
@@ -431,7 +480,9 @@ async function fetchAndCacheHlsAsset(
   url: string,
   kind: 'text' | 'buffer',
   episode: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  playlist?: CachedHlsAsset,
+  previousStart?: ReturnType<typeof getWarmDramaStart>,
 ): Promise<CachedHlsAsset | null> {
   if (signal?.aborted) return null;
   const cached = peekHlsRamAsset(url);
@@ -442,8 +493,18 @@ async function fetchAndCacheHlsAsset(
   if (existing && !existing.controller.signal.aborted) return existing.result;
 
   const localController = new AbortController();
+  const start = Date.now();
+  // 同源清单的首字节耗时可用于估计首片的等待时间。只增加还没等过的部分。
+  const origin = playlist && new URL(url).origin;
+  let estimate = playlist?.responseMs && origin === new URL(playlist.finalUrl).origin
+    ? Math.min(MAX_SEGMENT_HANDOFF_MS, playlist.responseMs + 80) : 0;
+  // 当前播放和预取可能在同一条连接上排队。前一集的小分片确实传得慢时，给两次传输留时间。
+  if (previousStart && origin && origin === previousStart.origin) {
+    estimate = Math.max(estimate, Math.min(2 * MAX_BUSY_HANDOFF_MS, previousStart.elapsedMs * 2 + 100));
+  }
   const pending: PendingHlsAsset = {
     controller: localController, episode, selected: false, preferStreaming: false,
+    handoffUntil: start + estimate,
     result: Promise.resolve(null),
   };
   // 切集时旧页面会退出。已被点击的请求继续交给新播放器，其他预取照常取消。
@@ -468,6 +529,7 @@ async function fetchAndCacheHlsAsset(
       const finalUrl = resp.url || url;
       const expiresAt = Date.now() + HLS_RAM_CACHE_TTL_MS;
       if (kind === 'text') {
+        const responseMs = Date.now() - start;
         const binary = resp.body?.getReader ? await readBoundedBuffer(resp, MAX_MANIFEST_BYTES) : undefined;
         if (binary === null) {
           localController.abort();
@@ -478,7 +540,7 @@ async function fetchAndCacheHlsAsset(
         // 一些点播目录也会返回直播或仍在增长的 EVENT 清单，窗口不能冻结到点播缓存过期。
         const rolling = isRollingPlaylist(text);
         const asset: CachedHlsAsset = {
-          finalUrl, text, bytes: text.length * 2, rolling,
+          finalUrl, responseMs, text, bytes: text.length * 2, rolling,
           expiresAt: rolling ? Date.now() + 1000 : expiresAt,
         };
         storeHlsRamAsset(url, asset);
@@ -495,7 +557,10 @@ async function fetchAndCacheHlsAsset(
         localController.abort();
         return null;
       }
-      const asset: CachedHlsAsset = { finalUrl, buffer, bytes: buffer.byteLength, expiresAt };
+      const asset: CachedHlsAsset = {
+        finalUrl, buffer, bytes: buffer.byteLength, expiresAt,
+        transferMs: Date.now() - start,
+      };
       storeHlsRamAsset(url, asset);
       return asset;
     } catch {
@@ -567,7 +632,10 @@ export function lookupPrefetchedHlsResource(
         releaseToPlayer();
         resolve(null);
       };
-      const timer = setTimeout(fallback, media ? SMALL_SEGMENT_HANDOFF_MS : FOREGROUND_HANDOFF_MS);
+      const timeout = media
+        ? Math.min(MAX_BUSY_HANDOFF_MS, Math.max(SMALL_SEGMENT_HANDOFF_MS, inflight.handoffUntil - Date.now()))
+        : FOREGROUND_HANDOFF_MS;
+      const timer = setTimeout(fallback, timeout);
       if (media) inflight.onLargeResponse = fallback;
       void inflight.result.then((asset) => {
         clearTimeout(timer);
@@ -586,6 +654,7 @@ export function lookupPrefetchedHlsResource(
 export function createPrefetchAwareHlsLoader(
   BaseLoader: HlsConfig['loader'],
   options?: {
+    onMediaCacheHit?: () => void;
     onMediaLoadProgress?: (info: {
       url: string;
       elapsedMs: number;
@@ -656,6 +725,10 @@ export function createPrefetchAwareHlsLoader(
         if (!hit) {
           super.load(context, config, wrappedCallbacks);
           return;
+        }
+        if (isMediaSegment && context.type === 'media-fragment' &&
+            typeof (context as FragmentLoaderContext).frag?.sn === 'number') {
+          options?.onMediaCacheHit?.();
         }
         const endMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
         const stats = this.stats;
@@ -925,7 +998,14 @@ function extractFirstHlsSegmentUrls(manifestText: string, baseUrl: string, limit
  */
 export async function prefetchNextEpisodeManifest(
   rawUrl?: string | null,
-  options?: { signal?: AbortSignal; warmSegments?: boolean; preconnectOnlySegments?: boolean }
+  options?: {
+    signal?: AbortSignal;
+    warmSegments?: boolean;
+    preconnectOnlySegments?: boolean;
+    segmentCount?: 1 | 2;
+    onVodPlaylist?: () => void;
+    previousStart?: ReturnType<typeof getWarmDramaStart>;
+  }
 ): Promise<void> {
   const signal = options?.signal;
   if (!rawUrl || typeof fetch !== 'function' || rawUrl.startsWith('file://') || signal?.aborted) return;
@@ -950,8 +1030,9 @@ export async function prefetchNextEpisodeManifest(
       if (variant) preconnectStreamOrigin(variant);
       const media = variant ? await fetchAndCacheHlsAsset(variant, 'text', rawUrl, signal) : master;
       if (!media?.text || media.rolling || signal?.aborted) return;
+      options?.onVodPlaylist?.();
       const key = extractFirstHlsKeyUrl(media.text, media.finalUrl);
-      const segments = extractFirstHlsSegmentUrls(media.text, media.finalUrl);
+      const segments = extractFirstHlsSegmentUrls(media.text, media.finalUrl, options?.segmentCount);
       if (key) preconnectStreamOrigin(key);
       for (const url of segments) preconnectStreamOrigin(url);
 
@@ -964,7 +1045,8 @@ export async function prefetchNextEpisodeManifest(
         if (init && uri && !/BYTERANGE=/i.test(init)) targets.add(new URL(uri, media.finalUrl).href);
         for (const url of segments) targets.add(url);
       }
-      await Promise.all(Array.from(targets, (target) => fetchAndCacheHlsAsset(target, 'buffer', rawUrl, signal)));
+      await Promise.all(Array.from(targets, (target) =>
+        fetchAndCacheHlsAsset(target, 'buffer', rawUrl, signal, media, options?.previousStart)));
       return;
     }
     if (!isMp4StreamLikeUrl(rawUrl) || onlyManifest || onlyConnect) return;
@@ -1024,8 +1106,8 @@ export function clearPrefetchCacheForTest(): void {
 
 export interface VideoSuggestionLayoutMetrics {
   isWide: boolean;
-  columns: 2 | 4 | 5;
-  batchCount: 4 | 5;
+  columns: 3 | 4 | 5;
+  batchCount: 4 | 5 | 6;
   gap: number;
   cellWidth: number;
   posterWidth: number;
@@ -1034,17 +1116,19 @@ export interface VideoSuggestionLayoutMetrics {
 
 /**
  * 根据「猜你喜欢」内层网格可用宽度计算多列卡片尺寸。
- * 窄屏手机恒定至少 2 列，并扣除卡片内边距 (12px) 与边框 (2px)，彻底避免因 2px 溢出退化成一排 1 个。
+ * 手机端恒定 3 列 × 2 行（每批 6 部，单卡精简内边距 4px + 边框 1px 共 10px），
+ * 平板 4 列、桌面大屏 5 列，严格保证列宽总和不超过 gridWidth、海报永不裁边。
  */
 export function computeVideoSuggestionLayout(gridWidth: number): VideoSuggestionLayoutMetrics {
-  const safeWidth = Number.isFinite(gridWidth) && gridWidth > 0 ? gridWidth : 300;
+  const safeWidth = Number.isFinite(gridWidth) && gridWidth > 0 ? gridWidth : 320;
   const isWide = safeWidth >= 480;
-  const columns: 2 | 4 | 5 = safeWidth >= 820 ? 5 : isWide ? 4 : 2;
-  const batchCount: 4 | 5 = columns === 5 ? 5 : 4;
+  const columns: 3 | 4 | 5 = safeWidth >= 820 ? 5 : isWide ? 4 : 3;
+  const batchCount: 4 | 5 | 6 = columns === 5 ? 5 : columns === 4 ? 4 : 6;
   const gap = isWide ? 10 : 8;
+  const cardInset = isWide ? 14 : 10;
   const cellWidth = Math.max(76, Math.floor((safeWidth - gap * (columns - 1)) / columns));
-  const posterWidth = Math.max(60, cellWidth - 14);
-  const posterHeight = Math.round(posterWidth * 1.34);
+  const posterWidth = Math.max(60, cellWidth - cardInset);
+  const posterHeight = Math.round(posterWidth * 1.35);
   return { isWide, columns, batchCount, gap, cellWidth, posterWidth, posterHeight };
 }
 

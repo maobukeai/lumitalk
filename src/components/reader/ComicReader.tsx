@@ -5,12 +5,13 @@
  * 原生端同样支持无间隙竖向条漫与单页右→左/左→右翻页、动态 MangaDex 取图与本地 CBZ 资产读取。
  */
 
-import { type ComponentRef, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentRef, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
   Easing,
   FlatList,
+  type FlatListProps,
   Image,
   Platform,
   Pressable,
@@ -35,7 +36,8 @@ import type {
   EnhancedBookShelfItem,
 } from '../../domain/libraryEngine';
 import { resolveMangaDexChapterPages } from '../../infrastructure/bookSource/comicSourceParser';
-import { getComicAssetUrl } from '../../infrastructure/storage/comicAssetStore';
+import { useComicAsset } from './useComicAsset';
+import { useComicConnection, useComicPageList, useComicPageTurn, useComicWindow } from './useComicBuffer';
 import {
   clampComicPageIndex,
   DEFAULT_COMIC_READER_PREFS,
@@ -75,6 +77,41 @@ export interface ComicReaderProps {
   onShowToast?: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
 }
 
+function NativePageImage({
+  page, assetBookId, fallback, width, height, color, onError, onSettled, current = true,
+}: {
+  page: ComicPageRef;
+  assetBookId?: string;
+  fallback?: boolean;
+  width: number;
+  height: number;
+  color: string;
+  onError: () => void;
+  onSettled?: (width: number, height: number) => void;
+  current?: boolean;
+}) {
+  const asset = useComicAsset(assetBookId, page.assetKey);
+  const uri = page.assetKey ? asset : fallback ? page.fallbackSrc : page.src || page.fallbackSrc;
+  useEffect(() => {
+    if (uri === null || (!page.assetKey && !uri)) onError();
+  }, [uri, page.assetKey, onError]);
+  if (!uri) return (
+    <View style={[styles.center, { width, height }]}>
+      {current ? <ActivityIndicator size="small" color={color} /> : null}
+    </View>
+  );
+  return (
+    <Image
+      source={{ uri }}
+      style={{ width, height }}
+      fadeDuration={0}
+      resizeMode="contain"
+      onLoad={({ nativeEvent }) => onSettled?.(nativeEvent.source.width, nativeEvent.source.height)}
+      onError={onError}
+    />
+  );
+}
+
 export function ComicReader({
   book,
   flatSections,
@@ -102,23 +139,20 @@ export function ComicReader({
   });
   const [chromeVisible, setChromeVisible] = useState(true);
   const [tocOpen, setTocOpen] = useState(() => Boolean(initialTocOpen));
-  const [pages, setPages] = useState<ComicPageRef[]>(manifest?.pages ?? []);
-  const [resolvedUrls, setResolvedUrls] = useState<Record<number, string>>({});
   const [fallbackPageIndices, setFallbackPageIndices] = useState<Record<number, boolean>>({});
   const [failedPageIndices, setFailedPageIndices] = useState<Record<number, boolean>>({});
   const [reloadTick, setReloadTick] = useState(0);
+  const progressKey = JSON.stringify([book.id, activeCard.id]);
+  const chapterKey = progressKey + ':' + prefs.dataSaver + ':' + reloadTick;
+  const { pages, setPages } = useComicPageList(chapterKey);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [currentPageIdx, setCurrentPageIdx] = useState(0);
+  const [turn, setCurrentPageIdx] = useComicPageTurn();
+  const currentPageIdx = turn.index;
 
   const chromeAnim = useRef(new Animated.Value(1)).current;
-  const flatListRef = useRef<ComponentRef<typeof FlatList<ComicPageRef>> | null>(null);
   const currentPageIdxRef = useRef(0);
   const restoredChapterIdRef = useRef<string | null>(null);
-  const lastLoadedChapterIdRef = useRef<string | null>(null);
-  const pendingScrollPageRef = useRef<number | null>(null);
-  const isProgrammaticScrollRef = useRef(false);
-  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   currentPageIdxRef.current = currentPageIdx;
 
@@ -134,27 +168,17 @@ export function ComicReader({
       `第 ${activeGlobalIndex + 2} 话`
     : '';
 
-  useEffect(() => {
-    return () => {
-      if (scrollTimerRef.current !== null) {
-        clearTimeout(scrollTimerRef.current);
-        scrollTimerRef.current = null;
-      }
-    };
-  }, []);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
-    const isSameChapter = lastLoadedChapterIdRef.current === activeCard.id;
+    // 加载失败或被取消的章节还没有恢复页码，重试时仍要读该话的记录。
+    const isSameChapter = restoredChapterIdRef.current === progressKey;
     let desiredPage = currentPageIdxRef.current;
 
     if (!isSameChapter) {
-      lastLoadedChapterIdRef.current = activeCard.id;
       restoredChapterIdRef.current = null;
       const saved = loadComicPageProgress(book.id, activeCard.id);
       desiredPage = saved?.pageIndex ?? 0;
-      setResolvedUrls({});
       setFallbackPageIndices({});
       setFailedPageIndices({});
     }
@@ -165,10 +189,7 @@ export function ComicReader({
       setPages(loadedPages);
       setCurrentPageIdx(targetIdx);
       currentPageIdxRef.current = targetIdx;
-      restoredChapterIdRef.current = activeCard.id;
-      if (!isSameChapter && targetIdx > 0) {
-        pendingScrollPageRef.current = targetIdx;
-      }
+      restoredChapterIdRef.current = progressKey;
     };
 
     async function loadPages() {
@@ -180,45 +201,6 @@ export function ComicReader({
       if (manifest.pages.length > 0) {
         setLoading(false);
         applyLoadedPages(manifest.pages);
-        if (manifest.assetBookId) {
-          const assetBookId = manifest.assetBookId;
-          // 分批渐进解析本地页图 URI（优先当前页附近），避免大页数 CBZ 长时间白屏
-          const total = manifest.pages.length;
-          const start = clampComicPageIndex(desiredPage, total);
-          const ordered: number[] = [];
-          for (let d = 0; ordered.length < total; d += 1) {
-            if (d === 0) {
-              ordered.push(start);
-            } else {
-              if (start + d < total) ordered.push(start + d);
-              if (start - d >= 0) ordered.push(start - d);
-            }
-          }
-          const BATCH = 12;
-          for (let offset = 0; offset < ordered.length && !cancelled; offset += BATCH) {
-            const slice = ordered.slice(offset, offset + BATCH);
-            const resolved = await Promise.all(
-              slice.map(async (idx) => {
-                const p = manifest.pages[idx];
-                if (!p?.assetKey) return null;
-                const uri = await getComicAssetUrl(assetBookId, p.assetKey);
-                return uri ? ([idx, uri] as const) : null;
-              })
-            );
-            if (cancelled) return;
-            const patch: Record<number, string> = {};
-            let hasPatch = false;
-            for (const entry of resolved) {
-              if (entry) {
-                patch[entry[0]] = entry[1];
-                hasPatch = true;
-              }
-            }
-            if (hasPatch) {
-              setResolvedUrls((prev) => ({ ...prev, ...patch }));
-            }
-          }
-        }
         return;
       }
       if (manifest.remoteResolver?.provider === 'mangadex') {
@@ -248,13 +230,13 @@ export function ComicReader({
       cancelled = true;
       controller.abort();
     };
-  }, [activeCard.id, book.id, manifest, prefs.dataSaver, reloadTick]);
+  }, [activeCard.id, book.id, manifest, prefs.dataSaver, reloadTick, progressKey, setPages, setCurrentPageIdx]);
 
   useEffect(() => {
     if (
       loading ||
       pages.length === 0 ||
-      restoredChapterIdRef.current !== activeCard.id
+      restoredChapterIdRef.current !== progressKey
     ) {
       return;
     }
@@ -264,51 +246,50 @@ export function ComicReader({
       clampComicPageIndex(currentPageIdx, pages.length),
       pages.length
     );
-  }, [activeCard.id, book.id, currentPageIdx, loading, pages.length]);
+  }, [activeCard.id, book.id, currentPageIdx, loading, pages.length, progressKey]);
 
-  useEffect(() => {
-    if (prefs.mode !== 'webtoon' || loading || pages.length === 0) return;
-    if (pendingScrollPageRef.current === null) return;
-    const targetIdx = clampComicPageIndex(pendingScrollPageRef.current, pages.length);
-    if (scrollTimerRef.current !== null) {
-      clearTimeout(scrollTimerRef.current);
-      scrollTimerRef.current = null;
-    }
-    isProgrammaticScrollRef.current = true;
-    pendingScrollPageRef.current = null;
-    scrollTimerRef.current = setTimeout(() => {
-      try {
-        flatListRef.current?.scrollToIndex({ index: targetIdx, animated: false });
-      } catch {
-        // ignore if list not yet measured
-      }
-      scrollTimerRef.current = setTimeout(() => {
-        isProgrammaticScrollRef.current = false;
-        scrollTimerRef.current = null;
-      }, 150);
-    }, 60);
-  }, [activeCard.id, loading, pages, prefs.mode, width]);
-
-  const viewabilityConfigRef = useRef({ itemVisiblePercentThreshold: 35 });
-  const handleViewableItemsChanged = useRef(
-    ({ viewableItems }: { viewableItems: Array<{ index?: number | null }> }) => {
-      if (isProgrammaticScrollRef.current) return;
-      const first = viewableItems.find((item) => typeof item.index === 'number');
-      if (first && typeof first.index === 'number' && first.index !== currentPageIdxRef.current) {
-        setCurrentPageIdx(first.index);
-      }
-    }
-  ).current;
-
-  const resolvePageUri = useCallback(
-    (p: ComicPageRef | undefined, idx: number): string | undefined => {
-      if (!p) return undefined;
-      if (p.assetKey) return resolvedUrls[idx];
-      if (fallbackPageIndices[idx] && p.fallbackSrc) return p.fallbackSrc;
-      return p.src ?? p.fallbackSrc;
+  // 占位与成图等高，支持直接恢复到长章节中尚未挂载的条漫页。
+  const webtoonLayouts = useMemo(() => {
+    let offset = 0;
+    return pages.map((page, index) => {
+      const ratio = page.width && page.height ? page.width / page.height : 0.7;
+      const length = Math.max(260, width / ratio);
+      const layout = { length, offset, index };
+      offset += length;
+      return layout;
+    });
+  }, [pages, width]);
+  const strip = prefs.mode === 'webtoon';
+  const listKey = chapterKey + ':' + width;
+  const [visibleStrip, setVisibleStrip] = useState<{ key: string; indices: number[] }>();
+  // 屏幕边缘只露一行的图片也要显示，保存阅读进度仍沿用 30% 的阈值。
+  const viewabilityPairs = useMemo<FlatListProps<ComicPageRef>['viewabilityConfigCallbackPairs']>(() => [
+    {
+      viewabilityConfig: { viewAreaCoveragePercentThreshold: 0 },
+      onViewableItemsChanged: ({ viewableItems }) => {
+        const indices = viewableItems.map(({ index }) => index).filter((i): i is number => typeof i === 'number');
+        if (indices.length) setVisibleStrip({ key: listKey, indices });
+      },
     },
-    [fallbackPageIndices, resolvedUrls]
-  );
+    {
+      viewabilityConfig: { viewAreaCoveragePercentThreshold: 30 },
+      onViewableItemsChanged: ({ viewableItems }) => {
+        const index = viewableItems[0]?.index;
+        if (typeof index === 'number' && index !== currentPageIdxRef.current) setCurrentPageIdx(index);
+      },
+    },
+  ], [listKey, setCurrentPageIdx]);
+
+  const connection = useComicConnection(prefs.dataSaver);
+  const { slots, onSettled, currentBytes } = useComicWindow({
+    rapidBytes: turn.rapid && !strip ? turn.bytes : 0,
+    chapterKey: chapterKey + (strip ? ':strip' : ':page'),
+    total: pages.length,
+    displayIndices: strip && visibleStrip?.key === listKey && visibleStrip.indices.includes(currentPageIdx)
+      ? visibleStrip.indices : [currentPageIdx],
+    strip, connection,
+  });
+  const stripSlots = useMemo(() => new Map(slots.map((slot) => [slot.index, slot])), [slots]);
 
   const handlePageImageError = useCallback(
     (p: ComicPageRef, idx: number) => {
@@ -327,7 +308,7 @@ export function ComicReader({
       delete next[idx];
       return next;
     });
-    setReloadTick((n) => n + 1);
+    setFallbackPageIndices((prev) => ({ ...prev, [idx]: false }));
   }, []);
 
   const stepPage = useCallback(
@@ -335,7 +316,7 @@ export function ComicReader({
       if (pages.length === 0) return;
       const next = currentPageIdx + delta;
       if (next >= 0 && next < pages.length) {
-        setCurrentPageIdx(next);
+        setCurrentPageIdx(next, delta > 0 ? Date.now() : 0, currentBytes);
       } else if (next >= pages.length && hasNextChapter) {
         onNavigateSection(flatSections[activeGlobalIndex + 1]!, { markPreviousRead: true });
       } else if (next < 0 && hasPrevChapter) {
@@ -345,6 +326,8 @@ export function ComicReader({
     [
       activeGlobalIndex,
       currentPageIdx,
+      currentBytes,
+      setCurrentPageIdx,
       flatSections,
       hasNextChapter,
       hasPrevChapter,
@@ -422,30 +405,32 @@ export function ComicReader({
             <Text style={styles.endBtnPrimaryText}>重试加载</Text>
           </Pressable>
         </View>
-      ) : prefs.mode === 'webtoon' ? (
+      ) : !pages.length ? null : prefs.mode === 'webtoon' ? (
         <FlatList
-          ref={flatListRef}
+          key={listKey}
+          initialScrollIndex={currentPageIdx}
           data={pages}
           keyExtractor={(_, idx) => `${activeCard.id}-p-${idx}`}
           style={styles.flex}
           contentContainerStyle={styles.webtoonContainer}
           showsVerticalScrollIndicator={false}
-          windowSize={5}
+          getItemLayout={(_, index) => webtoonLayouts[index]!}
+          windowSize={connection === 'normal' ? 7 : 3}
           initialNumToRender={4}
           maxToRenderPerBatch={4}
-          removeClippedSubviews
-          viewabilityConfig={viewabilityConfigRef.current}
-          onViewableItemsChanged={handleViewableItemsChanged}
+          // 安卓裁剪屏外节点时也会暂停图片请求。只给预载范围内的行挂载图片，其余行等高占位。
+          removeClippedSubviews={false}
+          viewabilityConfigCallbackPairs={viewabilityPairs}
           onScrollToIndexFailed={() => {
             // fallback gracefully if item heights vary
           }}
           renderItem={({ item: p, index: idx }) => {
-            const uri = resolvePageUri(p, idx);
-            const ratio = p.width && p.height ? p.width / p.height : 0.7;
-            const pageHeight = Math.max(260, width / ratio);
+            const pageHeight = webtoonLayouts[idx]!.length;
+            const slot = stripSlots.get(idx);
+            if (!slot) return <View style={{ width, height: pageHeight }} />;
             if (failedPageIndices[idx]) {
               return (
-                <View style={[styles.center, { width, height: 260, padding: 16 }]}>
+                <View style={[styles.center, { width, height: pageHeight, padding: 16 }]}>
                   <Text style={[styles.statusText, { color: glass.muted }]}>第 {idx + 1} 页加载失败</Text>
                   <Pressable
                     accessibilityRole="button"
@@ -457,20 +442,21 @@ export function ComicReader({
                 </View>
               );
             }
-            if (!uri) {
-              return (
-                <View style={[styles.center, { width, height: Math.min(pageHeight, 420) }]}>
-                  <ActivityIndicator size="small" color={glass.accent} />
-                </View>
-              );
-            }
             return (
               <Pressable onPress={() => setChromeVisible((v) => !v)}>
-                <Image
-                  source={{ uri }}
-                  style={{ width, height: pageHeight }}
-                  resizeMode="contain"
-                  onError={() => handlePageImageError(p, idx)}
+                <NativePageImage
+                  page={p}
+                  assetBookId={manifest?.assetBookId}
+                  fallback={fallbackPageIndices[idx]}
+                  width={width}
+                  height={pageHeight}
+                  color={glass.accent}
+                  current={slot.visible}
+                  onSettled={(w, h) => onSettled(slot.key, w, h)}
+                  onError={() => {
+                    onSettled(slot.key);
+                    handlePageImageError(p, idx);
+                  }}
                 />
               </Pressable>
             );
@@ -545,33 +531,48 @@ export function ComicReader({
               }
             }}
           >
-            {pages[currentPageIdx] ? (
-              failedPageIndices[currentPageIdx] ? (
-                <View style={styles.center}>
+            {slots.map((slot) => {
+              const idx = slot.index;
+              const page = pages[idx]!;
+              if (failedPageIndices[idx]) return slot.visible ? (
+                <View key={slot.key} style={styles.center}>
                   <Text style={[styles.statusText, { color: glass.muted }]}>
-                    第 {currentPageIdx + 1} 页加载失败
+                    第 {idx + 1} 页加载失败
                   </Text>
                   <Pressable
                     accessibilityRole="button"
-                    onPress={() => retrySinglePage(currentPageIdx)}
+                    onPress={() => retrySinglePage(idx)}
                     style={[styles.pill, { backgroundColor: glass.accentSoft, borderColor: glass.accentBorder, borderWidth: 1, marginTop: 10 }]}
                   >
                     <Text style={[styles.pillText, { color: glass.accentBright }]}>重新加载</Text>
                   </Pressable>
                 </View>
-              ) : resolvePageUri(pages[currentPageIdx], currentPageIdx) ? (
-                <Image
-                  source={{
-                    uri: resolvePageUri(pages[currentPageIdx], currentPageIdx)!,
-                  }}
-                  style={{ width, height: height * 0.92 }}
-                  resizeMode="contain"
-                  onError={() => handlePageImageError(pages[currentPageIdx]!, currentPageIdx)}
-                />
-              ) : (
-                <ActivityIndicator size="small" color={glass.accent} />
-              )
-            ) : null}
+              ) : null;
+              return (
+                <View
+                  key={slot.key}
+                  pointerEvents="none"
+                  accessibilityElementsHidden={!slot.visible}
+                  importantForAccessibility={slot.visible ? 'auto' : 'no-hide-descendants'}
+                  style={!slot.visible ? { position: 'absolute', opacity: 0 } : undefined}
+                >
+                  <NativePageImage
+                    page={page}
+                    assetBookId={manifest?.assetBookId}
+                    fallback={fallbackPageIndices[idx]}
+                    width={width}
+                    height={height * 0.92}
+                    color={glass.accent}
+                    current={slot.visible}
+                    onSettled={(w, h) => onSettled(slot.key, w, h)}
+                    onError={() => {
+                      onSettled(slot.key);
+                      handlePageImageError(page, idx);
+                    }}
+                  />
+                </View>
+              );
+            })}
           </Pressable>
 
           {pages.length > 0 && currentPageIdx === pages.length - 1 ? (

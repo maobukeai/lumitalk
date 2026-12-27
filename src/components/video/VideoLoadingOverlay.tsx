@@ -120,9 +120,6 @@ const WEB_LOADING_CSS = `
 [data-lt-vidload="pill-in"] {
   animation: ltVidLoadPillIn 0.30s cubic-bezier(0.22, 1.26, 0.36, 1) 0.055s both;
 }
-[data-lt-vidload="pill-buf-in"] {
-  animation: ltVidLoadPillIn 0.26s cubic-bezier(0.22, 1.26, 0.36, 1) both;
-}
 [data-lt-vidload="pill-out"] {
   animation: ltVidLoadOrbOut 0.18s ease-in forwards;
 }
@@ -131,9 +128,6 @@ const WEB_LOADING_CSS = `
 }
 [data-lt-vidload="ring-ccw"] {
   animation: ltVidLoadSpinCcw 1.85s linear infinite;
-}
-[data-lt-vidload="mini-ring"] {
-  animation: ltVidLoadSpinCw 0.92s linear infinite;
 }
 [data-lt-vidload="sweep"] {
   animation: ltVidLoadSweep 2.25s cubic-bezier(0.32, 0.02, 0.68, 0.98) infinite;
@@ -179,7 +173,7 @@ function ensureWebLoadingStyles(): void {
  * 晴语 A+B+C 融合影院级加载与缓冲动效覆盖层（Web + Android/iOS 原生全统一）：
  * - 首帧起播（variant="initial"）：斜向银幕柔和扫光 + 58px 冰玻双轨反向星环球（球心 3 柱呼吸声波）+
  *   冰玻状态短胶囊（三点律动）+ 底边 2.5px 翡翠→琥珀流光条；
- * - 播中缓冲（variant="buffering"）：自动退化为轻透单行迷你星环胶囊 + 极细底边流光，不压暗、不挡脸；
+ * - 播中缓冲（variant="buffering"）：仅保留底边流光，缓冲文案由播放器已有的标题栏显示；
  * - 加载完成自动平滑淡出（190ms）无缝衔接首帧，杜绝生硬闪消失。
  */
 export function VideoLoadingOverlay({
@@ -194,6 +188,7 @@ export function VideoLoadingOverlay({
   const reduceMotion = useReduceMotion();
 
   const [mounted, setMounted] = useState(visible);
+  const [railWidth, setRailWidth] = useState(360);
   const [closing, setClosing] = useState(false);
   const [snap, setSnap] = useState({ variant, tone, title, subtitle });
   const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -300,7 +295,7 @@ export function VideoLoadingOverlay({
     const cwLoop = Animated.loop(
       Animated.timing(spinCw, {
         toValue: 1,
-        duration: snap.variant === 'buffering' ? 920 : 1080,
+        duration: 1080,
         easing: Easing.linear,
         useNativeDriver: true,
       })
@@ -344,10 +339,10 @@ export function VideoLoadingOverlay({
     const b2 = makeBarLoop(eqWave2, 160);
     const b3 = makeBarLoop(eqWave3, 320);
 
-    cwLoop.start();
-    ccwLoop.start();
     cometLoop.start();
     if (snap.variant === 'initial') {
+      cwLoop.start();
+      ccwLoop.start();
       b1.start();
       b2.start();
       b3.start();
@@ -383,7 +378,7 @@ export function VideoLoadingOverlay({
   });
   const cometTranslate = cometProg.interpolate({
     inputRange: [0, 1],
-    outputRange: [-140, 420],
+    outputRange: [-railWidth * 0.36, railWidth],
   });
 
   const webGlassSurface: ViewStyle = isWeb
@@ -409,17 +404,12 @@ export function VideoLoadingOverlay({
       } as unknown as ViewStyle)
     : { backgroundColor: primaryArc };
 
-  const veilBgWeb: ViewStyle = isWeb
-    ? snap.variant === 'buffering'
-      ? { backgroundColor: 'rgba(8, 12, 16, 0.14)' }
-      : ({
-          backgroundImage:
-            'radial-gradient(circle at center, rgba(8, 12, 16, 0.44) 0%, rgba(8, 12, 16, 0.28) 58%, rgba(8, 12, 16, 0.50) 100%)',
-        } as unknown as ViewStyle)
-    : {
-        backgroundColor:
-          snap.variant === 'buffering' ? 'rgba(8, 12, 16, 0.16)' : 'rgba(8, 12, 16, 0.38)',
-      };
+  const initialVeil: ViewStyle = isWeb
+    ? ({
+        backgroundImage:
+          'radial-gradient(circle at center, rgba(8, 12, 16, 0.44) 0%, rgba(8, 12, 16, 0.28) 58%, rgba(8, 12, 16, 0.50) 100%)',
+      } as unknown as ViewStyle)
+    : { backgroundColor: 'rgba(8, 12, 16, 0.38)' };
 
   return (
     <Animated.View
@@ -436,7 +426,7 @@ export function VideoLoadingOverlay({
         : null)}
       style={[
         styles.root,
-        veilBgWeb,
+        snap.variant === 'initial' && initialVeil,
         !isWeb && { opacity: nativeFade },
       ]}
     >
@@ -448,59 +438,7 @@ export function VideoLoadingOverlay({
         />
       ) : null}
 
-      {snap.variant === 'buffering' ? (
-        /* 形态 2：播中缓冲轻态（单行迷你双轨星环冰玻胶囊，绝不遮挡画面主体） */
-        <Animated.View
-          {...(isWeb
-            ? ({ dataSet: { ltVidload: closing ? 'pill-out' : 'pill-buf-in' } } as object)
-            : null)}
-          style={[
-            styles.bufPill,
-            { borderColor: pillBorder },
-            webGlassSurface,
-            !isWeb && { transform: [{ scale: nativePop }] },
-          ]}
-        >
-          <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={999} webStyleHandled />
-          <Animated.View
-            {...(isWeb ? ({ dataSet: { ltVidload: 'mini-ring' } } as object) : null)}
-            style={[
-              styles.miniRingWrap,
-              !isWeb && !reduceMotion && { transform: [{ rotate: cwRotate }] },
-            ]}
-          >
-            <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
-              <Circle cx={12} cy={12} r={9} stroke="rgba(255,255,255,0.16)" strokeWidth={2.4} />
-              <Path
-                d="M12 3A9 9 0 0 1 21 12"
-                stroke={primaryArc}
-                strokeWidth={2.6}
-                strokeLinecap="round"
-              />
-              <Path
-                d="M12 21A9 9 0 0 1 3 12"
-                stroke={secondaryArc}
-                strokeWidth={2.0}
-                strokeLinecap="round"
-                strokeOpacity={0.82}
-              />
-            </Svg>
-          </Animated.View>
-          <Text accessibilityLiveRegion="polite" style={styles.bufText}>
-            {snap.title}
-          </Text>
-          <View style={styles.dotsRow}>
-            {[1, 2, 3].map((idx) => (
-              <View
-                key={idx}
-                {...(isWeb ? ({ dataSet: { ltVidload: `dot-${idx}` } } as object) : null)}
-                style={[styles.dot, { backgroundColor: dotColor }]}
-              />
-            ))}
-          </View>
-        </Animated.View>
-      ) : (
-        /* 形态 1：首帧起播 / 代理切线 / 画质确认（A+B+C 融合终极版） */
+      {snap.variant === 'initial' ? (
         <Animated.View
           style={[
             styles.centerStack,
@@ -637,10 +575,15 @@ export function VideoLoadingOverlay({
             ) : null}
           </View>
         </Animated.View>
-      )}
+      ) : null}
 
-      {/* A 基因：底边纤细翡翠→暖琥珀流光进度条 */}
+      {/* 跳转后只在底边显示流光，避免与手势提示、字幕及进度条重叠。 */}
       <View
+        onLayout={isWeb ? undefined : event => setRailWidth(event.nativeEvent.layout.width)}
+        accessible={snap.variant === 'buffering'}
+        accessibilityRole="progressbar"
+        accessibilityLabel={snap.title}
+        accessibilityLiveRegion="polite"
         style={[
           styles.cometRail,
           snap.variant === 'buffering' && styles.cometRailThin,
@@ -754,36 +697,6 @@ const styles = StyleSheet.create({
     color: 'rgba(255, 255, 255, 0.68)',
     fontSize: 11,
     fontWeight: '500',
-    flexShrink: 0,
-    zIndex: 1,
-  },
-  bufPill: {
-    position: 'relative',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingLeft: 10,
-    paddingRight: 14,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-    backgroundColor: 'rgba(14, 21, 28, 0.78)',
-    overflow: 'hidden',
-    zIndex: 2,
-  },
-  miniRingWrap: {
-    width: 18,
-    height: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-    zIndex: 1,
-  },
-  bufText: {
-    color: 'rgba(255, 255, 255, 0.96)',
-    fontSize: 12,
-    fontWeight: '600',
     flexShrink: 0,
     zIndex: 1,
   },

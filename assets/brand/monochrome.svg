@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <mask id="face" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+      <path fill="#fff" d="M48 120C51 80 85 46 128 46S202 76 207 109Q161 119 126 159Q95 129 48 120Z"/>
+      <path fill="none" stroke="#000" stroke-linecap="round" stroke-width="14" d="M97 94V105M159 94V105"/>
+      <path fill="none" stroke="#000" stroke-linecap="round" stroke-width="10" d="M115 119C122 128 134 128 141 119"/>
+    </mask>
+  </defs>
+  <path fill="none" stroke="black" stroke-width="15" stroke-linecap="round" d="M66 32L74 44M124 11L125 24"/>
+  <path transform="translate(198 43) scale(1.05)" fill="#000" d="M0-20C2-20 2.6-17.8 3.3-15.2C5.3-7.6 8-5.2 15.8-3.1C18-2.5 20-2 20 0C20 2 18 2.5 15.8 3.1C8 5.2 5.3 7.6 3.3 15.2C2.6 17.8 2 20 0 20S-2.6 17.8-3.3 15.2C-5.3 7.6-8 5.2-15.8 3.1C-18 2.5-20 2-20 0C-20-2-18-2.5-15.8-3.1C-8-5.2-5.3-7.6-3.3-15.2C-2.6-17.8-2-20 0-20Z"/>
+  <rect width="256" height="256" mask="url(#face)"/>
+  <path d="M121 232Q82 214 32 207Q20 206 17 196L8 152Q4 133 21 134Q80 136 120 177Z"/>
+  <path d="M51 198L97 218L58 242Q45 249 47 235Z"/>
+  <path d="M134 232L133 177C157 147 196 129 233 124Q251 122 247 141L239 194Q236 206 222 207Q177 210 134 232Z"/>
+</svg>

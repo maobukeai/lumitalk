@@ -19,6 +19,7 @@ vi.mock('react-native', () => {
   }
   const mockAnim = () => ({ start: (cb?: (r: { finished: boolean }) => void) => cb?.({ finished: true }), stop: () => {} });
   return {
+    AppState: { addEventListener: () => ({ remove: () => {} }) },
     ActivityIndicator: 'div',
     Animated: {
       Value: MockValue,

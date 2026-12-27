@@ -4,6 +4,7 @@ import {
   Easing,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -12,7 +13,7 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { BackIcon, ExternalLinkIcon, SettingsIcon } from '../Icons';
-import { FrostedGlassBackdrop, useNativeGlassContainerBg } from '../FrostedGlassBackdrop';
+import { FrostedGlassBackdrop } from '../FrostedGlassBackdrop';
 import { useReduceMotion } from '../ScreenShell';
 import { formatClockHHMM } from '../reader/frostedGlass';
 import { resolveTouchHitSlop } from '../../theme/tokens';
@@ -29,6 +30,7 @@ import {
   computeScrubSecondsFromDelta,
   formatVideoQualityLabel,
   resolveOverlaySafeInsets,
+  VIDEO_PLAYBACK_RATES,
 } from './videoPlaybackTuning';
 import {
   VideoGestureSurface,
@@ -36,13 +38,17 @@ import {
   type VideoExternalOsdPayload,
 } from './VideoGestureSurface';
 
-export { computeScrubSecondsFromDelta };
+import { formatVideoTime } from './seekPreview';
+import { useSeekPreview, VideoSeekPreview } from './VideoSeekPreview';
+
+export { computeScrubSecondsFromDelta, formatVideoTime };
 
 const MINT = '#35D394';
 const MINT_TEXT = '#6FF0BC';
 const AMBER = '#F4C078';
 const FADE_DELAY_MS = 3200;
-const RATES = [2, 1.5, 1.25, 1, 0.75, 0.5] as const;
+const RATES = VIDEO_PLAYBACK_RATES;
+const SPEED_RIBBON_ESTIMATED_WIDTH = 348;
 
 export type PlayerPane = 'speed' | 'settings' | 'episodes' | 'lines' | 'volume' | 'detail' | null;
 
@@ -125,19 +131,11 @@ function MoreDotsIcon({ size = 18 }: { size?: number }) {
   );
 }
 
-export function formatVideoTime(seconds: number): string {
-  const value = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
-  const hours = Math.floor(value / 3600);
-  const minutes = String(Math.floor(value / 60) % 60).padStart(2, '0');
-  const secs = String(value % 60).padStart(2, '0');
-  return (hours ? hours + ':' : '') + minutes + ':' + secs;
-}
-
 interface TimelineTrackProps {
   value: number;
   maximum: number;
   rotated?: boolean;
-  onPreview: (value: number | null) => void;
+  onPreview: (value: number | null, cancelled?: boolean) => void;
   onCommit: (value: number) => void;
   onHoverChange?: (hover: { seconds: number; percent: number } | null) => void;
   onInteract?: () => void;
@@ -175,7 +173,7 @@ function TimelineTrack({
     const target = draft.current;
     draft.current = null;
     if (commit) onCommit(target);
-    onPreview(null);
+    onPreview(null, !commit);
     onInteract?.();
   };
 
@@ -350,7 +348,10 @@ function TimelineTrack({
             } catch {
               // Ignore release errors.
             }
-            end(true);
+            end(false);
+          }}
+          onLostPointerCapture={() => {
+            if (draggingWebRef.current) end(false);
           }}
           onClick={(event) => {
             event.stopPropagation();
@@ -413,7 +414,7 @@ function TimelineTrack({
           onResponderGrant={handleNativeGrant}
           onResponderMove={handleNativeMove}
           onResponderRelease={() => end(true)}
-          onResponderTerminate={() => end(true)}
+          onResponderTerminate={() => end(false)}
         />
       )}
     </View>
@@ -565,6 +566,24 @@ export function VideoPlayerOverlay({
   const [visible, setVisible] = useState(true);
   const [hudMounted, setHudMounted] = useState(true);
   const [scrub, setScrub] = useState<number | null>(null);
+  const scrubOrigin = useRef<number | null>(null);
+  const seek = useSeekPreview();
+  const seeking = seek.source !== null;
+  const onTimelinePreview = (seconds: number | null, cancelled = false) => {
+    setScrub(seconds);
+    if (seconds === null) {
+      scrubOrigin.current = null;
+      if (cancelled) seek.ref.current?.dismiss();
+      else seek.ref.current?.finish();
+      return;
+    }
+    scrubOrigin.current ??= time.currentSec;
+    seek.ref.current?.show({
+      targetSec: seconds,
+      durationSec: time.durationSec,
+      deltaSec: seconds - scrubOrigin.current,
+    }, 'timeline');
+  };
   const [hoverTip, setHoverTip] = useState<{ seconds: number; percent: number } | null>(null);
   const [time, setTime] = useState({ currentSec: initialPosition, durationSec: 0 });
   const [screenLocked, setScreenLocked] = useState(false);
@@ -607,8 +626,10 @@ export function VideoPlayerOverlay({
   }, [playbackRate, isLive, ready, emitOsd]);
   const isBoosting = boostPlaybackRate !== null;
   const small = size.width < 560 || size.height < 280;
-  /** 方案 A：手机竖屏小窗彻底去白边套娃，采用柔和上下影院光幕 + 无框轻控件；全屏 / 桌面宽屏自动升级低描边暗冰玻悬浮舱 */
-  const scrimMode = small && !fullScreen;
+  const fsInsets = resolveOverlaySafeInsets({ fullScreen, rotated, safeInsets });
+  const shortViewport = fullScreen && size.height - fsInsets.top - fsInsets.bottom < 206;
+  const scrimMode = (small && !fullScreen) || shortViewport;
+  const timelineFade = seek.source === 'timeline' ? seek.controlsOpacity : 1;
   const dragging = scrub !== null;
   const internalPaneActive = Boolean(pane && pane !== 'detail' && !useExternalPane);
   const autoHide = playing && !dragging && !internalPaneActive && ready && !screenLocked && !isBoosting;
@@ -756,7 +777,7 @@ export function VideoPlayerOverlay({
         const target = Math.max(0, Math.min(st.duration, st.current + delta));
         st.controls.seekTo(target);
         setTime({ currentSec: target, durationSec: st.duration });
-        emitOsd({ kind: 'seek', targetSec: target, durationSec: st.duration, deltaSec: delta });
+        emitOsd({ kind: 'seek', targetSec: target, durationSec: st.duration, deltaSec: target - st.current });
         return;
       }
 
@@ -792,7 +813,7 @@ export function VideoPlayerOverlay({
           kind: 'seek',
           targetSec: target,
           durationSec: st.duration,
-          deltaSec: Math.round(target - st.current),
+          deltaSec: target - st.current,
         });
         return;
       }
@@ -814,7 +835,7 @@ export function VideoPlayerOverlay({
           const target = Math.max(0, Math.min(st.duration, st.current + 5));
           st.controls.seekTo(target);
           setTime({ currentSec: target, durationSec: st.duration });
-          emitOsd({ kind: 'seek', targetSec: target, durationSec: st.duration, deltaSec: 5 });
+          emitOsd({ kind: 'seek', targetSec: target, durationSec: st.duration, deltaSec: target - st.current });
         }
       }
       if (keyRightBoostActiveRef.current) {
@@ -932,7 +953,8 @@ export function VideoPlayerOverlay({
   }, [internalPaneActive, pane, popoverAnim, reduceMotion]);
 
   const showPausedOrb = Boolean(
-    ready && controls && !playing && !screenLocked && !internalPaneActive && !controls.outroCountdownActive
+    ready && controls && !playing && !controls.buffering && !screenLocked &&
+    !internalPaneActive && !seeking && !controls.outroCountdownActive
   );
   useEffect(() => {
     if (!showPausedOrb) {
@@ -1002,29 +1024,13 @@ export function VideoPlayerOverlay({
   const orbBackdropProps = getCinemaNativeBackdropProps('orb');
   const popoverBackdropProps = getCinemaNativeBackdropProps('popover');
   const paneBackdropProps = getCinemaNativeBackdropProps('pane');
-  const nativeGlassBg = useNativeGlassContainerBg('rgba(16, 23, 30, 0.58)');
-  const nativeDockBg = useNativeGlassContainerBg('rgba(16, 23, 30, 0.64)');
-  const nativePaneBg = useNativeGlassContainerBg('rgba(14, 20, 26, 0.84)');
-  const cinemaDockStyle = [
-    getCinemaGlassStyle('dock'),
-    Platform.OS !== 'web' && { backgroundColor: nativeDockBg },
-  ];
-  const cinemaPopoverStyle = [
-    getCinemaGlassStyle('popover'),
-    Platform.OS !== 'web' && { backgroundColor: nativePaneBg },
-  ];
-  const cinemaPaneStyle = [
-    getCinemaGlassStyle('pane'),
-    Platform.OS !== 'web' && { backgroundColor: nativePaneBg },
-  ];
-  const cinemaOrbStyle = [
-    getCinemaGlassStyle('orb'),
-    Platform.OS !== 'web' && { backgroundColor: nativeGlassBg },
-  ];
-  const cinemaPillStyle = [
-    getCinemaGlassStyle('pill'),
-    Platform.OS !== 'web' && { backgroundColor: nativeGlassBg },
-  ];
+  // 所有影院浮层容器内部均挂载了 FrostedGlassBackdrop，原生端父容器保持透明避免双层暗底叠加变脏黑
+  const nativeTransparentBg = Platform.OS !== 'web' ? { backgroundColor: 'transparent' } : null;
+  const cinemaDockStyle = [getCinemaGlassStyle('dock'), nativeTransparentBg];
+  const cinemaPopoverStyle = [getCinemaGlassStyle('popover'), nativeTransparentBg];
+  const cinemaPaneStyle = [getCinemaGlassStyle('pane'), nativeTransparentBg];
+  const cinemaOrbStyle = [getCinemaGlassStyle('orb'), nativeTransparentBg];
+  const cinemaPillStyle = [getCinemaGlassStyle('pill'), nativeTransparentBg];
 
   const introFraction = !isLive && duration > 0 && skipIntroSec > 0 ? skipIntroSec / duration : null;
   const outroFraction =
@@ -1036,6 +1042,9 @@ export function VideoPlayerOverlay({
   const rateText = Math.abs(playbackRate - 1) < 0.01 ? '倍速' : formatPlaybackRateLabel(playbackRate);
   const rateActive = Math.abs(playbackRate - 1) >= 0.01;
   const showEpisodesInBar = hasEpisodes && (fullScreen || wideTheater);
+  // Stack the two clocks in narrow windows, keeping all actions reachable.
+  const rowWidth = size.width - fsInsets.left - fsInsets.right - (scrimMode ? 20 : 46);
+  const stackClocks = small && rowWidth < (showEpisodesInBar ? 319 : 276) + (duration >= 3600 ? 34 : 0);
 
   const handleSurfaceSingleTap = useCallback(() => {
     if (internalPaneActive) {
@@ -1056,7 +1065,6 @@ export function VideoPlayerOverlay({
     }
   }, [internalPaneActive, screenLocked, small, controls, visible, reveal]);
 
-  const fsInsets = resolveOverlaySafeInsets({ fullScreen, rotated, safeInsets });
   const clampPopoverRight = (desiredRight: number, popWidth: number) => {
     const targetRight = desiredRight + fsInsets.right;
     if (size.width <= 0) return targetRight;
@@ -1081,7 +1089,8 @@ export function VideoPlayerOverlay({
         setSize({ width: nativeEvent.layout.width, height: nativeEvent.layout.height })
       }
       onPointerMove={(event) => {
-        if (event.nativeEvent.pointerType === 'mouse' && !internalPaneActive && !isBoosting) reveal();
+        if (event.nativeEvent.pointerType === 'mouse' && !event.nativeEvent.buttons &&
+            !internalPaneActive && !isBoosting && !seeking) reveal();
       }}
     >
       {/* Web / 降级柔光亮度暗幕层（原生窗口亮度生效时保持 0 透明零开销） */}
@@ -1117,6 +1126,7 @@ export function VideoPlayerOverlay({
           aspectMode={aspectMode}
           desktopMouseMode={!small && Platform.OS === 'web'}
           externalOsd={externalOsd}
+          seekPreviewRef={seek.ref}
           onSingleTap={handleSurfaceSingleTap}
           onTogglePlayback={() => {
             controls.togglePlayback();
@@ -1135,8 +1145,18 @@ export function VideoPlayerOverlay({
         />
       ) : null}
 
+      {ready && !isLive && !internalPaneActive && !controls?.outroCountdownActive && (
+        <VideoSeekPreview
+          {...seek.props}
+          width={size.width}
+          top={fsInsets.top}
+          left={fsInsets.left}
+          right={fsInsets.right}
+        />
+      )}
+
       {/* Fullscreen Left Lock Screen Button */}
-      {fullScreen && !controls?.outroCountdownActive && !isBoosting && (visible || screenLocked) ? (
+      {fullScreen && !controls?.outroCountdownActive && !isBoosting && !seeking && (visible || screenLocked) ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={screenLocked ? '解锁屏幕' : '锁定全屏防误触'}
@@ -1144,11 +1164,12 @@ export function VideoPlayerOverlay({
           style={({ pressed }) => [
             styles.lockBtn,
             { left: 14 + fsInsets.left },
+            shortViewport && { marginTop: -32 },
             cinemaPillStyle,
             pressed && styles.pressed,
           ]}
         >
-          <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={20} webStyleHandled />
+          <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={20} rotated={rotated} webStyleHandled {...pillBackdropProps} />
           <View style={styles.zAbove}>
             <LockIcon locked={screenLocked} size={16} />
           </View>
@@ -1162,6 +1183,7 @@ export function VideoPlayerOverlay({
           style={[
             styles.pausedPlayOrb,
             scrimMode && styles.pausedPlayOrbCompact,
+            shortViewport && { marginTop: -36 },
             { opacity: pausedOrbAnim, transform: [{ scale: pausedOrbScale }] },
           ]}
         >
@@ -1186,6 +1208,7 @@ export function VideoPlayerOverlay({
               variant="cinema"
               kind="orb"
               borderRadius={scrimMode ? 24 : 29}
+              rotated={rotated}
               webStyleHandled
               {...orbBackdropProps}
             />
@@ -1199,14 +1222,17 @@ export function VideoPlayerOverlay({
       {/* Main Whisper-Clean HUD (Plan A: Scrim-First borderless on compact mobile card <-> smoked frosted capsules on wide/fullscreen) */}
       {!controls?.outroCountdownActive && hudMounted ? (
         <Animated.View
-          pointerEvents={shouldShowHud ? 'box-none' : 'none'}
-          style={[StyleSheet.absoluteFill, { opacity: hudAnim }]}
-          accessibilityElementsHidden={!shouldShowHud}
-          importantForAccessibility={shouldShowHud ? 'auto' : 'no-hide-descendants'}
+          pointerEvents={shouldShowHud && seek.source !== 'surface' ? 'box-none' : 'none'}
+          style={[
+            StyleSheet.absoluteFill,
+            { opacity: seek.source === 'surface' ? Animated.multiply(hudAnim, seek.controlsOpacity) : hudAnim },
+          ]}
+          accessibilityElementsHidden={!shouldShowHud || seek.source === 'surface'}
+          importantForAccessibility={shouldShowHud && seek.source !== 'surface' ? 'auto' : 'no-hide-descendants'}
         >
           {/* 手机小窗柔和上下影院光幕（彻底替代厚重白边盒子与双层套娃） */}
           {scrimMode ? (
-            <>
+            <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: timelineFade }]}>
               <LinearGradient
                 pointerEvents="none"
                 colors={['rgba(6, 9, 13, 0.74)', 'rgba(6, 9, 13, 0.24)', 'rgba(6, 9, 13, 0)']}
@@ -1221,14 +1247,15 @@ export function VideoPlayerOverlay({
                   style={styles.bottomScrim}
                 />
               ) : null}
-            </>
+            </Animated.View>
           ) : null}
 
           {/* Top Bar: borderless over scrim on mobile card, soft frosted capsule on wide/fullscreen */}
           <Animated.View
-            pointerEvents="box-none"
+            pointerEvents={seeking ? 'none' : 'box-none'}
             style={[
               styles.topBar,
+              { opacity: seek.controlsOpacity },
               scrimMode ? styles.topBarScrim : styles.topBarWide,
               fullScreen && {
                 top: (small ? 8 : 14) + fsInsets.top,
@@ -1252,6 +1279,7 @@ export function VideoPlayerOverlay({
                   variant="cinema"
                   kind="pill"
                   borderRadius={999}
+                  rotated={rotated}
                   webStyleHandled
                   {...pillBackdropProps}
                 />
@@ -1280,7 +1308,7 @@ export function VideoPlayerOverlay({
                   scrimMode ? styles.topTitleScrim : styles.topTitleWide,
                 ]}
               >
-                {title}
+                {controls?.buffering ? '正在缓冲' : title}
               </Text>
             </View>
 
@@ -1292,6 +1320,7 @@ export function VideoPlayerOverlay({
                     variant="cinema"
                     kind="pill"
                     borderRadius={999}
+                    rotated={rotated}
                     webStyleHandled
                     {...pillBackdropProps}
                   />
@@ -1316,6 +1345,7 @@ export function VideoPlayerOverlay({
                       variant="cinema"
                       kind="pill"
                       borderRadius={16}
+                      rotated={rotated}
                       webStyleHandled
                       {...pillBackdropProps}
                     />
@@ -1346,6 +1376,7 @@ export function VideoPlayerOverlay({
                       variant="cinema"
                       kind="pill"
                       borderRadius={16}
+                      rotated={rotated}
                       webStyleHandled
                       {...pillBackdropProps}
                     />
@@ -1377,6 +1408,7 @@ export function VideoPlayerOverlay({
                       variant="cinema"
                       kind="pill"
                       borderRadius={16}
+                      rotated={rotated}
                       webStyleHandled
                       {...pillBackdropProps}
                     />
@@ -1389,24 +1421,8 @@ export function VideoPlayerOverlay({
             </View>
           </Animated.View>
 
-          {/* Floating Hover & Scrub Time Preview Bubbles */}
-          {ready && controls && !isLive && scrub !== null ? (
-            <View
-              pointerEvents="none"
-              style={[
-                styles.scrubBubble,
-                scrimMode ? styles.scrubBubbleScrim : styles.scrubBubbleWide,
-                fullScreen && { bottom: (small ? 94 : 104) + fsInsets.bottom },
-                cinemaPillStyle,
-              ]}
-            >
-              <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={999} webStyleHandled />
-              <Text style={[styles.hoverTipText, styles.zAbove]}>
-                {formatVideoTime(scrub)}
-                {duration > 0 ? ` / ${formatVideoTime(duration)}` : ''}
-              </Text>
-            </View>
-          ) : ready && controls && !isLive && hoverTip !== null ? (
+          {/* Mouse hover remains local to the timeline. All drags share the top edge. */}
+          {ready && controls && !isLive && !seeking && scrub === null && hoverTip !== null ? (
             <View
               pointerEvents="none"
               style={[
@@ -1426,7 +1442,7 @@ export function VideoPlayerOverlay({
                   { left: `${hoverTip.percent}%` as unknown as number },
                 ]}
               >
-                <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={999} webStyleHandled />
+                <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={999} rotated={rotated} webStyleHandled {...pillBackdropProps} />
                 <Text style={[styles.hoverTipText, styles.zAbove]}>
                   {formatVideoTime(hoverTip.seconds)}
                 </Text>
@@ -1437,14 +1453,13 @@ export function VideoPlayerOverlay({
           {/* Bottom Controls: sleek borderless stack over scrim on mobile card, soft smoked frosted dock on wide/fullscreen */}
           {ready && controls ? (
             <Animated.View
-              {...(!scrimMode ? webGrainProps : {})}
               testID="video-hud-bottom-dock"
               pointerEvents="auto"
               onStartShouldSetResponder={() => true}
               style={[
                 scrimMode
                   ? styles.bottomScrimDock
-                  : [styles.bottomDock, styles.bottomDockWide, cinemaDockStyle],
+                  : [styles.bottomDock, styles.bottomDockWide],
                 fullScreen && {
                   bottom: (small ? 8 : 14) + fsInsets.bottom,
                   left: (small ? 8 : 14) + fsInsets.left,
@@ -1454,13 +1469,20 @@ export function VideoPlayerOverlay({
               ]}
             >
               {!scrimMode ? (
-                <FrostedGlassBackdrop
-                  variant="cinema"
-                  kind="dock"
-                  borderRadius={20}
-                  webStyleHandled
-                  {...dockBackdropProps}
-                />
+                <Animated.View
+                  {...webGrainProps}
+                  pointerEvents="none"
+                  style={[StyleSheet.absoluteFill, styles.dockSurface, cinemaDockStyle, { opacity: timelineFade }]}
+                >
+                  <FrostedGlassBackdrop
+                    variant="cinema"
+                    kind="dock"
+                    borderRadius={18}
+                    rotated={rotated}
+                    webStyleHandled
+                    {...dockBackdropProps}
+                  />
+                </Animated.View>
               ) : null}
               <View pointerEvents="box-none" style={styles.bottomDockContent}>
                 {/* Row 1: Sleek 3.5px -> 5.5px Progress Track */}
@@ -1473,7 +1495,7 @@ export function VideoPlayerOverlay({
                       introFraction={introFraction}
                       outroFraction={outroFraction}
                       onInteract={reveal}
-                      onPreview={setScrub}
+                      onPreview={onTimelinePreview}
                       onHoverChange={setHoverTip}
                       onCommit={(seconds) => {
                         controls.seekTo(seconds);
@@ -1485,7 +1507,10 @@ export function VideoPlayerOverlay({
                 ) : null}
 
                 {/* Row 2: Crisp Rounded Glass Controls */}
-                <View pointerEvents="box-none" style={styles.barRow}>
+                <Animated.View
+                  pointerEvents={seeking && seek.source !== 'shortcut' ? 'none' : 'box-none'}
+                  style={[styles.barRow, { opacity: timelineFade }]}
+                >
                   {/* Left: Play/Pause | Next | 02:52 / 07:37 */}
                   <View pointerEvents="box-none" style={styles.barLeft}>
                     <Pressable
@@ -1534,10 +1559,14 @@ export function VideoPlayerOverlay({
                         <Text style={styles.liveText}>直播</Text>
                       </View>
                     ) : (
-                      <Text numberOfLines={1} style={[styles.timeText, !small && styles.timeTextWide]}>
+                      <Text
+                        numberOfLines={stackClocks ? 2 : 1}
+                        maxFontSizeMultiplier={1.15}
+                        style={[styles.timeText, stackClocks && styles.timeStack]}
+                      >
                         {formatVideoTime(current)}
                         <Text style={styles.timeDim}>
-                          {' / '}
+                          {stackClocks ? '\n' : ' / '}
                           {duration > 0 ? formatVideoTime(duration) : '--:--'}
                         </Text>
                       </Text>
@@ -1556,7 +1585,7 @@ export function VideoPlayerOverlay({
                           reveal();
                           onEpisodes();
                         }}
-                        style={({ pressed }) => [styles.txTextBtn, pressed && styles.pressed]}
+                        style={({ pressed }) => [styles.txTextBtn, small && styles.txTextBtnSmall, pressed && styles.pressed]}
                       >
                         <Text style={[styles.txText, pane === 'episodes' && styles.txTextActive]}>
                           选集
@@ -1609,7 +1638,8 @@ export function VideoPlayerOverlay({
                           style={[
                             styles.txText,
                             small && styles.txTextSmall,
-                            (rateActive || pane === 'speed') && styles.txTextActive,
+                            (rateActive || pane === 'speed') &&
+                              (playbackRate >= 2.99 ? styles.txTextTurbo : styles.txTextActive),
                           ]}
                         >
                           {rateText}
@@ -1700,12 +1730,12 @@ export function VideoPlayerOverlay({
                         reveal();
                         onFullScreen();
                       }}
-                      style={({ pressed }) => [styles.borderlessIconBtn, pressed && styles.pressed]}
+                      style={({ pressed }) => [styles.borderlessIconBtn, small && styles.borderlessIconBtnSmall, pressed && styles.pressed]}
                     >
                       <SymbolIcon name={fullScreen ? 'collapse' : 'expand'} size={small ? 16 : 17} />
                     </Pressable>
                   </View>
-                </View>
+                </Animated.View>
               </View>
             </Animated.View>
           ) : null}
@@ -1739,7 +1769,7 @@ export function VideoPlayerOverlay({
                 },
               ]}
             >
-              <FrostedGlassBackdrop variant="cinema" kind="pane" webStyleHandled {...paneBackdropProps} />
+              <FrostedGlassBackdrop variant="cinema" kind="pane" rotated={rotated} webStyleHandled {...paneBackdropProps} />
               <View
                 style={[
                   styles.sideDrawerContent,
@@ -1758,10 +1788,11 @@ export function VideoPlayerOverlay({
               testID="video-popover-speed"
               style={[
                 styles.floatingPopover,
-                styles.speedPopover,
+                styles.speedRibbonPopover,
                 {
-                  right: clampPopoverRight(small ? 48 : 132, 108),
-                  bottom: 84 + fsInsets.bottom,
+                  right: clampPopoverRight(small ? 14 : 78, SPEED_RIBBON_ESTIMATED_WIDTH),
+                  bottom: (fullScreen ? (small ? 72 : 82) : 80) + fsInsets.bottom,
+                  maxWidth: Math.max(240, size.width - 24 - fsInsets.left - fsInsets.right),
                   opacity: popoverAnim,
                   transform: [{ translateY: popoverTranslateY }, { scale: popoverScale }],
                 },
@@ -1771,35 +1802,54 @@ export function VideoPlayerOverlay({
               <FrostedGlassBackdrop
                 variant="cinema"
                 kind="popover"
-                borderRadius={18}
+                borderRadius={999}
+                rotated={rotated}
                 webStyleHandled
                 {...popoverBackdropProps}
               />
-              <View style={styles.popoverBodyGap2}>
+              <ScrollView
+                horizontal
+                bounces={false}
+                showsHorizontalScrollIndicator={false}
+                style={styles.speedRibbonScroll}
+                contentContainerStyle={styles.speedRibbonRow}
+              >
                 {RATES.map((rate) => {
                   const active = Math.abs(rate - playbackRate) < 0.01;
+                  const isTurbo = rate >= 2.99;
                   return (
                     <Pressable
                       key={rate}
+                      testID={`video-speed-option-${rate}`}
+                      hitSlop={resolveTouchHitSlop(34)}
                       accessibilityRole="button"
+                      accessibilityLabel={`切换倍速 ${formatPlaybackRateLabel(rate)}`}
                       accessibilityState={{ selected: active }}
                       onPress={() => {
                         onSelectRate(rate);
                         close();
                       }}
                       style={({ pressed }) => [
-                        styles.popItem,
-                        active && styles.popItemActive,
+                        styles.speedChip,
+                        small && styles.speedChipSmall,
+                        active && (isTurbo ? styles.speedChipActiveTurbo : styles.speedChipActive),
                         pressed && styles.pressed,
                       ]}
                     >
-                      <Text style={[styles.popItemText, active && styles.popItemTextActive]}>
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          styles.speedChipText,
+                          isTurbo && !active && styles.speedChipTextTurboIdle,
+                          active && (isTurbo ? styles.speedChipTextTurbo : styles.speedChipTextActive),
+                        ]}
+                      >
                         {formatPlaybackRateLabel(rate)}
                       </Text>
                     </Pressable>
                   );
                 })}
-              </View>
+              </ScrollView>
             </Animated.View>
           ) : pane === 'volume' && controls ? (
             <Animated.View
@@ -1820,6 +1870,7 @@ export function VideoPlayerOverlay({
                 variant="cinema"
                 kind="popover"
                 borderRadius={18}
+                rotated={rotated}
                 webStyleHandled
                 {...popoverBackdropProps}
               />
@@ -1842,6 +1893,7 @@ export function VideoPlayerOverlay({
                   right: clampPopoverRight(small ? 16 : 172, 192),
                   bottom: 84 + fsInsets.bottom,
                   maxWidth: Math.max(168, size.width - 24 - fsInsets.left - fsInsets.right),
+                  maxHeight: Math.max(180, size.height - 98 - fsInsets.top - fsInsets.bottom),
                   opacity: popoverAnim,
                   transform: [{ translateY: popoverTranslateY }, { scale: popoverScale }],
                 },
@@ -1852,10 +1904,11 @@ export function VideoPlayerOverlay({
                 variant="cinema"
                 kind="popover"
                 borderRadius={18}
+                rotated={rotated}
                 webStyleHandled
                 {...popoverBackdropProps}
               />
-              <View style={styles.popoverBodyGap3}>
+              <View style={[styles.popoverBodyGap3, styles.linesPopoverBody]}>
                 <Text style={styles.popHeaderLabel}>画质与线路</Text>
                 {children}
               </View>
@@ -1868,10 +1921,10 @@ export function VideoPlayerOverlay({
                 styles.settingsPopover,
                 cinemaPopoverStyle,
                 {
-                  right: 16 + fsInsets.right,
-                  bottom: 84 + fsInsets.bottom,
-                  maxWidth: Math.max(220, size.width - 24 - fsInsets.left - fsInsets.right),
-                  maxHeight: Math.max(210, size.height - 96 - fsInsets.top - fsInsets.bottom),
+                  right: 14 + fsInsets.right,
+                  bottom: (fullScreen ? (small ? 70 : 80) : 80) + fsInsets.bottom,
+                  maxWidth: Math.max(240, size.width - 24 - fsInsets.left - fsInsets.right),
+                  maxHeight: Math.max(168, size.height - (fullScreen ? (small ? 78 : 92) : 92) - fsInsets.top - fsInsets.bottom),
                   opacity: popoverAnim,
                   transform: [{ translateY: popoverTranslateY }, { scale: popoverScale }],
                 },
@@ -1880,11 +1933,12 @@ export function VideoPlayerOverlay({
               <FrostedGlassBackdrop
                 variant="cinema"
                 kind="popover"
-                borderRadius={20}
+                borderRadius={18}
+                rotated={rotated}
                 webStyleHandled
                 {...popoverBackdropProps}
               />
-              <View style={styles.popoverBodyGap9}>
+              <View style={styles.settingsPopoverBody}>
                 <View style={styles.settingsPopHeader}>
                   <Text style={styles.settingsPopTitle}>播放设置</Text>
                   <Text style={styles.settingsPopSub}>按剧集自动记忆</Text>
@@ -1897,7 +1951,7 @@ export function VideoPlayerOverlay({
       ) : null}
 
       {/* Transient Bottom-Left Cinema Toast (Never blocks face or corner watermarks!) */}
-      {toast && !internalPaneActive && !isBoosting ? (
+      {toast && !internalPaneActive && !isBoosting && !seeking ? (
         <View
           pointerEvents="none"
           style={[
@@ -1909,7 +1963,7 @@ export function VideoPlayerOverlay({
             cinemaPillStyle,
           ]}
         >
-          <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={999} webStyleHandled />
+          <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={999} rotated={rotated} webStyleHandled {...pillBackdropProps} />
           <View style={[styles.toastDot, styles.zAbove]} />
           <Text accessibilityLiveRegion="polite" numberOfLines={1} style={[styles.toastText, styles.zAbove]}>
             {toast}
@@ -2087,10 +2141,11 @@ const styles = StyleSheet.create({
     right: 14,
     bottom: 14,
     borderRadius: 18,
-    paddingHorizontal: 14,
-    paddingTop: 6,
-    paddingBottom: 7,
+    paddingHorizontal: 15,
+    paddingTop: 7,
+    paddingBottom: 8,
   },
+  dockSurface: { borderRadius: 18, overflow: 'hidden' },
   bottomDockContent: {
     gap: 0,
     zIndex: 1,
@@ -2154,22 +2209,6 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     zIndex: 25,
   },
-  scrubBubble: {
-    position: 'absolute',
-    alignSelf: 'center',
-    bottom: 92,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 999,
-    overflow: 'hidden',
-    zIndex: 25,
-  },
-  scrubBubbleScrim: {
-    bottom: 66,
-  },
-  scrubBubbleWide: {
-    bottom: 98,
-  },
   hoverTipText: {
     color: '#FFFFFF',
     fontSize: 11,
@@ -2217,6 +2256,7 @@ const styles = StyleSheet.create({
   txTextSmall: { fontSize: 12 },
   txQualityTint: { color: MINT_TEXT, fontWeight: '700' },
   txTextActive: { color: MINT_TEXT, fontWeight: '700' },
+  txTextTurbo: { color: '#F8CB86', fontWeight: '700' },
   settingsDot: {
     position: 'absolute',
     top: 4,
@@ -2234,7 +2274,7 @@ const styles = StyleSheet.create({
     marginLeft: 4,
     flexShrink: 1,
   },
-  timeTextWide: { fontSize: 12 },
+  timeStack: { fontSize: 11, lineHeight: 14 },
   timeDim: { color: 'rgba(255, 255, 255, 0.56)' },
   liveWrap: { flexDirection: 'row', alignItems: 'center', gap: 5, marginLeft: 5 },
   liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#FA7759' },
@@ -2266,11 +2306,53 @@ const styles = StyleSheet.create({
   popoverBodyGap2: { gap: 2, zIndex: 1 },
   popoverBodyGap3: { gap: 3, zIndex: 1 },
   popoverBodyGap9: { gap: 9, zIndex: 1 },
-  speedPopover: {
-    right: 132,
-    width: 106,
+  speedRibbonPopover: {
+    borderRadius: 999,
+    paddingHorizontal: 5,
+    paddingVertical: 4,
+  },
+  speedRibbonScroll: {
+    zIndex: 1,
+    flexGrow: 0,
+  },
+  speedRibbonRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexWrap: 'nowrap',
     gap: 2,
   },
+  speedChip: {
+    minWidth: 44,
+    height: 30,
+    paddingHorizontal: 8,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  speedChipSmall: {
+    minWidth: 40,
+    paddingHorizontal: 6,
+  },
+  speedChipActive: {
+    backgroundColor: 'rgba(53, 211, 148, 0.24)',
+    borderWidth: 1,
+    borderColor: 'rgba(111, 240, 188, 0.38)',
+  },
+  speedChipActiveTurbo: {
+    backgroundColor: 'rgba(244, 192, 120, 0.24)',
+    borderWidth: 1,
+    borderColor: 'rgba(248, 203, 134, 0.44)',
+  },
+  speedChipText: {
+    color: 'rgba(255, 255, 255, 0.88)',
+    fontSize: 12,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  speedChipTextActive: { color: MINT_TEXT, fontWeight: '800' },
+  speedChipTextTurboIdle: { color: 'rgba(248, 203, 134, 0.92)' },
+  speedChipTextTurbo: { color: '#F8CB86', fontWeight: '800' },
   volumePopover: {
     right: 112,
     width: 48,
@@ -2283,12 +2365,22 @@ const styles = StyleSheet.create({
     padding: 8,
     gap: 3,
   },
+  linesPopoverBody: {
+    flexShrink: 1,
+    minHeight: 0,
+  },
   settingsPopover: {
     right: 14,
-    width: 296,
-    padding: 13,
-    borderRadius: 20,
-    gap: 9,
+    width: 316,
+    paddingHorizontal: 11,
+    paddingVertical: 10,
+    borderRadius: 18,
+  },
+  settingsPopoverBody: {
+    flexShrink: 1,
+    minHeight: 0,
+    gap: 7,
+    zIndex: 1,
   },
   popHeaderLabel: {
     fontSize: 12,
@@ -2330,9 +2422,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    paddingBottom: 2,
   },
-  settingsPopTitle: { fontSize: 12.5, fontWeight: '700', color: '#FFFFFF' },
-  settingsPopSub: { fontSize: 11, color: 'rgba(255, 255, 255, 0.56)' },
+  settingsPopTitle: { fontSize: 12, fontWeight: '700', color: '#FFFFFF' },
+  settingsPopSub: { fontSize: 10.5, color: 'rgba(255, 255, 255, 0.56)' },
   toastPill: {
     position: 'absolute',
     left: 14,

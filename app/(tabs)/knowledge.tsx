@@ -139,8 +139,13 @@ import {
   type BookPrivacyScope,
   type EnhancedBookShelfItem,
 } from '../../src/state/useAppStore';
-import { colors, dawnPalette, radius, resolveTouchHitSlop, typography, type AppSurfacePalette } from '../../src/theme/tokens';
+import { colors, dawnPalette, pageGlow, radius, resolveTouchHitSlop, typography, type AppSurfacePalette } from '../../src/theme/tokens';
+import { tint } from '../../src/theme/presets';
 import { useAppTheme } from '../../src/components/useAppTheme';
+import { DownloadShortcut, OfflineWorkShortcut } from '../../src/components/downloads/DownloadShortcut';
+import { OfflineViewer, type OfflineSelection } from '../../src/components/downloads/OfflineViewer';
+import { mediaDownloads } from '../../src/infrastructure/offline/queue';
+import type { WorkIdentity } from '../../src/infrastructure/offline/model';
 import { SwitchControl } from '../../src/components/SwitchIndicator';
 import { useIndicatorTrack, useSlidingIndicator } from '../../src/components/useSlidingIndicator';
 
@@ -1362,10 +1367,23 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     if (followedVideoCount > 0 && effectiveMediaShelfFilter !== 'drama') void preloadVideoPlayer().catch(() => {});
   }, [mainTab, followedDramaCount, followedVideoCount, effectiveMediaShelfFilter, cancelShelfLookup]);
 
+  const [localSelection, setLocalSelection] = useState<OfflineSelection>();
+  const openLocalWork = (work: WorkIdentity) => {
+    const items = mediaDownloads.localParts(work);
+    if (!items.length) return false;
+    cancelShelfLookup();
+    setLocalSelection({ items });
+    return true;
+  };
+
   const handleOpenFollowedMedia = async (entry: FollowedMediaEntry) => {
     // 即使后一次点击能通过本地快照直接打开，也要先取消旧收藏的网络查询。
     cancelShelfLookup();
     const isDramaItem = entry.kind === 'drama';
+    const openSavedVideo = () => !isDramaItem && openLocalWork({
+      kind: 'video', sourceId: entry.record.sourceId, workId: entry.record.videoId,
+    });
+    if ((!entry.sourceAvailable || (typeof navigator !== 'undefined' && navigator.onLine === false)) && openSavedVideo()) return;
     const src = bookSources.find(
       (s) => s.id === entry.record.sourceId && s.enabled !== false
     );
@@ -1422,6 +1440,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
         });
         return;
       }
+      if (openSavedVideo()) return;
       showToast(
         isDramaItem
           ? '未能从剧源重新定位该短剧，请去书城重新选择。'
@@ -1429,7 +1448,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
         'warning'
       );
     } catch {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && !openSavedVideo()) {
         showToast('片源连接失败，请稍后重试。', 'error');
       }
     } finally {
@@ -1484,6 +1503,8 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
     const comicSrc = bookSources.find(
       (s) => s.id === entry.record.sourceId && s.enabled !== false
     );
+    if ((!comicSrc || (typeof navigator !== 'undefined' && navigator.onLine === false)) &&
+        openLocalWork({ kind: 'comic', sourceId: entry.record.sourceId, workId: entry.record.bookId })) return;
     if (!comicSrc) {
       showToast('该漫画所属漫源已移除或停用，请先在书城重新启用后再续看。', 'warning');
       return;
@@ -2304,6 +2325,8 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                   {entry.actionLabel}
                 </Text>
               </Pressable>
+              <OfflineWorkShortcut title={entry.record.title} onOpen={openLocalWork}
+                work={{ kind: 'comic', sourceId: entry.record.sourceId, workId: entry.record.bookId }} />
               <Pressable
                 onPress={() => handleToggleFollowedComic(entry)}
                 hitSlop={resolveTouchHitSlop(28)}
@@ -2486,6 +2509,8 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                     </Text>
                   )}
                 </Pressable>
+                {!isDramaItem && <OfflineWorkShortcut title={entry.record.title} onOpen={openLocalWork}
+                  work={{ kind: 'video', sourceId: entry.record.sourceId, workId: entry.record.videoId }} />}
                 <Pressable
                   onPress={() => handleRemoveFollowedMedia(entry)}
                   hitSlop={resolveTouchHitSlop(28)}
@@ -3522,7 +3547,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                     : {})}
                 >
                   <View style={styles.notesEmptyIconMedallion}>
-                    <BookIcon size={16} color={isObsidianTheme ? '#6FF0BC' : activePalette.pine} />
+                    <BookIcon size={16} color={activePalette.pine} />
                   </View>
                   <Text style={styles.compactEmptyText}>
                     在书里选一段话，记下你的想法。点这里的笔记，就能直接回到原文。
@@ -3660,7 +3685,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                             >
                               <ChevronIcon
                                 size={12.5}
-                                color={isObsidianTheme ? '#6FF0BC' : activePalette.pine}
+                                color={activePalette.pine}
                               />
                             </View>
                           </Pressable>
@@ -3842,7 +3867,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                     : {})}
                 >
                   <View style={styles.notesEmptyIconMedallion}>
-                    <SparkIcon size={15} color={isObsidianTheme ? '#6FF0BC' : activePalette.pine} />
+                    <SparkIcon size={15} color={activePalette.pine} />
                   </View>
                   <Text style={styles.compactEmptyText}>
                     在对话或复盘中点收藏，就能把喜欢的表达留在这里。
@@ -3930,7 +3955,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                           >
                             <CopyIcon
                               size={12.5}
-                              color={isObsidianTheme ? '#6FF0BC' : activePalette.pine}
+                              color={activePalette.pine}
                             />
                             <Text style={styles.noteJumpBtnText}>复制表达</Text>
                           </Pressable>
@@ -3999,7 +4024,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
 
   const heroAuraRgba = activeHeroBook
     ? hexToRgba(activeHeroBook.coverColor, 0.12)
-    : 'rgba(25, 94, 71, 0.11)';
+    : tint(activePalette.pine, 0.11);
 
   return (
     <View style={[styles.root, { backgroundColor: activePalette.canvas }]}>
@@ -4010,7 +4035,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
           StyleSheet.absoluteFill,
           Platform.OS === 'web'
             ? ({
-                backgroundImage: isObsidianTheme
+                backgroundImage: activePalette.preset !== 'classic' ? pageGlow(activePalette) : isObsidianTheme
                   ? 'radial-gradient(ellipse 84% 42% at 50% 6%, rgba(76,224,168,0.14) 0%, transparent 66%), radial-gradient(ellipse 74% 46% at 12% 16%, rgba(90,152,255,0.10) 0%, transparent 68%)'
                   : `radial-gradient(ellipse 88% 44% at 50% 48%, rgba(255,176,120,0.11) 0%, transparent 68%), radial-gradient(ellipse 94% 50% at 10% 4%, ${heroAuraRgba} 0%, transparent 66%)`,
                 transition: 'background-image 0.65s ease',
@@ -4049,7 +4074,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
               >
                 书架
               </Text>
-              <View style={styles.bookCountPill}>
+              <View style={[styles.bookCountPill, width < 350 && !isCompletelyEmptyShelf && { display: 'none' }]}>
                 <Text style={styles.bookCountPillText}>
                   {userBooks.length + totalFollowedComicsCount} 本
                 </Text>
@@ -4057,6 +4082,8 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
             </View>
 
             <View style={styles.topBarActions}>
+              {!shelfManageMode && <DownloadShortcut compact={width < 430 && !isCompletelyEmptyShelf &&
+                (width < 350 || userBooks.length > 0 || hiddenUserBooksCount > 0)} />}
               {mainTab === 'shelf' &&
               (userBooks.length > 0 || hiddenUserBooksCount > 0) ? (
                 <Pressable
@@ -5118,7 +5145,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
                     onValueChange={setSkipDuplicates}
                     trackColor={{
                       false: colors.border.subtle,
-                      true: INK_GREEN,
+                      true: activePalette.primarySolid,
                     }}
                     thumbColor="#FFFFFF"
                   />
@@ -5206,6 +5233,13 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
           />
         </React.Suspense>
       ) : null}
+
+      {localSelection && <OfflineViewer session={localSelection} onClose={() => {
+        setLocalSelection(undefined);
+        setComicWatchHistory(loadComicWatchHistory());
+        setVideoWatchHistory(loadVideoWatchHistory());
+        setMediaFavorites(loadMediaFavorites());
+      }} />}
 
       {/* 书架直达播放：已追短剧打开全屏沉浸播放器，已收藏影视打开剧院详情播放器（按需懒加载） */}
       {shelfMediaSession?.kind === 'drama' ? (
@@ -5373,8 +5407,8 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       ? palette.surfaceAndroid
       : palette.surfaceTranslucent;
   const solidSurface = isDark ? palette.surfaceSubtle : palette.surface;
-  const pineSolid = isDark ? '#18755A' : palette.pine;
-  const warmAccent = isDark ? palette.warm : '#B54A18';
+  const pineSolid = palette.primarySolid;
+  const warmAccent = isDark ? palette.warm : palette.warmDeep;
   const dangerColor = isDark ? '#FF7B66' : '#C94433';
   const glassShadow: ViewStyle =
     Platform.OS === 'web'
@@ -5489,7 +5523,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       borderRadius: 18,
       backgroundColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.84)',
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(25, 94, 71, 0.12)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : tint(palette.pine, 0.12),
       alignItems: 'center',
       justifyContent: 'center',
       ...pillShadow,
@@ -5515,7 +5549,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 13,
       paddingVertical: 6,
       borderRadius: 18,
-      backgroundColor: isDark ? '#35D394' : pineSolid,
+      backgroundColor: isDark ? palette.pine : pineSolid,
       flexShrink: 0,
       ...(Platform.OS === 'web'
         ? ({ boxShadow: isDark ? '0 5px 14px rgba(53,211,148,0.26)' : '0 5px 14px rgba(25,94,71,0.22)' } as unknown as ViewStyle)
@@ -5532,9 +5566,9 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       position: 'relative',
       flexDirection: 'row',
       alignItems: 'center',
-      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(25, 94, 71, 0.06)',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : tint(palette.pine, 0.06),
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(25, 94, 71, 0.10)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : tint(palette.pine, 0.10),
       borderRadius: 16,
       padding: 3,
       marginBottom: 14,
@@ -5580,7 +5614,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       color: palette.muted,
     },
     segmentLabelActive: {
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
       fontWeight: '700',
     },
     segmentCountInline: {
@@ -5590,7 +5624,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       fontVariant: ['tabular-nums'],
     },
     segmentCountInlineActive: {
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
       opacity: 0.92,
     },
 
@@ -5603,9 +5637,9 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
     heroReadingCard: {
       minHeight: 158,
       justifyContent: 'center',
-      backgroundColor: isDark ? 'rgba(28, 34, 31, 0.92)' : 'rgba(254, 252, 247, 0.94)',
+      backgroundColor: palette.preset !== 'classic' ? palette.surfaceElevated : isDark ? 'rgba(28, 34, 31, 0.92)' : 'rgba(254, 252, 247, 0.94)',
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(25, 94, 71, 0.12)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : tint(palette.pine, 0.12),
       borderRadius: 20,
       padding: 15,
       position: 'relative',
@@ -5666,12 +5700,12 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       width: 6.5,
       height: 6.5,
       borderRadius: 3.5,
-      backgroundColor: isDark ? '#35D394' : palette.pine,
+      backgroundColor: palette.pine,
     },
     heroLiveKickerText: {
       fontSize: 11.5,
       fontWeight: '700',
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
     },
     heroPctText: {
       fontSize: 11.5,
@@ -5710,7 +5744,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       flex: 1.15,
       paddingHorizontal: 14,
       borderRadius: radius.pill,
-      backgroundColor: isDark ? '#35D394' : pineSolid,
+      backgroundColor: isDark ? palette.pine : pineSolid,
       alignItems: 'center',
       justifyContent: 'center',
       ...(Platform.OS === 'web'
@@ -5770,7 +5804,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       backgroundColor: 'transparent',
     },
     sortPillActive: {
-      backgroundColor: isDark ? '#35D394' : pineSolid,
+      backgroundColor: isDark ? palette.pine : pineSolid,
     },
     sortPillText: {
       fontSize: 12,
@@ -5947,8 +5981,8 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 6,
     },
     shelfAddBookCardStore: {
-      borderColor: isDark ? 'rgba(53, 211, 148, 0.30)' : 'rgba(25, 94, 71, 0.26)',
-      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.06)' : 'rgba(25, 94, 71, 0.038)',
+      borderColor: isDark ? tint(palette.pine, 0.30) : tint(palette.pine, 0.26),
+      backgroundColor: isDark ? tint(palette.pine, 0.06) : tint(palette.pine, 0.038),
     },
     shelfAddBookCardImport: {
       borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(27, 38, 33, 0.17)',
@@ -5962,7 +5996,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       justifyContent: 'center',
     },
     shelfAddIconBadgeStore: {
-      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.16)' : 'rgba(25, 94, 71, 0.10)',
+      backgroundColor: isDark ? tint(palette.pine, 0.16) : tint(palette.pine, 0.10),
     },
     shelfAddIconBadgeImport: {
       backgroundColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(27, 38, 33, 0.06)',
@@ -6312,7 +6346,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       borderRadius: radius.pill,
       backgroundColor: isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(255, 253, 249, 0.86)',
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(25, 94, 71, 0.11)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : tint(palette.pine, 0.11),
       ...(Platform.OS === 'web'
         ? ({
             backdropFilter: 'blur(14px) saturate(145%)',
@@ -6324,8 +6358,8 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
         : {}),
     },
     notesFilterChipActive: {
-      backgroundColor: isDark ? '#35D394' : pineSolid,
-      borderColor: isDark ? '#35D394' : pineSolid,
+      backgroundColor: isDark ? palette.pine : pineSolid,
+      borderColor: isDark ? palette.pine : pineSolid,
       ...(Platform.OS === 'web'
         ? ({
             boxShadow: isDark
@@ -6333,7 +6367,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
               : '0 5px 14px rgba(25, 94, 71, 0.22)',
           } as unknown as ViewStyle)
         : {
-            shadowColor: '#195E47',
+            shadowColor: palette.primarySolid,
             shadowOpacity: 0.2,
             shadowRadius: 6,
             shadowOffset: { width: 0, height: 2 },
@@ -6392,9 +6426,9 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 12,
-      backgroundColor: isDark ? 'rgba(28, 34, 31, 0.86)' : 'rgba(255, 253, 249, 0.90)',
+      backgroundColor: palette.preset !== 'classic' ? palette.surfaceElevated : isDark ? 'rgba(28, 34, 31, 0.86)' : 'rgba(255, 253, 249, 0.90)',
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(25, 94, 71, 0.10)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : tint(palette.pine, 0.10),
       borderRadius: 18,
       paddingHorizontal: 14,
       paddingVertical: 14,
@@ -6404,7 +6438,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       width: 34,
       height: 34,
       borderRadius: 11,
-      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.14)' : 'rgba(25, 94, 71, 0.08)',
+      backgroundColor: isDark ? tint(palette.pine, 0.14) : tint(palette.pine, 0.08),
       alignItems: 'center',
       justifyContent: 'center',
       flexShrink: 0,
@@ -6419,9 +6453,9 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       gap: 12,
     },
     noteGlassCard: {
-      backgroundColor: isDark ? 'rgba(28, 34, 31, 0.92)' : 'rgba(255, 253, 249, 0.94)',
+      backgroundColor: palette.preset !== 'classic' ? palette.surfaceElevated : isDark ? 'rgba(28, 34, 31, 0.92)' : 'rgba(255, 253, 249, 0.94)',
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(25, 94, 71, 0.11)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : tint(palette.pine, 0.11),
       borderRadius: 20,
       paddingHorizontal: 15,
       paddingVertical: 14,
@@ -6462,7 +6496,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       flex: 1,
       fontSize: 12,
       fontWeight: '700',
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
     },
     noteTime: {
       fontSize: 11,
@@ -6515,12 +6549,12 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 12,
       paddingVertical: 5,
       borderRadius: radius.pill,
-      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.13)' : 'rgba(25, 94, 71, 0.08)',
+      backgroundColor: isDark ? tint(palette.pine, 0.13) : tint(palette.pine, 0.08),
     },
     noteJumpBtnText: {
       fontSize: 12,
       fontWeight: '700',
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
     },
     noteEditBtn: {
       minHeight: 32,
@@ -6545,7 +6579,7 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       paddingHorizontal: 10,
       paddingVertical: 4,
       borderRadius: radius.pill,
-      backgroundColor: isDark ? 'rgba(53, 211, 148, 0.13)' : 'rgba(25, 94, 71, 0.08)',
+      backgroundColor: isDark ? tint(palette.pine, 0.13) : tint(palette.pine, 0.08),
     },
     favSourceChipWarm: {
       backgroundColor: isDark ? 'rgba(232, 150, 59, 0.16)' : 'rgba(232, 150, 59, 0.12)',
@@ -6554,15 +6588,15 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       flexShrink: 1,
       fontSize: 11.5,
       fontWeight: '700',
-      color: isDark ? '#6FF0BC' : palette.pine,
+      color: palette.pine,
     },
     favSourceChipTextWarm: {
       color: isDark ? '#F4C078' : '#B44F22',
     },
     bookmarkGlassCard: {
-      backgroundColor: isDark ? 'rgba(28, 34, 31, 0.92)' : 'rgba(255, 253, 249, 0.94)',
+      backgroundColor: palette.preset !== 'classic' ? palette.surfaceElevated : isDark ? 'rgba(28, 34, 31, 0.92)' : 'rgba(255, 253, 249, 0.94)',
       borderWidth: 1,
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(25, 94, 71, 0.11)',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : tint(palette.pine, 0.11),
       borderRadius: 20,
       overflow: 'hidden',
       ...(Platform.OS === 'web'

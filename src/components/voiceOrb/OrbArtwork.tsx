@@ -1,7 +1,9 @@
 import { memo, useEffect, useMemo } from 'react';
 import { Animated, Easing, Image, View } from 'react-native';
-import Svg, { Circle, Defs, Ellipse, LinearGradient, Path, RadialGradient, Stop } from 'react-native-svg';
+import Svg, { Circle, Defs, Ellipse, G, LinearGradient, Path, RadialGradient, Stop } from 'react-native-svg';
 import type { OrbArtworkProps } from './types';
+import type { UiPreset } from '../../domain/types';
+import { orbInk, orbStops } from './orbPalette';
 
 // Keep all artwork in the same 212-point coordinate system as the canvas.
 const box = (width: number, height = width, x = 0, y = 0) => ({
@@ -17,7 +19,7 @@ const stage = box(392, 276);
 const tau = 2 * Math.PI;
 type Clock = Animated.Value | undefined;
 type Signal = Animated.AnimatedInterpolation<number> | undefined;
-type SceneProps = Pick<OrbArtworkProps, 'orbStyle' | 'mode' | 'hideGlyph'> & {
+type SceneProps = Pick<OrbArtworkProps, 'orbStyle' | 'mode' | 'hideGlyph' | 'preset'> & {
   clock: Clock;
   meter: Clock;
 };
@@ -47,7 +49,7 @@ function amplify(motion: ReturnType<typeof curve>, energy: Signal, low: number, 
   return energy ? Animated.multiply(motion, level(energy, low, high)) : motion;
 }
 
-export default function OrbArtwork({ diameter, animated, audioLevel, mode, orbStyle, hideGlyph }: OrbArtworkProps) {
+export default function OrbArtwork({ diameter, animated, audioLevel, mode, orbStyle, preset, hideGlyph }: OrbArtworkProps) {
   const moving = animated && mode !== 'paused' && mode !== 'muted' && mode !== 'reviewed';
   const live = moving && (mode === 'listening' || mode === 'speaking') && Number.isFinite(audioLevel);
   const clock = useMemo(() => moving ? new Animated.Value(0) : undefined, [moving]);
@@ -74,13 +76,13 @@ export default function OrbArtwork({ diameter, animated, audioLevel, mode, orbSt
     <View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants"
       style={{ width: diameter * 1.85, height: diameter * 1.31 }}>
       <View style={[stage, { transform: [{ scale: diameter / 212 }] }]}>
-        <Scene {...{ clock, meter, mode, orbStyle, hideGlyph }} />
+        <Scene {...{ clock, meter, mode, orbStyle, preset, hideGlyph }} />
       </View>
     </View>
   );
 }
 
-const Scene = memo(function Scene({ clock, meter, mode, orbStyle, hideGlyph }: SceneProps) {
+const Scene = memo(function Scene({ clock, meter, mode, orbStyle, preset, hideGlyph }: SceneProps) {
   const active = mode === 'listening' || mode === 'speaking';
   const waiting = mode === 'thinking' || mode === 'connecting';
   const tide = orbStyle === 'tide';
@@ -95,8 +97,8 @@ const Scene = memo(function Scene({ clock, meter, mode, orbStyle, hideGlyph }: S
     }),
   }) : undefined);
   const breath = (t: number) => Math.sin(tau * 2 * t);
-  const color = tide ? '#56cbb1' : '#ffc569';
-  const shadow = orbStyle === 'sunset' ? '#ce7029' : '#348774';
+  const color = tide ? orbInk(preset, '#56cbb1') : '#ffc569';
+  const shadow = orbStyle === 'sunset' ? '#ce7029' : orbInk(preset, '#348774');
   return (
     <>
       <Svg width={392} height={276} viewBox="-196 -138 392 276">
@@ -118,11 +120,11 @@ const Scene = memo(function Scene({ clock, meter, mode, orbStyle, hideGlyph }: S
         { scale: amplify(curve(clock, t => (waiting ? .97 : 1) + .014 * breath(t)), energy, 1, 1.035) },
       ] }]}>
         {active && !tide && <Echo clock={clock} inward={mode === 'listening'} sunny={sunny} />}
-        {sunny ? <Sunny clock={clock} mode={mode} energy={energy} /> : (
+        {sunny ? <Sunny preset={preset} clock={clock} mode={mode} energy={energy} /> : (
           <>
             {tide
-              ? <Tide clock={clock} energy={energy} />
-              : <Sunset clock={clock} waiting={waiting} />}
+              ? <Tide preset={preset} clock={clock} energy={energy} />
+              : <Sunset preset={preset} clock={clock} waiting={waiting} />}
             {!hideGlyph && (waiting
               ? <Dots clock={clock} />
               : <VoiceMark clock={clock} tide={tide} energy={energy} />)}
@@ -188,7 +190,7 @@ function VoiceMark({ clock, tide, energy }: { clock: Clock; tide: boolean; energ
 
 // Android SVG radial gradients cannot offset their focal point. Only the
 // material fills are baked. The moving parts remain independent native views.
-function Sunset({ clock, waiting }: { clock: Clock; waiting: boolean }) {
+function Sunset({ clock, waiting, preset }: { clock: Clock; waiting: boolean; preset: UiPreset }) {
   const rotation = turn(clock, waiting ? -23 : -16, 4);
   const ring = (front: boolean) => {
     const arc = front ? 'M-144 6 A144 47 0 0 0 144 6' : 'M-144 6 A144 47 0 0 1 144 6';
@@ -198,8 +200,8 @@ function Sunset({ clock, waiting }: { clock: Clock; waiting: boolean }) {
           <Defs>
             <LinearGradient id="band" x1="0%" x2="100%" y1="0%" y2="0%">
               <Stop stopColor="#ed8942" /><Stop offset={.36} stopColor="#ffbf73" />
-              <Stop offset={.56} stopColor="#fff3ce" /><Stop offset={.82} stopColor="#81d7b9" />
-              <Stop offset="1" stopColor="#238d7b" />
+              <Stop offset={.56} stopColor="#fff3ce" /><Stop offset={.82} stopColor={orbInk(preset, '#81d7b9')} />
+              <Stop offset="1" stopColor={orbInk(preset, '#238d7b')} />
             </LinearGradient>
           </Defs>
           <Path d={arc} stroke="url(#band)" strokeWidth={9} strokeOpacity={.19} fill="none" />
@@ -225,7 +227,7 @@ function Sunset({ clock, waiting }: { clock: Clock; waiting: boolean }) {
                 { translateY: curve(clock, t => 6 + 47 * Math.sin(angle(t)), 96) },
               ],
             }]}>
-              <Pearl gold={gold} />
+              <Pearl preset={preset} gold={gold} />
             </Animated.View>
           );
         })}
@@ -235,14 +237,14 @@ function Sunset({ clock, waiting }: { clock: Clock; waiting: boolean }) {
   );
 }
 
-function Pearl({ gold }: { gold: boolean }) {
+function Pearl({ gold, preset }: { gold: boolean; preset: UiPreset }) {
   const id = gold ? 'amber' : 'mint';
   return (
     <Svg viewBox="0 0 16 16">
       <Defs>
         <RadialGradient id={id} cx="35%" cy="28%" r="73%">
-          <Stop stopColor="#fff" /><Stop offset={.5} stopColor={gold ? '#ffda93' : '#69d9ba'} />
-          <Stop offset="1" stopColor={gold ? '#ea8435' : '#138873'} />
+          <Stop stopColor="#fff" /><Stop offset={.5} stopColor={gold ? '#ffda93' : orbInk(preset, '#69d9ba')} />
+          <Stop offset="1" stopColor={gold ? '#ea8435' : orbInk(preset, '#138873')} />
         </RadialGradient>
       </Defs>
       <Circle cx={8} cy={8} r={7.8} fill={'url(#' + id + ')'} />
@@ -267,7 +269,45 @@ function Sparkles({ clock, sunny }: { clock: Clock; sunny?: boolean }) {
   );
 }
 
-function Tide({ clock, energy }: { clock: Clock; energy: Signal }) {
+function TideCore({ preset }: { preset: UiPreset }) {
+  const [shadow, core, light, foam, sheen] = orbStops[preset];
+  return (
+    <View style={box(170)}>
+      <Svg width="100%" height="100%" viewBox="0 0 170 170">
+        <Defs>
+          <LinearGradient id="water" x1="34%" y1="0%" x2="58%" y2="100%">
+            <Stop stopColor={sheen} /><Stop offset={0.2} stopColor={foam} />
+            <Stop offset={0.46} stopColor={light} /><Stop offset={0.64} stopColor={core} />
+            <Stop offset={0.86} stopColor={foam} /><Stop offset={1} stopColor={sheen} />
+          </LinearGradient>
+          <RadialGradient id="depth" cx="46%" cy="52%" r="51%">
+            <Stop stopColor={shadow} stopOpacity={0.92} />
+            <Stop offset={0.45} stopColor={core} stopOpacity={0.84} />
+            <Stop offset={1} stopColor={light} stopOpacity={0} />
+          </RadialGradient>
+          <RadialGradient id="amber" cx="86%" cy="19%" r="46%">
+            <Stop stopColor="#FFF6DB" /><Stop offset={0.4} stopColor="#FFCA89" stopOpacity={0.86} />
+            <Stop offset={1} stopColor="#FFAB67" stopOpacity={0} />
+          </RadialGradient>
+          <RadialGradient id="halo" cx="43%" cy="47%" r="57%">
+            <Stop stopColor={sheen} stopOpacity={0} />
+            <Stop offset={0.77} stopColor={sheen} stopOpacity={0} />
+            <Stop offset={1} stopColor={sheen} stopOpacity={0.74} />
+          </RadialGradient>
+        </Defs>
+        {['water', 'depth', 'amber', 'halo'].map(id => (
+          <Circle key={id} cx={85} cy={85} r={85} fill={`url(#${id})`} />
+        ))}
+        <Path d="M11 58Q33 2 96 6" stroke="white" opacity={0.72} fill="none" strokeWidth={2.5} strokeLinecap="round" />
+        <Ellipse cx={48} cy={25} rx={12} ry={4} transform="rotate(-28 48 25)" fill="white" opacity={0.81} />
+        <Circle cx={129} cy={31} r={2} fill="white" />
+        <Circle cx={32} cy={49} r={1.6} fill="white" />
+      </Svg>
+    </View>
+  );
+}
+
+function Tide({ clock, energy, preset }: { clock: Clock; energy: Signal; preset: UiPreset }) {
   return (
     <>
       <Animated.View style={[box(360, 100), { transform: [
@@ -277,8 +317,8 @@ function Tide({ clock, energy }: { clock: Clock; energy: Signal }) {
         <Svg viewBox="-180 -50 360 100">
           <Defs>
             <LinearGradient id="current" x1="0%" x2="100%" y1="0%" y2="0%">
-              <Stop stopColor="#27b697" stopOpacity={0} />
-              <Stop offset={.17} stopColor="#2fb39e" />
+              <Stop stopColor={orbInk(preset, '#27b697')} stopOpacity={0} />
+              <Stop offset={.17} stopColor={orbInk(preset, '#2fb39e')} />
               <Stop offset={.78} stopColor="#ecaa59" />
               <Stop offset="1" stopColor="#ffb466" stopOpacity={0} />
             </LinearGradient>
@@ -292,17 +332,19 @@ function Tide({ clock, energy }: { clock: Clock; energy: Signal }) {
       </Animated.View>
       <Animated.View style={[box(198), { transform: [{ rotate: turn(clock, 36, 65) }] }]}>
         <Svg viewBox="-99 -99 198 198">
-          <Ellipse rx={94} ry={89} fill="none" stroke="#6cccb9" strokeWidth={1} opacity={.48} />
+          <Ellipse rx={94} ry={89} fill="none" stroke={orbInk(preset, '#6cccb9')} strokeWidth={1} opacity={.48} />
         </Svg>
-        <View style={box(10, 10, 94)}><Pearl gold /></View>
-        <View style={box(8, 8, -94)}><Pearl gold={false} /></View>
+        <View style={box(10, 10, 94)}><Pearl preset={preset} gold /></View>
+        <View style={box(8, 8, -94)}><Pearl preset={preset} gold={false} /></View>
       </Animated.View>
       <Animated.View style={[box(168), { overflow: 'hidden', borderRadius: 84, transform: [
         { scaleX: curve(clock, t => 1 + .027 * Math.sin(3 * tau * t)) },
         { scaleY: curve(clock, t => 1 - .029 * Math.sin(3 * tau * t)) },
         { rotate: turn(clock, 0, 5, 2) },
       ] }]}>
-        <Image source={require('../../../assets/voice-orb/tide.png')} style={box(170)} fadeDuration={0} />
+        {preset === 'classic'
+          ? <Image source={require('../../../assets/voice-orb/tide.png')} style={box(170)} fadeDuration={0} />
+          : <TideCore preset={preset} />}
         {[0, 1, 2].map(i => (
           <Animated.View key={i} style={[box(264, 150, 0, 44 + 10 * i), { transform: [
             { translateX: curve(clock, t => 43 * Math.sin(tau * (i === 1 ? -2 : 2) * t + 2.15 * i)) },
@@ -311,8 +353,8 @@ function Tide({ clock, energy }: { clock: Clock; energy: Signal }) {
             <Svg viewBox="-132 -75 264 150">
               <Defs>
                 <LinearGradient id={'foam' + i} x1="0%" x2="10%" y1="0%" y2="100%">
-                  <Stop stopColor={i === 2 ? '#fbffc8' : '#86ffe1'} stopOpacity={.6} />
-                  <Stop offset={.49} stopColor={i === 1 ? '#77f3dd' : '#c8ffde'} stopOpacity={.5} />
+                  <Stop stopColor={i === 2 ? '#fbffc8' : orbInk(preset, '#86ffe1')} stopOpacity={.6} />
+                  <Stop offset={.49} stopColor={i === 1 ? orbInk(preset, '#77f3dd') : orbInk(preset, '#c8ffde')} stopOpacity={.5} />
                   <Stop offset="1" stopColor="#fff6d8" stopOpacity={.95} />
                 </LinearGradient>
               </Defs>
@@ -326,7 +368,40 @@ function Tide({ clock, energy }: { clock: Clock; energy: Signal }) {
   );
 }
 
-function Sunny({ clock, mode, energy }: Pick<SceneProps, 'clock' | 'mode'> & { energy: Signal }) {
+// 沿用 Web 语音球的对称书页路径和渐变，纸张、书脊与封面各自保留层次。
+const SunnyBook = memo(function SunnyBook({ preset }: { preset: UiPreset }) {
+  if (preset === 'classic') {
+    return <Image source={require('../../../assets/voice-orb/book.png')} fadeDuration={0} style={{ width: 198, height: 86 }} />;
+  }
+  const [shade, core, light, foam] = orbStops[preset];
+  return (
+    <Svg width={198} height={86} viewBox="-99 -25 198 86">
+      <Defs>
+        <LinearGradient id="bookTone" x1="0%" y1="70%" x2="100%" y2="14%">
+          <Stop stopColor={shade} /><Stop offset=".22" stopColor={core} />
+          <Stop offset=".74" stopColor={light} /><Stop offset="1" stopColor={foam} />
+        </LinearGradient>
+        <LinearGradient id="bookDepth" x1="0%" y1="0%" x2="0%" y2="100%">
+          <Stop stopColor="#FFFFFF" stopOpacity={0.52} /><Stop offset=".36" stopColor={light} stopOpacity={0} />
+          <Stop offset="1" stopColor={shade} stopOpacity={0.62} />
+        </LinearGradient>
+      </Defs>
+      {[-1, 1].map(side => (
+        <G key={side} scaleX={side}>
+          <Path d="M0 5 Q25 -21 79 -22 Q85 -22 85 -16 L82 14 Q38 19 0 52Z" fill="#FFF9E8" />
+          <Path d="M0 7 C24 -11 64 -21 86 -19 Q88 -19 88 -15 L83 23 L0 46Z" fill="#FFE7AC" />
+          <Path d={bookCoverPath} fill="url(#bookTone)" />
+          <Path d={bookCoverPath} fill="url(#bookDepth)" opacity={side > 0 ? 1 : 0.72} />
+          <Path d="M3 12Q44 -11 87 -13" stroke={foam} fill="none" strokeWidth={1.2} opacity={0.65} />
+        </G>
+      ))}
+    </Svg>
+  );
+});
+
+const bookCoverPath = 'M0 10 C20 -5 57 -16 86 -16 Q97 -16 96 -5 L92 31 Q91.6 38 83 38 Q43 37 7 57 Q3 59 0 58Z';
+
+function Sunny({ clock, mode, energy, preset }: Pick<SceneProps, 'clock' | 'mode' | 'preset'> & { energy: Signal }) {
   const listening = mode === 'listening';
   const speaking = mode === 'speaking';
   const waiting = mode === 'thinking' || mode === 'connecting';
@@ -387,11 +462,12 @@ function Sunny({ clock, mode, energy }: Pick<SceneProps, 'clock' | 'mode'> & { e
         </View>
       </Animated.View>
       {waiting && <Dots clock={clock} sunny />}
-      <Animated.Image source={require('../../../assets/voice-orb/book.png')} fadeDuration={0}
-        style={[box(198, 86, 0, 57), { transform: [
+      <Animated.View style={[box(198, 86, 0, 57), { transform: [
           { rotate: turn(clock, listening ? -1.25 : 0, 1.4, 2) },
           { scaleX: curve(clock, t => (waiting ? .98 : 1) + .018 * Math.sin(2 * tau * t)) },
-        ] }]} />
+        ] }]}>
+        <SunnyBook preset={preset} />
+      </Animated.View>
     </>
   );
 }

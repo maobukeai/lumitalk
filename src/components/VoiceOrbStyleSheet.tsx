@@ -36,7 +36,7 @@ export function VoiceOrbStyleSheet({ value, onSelect, onClose }: Props) {
   const cardWidth = (available - 16) / VOICE_ORB_STYLES.length;
   const diameter = Math.floor(Math.min(178, (available - 20) / 1.75, Math.max(94, height * 0.225)));
   const thumbnail = Math.floor(Math.min(64, (cardWidth - 8) / 1.75));
-  const checkBg = isDark ? '#18755A' : palette.pine;
+  const checkBg = palette.primarySolid;
   const cardLiftProps = Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as object) : null;
   const glassShadow = Platform.OS === 'web'
     ? ({

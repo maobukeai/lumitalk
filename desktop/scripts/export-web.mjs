@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeOfflineShell } from '../../scripts/offline-app-shell.mjs';
 import { checkRelease, checkWebBundle } from '../../scripts/check-release.mjs';
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -20,6 +21,7 @@ try {
   ], { cwd: rootDir, stdio: 'inherit', env });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error('Expo Web 导出失败');
+  writeOfflineShell(resolve(rootDir, 'dist'));
   checkWebBundle(resolve(rootDir, 'dist'));
 } finally {
   rmSync(cache, { recursive: true, maxRetries: 3 });

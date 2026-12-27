@@ -111,7 +111,7 @@ export default function ScenarioScreen(): React.JSX.Element {
   const { palette, isDark } = useAppTheme();
   const styles = useMemo(() => createStyles(palette, isDark), [palette, isDark]);
   const accentWarmColor = isDark ? palette.warm : palette.warmDeep;
-  const primarySolidBg = isDark ? '#18755A' : palette.pine;
+  const primarySolidBg = palette.primarySolid;
   const cardLiftProps =
     Platform.OS === 'web' ? ({ dataSet: { cardLift: '1' } } as object) : null;
   const params = useLocalSearchParams<{ id?: string | string[] }>();

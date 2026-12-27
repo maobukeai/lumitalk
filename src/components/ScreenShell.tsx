@@ -32,13 +32,15 @@ import {
   colors,
   dawnPalette,
   elevation,
-  obsidianPalette,
+  getAppPalette,
+  type AppSurfacePalette,
   radius,
   resolveLayoutBreakpoint,
   resolveTouchHitSlop,
   spacing,
   type LayoutBreakpoint,
 } from '../theme/tokens';
+import { presets, tint } from '../theme/presets';
 import { useAppTheme } from './useAppTheme';
 import { useModalViewport } from './useSoftKeyboardVisible';
 import { MOBILE_TAB_BAR_HEIGHT, sheetMetrics, tabContentInset } from '../theme/viewport';
@@ -673,43 +675,15 @@ export interface PaperCardProps {
   testID?: string;
 }
 
-const CARD_VARIANT_STYLES: Record<PaperCardVariant, ViewStyle> = {
-  surface: {
-    backgroundColor: colors.bg.surface,
-    borderColor: colors.border.subtle,
-  },
-  subtle: {
-    backgroundColor: colors.bg.subtle,
-    borderColor: colors.border.subtle,
-  },
-  warm: {
-    backgroundColor: '#FFFBF5',
-    borderColor: 'rgba(232, 131, 58, 0.28)',
-  },
-  sage: {
-    backgroundColor: '#F7FCF9',
-    borderColor: '#DCE9DF',
-  },
-};
-
-const DARK_CARD_VARIANT_STYLES: Record<PaperCardVariant, ViewStyle> = {
-  surface: {
-    backgroundColor: obsidianPalette.surfaceTranslucent,
-    borderColor: obsidianPalette.hairline,
-  },
-  subtle: {
-    backgroundColor: obsidianPalette.surfaceSubtle,
-    borderColor: obsidianPalette.hairline,
-  },
-  warm: {
-    backgroundColor: 'rgba(255, 138, 76, 0.11)',
-    borderColor: obsidianPalette.warmBorder,
-  },
-  sage: {
-    backgroundColor: 'rgba(76, 224, 168, 0.10)',
-    borderColor: obsidianPalette.pineBorder,
-  },
-};
+function paperSurface(p: AppSurfacePalette, variant: PaperCardVariant): ViewStyle {
+  const classic = p.preset === 'classic' && !p.isDark;
+  switch (variant) {
+    case 'warm': return { backgroundColor: classic ? '#FFFBF5' : tint(p.warm, 0.09), borderColor: p.warmBorder };
+    case 'sage': return { backgroundColor: classic ? '#F7FCF9' : p.pineSoftTint, borderColor: p.pineBorder };
+    case 'subtle': return { backgroundColor: classic ? colors.bg.subtle : p.surfaceSubtle, borderColor: p.hairline };
+    default: return { backgroundColor: p.isDark ? p.surfaceTranslucent : p.surface, borderColor: p.hairline };
+  }
+}
 
 export function PaperCard({
   children,
@@ -731,7 +705,7 @@ export function PaperCard({
   const baseStyle: StyleProp<ViewStyle> = [
     styles.cardBase,
     variant !== 'subtle' && styles.cardShadow,
-    isDark ? DARK_CARD_VARIANT_STYLES[variant] : CARD_VARIANT_STYLES[variant],
+    paperSurface(palette, variant),
     isDark && Platform.OS === 'web'
       ? ({
           boxShadow: `0 12px 32px rgba(0, 0, 0, 0.36), inset 0 1px 0 ${palette.specularRim}`,
@@ -825,7 +799,7 @@ export function PrimaryButton({
         styles.btnPrimary,
         isDark
           ? {
-              backgroundColor: '#197355',
+              backgroundColor: palette.primarySolid,
               borderWidth: 1,
               borderColor: palette.pineBorder,
             }
@@ -833,16 +807,14 @@ export function PrimaryButton({
         isDark && Platform.OS === 'web'
           ? ({
               boxShadow:
-                '0 8px 22px rgba(76, 224, 168, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.22)',
+                `0 8px 22px ${tint(palette.pine, 0.18)}, inset 0 1px 0 rgba(255, 255, 255, 0.22)`,
             } as unknown as ViewStyle)
           : null,
         fullWidth && styles.btnFullWidth,
         pill && styles.btnPill,
         pressed &&
           !isDisabled &&
-          (isDark
-            ? { backgroundColor: '#145E45', transform: [{ scale: 0.985 }] }
-            : styles.btnPrimaryPressed),
+          { backgroundColor: presets[palette.preset].deep, transform: [{ scale: 0.985 }] },
         isDisabled && styles.btnDisabled,
         style,
       ]}
@@ -936,40 +908,21 @@ export interface GhostButtonProps {
   testID?: string;
 }
 
-const GHOST_TONE_BG: Record<GhostButtonTone, string> = {
-  warm: dawnPalette.warmSoft,
-  sage: dawnPalette.pineSoft,
-  neutral: dawnPalette.surfaceSubtle,
-  plain: 'transparent',
-};
-
-const GHOST_TONE_TEXT: Record<GhostButtonTone, string> = {
-  warm: '#A64912',
-  sage: dawnPalette.pine,
-  neutral: dawnPalette.muted,
-  plain: dawnPalette.muted,
-};
-
-const DARK_GHOST_TONE_BG: Record<GhostButtonTone, string> = {
-  warm: obsidianPalette.warmSoft,
-  sage: obsidianPalette.pineSoft,
-  neutral: obsidianPalette.surfaceSubtle,
-  plain: 'transparent',
-};
-
-const DARK_GHOST_TONE_BORDER: Record<GhostButtonTone, string> = {
-  warm: obsidianPalette.warmBorder,
-  sage: obsidianPalette.pineBorder,
-  neutral: obsidianPalette.hairline,
-  plain: 'transparent',
-};
-
-const DARK_GHOST_TONE_TEXT: Record<GhostButtonTone, string> = {
-  warm: obsidianPalette.warm,
-  sage: obsidianPalette.pine,
-  neutral: obsidianPalette.ink,
-  plain: obsidianPalette.muted,
-};
+function toneColors(p: AppSurfacePalette, tone: BadgeTone | 'plain'): BadgeColorSet {
+  const border = (color: string) => p.isDark ? color : undefined;
+  switch (tone) {
+    case 'sage': return { bg: p.pineSoft, text: p.pine, border: border(p.pineBorder) };
+    case 'warm': return { bg: p.warmSoft, text: p.isDark ? p.warm : p.warmDeep, border: border(p.warmBorder) };
+    case 'warn': return p.isDark
+      ? { bg: 'rgba(255, 184, 77, 0.16)', text: '#FFC266', border: 'rgba(255, 184, 77, 0.34)' }
+      : { bg: colors.status.warningSoft, text: '#8F5110' };
+    case 'danger': return p.isDark
+      ? { bg: 'rgba(248, 113, 113, 0.16)', text: '#FF8A80', border: 'rgba(248, 113, 113, 0.34)' }
+      : { bg: colors.status.dangerSoft, text: colors.status.danger };
+    case 'plain': return { bg: 'transparent', text: p.muted };
+    default: return { bg: p.surfaceSubtle, text: p.muted, border: border(p.hairline) };
+  }
+}
 
 export function GhostButton({
   label,
@@ -984,9 +937,9 @@ export function GhostButton({
   accessibilityLabel,
   testID,
 }: GhostButtonProps): React.JSX.Element {
-  const { isDark } = useAppTheme();
-  const bgColor = isDark ? DARK_GHOST_TONE_BG[tone] : GHOST_TONE_BG[tone];
-  const textColor = isDark ? DARK_GHOST_TONE_TEXT[tone] : GHOST_TONE_TEXT[tone];
+  const { isDark, palette } = useAppTheme();
+  const { bg: bgColor, text, border } = toneColors(palette, tone);
+  const textColor = isDark && tone === 'neutral' ? palette.ink : text;
 
   return (
     <Pressable
@@ -1002,7 +955,7 @@ export function GhostButton({
         size === 'md' ? styles.btnGhostMd : styles.btnGhostSm,
         { backgroundColor: bgColor },
         isDark && tone !== 'plain'
-          ? { borderWidth: 1, borderColor: DARK_GHOST_TONE_BORDER[tone] }
+          ? { borderWidth: 1, borderColor: border }
           : null,
         pressed && !disabled && styles.btnGhostPressed,
         disabled && styles.btnDisabled,
@@ -1045,42 +998,6 @@ interface BadgeColorSet {
   readonly border?: string;
 }
 
-const BADGE_PALETTE: Record<BadgeTone, BadgeColorSet> = {
-  warm: { bg: dawnPalette.warmSoft, text: '#A64912' },
-  sage: { bg: dawnPalette.pineSoft, text: dawnPalette.pine },
-  neutral: { bg: dawnPalette.surfaceSubtle, text: dawnPalette.muted },
-  warn: { bg: colors.status.warningSoft, text: '#8F5110' },
-  danger: { bg: colors.status.dangerSoft, text: colors.status.danger },
-};
-
-const DARK_BADGE_PALETTE: Record<BadgeTone, BadgeColorSet> = {
-  warm: {
-    bg: obsidianPalette.warmSoft,
-    text: obsidianPalette.warm,
-    border: obsidianPalette.warmBorder,
-  },
-  sage: {
-    bg: obsidianPalette.pineSoft,
-    text: obsidianPalette.pine,
-    border: obsidianPalette.pineBorder,
-  },
-  neutral: {
-    bg: 'rgba(255, 255, 255, 0.08)',
-    text: obsidianPalette.muted,
-    border: obsidianPalette.hairline,
-  },
-  warn: {
-    bg: 'rgba(255, 184, 77, 0.16)',
-    text: '#FFC266',
-    border: 'rgba(255, 184, 77, 0.34)',
-  },
-  danger: {
-    bg: 'rgba(248, 113, 113, 0.16)',
-    text: '#FF8A80',
-    border: 'rgba(248, 113, 113, 0.34)',
-  },
-};
-
 export function Badge({
   label,
   tone = 'warm',
@@ -1088,8 +1005,8 @@ export function Badge({
   style,
   textStyle,
 }: BadgeProps): React.JSX.Element {
-  const { isDark } = useAppTheme();
-  const badgeColors = isDark ? DARK_BADGE_PALETTE[tone] : BADGE_PALETTE[tone];
+  const { palette } = useAppTheme();
+  const badgeColors = toneColors(palette, tone);
   return (
     <View
       style={[
@@ -1117,63 +1034,14 @@ interface MasteryVisualMeta {
   readonly border?: string;
 }
 
-const MASTERY_VISUAL_MAP: Record<MasteryLevel, MasteryVisualMeta> = {
-  new: {
-    label: '未学',
-    bg: dawnPalette.surfaceSubtle,
-    text: dawnPalette.muted,
-    dot: dawnPalette.subtle,
-  },
-  learning: {
-    label: '学习中',
-    bg: dawnPalette.warmSoft,
-    text: '#A64912',
-    dot: dawnPalette.warm,
-  },
-  review: {
-    label: '待复习',
-    bg: colors.status.warningSoft,
-    text: '#8F5110',
-    dot: colors.status.warning,
-  },
-  mastered: {
-    label: '已内化',
-    bg: dawnPalette.pineSoft,
-    text: dawnPalette.pine,
-    dot: colors.brand.accent,
-  },
-};
-
-const DARK_MASTERY_VISUAL_MAP: Record<MasteryLevel, MasteryVisualMeta> = {
-  new: {
-    label: '未学',
-    bg: 'rgba(255, 255, 255, 0.08)',
-    text: obsidianPalette.muted,
-    dot: obsidianPalette.subtle,
-    border: obsidianPalette.hairline,
-  },
-  learning: {
-    label: '学习中',
-    bg: obsidianPalette.warmSoft,
-    text: obsidianPalette.warm,
-    dot: obsidianPalette.warm,
-    border: obsidianPalette.warmBorder,
-  },
-  review: {
-    label: '待复习',
-    bg: 'rgba(255, 184, 77, 0.16)',
-    text: '#FFC266',
-    dot: '#FFC266',
-    border: 'rgba(255, 184, 77, 0.34)',
-  },
-  mastered: {
-    label: '已内化',
-    bg: obsidianPalette.pineSoft,
-    text: obsidianPalette.pine,
-    dot: obsidianPalette.pine,
-    border: obsidianPalette.pineBorder,
-  },
-};
+function masteryVisual(p: AppSurfacePalette, mastery: MasteryLevel): MasteryVisualMeta {
+  switch (mastery) {
+    case 'learning': return { ...toneColors(p, 'warm'), label: '学习中', dot: p.warm };
+    case 'review': return { ...toneColors(p, 'warn'), label: '待复习', dot: p.isDark ? '#FFC266' : colors.status.warning };
+    case 'mastered': return { ...toneColors(p, 'sage'), label: '已内化', dot: p.pine };
+    default: return { ...toneColors(p, 'neutral'), label: '未学', dot: p.subtle };
+  }
+}
 
 export interface MasteryBadgeProps {
   mastery: MasteryLevel;
@@ -1184,8 +1052,8 @@ export function MasteryBadge({
   mastery,
   style,
 }: MasteryBadgeProps): React.JSX.Element {
-  const { isDark } = useAppTheme();
-  const meta = isDark ? DARK_MASTERY_VISUAL_MAP[mastery] : MASTERY_VISUAL_MAP[mastery];
+  const { palette } = useAppTheme();
+  const meta = masteryVisual(palette, mastery);
   return (
     <View
       style={[
@@ -1388,7 +1256,7 @@ function SheetModalContent({
   const bottom = insets?.bottom ?? 0;
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const { isWide, height } = useResponsiveLayout();
-  const { isDark: globalDark } = useAppTheme();
+  const { isDark: globalDark, palette: globalPalette } = useAppTheme();
   const effectiveNightMode = nightMode ?? globalDark;
   const reduceMotion = useReduceMotion();
   const useFramedWebMobile =
@@ -1477,7 +1345,7 @@ function SheetModalContent({
     return () => animation.stop();
   }, [backdropOpacity, fadeOnly, isWeb, panelTranslateY, reduceMotion, startOffsetY, useNativeDriver, visible]);
 
-  const sheetPalette = effectiveNightMode ? obsidianPalette : dawnPalette;
+  const sheetPalette = getAppPalette(effectiveNightMode ? 'obsidian' : 'dawn', globalPalette.preset);
 
   const sheetContent = (
     <Animated.View
@@ -1522,7 +1390,9 @@ function SheetModalContent({
           !isWide && bottom > 0 && { paddingBottom: Math.max(short ? 10 : 20, bottom + 8) },
           Platform.OS === 'ios'
             ? { backgroundColor: 'transparent' }
-            : isWeb
+            : sheetPalette.preset !== 'classic'
+              ? { backgroundColor: tint(sheetPalette.surface, isWeb ? 0.92 : 0.97) }
+              : isWeb
               ? effectiveNightMode
                 ? { backgroundColor: 'rgba(18, 22, 30, 0.90)' }
                 : { backgroundColor: 'rgba(252, 250, 246, 0.92)' }
@@ -1530,9 +1400,7 @@ function SheetModalContent({
                 ? { backgroundColor: 'rgba(18, 22, 30, 0.96)' }
                 : { backgroundColor: 'rgba(252, 250, 246, 0.96)' },
           {
-            borderColor: effectiveNightMode
-              ? sheetPalette.hairlineStrong
-              : 'rgba(24, 52, 40, 0.11)',
+            borderColor: sheetPalette.hairlineStrong,
           },
           Platform.OS === 'web'
             ? ({

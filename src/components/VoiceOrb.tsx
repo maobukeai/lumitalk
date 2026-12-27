@@ -1,10 +1,12 @@
 import React from 'react';
 import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import Svg, { Line } from 'react-native-svg';
-import { DEFAULT_VOICE_ORB_STYLE, type VoiceOrbStyle } from '../domain/types';
+import { DEFAULT_VOICE_ORB_STYLE, type UiPreset, type VoiceOrbStyle } from '../domain/types';
 import { CheckIcon, MicOffIcon } from './Icons';
 import { useReduceMotion } from './ScreenShell';
+import { useAppTheme } from './useAppTheme';
 import OrbArtwork from './voiceOrb/OrbArtwork';
+import { StyleAccents } from './voiceOrb/StyleAccents';
 import { normalizeOrbLevel } from './voiceOrb/motion';
 
 export type VoiceOrbState =
@@ -43,6 +45,7 @@ export interface VoiceOrbMotionProfile {
 
 export interface VoiceOrbProps {
   orbStyle?: VoiceOrbStyle;
+  preset?: UiPreset;
   idleGlyph?: React.ReactNode;
   /**
    * 声环状态：
@@ -461,6 +464,7 @@ export const VOICE_ORB_PALETTES: Record<VoiceOrbVisualMode, OrbPalette> = {
 export function VoiceOrb({
   state,
   orbStyle = DEFAULT_VOICE_ORB_STYLE,
+  preset,
   idleGlyph,
   diameter = 152,
   level,
@@ -473,6 +477,7 @@ export function VoiceOrb({
   accessibilityLabel,
 }: VoiceOrbProps): React.JSX.Element {
   const mode = resolveVoiceOrbVisualMode(state, paused);
+  const { preset: activePreset } = useAppTheme();
   const reduced = useReduceMotion(reduceMotion ?? reducedMotion);
   const motion = resolveVoiceOrbMotionProfile(mode, reduced);
   const palette = VOICE_ORB_PALETTES[mode];
@@ -494,9 +499,13 @@ export function VoiceOrb({
         pointerEvents="none"
         style={[styles.stage, { width: Math.round(diameter * 1.41), height: Math.round(diameter * 1.34) }]}
       >
+        {mode === 'idle' && !customGlyph && diameter >= 84 && orbStyle !== 'sunny' && (
+          <StyleAccents preset={preset ?? activePreset} />
+        )}
         <View style={[styles.artwork, dim && styles.dim]}>
           <OrbArtwork
             orbStyle={orbStyle}
+            preset={preset ?? activePreset}
             mode={mode}
             diameter={diameter}
             audioLevel={normalizeOrbLevel(audioLevel ?? level)}

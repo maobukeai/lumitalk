@@ -14,6 +14,10 @@ function cancelled(): Error {
 export class SharedRequestPool<T> {
   private readonly pending = new Map<string, Flight<T>>();
 
+  has(key: string): boolean {
+    return this.pending.has(key);
+  }
+
   run(key: string, signal: AbortSignal | undefined, start: (signal: AbortSignal) => Promise<T>): Promise<T> {
     if (signal?.aborted) return Promise.reject(cancelled());
     let flight = this.pending.get(key);

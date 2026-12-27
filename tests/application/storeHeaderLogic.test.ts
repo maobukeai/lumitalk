@@ -3,7 +3,35 @@ import {
   buildCompactResumeDisplay,
   formatCompactStoreSourceLabel,
   isCoralChannelAccent,
+  storeHeaderLayout,
 } from '../../src/components/store/storeHeaderLogic';
+
+describe('书城单行顶栏', () => {
+  it('漫画和影视的下载按钮不会挤掉频道文字或选源入口', () => {
+    for (let width = 320; width <= 860; width++) {
+      const padding = width < 600 ? 16 : 24;
+      const h = storeHeaderLayout(width, padding, width >= 840, true);
+      const room = width - 2 * (padding + h.margin);
+      const island = 7 + 2 * h.islandPadding + (h.downloadTool ? 4 : 3) * h.toolWidth + h.sourceMaxWidth;
+      expect(h.slot * 4 + h.gap + island).toBeLessThanOrEqual(room);
+      if (h.downloadTool) expect(h.sourceMaxWidth - 2 * h.sourcePadding - 12).toBeGreaterThanOrEqual(36);
+      if (width >= 390) expect(h.downloadTool).toBe(true);
+    }
+  });
+
+  it('同一行容纳四个频道、完整的选源入口与三个图标', () => {
+    for (let width = 320; width <= 860; width += 1) {
+      const padding = width < 600 ? 16 : 24;
+      const h = storeHeaderLayout(width, padding, width >= 840);
+      const room = width - 2 * (padding + h.margin);
+      const island = 2 + 5 + 2 * h.islandPadding + 3 * h.toolWidth + h.sourceMaxWidth;
+      expect(h.slot * 4 + h.gap + island).toBeLessThanOrEqual(room);
+      expect(2 * h.activeSize).toBeLessThan(h.slot);
+      expect(h.sourceMaxWidth - 2 * h.sourcePadding - 12).toBeGreaterThanOrEqual(36);
+      expect(h.toolWidth).toBeGreaterThanOrEqual(28);
+    }
+  });
+});
 
 describe('书城四频道 AC-2 极简灵动岛与续看微丸逻辑（storeHeaderLogic）', () => {
   it('formatCompactStoreSourceLabel 精简常见源名且不丢失辨识度', () => {

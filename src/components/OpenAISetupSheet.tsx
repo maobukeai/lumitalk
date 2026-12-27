@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Keyboard,
@@ -25,7 +25,7 @@ import {
 } from '../domain/types';
 import { checkOpenAIRealtimeConnection } from '../infrastructure/voice/openaiRealtimeTransport';
 import { useAppStore } from '../state/useAppStore';
-import { getAppPalette, resolveTouchHitSlop } from '../theme/tokens';
+import { getAppPalette, resolveTouchHitSlop, type AppSurfacePalette } from '../theme/tokens';
 import { LockIcon, MicIcon } from './Icons';
 import { SheetModal } from './ScreenShell';
 import { useAppTheme } from './useAppTheme';
@@ -42,9 +42,10 @@ type Props = {
 };
 
 export function OpenAIServiceNotice({ night }: { night?: boolean }) {
-  const { isDark: globalDark } = useAppTheme();
+  const { isDark: globalDark, palette: globalPalette } = useAppTheme();
   const effectiveDark = night ?? globalDark;
-  const s = effectiveDark ? nightStyles : dayStyles;
+  const palette = getAppPalette(effectiveDark ? 'obsidian' : 'dawn', globalPalette.preset);
+  const s = useMemo(() => makeStyles(palette), [palette]);
   const [failed, setFailed] = useState(false);
   const url = 'https://openai.com/policies/terms-of-use/';
   return (
@@ -79,10 +80,10 @@ export function OpenAISetupSheet({
   onSaved,
   night,
 }: Props) {
-  const { isDark: globalDark } = useAppTheme();
+  const { isDark: globalDark, palette: globalPalette } = useAppTheme();
   const effectiveDark = night ?? globalDark;
-  const palette = getAppPalette(effectiveDark ? 'obsidian' : 'dawn');
-  const s = effectiveDark ? nightStyles : dayStyles;
+  const palette = getAppPalette(effectiveDark ? 'obsidian' : 'dawn', globalPalette.preset);
+  const s = useMemo(() => makeStyles(palette), [palette]);
   const [key, setKey] = useState('');
   const [withText, setWithText] = useState(false);
   const [error, setError] = useState('');
@@ -327,7 +328,7 @@ export function OpenAISetupSheet({
             onValueChange={setWithText}
             trackColor={{
               false: effectiveDark ? 'rgba(255, 255, 255, 0.16)' : '#D8DFD8',
-              true: effectiveDark ? '#18755A' : '#147C63',
+              true: palette.primarySolid,
             }}
             accessibilityLabel="同时用于文字问答和复盘"
           />
@@ -381,8 +382,8 @@ export function OpenAISetupSheet({
   );
 }
 
-const makeStyles = (night: boolean) => {
-  const p = getAppPalette(night ? 'obsidian' : 'dawn');
+const makeStyles = (p: AppSurfacePalette) => {
+  const night = p.isDark;
   return StyleSheet.create({
     body: { gap: 16, paddingBottom: 4 },
     terms: { gap: 4, alignItems: 'flex-start' },
@@ -408,7 +409,7 @@ const makeStyles = (night: boolean) => {
       borderRadius: 22,
       width: 44,
       height: 44,
-      backgroundColor: night ? '#18755A' : p.pine,
+      backgroundColor: p.primarySolid,
       borderWidth: night ? 1 : 0,
       borderColor: p.pineBorder,
       alignItems: 'center',
@@ -469,7 +470,7 @@ const makeStyles = (night: boolean) => {
       justifyContent: 'center',
       flexDirection: 'row',
       gap: 8,
-      backgroundColor: night ? '#18755A' : p.pine,
+      backgroundColor: p.primarySolid,
       borderWidth: night ? 1 : 0,
       borderColor: p.pineBorder,
       borderRadius: 26,
@@ -484,5 +485,3 @@ const makeStyles = (night: boolean) => {
   });
 };
 
-const dayStyles = makeStyles(false);
-const nightStyles = makeStyles(true);

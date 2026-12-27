@@ -55,6 +55,7 @@ const practices = (credentialDescription: string) => [
   ['文字与复盘', '你主动使用在线提炼、问答、建议或复盘时，相关文字会发给配置的文字服务。使用前请检查服务商、选中的内容和额度。请避免输入密码、联系方式或他人隐私。'],
   ['图书、漫画、影视与朗读', '连接在线书源、漫源、影视点播或 IPTV 直播源时，相应第三方服务器会收到目录、页图、媒体流和必要的访问凭证请求；18+ 来源默认隐藏，需主动开启筛选。导入本地电子书与 CBZ 漫画默认仅在本机解析与缓存。自选封面生成本机缩略图并随备份导出。选择在线朗读时，获准使用的朗读文字会发给所选语音服务；仅本机材料需安装离线音色。'],
   ['跟读与发音反馈', '跟读录音可在本机回听。选择 OpenAI 后，主动点「分析这次跟读」会将参考短句和本次最长 15 秒的录音经你配置的语音服务发送给 OpenAI。'],
+  ['离线下载', '选中的漫画页图和影视文件会从来源下载到本机，不随学习备份导出。网页正式版会另存离线界面。可在「书架 → 离线下载 → 管理」中移除文件，保留阅读和观看进度。'],
   ['批注与记录', '语音检索是否使用个人批注，可在语音设置中选择。手账、阅读进度、漫画与影视观看历史、通话记录和录音存在本机。在「声音与朗读」中关闭「保存通话原声」，之后的通话只保留文字。自行导出的文件可能包含私密内容。'],
   ['连接凭证', credentialDescription],
   ['保存与删除', '学习数据留在本机，直到你清除、覆盖或移除应用数据。未加密的导出文件由你保管。清除本机记录不会删除已导出文件、服务商记录、密钥和书源连接。'],
@@ -81,7 +82,7 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
     ensureDataVaultWebMotionCss();
   }, []);
 
-  const pineColor = isDark ? palette.pine : '#195E47';
+  const pineColor = palette.pine;
   const pineSoft = isDark ? 'rgba(71, 209, 158, 0.15)' : 'rgba(25, 94, 71, 0.095)';
   const warmColor = isDark ? '#FBBF24' : '#C26728';
   const warmSoft = isDark ? 'rgba(251, 191, 36, 0.14)' : 'rgba(194, 103, 40, 0.10)';
@@ -312,7 +313,7 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
             onValueChange={(next) => void setAutoCheckUpdates(next)}
             trackColor={{
               false: isDark ? '#2E3645' : '#D2DBD6',
-              true: isDark ? '#277C5D' : '#195E47',
+              true: palette.primarySolid,
             }}
             thumbColor="#FFFFFF"
           />
@@ -544,7 +545,7 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
       <SheetModal visible={panel === 'erase'} title="清除本机学习记录？" onClose={close}>
         <View style={s.section}>
           <Text style={[s.body, { color: palette.muted }]}>
-            将删除导入的书、自选封面、阅读进度、笔记、收藏、兴趣、对话与录音、练习记录、人物档案、打卡和手账。此操作无法撤销。
+            将删除导入的书、离线漫画与影视、自选封面、阅读进度、笔记、收藏、兴趣、对话与录音、练习记录、人物档案、打卡和手账。此操作无法撤销。
           </Text>
           <Text style={[s.body, { color: palette.muted }]}>
             保留个人设置、AI 密钥、书源连接和目录。原始文档、已导出的备份和其他设备不受影响。

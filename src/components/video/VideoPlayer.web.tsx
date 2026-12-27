@@ -1,13 +1,16 @@
 import type HlsType from 'hls.js';
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { colors, radius, resolveTouchHitSlop, spacing, typography } from '../../theme/tokens';
 import { classifyVideoDimensions, HD_QUALITY_ERROR, selectBestHlsLevel, selectHdHlsLevels } from '../../infrastructure/video/videoResolution';
 import type { VideoFrameResolution, VideoPlayerProps } from './videoPlayerTypes';
 import { VideoLoadingOverlay } from './VideoLoadingOverlay';
-import { hasPlaybackHeadroom } from './playbackStandby';
+import { hasWebPlaybackHeadroom, isFastOpeningSegment } from './playbackStandby';
+import { isLocalDramaFile, takeLocalDramaVideo } from './localVideoStandby';
 import {
   buildHlsTuningConfig,
+  DRAMA_PREVIEW_MS,
+  dramaStartBufferSeconds,
   buildLocalStreamProxyUrl,
   canProxyStreamOnLocalWeb,
   canUseHlsMediaSource,
@@ -42,7 +45,7 @@ type VideoElement = HTMLVideoElement & {
   webkitSetPresentationMode?: (mode: 'inline' | 'picture-in-picture') => void;
 };
 
-const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 3] as const;
 const PROGRESS_THROTTLE_MS = 3000;
 const SNAPSHOT_THROTTLE_MS = 1000;
 const OUTRO_MIN_DURATION_SEC = 90;
@@ -94,6 +97,40 @@ export function VideoPlayer(props: VideoPlayerProps) {
   return <WebPlaybackSession key={`${props.type}:${props.mediaUrl}:${props.enforceHd === true}`} {...props} />;
 }
 
+/** 在 layout 阶段把已准备的本地节点交给原播放逻辑。没有命中时按正常流程加载。 */
+function LocalDramaSurface({ url, videoRef, title, style, poster }: {
+  url: string;
+  videoRef: { current: VideoElement | null };
+  title: string;
+  style: CSSProperties;
+  poster?: string | null;
+}) {
+  const container = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const host = container.current;
+    if (!host) return;
+    const video = takeLocalDramaVideo(url) ?? document.createElement('video');
+    video.tabIndex = 0;
+    video.playsInline = true;
+    video.preload = 'auto';
+    videoRef.current = video;
+    host.appendChild(video);
+    return () => {
+      videoRef.current = null;
+      video.remove();
+    };
+  }, [url, videoRef]);
+  useLayoutEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.setAttribute('aria-label', title);
+    if (poster) video.poster = poster;
+    else video.removeAttribute('poster');
+    Object.assign(video.style, style);
+  }, [title, style, poster, videoRef]);
+  return <div ref={container} style={{ display: 'contents' }} />;
+}
+
 function WebPlaybackSession({
   mediaUrl,
   enforceHd = false,
@@ -113,6 +150,8 @@ function WebPlaybackSession({
   integratedControls = false,
   hasPrevEpisode = false,
   hasNextEpisode = false,
+  shortDrama = false,
+  deferFeedback = false,
   nextEpisodeUrl = null,
   onPrevEpisode,
   onNextEpisode,
@@ -125,7 +164,8 @@ function WebPlaybackSession({
   hasAlternateLines = false,
 }: VideoPlayerProps) {
   const isHls = isHlsStream(mediaUrl, type);
-  const canProxy = canProxyStreamOnLocalWeb(mediaUrl);
+  const localBlob = mediaUrl.startsWith('blob:');
+  const canProxy = !localBlob && canProxyStreamOnLocalWeb(mediaUrl);
   const videoRef = useRef<VideoElement | null>(null);
   const stageRef = useRef<HTMLElement | null>(null);
 
@@ -320,12 +360,13 @@ function WebPlaybackSession({
   const activeUrl = useProxy && canProxy ? buildLocalStreamProxyUrl(mediaUrl, isHls) : mediaUrl;
   const useAnonymousCors = useProxy || usingHlsJs;
   const ready = status === 'ready';
-  const showAmbientPoster = shouldShowAmbientPoster({ posterUrl, ready, resolution });
+  const showAmbientPoster = !deferFeedback && !(shortDrama && ready && localAspectMode === 'cover') &&
+    shouldShowAmbientPoster({ posterUrl, ready, resolution });
 
   useEffect(() => {
     hasPrefetchedNextRef.current = false;
-    preconnectStreamOrigin(mediaUrl);
-  }, [mediaUrl]);
+    if (!localBlob) preconnectStreamOrigin(mediaUrl);
+  }, [mediaUrl, localBlob]);
 
   const videoStyle = useMemo<CSSProperties>(
     () => ({
@@ -347,7 +388,9 @@ function WebPlaybackSession({
 
     let cancelled = false;
     let hlsInstance: HlsType | null = null;
+    let expandBuffer: ReturnType<typeof setTimeout> | undefined;
     let hasSpareBuffer = false;
+    let openingSegmentReady = false;
     let refreshController: AbortController | undefined;
     let networkRecoveries = 0;
     let mediaRecoveries = 0;
@@ -555,6 +598,7 @@ function WebPlaybackSession({
       setHasFirstFrame(true);
       clearBufferingIndicator();
       setPlaying(!video.paused);
+      if (shortDrama) checkBuffer();
     };
 
     // 只计算播放点所在的连续区间。拖动之后，其他位置的缓存不能用于当前播放。
@@ -562,15 +606,7 @@ function WebPlaybackSession({
       if (cancelled || isLive || (isHls && !hlsInstance)) return;
       let canWarm = false;
       if (firstFrameSeen && !failed && !video.seeking && !document.hidden && !shouldLimitVideoPrefetch()) {
-        const ranges = video.buffered;
-        const position = video.currentTime;
-        for (let i = 0; i < ranges.length; i++) {
-          if (ranges.start(i) > position) break;
-          const end = ranges.end(i);
-          if (end < position) continue;
-          canWarm = hasPlaybackHeadroom(position, end, video.duration, video.playbackRate, hasSpareBuffer);
-          break;
-        }
+        canWarm = hasWebPlaybackHeadroom(video, hasSpareBuffer, shortDrama, openingSegmentReady);
       }
       if (hasSpareBuffer === canWarm) return;
       hasSpareBuffer = canWarm;
@@ -736,6 +772,12 @@ function WebPlaybackSession({
     const setupPlayback = async () => {
       if (!isHls) {
         setUsingHlsJs(false);
+        if (shortDrama && isLocalDramaFile(activeUrl) && !video.error && video.getAttribute('src') === activeUrl) {
+          // 预载事件可能早于订阅，按就绪阶段补齐，不能重新 load 抹去已解码的第一帧。
+          if (video.readyState >= video.HAVE_METADATA) handleLoadedMetadata();
+          if (video.readyState >= video.HAVE_CURRENT_DATA) handleLoadedData();
+          return;
+        }
         video.src = activeUrl;
         video.load();
         return;
@@ -775,7 +817,8 @@ function WebPlaybackSession({
           ...(seekOnStart ? { autoStartLoad: false } : {}),
         });
         // 先让 hls.js 选出支持渐进加载的 FetchLoader。构造时传自定义 loader 会禁用 progressive。
-        if (!isLive) hls.config.loader = createPrefetchAwareHlsLoader(hls.config.loader, {
+        if (!isLive && !localBlob) hls.config.loader = createPrefetchAwareHlsLoader(hls.config.loader, {
+          onMediaCacheHit: () => { if (!firstFrameSeen) openingSegmentReady = true; },
           onMediaLoadProgress: ({ elapsedMs, loadedBytes, totalBytes }) => {
             if (cancelled || failed || firstFrameSeen || useProxy || !canProxy || hasTriedSlowProxyRef.current) return;
             firstFragLoadedBytes = Math.max(firstFragLoadedBytes, loadedBytes);
@@ -785,6 +828,18 @@ function WebPlaybackSession({
           },
         });
         hlsInstance = hls;
+        if (shortDrama && !isLive && !shouldLimitVideoPrefetch()) {
+          const { maxBufferLength, maxMaxBufferLength } = hls.config;
+          const preview = dramaStartBufferSeconds(rateRef.current);
+          hls.config.maxBufferLength = preview;
+          hls.config.maxMaxBufferLength = preview;
+          expandBuffer = setTimeout(() => {
+            if (cancelled || hlsInstance !== hls) return;
+            hls.config.maxBufferLength = maxBufferLength;
+            // 发生过内存不足时，保留 hls.js 自行调低的限制。
+            if (hls.config.maxMaxBufferLength === preview) hls.config.maxMaxBufferLength = maxMaxBufferLength;
+          }, DRAMA_PREVIEW_MS);
+        }
 
         hls.on(Hls.Events.FRAG_LOADING, () => {
           if (cancelled || failed || firstFrameSeen || useProxy || !canProxy || hasTriedSlowProxyRef.current) {
@@ -800,6 +855,16 @@ function WebPlaybackSession({
           }, SLOW_DIRECT_STALL_MS);
         });
 
+        // MSE 追加完成不一定触发 video.progress。快速切集时不能等下一个 timeupdate。
+        if (shortDrama) hls.on(Hls.Events.FRAG_BUFFERED, (_, { frag, part, stats, id }) => {
+          if (!openingSegmentReady && !seekOnStart && id === 'main' && !part && typeof frag.sn === 'number' &&
+              frag.start <= 0.125 && !stats.retry && !stats.aborted && stats.loaded > 0) {
+            openingSegmentReady = isFastOpeningSegment(
+              frag.duration, video.playbackRate, stats.loading.end - stats.loading.start,
+            );
+          }
+          checkBuffer();
+        });
         hls.on(Hls.Events.FRAG_LOADED, () => {
           clearSlowDirectStallTimer();
         });
@@ -935,6 +1000,7 @@ function WebPlaybackSession({
       video.removeEventListener('loadedmetadata', handleLoadedMetadata);
       video.removeEventListener('loadeddata', handleLoadedData);
       video.removeEventListener('canplay', handleCanPlay);
+      clearTimeout(expandBuffer);
       video.removeEventListener('resize', handleResize);
       video.removeEventListener('timeupdate', handleTimeUpdate);
       video.removeEventListener('progress', checkBuffer);
@@ -975,7 +1041,7 @@ function WebPlaybackSession({
         // ignore cleanup error
       }
     };
-  }, [activeUrl, isHls, isLive, attempt, useProxy, canProxy, emitProgress, enforceHd, preferNative]);
+  }, [activeUrl, isHls, isLive, attempt, useProxy, canProxy, emitProgress, enforceHd, preferNative, shortDrama]);
 
   const enterFullscreen = useCallback(async () => {
     const stage = stageRef.current;
@@ -1053,7 +1119,10 @@ function WebPlaybackSession({
 
   useEffect(() => {
     onDisplayControlsChange?.({
+      mediaUrl,
       ready,
+      buffering: hasFirstFrame && buffering,
+      canResolve: shortDrama && hasFirstFrame && !buffering && (!isHls || usingHlsJs),
       canPrefetch: hasFirstFrame && hasHeadroom && !buffering && (!isHls || usingHlsJs),
       playing: ready && playing,
       muted: muted || volume === 0,
@@ -1071,7 +1140,7 @@ function WebPlaybackSession({
       viaProxy: useProxy,
     });
   }, [
-    ready, hasFirstFrame, hasHeadroom, buffering, usingHlsJs, playing, muted, volume, togglePlayback, seekTo, toggleMute, setVolume, outroCountdownActive,
+    mediaUrl, shortDrama, ready, hasFirstFrame, hasHeadroom, buffering, usingHlsJs, playing, muted, volume, togglePlayback, seekTo, toggleMute, setVolume, outroCountdownActive,
     isHls, resolution, useProxy, availableDisplayModes, pipActive, enterFullscreen, handleTogglePip, onDisplayControlsChange,
   ]);
 
@@ -1196,17 +1265,21 @@ function WebPlaybackSession({
             />
           </>
         ) : null}
-        <video
-          ref={videoRef}
-          controls={!integratedControls}
-          tabIndex={0}
-          playsInline
-          preload={autoPlay ? 'auto' : 'metadata'}
-          poster={posterUrl || undefined}
-          crossOrigin={useAnonymousCors ? 'anonymous' : undefined}
-          aria-label={title}
-          style={videoStyle}
-        />
+        {shortDrama && integratedControls && autoPlay && !isHls && isLocalDramaFile(mediaUrl) ? (
+          <LocalDramaSurface url={mediaUrl} videoRef={videoRef} title={title} style={videoStyle} poster={shortDrama && (deferFeedback || hasFirstFrame) ? undefined : posterUrl} />
+        ) : (
+          <video
+            ref={videoRef}
+            controls={!integratedControls}
+            tabIndex={0}
+            playsInline
+            preload={autoPlay ? 'auto' : 'metadata'}
+            poster={shortDrama && (deferFeedback || hasFirstFrame) ? undefined : posterUrl || undefined}
+            crossOrigin={useAnonymousCors ? 'anonymous' : undefined}
+            aria-label={title}
+            style={videoStyle}
+          />
+        )}
 
         {introToastText ? (
           <View pointerEvents="none" style={styles.introToast}>
@@ -1242,7 +1315,7 @@ function WebPlaybackSession({
           </View>
         ) : null}
 
-        <VideoLoadingOverlay
+        {!deferFeedback && <VideoLoadingOverlay
           {...resolveVideoLoadingPresentation({
             isError: status === 'error',
             isLoading: status === 'loading',
@@ -1252,7 +1325,7 @@ function WebPlaybackSession({
             useProxy,
             isLive,
           })}
-        />
+        />}
 
         {status === 'error' && (
           <View style={[StyleSheet.absoluteFill, styles.errorOverlay]}>

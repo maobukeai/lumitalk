@@ -6,6 +6,39 @@ import type { StoreHistoryKind, StoreMediaHistoryItem } from '../../application/
 
 export type StoreHeaderChannel = StoreHistoryKind;
 
+/** 先为四个频道、基础工具和完整的选源标签留位，宽度充足时再放下载快捷入口。 */
+export function storeHeaderLayout(width: number, horizontalPadding: number, wide: boolean, downloads = false) {
+  const tiny = width < 352;
+  const compact = width <= 375;
+  const narrow = width < 440;
+  const inset = tiny ? Math.max(2, Math.min(10, (width - 300) / 2)) : horizontalPadding;
+  const gap = tiny ? 6 : 8;
+  const slot = wide ? 54 : !narrow ? 44 : !compact ? 39 : !tiny ? 37 : width < 320 ? 32 : 35;
+  const toolWidth = width < 320 ? 24 : 28;
+  const islandPadding = wide ? 5 : 4;
+  const sourcePadding = tiny ? 2 : compact ? 5 : wide ? 9 : 7;
+  const room = width - 2 * inset - slot * 4 - gap - (2 + 5 + 2 * islandPadding + 3 * toolWidth);
+  const downloadTool = downloads && room - toolWidth >= 2 * sourcePadding + 12 + 3 * 12;
+  const sourceMaxWidth = Math.min(
+    wide ? 136 : compact ? 74 : 88,
+    Math.max(0, room - (downloadTool ? toolWidth : 0)),
+  );
+  return {
+    downloadTool,
+    margin: inset - horizontalPadding,
+    gap,
+    slot,
+    toolWidth,
+    islandPadding,
+    sourceMaxWidth,
+    sourcePadding,
+    maxLength: Math.max(3, Math.floor((sourceMaxWidth - 2 * sourcePadding - 12) / 12)),
+    activeSize: wide ? 19 : width < 320 ? 14.5 : tiny ? 15.5 : narrow ? 16.5 : 17.5,
+    sourceFontScale: tiny ? 1.05 : 1.12,
+    inactiveSize: wide ? 14.5 : narrow ? 13 : 13.5,
+  };
+}
+
 const EMPTY_SOURCE_FALLBACK: Record<StoreHeaderChannel, string> = {
   book: '选书源',
   comic: '选漫源',
@@ -33,7 +66,7 @@ export function formatCompactStoreSourceLabel(params: {
   readonly isAllSources?: boolean;
   readonly maxLength?: number;
 }): string {
-  if (params.isAllSources) return '全站书源';
+  if (params.isAllSources) return (params.maxLength ?? 4) < 4 ? '全站' : '全站书源';
   const raw = (params.sourceName ?? '').trim();
   if (!raw) return EMPTY_SOURCE_FALLBACK[params.channel];
 

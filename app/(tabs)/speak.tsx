@@ -38,6 +38,7 @@ import {
   type GestureResponderEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  type ViewStyle,
 } from 'react-native';
 import {
   useFocusEffect,
@@ -57,6 +58,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSoftKeyboardVisible } from '../../src/components/useSoftKeyboardVisible';
 import { callHomeLayout } from '../../src/theme/viewport';
 import { SectionConsentSheetContent } from '../../src/components/SectionConsentSheetContent';
+import { hexToRgbaSafe } from '../../src/components/livingVoiceWaveLogic';
 import { QuietTextStudioView } from '../../src/components/QuietTextStudioView';
 import { GroundingScopeSheetContent } from '../../src/components/GroundingScopeSheetContent';
 import { BookPickerSheet } from '../../src/components/BookPickerSheet';
@@ -71,6 +73,7 @@ import {
   MOBILE_TAB_BAR_HEIGHT,
   GhostButton,
   LinkBookIcon,
+  LivingVoiceWaveIcon,
   LockIcon,
   MicIcon,
   MicOffIcon,
@@ -128,7 +131,9 @@ import {
   type TurnGroundingCitation,
   type VoiceBookScope,
 } from '../../src/state/useAppStore';
-import { colors, dawnPalette, radius, resolveTouchHitSlop, typography, type AppSurfacePalette } from '../../src/theme/tokens';
+import { dawnPalette, pageGlow, radius, resolveTouchHitSlop, typography, type AppSurfacePalette } from '../../src/theme/tokens';
+import { brandArtwork } from '../../src/theme/brandArtwork';
+import { presets } from '../../src/theme/presets';
 import { useAppTheme } from '../../src/components/useAppTheme';
 import { SwitchControl } from '../../src/components/SwitchIndicator';
 
@@ -175,7 +180,6 @@ function hexToRgba(hex: string, alpha: number): string {
 }
 
 const PINE_GREEN = dawnPalette.pine;
-const WARM_ORANGE = dawnPalette.warm;
 
 interface SourceQuoteTarget {
   cardId: string;
@@ -398,7 +402,7 @@ function AudioReplayWaveBars({
   const activeColor = tone === 'warm' ? palette.warm : palette.pine;
   const idleColor = tone === 'warm'
     ? (isDark ? 'rgba(255, 138, 76, 0.34)' : '#E5BE9E')
-    : (isDark ? 'rgba(76, 224, 168, 0.32)' : '#B7CFBE');
+    : (palette.pineBorder);
   return (
     <View style={helperStyles.replayWaveRow} pointerEvents="none">
       {REPLAY_WAVE_HEIGHTS.map((height, idx) => (
@@ -811,7 +815,7 @@ const silkGlassWeb =
 function CurrentCaption({ initial, speaker }: { initial: boolean; speaker: string }) {
   const draft = useLiveCaption();
   const { palette, isDark } = useAppTheme();
-  const primarySolid = isDark ? '#18755A' : palette.pine;
+  const primarySolid = palette.primarySolid;
   if (!draft) {
     return initial ? (
       <View
@@ -937,7 +941,7 @@ export default function SpeakScreen(): React.JSX.Element {
     !isWide && !keyboardVisible
       ? MOBILE_TAB_BAR_HEIGHT + Math.max(insets.bottom, 12) + 8
       : 0;
-  const { isDark: isObsidianTheme, palette: activePalette } = useAppTheme();
+  const { isDark: isObsidianTheme, palette: activePalette, icon: brandIcon } = useAppTheme();
   const styles = useMemo(
     () => createSpeakStyles(activePalette, isObsidianTheme),
     [activePalette, isObsidianTheme]
@@ -3801,7 +3805,7 @@ export default function SpeakScreen(): React.JSX.Element {
         >
           <DawnMiniBookCover
             coverUri={activeBook?.coverUri}
-            coverColor={activeBook?.coverColor ?? '#195E47'}
+            coverColor={activeBook?.coverColor || activePalette.primarySolid}
             title={activeBook?.title ?? '晴语'}
             localOnly={hasLocalOnlyTarget}
             compact={compactBook}
@@ -3940,7 +3944,7 @@ export default function SpeakScreen(): React.JSX.Element {
 
   const privacyStatusBannerBlock = showLocalOnlyVoiceNotice ? (
     <View style={styles.privacyBanner} accessibilityRole="text">
-      <ShieldIcon size={13} color={PINE_GREEN} />
+      <ShieldIcon size={13} color={activePalette.pine} />
       <Text style={styles.privacyBannerText} numberOfLines={1}>
         {hasLocalOnlyTarget
           ? '已开启离线保护，内容不上传'
@@ -3969,7 +3973,7 @@ export default function SpeakScreen(): React.JSX.Element {
     </View>
   ) : showActiveOnlineChannelTag ? (
       <View style={styles.onlineChannelBanner} accessibilityRole="text">
-        <SoundWaveIcon size={12} color={WARM_ORANGE} />
+        <SoundWaveIcon size={12} color={activePalette.warm} />
         <Text style={styles.onlineChannelBannerText} numberOfLines={2}>
           当前活跃通道：{effectiveVoiceChannel.transportLabel}（
           {effectiveVoiceChannel.endpointName}）
@@ -4329,7 +4333,7 @@ export default function SpeakScreen(): React.JSX.Element {
           </Text>
           <AnimatedChevron
             expanded={isExpanded}
-            color={PINE_GREEN}
+            color={activePalette.pine}
             reduceMotion={reduceMotion}
           />
         </Pressable>
@@ -4948,9 +4952,9 @@ export default function SpeakScreen(): React.JSX.Element {
           ]}
         >
           {voiceCapturePaused ? (
-            <MicIcon size={17} color={PINE_GREEN} />
+            <MicIcon size={17} color={activePalette.pine} />
           ) : (
-            <MicOffIcon size={17} color={WARM_ORANGE} />
+            <MicOffIcon size={17} color={activePalette.warm} />
           )}
           <Text style={styles.sideControlLabel} numberOfLines={1}>
             {voiceCapturePaused ? '继续' : '暂停'}
@@ -4978,7 +4982,7 @@ export default function SpeakScreen(): React.JSX.Element {
         >
           <ChatIcon
             size={17}
-            color={showKeyboardInput ? WARM_ORANGE : colors.text.secondary}
+            color={showKeyboardInput ? activePalette.warm : activePalette.muted}
           />
           <Text style={styles.sideControlLabel} numberOfLines={1}>
             {showKeyboardInput ? '收起' : '键盘'}
@@ -5333,7 +5337,7 @@ export default function SpeakScreen(): React.JSX.Element {
               {canUpgradeToOnlineReview ? (
                 <PaperCard variant="subtle" style={styles.onlineUpgradeCard}>
                   <View style={styles.onlineUpgradeRow}>
-                    <ShieldIcon size={15} color={PINE_GREEN} />
+                    <ShieldIcon size={15} color={activePalette.pine} />
                     <Text style={styles.onlineUpgradeText}>
                       以下为本机统计。查看脱敏预览后，可用已配置的文字模型获取反馈。
                     </Text>
@@ -5822,7 +5826,9 @@ export default function SpeakScreen(): React.JSX.Element {
   const fixedCallViewport = channel === 'voice' && isActiveDialogueView && !isReviewedState;
   const isIdleVoiceHome =
     channel === 'voice' && !isActiveDialogueView && !isReviewedState;
-  const bookAuraColor = activeBook?.coverColor?.trim() || PINE_GREEN;
+  const classic = activePalette.preset === 'classic';
+  const bookAuraColor = classic ? activeBook?.coverColor?.trim() || PINE_GREEN
+    : isObsidianTheme ? activePalette.pine : presets[activePalette.preset].light;
 
   const allPickerBooksCount = userBooks.length + builtinBooksRanked.length;
 
@@ -5853,7 +5859,7 @@ export default function SpeakScreen(): React.JSX.Element {
             style={[
               StyleSheet.absoluteFill,
               {
-                backgroundImage: isObsidianTheme
+                backgroundImage: !classic ? pageGlow(activePalette) : isObsidianTheme
                   ? 'radial-gradient(ellipse 82% 44% at 50% 42%, rgba(255,138,76,0.14) 0%, transparent 64%), radial-gradient(ellipse 88% 48% at 15% 6%, rgba(76,224,168,0.14) 0%, transparent 66%)'
                   : `radial-gradient(ellipse 88% 44% at 50% 48%, rgba(255,180,130,0.13) 0%, transparent 68%), radial-gradient(ellipse 92% 48% at 10% 4%, ${hexToRgba(bookAuraColor, 0.11)} 0%, transparent 66%)`,
               } as Record<string, unknown>,
@@ -5870,14 +5876,14 @@ export default function SpeakScreen(): React.JSX.Element {
           >
             <Defs>
               <RadialGradient id="dawnAuraCenter" cx="50%" cy="48%" r="54%">
-                <Stop offset="0%" stopColor="#FFB482" stopOpacity={0.14} />
-                <Stop offset="65%" stopColor="#FFD7B5" stopOpacity={0.04} />
-                <Stop offset="100%" stopColor="#FAF8F4" stopOpacity={0} />
+                <Stop offset="0%" stopColor={classic ? '#FFB482' : activePalette.warm} stopOpacity={classic ? 0.14 : 0.11} />
+                <Stop offset="65%" stopColor={classic ? '#FFD7B5' : activePalette.warm} stopOpacity={0.04} />
+                <Stop offset="100%" stopColor={activePalette.canvas} stopOpacity={0} />
               </RadialGradient>
               <RadialGradient id="dawnAuraBook" cx="10%" cy="4%" r="48%">
                 <Stop offset="0%" stopColor={bookAuraColor} stopOpacity={0.11} />
                 <Stop offset="70%" stopColor={bookAuraColor} stopOpacity={0.02} />
-                <Stop offset="100%" stopColor="#FAF8F4" stopOpacity={0} />
+                <Stop offset="100%" stopColor={activePalette.canvas} stopOpacity={0} />
               </RadialGradient>
             </Defs>
             <Circle cx="50" cy="48" r="54" fill="url(#dawnAuraCenter)" />
@@ -5946,8 +5952,14 @@ export default function SpeakScreen(): React.JSX.Element {
             ]}
           >
             <View style={[styles.topLeft, isCompact && styles.topLeftCompact]}>
-              {!isWide && <Image source={require('../../assets/brand/signature.png')}
-                accessible={false} style={{ width: isCompact ? 28 : 32, height: isCompact ? 28 : 32 }} />}
+              {!isWide && (
+                <Pressable testID="home-appearance" accessibilityRole="button" accessibilityLabel="风格与图标"
+                  hitSlop={6} onPress={() => router.push('/appearance' as Href)}
+                  style={({ pressed }) => pressed && { opacity: 0.75 }}>
+                  <Image source={brandArtwork[brandIcon].mark} fadeDuration={0}
+                    accessible={false} style={{ width: isCompact ? 28 : 32, height: isCompact ? 28 : 32 }} />
+                </Pressable>
+              )}
               <Text
                 {...DAWN_SERIF_WEB_ATTR}
                 maxFontSizeMultiplier={1.15}
@@ -6033,23 +6045,59 @@ export default function SpeakScreen(): React.JSX.Element {
 
             <View style={[styles.topRight, isCompact && styles.topRightCompact]}>
               {isIdleVoiceHome && !dockProps.busy && <Pressable
+                testID="speak-voice-tone-pill"
                 accessibilityRole="button" hitSlop={resolveTouchHitSlop(36)}
                 accessibilityLabel={`选择对话音色，当前${toneAccessibilityLabel}`}
                 onPress={() => router.push('/speech-settings' as Href)}
+                {...(Platform.OS === 'web'
+                  ? ({ dataSet: { livingWaveTrigger: '1' } } as Record<string, unknown>)
+                  : {})}
                 style={({pressed}) => [
                   styles.topIconBtn,
                   isCompact && styles.topIconBtnCompact,
                   styles.voiceBadge,
                   {
                     backgroundColor: isObsidianTheme ? activePalette.warmSoft : tint,
-                    borderWidth: isObsidianTheme ? 1 : 0,
-                    borderColor: isObsidianTheme ? activePalette.warmBorder : 'transparent',
+                    borderWidth: 1,
+                    borderColor: isObsidianTheme
+                      ? activePalette.warmBorder
+                      : hexToRgbaSafe(ink, 0.2),
+                    ...(Platform.OS === 'web'
+                      ? ({
+                          boxShadow: isObsidianTheme
+                            ? `0 6px 16px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14)`
+                            : `0 6px 16px ${hexToRgbaSafe(ink, 0.14)}, inset 0 1px 0 rgba(255, 255, 255, 0.72)`,
+                        } as unknown as ViewStyle)
+                      : {}),
                   },
                   showToneName && styles.voiceBadgeNamed,
                   showToneName && isCompact && styles.voiceBadgeNamedCompact,
                   pressed && styles.btnPressed,
                 ]}>
-                <SoundWaveIcon size={isCompact ? 15 : 17} color={isObsidianTheme ? activePalette.warm : ink} />
+                {Platform.OS === 'web' && !reduceMotion ? (
+                  <View
+                    pointerEvents="none"
+                    {...({ dataSet: { livingWaveSheen: '1' } } as Record<string, unknown>)}
+                    style={[
+                      styles.voiceBadgeSheen,
+                      {
+                        backgroundImage: isObsidianTheme
+                          ? 'linear-gradient(90deg, transparent, rgba(255,255,255,0.14), transparent)'
+                          : 'linear-gradient(90deg, transparent, rgba(255,255,255,0.62), transparent)',
+                      } as unknown as ViewStyle,
+                    ]}
+                  />
+                ) : null}
+                <LivingVoiceWaveIcon
+                  testID="speak-voice-wave-icon"
+                  voiceId={openAIHomeVoice ?? homeVoice}
+                  color={isObsidianTheme ? activePalette.warm : ink}
+                  mode="ambient"
+                  size="pill"
+                  showAmbientGlow
+                  reduceMotion={reduceMotion}
+                  isDark={isObsidianTheme}
+                />
                 {showToneName && <Text maxFontSizeMultiplier={1.15} style={[styles.toneName, { color: isObsidianTheme ? activePalette.warm : ink }]} numberOfLines={1}>
                   {toneLabel}
                 </Text>}
@@ -6374,7 +6422,7 @@ export default function SpeakScreen(): React.JSX.Element {
               onValueChange={(val) => setVoiceLiveCoachingEnabled(val)}
               trackColor={{
                 false: isObsidianTheme ? 'rgba(255, 255, 255, 0.16)' : '#D8D1C6',
-                true: isObsidianTheme ? '#18755A' : activePalette.pine,
+                true: activePalette.primarySolid,
               }}
               thumbColor="#FFFFFF"
             />
@@ -6822,7 +6870,7 @@ const helperStyles = StyleSheet.create({
 });
 
 function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
-  const primarySolid = isDark ? '#18755A' : palette.pine;
+  const primarySolid = palette.primarySolid;
   const warmAccentText = isDark ? palette.warm : palette.warmDeep;
   const dangerText = isDark ? '#FF9A85' : '#B83D28';
   const dangerSoft = isDark ? 'rgba(255, 118, 92, 0.16)' : '#FDF0EE';
@@ -6843,7 +6891,7 @@ function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
     position: 'relative',
   },
   dawnRootSheetBackdrop: {
-    backgroundColor: isDark ? '#050608' : '#EEE9E1',
+    backgroundColor: isDark ? '#050608' : palette.preset === 'classic' ? '#EEE9E1' : palette.pineSoft,
   },
   dawnSurfaceLayer: {
     flex: 1,
@@ -6981,9 +7029,22 @@ function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
   topRightCompact: {
     gap: 5,
   },
-  voiceBadge: { flexDirection: 'row', gap: 5, borderColor: 'transparent' },
-  voiceBadgeNamed: { width: 'auto', minWidth: 74, paddingHorizontal: 12 },
-  voiceBadgeNamedCompact: { width: 'auto', minWidth: 62, paddingHorizontal: 10, gap: 4 },
+  voiceBadge: {
+    position: 'relative',
+    overflow: 'hidden',
+    flexDirection: 'row',
+    gap: 6,
+    borderColor: 'transparent',
+  },
+  voiceBadgeSheen: {
+    position: 'absolute',
+    top: -6,
+    bottom: -6,
+    left: 0,
+    width: '46%',
+  },
+  voiceBadgeNamed: { width: 'auto', minWidth: 70, paddingHorizontal: 10, gap: 5 },
+  voiceBadgeNamedCompact: { width: 'auto', minWidth: 60, paddingHorizontal: 9, gap: 4 },
   toneName: { fontSize: 12, fontWeight: '700' },
   topIconBtn: {
     minWidth: 44,
@@ -7014,7 +7075,7 @@ function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
     paddingLeft: 12,
     paddingRight: 10,
     paddingVertical: 10,
-    borderRadius: 22,
+    borderRadius: presets[palette.preset].corners.card,
     backgroundColor: palette.surfaceTranslucent,
     borderWidth: 1,
     borderColor: palette.hairline,

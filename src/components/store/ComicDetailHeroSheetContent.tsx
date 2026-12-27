@@ -241,6 +241,7 @@ export interface ComicDetailHeroSheetContentProps {
   readonly sourceName?: string;
   readonly isCompact?: boolean;
   readonly isOnlineComic: boolean;
+  readonly downloadActions?: React.ReactNode;
   readonly hasNoReadableChapters: boolean;
   readonly followed: boolean;
   readonly imported: boolean;
@@ -289,6 +290,7 @@ export function ComicDetailHeroSheetContent({
   sourceName,
   isCompact = false,
   isOnlineComic,
+  downloadActions,
   hasNoReadableChapters,
   followed,
   imported,
@@ -653,7 +655,7 @@ export function ComicDetailHeroSheetContent({
       : '追漫'
     : imported
       ? '已入架'
-      : '加入追漫架';
+      : book.format === 'comic' ? '加入追漫架' : '下载到书架';
 
   const descriptionText = book.description?.trim() ?? '';
   const displayedTotal =
@@ -868,7 +870,7 @@ export function ComicDetailHeroSheetContent({
             onPress={handlePressFollow}
             accessibilityRole="button"
             accessibilityState={{ selected: isSecondaryActive }}
-            accessibilityLabel={isSecondaryActive ? `取消追漫《${book.title}》` : `追漫《${book.title}》`}
+            accessibilityLabel={!isOnlineComic ? secondaryLabel : isSecondaryActive ? `取消追漫《${book.title}》` : `追漫《${book.title}》`}
             style={({ pressed }) => [
               styles.followBtn,
               isSecondaryActive
@@ -901,6 +903,8 @@ export function ComicDetailHeroSheetContent({
           </Pressable>
         </Animated.View>
       </Animated.View>
+
+      {downloadActions}
 
       {detailError ? (
         <View

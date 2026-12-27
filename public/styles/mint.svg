@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- SunRays -->
+  <g><path stroke="#FFAE44" stroke-width="15.5" stroke-linecap="round" d="M128 10V23 M61 32L70 44 M195 32L186 44"/></g>
+  <!-- Spark -->
+  
+  <!-- Sun -->
+  <defs>
+    <linearGradient id="qymintsun" x1="37%" y1="1%" x2="55%" y2="91%"><stop offset="0" stop-color="#FFE178"/><stop offset="0.5" stop-color="#FFBD56"/><stop offset="1" stop-color="#FF8154"/></linearGradient>
+    <radialGradient id="qymintsunlight" cx="34%" cy="8%" r="68%"><stop stop-color="#FFFEC2" stop-opacity="0.44"/><stop offset="1" stop-color="#FFFEC2" stop-opacity="0"/></radialGradient>
+  </defs>
+  <g>
+  <path d="M47 122C48 77 83 44 128 44C173 44 208 77 209 122Q167 128 132 157Q128 160 124 157Q89 128 47 122Z" fill="url(#qymintsun)"/>
+  <path d="M47 122C48 77 83 44 128 44C173 44 208 77 209 122Q167 128 132 157Q128 160 124 157Q89 128 47 122Z" fill="url(#qymintsunlight)"/>
+  
+  <g transform="translate(128 98)">
+  
+  <g stroke="#51312A" stroke-linecap="round" fill="none">
+  
+  <path stroke-width="8.5" d="M-12 18.5C-6 27 6 27 12 18.5"/>
+  </g>
+  </g></g>
+  <!-- Eyes -->
+  <g transform="translate(128 98)"><g stroke="#51312A" stroke-linecap="round" fill="none"><path stroke-width="13.5" d="M-31 -5.8V5.8 M31 -5.8V5.8"/></g></g>
+  <!-- RightPage -->
+  <defs>
+    <linearGradient id="qymintsecond" x1="54%" y1="0%" x2="22%" y2="82%"><stop offset="0" stop-color="#73E9E2"/><stop offset="1" stop-color="#17B9BC"/></linearGradient>
+    <linearGradient id="qymintright" x1="83%" y1="3%" x2="21%" y2="99%"><stop offset="0" stop-color="#30BCBA"/><stop offset="0.5" stop-color="#007877"/><stop offset="1" stop-color="#004852"/></linearGradient>
+  </defs>
+  <g>
+  <path fill="url(#qymintsecond)" d="M134 229Q174 205 222 201L229.5 141Q231 128 218 129C187 132 151 150 134 170Z"/>
+  <path fill="#D3FAE7" d="M134 198L232 154Q236 141 223 142C188 143 155 160 134 177Z"/>
+  <path fill="url(#qymintright)" d="M134 184C157 164 204 148 235 149Q250 149 247 165L241 196C240 205 235 209 224 209C191 209 161 218 137 232Q134 234 134 230Z"/>
+  <path fill="#fff" opacity=".17" d="M247 162Q248 149 235 149C204 148 157 164 134 184C161 165 207 152 234 152Q246 152 247 162Z"/>
+  </g>
+  <!-- LeftPage -->
+  <defs>
+    <linearGradient id="qymintfirst" x1="18%" y1="0%" x2="77%" y2="70%"><stop offset="0" stop-color="#90EABF"/><stop offset="1" stop-color="#4AD7A4"/></linearGradient>
+    <linearGradient id="qymintleft" x1="13%" y1="4%" x2="80%" y2="100%"><stop offset="0" stop-color="#4DDAAA"/><stop offset="0.5" stop-color="#13AE99"/><stop offset="1" stop-color="#057676"/></linearGradient>
+    <linearGradient id="qymintedge" x1="14%" y1="85%" x2="94%" y2="24%"><stop offset="0" stop-color="#13AE99"/><stop offset="1" stop-color="#004852"/></linearGradient>
+  </defs>
+  <g>
+  <path fill="url(#qymintfirst)" d="M122 229Q82 205 34 201L26.5 141Q25 128 38 129C69 132 105 150 122 170Z"/>
+  <path fill="#D3FAE7" d="M122 198L24 154Q20 141 33 142C68 143 101 160 122 177Z"/>
+  <path fill="url(#qymintedge)" d="M48 203L95 221L55 243Q42 249 44 235Z"/>
+  <path fill="url(#qymintleft)" d="M122 184C99 164 52 148 21 149Q6 149 9 165L15 196C16 205 21 209 32 209C65 209 95 218 119 232Q122 234 122 230Z"/>
+  <path fill="#fff" opacity=".17" d="M9 162Q8 149 21 149C52 148 99 164 122 184C95 165 49 152 22 152Q10 152 9 162Z"/>
+  </g>
+</svg>

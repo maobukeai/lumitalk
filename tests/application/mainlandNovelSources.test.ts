@@ -978,7 +978,9 @@ describe('国内活跃网文书源（17K / 得奇）', () => {
       for (const preset of presets) {
         const url = new URL(preset.catalogUrl);
         const repoMatch =
-          url.hostname === 'api.github.com' ? url.pathname.match(/^\/repos\/([^/]+\/[^/]+)/) : null;
+          url.hostname === 'api.github.com'
+            ? url.pathname.match(/^\/repos\/([^/]+\/[^/]+)/)
+            : url.pathname.match(/^\/https:\/\/raw\.githubusercontent\.com\/([^/]+\/[^/]+)/);
         const baseKey = repoMatch?.[1] ? `github:${repoMatch[1].toLowerCase()}` : url.hostname.toLowerCase();
         const siteKey = preset.adult ? `adult:${baseKey}` : baseKey;
         expect(seenSiteKeys.has(siteKey), `${label} 重复站点: ${siteKey} (${preset.id})`).toBe(false);
@@ -1042,13 +1044,36 @@ describe('国内活跃网文书源（17K / 得奇）', () => {
     expect(videoGroups.map((g) => [g.categoryLabel, g.items.length])).toEqual([
       ['国漫', 4],
       ['日漫', 2],
-      ['电影剧集', 17],
-      ['直播频道', 12],
-      ['成人 18+', 9],
+      ['电影剧集', 24],
+      ['直播频道', 6],
+      ['成人 18+', 15],
     ]);
     assertUniqueSites(videoVisible, '影视');
     expect(videoVisible.some((preset) => preset.id === 'juliang-vod')).toBe(true);
-    for (const retiredVodId of ['baidu-vod', 'modu-vod', 'lzi-vod', 'ibert-cn-movie-tv', 'lajiao-adult-vod', 'aosika-adult-vod']) {
+    expect(videoVisible.some((preset) => preset.id === 'jimohuaxue-cn-all')).toBe(true);
+    for (const activeNewOrRestoredId of [
+      'dadi-adult-vod',
+      'naixx-adult-vod',
+      'madouse-adult-vod',
+      'jipin-adult-vod',
+      'yutu-adult-vod',
+      'hsck-adult-vod',
+      'dytt-vod',
+      'subo-vod',
+      'xigua-vod',
+      'ikun-vod',
+      'hongniu-vod',
+      'jszy-vod',
+      'jyzy-vod',
+      'maotai-vod',
+    ]) {
+      expect(videoVisible.some((preset) => preset.id === activeNewOrRestoredId)).toBe(true);
+    }
+    for (const retiredVodId of [
+      'baidu-vod', 'modu-vod', 'lzi-vod', 'lovedan-vod', 'ibert-cn-movie-tv', 'lajiao-adult-vod', 'aosika-adult-vod',
+      'suxuang-myiptv', 'aptv-4k-iptv', 'qingyan-cn-lite', 'qingyan-domestic-hq', 'fanmingming-ipv6',
+      'peterhchina-iptv', 'qingyan-cctv',
+    ]) {
       expect(videoVisible.some((preset) => preset.id === retiredVodId)).toBe(false);
     }
     for (const restoredId of ['huya-vod', 'guangsu-vod']) {

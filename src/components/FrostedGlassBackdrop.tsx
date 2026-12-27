@@ -7,7 +7,11 @@ import {
   getWebFrostedSurfaceCss,
   type FrostedSurfaceKind,
 } from './reader/frostedGlass';
-import { getCinemaGlassStyle, type CinemaGlassKind } from './video/videoFrostedTheme';
+import {
+  getCinemaGlassStyle,
+  resolveCinemaNativeBlurPolicy,
+  type CinemaGlassKind,
+} from './video/videoFrostedTheme';
 
 export type FrostedBlurTargetRef = React.RefObject<React.ComponentRef<typeof View> | null>;
 
@@ -19,6 +23,8 @@ export function useFrostedBlurTarget(): FrostedBlurTargetRef | null {
 
 export interface FrostedBlurTargetProps {
   targetRef: FrostedBlurTargetRef;
+  /** Android 90° 旋转伪横屏下设为 true，跳过 BlurTargetView 避免离屏采样被竖屏宽度截断 */
+  disabled?: boolean;
   style?: StyleProp<ViewStyle>;
   children: React.ReactNode;
 }
@@ -26,14 +32,15 @@ export interface FrostedBlurTargetProps {
 /**
  * 在 Android 上使用 expo-blur 的 BlurTargetView 包裹底层画面（视频/漫画/小说/页面），
  * 使同级浮层内的 FrostedGlassBackdrop 能触发硬件级实时高斯模糊（Dimezis BlurView / RenderEffect）。
- * iOS 与 Web 无需单独目标节点，退化为普通容器以保持零额外开销。
+ * iOS、Web 或 Android 90° 旋转伪横屏下退化为普通容器以保持零额外开销且避免截断断层。
  */
 export function FrostedBlurTarget({
   targetRef,
+  disabled = false,
   style,
   children,
 }: FrostedBlurTargetProps): React.JSX.Element {
-  if (Platform.OS === 'android') {
+  if (Platform.OS === 'android' && !disabled) {
     return (
       <BlurTargetView ref={targetRef} style={style}>
         {children}
@@ -66,6 +73,8 @@ export interface FrostedGlassBackdropProps {
    * 本组件仅负责在 Android / iOS 原生端渲染真实高斯模糊，避免 Web 端双重叠加。
    */
   webStyleHandled?: boolean;
+  /** 是否处于 90° 旋转伪横屏容器中（Android 端自动关闭会截断画布的 Dimezis BlurView，改用均匀通透烟玻） */
+  rotated?: boolean;
   /** 是否在顶部叠加 1px 镜面高光线（默认 true） */
   specularRim?: boolean;
 }
@@ -102,14 +111,16 @@ function resolveTintScrim(
   tintColor?: string,
 ): string {
   if (!hasLiveBlur) {
-    // 影院紧凑浮钮（pill/orb/corner）叠加在 60fps 视频上时，跳过重型实时高斯模糊以节省 GPU 带宽，
-    // 用通透深玻着色 + 1px 顶部高光边保持冰透质感；无实时目标的大面板保持高不透明防文字穿透。
+    // 影院浮层在无实时硬件模糊（含 Android 90° 旋转伪横屏 / 紧凑浮钮）时，
+    // 使用按面板层级精细区分的均匀通透深烟玻 + 1px 顶部高光线，避免整条控制栏发黑或出现硬切截断。
     if (variant === 'paper') return 'rgba(252, 250, 245, 0.96)';
     if (variant === 'gray') return 'rgba(38, 44, 52, 0.96)';
     if (variant === 'cinema') {
-      return isCompactSurface(kind)
-        ? 'rgba(16, 22, 29, 0.56)'
-        : 'rgba(16, 22, 28, 0.95)';
+      return resolveCinemaNativeBlurPolicy({
+        platform: Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'web',
+        kind: mapToCinemaKind(kind),
+        rotated: false,
+      }).fallbackScrimColor;
     }
     return 'rgba(19, 25, 31, 0.96)';
   }
@@ -180,6 +191,7 @@ export function FrostedGlassBackdrop({
   blurTarget,
   intensity,
   webStyleHandled = false,
+  rotated = false,
   specularRim = true,
 }: FrostedGlassBackdropProps): React.JSX.Element | null {
   const contextTarget = useFrostedBlurTarget();
@@ -235,11 +247,23 @@ export function FrostedGlassBackdrop({
     );
   }
 
-  // 影院悬浮小圆钮/胶囊位于 60fps 视频帧之上：跳过重型逐帧硬件 BlurView（20+ 实例会打满移动 GPU），
-  // 保留大面板/抽屉/底栏及所有阅读器页面的真实硬件实时模糊
+  // 影院悬浮小圆钮/胶囊位于 60fps 视频帧之上，且 Android 90° 旋转伪横屏下 Dimezis BlurView 会按竖屏宽度硬截断：
+  // 上述场景禁用 Android 实时 BlurView，统一由均匀通透深烟玻 + 1px 镜面亮边承接，杜绝一半透明一半实黑的断层。
+  const cinemaPolicy =
+    variant === 'cinema'
+      ? resolveCinemaNativeBlurPolicy({
+          platform: Platform.OS === 'ios' ? 'ios' : 'android',
+          kind: mapToCinemaKind(kind),
+          rotated,
+        })
+      : null;
   const skipHeavyVideoCompactBlur = variant === 'cinema' && isCompactSurface(kind);
+  const allowAndroidBlurForSurface =
+    !skipHeavyVideoCompactBlur &&
+    !rotated &&
+    (cinemaPolicy ? cinemaPolicy.enableAndroidLiveBlur : true);
   const canBlurAndroid =
-    !skipHeavyVideoCompactBlur && Platform.OS === 'android' && Boolean(resolvedTarget);
+    allowAndroidBlurForSurface && Platform.OS === 'android' && Boolean(resolvedTarget);
   const canBlurNative = !skipHeavyVideoCompactBlur && (Platform.OS === 'ios' || canBlurAndroid);
   const resolvedIntensity = intensity ?? resolveDefaultIntensity(kind, variant);
   const scrimColor = resolveTintScrim(variant, kind, canBlurNative, tintColor);

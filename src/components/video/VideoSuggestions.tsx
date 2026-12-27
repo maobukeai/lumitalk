@@ -24,7 +24,7 @@ export function VideoSuggestions<T extends VideoItemLike>({
   const glass = useVideoGlassTokens();
   const { width: windowWidth } = useWindowDimensions();
   const [page, setPage] = useState(0);
-  const [gridWidth, setGridWidth] = useState(() => Math.max(240, windowWidth - 56));
+  const [gridWidth, setGridWidth] = useState(() => Math.max(260, windowWidth - 48));
 
   const items = useMemo(() => {
     const sameCategory: T[] = [];
@@ -67,7 +67,7 @@ export function VideoSuggestions<T extends VideoItemLike>({
     <View
       {...webGrainProps}
       testID="video-suggestions-card"
-      style={[styles.card, getVideoFrostedCardStyle(glass, 'popover')]}
+      style={[styles.card, !isWide && styles.cardCompact, getVideoFrostedCardStyle(glass, 'popover')]}
     >
       <View style={styles.bar}>
         <View style={styles.titleGroup}>
@@ -117,6 +117,7 @@ export function VideoSuggestions<T extends VideoItemLike>({
                   {...webCardLiftProps}
                   style={({ pressed }) => [
                     styles.itemCard,
+                    !isWide && styles.itemCardCompact,
                     {
                       backgroundColor: glass.cardBg,
                       borderColor: glass.border,
@@ -131,7 +132,7 @@ export function VideoSuggestions<T extends VideoItemLike>({
                     pressed && styles.pressed,
                   ]}
                 >
-                  <View style={styles.posterWrap}>
+                  <View style={[styles.posterWrap, !isWide && styles.posterWrapCompact]}>
                     <VideoPosterCover
                       title={item.title}
                       posterUrl={item.posterUrl}
@@ -139,14 +140,20 @@ export function VideoSuggestions<T extends VideoItemLike>({
                       remarks={item.remarks}
                       width={posterWidth}
                       height={posterHeight}
-                      borderRadius={12}
+                      borderRadius={isWide ? 12 : 9}
                       compact
                     />
                   </View>
-                  <Text style={[styles.name, { color: glass.ink }]} numberOfLines={1}>
+                  <Text
+                    style={[styles.name, !isWide && styles.nameCompact, { color: glass.ink }]}
+                    numberOfLines={1}
+                  >
                     {item.title}
                   </Text>
-                  <Text style={[styles.meta, { color: glass.muted }]} numberOfLines={1}>
+                  <Text
+                    style={[styles.meta, !isWide && styles.metaCompact, { color: glass.muted }]}
+                    numberOfLines={1}
+                  >
                     {[item.remarks || item.category, item.year].filter(Boolean).join(' · ') || '高清热播'}
                   </Text>
                 </Pressable>
@@ -171,6 +178,11 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     width: '100%',
     minWidth: 0,
+  },
+  cardCompact: {
+    borderRadius: 18,
+    padding: 12,
+    gap: 10,
   },
   bar: {
     flexDirection: 'row',
@@ -217,6 +229,10 @@ const styles = StyleSheet.create({
     padding: 6,
     overflow: 'hidden',
   },
+  itemCardCompact: {
+    borderRadius: 13,
+    padding: 4,
+  },
   itemSpacer: {
     flex: 1,
     minWidth: 0,
@@ -227,7 +243,12 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     borderRadius: 12,
   },
+  posterWrapCompact: {
+    borderRadius: 9,
+  },
   name: { marginTop: 8, paddingHorizontal: 2, fontSize: 13, lineHeight: 18, fontWeight: '700' },
+  nameCompact: { marginTop: 6, paddingHorizontal: 2, fontSize: 12, lineHeight: 16 },
   meta: { marginTop: 2, paddingHorizontal: 2, paddingBottom: 2, fontSize: 12, lineHeight: 16 },
+  metaCompact: { marginTop: 1.5, paddingHorizontal: 2, paddingBottom: 1, fontSize: 10.5, lineHeight: 14 },
   pressed: { opacity: 0.72 },
 });

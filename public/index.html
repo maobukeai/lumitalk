@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no" />
+    <title>%WEB_TITLE%</title>
+    <meta name="theme-color" content="#f7f5ff" />
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/qingyu.svg?v=iris" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <style id="expo-reset">
+      html, body { height: 100%; margin: 0; background: var(--qy-canvas, #f7f5ff); }
+      body { overflow: hidden; }
+      #root { display: flex; height: 100%; flex: 1; }
+    </style>
+    <style>
+      /* 桌面端和浏览器在 JS 包到达前先显示与系统启动图同尺寸的图标。 */
+      #qingyu-boot {
+        position: fixed;
+        inset: 0;
+        z-index: 2147483646;
+        display: grid;
+        place-items: center;
+        background: #f7f5ff;
+        pointer-events: none;
+      }
+      #qingyu-boot img { width: min(122.275px, 40vmin); height: auto; }
+      #qingyu-boot a {
+        position: absolute;
+        top: calc(50% + min(90px, 27vmin));
+        visibility: hidden;
+        padding: 12px 18px;
+        color: #5740ad;
+        font: 14px/1.5 system-ui, sans-serif;
+        text-underline-offset: 4px;
+        pointer-events: auto;
+      }
+      #qingyu-boot::before {
+        content: "";
+        position: absolute;
+        width: min(360px, 100vmin);
+        aspect-ratio: 1;
+        z-index: -1;
+        background: radial-gradient(circle, #ffe6b5, transparent 68%);
+        opacity: .45;
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        #qingyu-boot::before { animation: sunrise 1.3s ease-in-out infinite alternate; }
+        @keyframes sunrise {
+          from { transform: scale(.8); opacity: .28; }
+          to { transform: scale(1.14); opacity: .65; }
+        }
+      }
+      /* 即使 JS 包获取失败，也能重新打开当前路径。渲染出错则露出错误界面。 */
+      #root:empty + #qingyu-boot a { animation: retry 0s 12s forwards; }
+      @keyframes retry { to { visibility: visible; } }
+      #root:not(:empty) + #qingyu-boot { animation: uncover 0s 5s forwards; }
+      @keyframes uncover { to { visibility: hidden; } }
+    </style>
+    <noscript><style>#qingyu-boot { display: none; }</style></noscript>
+  </head>
+  <body>
+    <noscript>请启用 JavaScript 以打开晴语。</noscript>
+    <div id="root"></div>
+    <div id="qingyu-boot">
+      <img src="/qingyu.svg?v=iris" width="256" height="256" alt="" />
+      <a href="">加载时间较长，点此重试</a>
+    </div>
+    <script src="/appearance.js"></script>
+  </body>
+</html>

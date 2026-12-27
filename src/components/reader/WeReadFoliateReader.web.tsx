@@ -79,6 +79,7 @@ import {
   getFloatingIslandRimColor,
   getWebFrostedSurfaceCss,
 } from './frostedGlass';
+import { getAppPalette } from '../../theme/tokens';
 import { useAppTheme } from '../useAppTheme';
 
 function formatReaderClock(now: Date = new Date()): string {
@@ -1621,7 +1622,7 @@ export function WeReadFoliateReader(
     []
   );
 
-  const { palette: appPalette } = useAppTheme();
+  const { palette: hostPalette } = useAppTheme();
   const activeThemeKey: WeReadPaperTheme = readerNightMode
     ? visualPrefs.nightPaperTheme
     : visualPrefs.dayPaperTheme;
@@ -1629,13 +1630,15 @@ export function WeReadFoliateReader(
     () => resolveWeReadTheme(activeThemeKey, visualPrefs.customColors),
     [activeThemeKey, visualPrefs.customColors]
   );
+  // 只让工具栏使用整套风格。纸张、正文和标注依然由阅读偏好控制。
+  const appPalette = getAppPalette(theme.isDark ? 'obsidian' : 'dawn', hostPalette.preset);
   const chromeRim = theme.isDark ? appPalette.specularRim : appPalette.hairlineStrong;
   const webGlassBlur: React.CSSProperties = {
     backdropFilter: 'blur(20px) saturate(160%)',
     WebkitBackdropFilter: 'blur(20px) saturate(160%)',
   };
   const glass = useMemo(() => {
-    return buildTintedFrostedTokens({
+    const base = buildTintedFrostedTokens({
       paperBg: theme.paperBg,
       isDark: theme.isDark,
       accent: theme.accent,
@@ -1643,7 +1646,19 @@ export function WeReadFoliateReader(
       ink: theme.ink,
       inkMuted: theme.inkMuted,
     });
+    if (appPalette.preset === 'classic') return base;
+    return {
+      ...base,
+      accent: appPalette.pine,
+      accentBright: appPalette.pine,
+      accentSoft: appPalette.pineSoftTint,
+      accentBorder: appPalette.pineBorder,
+      segActiveInk: appPalette.pine,
+      amber: appPalette.warm,
+      amberSoft: appPalette.warmSoft,
+    };
   }, [
+    appPalette,
     theme.paperBg,
     theme.isDark,
     theme.accent,
@@ -3834,7 +3849,9 @@ export function WeReadFoliateReader(
   const drawerCardBg = theme.isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(46, 38, 30, 0.032)';
   const drawerHoverBg = theme.isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(46, 38, 30, 0.048)';
   const drawerThumbBg = theme.isDark ? 'rgba(255, 255, 255, 0.14)' : '#FFFFFF';
-  const drawerAccentInk = theme.isDark ? '#5CE0AE' : glass.accent;
+  const drawerAccentInk = theme.isDark ? appPalette.pine : glass.accent;
+  const drawerDotRing = hexToRgbaAlpha(drawerAccentInk, theme.isDark ? 0.42 : 0.36);
+  const fallbackCover = getAppPalette('dawn', appPalette.preset);
   const drawerSurfaceCss: React.CSSProperties = theme.isDark
     ? {
         backgroundColor: 'rgba(24, 27, 33, 0.975)',
@@ -4079,9 +4096,7 @@ export function WeReadFoliateReader(
                           justifyContent: 'space-between',
                           gap: 8,
                           '--lt-toc-hover-bg': isCur ? glass.accentSoft : drawerHoverBg,
-                          '--lt-toc-dot-ring': theme.isDark
-                            ? 'rgba(92, 224, 174, 0.42)'
-                            : 'rgba(25, 94, 71, 0.36)',
+                          '--lt-toc-dot-ring': drawerDotRing,
                         } as React.CSSProperties
                       }
                     >
@@ -4105,9 +4120,7 @@ export function WeReadFoliateReader(
                                 borderRadius: 999,
                                 background: drawerAccentInk,
                                 flexShrink: 0,
-                                '--lt-toc-dot-ring': theme.isDark
-                                  ? 'rgba(92, 224, 174, 0.42)'
-                                  : 'rgba(25, 94, 71, 0.36)',
+                                '--lt-toc-dot-ring': drawerDotRing,
                               } as React.CSSProperties
                             }
                           />
@@ -4296,9 +4309,7 @@ export function WeReadFoliateReader(
                                       '--lt-toc-hover-bg': isCur
                                         ? glass.accentSoft
                                         : drawerHoverBg,
-                                      '--lt-toc-dot-ring': theme.isDark
-                                        ? 'rgba(92, 224, 174, 0.42)'
-                                        : 'rgba(25, 94, 71, 0.36)',
+                                      '--lt-toc-dot-ring': drawerDotRing,
                                     } as React.CSSProperties
                                   }
                                 >
@@ -4322,9 +4333,7 @@ export function WeReadFoliateReader(
                                             borderRadius: 999,
                                             background: drawerAccentInk,
                                             flexShrink: 0,
-                                            '--lt-toc-dot-ring': theme.isDark
-                                              ? 'rgba(92, 224, 174, 0.42)'
-                                              : 'rgba(25, 94, 71, 0.36)',
+                                            '--lt-toc-dot-ring': drawerDotRing,
                                           } as React.CSSProperties
                                         }
                                       />
@@ -4877,7 +4886,7 @@ export function WeReadFoliateReader(
                   borderRadius: 8,
                   background: book.coverColor
                     ? `linear-gradient(145deg, ${book.coverColor} 0%, #123B2D 100%)`
-                    : 'linear-gradient(145deg, #1F6F54 0%, #124434 100%)',
+                    : `linear-gradient(145deg, ${fallbackCover.pine} 0%, ${fallbackCover.pineDark} 100%)`,
                   color: '#FFF',
                   display: 'flex',
                   alignItems: 'center',
@@ -4887,7 +4896,7 @@ export function WeReadFoliateReader(
                   lineHeight: 1.25,
                   padding: 4,
                   textAlign: 'center',
-                  boxShadow: '0 4px 12px rgba(18, 68, 52, 0.24)',
+                  boxShadow: `0 4px 12px ${hexToRgbaAlpha(fallbackCover.pineDark, 0.24)}`,
                   flexShrink: 0,
                 }}
               >
@@ -5659,7 +5668,7 @@ export function WeReadFoliateReader(
                     style={{
                       border: 'none',
                       borderRadius: 999,
-                      background: glass.accent,
+                      background: appPalette.primarySolid,
                       color: '#FFF',
                       minHeight: 44,
                       minWidth: 44,
@@ -6556,10 +6565,10 @@ export function WeReadFoliateReader(
                   const cancelBg = darkIsland
                     ? 'rgba(255, 255, 255, 0.08)'
                     : 'rgba(27, 38, 33, 0.06)';
-                  const saveBg = darkIsland ? '#35D394' : glass.accent;
-                  const saveInk = darkIsland ? '#091D15' : '#FFFFFF';
+                  const saveBg = darkIsland ? appPalette.pine : glass.accent;
+                  const saveInk = darkIsland ? appPalette.canvas : '#FFFFFF';
                   const saveShadow = darkIsland
-                    ? '0 8px 20px rgba(53, 211, 148, 0.28)'
+                    ? `0 8px 20px ${hexToRgbaAlpha(appPalette.pine, 0.28)}`
                     : `0 8px 20px ${hexToRgbaAlpha(glass.accent, 0.26)}`;
 
                   return (
@@ -7277,11 +7286,9 @@ export function WeReadFoliateReader(
                       left: 3,
                       width: 'calc(50% - 3px)',
                       borderRadius: 999,
-                      background: theme.isDark
-                        ? 'rgba(92, 224, 174, 0.22)'
-                        : 'rgba(25, 94, 71, 0.13)',
+                      background: hexToRgbaAlpha(glass.accent, theme.isDark ? 0.22 : 0.13),
                       border: `1px solid ${
-                        theme.isDark ? 'rgba(92, 224, 174, 0.28)' : 'rgba(25, 94, 71, 0.16)'
+                        hexToRgbaAlpha(glass.accent, theme.isDark ? 0.28 : 0.16)
                       }`,
                       transform:
                         visualPrefs.autoReadMode === 'paged'
@@ -7359,10 +7366,8 @@ export function WeReadFoliateReader(
                 const trackBg = theme.isDark
                   ? 'rgba(255, 255, 255, 0.085)'
                   : 'rgba(46, 38, 30, 0.075)';
-                const fillBg = theme.isDark
-                  ? 'rgba(92, 224, 174, 0.24)'
-                  : 'rgba(25, 94, 71, 0.16)';
-                const accentInk = theme.isDark ? '#5CE0AE' : glass.accent;
+                const accentInk = theme.isDark ? appPalette.pine : glass.accent;
+                const fillBg = hexToRgbaAlpha(accentInk, theme.isDark ? 0.24 : 0.16);
 
                 return (
                   <div
@@ -7394,19 +7399,15 @@ export function WeReadFoliateReader(
                           minHeight: 44,
                           borderRadius: 999,
                           border: 'none',
-                          background: theme.isDark ? '#38B282' : glass.accent,
-                          color: theme.isDark ? '#071C14' : '#FFFFFF',
+                          background: appPalette.primarySolid,
+                          color: '#FFFFFF',
                           cursor: 'pointer',
                           display: 'inline-flex',
                           alignItems: 'center',
                           justifyContent: 'center',
                           flexShrink: 0,
-                          '--lt-halo-soft': theme.isDark
-                            ? 'rgba(56, 178, 130, 0.42)'
-                            : 'rgba(25, 94, 71, 0.34)',
-                          '--lt-halo-ring': theme.isDark
-                            ? 'rgba(92, 224, 174, 0.36)'
-                            : 'rgba(25, 94, 71, 0.28)',
+                          '--lt-halo-soft': hexToRgbaAlpha(glass.accent, theme.isDark ? 0.42 : 0.34),
+                          '--lt-halo-ring': hexToRgbaAlpha(glass.accent, theme.isDark ? 0.36 : 0.28),
                         } as React.CSSProperties
                       }
                     >
@@ -7470,17 +7471,13 @@ export function WeReadFoliateReader(
                         background: trackBg,
                         border: `1px solid ${
                           autoTrackDragging
-                            ? theme.isDark
-                              ? 'rgba(92, 224, 174, 0.48)'
-                              : 'rgba(25, 94, 71, 0.34)'
+                            ? hexToRgbaAlpha(accentInk, theme.isDark ? 0.48 : 0.34)
                             : theme.isDark
                               ? 'rgba(255, 255, 255, 0.06)'
                               : 'rgba(46, 38, 30, 0.06)'
                         }`,
                         boxShadow: autoTrackDragging
-                          ? theme.isDark
-                            ? '0 0 0 3px rgba(92, 224, 174, 0.14)'
-                            : '0 0 0 3px rgba(25, 94, 71, 0.10)'
+                          ? `0 0 0 3px ${hexToRgbaAlpha(accentInk, theme.isDark ? 0.14 : 0.10)}`
                           : 'none',
                         overflow: 'hidden',
                         display: 'flex',
@@ -7720,7 +7717,7 @@ export function WeReadFoliateReader(
         const popActHoverClass = popDark ? 'lt-pop-act-btn-dark' : 'lt-pop-act-btn-light';
         const popInk = popDark ? '#F0F3F7' : '#241F1A';
         const popMuted = popDark ? 'rgba(240, 243, 247, 0.58)' : 'rgba(36, 31, 26, 0.56)';
-        const popAiColor = popDark ? '#5CE0AE' : '#195E47';
+        const popAiColor = appPalette.pine;
         const popDeleteColor = popDark ? '#FF8E82' : '#D93829';
         const popDivider = popDark ? 'rgba(255, 255, 255, 0.13)' : 'rgba(46, 38, 30, 0.11)';
         const popCaretBg = popDark ? 'rgba(26, 30, 37, 0.978)' : 'rgba(252, 249, 243, 0.978)';

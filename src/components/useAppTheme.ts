@@ -1,6 +1,7 @@
-import { useEffect, useMemo } from 'react';
+import { createContext, useMemo } from 'react';
 import { Platform } from 'react-native';
-import type { UiDensityMode, UiThemeMode } from '../domain/types';
+import type { UiDensityMode, UiPreset, UiThemeMode } from '../domain/types';
+import { iconFor } from '../theme/presets';
 import { useAppStore } from '../state/useAppStore';
 import {
   getAppPalette,
@@ -9,16 +10,16 @@ import {
   type DensitySpacingProfile,
 } from '../theme/tokens';
 
+// 预览页只需临时更改系统和手机预览框的状态栏。退出时不写入偏好。
+export const AppearanceStatusPreview = createContext<(dark?: boolean) => void>(() => {});
+
 const OBSIDIAN_STYLE_ID = 'lumitalk-obsidian-glass-theme-css';
 
-/**
- * 在 Web / Tauri 环境下同步根节点的 `data-ui-theme` 与 `data-ui-density`，
- * 并按需挂载暗夜琉璃（Obsidian Glass）全局氛围背景与液态玻璃细节样式。
- * 切回「朝霞宣纸」时立即移除 `data-ui-theme="obsidian"`，零样式残留。
- */
+/** 只在根布局同步，页面里的临时试色不会改动全局偏好。 */
 export function syncWebUiThemeDocument(
   theme: UiThemeMode,
   density: UiDensityMode,
+  preset: UiPreset = 'classic',
 ): void {
   if (Platform.OS !== 'web') return;
   const doc = (globalThis as { document?: Document }).document;
@@ -27,23 +28,25 @@ export function syncWebUiThemeDocument(
   const data = doc.documentElement.dataset;
   if (data.uiTheme !== theme) data.uiTheme = theme;
   if (data.uiDensity !== density) data.uiDensity = density;
+  if (data.uiPreset !== preset) data.uiPreset = preset;
+  const palette = getAppPalette(theme, preset);
+  const root = doc.documentElement.style;
+  root.setProperty('--focus-ring', palette.pine);
+  root.setProperty('--qy-canvas', palette.canvas);
+  doc.head.querySelector('meta[name="theme-color"]')?.setAttribute('content', palette.canvas);
+  root.setProperty('--qy-ink', palette.ink);
+  root.setProperty('--qy-muted', palette.muted);
 
   if (!doc.getElementById(OBSIDIAN_STYLE_ID)) {
     const el = doc.createElement('style');
     el.id = OBSIDIAN_STYLE_ID;
     el.textContent = `
-html[data-ui-theme="dawn"] {
-  color-scheme: light;
-  --focus-ring: #17674d;
+html[data-ui-theme], html[data-ui-theme] body, html[data-ui-theme] #root {
+  background-color: var(--qy-canvas);
+  color: var(--qy-ink);
 }
-html[data-ui-theme="obsidian"],
-html[data-ui-theme="obsidian"] body,
-html[data-ui-theme="obsidian"] #root {
-  background-color: #0A0B0E !important;
-  color: #F3F6FA;
-  color-scheme: dark;
-  --focus-ring: #5ce0ae;
-}
+html[data-ui-theme="dawn"] { color-scheme: light; }
+html[data-ui-theme="obsidian"] { color-scheme: dark; }
 html[data-ui-theme="obsidian"] ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -57,12 +60,12 @@ html[data-ui-theme="obsidian"] ::-webkit-scrollbar-track {
 }
 html[data-ui-theme="obsidian"] input,
 html[data-ui-theme="obsidian"] textarea {
-  color: #F3F6FA;
-  caret-color: #4CE0A8;
+  color: var(--qy-ink);
+  caret-color: var(--focus-ring);
 }
 html[data-ui-theme="obsidian"] input::placeholder,
 html[data-ui-theme="obsidian"] textarea::placeholder {
-  color: #7F8C9B;
+  color: var(--qy-muted);
 }
 /* 全局优雅键盘焦点环、液态玻璃卡片悬停微抬与 24 栏焦点弹性过渡 */
 html, body {
@@ -115,6 +118,8 @@ html[data-ui-theme] :is([data-lt-search="field"], [data-lt-ask-shell], [data-lt-
 
 export interface AppThemeContextValue {
   theme: UiThemeMode;
+  preset: UiPreset;
+  icon: UiPreset;
   isDark: boolean;
   density: UiDensityMode;
   palette: AppSurfacePalette;
@@ -126,20 +131,20 @@ export interface AppThemeContextValue {
 
 export function useAppTheme(): AppThemeContextValue {
   const theme = useAppStore((s) => s.uiTheme);
+  const preset = useAppStore((s) => s.uiPreset);
+  const icon = useAppStore((s) => iconFor(s.uiPreset, s.uiIcon));
   const density = useAppStore((s) => s.uiDensity);
   const setTheme = useAppStore((s) => s.setUiTheme);
   const toggleTheme = useAppStore((s) => s.toggleUiTheme);
   const setDensity = useAppStore((s) => s.setUiDensity);
 
-  useEffect(() => {
-    syncWebUiThemeDocument(theme, density);
-  }, [theme, density]);
-
-  const palette = useMemo(() => getAppPalette(theme), [theme]);
+  const palette = getAppPalette(theme, preset);
   const spacingProfile = useMemo(() => resolveDensitySpacing(density), [density]);
 
   return {
     theme,
+    preset,
+    icon,
     isDark: palette.isDark,
     density,
     palette,

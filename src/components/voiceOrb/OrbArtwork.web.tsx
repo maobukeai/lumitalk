@@ -6,6 +6,7 @@ import type { OrbArtworkProps } from './types';
 /** One frame loop for the visible design. Meter ticks never restart the animation. */
 export default function OrbArtwork({
   orbStyle,
+  preset,
   mode,
   diameter,
   animated,
@@ -75,6 +76,7 @@ export default function OrbArtwork({
         animated ? level : undefined,
         sample.hideGlyph,
         diameter < 88,
+        preset,
       );
     }
 
@@ -150,7 +152,7 @@ export default function OrbArtwork({
       observer?.disconnect();
       tabObserver?.disconnect();
     };
-  }, [animated, diameter, height, orbStyle, stillGlyph, stillMode, width]);
+  }, [animated, diameter, height, orbStyle, preset, stillGlyph, stillMode, width]);
 
   return (
     <canvas

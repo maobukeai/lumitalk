@@ -124,6 +124,56 @@ export function getVideoFrostedCardStyle(
 
 export type CinemaGlassKind = 'bar' | 'dock' | 'pane' | 'popover' | 'pill' | 'orb';
 
+export interface CinemaNativeBlurPolicy {
+  /** Android 下是否允许开启 Dimezis BlurView 实时模糊 */
+  readonly enableAndroidLiveBlur: boolean;
+  /** 未启用实时硬件模糊（如 Android 90° 旋转伪横屏 / 紧凑浮钮）时的均匀烟玻通透底色 */
+  readonly fallbackScrimColor: string;
+}
+
+/**
+ * 影院浮层在原生端的模糊与通透策略：
+ * - Android 的 Dimezis BlurView 在祖先存在 90° 旋转矩阵（伪横屏）时会按未旋转竖屏宽度截断离屏画布，
+ *   造成底部控制栏前半截透明模糊、后半截出现硬切直线黑块。因此在 Android 旋转态强制关闭该实时模糊，
+ *   改用从头到尾 100% 均匀通透的深烟玻 + 1px 顶部高光边，既零断层又省 GPU 带宽。
+ */
+export function resolveCinemaNativeBlurPolicy(params: {
+  readonly platform: 'android' | 'ios' | 'web';
+  readonly kind: CinemaGlassKind;
+  readonly rotated: boolean;
+}): CinemaNativeBlurPolicy {
+  const { platform, kind, rotated } = params;
+  const isCompact = kind === 'pill' || kind === 'orb';
+  const enableAndroidLiveBlur =
+    platform === 'android' && !rotated && !isCompact;
+
+  let fallbackScrimColor: string;
+  switch (kind) {
+    case 'dock':
+      fallbackScrimColor = 'rgba(14, 20, 27, 0.56)';
+      break;
+    case 'popover':
+      fallbackScrimColor = 'rgba(14, 20, 27, 0.76)';
+      break;
+    case 'pane':
+      fallbackScrimColor = 'rgba(13, 19, 25, 0.84)';
+      break;
+    case 'bar':
+      fallbackScrimColor = 'rgba(10, 14, 18, 0.72)';
+      break;
+    case 'orb':
+    case 'pill':
+    default:
+      fallbackScrimColor = 'rgba(14, 20, 27, 0.52)';
+      break;
+  }
+
+  return {
+    enableAndroidLiveBlur,
+    fallbackScrimColor,
+  };
+}
+
 /** 原生 iOS / Android 视频叠层晶透深冰玻实时模糊参数 */
 export function getCinemaNativeBackdropProps(
   kind: CinemaGlassKind

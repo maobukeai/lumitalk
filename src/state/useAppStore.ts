@@ -178,8 +178,10 @@ import {
   isRealtimeVoiceTransport,
   OPENAI_REALTIME_TRANSPORT,
   DEFAULT_UI_DENSITY,
+  DEFAULT_UI_PRESET,
   DEFAULT_UI_THEME,
   DEFAULT_VOICE_ORB_STYLE,
+  type UiAppearance,
   type UiDensityMode,
   type UiThemeMode,
   DIMENSION_META,
@@ -241,6 +243,8 @@ import {
   isSafeBookCoverUri,
   KnowledgeItemSchema,
   UiDensityModeSchema,
+  UiPresetSchema,
+  UiIconSchema,
   UiThemeModeSchema,
   VoiceOrbStylePreferenceSchema,
 } from '../domain/schemas';
@@ -261,6 +265,7 @@ import {
 import type { TextDelivery } from '../application/textReference';
 import { initialLearningSnapshot } from '../application/seedService';
 import { clearLearningCache } from '../platform/clearLearningCache';
+import { mediaDownloads } from '../infrastructure/offline/queue';
 import {
   parseAndValidateBackup,
   validateBackupPayload,
@@ -926,6 +931,8 @@ export interface AppStoreState {
   readerNightMode: boolean;
   showGrowthWidgets: boolean;
   voiceOrbStyle: VoiceOrbStyle;
+  uiPreset: UiAppearance['uiPreset'];
+  uiIcon: UiAppearance['uiIcon'];
   uiTheme: UiThemeMode;
   uiDensity: UiDensityMode;
   /** v4.1 持久化阅读器行距与字体预设 */
@@ -1141,6 +1148,7 @@ export interface AppStoreState {
   toggleReaderNightMode(): Promise<void>;
   setShowGrowthWidgets(visible: boolean): Promise<void>;
   setVoiceOrbStyle(style: VoiceOrbStyle): Promise<void>;
+  setAppearance(appearance: UiAppearance): Promise<boolean>;
   setUiTheme(theme: UiThemeMode): Promise<void>;
   toggleUiTheme(): Promise<void>;
   setUiDensity(density: UiDensityMode): Promise<void>;
@@ -2098,9 +2106,26 @@ function readerPrefsSnapshot(
     readerLineHeight: normalizeReaderLineHeight(prefs.readerLineHeight),
     readerFontFamily: normalizeReaderFontFamily(prefs.readerFontFamily),
     voiceOrbStyle: VoiceOrbStylePreferenceSchema.parse(prefs.voiceOrbStyle),
+    uiPreset: UiPresetSchema.parse(prefs.uiPreset),
+    uiIcon: UiIconSchema.parse(prefs.uiIcon),
     uiTheme: UiThemeModeSchema.parse(prefs.uiTheme),
     uiDensity: UiDensityModeSchema.parse(prefs.uiDensity),
   };
+}
+
+// 静态启动图过渡到首帧前只读外观，不等待数据库迁移、网络或其他业务数据。
+function initialAppearance(): Partial<UiAppearance> {
+  if (typeof process !== 'undefined' && process.env?.VITEST) return {};
+  try {
+    const storage = typeof navigator !== 'undefined' && navigator.product === 'ReactNative'
+      ? getNativePrefsStorage() : createBrowserLocalStorage();
+    const raw = storage?.getItem(READER_PREFS_STORAGE_KEY);
+    if (typeof raw !== 'string') return {};
+    const { uiPreset, uiIcon, uiTheme } = readerPrefsSnapshot(JSON.parse(raw));
+    return { uiPreset, uiIcon, uiTheme };
+  } catch {
+    return {};
+  }
 }
 
 async function readStoredReaderPrefs(): Promise<StoredReaderPreferences | null> {
@@ -3525,6 +3550,8 @@ function createInitialDataState() {
     readerNightMode: false,
     showGrowthWidgets: true,
     voiceOrbStyle: DEFAULT_VOICE_ORB_STYLE,
+    uiPreset: DEFAULT_UI_PRESET,
+    uiIcon: 'auto' as const,
     uiTheme: DEFAULT_UI_THEME,
     uiDensity: DEFAULT_UI_DENSITY,
     readerLineHeight: DEFAULT_READER_LINE_HEIGHT,
@@ -3692,22 +3719,28 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
   // 切换时立即更新预览，异步存储按点击顺序写入，避免慢写回覆盖后续选择。
   let readerPrefsWrites = Promise.resolve();
-  let lastSavedStyle: VoiceOrbStyle | undefined;
+  let lastSavedPrefs: StoredReaderPreferences | undefined;
   const updateReaderPrefs = (patch: Partial<StoredReaderPreferences>) => {
-    lastSavedStyle ??= get().voiceOrbStyle;
+    lastSavedPrefs ??= readerPrefsSnapshot(get());
     set(patch);
     const prefs = readerPrefsSnapshot(get());
     const write = readerPrefsWrites.then(async () => {
       const saved = await writeStoredReaderPrefs(prefs);
       if (readerPrefsWrites !== write) {
-        if (saved) lastSavedStyle = prefs.voiceOrbStyle;
+        if (saved) lastSavedPrefs = prefs;
         return;
       }
-      const fallback = lastSavedStyle;
-      lastSavedStyle = undefined;
-      if (!saved && fallback && prefs.voiceOrbStyle !== fallback) {
-        set({ voiceOrbStyle: fallback });
-        pushToast('语音球样式未能保存，请检查设备存储空间。', 'warning');
+      const fallback = lastSavedPrefs;
+      lastSavedPrefs = undefined;
+      if (saved || !fallback) return;
+      const changedAppearance = prefs.uiPreset !== fallback.uiPreset ||
+        prefs.uiIcon !== fallback.uiIcon || prefs.uiTheme !== fallback.uiTheme;
+      if (changedAppearance || prefs.voiceOrbStyle !== fallback.voiceOrbStyle) {
+        const { uiPreset, uiIcon, uiTheme, voiceOrbStyle } = fallback;
+        set({ uiPreset, uiIcon, uiTheme, voiceOrbStyle });
+        pushToast(changedAppearance
+          ? '风格未能保存，已恢复之前的搭配。'
+          : '语音球样式未能保存，请检查设备存储空间。', 'warning');
       }
     });
     readerPrefsWrites = write;
@@ -8076,6 +8109,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
   return {
     ...createInitialDataState(),
+    ...initialAppearance(),
 
     showToast(message, type = 'info') {
       pushToast(message, type);
@@ -9190,6 +9224,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     setVoiceOrbStyle(style) {
       return updateReaderPrefs({ voiceOrbStyle: VoiceOrbStylePreferenceSchema.parse(style) });
+    },
+
+    async setAppearance(appearance) {
+      const uiPreset = UiPresetSchema.parse(appearance.uiPreset);
+      const uiIcon = UiIconSchema.parse(appearance.uiIcon);
+      const uiTheme = UiThemeModeSchema.parse(appearance.uiTheme);
+      await updateReaderPrefs({ uiPreset, uiIcon, uiTheme });
+      const current = get();
+      return current.uiPreset === uiPreset && current.uiIcon === uiIcon && current.uiTheme === uiTheme;
     },
 
     setUiTheme(theme) {
@@ -15874,6 +15917,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         state.readerNightMode !== false ||
         state.showGrowthWidgets !== true ||
         state.voiceOrbStyle !== DEFAULT_VOICE_ORB_STYLE ||
+        state.uiPreset !== DEFAULT_UI_PRESET ||
+        state.uiIcon !== 'auto' ||
         state.uiTheme !== DEFAULT_UI_THEME ||
         state.uiDensity !== DEFAULT_UI_DENSITY ||
         state.readerLineHeight !== DEFAULT_READER_LINE_HEIGHT ||
@@ -15929,6 +15974,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const cleanup = await Promise.allSettled([
         clearLearningCache(getRuntime().platform),
         clearAllComicAssets(),
+        getRuntime().platform === 'web' && typeof indexedDB === 'undefined'
+          ? Promise.resolve() : mediaDownloads.clear(),
         Promise.resolve(clearVideoWatchHistory()),
         Promise.resolve().then(clearAllComicWatchData),
         Promise.resolve().then(clearDramaFavorites),
@@ -15999,7 +16046,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
       const state = get();
 
-      if (!manual && !state.autoCheckUpdates) {
+      if (!manual && (!state.autoCheckUpdates ||
+          (typeof navigator !== 'undefined' && navigator.onLine === false))) {
         return {
           status: state.updateCheckStatus === 'available' ? 'available' : 'up_to_date',
           currentVersion,

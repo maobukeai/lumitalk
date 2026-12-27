@@ -6,7 +6,7 @@ import { getNativePrefsStorage } from '../storage/nativePrefsStorage';
 import type { MacCmsCategory, MacCmsVideo } from './macCmsClient';
 
 const LEGACY_KEY = 'lumitalk.v5.video_catalog_snapshots.v1';
-const INDEX_KEY = 'lumitalk.v5.video_catalog_snapshots.v2';
+const INDEX_KEY = 'lumitalk.v5.video_catalog_snapshots.v3';
 const MAX_SNAPSHOT_ENTRIES = 32;
 const MAX_ITEMS_PER_SNAPSHOT = 24;
 const MAX_SERIALIZED_LENGTH = 2_400_000;

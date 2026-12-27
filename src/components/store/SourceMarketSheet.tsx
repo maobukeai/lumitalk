@@ -12,6 +12,7 @@ import {
   TextInput,
   View,
   type LayoutChangeEvent,
+  type TextStyle,
   type ViewStyle,
 } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
@@ -60,6 +61,7 @@ import {
 import { SheetModal, useReduceMotion } from '../ScreenShell';
 import { useAppTheme } from '../useAppTheme';
 import { resolveTouchHitSlop } from '../../theme/tokens';
+import { HorizontalChipRail } from './HorizontalChipRail';
 import { PremiumSourceBadge, usePremiumSourcePulse } from './PremiumSourceBadge';
 import {
   SourceMarketFilters,
@@ -95,6 +97,10 @@ const CARD_BORDER = 'rgba(25, 74, 59, 0.09)';
 const DAWN_INK = '#1B211E';
 const DAWN_MUTED = '#5C6661';
 const DAWN_SUBTLE = '#6E7873';
+const WEB_NOWRAP_TEXT: TextStyle | null =
+  Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as unknown as TextStyle) : null;
+const WEB_NO_OUTLINE_STYLE: ViewStyle | null =
+  Platform.OS === 'web' ? ({ outlineStyle: 'none' } as unknown as ViewStyle) : null;
 
 type StoreMarketChannel = 'book' | 'comic' | 'video' | 'drama';
 type SwitchFilter = 'all' | VideoSourceSection;
@@ -1256,52 +1262,56 @@ function SourceMarketSheetContent({
     showProbeSummaryBar ? (
       <View style={styles.marketToolbar}>
         {videoSwitch ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.videoTabsScroll}
+          <HorizontalChipRail
+            activeKey={section}
             accessibilityRole="tablist"
             accessibilityLabel="片源分类"
+            contentContainerStyle={styles.videoTabsScroll}
           >
-            {VIDEO_TABS.map((key) => {
-              if (key === 'adult' && !hasAdult) return null;
-              const selected = section === key;
-              const label = key === 'all' ? '全部' : VIDEO_SECTION_LABELS[key];
-              return (
-                <Pressable
-                  key={key}
-                  accessibilityRole="tab"
-                  accessibilityLabel={label}
-                  aria-selected={selected}
-                  hitSlop={resolveTouchHitSlop(34)}
-                  onPress={() => setSection(key)}
-                  style={({ pressed }) => [
-                    styles.videoPillTab,
-                    {
-                      backgroundColor: selected
-                        ? accentColor
-                        : isDark
-                          ? 'rgba(255, 255, 255, 0.06)'
-                          : palette.surfaceSubtle,
-                      borderColor: selected ? accentColor : palette.hairline,
-                    },
-                    pressed && { opacity: 0.78, transform: [{ scale: 0.95 }] },
-                  ]}
-                >
-                  <Text
-                    numberOfLines={1}
-                    style={[
-                      styles.videoPillTabText,
-                      { color: selected ? solidTextColor : palette.muted },
-                      selected && { fontWeight: '700' },
+            {(registerLayout) =>
+              VIDEO_TABS.map((key) => {
+                if (key === 'adult' && !hasAdult) return null;
+                const selected = section === key;
+                const label = key === 'all' ? '全部' : VIDEO_SECTION_LABELS[key];
+                return (
+                  <Pressable
+                    key={key}
+                    accessibilityRole="tab"
+                    accessibilityLabel={label}
+                    aria-selected={selected}
+                    hitSlop={resolveTouchHitSlop(34)}
+                    onLayout={(event) => registerLayout(key, event.nativeEvent.layout)}
+                    onPress={() => setSection(key)}
+                    style={({ pressed }) => [
+                      styles.videoPillTab,
+                      WEB_NO_OUTLINE_STYLE,
+                      {
+                        backgroundColor: selected
+                          ? accentColor
+                          : isDark
+                            ? 'rgba(255, 255, 255, 0.06)'
+                            : palette.surfaceSubtle,
+                        borderColor: selected ? accentColor : palette.hairline,
+                      },
+                      pressed && { opacity: 0.78, transform: [{ scale: 0.95 }] },
                     ]}
                   >
-                    {label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.videoPillTabText,
+                        WEB_NOWRAP_TEXT,
+                        { color: selected ? solidTextColor : palette.muted },
+                        selected && { fontWeight: '700' },
+                      ]}
+                    >
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })
+            }
+          </HorizontalChipRail>
         ) : null}
 
         {showHeaderSearchBtn && searchBarMounted ? (
@@ -2310,6 +2320,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    flexShrink: 0,
   },
   videoPillTabText: {
     fontSize: 12,

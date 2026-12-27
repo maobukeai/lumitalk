@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="1024" height="1024">
+ <defs><linearGradient id="tile" x1="0.31" y1="0" x2="0.78" y2="1"><stop offset="0" stop-color="#4161C9"/><stop offset="0.5" stop-color="#3645AE"/><stop offset="1" stop-color="#151E62"/></linearGradient><radialGradient id="ice" cx="0.05" cy="0.12" r="0.8"><stop stop-color="#B0F9FF" stop-opacity="0.19"/><stop offset="1" stop-color="#B0F9FF" stop-opacity="0"/></radialGradient></defs>
+ <path d="M0 0H256V256H0Z" fill="url(#tile)"/>
+  <path d="M0 0H256V256H0Z" fill="url(#ice)"/>
+ 
+ <defs>
+ <radialGradient id="glow" cx="0.64" cy="0.49" r="0.69"><stop stop-color="#9780FF" stop-opacity="0.85"/><stop offset="1" stop-color="#9780FF" stop-opacity="0"/></radialGradient>
+ <radialGradient id="radiance" cx="0.48" cy="0.58" r="0.49"><stop stop-color="#FFBB99" stop-opacity="0.51"/><stop offset="1" stop-color="#FFBB99" stop-opacity="0"/></radialGradient>
+ <radialGradient id="haze" cx="0.09" cy="0.84" r="0.6"><stop stop-color="#2545F3" stop-opacity="0.69"/><stop offset="1" stop-color="#2545F3" stop-opacity="0"/></radialGradient>
+ </defs>
+ <path d="M0 0H256V256H0Z" fill="url(#glow)"/>
+ <path d="M0 0H256V256H0Z" fill="url(#radiance)"/>
+ <path d="M0 0H256V256H0Z" fill="url(#haze)"/>
+ <g fill="#FFF" opacity=".86">
+ <circle cx="213" cy="100" r="2.1"/><circle cx="38" cy="109" r="2.8"/><circle cx="89" cy="34" r="1.9"/>
+ <path transform="translate(62 69) scale(0.35)" fill="#FFFFED" d="M0-20C2-20 2.6-17.8 3.3-15.2C5.3-7.6 8-5.2 15.8-3.1C18-2.5 20-2 20 0C20 2 18 2.5 15.8 3.1C8 5.2 5.3 7.6 3.3 15.2C2.6 17.8 2 20 0 20S-2.6 17.8-3.3 15.2C-5.3 7.6-8 5.2-15.8 3.1C-18 2.5-20 2-20 0C-20-2-18-2.5-15.8-3.1C-8-5.2-5.3-7.6-3.3-15.2C-2.6-17.8-2-20 0-20Z"/>
+ </g>
+ <g transform="translate(23.68 23.68) scale(.815)">
+  <!-- SunRays -->
+  <g><path transform="translate(156 21) scale(0.55)" fill="#FFFBEE" d="M0-20C2-20 2.6-17.8 3.3-15.2C5.3-7.6 8-5.2 15.8-3.1C18-2.5 20-2 20 0C20 2 18 2.5 15.8 3.1C8 5.2 5.3 7.6 3.3 15.2C2.6 17.8 2 20 0 20S-2.6 17.8-3.3 15.2C-5.3 7.6-8 5.2-15.8 3.1C-18 2.5-20 2-20 0C-20-2-18-2.5-15.8-3.1C-8-5.2-5.3-7.6-3.3-15.2C-2.6-17.8-2-20 0-20Z"/></g>
+  <!-- Spark -->
+  <path transform="translate(198 43) scale(1.2)" fill="#FFF4B0" d="M0-20C2-20 2.6-17.8 3.3-15.2C5.3-7.6 8-5.2 15.8-3.1C18-2.5 20-2 20 0C20 2 18 2.5 15.8 3.1C8 5.2 5.3 7.6 3.3 15.2C2.6 17.8 2 20 0 20S-2.6 17.8-3.3 15.2C-5.3 7.6-8 5.2-15.8 3.1C-18 2.5-20 2-20 0C-20-2-18-2.5-15.8-3.1C-8-5.2-5.3-7.6-3.3-15.2C-2.6-17.8-2-20 0-20Z"/>
+  <!-- Sun -->
+  <defs>
+    <linearGradient id="qytwilightsun" x1="37%" y1="1%" x2="55%" y2="91%"><stop offset="0" stop-color="#FFF9BB"/><stop offset="0.5" stop-color="#FFD971"/><stop offset="1" stop-color="#FF935C"/></linearGradient>
+    <radialGradient id="qytwilightsunlight" cx="34%" cy="8%" r="68%"><stop stop-color="#FFFEC2" stop-opacity="0.44"/><stop offset="1" stop-color="#FFFEC2" stop-opacity="0"/></radialGradient>
+    <radialGradient id="qytwilightcheek" cx="50%" cy="50%" r="49%"><stop stop-color="#FF935C" stop-opacity="0.24"/><stop offset="1" stop-color="#FF935C" stop-opacity="0"/></radialGradient>
+  </defs>
+  <g>
+  <path d="M39 135a86 86 0 1 1 172 0Q201 198 128 201Q62 195 39 135Z" fill="url(#qytwilightsun)"/>
+  <path d="M39 135a86 86 0 1 1 172 0Q201 198 128 201Q62 195 39 135Z" fill="url(#qytwilightsunlight)"/>
+  
+  <g transform="translate(125 107)">
+  <g fill="url(#qytwilightcheek)"><ellipse cx="-48" cy="16" rx="16" ry="9"/><ellipse cx="48" cy="16" rx="16" ry="9"/></g>
+  <g stroke="#5B302C" stroke-linecap="round" fill="none">
+  
+  <path stroke-width="8.5" d="M-12 18.5C-6 27 6 27 12 18.5"/>
+  </g>
+  </g></g>
+  <!-- Eyes -->
+  <g transform="translate(125 107)"><g stroke="#5B302C" stroke-linecap="round" fill="none"><path stroke-width="13.5" d="M-31 -5.8V5.8 M31 -5.8V5.8"/></g></g>
+  <!-- RightPage -->
+  <defs>
+    <linearGradient id="qytwilightsecond" x1="54%" y1="0%" x2="22%" y2="82%"><stop offset="0" stop-color="#DBCFFF"/><stop offset="1" stop-color="#9A74FF"/></linearGradient>
+    <linearGradient id="qytwilightright" x1="83%" y1="3%" x2="21%" y2="99%"><stop offset="0" stop-color="#FFFFFF"/><stop offset="0.5" stop-color="#D7E1FF"/><stop offset="1" stop-color="#7979F4"/></linearGradient>
+  </defs>
+  <g>
+  <path fill="url(#qytwilightsecond)" d="M94 204C132 193 151 128 217 116Q231 113 229 127L217 175Q161 216 94 204Z"/>
+  <path fill="#F9FAFF" opacity=".9" d="M109 223C145 190 170 140 225 132Q240 130 237 146L221 161Q163 190 146 214Z"/>
+  <path fill="url(#qytwilightright)" d="M56 203C150 234 154 150 235 141Q252 139 247 156C229 217 185 236 126 232Q70 231 56 203Z"/>
+  </g>
+  <!-- LeftPage -->
+  <defs>
+    <linearGradient id="qytwilightfirst" x1="18%" y1="0%" x2="77%" y2="70%"><stop offset="0" stop-color="#8BA6FF"/><stop offset="1" stop-color="#4D72FE"/></linearGradient>
+    <linearGradient id="qytwilightleft" x1="13%" y1="4%" x2="80%" y2="100%"><stop offset="0" stop-color="#FFFEF6"/><stop offset="0.5" stop-color="#F5F8FF"/><stop offset="1" stop-color="#91B5FF"/></linearGradient>
+  </defs>
+  <g>
+  <path fill="url(#qytwilightfirst)" d="M146 215C131 169 96 145 47 134Q32 131 34 144L37 166L84 185Z"/>
+  <path fill="#F9FAFF" d="M140 219Q93 148 32 143Q19 142 21 158L44 188Z"/>
+  <path fill="url(#qytwilightleft)" d="M10 164Q6 149 21 150C94 152 118 220 189 221Q161 236 125 234Q106 233 91 229Q86 228 80 231L52 243Q40 248 43 235L47 216Q48 212 44 209Q20 193 10 164Z"/>
+  <path fill="#fff" opacity=".36" d="M10 164Q6 149 21 150C94 152 118 220 189 221C111 221 85 155 21 153Q9 153 10 164Z"/>
+  </g>
+</g>
+</svg>

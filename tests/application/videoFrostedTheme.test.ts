@@ -7,6 +7,7 @@ import {
   getCinemaNativeBackdropProps,
   getVideoCanvasAmbientStyle,
   getVideoFrostedCardStyle,
+  resolveCinemaNativeBlurPolicy,
   resolveVideoGlassTokens,
 } from '../../src/components/video/videoFrostedTheme';
 
@@ -77,5 +78,41 @@ describe('video frosted glass theme system', () => {
     const nativeDockProps = getCinemaNativeBackdropProps('dock');
     expect(nativePillProps.intensity).toBeLessThanOrEqual(50);
     expect(nativeDockProps.tintColor).toMatch(/^rgba\(/);
+  });
+
+  it('disables Android Dimezis live blur under 90deg rotated landscape and keeps dock uniformly translucent', () => {
+    // Regression: Android Dimezis BlurView clips at portrait width (~390px) when rotated 90deg,
+    // creating a hard split line across the landscape bottom dock.
+    for (const kind of ['dock', 'popover', 'pane', 'pill', 'orb'] as const) {
+      const rotatedAndroid = resolveCinemaNativeBlurPolicy({
+        platform: 'android',
+        kind,
+        rotated: true,
+      });
+      expect(rotatedAndroid.enableAndroidLiveBlur).toBe(false);
+      expect(rotatedAndroid.fallbackScrimColor).toMatch(/^rgba\(/);
+    }
+
+    // Dock fallback scrim stays uniformly translucent (~0.56), never opaque black (0.95)
+    const dockRotated = resolveCinemaNativeBlurPolicy({
+      platform: 'android',
+      kind: 'dock',
+      rotated: true,
+    });
+    const alphaMatch = /rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\)/.exec(
+      dockRotated.fallbackScrimColor
+    );
+    expect(Number(alphaMatch?.[1])).toBeGreaterThanOrEqual(0.48);
+    expect(Number(alphaMatch?.[1])).toBeLessThanOrEqual(0.64);
+
+    // Non-rotated Android still allows live blur on large surfaces (dock/pane/popover)
+    expect(
+      resolveCinemaNativeBlurPolicy({ platform: 'android', kind: 'dock', rotated: false })
+        .enableAndroidLiveBlur
+    ).toBe(true);
+    expect(
+      resolveCinemaNativeBlurPolicy({ platform: 'android', kind: 'pill', rotated: false })
+        .enableAndroidLiveBlur
+    ).toBe(false);
   });
 });

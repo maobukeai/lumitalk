@@ -46,6 +46,10 @@ function skipDisplay(sec: number): string {
   return sec > 0 ? `${sec} 秒` : '关闭';
 }
 
+function isCustomSkipPreset(sec: number, presets: readonly number[]): boolean {
+  return sec > 0 && !presets.includes(sec);
+}
+
 export function VideoPlaybackOptions({
   isLive,
   showEpisodeControls = true,
@@ -137,6 +141,316 @@ export function VideoPlaybackOptions({
     sleepRemainingMin !== null
       ? `剩余 ${sleepRemainingMin} 分钟`
       : TIMER_OPTIONS.find((item) => item.key === sleepTimer)?.label ?? '关闭';
+
+  if (isPopover) {
+    const customIntro = isCustomSkipPreset(skipIntroSec, INTRO_PRESETS);
+    const customOutro = isCustomSkipPreset(skipOutroSec, OUTRO_PRESETS);
+    const dividerStyle = { backgroundColor: palette.border };
+    return (
+      <ScrollView
+        testID="video-settings-popover-scroll"
+        style={styles.scroll}
+        contentContainerStyle={styles.popoverList}
+        showsVerticalScrollIndicator={false}
+        nestedScrollEnabled
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* 行 1：画面比例 + 自动连播 同行并排 */}
+        <View style={styles.popCompactRow}>
+          <View style={styles.popInlineGroup}>
+            <Text style={[styles.popRowLabel, { color: palette.ink }]}>比例</Text>
+            <View
+              style={[
+                styles.popAspectTrack,
+                { backgroundColor: palette.recessedBg, borderColor: palette.border },
+              ]}
+            >
+              {(
+                [
+                  { key: 'contain', label: '适应' },
+                  { key: 'cover', label: '铺满' },
+                ] as const
+              ).map((item) => {
+                const active = aspectMode === item.key;
+                return (
+                  <Pressable
+                    key={item.key}
+                    accessibilityRole="button"
+                    accessibilityLabel={item.key === 'contain' ? '适应画面' : '铺满裁切'}
+                    accessibilityState={{ selected: active }}
+                    onPress={() => onAspectMode(item.key)}
+                    style={({ pressed }) => [
+                      styles.popAspectBtn,
+                      active && {
+                        backgroundColor: palette.segActiveBg,
+                        ...(Platform.OS === 'web'
+                          ? ({ boxShadow: palette.segActiveShadow } as object)
+                          : null),
+                      },
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.popChipText,
+                        { color: active ? palette.segActiveInk : palette.muted },
+                        active && styles.boldText,
+                      ]}
+                    >
+                      {item.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          {series ? (
+            <Pressable
+              accessibilityRole="switch"
+              accessibilityLabel="自动播放下一集"
+              aria-checked={autoNext}
+              hitSlop={resolveTouchHitSlop(28)}
+              onPress={() => onAutoNext(!autoNext)}
+              style={({ pressed }) => [styles.popInlineSwitch, pressed && styles.pressed]}
+            >
+              <Text numberOfLines={1} style={[styles.popRowLabel, { color: palette.ink }]}>
+                自动连播
+              </Text>
+              <View
+                style={[
+                  styles.switchTrackCompact,
+                  { backgroundColor: autoNext ? palette.accent : palette.trackOff },
+                  autoNext && styles.switchTrackOn,
+                ]}
+              >
+                <View style={styles.switchKnobCompact} />
+              </View>
+            </Pressable>
+          ) : null}
+        </View>
+
+        {/* 行 2：跳过片头（单行直选 + 设当前） */}
+        {!isLive ? (
+          <>
+            <View style={[styles.popDivider, dividerStyle]} />
+            <View style={styles.popCompactBlock}>
+              <View style={styles.popCompactRow}>
+                <Text style={[styles.popRowLabelFixed, { color: palette.ink }]}>片头</Text>
+                <View style={styles.popChipRow}>
+                  {INTRO_PRESETS.map((sec) => {
+                    const active = skipIntroSec === sec;
+                    return (
+                      <Pressable
+                        key={sec}
+                        accessibilityRole="button"
+                        accessibilityLabel={`跳过片头 ${sec === 0 ? '关闭' : `${sec}秒`}`}
+                        accessibilityState={{ selected: active }}
+                        onPress={() => {
+                          setIntroHint('');
+                          onSkipIntro(sec);
+                        }}
+                        style={({ pressed }) => [
+                          styles.popChip,
+                          {
+                            backgroundColor: active ? palette.accentSoft : palette.recessedBg,
+                            borderColor: active ? palette.accentBorder : 'transparent',
+                          },
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.popChipText,
+                            { color: active ? palette.accentBright : palette.ink2 },
+                            active && styles.boldText,
+                          ]}
+                        >
+                          {sec === 0 ? '关' : `${sec}s`}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <Pressable
+                  hitSlop={resolveTouchHitSlop(26)}
+                  accessibilityRole="button"
+                  accessibilityLabel="用当前时间设为片头"
+                  onPress={() => handleUsePlayhead('intro')}
+                  style={({ pressed }) => [
+                    styles.popClockChip,
+                    {
+                      backgroundColor: customIntro ? palette.accentSoft : 'rgba(111, 240, 188, 0.10)',
+                      borderColor: customIntro ? palette.accentBorder : 'rgba(111, 240, 188, 0.24)',
+                    },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <ClockIcon size={11} color={palette.accentBright} />
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.popClockText, { color: palette.accentBright }]}
+                  >
+                    {customIntro ? `${skipIntroSec}s` : '当前'}
+                  </Text>
+                </Pressable>
+              </View>
+              {introHint ? (
+                <Text accessibilityRole="alert" style={[styles.popHintText, { color: palette.amber }]}>
+                  {introHint}
+                </Text>
+              ) : null}
+            </View>
+          </>
+        ) : null}
+
+        {/* 行 3：跳过片尾（单行直选 + 设剩余） */}
+        {series ? (
+          <>
+            <View style={[styles.popDivider, dividerStyle]} />
+            <View style={styles.popCompactBlock}>
+              <View style={styles.popCompactRow}>
+                <Text style={[styles.popRowLabelFixed, { color: palette.ink }]}>片尾</Text>
+                <View style={styles.popChipRow}>
+                  {OUTRO_PRESETS.map((sec) => {
+                    const active = skipOutroSec === sec;
+                    return (
+                      <Pressable
+                        key={sec}
+                        accessibilityRole="button"
+                        accessibilityLabel={`跳过片尾 ${sec === 0 ? '关闭' : `${sec}秒`}`}
+                        accessibilityState={{ selected: active }}
+                        onPress={() => {
+                          setOutroHint('');
+                          onSkipOutro(sec);
+                        }}
+                        style={({ pressed }) => [
+                          styles.popChip,
+                          {
+                            backgroundColor: active ? palette.amberSoft : palette.recessedBg,
+                            borderColor: active ? palette.amber : 'transparent',
+                          },
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.popChipText,
+                            { color: active ? palette.amber : palette.ink2 },
+                            active && styles.boldText,
+                          ]}
+                        >
+                          {sec === 0 ? '关' : `${sec}s`}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <Pressable
+                  hitSlop={resolveTouchHitSlop(26)}
+                  accessibilityRole="button"
+                  accessibilityLabel="用剩余时间设为片尾"
+                  onPress={() => handleUsePlayhead('outro')}
+                  style={({ pressed }) => [
+                    styles.popClockChip,
+                    {
+                      backgroundColor: customOutro ? palette.amberSoft : 'rgba(244, 192, 120, 0.10)',
+                      borderColor: customOutro ? palette.amber : 'rgba(244, 192, 120, 0.24)',
+                    },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <ClockIcon size={11} color={palette.amber} />
+                  <Text numberOfLines={1} style={[styles.popClockText, { color: palette.amber }]}>
+                    {customOutro ? `${skipOutroSec}s` : '剩余'}
+                  </Text>
+                </Pressable>
+              </View>
+              {outroHint ? (
+                <Text accessibilityRole="alert" style={[styles.popHintText, { color: palette.amber }]}>
+                  {outroHint}
+                </Text>
+              ) : skipOutroSec > 0 && !autoNext ? (
+                <Text style={[styles.popHintText, { color: palette.muted }]}>
+                  开启自动连播后生效
+                </Text>
+              ) : null}
+            </View>
+          </>
+        ) : null}
+
+        {/* 行 4：定时关闭（单行直选） */}
+        <View style={[styles.popDivider, dividerStyle]} />
+        <View style={styles.popCompactRow}>
+          <Text style={[styles.popRowLabelFixed, { color: palette.ink }]}>定时</Text>
+          <View style={styles.popChipRow}>
+            {TIMER_OPTIONS.map((opt) => {
+              if (isLive && opt.key === 'end_of_episode') return null;
+              const active = sleepTimer === opt.key;
+              const label =
+                active && sleepRemainingMin !== null ? `剩${sleepRemainingMin}分` : opt.short;
+              return (
+                <Pressable
+                  key={opt.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={`定时关闭 ${opt.label}`}
+                  accessibilityState={{ selected: active }}
+                  onPress={() => onSleepTimer(opt.key)}
+                  style={({ pressed }) => [
+                    styles.popChip,
+                    {
+                      backgroundColor: active ? palette.accentSoft : palette.recessedBg,
+                      borderColor: active ? palette.accentBorder : 'transparent',
+                    },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.popChipText,
+                      { color: active ? palette.accentBright : palette.ink2 },
+                      active && styles.boldText,
+                    ]}
+                  >
+                    {label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+
+        {/* 行 5：切后台自动画中画（仅原生非直播展示） */}
+        {onAutoPipOnBackground && !isLive && Platform.OS !== 'web' ? (
+          <>
+            <View style={[styles.popDivider, dividerStyle]} />
+            <Pressable
+              accessibilityRole="switch"
+              accessibilityLabel="切后台自动开启画中画"
+              aria-checked={autoPipOnBackground}
+              onPress={() => onAutoPipOnBackground(!autoPipOnBackground)}
+              style={({ pressed }) => [styles.popCompactRow, pressed && styles.pressed]}
+            >
+              <Text style={[styles.popRowLabel, { color: palette.ink }]}>切后台自动画中画</Text>
+              <View
+                style={[
+                  styles.switchTrackCompact,
+                  { backgroundColor: autoPipOnBackground ? palette.accent : palette.trackOff },
+                  autoPipOnBackground && styles.switchTrackOn,
+                ]}
+              >
+                <View style={styles.switchKnobCompact} />
+              </View>
+            </Pressable>
+          </>
+        ) : null}
+      </ScrollView>
+    );
+  }
 
   return (
     <ScrollView
@@ -507,7 +821,99 @@ export function VideoPlaybackOptions({
 }
 
 const styles = StyleSheet.create({
-  scroll: { flexGrow: 0 },
+  scroll: { flexGrow: 0, flexShrink: 1, minHeight: 0 },
+  popoverList: { gap: 7, paddingBottom: 1 },
+  popDivider: { height: StyleSheet.hairlineWidth, width: '100%' },
+  popCompactBlock: { gap: 4 },
+  popCompactRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+    minHeight: 28,
+  },
+  popInlineGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  popInlineSwitch: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 28,
+  },
+  popRowLabel: { fontSize: 12, fontWeight: '600' },
+  popRowLabelFixed: { width: 28, fontSize: 12, fontWeight: '600' },
+  popAspectTrack: {
+    flexDirection: 'row',
+    borderRadius: 9,
+    borderWidth: 1,
+    padding: 2,
+    gap: 2,
+  },
+  popAspectBtn: {
+    paddingHorizontal: 10,
+    minHeight: 24,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  popChipRow: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    gap: 4,
+  },
+  popChip: {
+    flex: 1,
+    minWidth: 0,
+    height: 26,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+  },
+  popChipText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  popClockChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: 26,
+    minWidth: 48,
+    gap: 3,
+    paddingHorizontal: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  popClockText: {
+    fontSize: 11,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  popHintText: {
+    fontSize: 11,
+    lineHeight: 14,
+    paddingLeft: 34,
+  },
+  switchTrackCompact: {
+    width: 32,
+    height: 18,
+    borderRadius: 999,
+    padding: 2,
+    justifyContent: 'center',
+  },
+  switchKnobCompact: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    backgroundColor: '#FFFFFF',
+  },
   content: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16, gap: 12 },
   contentPopover: { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 4, gap: 8 },
   contentSheet: { paddingHorizontal: 0, paddingTop: 4, paddingBottom: 8, gap: 12 },

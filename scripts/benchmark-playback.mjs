@@ -1,8 +1,9 @@
 /**
  * 离线生产包回归。只在新浏览器上下文中注入合成片单，所有请求均由 Playwright 本地响应。
- * node scripts/benchmark-playback.mjs <web 导出目录> [轮数] [playback|video|drama|routes|handoff|dynamic|dynamic-hls|dynamic-mp4|live|rolling|catalog|source|source-touch|reading|book|comic|opds|shelf|all] [优化前导出目录]
+ * node scripts/benchmark-playback.mjs <web 导出目录> [轮数] [场景名或 playback|continuous|guards|rapid-test|comic-test|touch-test|reading|dynamic|all] [优化前导出目录]
  */
 import assert from 'node:assert/strict';
+import { comicTests, readerGuards, dramaGuards, swipeTests, checkComicSession, checkRapidSwipe } from './benchmark-continuous.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -22,9 +23,40 @@ const reading = ['book', 'comic', 'opds'];
 // rolling 模拟放在普通点播目录里的滚动 HLS，不能把第一版清单一直复用。
 const streams = ['live', 'rolling'];
 const all = [...playback, 'routes', 'catalog', 'source', 'source-touch', ...streams, ...reading, 'shelf', ...dynamic, 'handoff'];
-const groups = { all, playback, reading, dynamic };
-assert([...Object.keys(groups), ...all].includes(selected));
+const continuous = [...comicTests, ...swipeTests];
+const groups = {
+  all, playback, reading, dynamic, continuous, guards: [...readerGuards, ...dramaGuards],
+  'comic-test': comicTests, 'rapid-test': swipeTests, 'touch-test': ['rapid-touch', 'rapid-dynamic-touch'],
+};
+assert([...Object.keys(groups), ...all, ...continuous, ...readerGuards, ...dramaGuards].includes(selected));
 const modes = groups[selected] ?? [selected];
+// 独立控制每张图或每次 HLS 响应的延迟，以及首图或首帧出现后停留的时间。
+function testDelay(name) {
+  if (!process.env[name]) return;
+  assert(modes.every((mode) => comicTests.includes(mode) || groups['touch-test'].includes(mode) || ['rapid-cold-touch', 'rapid-long-touch', 'comic-motion'].includes(mode)),
+    name + ' 仅适用于 comic-test、touch-test、rapid-cold-touch、rapid-long-touch、comic-motion 及其中的单项场景');
+  const ms = Number(process.env[name]);
+  assert(Number.isInteger(ms) && ms >= 0 && ms <= 1000, name + ' 应为 0 到 1000 毫秒的整数');
+  return ms;
+}
+const networkDelay = testDelay('QY_BENCH_DELAY_MS');
+const pageSize = process.env.QY_BENCH_PAGE_SIZE;
+if (pageSize !== undefined) {
+  assert(modes.every((mode) => comicTests.includes(mode)), '自定义页图尺寸仅适用于 comic-test 或其中的单项场景');
+  assert(['1050x1500', '2800x4000', '3500x5000'].includes(pageSize), '页图尺寸可选 1050x1500、2800x4000、3500x5000');
+}
+const firstWait = testDelay('QY_BENCH_FIRST_WAIT_MS');
+const burstWait = process.env.QY_BENCH_BURST_MS === undefined ? undefined : Number(process.env.QY_BENCH_BURST_MS);
+if (burstWait !== undefined) {
+  assert(selected === 'rapid-burst', 'QY_BENCH_BURST_MS 仅适用于 rapid-burst');
+  assert(Number.isInteger(burstWait) && burstWait >= 0 && burstWait <= 1000, '连按间隔应为 0 到 1000 毫秒的整数');
+}
+const listWait = process.env.QY_BENCH_LIST_WAIT_MS === undefined ? undefined : Number(process.env.QY_BENCH_LIST_WAIT_MS);
+if (listWait !== undefined) {
+  assert(modes.every((mode) => swipeTests.includes(mode) || ['rapid-dynamic-touch', 'rapid-long-touch', 'rapid-cold-touch'].includes(mode)),
+    'QY_BENCH_LIST_WAIT_MS 仅适用于短剧连切和触摸场景');
+  assert(Number.isInteger(listWait) && listWait >= 0 && listWait <= 2000, '列表停留时间应为 0 到 2000 毫秒的整数');
+}
 const origin = 'http://localhost:8201';
 const mime = {
   '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.png': 'image/png',
@@ -39,8 +71,8 @@ function episodeUrl(source, mode, item, n) {
   return 'https://cdn.example.com/' + source + '/' + item + '/' + (n - 1) + '/index.m3u8';
 }
 
-function catalog(source, mode, page) {
-  const episodes = mode === 'drama' || dynamic.includes(mode) ? 2 : mode === 'rolling' ? 1 : 30;
+function catalog(source, mode, page, episodeCount) {
+  const episodes = episodeCount ?? (mode === 'drama' || dynamic.includes(mode) ? 2 : mode === 'rolling' ? 1 : 30);
   return Array.from({ length: 30 }, (_, i) => (page - 1) * 30 + i).map((i) => ({
     vod_id: String(i + 1), vod_name: source + '测试片' + (i + 1), type_id: '1', type_name: '国产剧',
     vod_year: '2026', vod_remarks: '全' + episodes + '集', vod_play_from: 'm3u8',
@@ -60,7 +92,7 @@ function livePlaylist(startedAt) {
 }
 
 // 仅模拟桌面桥接的耗时和响应结构。返回值全部来自本地合成数据。
-async function installDesktopFixture(page, requests) {
+async function installDesktopFixture(page, requests, rapid) {
   await page.exposeFunction('fixtureInvoke', async (command, args) => {
     if (command === 'fqapi_init') return true;
     if (command === 'fqapi_materialize_mp4') {
@@ -74,7 +106,7 @@ async function installDesktopFixture(page, requests) {
     requests.push((list ? 'series:' : 'resolve:') + id);
     await delay(list ? 140 : 125);
     const body = list
-      ? { data: { item_data_list: [1, 2].map((ep) => ({ item_id: String(id * 10 + ep) })) } }
+      ? { data: { item_data_list: Array.from({length: rapid ? 9 : 2}, (_, i) => i + 1).map((ep) => ({ item_id: String(id * 10 + ep) })) } }
       : { video_url: '/src/' + id + '.mp4' };
     return JSON.stringify({ status: 200, body: JSON.stringify(body) });
   });
@@ -139,7 +171,9 @@ async function serve(route, mode, requests, root, stream) {
     requests.push(key + path);
     const headers = responseHeaders;
     const extra = path === '/covers.json' || path === '/opds/more';
-    await delay(extra ? 1650 : 125);
+    // 明确扣住补充分组，直到详情和两次切源结束。机器繁忙时也不能靠时间差误判。
+    if (extra) await stream.readingGate.promise;
+    await delay(extra ? 65 : 125);
     if (extra) requests.push(key + '-complete');
     if (mode === 'opds') {
       const metadata = { title: '目录' + key, modified: '2026-01-01T00:00:00Z' };
@@ -187,9 +221,16 @@ async function serve(route, mode, requests, root, stream) {
       await delay(65);
       return route.fulfill({ body: livePlaylist(stream.startedAt), headers: responseHeaders, contentType: mime['.m3u8'] });
     }
-    const delayed = stream.handoff?.includes(url.pathname);
+    const gate = stream.gates?.get(url.pathname);
+    if (gate) await gate.promise;
     const liveDelay = url.pathname.endsWith('index6.ts') ? 900 : 125;
-    await delay(delayed ? 500 : streams.includes(mode) ? liveDelay : 65);
+    const segmentDelay = stream.slowSegment && url.pathname.endsWith('/index1.ts') ? 410 : networkDelay ?? 65;
+    await delay(stream.shared ? 185 : streams.includes(mode) ? liveDelay : segmentDelay);
+    if (stream.shared && url.pathname.endsWith('.ts')) {
+      // 共享单通道，传输同一时段只能服务一个分片，预取和播放消耗相同的资源。
+      stream.tail = (stream.tail ?? Promise.resolve()).then(() => delay(565));
+      await stream.tail;
+    }
     return route.fulfill({
       path: join(scratch, url.pathname.split('/').pop()), headers: responseHeaders, contentType: mime[extname(url.pathname)],
     });
@@ -202,7 +243,7 @@ async function serve(route, mode, requests, root, stream) {
     if (mode === 'catalog' || mode === 'source') requests.push(key + (categories ? '-categories' : '-page-' + page));
     if (mode === 'shelf' && url.searchParams.has('wd')) requests.push('search');
     const json = categories ? { code: 1, class: groups } : {
-      code: 1, page, pagecount: mode === 'catalog' ? 10 : 1, list: catalog(key, mode, page),
+      code: 1, page, pagecount: mode === 'catalog' ? 10 : 1, list: catalog(key, mode, page, stream.episodeCount),
     };
     const slow = mode === 'shelf' || (mode === 'catalog' && (categories || key === 'b'));
     await delay(slow ? 1800 : categories ? 60 : 125);
@@ -242,7 +283,7 @@ function seedBrowser(mode) {
         videoSnapshot: { id: '2', title: 'a测试片2', lines: [{ id: 'a', label: '线路', episodes: [episode] }] } },
     ]));
   }
-  const state = window.bench = { actions: [], played: [], mounted: [], painted: [], loading: [], metadata: [] };
+  const state = window.bench = { actions: [], labels: [], played: [], mounted: [], painted: [], loading: [], metadata: [] };
   if (mode === 'source') {
     window.addEventListener('pointerdown', () => { state.down = performance.now(); }, true);
     window.addEventListener('pointerup', () => { state.up = performance.now(); }, true);
@@ -291,6 +332,7 @@ function seedBrowser(mode) {
     if (!video || players.has(video)) return;
     const i = state.mounted.push(performance.now()) - 1;
     players.set(video, i);
+    state.labels[i] = video.getAttribute('aria-label');
     video.addEventListener('loadstart', () => { state.loading[i] = performance.now(); }, { once: true });
     video.addEventListener('loadedmetadata', () => { state.metadata[i] = performance.now(); }, { once: true });
     video.requestVideoFrameCallback(() => { state.painted[i] = performance.now(); });
@@ -414,7 +456,7 @@ async function checkSourcePress(page, requests, touchscreen) {
     idleCategories, early, cancelled, requests };
 }
 
-async function checkReading(page, requests, mode) {
+async function checkReading(page, requests, mode, gate) {
   const first = page.getByLabel(/^查看精选 a样书\d+ 详情$/).first();
   await first.click();
   const close = page.getByLabel('关闭弹窗', { exact: true });
@@ -438,7 +480,8 @@ async function checkReading(page, requests, mode) {
   assert(!requests.includes('b-complete'), '切换书源时等待了非首屏内容');
   await delay(200);
   await switchTo('a');
-  await delay(1800);
+  gate.resolve();
+  for (let i = 0; i < 100 && (!requests.includes('a-complete') || !requests.includes('b-complete')); i++) await delay(50);
   assert(await first.isVisible());
   for (const id of ['a', 'b']) {
     assert.equal(requests.filter((key) => key === id + (mode === 'opds' ? '/opds' : '/catalog.json')).length, 1);
@@ -483,26 +526,44 @@ async function checkRoutes(page, requests) {
 }
 
 async function measure(browser, scenario, root) {
-  const touchscreen = scenario === 'source-touch';
-  const mode = touchscreen ? 'source' : scenario === 'handoff' ? 'dynamic-hls' : scenario;
+  const rapid = swipeTests.includes(scenario) || dramaGuards.includes(scenario);
+  const touchscreen = scenario.endsWith('-touch');
+  const mode = scenario === 'source-touch' ? 'source'
+    : scenario === 'rapid-mp4' ? 'dynamic-mp4'
+    : scenario === 'handoff' || scenario === 'rapid-hls' || dramaGuards.includes(scenario) ? 'dynamic-hls'
+      : rapid ? 'drama' : scenario;
   const page = await browser.newPage({
     viewport: touchscreen ? { width: 393, height: 853 } : { width: 1240, height: 860 },
     locale: 'zh-CN', hasTouch: touchscreen || mode === 'routes', isMobile: touchscreen, serviceWorkers: 'block',
   });
+  // 本地合成的资源没有真实网络带宽，不能让浏览器从机器当前负载推测为 2G/3G。
+  if (rapid || [...comicTests, ...readerGuards].includes(mode)) await page.addInitScript((saver) => {
+    Object.defineProperty(navigator, 'connection', {
+      configurable: true, value: Object.assign(new EventTarget(), { effectiveType: saver ? '3g' : '4g', saveData: saver }),
+    });
+  }, scenario === 'drama-saver');
   const requests = [];
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   // 让用户在清单或小分片下载途中切换，验证旧页面退出时新播放器会接管同一次请求。
   const handoff = scenario === 'handoff' ? ['/d/0/1/index.m3u8', '/d/1/0/index0.ts'] : null;
-  const stream = { handoff };
+  const gates = handoff && new Map(handoff.map((path) => [path, Promise.withResolvers()]));
+  const readingGate = reading.includes(mode) ? Promise.withResolvers() : null;
+  const episodeCount = scenario === 'rapid-long-touch' ? 25 : rapid ? 9 : undefined;
+  const stream = { gates, episodeCount, readingGate, slowSegment: scenario === 'rapid-slow-segment', shared: scenario === 'drama-shared' };
   const waitRequest = (index) => handoff && page.waitForRequest((req) => new URL(req.url()).pathname === handoff[index]);
   await page.route('**/*', (route) => serve(route, mode, requests, root, stream).catch(() => route.abort().catch(() => {})));
-  if (mode === 'dynamic-mp4') await installDesktopFixture(page, requests);
-  await page.addInitScript(seedBrowser, dynamic.includes(mode) ? 'drama' : mode);
+  if (mode === 'dynamic-mp4') await installDesktopFixture(page, requests, rapid);
+  if (![...comicTests, ...readerGuards].includes(mode)) await page.addInitScript(seedBrowser, dynamic.includes(mode) ? 'drama' : mode);
   page.setDefaultTimeout(10_000);
   const waitFrame = (i) => page.waitForFunction((index) =>
     window.bench.played[index] && window.bench.painted[index], i);
   try {
+    if ([...comicTests, ...readerGuards].includes(mode)) {
+      const row = await checkComicSession(page, origin, mode, scratch, requests, root !== current.root, networkDelay, firstWait);
+      assert.deepEqual(errors, []);
+      return row;
+    }
     if (mode === 'shelf') {
       await page.goto(origin + '/knowledge?tab=shelf');
       const favorite = (n) => page.getByLabel('开始看《a测试片' + n + '》', { exact: true }).first();
@@ -529,20 +590,33 @@ async function measure(browser, scenario, root) {
       return result;
     }
     if (reading.includes(mode)) {
-      const result = await checkReading(page, requests, mode);
+      const result = await checkReading(page, requests, mode, readingGate);
       assert.deepEqual(errors, []);
       return result;
     }
     const first = page.getByText((mode === 'drama' || dynamic.includes(mode) ? 'd' : 'a') + '测试片1', { exact: true }).first();
-    await first.waitFor();
-    await delay(320);
+    if (listWait !== undefined) {
+      // 从页面实际插入片名开始，而非从 Playwright 轮询到可见元素时开始。
+      await page.waitForFunction((ms) => window.bench.list && performance.now() - window.bench.list >= ms, listWait);
+    } else {
+      await first.waitFor();
+      await delay(320);
+    }
     if (mode === 'catalog' || mode === 'source') {
       const result = mode === 'catalog'
         ? await checkCatalog(page, requests) : await checkSourcePress(page, requests, touchscreen);
       assert.deepEqual(errors, []);
       return result;
     }
+    if (rapid) {
+      const row = await checkRapidSwipe(page, scenario, requests, root !== current.root, networkDelay, firstWait, burstWait);
+      assert.deepEqual(errors, []);
+      return row;
+    }
+    // 短剧可以同时准备下一集和下一部，先订阅两个请求，以实际切换作为放行信号。
     const requestingNextEpisode = waitRequest(0);
+    const requestingNextShow = waitRequest(1);
+    requestingNextShow?.catch(() => {});
     await first.click();
     await waitFrame(0);
     if (streams.includes(mode)) {
@@ -580,12 +654,13 @@ async function measure(browser, scenario, root) {
       await page.getByText('测试源b', { exact: true }).first().click();
       await page.getByText('b测试片1', { exact: true }).first().waitFor();
     } else {
-      const requestingNextShow = waitRequest(1);
       await page.keyboard.press('ArrowDown');
+      if (handoff) gates.get(handoff[0]).resolve();
       await waitFrame(1);
       if (requestingNextShow) await requestingNextShow;
       await delay(handoff ? 200 : 1000);
       await page.keyboard.press('ArrowDown');
+      if (handoff) gates.get(handoff[1]).resolve();
       await waitFrame(2);
       const playedNext = mode === 'dynamic-mp4'
         ? requests.some((key) => key.startsWith('media:1000011:'))
@@ -641,18 +716,28 @@ async function measure(browser, scenario, root) {
       repeated: requests.filter((key, i) => requests.indexOf(key) < i),
     };
   } finally {
+    readingGate?.resolve();
+    gates?.forEach((gate) => gate.resolve());
     await page.close();
   }
 }
 
 let browser;
 try {
-  if (modes.some((mode) => !['catalog', 'source', 'source-touch', 'routes', ...reading].includes(mode))) execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', [
+  if (modes.some((mode) => [...comicTests, ...readerGuards].includes(mode))) execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', [
+    '-v', 'error', '-f', 'lavfi', '-i', `testsrc2=size=${pageSize ?? '1050x1500'}:rate=15`, '-an',
+    '-frames:v', '4', '-q:v', '3', 'page%d.jpg',
+  ], { cwd: scratch, windowsHide: true });
+  if (modes.includes('comic-mixed')) execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', [
+    '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=700x2100:rate=1', '-an',
+    '-frames:v', '1', '-q:v', '3', 'tall.jpg',
+  ], { cwd: scratch, windowsHide: true });
+  if (modes.some((mode) => !['catalog', 'source', 'source-touch', 'routes', ...reading, ...comicTests, ...readerGuards].includes(mode))) execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', [
     '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=480x270:rate=24', '-t', '24', '-an',
     '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-g', '48', '-sc_threshold', '0',
     '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod', 'index.m3u8',
   ], { cwd: scratch, windowsHide: true });
-  if (modes.includes('dynamic-mp4')) execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', [
+  if (modes.includes('dynamic-mp4') || modes.includes('rapid-mp4')) execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', [
     '-v', 'error', '-i', 'index.m3u8', '-c', 'copy', '-movflags', '+faststart', 'test.mp4',
   ], { cwd: scratch, windowsHide: true });
   browser = await chromium.launch({
@@ -665,7 +750,7 @@ try {
       // 两份包交替顺序使用同一个浏览器，每轮仍是独立上下文，减少机器负载波动的偏差。
       for (const build of (n % 2 ? [...builds].reverse() : builds)) {
         const row = await measure(browser, mode, build.root);
-        console.log(JSON.stringify({ mode, build: build.name, n, ...row }));
+        console.log(JSON.stringify({ mode, build: build.name, n, networkDelay, firstWait, listWait, burstWait, pageSize, ...row }));
         samples.get(build).push(row.ms);
       }
     }
@@ -673,6 +758,7 @@ try {
       const median = {};
       for (const key of Object.keys(rows[0])) {
         const values = rows.map((row) => row[key]).sort((a, b) => a - b);
+        if (values.some((n) => !Number.isFinite(n))) { median[key] = null; continue; }
         median[key] = (values[Math.floor((count - 1) / 2)] + values[Math.floor(count / 2)]) / 2;
       }
       console.log(JSON.stringify({ mode, build: build.name, count, median }));

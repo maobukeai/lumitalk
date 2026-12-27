@@ -28,7 +28,7 @@ export function CallSummary(p: Props) {
   const playing = p.playingKey === key;
   const feedback = p.connected ? 'AI 复盘' : '连接文字 AI';
   const canReview = count > 0;
-  const primaryBg = isDark ? '#18755A' : palette.pine;
+  const primaryBg = palette.primarySolid;
   const cardShadow = Platform.OS === 'web'
     ? ({
         boxShadow: isDark

@@ -744,7 +744,7 @@ export function SourceQuoteSheet({
 }
 
 function createStyles(palette: AppSurfacePalette, isDark: boolean) {
-  const primarySolidBg = isDark ? '#18755A' : palette.pine;
+  const primarySolidBg = palette.primarySolid;
   const primarySolidPressed = isDark ? '#135E48' : palette.pineDark;
   const webCardShadow =
     Platform.OS === 'web'
