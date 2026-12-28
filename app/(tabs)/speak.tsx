@@ -38,7 +38,6 @@ import {
   type GestureResponderEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
-  type ViewStyle,
 } from 'react-native';
 import {
   useFocusEffect,
@@ -58,7 +57,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSoftKeyboardVisible } from '../../src/components/useSoftKeyboardVisible';
 import { callHomeLayout } from '../../src/theme/viewport';
 import { SectionConsentSheetContent } from '../../src/components/SectionConsentSheetContent';
-import { hexToRgbaSafe } from '../../src/components/livingVoiceWaveLogic';
 import { QuietTextStudioView } from '../../src/components/QuietTextStudioView';
 import { GroundingScopeSheetContent } from '../../src/components/GroundingScopeSheetContent';
 import { BookPickerSheet } from '../../src/components/BookPickerSheet';
@@ -1157,11 +1155,11 @@ export default function SpeakScreen(): React.JSX.Element {
       ? getOpenAIRealtimeVoiceLabel(s.voicePreferences.openAIRealtimeVoiceId)
       : null
   );
-  const [tone, , tint, ink] = getVoicePaletteEntry(openAIHomeVoice ?? homeVoice);
+  const [tone] = getVoicePaletteEntry(openAIHomeVoice ?? homeVoice);
   const toneLabel = openAIHomeVoice ?? (followRole ? '自动' : tone);
   const toneAccessibilityLabel = openAIHomeVoice ?? (followRole ? '跟随角色' : homeVoice + '，' + tone);
   const { fontScale } = useWindowDimensions();
-  const showToneName = width >= 355 && (fontScale <= 1.2 || width >= 440);
+  const showToneName = isWide && fontScale <= 1.2;
   const [sectionConsent, setSectionConsent] = useState(false);
   const [grantingSection, setGrantingSection] = useState(false);
   const [groundingSheetOpen, setGroundingSheetOpen] = useState(false);
@@ -6055,50 +6053,25 @@ export default function SpeakScreen(): React.JSX.Element {
                 style={({pressed}) => [
                   styles.topIconBtn,
                   isCompact && styles.topIconBtnCompact,
+                  silkPillWeb,
                   styles.voiceBadge,
                   {
-                    backgroundColor: isObsidianTheme ? activePalette.warmSoft : tint,
-                    borderWidth: 1,
-                    borderColor: isObsidianTheme
-                      ? activePalette.warmBorder
-                      : hexToRgbaSafe(ink, 0.2),
-                    ...(Platform.OS === 'web'
-                      ? ({
-                          boxShadow: isObsidianTheme
-                            ? `0 6px 16px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14)`
-                            : `0 6px 16px ${hexToRgbaSafe(ink, 0.14)}, inset 0 1px 0 rgba(255, 255, 255, 0.72)`,
-                        } as unknown as ViewStyle)
-                      : {}),
+                    backgroundColor: activePalette.surfaceTranslucent,
+                    borderColor: activePalette.specularRim,
                   },
                   showToneName && styles.voiceBadgeNamed,
-                  showToneName && isCompact && styles.voiceBadgeNamedCompact,
                   pressed && styles.btnPressed,
                 ]}>
-                {Platform.OS === 'web' && !reduceMotion ? (
-                  <View
-                    pointerEvents="none"
-                    {...({ dataSet: { livingWaveSheen: '1' } } as Record<string, unknown>)}
-                    style={[
-                      styles.voiceBadgeSheen,
-                      {
-                        backgroundImage: isObsidianTheme
-                          ? 'linear-gradient(90deg, transparent, rgba(255,255,255,0.14), transparent)'
-                          : 'linear-gradient(90deg, transparent, rgba(255,255,255,0.62), transparent)',
-                      } as unknown as ViewStyle,
-                    ]}
-                  />
-                ) : null}
                 <LivingVoiceWaveIcon
                   testID="speak-voice-wave-icon"
                   voiceId={openAIHomeVoice ?? homeVoice}
-                  color={isObsidianTheme ? activePalette.warm : ink}
+                  color={activePalette.pine}
                   mode="ambient"
-                  size="pill"
-                  showAmbientGlow
+                  size="mini"
                   reduceMotion={reduceMotion}
                   isDark={isObsidianTheme}
                 />
-                {showToneName && <Text maxFontSizeMultiplier={1.15} style={[styles.toneName, { color: isObsidianTheme ? activePalette.warm : ink }]} numberOfLines={1}>
+                {showToneName && <Text maxFontSizeMultiplier={1.15} style={[styles.toneName, { color: activePalette.muted }]} numberOfLines={1}>
                   {toneLabel}
                 </Text>}
               </Pressable>}
@@ -7030,22 +7003,11 @@ function createSpeakStyles(palette: AppSurfacePalette, isDark: boolean) {
     gap: 5,
   },
   voiceBadge: {
-    position: 'relative',
-    overflow: 'hidden',
     flexDirection: 'row',
-    gap: 6,
-    borderColor: 'transparent',
+    gap: 5,
   },
-  voiceBadgeSheen: {
-    position: 'absolute',
-    top: -6,
-    bottom: -6,
-    left: 0,
-    width: '46%',
-  },
-  voiceBadgeNamed: { width: 'auto', minWidth: 70, paddingHorizontal: 10, gap: 5 },
-  voiceBadgeNamedCompact: { width: 'auto', minWidth: 60, paddingHorizontal: 9, gap: 4 },
-  toneName: { fontSize: 12, fontWeight: '700' },
+  voiceBadgeNamed: { width: 'auto', paddingHorizontal: 11, gap: 5 },
+  toneName: { fontSize: 11.5, fontWeight: '600' },
   topIconBtn: {
     minWidth: 44,
     minHeight: 44,

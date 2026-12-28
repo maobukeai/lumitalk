@@ -34,6 +34,8 @@ import {
   isMp4StreamLikeUrl,
   shouldLimitVideoPrefetch,
   hlsPlaylistLead,
+  adjacentDramaDelay,
+  prepareDramaContinuation,
   getWarmDramaStart,
   preconnectStreamOrigin,
   prefetchNextEpisodeManifest,
@@ -285,7 +287,7 @@ export function scheduleDramaOpening(
         }, 240);
       }
       return prefetchNextEpisodeManifest(playlist, {
-        signal, segmentCount: 1, warmSegments: !resume && intent !== 'hover',
+        signal, segmentCount: 1, drama: 'opening', warmSegments: !resume && intent !== 'hover',
         onVodPlaylist: () => {
           clearTimeout(neighborTimer);
           const count = intent === 'first' && canStart() ? hlsPlaylistLead(playlist) : 0;
@@ -457,6 +459,15 @@ export class NativeDramaFiles {
   }
 }
 
+interface DramaBufferState {
+  selected?: string;
+  fromBeginning?: boolean;
+  canPrefetch: boolean;
+  canResolve: boolean;
+  isWeb: boolean;
+  forceProxy: boolean;
+}
+
 /**
  * 短剧连滑保留重叠的下载。第 2、3 集中已经准备的第 3 集可以直接成为下一个目标。
  * 每集只取首片，原生端只提前解析短效地址，解码器仍由 VideoPlayer 单独管理。
@@ -472,18 +483,22 @@ export class DramaEpisodeBuffer {
   private pauseTimer?: ReturnType<typeof setTimeout>;
   private pauseAt = 0;
   private continueUntil = 0;
+  private dynamicLeadUntil = 0;
   private fastUntil = 0;
   private quickSwitch?: { at: number; consecutive: boolean };
   private initial = true;
 
-  update(urls: readonly string[], options: {
-    selected?: string;
-    fromBeginning?: boolean;
-    canPrefetch: boolean;
-    canResolve: boolean;
-    isWeb: boolean;
-    forceProxy: boolean;
-  }) {
+  private revision = 0;
+  private openingTimer?: ReturnType<typeof setTimeout>;
+
+  update(urls: readonly string[], options: DramaBufferState) {
+    this.schedule(urls, options, false);
+  }
+
+  private schedule(urls: readonly string[], options: DramaBufferState, stagger: boolean) {
+    const revision = ++this.revision;
+    if (this.openingTimer) clearTimeout(this.openingTimer);
+    this.openingTimer = undefined;
     const { canPrefetch, canResolve, isWeb, forceProxy } = options;
     if (shouldLimitVideoPrefetch() || (typeof document !== 'undefined' && document.hidden)) {
       this.clear();
@@ -500,8 +515,9 @@ export class DramaEpisodeBuffer {
     const slow = lead > 0;
     // 实际开播地址确定后即可并行取邻集清单。未命中本集首片时，仍等待可播余量再取视频。
     const opening = this.initial && options.fromBeginning && playlist && isHlsStreamLikeUrl(playlist) && canUseHlsMediaSource();
-    const start = playlist && (canResolve || canPrefetch || opening) ? getWarmDramaStart(playlist) : undefined;
-    const openedWarm = Boolean(opening && slow && start);
+    const start = playlist && (canResolve || canPrefetch || opening)
+      ? getWarmDramaStart(playlist, (canPrefetch || canResolve) && options.fromBeginning) : undefined;
+    const openedWarm = stagger || Boolean(opening && slow && start);
     // 清单响应快而视频本体传得慢时，只排紧邻首片，避免预取多集反过来阻塞正在播放的内容。
     const busy = start && start.elapsedMs > 500;
     if (active || canResolve || canPrefetch) this.initial = false;
@@ -516,6 +532,14 @@ export class DramaEpisodeBuffer {
     const sliding = selected && promoted?.media && promoted.forceProxy === forceProxy &&
       (now < this.continueUntil || fast) && isHlsStreamLikeUrl(selected);
     const dynamic = selected && isHuangguoPlaybackPlaceholder(selected);
+    // 接管时本集首片可能还在路上。短时间沿用上次慢清单、小首片的实测结果，
+    // 避免滑动后把已能并行准备的第四份清单推迟一集。视频首片仍只给前两个目标。
+    if (!dynamic || busy || (promoted && promoted.forceProxy !== forceProxy) ||
+        (canResolve && !options.fromBeginning)) {
+      this.dynamicLeadUntil = 0;
+    } else if (canPrefetch) {
+      this.dynamicLeadUntil = options.fromBeginning && lead === 2 && start?.origin ? this.continueUntil : 0;
+    }
     // 动态地址还差一次往返。接管预载时可多查一份清单，极短时间内再次切换再加一份。
     // 未解析出前台地址时也要保留已经发出的清单，不能每次松手都撤销重发。
     if (!dynamic || busy || (promoted && promoted.forceProxy !== forceProxy) ||
@@ -528,7 +552,7 @@ export class DramaEpisodeBuffer {
     const extraPlaylist = (slow || now < this.continueUntil || since < 1100) &&
       urls[2] && isHlsStreamLikeUrl(urls[2]);
     const dynamicLead = extraPlaylist && dynamic && !busy &&
-      ((lead === 2 && start?.origin) || (this.quickSwitch?.consecutive && since < 650)) &&
+      ((lead === 2 && start?.origin) || now < this.dynamicLeadUntil || (this.quickSwitch?.consecutive && since < 650)) &&
       urls[3] && isHuangguoPlaybackPlaceholder(urls[3]);
     const targets = new Set(urls.slice(0, dynamicLead ? 4 : extraPlaylist ? 3 : 2).filter((url) =>
       url && (isWeb || isHuangguoPlaybackPlaceholder(url) || isFanqiePlaybackPlaceholder(url))));
@@ -541,7 +565,8 @@ export class DramaEpisodeBuffer {
     if (!canPrefetch) {
       // 仍有画面但缓冲刚降到阈值以下时，允许慢源上唯一的邻集请求收尾。
       // 停滞、切集会重新收紧期限，隐藏和退出仍立即清理。
-      const grace = canResolve && busy ? Math.min(1500, start.elapsedMs + 200) : 400;
+      // 冷开时唯一的低优先级请求可能排在首片之后，首帧前先留一次排队时间。
+      const grace = stagger ? 3400 : canResolve && busy ? Math.min(2400, start.elapsedMs * 2 + 200) : 400;
       if (this.pauseTimer && (sliding || now + grace < this.pauseAt)) {
         clearTimeout(this.pauseTimer);
         this.pauseTimer = undefined;
@@ -558,7 +583,7 @@ export class DramaEpisodeBuffer {
           }
         }, grace);
       }
-      if (!canResolve && !promoted && !opening) return;
+      if (!canResolve && !promoted && !opening && !stagger) return;
     } else {
       if (this.pauseTimer) clearTimeout(this.pauseTimer);
       this.pauseTimer = undefined;
@@ -576,11 +601,19 @@ export class DramaEpisodeBuffer {
           ? prepareFanqieEpisodeLocation(url, signal).then(() => url)
           : resolvePlaybackEpisode(url, signal);
         this.jobs.set(url, { controller, forceProxy, address, media: false, done: false });
-        void address.then((resolved) => {
+        void address.then(async (resolved) => {
           if (file || signal.aborted || !isWeb || shouldLimitVideoPrefetch() || this.jobs.get(url)?.media) return;
-          return prefetchNextEpisodeManifest(resolveWebPrefetchUrl(resolved, forceProxy), {
-            signal, warmSegments: false,
-          });
+          const target = resolveWebPrefetchUrl(resolved, forceProxy);
+          await prefetchNextEpisodeManifest(target, { signal, warmSegments: false });
+          if (!opening || start || !playlist || forceProxy || url !== urls[0] || signal.aborted || revision !== this.revision) return;
+          const delay = adjacentDramaDelay(playlist, target);
+          if (delay === undefined) return;
+          this.openingTimer = setTimeout(() => {
+            if (!signal.aborted && revision === this.revision && adjacentDramaDelay(playlist, target) === 0) {
+              prepareDramaContinuation(playlist, signal);
+              this.schedule(urls, options, true);
+            }
+          }, delay);
         }).catch(() => {
           if (this.jobs.get(url)?.controller === controller) this.jobs.delete(url);
         });
@@ -602,13 +635,18 @@ export class DramaEpisodeBuffer {
         }
         await prefetchNextEpisodeManifest(resolveWebPrefetchUrl(resolved, forceProxy), {
           signal, segmentCount: 1, previousStart: busy ? start : undefined,
+          drama: stagger && playlist ? { previousPlaylist: playlist } : undefined,
         });
       }).catch(() => {}).finally(() => { job.done = true; });
     }
   }
 
   clear() {
+    this.revision++;
+    if (this.openingTimer) clearTimeout(this.openingTimer);
+    this.openingTimer = undefined;
     this.continueUntil = 0;
+    this.dynamicLeadUntil = 0;
     this.fastUntil = 0;
     this.quickSwitch = undefined;
     if (this.pauseTimer) clearTimeout(this.pauseTimer);

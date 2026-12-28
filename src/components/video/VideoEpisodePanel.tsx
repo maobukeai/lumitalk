@@ -1,7 +1,39 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Animated,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
+import type { MacCmsPlaybackLine, MacCmsVideo } from '../../infrastructure/video/macCmsClient';
+import { partKey, readableIssue } from '../../infrastructure/offline/model';
+import { mediaDownloads, type MediaRequest } from '../../infrastructure/offline/queue';
+import { episodeRequest } from '../../infrastructure/offline/requests';
 import { CheckIcon, ChevronIcon, SearchIcon, SoundWaveIcon } from '../Icons';
+import { useReduceMotion } from '../ScreenShell';
+import {
+  CacheActionDock,
+  CachePickBounce,
+  CacheStatusStrip,
+  CacheTogglePill,
+  type CacheMotionPalette,
+} from '../downloads/CacheModeMotion';
+import {
+  OFFLINE_LOCATION_HINT,
+  areAllVisiblePartsSelected,
+  canSelectPartForDownload,
+  resolveCurrentPartQuickAction,
+  resolvePartDownloadVisual,
+  summarizePartDownloads,
+  toggleSelectVisibleParts,
+  type PartDownloadVisual,
+} from '../downloads/episodeDownloadModeLogic';
+import { useDownloads } from '../downloads/useDownloads';
 import { resolveTouchHitSlop } from '../../theme/tokens';
 import { VideoPosterCover, type VideoItemLike } from './VideoPosterCard';
 import {
@@ -14,6 +46,14 @@ import {
 } from './videoEpisodeGroups';
 import { getVideoFrostedCardStyle, useVideoGlassTokens } from './videoFrostedTheme';
 
+export interface VideoEpisodeDownloadConfig {
+  readonly video: MacCmsVideo;
+  readonly line: MacCmsPlaybackLine | null;
+  readonly sourceId: string;
+  readonly sourceName?: string;
+  readonly offlineOnly?: boolean;
+}
+
 export interface VideoEpisodePanelProps {
   video: VideoItemLike;
   sourceName?: string;
@@ -22,6 +62,8 @@ export interface VideoEpisodePanelProps {
   watchedSet: ReadonlySet<string>;
   onSelectEpisode: (index: number) => void;
   onSelectLine: (id: string) => void;
+  /** 融合方案 A：同卡双态离线缓存配置（传入后选集卡内原地支持缓存勾选与进度展示） */
+  downloadConfig?: VideoEpisodeDownloadConfig;
   /** true = 嵌入全屏/宽屏视频右侧暗色磨砂抽屉 */
   compact?: boolean;
   /** true = 嵌入移动端浅色磨砂底部抽屉内部（不套外层卡片边框，直接渲染搜索+选集网格） */
@@ -164,16 +206,257 @@ function EditorialDetailContent({
   );
 }
 
+function useVideoEpisodeCacheController(
+  downloadConfig: VideoEpisodeDownloadConfig | undefined,
+  activeEpisodeIndex: number
+) {
+  const { rows, error: storeError } = useDownloads();
+  const reduceMotion = useReduceMotion();
+  const [cacheMode, setCacheMode] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [notice, setNotice] = useState('');
+  const [problem, setProblem] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const gridFlowAnim = useRef(new Animated.Value(1)).current;
+
+  const offlineOnly = Boolean(downloadConfig?.offlineOnly);
+  const video = downloadConfig?.video;
+  const line = downloadConfig?.line;
+  const sourceId = downloadConfig?.sourceId ?? '';
+  const sourceName = downloadConfig?.sourceName;
+  const enabled = Boolean(video && !video.isLive && line && line.episodes.length > 0 && !offlineOnly);
+
+  useEffect(() => {
+    setCacheMode(false);
+    setSelectedKeys(new Set());
+    setNotice('');
+    setProblem('');
+  }, [video?.id, line?.id]);
+
+  const requests = useMemo<MediaRequest[]>(() => {
+    if (!enabled || !video || !line) return [];
+    return line.episodes.map((_, idx) =>
+      episodeRequest({ video, line, sourceId, sourceName }, idx)
+    );
+  }, [enabled, video, line, sourceId, sourceName]);
+
+  const keys = useMemo(() => requests.map((req) => partKey(req.part)), [requests]);
+  const keyToRequest = useMemo(() => {
+    const map = new Map<string, MediaRequest>();
+    requests.forEach((req, idx) => {
+      const k = keys[idx];
+      if (k) map.set(k, req);
+    });
+    return map;
+  }, [requests, keys]);
+
+  const currentKey = keys[activeEpisodeIndex] ?? null;
+  const currentRow = currentKey ? rows.get(currentKey) : undefined;
+  const summary = useMemo(
+    () => summarizePartDownloads(keys, rows, currentKey),
+    [keys, rows, currentKey]
+  );
+
+  const pulseGridFlow = useCallback(() => {
+    if (reduceMotion) return;
+    gridFlowAnim.setValue(0.76);
+    Animated.spring(gridFlowAnim, {
+      toValue: 1,
+      tension: 245,
+      friction: 20,
+      useNativeDriver: Platform.OS !== 'web',
+    }).start();
+  }, [gridFlowAnim, reduceMotion]);
+
+  const toggleCacheMode = useCallback(() => {
+    setCacheMode((prev) => {
+      const next = !prev;
+      if (!next) setSelectedKeys(new Set());
+      setProblem('');
+      return next;
+    });
+    pulseGridFlow();
+  }, [pulseGridFlow]);
+
+  const toggleSelectKey = useCallback(
+    (key: string) => {
+      if (!canSelectPartForDownload(key, rows)) {
+        const existing = rows.get(key);
+        if (existing?.status === 'running' || existing?.status === 'waiting') {
+          mediaDownloads.pause(key);
+          setNotice('已暂停该集下载');
+        } else if (existing?.status === 'paused') {
+          mediaDownloads.resume(key);
+          setNotice('已继续该集下载');
+        } else if (existing?.status === 'saved') {
+          setNotice(OFFLINE_LOCATION_HINT);
+        }
+        return;
+      }
+      setSelectedKeys((prev) => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+    },
+    [rows]
+  );
+
+  const getSelectedCount = useMemo(() => {
+    let count = 0;
+    selectedKeys.forEach((k) => {
+      if (canSelectPartForDownload(k, rows)) count += 1;
+    });
+    return count;
+  }, [selectedKeys, rows]);
+
+  const handleToggleSelectVisible = useCallback(
+    (visibleEntries: readonly EpisodeEntry[]) => {
+      const visibleKeys = visibleEntries
+        .map((e) => keys[e.index])
+        .filter((k): k is string => Boolean(k));
+      const { nextSelected } = toggleSelectVisibleParts(visibleKeys, selectedKeys, rows);
+      setSelectedKeys(nextSelected);
+    },
+    [keys, selectedKeys, rows]
+  );
+
+  const checkAllVisibleSelected = useCallback(
+    (visibleEntries: readonly EpisodeEntry[]) => {
+      const visibleKeys = visibleEntries
+        .map((e) => keys[e.index])
+        .filter((k): k is string => Boolean(k));
+      return areAllVisiblePartsSelected(visibleKeys, selectedKeys, rows);
+    },
+    [keys, selectedKeys, rows]
+  );
+
+  const quickCurrentAction = useMemo(
+    () => resolveCurrentPartQuickAction(currentRow, '集'),
+    [currentRow]
+  );
+
+  const handleQuickCurrent = useCallback(async () => {
+    if (!currentKey) return;
+    const req = keyToRequest.get(currentKey);
+    if (!req) return;
+    setProblem('');
+    try {
+      if (quickCurrentAction.kind === 'pause') {
+        mediaDownloads.pause(currentKey);
+        setNotice('已暂停当前集下载');
+        return;
+      }
+      if (quickCurrentAction.kind === 'resume') {
+        mediaDownloads.resume(currentKey);
+        setNotice('已继续当前集下载');
+        return;
+      }
+      if (quickCurrentAction.kind === 'saved') {
+        setNotice(OFFLINE_LOCATION_HINT);
+        return;
+      }
+      setSubmitting(true);
+      const added = await mediaDownloads.enqueue([req]);
+      setNotice(added > 0 ? `已加入离线队列，${OFFLINE_LOCATION_HINT}` : OFFLINE_LOCATION_HINT);
+    } catch (err) {
+      setProblem(readableIssue(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }, [currentKey, keyToRequest, quickCurrentAction.kind]);
+
+  const handleConfirmSelected = useCallback(async () => {
+    const chosen: MediaRequest[] = [];
+    selectedKeys.forEach((k) => {
+      if (!canSelectPartForDownload(k, rows)) return;
+      const req = keyToRequest.get(k);
+      if (req) chosen.push(req);
+    });
+    if (!chosen.length) return;
+    setProblem('');
+    setSubmitting(true);
+    try {
+      const count = await mediaDownloads.enqueue(chosen);
+      setSelectedKeys(new Set());
+      setCacheMode(false);
+      pulseGridFlow();
+      setNotice(
+        count > 0
+          ? `已添加 ${count} 集到缓存队列，${OFFLINE_LOCATION_HINT}`
+          : OFFLINE_LOCATION_HINT
+      );
+    } catch (err) {
+      setProblem(readableIssue(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }, [selectedKeys, rows, keyToRequest, pulseGridFlow]);
+
+  const handleRetryError = useCallback(async () => {
+    const errKey = summary.firstErrorKey ?? currentKey;
+    if (!errKey) return;
+    const req = keyToRequest.get(errKey);
+    if (!req) return;
+    setProblem('');
+    try {
+      await mediaDownloads.enqueue([req]);
+      setNotice('已重新提交下载任务');
+    } catch (err) {
+      setProblem(readableIssue(err));
+    }
+  }, [summary.firstErrorKey, currentKey, keyToRequest]);
+
+  const getVisualForIndex = useCallback(
+    (index: number): { key: string | null; visual: PartDownloadVisual; picked: boolean } => {
+      const k = keys[index] ?? null;
+      if (!k) {
+        return { key: null, visual: resolvePartDownloadVisual(undefined), picked: false };
+      }
+      const visual = resolvePartDownloadVisual(rows.get(k));
+      const picked = cacheMode && !visual.locked && selectedKeys.has(k);
+      return { key: k, visual, picked };
+    },
+    [keys, rows, cacheMode, selectedKeys]
+  );
+
+  const errorBannerText = problem || storeError || summary.firstErrorMessage || '';
+
+  return {
+    enabled,
+    offlineOnly,
+    cacheMode,
+    toggleCacheMode,
+    selectedCount: getSelectedCount,
+    toggleSelectKey,
+    handleToggleSelectVisible,
+    checkAllVisibleSelected,
+    quickCurrentAction,
+    handleQuickCurrent,
+    handleConfirmSelected,
+    handleRetryError,
+    submitting,
+    summary,
+    notice,
+    dismissNotice: () => setNotice(''),
+    errorBannerText,
+    getVisualForIndex,
+    gridFlowAnim,
+    pulseGridFlow,
+  };
+}
+
 /**
- * 手机竖屏 App 专属：外置快速选集网格卡片
- * 直接在播放页下方以自适应多行网格（每段 30 集，5/6 列整行对齐）+ 分段胶囊 + 正倒序切换展示，
- * 避免下方大面积留白并省去反复打开二级抽屉；右上角保留搜索/全屏选集入口。
+ * 手机竖屏 App 专属：外置快速选集网格卡片（融合方案 A · 同卡双态离线缓存）
+ * 平时直接点选集数播放；点右上角「缓存」按钮，整张网格原地切换为多选缓存模式并滑出底部操作栏。
  */
 export function VideoMobileEpisodeStrip({
   video,
   activeLine,
   activeEpisodeIndex,
   watchedSet,
+  downloadConfig,
   onSelectEpisode,
   onSelectLine,
   onOpenAllEpisodes,
@@ -182,6 +465,7 @@ export function VideoMobileEpisodeStrip({
   activeLine: EpisodeLine | null;
   activeEpisodeIndex: number;
   watchedSet: ReadonlySet<string>;
+  downloadConfig?: VideoEpisodeDownloadConfig;
   onSelectEpisode: (index: number) => void;
   onSelectLine: (id: string) => void;
   onOpenAllEpisodes: () => void;
@@ -193,6 +477,7 @@ export function VideoMobileEpisodeStrip({
     [video.lines]
   );
   const hasEpisodes = !video.isLive && entries.length > 1;
+  const cache = useVideoEpisodeCacheController(downloadConfig, activeEpisodeIndex);
   const currentGroup = useMemo(
     () => groups.find((group) => group.entries.some((entry) => entry.index === activeEpisodeIndex)),
     [groups, activeEpisodeIndex]
@@ -269,12 +554,43 @@ export function VideoMobileEpisodeStrip({
   const visibleRows = isTitleHeavy && !expandedTitles ? rows.slice(0, 6) : rows;
   const hiddenTitleRows = rows.length - visibleRows.length;
 
+  const cachePalette: CacheMotionPalette = useMemo(
+    () => ({
+      ink: glass.ink,
+      ink2: glass.ink2,
+      muted: glass.muted,
+      cardBg: glass.cardBg,
+      subtleBg: glass.recessedBg,
+      border: glass.border,
+      accent: glass.accent,
+      accentBright: glass.accentBright,
+      accentSoft: glass.accentSoft,
+      accentBorder: glass.accentBorder,
+      amber: glass.amber,
+      amberSoft: glass.amberSoft,
+      amberBorder: glass.isDark ? 'rgba(244, 192, 120, 0.36)' : 'rgba(205, 118, 36, 0.30)',
+      isDark: glass.isDark,
+    }),
+    [glass]
+  );
+
+  const visibleEntriesFlat = useMemo(
+    () => visibleRows.flatMap((r) => r.entries),
+    [visibleRows]
+  );
+  const visibleSelectState = cache.checkAllVisibleSelected(visibleEntriesFlat);
+  const gridTranslateY = cache.gridFlowAnim.interpolate({
+    inputRange: [0.76, 1],
+    outputRange: [6, 0],
+  });
+
   const toggleOrder = () => {
     const nextDesc = !descending;
     setDescending(nextDesc);
     if (tabs.length > 1) {
       setSelectedGroup(tabs[tabs.length - 1]?.label ?? activeGroupLabel);
     }
+    cache.pulseGridFlow();
   };
 
   const webGrainProps = Platform.OS === 'web' ? ({ dataSet: { videoFrostedGrain: '1' } } as object) : {};
@@ -287,62 +603,144 @@ export function VideoMobileEpisodeStrip({
       testID="video-mobile-episode-strip"
       style={[styles.mobileStripCard, getVideoFrostedCardStyle(glass, 'popover')]}
     >
-      {/* Header Row: 选集 · 共 N 集 · 已看 X/N  |  正倒序 + 搜索/全部 */}
+      {/* Header Row: 选集 / 选集缓存 双态单行栏 */}
       {hasEpisodes ? (
         <View style={styles.mobileStripHeader}>
           <View style={styles.mobileStripTitleWrap}>
             <Text style={[styles.mobileStripTitle, { color: glass.ink }]}>
-              {byDate ? '选期' : '选集'}
+              {cache.cacheMode ? (byDate ? '选期缓存' : '选集缓存') : byDate ? '选期' : '选集'}
             </Text>
             <Text numberOfLines={1} style={[styles.mobileStripSub, { color: glass.muted }]}>
-              共 {entries.length} {byDate ? '期' : '集'} · 已看 {watchedCount}/{entries.length}
+              {cache.cacheMode
+                ? cache.summary.savedCount > 0
+                  ? `已离线 ${cache.summary.savedCount} ${byDate ? '期' : '集'}${cache.summary.totalSizeLabel ? ` · ${cache.summary.totalSizeLabel}` : ''}`
+                  : `点选下方加入离线队列`
+                : `共 ${entries.length} ${byDate ? '期' : '集'}`}
             </Text>
           </View>
           <View style={styles.mobileHeaderActions}>
-            <Pressable
-              hitSlop={resolveTouchHitSlop(28)}
-              accessibilityRole="button"
-              accessibilityLabel={descending ? '切换正序' : '切换倒序'}
-              testID="video-mobile-order-toggle"
-              onPress={toggleOrder}
-              style={({ pressed }) => [
-                styles.mobileHeaderPill,
-                { backgroundColor: glass.cardBg, borderColor: glass.border },
-                pressed && styles.pressed,
-              ]}
-            >
-              <Svg width={11} height={11} viewBox="0 0 24 24" fill="none" stroke={glass.ink2} strokeWidth={2.1}>
-                <Path
-                  d={
-                    descending
-                      ? 'M7 20V4M3 8l4-4 4 4M17 4v16M13 16l4 4 4-4'
-                      : 'M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4'
-                  }
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </Svg>
-              <Text style={[styles.mobileHeaderPillText, { color: glass.ink2 }]}>
-                {descending ? '倒序' : '正序'}
-              </Text>
-            </Pressable>
-            <Pressable
-              hitSlop={resolveTouchHitSlop(28)}
-              accessibilityRole="button"
-              accessibilityLabel={`搜索与查看全部 ${entries.length} ${byDate ? '期' : '集'}`}
-              testID="video-mobile-all-episodes-btn"
-              onPress={onOpenAllEpisodes}
-              style={({ pressed }) => [
-                styles.mobileHeaderPill,
-                { backgroundColor: glass.accentSoft, borderColor: glass.accentBorder },
-                pressed && styles.pressed,
-              ]}
-            >
-              <SearchIcon size={11} color={glass.accentBright} />
-              <Text style={[styles.mobileAllText, { color: glass.accentBright }]}>搜集</Text>
-            </Pressable>
+            {!cache.cacheMode ? (
+              <>
+                <Pressable
+                  hitSlop={resolveTouchHitSlop(28)}
+                  accessibilityRole="button"
+                  accessibilityLabel={descending ? '切换正序' : '切换倒序'}
+                  testID="video-mobile-order-toggle"
+                  onPress={toggleOrder}
+                  style={({ pressed }) => [
+                    styles.mobileHeaderPill,
+                    { backgroundColor: glass.cardBg, borderColor: glass.border },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Svg width={11} height={11} viewBox="0 0 24 24" fill="none" stroke={glass.ink2} strokeWidth={2.1}>
+                    <Path
+                      d={
+                        descending
+                          ? 'M7 20V4M3 8l4-4 4 4M17 4v16M13 16l4 4 4-4'
+                          : 'M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4'
+                      }
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </Svg>
+                  <Text style={[styles.mobileHeaderPillText, { color: glass.ink2 }]}>
+                    {descending ? '倒序' : '正序'}
+                  </Text>
+                </Pressable>
+                {cache.enabled ? (
+                  <CacheTogglePill
+                    testID="video-mobile-cache-toggle"
+                    savedCount={cache.summary.savedCount}
+                    activeCount={cache.summary.activeCount}
+                    errorCount={cache.summary.errorCount}
+                    palette={cachePalette}
+                    accessibilityLabel="进入选集离线缓存模式"
+                    onPress={cache.toggleCacheMode}
+                  />
+                ) : null}
+                <Pressable
+                  hitSlop={resolveTouchHitSlop(28)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`搜索与查看全部 ${entries.length} ${byDate ? '期' : '集'}`}
+                  testID="video-mobile-all-episodes-btn"
+                  onPress={onOpenAllEpisodes}
+                  style={({ pressed }) => [
+                    styles.mobileHeaderPill,
+                    { backgroundColor: glass.cardBg, borderColor: glass.border },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <SearchIcon size={11} color={glass.ink2} />
+                  <Text style={[styles.mobileHeaderPillText, { color: glass.ink2 }]}>搜集</Text>
+                </Pressable>
+              </>
+            ) : (
+              <>
+                <Pressable
+                  hitSlop={resolveTouchHitSlop(28)}
+                  accessibilityRole="button"
+                  testID="video-mobile-cache-select-all"
+                  disabled={visibleSelectState.selectableCount === 0}
+                  onPress={() => cache.handleToggleSelectVisible(visibleEntriesFlat)}
+                  style={({ pressed }) => [
+                    styles.mobileHeaderPill,
+                    {
+                      backgroundColor: glass.accentSoft,
+                      borderColor: glass.accentBorder,
+                      opacity: visibleSelectState.selectableCount === 0 ? 0.45 : pressed ? 0.72 : 1,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.mobileAllText, { color: glass.accentBright }]}>
+                    {visibleSelectState.allSelected
+                      ? '取消全选'
+                      : tabs.length > 1
+                        ? '本段全选'
+                        : '全选'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  hitSlop={resolveTouchHitSlop(28)}
+                  accessibilityRole="button"
+                  testID="video-mobile-cache-done"
+                  onPress={cache.toggleCacheMode}
+                  style={({ pressed }) => [
+                    styles.mobileHeaderPill,
+                    { backgroundColor: glass.recessedBg, borderColor: glass.border },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={[styles.mobileHeaderPillText, { color: glass.ink }]}>完成</Text>
+                </Pressable>
+              </>
+            )}
           </View>
         </View>
+      ) : null}
+
+      {/* 离线只读 / 受限报错 / 队列操作单行轻提示条 */}
+      {cache.offlineOnly ? (
+        <CacheStatusStrip
+          tone="offline"
+          message="正在离线播放 · 仅显示已下载的选集"
+          palette={cachePalette}
+        />
+      ) : cache.errorBannerText ? (
+        <CacheStatusStrip
+          tone="error"
+          message={cache.errorBannerText}
+          retryLabel="重试"
+          palette={cachePalette}
+          onRetry={() => void cache.handleRetryError()}
+        />
+      ) : cache.notice ? (
+        <CacheStatusStrip
+          tone="info"
+          message={cache.notice}
+          palette={cachePalette}
+          onDismiss={cache.dismissNotice}
+        />
       ) : null}
 
       {/* Multi-line compact chips when available */}
@@ -397,6 +795,7 @@ export function VideoMobileEpisodeStrip({
             onChange={(label) => {
               setSelectedGroup(label);
               setExpandedTitles(false);
+              cache.pulseGridFlow();
             }}
             palette={palette}
           />
@@ -405,9 +804,12 @@ export function VideoMobileEpisodeStrip({
 
       {/* Inline Adaptive Episode Grid (30 episodes per range, 5/6 aligned columns) */}
       {hasEpisodes ? (
-        <View
+        <Animated.View
           testID="video-mobile-episode-grid"
-          style={styles.mobileGridWrap}
+          style={[
+            styles.mobileGridWrap,
+            { opacity: cache.gridFlowAnim, transform: [{ translateY: gridTranslateY }] },
+          ]}
           onLayout={({ nativeEvent }) => {
             if (nativeEvent.layout.width > 0) setGridWidth(nativeEvent.layout.width);
           }}
@@ -428,17 +830,29 @@ export function VideoMobileEpisodeStrip({
                     {monthLabel ? row.month + '月' : ''}
                   </Text>
                 ) : null}
-                {row.entries.map((entry) => (
-                  <EpisodeButton
-                    key={entry.id}
-                    entry={entry}
-                    tileWidth={row.kind === 'title' ? undefined : cellWidth}
-                    current={entry.index === activeEpisodeIndex}
-                    watched={entry.index !== activeEpisodeIndex && watchedSet.has(entry.id)}
-                    palette={palette}
-                    onPress={() => onSelectEpisode(entry.index)}
-                  />
-                ))}
+                {row.entries.map((entry) => {
+                  const dl = cache.getVisualForIndex(entry.index);
+                  return (
+                    <EpisodeButton
+                      key={entry.id}
+                      entry={entry}
+                      tileWidth={row.kind === 'title' ? undefined : cellWidth}
+                      current={entry.index === activeEpisodeIndex}
+                      watched={entry.index !== activeEpisodeIndex && watchedSet.has(entry.id)}
+                      palette={palette}
+                      cacheMode={cache.cacheMode}
+                      picked={dl.picked}
+                      downloadVisual={dl.visual}
+                      onPress={() => {
+                        if (cache.cacheMode && dl.key) {
+                          cache.toggleSelectKey(dl.key);
+                        } else {
+                          onSelectEpisode(entry.index);
+                        }
+                      }}
+                    />
+                  );
+                })}
               </View>
             );
           })}
@@ -459,6 +873,31 @@ export function VideoMobileEpisodeStrip({
               <ChevronIcon size={12} color={glass.accentBright} />
             </Pressable>
           ) : null}
+        </Animated.View>
+      ) : null}
+
+      {/* 缓存态底部弹簧滑出确认栏 / 播放态底部轻统计 */}
+      {hasEpisodes && cache.cacheMode ? (
+        <CacheActionDock
+          unit="集"
+          selectedCount={cache.selectedCount}
+          quickActionLabel={cache.quickCurrentAction.label}
+          quickActionDisabled={cache.quickCurrentAction.disabled}
+          busy={cache.submitting}
+          palette={cachePalette}
+          onQuickCurrent={() => void cache.handleQuickCurrent()}
+          onConfirmSelected={() => void cache.handleConfirmSelected()}
+        />
+      ) : hasEpisodes ? (
+        <View style={styles.mobileFooterMeta}>
+          <Text style={[styles.mobileFooterMetaText, { color: glass.muted }]}>
+            已看 {watchedCount}/{entries.length}
+            {cache.summary.savedCount > 0
+              ? ` · 已离线 ${cache.summary.savedCount} ${byDate ? '期' : '集'}${cache.summary.totalSizeLabel ? ` (${cache.summary.totalSizeLabel})` : ''}`
+              : cache.summary.activeCount > 0
+                ? ` · 正在缓存 ${cache.summary.activeCount} ${byDate ? '期' : '集'}`
+                : ''}
+          </Text>
         </View>
       ) : null}
     </View>
@@ -543,6 +982,9 @@ function EpisodeButton({
   current,
   watched,
   palette,
+  cacheMode = false,
+  picked = false,
+  downloadVisual,
   onPress,
 }: {
   entry: EpisodeEntry;
@@ -550,51 +992,161 @@ function EpisodeButton({
   current: boolean;
   watched: boolean;
   palette: PanelPalette;
+  cacheMode?: boolean;
+  picked?: boolean;
+  downloadVisual?: PartDownloadVisual;
   onPress: () => void;
 }) {
   const tile = tileWidth !== undefined;
-  const name = (current ? '当前播放 ' : '播放 ') + entry.title + (watched ? '，已看' : '');
-  const bg = current ? palette.accentSoft : watched ? palette.watchedBg : palette.cardBg;
-  const borderColor = current ? palette.accentBorder : palette.border;
-  const textColor = current ? palette.accentBright : watched ? palette.watchedInk : palette.ink;
+  const dlStatus = downloadVisual?.status ?? 'none';
+  const isSaved = dlStatus === 'saved';
+  const isActiveDl = dlStatus === 'running' || dlStatus === 'waiting' || dlStatus === 'paused';
+  const isErrorDl = dlStatus === 'error';
+  const lockedInCache = cacheMode && Boolean(downloadVisual?.locked);
 
-  return (
+  const name = cacheMode
+    ? `${picked ? '取消选择' : '选择缓存'} ${entry.title}${downloadVisual?.badgeText ? `，${downloadVisual.badgeText}` : ''}`
+    : (current ? '当前播放 ' : '播放 ') +
+      entry.title +
+      (watched ? '，已看' : '') +
+      (isSaved ? '，已离线缓存' : '');
+
+  const bg = cacheMode
+    ? picked
+      ? palette.accentSoft
+      : palette.cardBg
+    : current
+      ? palette.accentSoft
+      : watched
+        ? palette.watchedBg
+        : palette.cardBg;
+  const borderColor = cacheMode
+    ? picked
+      ? palette.accent
+      : palette.border
+    : current
+      ? palette.accentBorder
+      : palette.border;
+  const textColor = cacheMode
+    ? picked
+      ? palette.accentBright
+      : lockedInCache
+        ? palette.muted
+        : palette.ink
+    : current
+      ? palette.accentBright
+      : watched
+        ? palette.watchedInk
+        : palette.ink;
+
+  const buttonNode = (
     <Pressable
-      accessibilityRole="button"
+      accessibilityRole={cacheMode ? 'checkbox' : 'button'}
       accessibilityLabel={name}
-      accessibilityState={{ selected: current }}
+      accessibilityState={cacheMode ? { checked: picked } : { selected: current }}
       onPress={onPress}
       style={({ pressed }) => [
         tile ? [styles.tile, { width: tileWidth }] : styles.episodeRow,
-        { backgroundColor: bg, borderColor, borderWidth: current ? 1.5 : 1 },
+        {
+          backgroundColor: bg,
+          borderColor,
+          borderWidth: (cacheMode ? picked : current) ? 1.5 : 1,
+          opacity: lockedInCache ? 0.66 : 1,
+        },
         pressed && styles.pressed,
       ]}
     >
-      {current ? (
+      {/* 下载中流体进度底纹 */}
+      {isActiveDl && downloadVisual && downloadVisual.progressPct > 0 ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.tileProgressFill,
+            {
+              width: `${downloadVisual.progressPct}%` as `${number}%`,
+              backgroundColor: palette.accentSoft,
+            },
+          ]}
+        />
+      ) : null}
+
+      {!cacheMode && current ? (
         <SoundWaveIcon size={tile ? 11 : 15} color={palette.accentBright} />
       ) : !tile ? (
         <Text style={[styles.rowIndex, { color: palette.muted }]}>
           {String(entry.index + 1).padStart(2, '0')}
         </Text>
       ) : null}
+
       <Text
         style={[
           tile ? styles.tileText : styles.rowText,
           { color: textColor },
-          current && styles.boldText,
+          (cacheMode ? picked : current) && styles.boldText,
         ]}
         numberOfLines={tile ? 1 : 2}
         adjustsFontSizeToFit={tile}
       >
         {episodeLabel(entry, tile)}
       </Text>
-      {watched ? (
+
+      {/* 角标区：缓存模式显示勾选圆圈/状态；播放模式显示已离线绿勾/下载进度/已看微标 */}
+      {cacheMode ? (
+        lockedInCache ? (
+          <View style={tile ? styles.tileDlCorner : undefined}>
+            <Text style={[styles.tileDlText, { color: palette.accentBright }]}>
+              {downloadVisual?.badgeText}
+            </Text>
+          </View>
+        ) : (
+          <View
+            style={[
+              tile ? styles.tilePickCircle : styles.rowPickCircle,
+              {
+                backgroundColor: picked ? palette.accent : 'transparent',
+                borderColor: picked ? palette.accent : palette.border,
+              },
+            ]}
+          >
+            {picked ? <CheckIcon size={8.5} color="#FFFFFF" strokeWidth={3} /> : null}
+          </View>
+        )
+      ) : isActiveDl ? (
+        <View style={tile ? styles.tileDlCorner : undefined}>
+          <Text style={[styles.tileDlText, { color: palette.accentBright }]}>
+            {downloadVisual?.badgeText}
+          </Text>
+        </View>
+      ) : isSaved ? (
+        <View
+          style={[
+            tile ? styles.tileSavedPill : styles.rowSavedPill,
+            { backgroundColor: palette.accentSoft },
+          ]}
+        >
+          <CheckIcon size={tile ? 8.5 : 11} color={palette.accentBright} strokeWidth={2.8} />
+        </View>
+      ) : isErrorDl ? (
+        <View style={[tile ? styles.tileErrorDot : styles.rowErrorDot]} />
+      ) : watched ? (
         <View style={tile ? styles.tileCheck : undefined}>
           <CheckIcon size={tile ? 9 : 14} color={palette.accent} strokeWidth={2.6} />
         </View>
       ) : null}
     </Pressable>
   );
+
+  if (cacheMode) {
+    return (
+      <CachePickBounce
+        picked={picked}
+        style={tile ? undefined : styles.rowFlexWrap}
+      >
+        {buttonNode}
+      </CachePickBounce>
+    );
+  }
+  return buttonNode;
 }
 
 export function VideoEpisodePanel(props: VideoEpisodePanelProps): React.JSX.Element {
@@ -608,6 +1160,7 @@ function EpisodePanelBody({
   watchedSet,
   onSelectEpisode,
   onSelectLine,
+  downloadConfig,
   sourceName,
   compact = false,
   sheetMode = false,
@@ -618,6 +1171,7 @@ function EpisodePanelBody({
   const glass = useVideoGlassTokens();
   const { entries, groups, byDate } = useMemo(() => indexEpisodes(activeLine), [activeLine]);
   const hasEpisodes = !video.isLive && entries.length > 1;
+  const cache = useVideoEpisodeCacheController(compact ? undefined : downloadConfig, activeEpisodeIndex);
   const currentGroup = groups.find((group) =>
     group.entries.some((entry) => entry.index === activeEpisodeIndex)
   );
@@ -746,6 +1300,36 @@ function EpisodePanelBody({
   const webSegThumbProps =
     Platform.OS === 'web' ? ({ dataSet: { videoSegThumb: '1' } } as object) : {};
 
+  const cachePalette: CacheMotionPalette = useMemo(
+    () => ({
+      ink: palette.ink,
+      ink2: palette.ink2,
+      muted: palette.muted,
+      cardBg: palette.cardBg,
+      subtleBg: palette.recessedBg,
+      border: palette.border,
+      accent: palette.accent,
+      accentBright: palette.accentBright,
+      accentSoft: palette.accentSoft,
+      accentBorder: palette.accentBorder,
+      amber: glass.amber,
+      amberSoft: glass.amberSoft,
+      amberBorder: glass.isDark ? 'rgba(244, 192, 120, 0.36)' : 'rgba(205, 118, 36, 0.30)',
+      isDark: compact || glass.isDark,
+    }),
+    [palette, glass.amber, glass.amberSoft, glass.isDark, compact]
+  );
+
+  const visiblePanelEntries = useMemo(
+    () => rows.flatMap((r) => r.entries),
+    [rows]
+  );
+  const panelSelectState = cache.checkAllVisibleSelected(visiblePanelEntries);
+  const panelGridTranslateY = cache.gridFlowAnim.interpolate({
+    inputRange: [0.76, 1],
+    outputRange: [6, 0],
+  });
+
   const renderEpisodesBody = () => (
     <View style={styles.epBody}>
       {compact ? (
@@ -822,6 +1406,7 @@ function EpisodePanelBody({
 
       <View style={styles.searchRow}>
         <View
+          {...(Platform.OS === 'web' ? ({ dataSet: { searchShell: '1' } } as object) : null)}
           style={[
             styles.searchBox,
             { backgroundColor: palette.recessedBg, borderColor: palette.border },
@@ -900,7 +1485,84 @@ function EpisodePanelBody({
             {descending ? '倒序' : '正序'}
           </Text>
         </Pressable>
+
+        {cache.enabled && !cache.cacheMode ? (
+          <CacheTogglePill
+            testID="video-panel-cache-toggle"
+            savedCount={cache.summary.savedCount}
+            activeCount={cache.summary.activeCount}
+            errorCount={cache.summary.errorCount}
+            palette={cachePalette}
+            accessibilityLabel="进入选集离线缓存模式"
+            onPress={cache.toggleCacheMode}
+          />
+        ) : null}
       </View>
+
+      {cache.cacheMode ? (
+        <View style={styles.panelCacheTopBar}>
+          <Text numberOfLines={1} style={[styles.panelCacheTopHint, { color: palette.muted }]}>
+            {cache.summary.savedCount > 0
+              ? `已离线 ${cache.summary.savedCount} ${byDate ? '期' : '集'}${cache.summary.totalSizeLabel ? ` · ${cache.summary.totalSizeLabel}` : ''}`
+              : '点击下方集数加入缓存队列'}
+          </Text>
+          <View style={styles.mobileHeaderActions}>
+            <Pressable
+              hitSlop={resolveTouchHitSlop(28)}
+              accessibilityRole="button"
+              disabled={panelSelectState.selectableCount === 0}
+              onPress={() => cache.handleToggleSelectVisible(visiblePanelEntries)}
+              style={({ pressed }) => [
+                styles.mobileHeaderPill,
+                {
+                  backgroundColor: palette.accentSoft,
+                  borderColor: palette.accentBorder,
+                  opacity: panelSelectState.selectableCount === 0 ? 0.45 : pressed ? 0.72 : 1,
+                },
+              ]}
+            >
+              <Text style={[styles.mobileAllText, { color: palette.accentBright }]}>
+                {panelSelectState.allSelected ? '取消全选' : '本段全选'}
+              </Text>
+            </Pressable>
+            <Pressable
+              hitSlop={resolveTouchHitSlop(28)}
+              accessibilityRole="button"
+              onPress={cache.toggleCacheMode}
+              style={({ pressed }) => [
+                styles.mobileHeaderPill,
+                { backgroundColor: palette.recessedBg, borderColor: palette.border },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={[styles.mobileHeaderPillText, { color: palette.ink }]}>完成</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+
+      {cache.offlineOnly ? (
+        <CacheStatusStrip
+          tone="offline"
+          message="正在离线播放 · 仅显示已下载的选集"
+          palette={cachePalette}
+        />
+      ) : cache.errorBannerText ? (
+        <CacheStatusStrip
+          tone="error"
+          message={cache.errorBannerText}
+          retryLabel="重试"
+          palette={cachePalette}
+          onRetry={() => void cache.handleRetryError()}
+        />
+      ) : cache.notice ? (
+        <CacheStatusStrip
+          tone="info"
+          message={cache.notice}
+          palette={cachePalette}
+          onDismiss={cache.dismissNotice}
+        />
+      ) : null}
 
       <View style={styles.rangeBar}>
         <View style={styles.rangeLeft}>
@@ -926,8 +1588,11 @@ function EpisodePanelBody({
         </Text>
       </View>
 
-      <View
-        style={styles.rows}
+      <Animated.View
+        style={[
+          styles.rows,
+          { opacity: cache.gridFlowAnim, transform: [{ translateY: panelGridTranslateY }] },
+        ]}
         onLayout={({ nativeEvent }) => {
           if (nativeEvent.layout.width > 0) setGridWidth(nativeEvent.layout.width);
         }}
@@ -954,24 +1619,49 @@ function EpisodePanelBody({
                   {monthLabel ? row.month + '月' : ''}
                 </Text>
               ) : null}
-              {row.entries.map((entry) => (
-                <EpisodeButton
-                  key={entry.id}
-                  entry={entry}
-                  tileWidth={row.kind === 'title' ? undefined : cellWidth}
-                  current={entry.index === activeEpisodeIndex}
-                  watched={entry.index !== activeEpisodeIndex && watchedSet.has(entry.id)}
-                  palette={palette}
-                  onPress={() => onSelectEpisode(entry.index)}
-                />
-              ))}
+              {row.entries.map((entry) => {
+                const dl = cache.getVisualForIndex(entry.index);
+                return (
+                  <EpisodeButton
+                    key={entry.id}
+                    entry={entry}
+                    tileWidth={row.kind === 'title' ? undefined : cellWidth}
+                    current={entry.index === activeEpisodeIndex}
+                    watched={entry.index !== activeEpisodeIndex && watchedSet.has(entry.id)}
+                    palette={palette}
+                    cacheMode={cache.cacheMode}
+                    picked={dl.picked}
+                    downloadVisual={dl.visual}
+                    onPress={() => {
+                      if (cache.cacheMode && dl.key) {
+                        cache.toggleSelectKey(dl.key);
+                      } else {
+                        onSelectEpisode(entry.index);
+                      }
+                    }}
+                  />
+                );
+              })}
             </View>
           );
         })}
         {rows.length === 0 ? (
           <Text style={[styles.empty, { color: palette.muted }]}>没有找到匹配的剧集</Text>
         ) : null}
-      </View>
+      </Animated.View>
+
+      {cache.cacheMode ? (
+        <CacheActionDock
+          unit="集"
+          selectedCount={cache.selectedCount}
+          quickActionLabel={cache.quickCurrentAction.label}
+          quickActionDisabled={cache.quickCurrentAction.disabled}
+          busy={cache.submitting}
+          palette={cachePalette}
+          onQuickCurrent={() => void cache.handleQuickCurrent()}
+          onConfirmSelected={() => void cache.handleConfirmSelected()}
+        />
+      ) : null}
     </View>
   );
 
@@ -1214,6 +1904,7 @@ const styles = StyleSheet.create({
   month: { fontSize: 11.5, fontWeight: '600', width: 32 },
   tile: {
     position: 'relative',
+    overflow: 'hidden',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1222,9 +1913,77 @@ const styles = StyleSheet.create({
     borderRadius: 11,
     paddingHorizontal: 4,
   },
-  tileText: { fontSize: 12.5, fontWeight: '700', fontVariant: ['tabular-nums'], flexShrink: 1 },
-  tileCheck: { position: 'absolute', right: 3, top: 2 },
+  tileProgressFill: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+  },
+  tileText: { fontSize: 12.5, fontWeight: '700', fontVariant: ['tabular-nums'], flexShrink: 1, zIndex: 1 },
+  tileCheck: { position: 'absolute', right: 3, top: 2, zIndex: 1 },
+  tileSavedPill: {
+    position: 'absolute',
+    right: 2.5,
+    bottom: 2.5,
+    width: 13,
+    height: 13,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 2,
+  },
+  rowSavedPill: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 2,
+  },
+  tilePickCircle: {
+    position: 'absolute',
+    right: 3,
+    top: 3,
+    width: 13,
+    height: 13,
+    borderRadius: 7,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 2,
+  },
+  rowPickCircle: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 2,
+  },
+  tileDlCorner: { position: 'absolute', right: 3, bottom: 1.5, zIndex: 2 },
+  tileDlText: { fontSize: 9, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  tileErrorDot: {
+    position: 'absolute',
+    right: 3.5,
+    top: 3.5,
+    width: 5.5,
+    height: 5.5,
+    borderRadius: 3,
+    backgroundColor: '#E58A35',
+    zIndex: 2,
+  },
+  rowErrorDot: {
+    width: 6.5,
+    height: 6.5,
+    borderRadius: 3.5,
+    backgroundColor: '#E58A35',
+    zIndex: 2,
+  },
+  rowFlexWrap: { flex: 1, minWidth: 0 },
   episodeRow: {
+    position: 'relative',
+    overflow: 'hidden',
     flex: 1,
     minWidth: 0,
     minHeight: 44,
@@ -1327,6 +2086,21 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   mobileExpandText: { fontSize: 12, fontWeight: '700' },
+  mobileFooterMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 2,
+    zIndex: 1,
+  },
+  mobileFooterMetaText: { fontSize: 11, fontVariant: ['tabular-nums'] },
+  panelCacheTopBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  panelCacheTopHint: { flex: 1, fontSize: 11.5, fontVariant: ['tabular-nums'] },
   pressed: { opacity: 0.72 },
   empty: { fontSize: 13, lineHeight: 22, textAlign: 'center', paddingVertical: 18 },
 });

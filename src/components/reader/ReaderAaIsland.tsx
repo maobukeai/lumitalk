@@ -136,7 +136,8 @@ export function ReaderAaIsland({
       const activeSwatch = themeRailRef.current?.querySelector?.('[data-theme-active="1"]') as
         | HTMLElement
         | null;
-      activeSwatch?.scrollIntoView?.({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      activeSwatch?.scrollIntoView?.({ inline: 'center', block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
     }, 80);
     return () => window.clearTimeout(timer);
   }, [open, cabin, activeThemeKey]);
@@ -253,6 +254,7 @@ export function ReaderAaIsland({
 
   const makeTrackHandlers = (kind: 'font' | 'brightness' | 'warmth') => ({
     onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!e.isPrimary || e.button !== 0) return;
       dragKindRef.current = kind;
       setDraggingTrack(kind);
       try {
@@ -263,12 +265,12 @@ export function ReaderAaIsland({
       scrubTrack(kind, e.currentTarget, e.clientX);
     },
     onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
-      if (dragKindRef.current === kind) {
+      if (e.isPrimary && dragKindRef.current === kind) {
         scrubTrack(kind, e.currentTarget, e.clientX);
       }
     },
     onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
-      if (dragKindRef.current === kind) {
+      if (e.isPrimary && dragKindRef.current === kind) {
         dragKindRef.current = null;
         setDraggingTrack(null);
         try {
@@ -276,6 +278,12 @@ export function ReaderAaIsland({
         } catch {
           /* ignore */
         }
+      }
+    },
+    onLostPointerCapture: () => {
+      if (dragKindRef.current === kind) {
+        dragKindRef.current = null;
+        setDraggingTrack(null);
       }
     },
     onPointerCancel: () => {
@@ -342,6 +350,7 @@ export function ReaderAaIsland({
         alignItems: 'center',
         gap: 8,
         width: '100%',
+        minHeight: 0,
         color: glass.ink,
         userSelect: 'none',
       }}
@@ -351,6 +360,7 @@ export function ReaderAaIsland({
         className={open ? 'lt-auto-modepill-in' : 'lt-auto-modepill-out'}
         style={{
           display: 'flex',
+          flexShrink: 0,
           alignItems: 'center',
           justifyContent: 'center',
           gap: 8,
@@ -454,7 +464,10 @@ export function ReaderAaIsland({
           borderRadius: 24,
           border: `1px solid ${rim}`,
           padding: 14,
-          overflow: 'hidden',
+          minHeight: 0,
+          overflowX: 'hidden',
+          overflowY: isDesktop ? 'hidden' : 'auto',
+          overscrollBehavior: 'contain',
           ...surfaceCss,
         }}
       >
@@ -1524,6 +1537,79 @@ export function ReaderAaIsland({
                 </div>
               </div>
 
+              {/* 移动端：沉浸隐藏系统状态栏开关（默认开启，点屏唤出菜单时自动恢复） */}
+              {!isDesktop ? (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={visualPrefs.hideStatusBar}
+                  aria-label="沉浸隐藏状态栏"
+                  data-testid="reader-hide-status-bar-toggle"
+                  onClick={() => {
+                    const next = !visualPrefs.hideStatusBar;
+                    onUpdateVisualPrefs({ hideStatusBar: next });
+                    onShowToast(
+                      next ? '已开启沉浸状态栏，点屏可唤出' : '已改为常驻显示状态栏',
+                      'info'
+                    );
+                  }}
+                  style={{
+                    width: '100%',
+                    minHeight: 44,
+                    padding: '6px 12px',
+                    borderRadius: 14,
+                    border: `1px solid ${visualPrefs.hideStatusBar ? glass.accentBorder : divColor}`,
+                    background: visualPrefs.hideStatusBar ? glass.accentSoft : subtleBg,
+                    color: glass.ink,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    transition: 'background 0.2s ease, border-color 0.2s ease',
+                  }}
+                >
+                  <span style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
+                    <span style={{ fontSize: 12.5, fontWeight: 700, color: glass.ink }}>
+                      沉浸隐藏状态栏
+                    </span>
+                    <span style={{ fontSize: 11, color: glass.muted }}>
+                      看书隐藏顶栏，轻点屏幕随菜单唤出
+                    </span>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 38,
+                      height: 22,
+                      borderRadius: 999,
+                      padding: 2,
+                      background: visualPrefs.hideStatusBar
+                        ? accentInk
+                        : isDark
+                          ? 'rgba(255, 255, 255, 0.18)'
+                          : 'rgba(24, 38, 32, 0.18)',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: visualPrefs.hideStatusBar ? 'flex-end' : 'flex-start',
+                      flexShrink: 0,
+                      transition: 'background 0.2s ease',
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 18,
+                        height: 18,
+                        borderRadius: 999,
+                        background: '#FFFFFF',
+                        boxShadow: '0 1px 3px rgba(0, 0, 0, 0.22)',
+                      }}
+                    />
+                  </span>
+                </button>
+              ) : null}
+
               {/* 醒目一键开启自动阅读卡片 */}
               <button
                 type="button"
@@ -1641,7 +1727,10 @@ export function ReaderAaIsland({
           position: 'absolute',
           left: '50%',
           transform: 'translateX(-50%)',
-          bottom: 'max(14px, calc(env(safe-area-inset-bottom, 0px) + 12px))',
+          bottom: 'max(14px, calc(var(--lt-reader-bottom, 0px) + 12px))',
+          maxHeight: 'calc(100% - 26px - var(--lt-reader-top, 0px) - var(--lt-reader-bottom, 0px))',
+          display: 'flex',
+          flexDirection: 'column',
           width: 'min(372px, calc(100% - 24px))',
           zIndex: 36,
           pointerEvents: open ? 'auto' : 'none',

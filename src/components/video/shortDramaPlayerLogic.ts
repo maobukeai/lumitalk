@@ -235,6 +235,12 @@ export function isLandscapeVideoResolution(
   return resolution.width / resolution.height >= 1.15;
 }
 
+/** 低矮的横屏窗口放不下纵向操作栏，沿用横屏播放器，避免和顶部按键重叠。 */
+export function isCompactDramaLandscape(width: number, height: number): boolean {
+  return Number.isFinite(width + height) && height > 0 && height <= 500 &&
+    width >= 480 && width >= height * 1.25;
+}
+
 /**
  * 计算短剧播放器的舞台尺寸与旋转状态：
  * - 竖屏模式：宽屏设备居中展示 9:16 竖框（340~440px），手机窄屏满屏；

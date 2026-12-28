@@ -16,6 +16,7 @@ import { FrostedGlassBackdrop } from '../FrostedGlassBackdrop';
 import { useReduceMotion } from '../ScreenShell';
 import { getCinemaGlassStyle } from './videoFrostedTheme';
 import { VideoSpeedMicroBadge } from './VideoSpeedMicroBadge';
+import { useGestureInterruption } from '../useGestureInterruption';
 import type { SeekPreviewHandle } from './VideoSeekPreview';
 import { LONG_PRESS_BOOST_DELAY_MS } from './videoPlaybackTuning';
 import {
@@ -29,6 +30,7 @@ import {
   GESTURE_DOUBLE_TAP_SEEK_SEC,
   GESTURE_DOUBLE_TAP_WINDOW_MS,
   GESTURE_LONG_PRESS_MOVE_LIMIT_PX,
+  isPlayerTap,
   isInSystemEdgeGuard,
   mapDeltaToLogical,
   resolveDoubleTapZone,
@@ -110,7 +112,7 @@ export interface VideoGestureSurfaceProps {
   desktopMouseMode?: boolean;
   externalOsd?: VideoExternalOsd | null;
   seekPreviewRef: React.RefObject<SeekPreviewHandle | null>;
-  onSingleTap: () => void;
+  onSingleTap: (desktopMouse: boolean) => void;
   onTogglePlayback: () => void;
   onDoubleTapFullscreen?: () => void;
   onSeekCommit: (targetSec: number) => void;
@@ -118,7 +120,6 @@ export interface VideoGestureSurfaceProps {
   onBrightnessChange: (level: number) => void;
   onBoostRateChange: (rate: number | null) => void;
   onAspectModeChange?: (mode: 'contain' | 'cover') => void;
-  onInteract?: () => void;
   testID?: string;
 }
 
@@ -253,7 +254,6 @@ export function VideoGestureSurface({
   onBrightnessChange,
   onBoostRateChange,
   onAspectModeChange,
-  onInteract,
   testID = 'video-surface-gesture',
 }: VideoGestureSurfaceProps): React.JSX.Element {
   const isWeb = Platform.OS === 'web';
@@ -305,7 +305,6 @@ export function VideoGestureSurface({
     onBrightnessChange,
     onBoostRateChange,
     onAspectModeChange,
-    onInteract,
   });
   propsRef.current = {
     width,
@@ -331,11 +330,13 @@ export function VideoGestureSurface({
     onBrightnessChange,
     onBoostRateChange,
     onAspectModeChange,
-    onInteract,
   };
 
   // 手势状态机 Refs
   const modeRef = useRef<ActiveDragMode>('none');
+  const contactRef = useRef(false);
+  const pressedAtRef = useRef(0);
+  const tapEligibleRef = useRef(false);
   const startLocalXRef = useRef(0);
   const startLocalYRef = useRef(0);
   const edgeGuardedRef = useRef(false);
@@ -492,6 +493,12 @@ export function VideoGestureSurface({
 
   const resetGestureSession = useCallback(() => {
     clearLongPressTimer();
+    if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+    singleTapTimerRef.current = null;
+    lastTapRef.current = null;
+    burstAccumRef.current = null;
+    contactRef.current = false;
+    tapEligibleRef.current = false;
     if (modeRef.current === 'boost') {
       propsRef.current.onBoostRateChange(null);
     }
@@ -502,6 +509,17 @@ export function VideoGestureSurface({
     pinchAppliedRef.current = null;
     lastBoostTierRef.current = null;
   }, [clearLongPressTimer]);
+
+  const cancelGesture = useCallback(() => {
+    seekPreviewRef.current?.dismiss();
+    setLevelOsd(null);
+    resetGestureSession();
+  }, [resetGestureSession, seekPreviewRef]);
+  useGestureInterruption(cancelGesture);
+  useEffect(() => {
+    if (disabled || (contactRef.current && modeRef.current === 'boost' && !playing)) cancelGesture();
+  }, [disabled, playing, cancelGesture]);
+  useEffect(() => () => resetGestureSession(), [rotated, screenLocked, resetGestureSession]);
 
   useEffect(() => {
     return () => {
@@ -556,13 +574,18 @@ export function VideoGestureSurface({
 
     const handlePointerDown = (event: PointerEvent) => {
       isTouchPointerRef.current = event.pointerType !== 'mouse';
+      // 浏览器在触摸松手时可能补发一次鼠标按下，尤其在切后台导致 responder 重置后。
+      if (event.pointerType === 'touch') event.preventDefault();
     };
+    const preventMenu = (event: Event) => { if (isTouchPointerRef.current) event.preventDefault(); };
 
     el.addEventListener('wheel', handleWheel, { passive: false });
-    el.addEventListener('pointerdown', handlePointerDown, { passive: true });
+    el.addEventListener('pointerdown', handlePointerDown, { passive: false });
+    el.addEventListener('contextmenu', preventMenu);
     return () => {
       el.removeEventListener('wheel', handleWheel);
       el.removeEventListener('pointerdown', handlePointerDown);
+      el.removeEventListener('contextmenu', preventMenu);
     };
   }, [isWeb, flashLevelOsd, flashSeekOsd]);
 
@@ -593,12 +616,16 @@ export function VideoGestureSurface({
     () =>
       PanResponder.create({
         onStartShouldSetPanResponder: () => !propsRef.current.disabled,
-        onMoveShouldSetPanResponder: (_ev, gs) =>
-          !propsRef.current.disabled && (Math.abs(gs.dx) > 4 || Math.abs(gs.dy) > 4),
         onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: (ev) => {
           const p = propsRef.current;
           if (p.disabled) return;
+          // 第二次按下可能演变为双击、拖动或长按，此时前一次轻点不得再延时唤起控件。
+          if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+          singleTapTimerRef.current = null;
+          contactRef.current = true;
+          pressedAtRef.current = Date.now();
+          tapEligibleRef.current = true;
           clearLongPressTimer();
           modeRef.current = 'none';
           lastSeekTargetRef.current = null;
@@ -620,13 +647,20 @@ export function VideoGestureSurface({
             isInSystemEdgeGuard({ x: lx, y: ly, width: p.width, height: p.height });
 
           // 启动长按倍速计时器（260ms，按住不放立刻加速并允许左右滑切 1.5x / 2.0x / 3.0x）
-          if (!p.isLive && !p.screenLocked && p.playing) {
+          if (!p.isLive && !p.screenLocked && p.playing && !edgeGuardedRef.current) {
             longPressTimerRef.current = setTimeout(() => {
               longPressTimerRef.current = null;
               if (modeRef.current !== 'none') return;
               const cur = propsRef.current;
               if (cur.disabled || cur.screenLocked || !cur.playing || cur.isLive) return;
               modeRef.current = 'boost';
+              burstAccumRef.current = null;
+              lastTapRef.current = null;
+              seekPreviewRef.current?.dismiss();
+              setRippleOsd(null);
+              setSpeedOsd(null);
+              setLevelOsd(null);
+              setBadgeOsd(null);
               const initialBoost = resolveLongPressBoostRateFromSlide({
                 normalRate: cur.normalRate,
                 logicalDx: 0,
@@ -637,9 +671,23 @@ export function VideoGestureSurface({
             }, LONG_PRESS_BOOST_DELAY_MS);
           }
         },
+        onPanResponderStart: (ev) => {
+          const touches = ev.nativeEvent.touches;
+          if (!contactRef.current || !touches || touches.length < 2) return;
+          clearLongPressTimer();
+          tapEligibleRef.current = false;
+          if (modeRef.current === 'boost') propsRef.current.onBoostRateChange(null);
+          if (modeRef.current === 'seek') {
+            lastSeekTargetRef.current = null;
+            seekPreviewRef.current?.dismiss();
+          }
+          modeRef.current = 'pinch';
+          pinchInitialDistRef.current = computeTouchDistance(touches[0]!, touches[1]!);
+          pinchAppliedRef.current = null;
+        },
         onPanResponderMove: (ev, gs) => {
           const p = propsRef.current;
-          if (p.disabled || p.screenLocked) return;
+          if (!contactRef.current || p.disabled || p.screenLocked) return;
 
           // 双指捏合缩放画面（contain <-> cover）
           const touches = ev.nativeEvent.touches;
@@ -687,6 +735,8 @@ export function VideoGestureSurface({
             Math.abs(dx) > GESTURE_LONG_PRESS_MOVE_LIMIT_PX ||
             Math.abs(dy) > GESTURE_LONG_PRESS_MOVE_LIMIT_PX
           ) {
+            tapEligibleRef.current = false;
+            burstAccumRef.current = null;
             clearLongPressTimer();
           }
 
@@ -755,6 +805,8 @@ export function VideoGestureSurface({
           }
         },
         onPanResponderRelease: (_ev, gs) => {
+          if (!contactRef.current) return;
+          contactRef.current = false;
           const p = propsRef.current;
           clearLongPressTimer();
           const activeMode = modeRef.current;
@@ -775,10 +827,11 @@ export function VideoGestureSurface({
           if (activeMode === 'seek') {
             const pendingSeek = lastSeekTargetRef.current;
             lastSeekTargetRef.current = null;
+            const committedWhilePlaying = Boolean(pendingSeek && !pendingSeek.cancelled && p.playing);
             if (pendingSeek && !pendingSeek.cancelled) {
               p.onSeekCommit(pendingSeek.targetSec);
             }
-            seekPreviewRef.current?.finish();
+            seekPreviewRef.current?.finish(committedWhilePlaying);
             return;
           }
 
@@ -794,16 +847,20 @@ export function VideoGestureSurface({
 
           // 未触发滑动或长按 -> 单击 / 双击 / 连续快进退判定
           const { dx, dy } = mapDeltaToLogical(gs.dx, gs.dy, p.rotated);
-          if (Math.abs(dx) > 10 || Math.abs(dy) > 10) return;
+          if (!tapEligibleRef.current ||
+              !isPlayerTap(dx, dy, Date.now() - pressedAtRef.current, LONG_PRESS_BOOST_DELAY_MS)) {
+            lastTapRef.current = null;
+            return;
+          }
 
+          const isDesktopMouse = p.desktopMouseMode === true && !isTouchPointerRef.current;
           if (p.screenLocked) {
-            p.onSingleTap();
+            p.onSingleTap(isDesktopMouse);
             return;
           }
 
           const now = Date.now();
           const tapX = startLocalXRef.current;
-          const isDesktopMouse = p.desktopMouseMode && !isTouchPointerRef.current;
 
           // 若正处于左右连点累加窗内（520ms），轻点同侧直接继续累加 ±10s，无需重新等双击！
           const activeBurst = burstAccumRef.current;
@@ -846,7 +903,6 @@ export function VideoGestureSurface({
             }
             if (tapZone === 'toggle') {
               p.onTogglePlayback();
-              p.onInteract?.();
               triggerLightHaptic();
               return;
             }
@@ -872,16 +928,12 @@ export function VideoGestureSurface({
           singleTapTimerRef.current = setTimeout(() => {
             singleTapTimerRef.current = null;
             lastTapRef.current = null;
-            propsRef.current.onSingleTap();
+            propsRef.current.onSingleTap(isDesktopMouse);
           }, GESTURE_DOUBLE_TAP_WINDOW_MS);
         },
-        onPanResponderTerminate: () => {
-          seekPreviewRef.current?.dismiss();
-          setLevelOsd(null);
-          resetGestureSession();
-        },
+        onPanResponderTerminate: cancelGesture,
       }),
-    [clearLongPressTimer, flashBadgeOsd, flashLevelOsd, flashRippleOsd, flashSeekOsd, resetGestureSession, seekPreviewRef, triggerLightHaptic]
+    [clearLongPressTimer, flashBadgeOsd, flashLevelOsd, flashRippleOsd, flashSeekOsd, cancelGesture, seekPreviewRef, triggerLightHaptic]
   );
 
   const cinemaPillStyle = getCinemaGlassStyle('pill');
@@ -902,7 +954,7 @@ export function VideoGestureSurface({
       {...panResponder.panHandlers}
       style={[
         StyleSheet.absoluteFill,
-        isWeb ? ({ touchAction: 'none', userSelect: 'none' } as unknown as ViewStyle) : null,
+        isWeb ? ({ touchAction: 'none', userSelect: 'none', WebkitTouchCallout: 'none' } as unknown as ViewStyle) : null,
       ]}
       accessible={false}
     >

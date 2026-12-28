@@ -153,6 +153,7 @@ export class AndroidComicFiles {
   private lastIndex = -1;
   private expectedIndex = -1;
   private lastAt = 0;
+  private forwardInterval = Infinity;
   private rapid = false;
   private opening = false;
   private timer?: ReturnType<typeof setTimeout>;
@@ -188,7 +189,8 @@ export class AndroidComicFiles {
     const continuing = this.opening && index === this.expectedIndex && now - this.lastAt <= 1800;
     if (full || extended || index !== this.lastIndex) this.stopOpening();
     if (index !== this.lastIndex) {
-      this.rapid = index === this.expectedIndex && this.lastAt > 0 && now - this.lastAt <= (spread ? 420 : strip ? 350 : 220);
+      this.forwardInterval = index === this.expectedIndex && this.lastAt > 0 ? now - this.lastAt : Infinity;
+      this.rapid = this.forwardInterval <= (spread ? 420 : strip ? 350 : 220);
       this.lastAt = now;
       this.lastIndex = index;
       this.opening = false;
@@ -201,7 +203,8 @@ export class AndroidComicFiles {
     const left = pages.length - index;
     const upcoming = options.upcoming;
     const limit = (spread?.count ?? 1) + 5;
-    const next = upcoming && left <= limit ? upcoming.pages.slice(0, 4) : [];
+    // 向回翻一两页时保留已启动的下一话请求。下面的 depth 仍限制新请求的距离。
+    const next = upcoming && left <= limit + 2 ? upcoming.pages.slice(0, 4) : [];
     for (const [url, controller] of this.jobs) {
       const matches = (page: ComicPageRef) => (page.src ?? page.fallbackSrc) === url;
       if (!nearby.some(matches) && !next.some(matches)) {
@@ -214,7 +217,11 @@ export class AndroidComicFiles {
       // 大图可能在话尾耗尽解码预算，继续按原有的前方距离准备文件。
       // 连翻时让窗口越过话尾，已经挂载的页交给阅读器下载。
       const depth = this.rapid ? limit : spread ? spread.count + 3 : 3;
-      const count = this.rapid ? next.length : Math.min(2, next.length);
+      // 大图连续单页前翻时，到最后一页即可补齐下一话第 3 张。无需扩大本话窗口或解码预算。
+      // 安卓可能先把原图缩小再回报尺寸，以实际可放进预算的页数判断。
+      const bridge = !spread && !strip && this.forwardInterval <= 350 &&
+        (options.measuredBytes ?? 0) >= NATIVE_COMIC_BUDGET / 4;
+      const count = this.rapid ? next.length : Math.min(bridge ? 3 : 2, next.length);
       for (let i = 0; i < count && i + left <= depth; i++) {
         if (!upcoming.mounted.includes(i)) this.prepare(next[i], Boolean(spread));
       }
@@ -293,6 +300,7 @@ export class AndroidComicFiles {
     }
     this.lastIndex = this.expectedIndex = -1;
     this.lastAt = 0;
+    this.forwardInterval = Infinity;
     this.rapid = false;
     this.opening = false;
   }

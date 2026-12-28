@@ -50,6 +50,7 @@ import {
 } from '../../platform/windowBrightness';
 import {
   computeTouchDistance,
+  isPlayerTap,
   GESTURE_SEEK_CANCEL_UP_PX,
   computeWheelVolume,
   resolveLongPressBoostRateFromSlide,
@@ -86,6 +87,7 @@ import { VideoPosterCover, type VideoItemLike } from './VideoPosterCard';
 import { formatVideoRemarks, hasMeaningfulVideoText } from './VideoEpisodePanel';
 import { indexEpisodes } from './videoEpisodeGroups';
 import { VideoSpeedMicroBadge } from './VideoSpeedMicroBadge';
+import { useGestureInterruption } from '../useGestureInterruption';
 import type {
   VideoSeriesPrefsPatch,
   VideoWatchProgressPayload,
@@ -104,6 +106,7 @@ import {
   mapDramaGestureDelta,
   resolveDramaAspectMode,
   resolveDramaInitialPlayback,
+  isCompactDramaLandscape,
   resolveDramaStageLayout,
   DramaWheelGesture,
   resolveDramaReleaseDy,
@@ -127,6 +130,9 @@ const LONG_PRESS_MOVE_LIMIT = 10;
 const DOUBLE_TAP_WINDOW_MS = 225;
 const LANDSCAPE_SKIP_STEP_SEC = 10;
 const LANDSCAPE_SKIP_CHAIN_MS = 680;
+const DRAWER_MAX_WIDTH = 560;
+const DRAWER_PADDING = 16;
+const EPISODE_GAP = 8;
 
 type DramaDrawerMode = null | 'episodes' | 'info';
 type LandscapeGestureHud =
@@ -371,6 +377,14 @@ const DramaScrubberBar = forwardRef<
 >(function DramaScrubberBar({ onSeek, rotated = false, seekPreviewRef }, ref) {
   const [timeState, setTimeState] = useState({ currentSec: 0, durationSec: 0 });
   const [dragging, setDragging] = useState(false);
+  const tracking = useRef(false);
+  const cancelScrub = useCallback(() => {
+    if (!tracking.current) return;
+    tracking.current = false;
+    seekPreviewRef.current?.dismiss();
+    setDragging(false);
+  }, [seekPreviewRef]);
+  useGestureInterruption(cancelScrub, rotated);
   const [dragRatio, setDragRatio] = useState(0);
   const trackWidthRef = useRef(1);
   const durationRef = useRef(0);
@@ -415,10 +429,11 @@ const DramaScrubberBar = forwardRef<
       }, 'timeline');
     };
     return PanResponder.create({
+      // 中断后仍可能收到最后一次 move。仅新按下可开启下一轮拖动。
       onStartShouldSetPanResponder: () => durationRef.current > 0,
-      onMoveShouldSetPanResponder: () => durationRef.current > 0,
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (ev) => {
+        tracking.current = true;
         const grantX =
           rotatedRef.current && Platform.OS === 'web'
             ? ev.nativeEvent.locationY
@@ -428,7 +443,11 @@ const DramaScrubberBar = forwardRef<
         setDragging(true);
         preview(ratioFromLocation(grantX));
       },
+      onPanResponderStart: ev => {
+        if (ev.nativeEvent.touches.length > 1) cancelScrub();
+      },
       onPanResponderMove: (_ev, gestureState) => {
+        if (!tracking.current) return;
         const next = computeScrubSecondsFromDelta({
           grantLocationX: grantLocationXRef.current,
           deltaX: gestureState.dx,
@@ -440,6 +459,8 @@ const DramaScrubberBar = forwardRef<
         preview(next);
       },
       onPanResponderRelease: (_ev, gestureState) => {
+        if (!tracking.current) return;
+        tracking.current = false;
         const next = computeScrubSecondsFromDelta({
           grantLocationX: grantLocationXRef.current,
           deltaX: gestureState.dx,
@@ -455,12 +476,9 @@ const DramaScrubberBar = forwardRef<
           onSeekRef.current(next * durationRef.current);
         }
       },
-      onPanResponderTerminate: () => {
-        seekPreviewRef.current?.dismiss();
-        setDragging(false);
-      },
+      onPanResponderTerminate: cancelScrub,
     });
-  }, [seekPreviewRef]);
+  }, [seekPreviewRef, cancelScrub]);
 
   const duration = timeState.durationSec > 0 ? timeState.durationSec : durationRef.current;
   const ratio = dragging
@@ -500,6 +518,9 @@ const DramaScrubberBar = forwardRef<
     <View style={styles.scrubberWrap}>
       <View
         {...panResponder.panHandlers}
+        onPointerDown={Platform.OS === 'web' ? event => {
+          if (event.nativeEvent.pointerType === 'touch') event.preventDefault();
+        } : undefined}
         onKeyDown={Platform.OS === 'web' ? onSliderKey : undefined}
         tabIndex={duration > 0 ? 0 : -1}
         onLayout={(ev: LayoutChangeEvent) => {
@@ -577,7 +598,16 @@ function ShortDramaSession({
   const seeking = seek.source !== null;
   const surfaceSeeking = seek.source === 'surface';
   const dramaBlurTargetRef = useRef<ComponentRef<typeof View> | null>(null);
-  const [landscapeMode, setLandscapeMode] = useState(false);
+  const [landscapeRequested, setLandscapeMode] = useState(false);
+  const autoLandscape = isCompactDramaLandscape(windowWidth, windowHeight);
+  const landscapeMode = autoLandscape || landscapeRequested;
+  useEffect(() => {
+    if (autoLandscape) setLandscapeMode(false);
+  }, [autoLandscape]);
+  const handleBack = useCallback(() => {
+    if (landscapeRequested && !autoLandscape) setLandscapeMode(false);
+    else onClose();
+  }, [autoLandscape, landscapeRequested, onClose]);
   const { isDesktopFrame, stageWidth, stageHeight, rotateCanvas } = resolveDramaStageLayout({
     windowWidth,
     windowHeight,
@@ -654,12 +684,11 @@ function ShortDramaSession({
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (drawerRef.current) setDrawer(null);
       else if (cleanModeRef.current) setCleanMode(false);
-      else if (landscapeModeRef.current) setLandscapeMode(false);
-      else onClose();
+      else handleBack();
       return true;
     });
     return () => sub.remove();
-  }, [onClose]);
+  }, [handleBack]);
 
   const scrubberRef = useRef<ScrubberHandle>(null);
   const dragY = useRef(new Animated.Value(0)).current;
@@ -726,6 +755,9 @@ function ShortDramaSession({
   });
   const landscapeGestureHintShownRef = useRef(false);
   const longPressActiveRef = useRef(false);
+  const contactRef = useRef(false);
+  const pressedAtRef = useRef(0);
+  const canTapRef = useRef(false);
   const [wheelGesture] = useState(() => new DramaWheelGesture());
   const playbackKeyRef = useRef('');
 
@@ -815,7 +847,9 @@ function ShortDramaSession({
   // 桌面本地文件已完整落盘，不再与下一集竞争源站带宽，可在首帧前接续准备。
   const localFile = needsFanqieResolve && effectiveMediaUrl && isLocalDramaFile(effectiveMediaUrl) &&
     isFanqiePlaybackPlaceholder(nextEpisodeRawUrl);
-  const canPrefetch = Boolean(currentControls?.canPrefetch || localFile);
+  // 失败时由按钮的父容器接收剩余区域的手势，避免透明的全屏层截走重试和切换线路。
+  const errorActionsVisible = Boolean(resolveError || currentControls?.failed);
+  const canPrefetch = !errorActionsVisible && Boolean(currentControls?.canPrefetch || localFile);
   // 正在等待本集落盘时，只提前查相邻集的元数据，文件本身不与冷启动竞争。
   const canResolve = Boolean(currentControls?.canResolve || (
     Platform.OS === 'android' && needsFanqieResolve && !effectiveMediaUrl && !resolveError &&
@@ -1346,16 +1380,53 @@ function ShortDramaSession({
   }, []);
 
   const gestureStartRef = useRef({ x: NaN, y: NaN });
+  const cancelStageGesture = useCallback(() => {
+    const drag = stageDragRef.current;
+    drag.cancelFile?.();
+    drag.cancelFile = undefined;
+    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+    if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+    longPressTimerRef.current = null;
+    singleTapTimerRef.current = null;
+    lastTapRef.current = null;
+    landscapeSkipChainRef.current = null;
+    contactRef.current = false;
+    canTapRef.current = false;
+    longPressActiveRef.current = false;
+    pinchDistRef.current = 0;
+    pinchAppliedRef.current = null;
+    setBoostRate(null);
+    drag.axis = 'none';
+    drag.pendingSeekSec = null;
+    seekPreviewRef.current?.dismiss();
+    setLandscapeGestureHud(null);
+    setSwipeHint(null);
+    dragY.stopAnimation();
+    dragY.setValue(0);
+  }, [dragY, seekPreviewRef]);
+  useGestureInterruption(cancelStageGesture);
+  useEffect(() => {
+    // 切集、弹出抽屉或旋转时，上一画面的手势不能落到新画面上。
+    if (contactRef.current || singleTapTimerRef.current) cancelStageGesture();
+  }, [playbackKey, drawer, landscapeMode, nativePipActive, cancelStageGesture]);
+  const canBoost = Boolean(currentControls?.ready && currentControls.playing && !currentControls.buffering);
+  const canBoostRef = useRef(canBoost);
+  canBoostRef.current = canBoost;
+  useEffect(() => {
+    if (!canBoost && longPressActiveRef.current) cancelStageGesture();
+  }, [canBoost, cancelStageGesture]);
+
   const stagePanResponder = useMemo(
     () =>
       PanResponder.create({
         onStartShouldSetPanResponder: () => drawerRef.current === null,
-        onMoveShouldSetPanResponder: (_ev, gestureState) => {
-          if (drawerRef.current !== null) return false;
-          return Math.abs(gestureState.dx) > 10 || Math.abs(gestureState.dy) > 10;
-        },
         onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: (ev) => {
+          if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+          singleTapTimerRef.current = null;
+          contactRef.current = true;
+          pressedAtRef.current = Date.now();
+          canTapRef.current = true;
           longPressActiveRef.current = false;
           pinchAppliedRef.current = null;
           const touches = ev.nativeEvent.touches;
@@ -1377,11 +1448,30 @@ function ShortDramaSession({
           };
           if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
           longPressTimerRef.current = setTimeout(() => {
+            longPressTimerRef.current = null;
+            canTapRef.current = false;
+            lastTapRef.current = null;
+            landscapeSkipChainRef.current = null;
+            if (!canBoostRef.current || drawerRef.current || stageDragRef.current.axis !== 'none') return;
             longPressActiveRef.current = true;
+            seekPreviewRef.current?.dismiss();
+            setTransientSpeedRate(null);
             setBoostRate(computeLongPressBoostRate(playbackRateRef.current));
           }, LONG_PRESS_DELAY_MS);
         },
+        onPanResponderStart: (ev) => {
+          if (ev.nativeEvent.touches?.length >= 2) {
+            if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+            longPressTimerRef.current = null;
+            canTapRef.current = false;
+            if (longPressActiveRef.current) {
+              longPressActiveRef.current = false;
+              setBoostRate(null);
+            }
+          }
+        },
         onPanResponderMove: (ev, gestureState) => {
+          if (!contactRef.current) return;
           const touches = ev.nativeEvent.touches;
           if (touches && touches.length >= 2) {
             if (longPressTimerRef.current) {
@@ -1389,9 +1479,12 @@ function ShortDramaSession({
               longPressTimerRef.current = null;
             }
             if (pinchDistRef.current <= 0) {
+              stageDragRef.current.cancelFile?.();
+              stageDragRef.current.cancelFile = undefined;
               stageDragRef.current.axis = 'none';
               stageDragRef.current.pendingSeekSec = null;
               seekPreviewRef.current?.dismiss();
+              setLandscapeGestureHud(null);
               setSwipeHint(null);
               dragY.setValue(0);
               pinchDistRef.current = computeTouchDistance(touches[0]!, touches[1]!);
@@ -1429,6 +1522,8 @@ function ShortDramaSession({
             Math.abs(gestureState.dx) > LONG_PRESS_MOVE_LIMIT ||
             Math.abs(gestureState.dy) > LONG_PRESS_MOVE_LIMIT
           ) {
+            canTapRef.current = false;
+            landscapeSkipChainRef.current = null;
             if (longPressTimerRef.current) {
               clearTimeout(longPressTimerRef.current);
               longPressTimerRef.current = null;
@@ -1521,8 +1616,11 @@ function ShortDramaSession({
           }
         },
         onPanResponderRelease: (ev, gestureState) => {
+          if (!contactRef.current) return;
+          contactRef.current = false;
           // 在本次回调内先接管已选中的文件，再清理手势期间的临时方向或未确认的请求。
           const cancelFile = stageDragRef.current.cancelFile;
+          stageDragRef.current.cancelFile = undefined;
           if (cancelFile) queueMicrotask(cancelFile);
           if (longPressTimerRef.current) {
             clearTimeout(longPressTimerRef.current);
@@ -1563,15 +1661,20 @@ function ShortDramaSession({
             : gestureState.dy;
           const vy = gestureState.vy;
           setSwipeHint(null);
-          Animated.spring(dragY, {
-            toValue: 0,
-            useNativeDriver: Platform.OS !== 'web',
-            friction: 7,
-            tension: 90,
-          }).start();
+          if (stageDragRef.current.axis === 'episode') {
+            if (reduceMotion) dragY.setValue(0);
+            else Animated.spring(dragY, {
+              toValue: 0,
+              useNativeDriver: Platform.OS !== 'web',
+              friction: 14,
+              tension: 180,
+            }).start();
+          }
 
           if (Math.abs(dy) < 10 && Math.abs(gestureState.dx) < 10) {
             const now = Date.now();
+            if (!canTapRef.current ||
+                !isPlayerTap(gestureState.dx, dy, now - pressedAtRef.current, LONG_PRESS_DELAY_MS)) return;
             const { visualX: tapX, visualY: tapY } = resolveVisualTapPoint(ev);
 
             // 横屏态（无论是否清屏）：支持左/右连击快退快进、双击中央暂停播放、单击切换清屏显隐
@@ -1662,34 +1765,15 @@ function ShortDramaSession({
 
           if (landscapeModeRef.current) return;
 
-          if (dy < -threshold || vy < -0.55) {
+          if (dy < -threshold || (dy < -18 && vy < -0.55)) {
             performSwipeRef.current('next');
-          } else if (dy > threshold || vy > 0.55) {
+          } else if (dy > threshold || (dy > 18 && vy > 0.55)) {
             performSwipeRef.current('prev');
           }
         },
-        onPanResponderTerminate: () => {
-          stageDragRef.current.cancelFile?.();
-          if (longPressTimerRef.current) {
-            clearTimeout(longPressTimerRef.current);
-            longPressTimerRef.current = null;
-          }
-          if (longPressActiveRef.current) {
-            longPressActiveRef.current = false;
-            setBoostRate(null);
-          }
-          stageDragRef.current.axis = 'none';
-          stageDragRef.current.pendingSeekSec = null;
-          seekPreviewRef.current?.dismiss();
-          setLandscapeGestureHud(null);
-          setSwipeHint(null);
-          Animated.spring(dragY, {
-            toValue: 0,
-            useNativeDriver: Platform.OS !== 'web',
-          }).start();
-        },
+        onPanResponderTerminate: cancelStageGesture,
       }),
-    [dragY, describeSwipeHint, stageHeight, resolveVisualTapPoint, seekPreviewRef]
+    [dragY, describeSwipeHint, stageHeight, resolveVisualTapPoint, seekPreviewRef, reduceMotion, cancelStageGesture]
   );
 
   // Web 键盘 ↑/↓/Space/Esc 与鼠标滚轮切换剧集（抽屉打开时让位给列表滚动）
@@ -1700,8 +1784,7 @@ function ShortDramaSession({
       if (ev.key === 'Escape') {
         if (drawerRef.current) setDrawer(null);
         else if (cleanModeRef.current) setCleanMode(false);
-        else if (landscapeModeRef.current) setLandscapeMode(false);
-        else onClose();
+        else handleBack();
         return;
       }
       if (drawerRef.current) return;
@@ -1713,7 +1796,7 @@ function ShortDramaSession({
         const tag = (ev.target as HTMLElement | null)?.tagName;
         if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
           ev.preventDefault();
-          setLandscapeMode((prev) => !prev);
+          if (!autoLandscape) toggleLandscapeMode();
         }
         return;
       }
@@ -1777,7 +1860,7 @@ function ShortDramaSession({
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('wheel', onWheel);
     };
-  }, [onClose, wheelGesture]);
+  }, [autoLandscape, handleBack, toggleLandscapeMode, wheelGesture]);
 
   const handleTimeSnapshot = useCallback(
     (currentSec: number, durationSec: number) => {
@@ -1853,9 +1936,19 @@ function ShortDramaSession({
   const rawTopInset = Math.max(insets?.top ?? 0, Platform.OS === 'ios' ? 44 : 10);
   const rawBottomInset = Math.max(insets?.bottom ?? 0, Platform.OS === 'ios' ? 20 : 8);
   const seekInsets = resolveOverlaySafeInsets({ fullScreen: true, rotated: rotateCanvas, safeInsets: insets });
-  const topInset = landscapeMode ? 10 : rawTopInset;
-  const bottomInset = landscapeMode ? 10 : rawBottomInset;
-  const sideInset = rotateCanvas ? Math.max(rawTopInset, rawBottomInset, 16) : landscapeMode ? 18 : 0;
+  const topInset = landscapeMode ? Math.max(10, seekInsets.top) : rawTopInset;
+  const bottomInset = landscapeMode ? Math.max(10, seekInsets.bottom) : rawBottomInset;
+  const sideInset = Math.max(seekInsets.left, seekInsets.right,
+    rotateCanvas ? Math.max(rawTopInset, rawBottomInset, 16) : landscapeMode ? 18 : 0);
+  const boosting = boostRate !== null;
+  const hideChrome = cleanMode || boosting;
+  const showExitClean = cleanMode && !boosting && !seeking;
+  const drawerWidth = landscapeMode ? Math.min(stageWidth, DRAWER_MAX_WIDTH) : stageWidth;
+  const compactDrawer = drawerWidth < 360;
+  // 五列等宽，先扣除抽屉边距和间隙。极窄窗口减少列数来保留 44dp 触控目标。
+  const gridWidth = drawerWidth - DRAWER_PADDING * 2 - (isDesktopFrame ? 2 : 0);
+  const columns = Math.max(1, Math.min(5, Math.floor((gridWidth + EPISODE_GAP) / (44 + EPISODE_GAP))));
+  const tileWidth = Math.max(44, Math.floor((gridWidth + EPISODE_GAP) / columns) - EPISODE_GAP);
 
   const nextAction = resolveDramaSwipeAction({
     direction: 'next',
@@ -1988,8 +2081,11 @@ function ShortDramaSession({
 
   useEffect(() => {
     if (cleanMode) setSynopsisExpanded(false);
+  }, [cleanMode]);
+
+  useEffect(() => {
     const anim =
-      !cleanMode && !reduceMotion
+      !hideChrome && !reduceMotion
         ? Animated.spring(chromeAnim, {
             toValue: 1,
             tension: 205,
@@ -1997,14 +2093,14 @@ function ShortDramaSession({
             useNativeDriver: Platform.OS !== 'web',
           })
         : Animated.timing(chromeAnim, {
-            toValue: cleanMode ? 0 : 1,
-            duration: reduceMotion ? 110 : 200,
+            toValue: hideChrome ? 0 : 1,
+            duration: reduceMotion ? 0 : 150,
             easing: Easing.out(Easing.cubic),
             useNativeDriver: Platform.OS !== 'web',
           });
     anim.start();
     return () => anim.stop();
-  }, [cleanMode, chromeAnim, reduceMotion]);
+  }, [hideChrome, chromeAnim, reduceMotion]);
 
   useEffect(() => {
     if (!drawer) {
@@ -2131,10 +2227,9 @@ function ShortDramaSession({
             isDesktopFrame && !nativePipActive && styles.stageDesktopFrame,
           ]}
         >
-          {/* 1. 全屏竖屏视频层（Android 90° 旋转伪横屏时关闭 BlurTargetView，避免 Dimezis BlurView 截断断层） */}
+          {/* 横竖屏复用同一播放器。旋转时在下面的 Provider 中停止模糊采样。 */}
           <FrostedBlurTarget
             targetRef={dramaBlurTargetRef}
-            disabled={Platform.OS === 'android' && effectiveRotateCanvas}
             style={StyleSheet.absoluteFill}
           >
           {/* 解析期间保留一层海报。播放器挂载后由其管理背景，避免同时解码多张全屏模糊图。 */}
@@ -2147,8 +2242,10 @@ function ShortDramaSession({
             />
           ) : null}
           <Animated.View
+            {...(errorActionsVisible && !nativePipActive ? stagePanResponder.panHandlers : undefined)}
             style={[
               StyleSheet.absoluteFill,
+              errorActionsVisible && styles.dragSurface,
               { transform: [{ translateY: dragY }, { scale: dragScale }] },
             ]}
           >
@@ -2254,6 +2351,10 @@ function ShortDramaSession({
           {/* 竖屏上下滑切集，横竖屏均可左右滑调整进度。 */}
           <View
             {...stagePanResponder.panHandlers}
+            onPointerDown={Platform.OS === 'web' ? event => {
+              if (event.nativeEvent.pointerType === 'touch') event.preventDefault();
+            } : undefined}
+            pointerEvents={errorActionsVisible ? 'none' : 'auto'}
             testID="drama-stage-gesture-layer"
             style={[StyleSheet.absoluteFill, styles.dragSurface]}
             accessibilityLabel={
@@ -2393,7 +2494,7 @@ function ShortDramaSession({
           ) : null}
 
           {/* 暂停居中晶透冰玻播放圆钮 */}
-          {showFeedback && isPaused && !currentControls?.buffering && !seeking ? (
+          {showFeedback && !errorActionsVisible && isPaused && !currentControls?.buffering && !seeking ? (
             <View pointerEvents="none" style={styles.centerPauseWrap}>
               <Animated.View
                 {...webCinemaGlassProps}
@@ -2434,7 +2535,7 @@ function ShortDramaSession({
           {/* 方案 A · 极简烟透流动倍速微标（长按倍速 / 点选切速统一，自动避让顶栏零遮挡） */}
           <VideoSpeedMicroBadge
             rate={seeking ? null : (boostRate ?? transientSpeedRate)}
-            top={cleanMode ? topInset + 12 : topInset + 54}
+            top={hideChrome ? topInset + 8 : topInset + 54}
             showTierDots={boostRate !== null}
             testID="drama-speed-micro-badge"
           />
@@ -2488,9 +2589,9 @@ function ShortDramaSession({
 
           {/* 4. 顶部晶透冰玻悬浮导航栏（竖屏采用方案 B+ 极简微标 + 右上双功能胶囊；横屏保留完整剧名） */}
           <Animated.View
-            pointerEvents={cleanMode || seeking ? 'none' : 'box-none'}
-            accessibilityElementsHidden={cleanMode}
-            importantForAccessibility={cleanMode ? 'no-hide-descendants' : 'auto'}
+            pointerEvents={hideChrome || seeking ? 'none' : 'box-none'}
+            accessibilityElementsHidden={hideChrome || seeking}
+            importantForAccessibility={hideChrome || seeking ? 'no-hide-descendants' : 'auto'}
             style={[
               styles.topBar,
               {
@@ -2503,10 +2604,10 @@ function ShortDramaSession({
           >
             <Pressable
               {...webCinemaGlassProps}
-              onPress={landscapeMode ? () => setLandscapeMode(false) : onClose}
+              onPress={handleBack}
               hitSlop={10}
               accessibilityRole="button"
-              accessibilityLabel={landscapeMode ? '退出横屏观看' : '返回短剧列表'}
+              accessibilityLabel={landscapeMode && !autoLandscape ? '退出横屏观看' : '返回短剧列表'}
               style={({ pressed }) => [
                 styles.topCircleBtn,
                 nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
@@ -2644,23 +2745,25 @@ function ShortDramaSession({
 
               {landscapeMode ? (
                 <>
-                  <Pressable
-                    {...webCinemaGlassProps}
-                    testID="drama-action-landscape"
-                    onPress={toggleLandscapeMode}
-                    hitSlop={8}
-                    accessibilityRole="button"
-                    accessibilityLabel="退出横屏模式"
-                    style={({ pressed }) => [
-                      styles.topCircleBtn,
-                      styles.topCircleBtnActive,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <View style={styles.zAbove}>
-                      <LandscapeToggleGlyph active size={17} color="#FFFFFF" />
-                    </View>
-                  </Pressable>
+                  {!autoLandscape ? (
+                    <Pressable
+                      {...webCinemaGlassProps}
+                      testID="drama-action-landscape"
+                      onPress={toggleLandscapeMode}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel="退出横屏模式"
+                      style={({ pressed }) => [
+                        styles.topCircleBtn,
+                        styles.topCircleBtnActive,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <View style={styles.zAbove}>
+                        <LandscapeToggleGlyph active size={17} color="#FFFFFF" />
+                      </View>
+                    </Pressable>
+                  ) : null}
                   <Pressable
                     {...webCinemaGlassProps}
                     testID="drama-action-mute"
@@ -2738,9 +2841,9 @@ function ShortDramaSession({
           {/* 5. 方案 B+ 右侧 4 颗晶透冰玻操作球（追剧 / 选集 / 等宽倍速 / 清屏） */}
           {!landscapeMode ? (
             <Animated.View
-              pointerEvents={cleanMode || seeking ? 'none' : 'box-none'}
-              accessibilityElementsHidden={cleanMode}
-              importantForAccessibility={cleanMode ? 'no-hide-descendants' : 'auto'}
+              pointerEvents={hideChrome || seeking ? 'none' : 'box-none'}
+              accessibilityElementsHidden={hideChrome || seeking}
+              importantForAccessibility={hideChrome || seeking ? 'no-hide-descendants' : 'auto'}
               style={[
                 styles.rightRail,
                 {
@@ -2981,48 +3084,47 @@ function ShortDramaSession({
             </Animated.View>
           ) : null}
 
-          <Animated.View
-            pointerEvents={cleanMode ? 'auto' : 'none'}
-            accessibilityElementsHidden={!cleanMode}
-            importantForAccessibility={cleanMode ? 'auto' : 'no-hide-descendants'}
-            style={[
-              styles.exitCleanWrap,
-              {
-                right: Math.max(14, sideInset),
-                bottom: bottomInset + 22,
-                opacity: Animated.multiply(exitCleanOpacity, seek.controlsOpacity),
-                transform: [{ translateX: exitCleanTranslateX }],
-              },
-            ]}
-          >
-            <Pressable
-              {...webCinemaGlassProps}
-              testID="drama-exit-clean-btn"
-              onPress={() => setCleanMode(false)}
-              accessibilityRole="button"
-              accessibilityLabel="退出清屏"
-              style={({ pressed }) => [
-                styles.exitCleanPill,
-                nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
-                pressed && styles.pressed,
+          {showExitClean ? (
+            <Animated.View
+              style={[
+                styles.exitCleanWrap,
+                {
+                  right: Math.max(14, sideInset),
+                  bottom: bottomInset + 22,
+                  opacity: Animated.multiply(exitCleanOpacity, seek.controlsOpacity),
+                  transform: [{ translateX: exitCleanTranslateX }],
+                },
               ]}
             >
-              <FrostedGlassBackdrop
-                variant="cinema"
-                kind="pill"
-                borderRadius={999}
-                webStyleHandled
-                {...pillBackdropProps}
-              />
-              <Text style={[styles.exitCleanText, styles.zAbove]}>退出清屏</Text>
-            </Pressable>
-          </Animated.View>
+              <Pressable
+                {...webCinemaGlassProps}
+                testID="drama-exit-clean-btn"
+                onPress={() => setCleanMode(false)}
+                accessibilityRole="button"
+                accessibilityLabel="退出清屏"
+                style={({ pressed }) => [
+                  styles.exitCleanPill,
+                  nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <FrostedGlassBackdrop
+                  variant="cinema"
+                  kind="pill"
+                  borderRadius={999}
+                  webStyleHandled
+                  {...pillBackdropProps}
+                />
+                <Text style={[styles.exitCleanText, styles.zAbove]}>退出清屏</Text>
+              </Pressable>
+            </Animated.View>
+          ) : null}
 
           {/* 6. 方案 B+ 极致纯净底部信息层（零冗余底部胶囊条）+ 贴底超细呼吸进度条 */}
           <Animated.View
-            pointerEvents={cleanMode || surfaceSeeking ? 'none' : 'box-none'}
-            accessibilityElementsHidden={cleanMode}
-            importantForAccessibility={cleanMode ? 'no-hide-descendants' : 'auto'}
+            pointerEvents={hideChrome || surfaceSeeking ? 'none' : 'box-none'}
+            accessibilityElementsHidden={hideChrome || surfaceSeeking}
+            importantForAccessibility={hideChrome || surfaceSeeking ? 'no-hide-descendants' : 'auto'}
             style={[
               styles.bottomOverlay,
               {
@@ -3135,6 +3237,7 @@ function ShortDramaSession({
             ) : null}
 
             <DramaScrubberBar
+              key={playbackKey}
               ref={scrubberRef}
               onSeek={handleSeek}
               rotated={rotateCanvas}
@@ -3279,22 +3382,24 @@ function ShortDramaSession({
                 />
                 <View style={styles.drawerHandle} />
                 <View style={styles.drawerHeader}>
-                  <VideoPosterCover
-                    width={42}
-                    height={56}
-                    title={video.title}
-                    posterUrl={video.posterUrl}
-                    rating={video.rating}
-                    borderRadius={8}
-                    compact
-                  />
+                  {!compactDrawer ? (
+                    <VideoPosterCover
+                      width={42}
+                      height={56}
+                      title={video.title}
+                      posterUrl={video.posterUrl}
+                      rating={video.rating}
+                      borderRadius={8}
+                      compact
+                    />
+                  ) : null}
                   <View style={styles.drawerTitleCopy}>
                     <Text numberOfLines={1} style={styles.drawerTitle}>
                       {video.title}
                     </Text>
                     <Text numberOfLines={1} style={styles.drawerSub}>
-                      共 {episodeCount} 集 · 已看 {watchedSet.size}/{Math.max(1, episodeCount)}
-                      {remarks ? ` · ${remarks}` : ''}
+                      已看 {watchedSet.size}/{episodeCount} 集
+                      {remarks && !compactDrawer ? ` · ${remarks}` : ''}
                     </Text>
                   </View>
                   <Pressable
@@ -3378,7 +3483,7 @@ function ShortDramaSession({
                     const isCurrent = entry.index === activeEpisodeIndex;
                     const isWatched = watchedSet.has(entry.id);
                     const label = entry.number ?? entry.title;
-                    const isWideTile = label.length >= 3 || !/^\d+$/.test(label);
+                    const isWideTile = columns > 1 && (label.length > 3 || !/^\d+$/.test(label));
                     return (
                       <Pressable
                         key={entry.id}
@@ -3389,7 +3494,7 @@ function ShortDramaSession({
                         accessibilityLabel={`播放 ${entry.title}`}
                         style={({ pressed }) => [
                           styles.episodeTile,
-                          isWideTile && styles.episodeTileWide,
+                          { width: isWideTile ? tileWidth * 2 + EPISODE_GAP : tileWidth },
                           isCurrent && styles.episodeTileCurrent,
                           !isCurrent && isWatched && styles.episodeTileWatched,
                           pressed && styles.pressed,
@@ -3766,7 +3871,7 @@ const styles = StyleSheet.create({
   },
   drawerSheetLandscape: {
     width: '100%',
-    maxWidth: 560,
+    maxWidth: DRAWER_MAX_WIDTH,
     alignSelf: 'center',
   },
   topCompactBadge: {
@@ -4051,7 +4156,7 @@ const styles = StyleSheet.create({
   },
   scrubberHitArea: {
     ...(Platform.OS === 'web' ? { touchAction: 'none' as const } : {}),
-    height: 24,
+    height: 36,
     justifyContent: 'center',
   },
   scrubberTrack: {
@@ -4165,7 +4270,7 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderColor: 'rgba(255,255,255,0.26)',
     paddingTop: 12,
-    paddingHorizontal: 16,
+    paddingHorizontal: DRAWER_PADDING,
     ...(Platform.OS === 'web'
       ? ({
           backgroundImage:
@@ -4289,23 +4394,16 @@ const styles = StyleSheet.create({
   episodeGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
+    gap: EPISODE_GAP,
     paddingBottom: 8,
   },
   episodeTile: {
-    width: '18%',
-    minWidth: 52,
     height: 44,
     borderRadius: 10,
     backgroundColor: 'rgba(255,255,255,0.09)',
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 6,
-  },
-  episodeTileWide: {
-    width: 'auto',
-    minWidth: 92,
-    paddingHorizontal: 12,
   },
   episodeTileCurrent: {
     backgroundColor: ACCENT_SOFT,

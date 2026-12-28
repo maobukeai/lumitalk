@@ -34,6 +34,7 @@ import {
 export interface BrightnessPillarSheetProps {
   visible: boolean;
   isWide: boolean;
+  compact: boolean;
   glass: FrostedGlassTokens;
   brightness: number;
   eyeCare: number;
@@ -504,6 +505,7 @@ const THEME_DOTS: ReadonlyArray<{
 export function BrightnessPillarSheet({
   visible,
   isWide,
+  compact,
   glass,
   brightness,
   eyeCare,
@@ -694,6 +696,7 @@ export function BrightnessPillarSheet({
           borderRadius={28}
           webStyleHandled
           {...dockBackdropProps}
+          tintColor={glass.islandBase ?? dockBackdropProps.tintColor}
         />
 
         {/* 微粒质感叠层 */}
@@ -792,6 +795,7 @@ export function BrightnessPillarSheet({
                 onPress={onClose}
                 accessibilityRole="button"
                 accessibilityLabel="关闭亮度设置"
+              hitSlop={6}
                 style={({ pressed }) => [
                   styles.closeCircle,
                   { backgroundColor: chipBg, borderColor: islandRim },
@@ -812,11 +816,13 @@ export function BrightnessPillarSheet({
                     key={item.key}
                     {...webBtnProps}
                     testID={`comic-preset-${item.key}`}
+                    accessibilityLabel={`${item.label}，${item.desc}`}
                     onPress={() => onApplyPreset(item.key)}
                     accessibilityRole="button"
                     accessibilityState={{ selected: active }}
                     style={({ pressed }) => [
                       styles.presetRowBtn,
+                      compact && { justifyContent: 'center' },
                       active
                         ? {
                             backgroundColor: glass.accentSoft,
@@ -849,7 +855,7 @@ export function BrightnessPillarSheet({
                         {item.label}
                       </Text>
                     </View>
-                    <Text
+                    {!compact && <Text
                       numberOfLines={1}
                       style={[
                         styles.presetDesc,
@@ -857,7 +863,7 @@ export function BrightnessPillarSheet({
                       ]}
                     >
                       {item.desc}
-                    </Text>
+                    </Text>}
                   </Pressable>
                 );
               })}
@@ -872,6 +878,7 @@ export function BrightnessPillarSheet({
                     key={dot.key}
                     {...webBtnProps}
                     testID={`comic-theme-dot-${dot.key}`}
+                    accessibilityLabel={`${dot.label}画布`}
                     onPress={() => onChangeCanvasTheme(dot.key)}
                     accessibilityRole="button"
                     accessibilityState={{ selected: active }}
@@ -904,7 +911,7 @@ export function BrightnessPillarSheet({
                         },
                       ]}
                     />
-                    <Text
+                    {!compact && <Text
                       numberOfLines={1}
                       style={[
                         styles.themeDotLabel,
@@ -915,7 +922,7 @@ export function BrightnessPillarSheet({
                       ]}
                     >
                       {dot.label}
-                    </Text>
+                    </Text>}
                   </Pressable>
                 );
               })}

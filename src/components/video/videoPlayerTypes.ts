@@ -7,6 +7,8 @@ export interface VideoPlayerDisplayControls {
   /** 对应的播放地址，避免切集的一帧里复用上一集的缓存状态。 */
   mediaUrl?: string;
   ready: boolean;
+  /** 正在显示可交互的播放失败提示。 */
+  failed?: boolean;
   /** 首帧之后的缓冲状态，仅用于现有控件的状态文案。 */
   buffering?: boolean;
   /** 已出首帧且没有缓冲，允许后台加载下一集。 */

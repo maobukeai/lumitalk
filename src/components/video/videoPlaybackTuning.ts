@@ -156,11 +156,14 @@ export function shouldShowAmbientPoster(options: {
  * - 放宽 maxBufferHole 与 nudge 重试，自动平滑跳过第三方资源站 m3u8 常见微小时间戳断层；
  * - 提高点播前向缓冲上限（45s–90s）并限制回看缓冲（30s），兼顾抗抖动与内存占用。
  */
-export function buildHlsTuningConfig(isLive: boolean): Partial<HlsConfig> {
+export function buildHlsTuningConfig(
+  isLive: boolean,
+  options?: { progressive?: boolean }
+): Partial<HlsConfig> {
   return {
     enableWorker: true,
     lowLatencyMode: Boolean(isLive),
-    progressive: true,
+    progressive: options?.progressive ?? true,
     startFragPrefetch: true,
     maxBufferLength: isLive ? 15 : 45,
     maxMaxBufferLength: isLive ? 30 : 90,
@@ -179,6 +182,88 @@ export function buildHlsTuningConfig(isLive: boolean): Partial<HlsConfig> {
     levelLoadingMaxRetry: 3,
     levelLoadingRetryDelay: 200,
   };
+}
+
+interface HlsFragmentKeyLike {
+  encrypted?: boolean;
+  method?: string | null;
+}
+
+interface HlsFragmentLike {
+  encrypted?: boolean;
+  decryptdata?: HlsFragmentKeyLike | null;
+  levelkeys?: Record<string, HlsFragmentKeyLike | undefined> | null;
+}
+
+interface HlsLevelDetailsLike {
+  encryptedFragments?: readonly unknown[];
+  fragments?: readonly HlsFragmentLike[];
+}
+
+function isEncryptedKeyLike(key: unknown): boolean {
+  if (!key || typeof key !== 'object') return false;
+  const rec = key as HlsFragmentKeyLike;
+  if (rec.encrypted === true) return true;
+  const method = typeof rec.method === 'string' ? rec.method.trim().toUpperCase() : '';
+  return method.length > 0 && method !== 'NONE';
+}
+
+/**
+ * 检测解析后的 HLS 媒体播放列表是否包含加密分片（如 AES-128 / AES-256）。
+ * hls.js 在 `progressive: true` 模式下对 AES-128 分片按 128KB 切块喂给 WebCrypto/软解时，
+ * 因半截密文缺少 PKCS#7 末尾填充会直接触发 decrypt/demuxer 失败；检测到加密流必须切回整片模式。
+ */
+export function isEncryptedHlsLevelDetails(
+  details: HlsLevelDetailsLike | null | undefined
+): boolean {
+  if (!details) return false;
+  if (Array.isArray(details.encryptedFragments) && details.encryptedFragments.length > 0) {
+    return true;
+  }
+  if (!Array.isArray(details.fragments)) return false;
+  return details.fragments.some(
+    (frag) =>
+      Boolean(frag?.encrypted) ||
+      isEncryptedKeyLike(frag?.decryptdata) ||
+      Boolean(frag?.levelkeys && Object.values(frag.levelkeys).some((key) => isEncryptedKeyLike(key)))
+  );
+}
+
+/** 检测单个 HLS FragmentLoaderContext 是否属于加密媒体分片。 */
+export function isEncryptedHlsFragmentContext(context: unknown): boolean {
+  if (!context || typeof context !== 'object') return false;
+  const frag = (context as { frag?: HlsFragmentLike | null }).frag;
+  if (!frag) return false;
+  return (
+    Boolean(frag.encrypted) ||
+    isEncryptedKeyLike(frag.decryptdata) ||
+    Boolean(frag.levelkeys && Object.values(frag.levelkeys).some((key) => isEncryptedKeyLike(key)))
+  );
+}
+
+/** 判断某次 HLS 错误是否应立即关闭 progressive 分块流式解封装并降级为整片解析。 */
+export function shouldDisableProgressiveForHlsError(
+  errorData: {
+    type?: string;
+    details?: string;
+    fatal?: boolean;
+    reason?: string;
+    error?: { message?: string } | null;
+  } | null | undefined
+): boolean {
+  if (!errorData || errorData.type !== 'mediaError') return false;
+  const details = String(errorData.details || '');
+  if (details === 'fragDecryptError') return true;
+  const reason = `${errorData.reason || ''} ${errorData.error?.message || ''}`.toLowerCase();
+  if (
+    reason.includes('decrypt') ||
+    reason.includes('probing fragment') ||
+    reason.includes('transmuxer-worker push error') ||
+    reason.includes('transmuxer-interface push error')
+  ) {
+    return true;
+  }
+  return Boolean(errorData.fatal);
 }
 
 /**
@@ -326,7 +411,9 @@ function isLikelyHlsKeyUrl(rawUrl: string): boolean {
 interface CachedHlsAsset {
   finalUrl: string;
   responseMs?: number;
+  receivedAt?: number;
   transferMs?: number;
+  playbackStart?: { bytes: number; elapsedMs: number; at: number };
   text?: string;
   buffer?: ArrayBuffer;
   bytes: number;
@@ -343,7 +430,9 @@ const HLS_RAM_CACHE_TTL_MS = 3 * 60 * 1000;
 const HLS_RAM_CACHE_MAX_BYTES = 12 * 1024 * 1024;
 const HLS_RAM_CACHE_MAX_ENTRIES = 32;
 const hlsRamCache = new Map<string, CachedHlsAsset>();
+type DramaRequest = 'opening' | 'continuation' | { previousPlaylist: string };
 interface PendingHlsAsset {
+  drama?: DramaRequest;
   controller: AbortController;
   handoffUntil: number;
   episode: string;
@@ -407,8 +496,48 @@ export function hlsPlaylistLead(url: string): number {
   return ms >= 320 ? 2 : ms >= 150 ? 1 : 0;
 }
 
-/** 已缓存可独立播放的普通首片时，点击后就能准备下一集。多码率、范围和初始化段仍等播放器确认。 */
-export function getWarmDramaStart(url: string): { origin?: string; elapsedMs: number } | undefined {
+// 同源的两份短分片点播清单都很慢时，给前台请求留出起跑时间，再低优先级取相邻首片。
+// 不猜测复杂清单、直播和未知连接的吞吐能力。前台已等待太久时，仍等缓冲充足。
+export function adjacentDramaDelay(current: string, next: string): number | undefined {
+  const connection = (globalThis.navigator as { connection?: { effectiveType?: string; downlink?: number } } | undefined)?.connection;
+  if (shouldLimitVideoPrefetch() || connection?.effectiveType !== '4g' || (connection.downlink ?? 4) < 4) return;
+  if (current.includes('/__dev_opds_proxy') || next.includes('/__dev_opds_proxy')) return;
+  const active = peekHlsRamAsset(current);
+  if (!active?.receivedAt || hlsPlaylistLead(current) !== 2 || hlsPlaylistLead(next) !== 2) return;
+  const age = Date.now() - active.receivedAt;
+  if (age < 0 || age > 500) return;
+  for (const manifest of [active, peekHlsRamAsset(next)]) {
+    if (!manifest?.text || !/^#EXT-X-ENDLIST/m.test(manifest.text) ||
+        /^#EXT-X-(STREAM-INF|KEY|MAP|BYTERANGE):/im.test(manifest.text)) return;
+    const duration = Number(manifest.text.match(/^#EXTINF:\s*([0-9.]+)/im)?.[1]);
+    const first = extractFirstHlsSegmentUrls(manifest.text, manifest.finalUrl, 1)[0];
+    if (!(duration >= 1.5 && duration <= 4) || !first ||
+        new URL(first).origin !== new URL(active.finalUrl).origin) return;
+  }
+  return Math.max(0, 135 - age);
+}
+
+/** 错开背景首片前先为正在播放的第二个分片占位，播放器会接手同一次下载。 */
+export function prepareDramaContinuation(url: string, signal: AbortSignal) {
+  const manifest = peekHlsRamAsset(url);
+  if (!manifest?.text || signal.aborted) return;
+  const second = extractFirstHlsSegmentUrls(manifest.text, manifest.finalUrl, 2)[1];
+  if (second && new URL(second).origin === new URL(manifest.finalUrl).origin) {
+    void fetchAndCacheHlsAsset(second, 'buffer', url, signal, manifest, undefined, 'continuation');
+  }
+}
+
+/** 播放器直取的首片只记录耗时，不复制视频内容，也不把它当成缓存命中。 */
+export function rememberDramaTransfer(url: string, segment: string, bytes: number, elapsedMs: number) {
+  const manifest = peekHlsRamAsset(url);
+  if (!manifest?.text || manifest.rolling || !(bytes > 0 && elapsedMs > 0) ||
+      !Number.isFinite(bytes) || !Number.isFinite(elapsedMs)) return;
+  if (extractFirstHlsSegmentUrls(manifest.text, manifest.finalUrl, 1)[0] !== segment) return;
+  manifest.playbackStart = { bytes, elapsedMs, at: Date.now() };
+}
+
+/** 开播只认缓存。当前播放缓冲足够后，可使用播放器刚测到的同一首片耗时。 */
+export function getWarmDramaStart(url: string, allowMeasured = false): { origin?: string; elapsedMs: number } | undefined {
   const manifest = peekHlsRamAsset(url);
   const text = manifest?.text;
   if (!manifest || !text || manifest.rolling || /^#EXT-X-(STREAM-INF|KEY|MAP|BYTERANGE):/im.test(text)) return;
@@ -417,7 +546,14 @@ export function getWarmDramaStart(url: string): { origin?: string; elapsedMs: nu
   const first = extractFirstHlsSegmentUrls(text, manifest.finalUrl, 1)[0];
   if (!first) return;
   const fragment = peekHlsRamAsset(first);
-  if (!fragment?.buffer) return;
+  if (!fragment?.buffer) {
+    const measured = allowMeasured && manifest.playbackStart;
+    if (!measured || Date.now() - measured.at > 1100) return;
+    return {
+      origin: measured.bytes <= SMALL_SEGMENT_BYTES ? new URL(first).origin : undefined,
+      elapsedMs: measured.elapsedMs,
+    };
+  }
   // 大片段也应限制并行预取，但不能用它的耗时延长前台接管的等待。
   return {
     origin: fragment.bytes <= SMALL_SEGMENT_BYTES ? new URL(first).origin : undefined,
@@ -430,6 +566,21 @@ const FOREGROUND_HANDOFF_MS = 1_200;
 const SMALL_SEGMENT_HANDOFF_MS = 320;
 const MAX_SEGMENT_HANDOFF_MS = 650;
 const MAX_BUSY_HANDOFF_MS = 900;
+
+// 相邻首片可能排在本集的第二片之后。刚实际收到同源小首片时，给队列至多两次传输时间。
+function segmentHandoffMs(pending: PendingHlsAsset, url: string) {
+  if (!pending.drama) {
+    return Math.min(MAX_BUSY_HANDOFF_MS, Math.max(SMALL_SEGMENT_HANDOFF_MS, pending.handoffUntil - Date.now()));
+  }
+  if (typeof pending.drama === 'object') {
+    const prior = getWarmDramaStart(pending.drama.previousPlaylist, true);
+    if (prior?.origin && prior.origin === new URL(url).origin) {
+      return Math.min(2200, Math.max(FOREGROUND_HANDOFF_MS, prior.elapsedMs * 2));
+    }
+  }
+  return FOREGROUND_HANDOFF_MS;
+}
+
 const SMALL_SEGMENT_BYTES = 512 * 1024;
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 
@@ -483,6 +634,7 @@ async function fetchAndCacheHlsAsset(
   signal?: AbortSignal,
   playlist?: CachedHlsAsset,
   previousStart?: ReturnType<typeof getWarmDramaStart>,
+  drama?: DramaRequest,
 ): Promise<CachedHlsAsset | null> {
   if (signal?.aborted) return null;
   const cached = peekHlsRamAsset(url);
@@ -502,7 +654,10 @@ async function fetchAndCacheHlsAsset(
   if (previousStart && origin && origin === previousStart.origin) {
     estimate = Math.max(estimate, Math.min(2 * MAX_BUSY_HANDOFF_MS, previousStart.elapsedMs * 2 + 100));
   }
+  const slowOpening = drama === 'opening' && playlist?.responseMs && playlist.responseMs >= 320 &&
+    origin === new URL(playlist.finalUrl).origin && playlist.text && /^#EXT-X-ENDLIST/m.test(playlist.text);
   const pending: PendingHlsAsset = {
+    drama: drama === 'opening' && !slowOpening ? undefined : drama,
     controller: localController, episode, selected: false, preferStreaming: false,
     handoffUntil: start + estimate,
     result: Promise.resolve(null),
@@ -521,6 +676,7 @@ async function fetchAndCacheHlsAsset(
         mode: 'cors',
         credentials: 'omit',
         signal: localController.signal,
+        ...(typeof drama === 'object' ? { priority: 'low' as const } : {}),
       });
       if (!resp.ok || resp.status === 206 || localController.signal.aborted) {
         localController.abort();
@@ -540,7 +696,7 @@ async function fetchAndCacheHlsAsset(
         // 一些点播目录也会返回直播或仍在增长的 EVENT 清单，窗口不能冻结到点播缓存过期。
         const rolling = isRollingPlaylist(text);
         const asset: CachedHlsAsset = {
-          finalUrl, responseMs, text, bytes: text.length * 2, rolling,
+          finalUrl, responseMs, receivedAt: Date.now(), text, bytes: text.length * 2, rolling,
           expiresAt: rolling ? Date.now() + 1000 : expiresAt,
         };
         storeHlsRamAsset(url, asset);
@@ -621,7 +777,7 @@ export function lookupPrefetchedHlsResource(
         inflight.controller.abort();
       }
     };
-    if (media && (!inflight.selected || inflight.preferStreaming)) {
+    if (media && ((!inflight.selected && inflight.drama !== 'continuation') || inflight.preferStreaming)) {
       releaseToPlayer();
       return null;
     }
@@ -632,9 +788,8 @@ export function lookupPrefetchedHlsResource(
         releaseToPlayer();
         resolve(null);
       };
-      const timeout = media
-        ? Math.min(MAX_BUSY_HANDOFF_MS, Math.max(SMALL_SEGMENT_HANDOFF_MS, inflight.handoffUntil - Date.now()))
-        : FOREGROUND_HANDOFF_MS;
+      // 首卡和慢清单确认后的两个请求，可能正在同一通道排队。响应头表明不适合小文件接管时仍立即回退。
+      const timeout = media ? segmentHandoffMs(inflight, url) : FOREGROUND_HANDOFF_MS;
       const timer = setTimeout(fallback, timeout);
       if (media) inflight.onLargeResponse = fallback;
       void inflight.result.then((asset) => {
@@ -684,6 +839,11 @@ export function createPrefetchAwareHlsLoader(
     ): void {
       this.prefetchAborted = false;
       const isMediaSegment = context.responseType === 'arraybuffer' && !isLikelyHlsKeyUrl(context.url);
+      // AES-128 等加密切片绝不能走 128KB 分块 progressive 流式投喂，强制 highWaterMark = Infinity 收齐整片后再解密
+      const effectiveConfig =
+        isMediaSegment && isEncryptedHlsFragmentContext(context) && Number.isFinite(config.highWaterMark)
+          ? { ...config, highWaterMark: Infinity }
+          : config;
       const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const wrappedCallbacks =
         onMediaLoadProgress && isMediaSegment && callbacks.onProgress
@@ -715,7 +875,7 @@ export function createPrefetchAwareHlsLoader(
         ? lookupPrefetchedHlsResource(context.url, context.responseType)
         : null;
       if (!hitPromise) {
-        super.load(context, config, wrappedCallbacks);
+        super.load(context, effectiveConfig, wrappedCallbacks);
         return;
       }
 
@@ -723,7 +883,7 @@ export function createPrefetchAwareHlsLoader(
       void hitPromise.then((hit) => {
         if (this.prefetchAborted) return;
         if (!hit) {
-          super.load(context, config, wrappedCallbacks);
+          super.load(context, effectiveConfig, wrappedCallbacks);
           return;
         }
         if (isMediaSegment && context.type === 'media-fragment' &&
@@ -737,8 +897,8 @@ export function createPrefetchAwareHlsLoader(
         stats.loading.end = endMs;
         stats.loaded = hit.bytes;
         stats.total = hit.bytes;
-        // progressive 模式的解复用器通过 onProgress 收数据，onSuccess 只表示结束。
-        const stream = isMediaSegment && callbacks.onProgress && Number.isFinite(config.highWaterMark);
+        // progressive 模式的解复用器通过 onProgress 收数据（预热命中已是完整整片），onSuccess 只表示结束。
+        const stream = isMediaSegment && Boolean(callbacks.onProgress);
         if (stream) callbacks.onProgress?.(stats, context, hit.data, null);
         if (this.prefetchAborted) return;
         callbacks.onSuccess(
@@ -1004,6 +1164,7 @@ export async function prefetchNextEpisodeManifest(
     preconnectOnlySegments?: boolean;
     segmentCount?: 1 | 2;
     onVodPlaylist?: () => void;
+    drama?: DramaRequest;
     previousStart?: ReturnType<typeof getWarmDramaStart>;
   }
 ): Promise<void> {
@@ -1046,7 +1207,7 @@ export async function prefetchNextEpisodeManifest(
         for (const url of segments) targets.add(url);
       }
       await Promise.all(Array.from(targets, (target) =>
-        fetchAndCacheHlsAsset(target, 'buffer', rawUrl, signal, media, options?.previousStart)));
+        fetchAndCacheHlsAsset(target, 'buffer', rawUrl, signal, media, options?.previousStart, options?.drama)));
       return;
     }
     if (!isMp4StreamLikeUrl(rawUrl) || onlyManifest || onlyConnect) return;

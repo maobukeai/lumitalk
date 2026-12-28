@@ -218,18 +218,80 @@ describe('漫画连续阅读窗口', () => {
     const moved = plan({ ...large, displayIndices: [1], settled: complete(5, 70 * mb) });
     expect(moved[0]).toMatchObject({ key: loaded[1]!.key, visible: true });
     expect(moved[0]!.fileOnly).toBeUndefined();
-    expect(moved.map(s => s.index)).toEqual([1, 2, 3, 4, 5]);
+    expect(moved.map(s => s.index)).toEqual([1, 2, 3, 4, 5, 0]);
+    expect(moved.at(-1)).toMatchObject({ index: 0, fileOnly: true });
     expect(plan({ ...large, connection: 'limited' })).toHaveLength(1);
     expect(plan({ ...large, connection: 'paused' })).toHaveLength(1);
     expect(plan({ ...large, native: true })).toHaveLength(1);
     expect(plan({ ...large, canKeepFile: () => false })).toHaveLength(1);
   });
 
+  it('网页单页只为紧邻的大图提前解码，翻页和跨话时可从文件窗口接替', () => {
+    const large = { deviceMemory: 4, canKeepFile: () => true, settled: complete(6, 43 * mb) };
+    const first = plan(large);
+    const next = plan({ ...large, displayIndices: [1] });
+    expect(first.filter(s => s.decodeAhead).map(s => s.index)).toEqual([1]);
+    expect(first.find(s => s.index === 2)?.fileOnly).toBe(true);
+    expect(next.filter(s => s.decodeAhead).map(s => s.index)).toEqual([2]);
+    expect(next.find(s => s.index === 2)?.fileOnly).toBeUndefined();
+    const ending = plan({
+      ...large, total: 1, nextKey: 'b', nextCount: 4,
+      settled: new Map([['a:0', 48 * mb], ['b:0', 48 * mb], ['b:1', 44 * mb]]),
+    });
+    expect(ending.filter(s => s.decodeAhead).map(s => s.key)).toEqual(['b:0']);
+    const limited = plan({ ...large, deviceMemory: 2 });
+    expect(limited.map(s => s.key)).toEqual(first.slice(0, 5).map(s => s.key));
+    expect(first.slice(5)).toEqual([expect.objectContaining({ index: 5, fileOnly: true })]);
+  });
+
+  it('网页大图按相邻页的就绪情况和快翻速度填文件位，下一话不超过五页', () => {
+    const files = (changes: Partial<WindowOptions> = {}) => plan({
+      canKeepFile: () => true, deviceMemory: 4, settled: complete(2, 43 * mb), ...changes,
+    }).filter(s => !s.visible);
+    expect(files({ settled: complete(1, 43 * mb) })).toHaveLength(4);
+    expect(files({ deviceMemory: 2 })).toHaveLength(4);
+    expect(files()).toHaveLength(5);
+    expect(files({ rapidBytes: 43 * mb })).toHaveLength(6);
+    expect(files({ rapidBytes: 43 * mb }).filter(s => s.decodeAhead)).toHaveLength(1);
+    expect(files({ rapidBytes: 43 * mb, displayIndices: [1], total: 2, nextKey: 'b', nextCount: 9 })
+      .filter(s => s.upcoming).map(s => s.index)).toEqual([0, 1, 2, 3, 4]);
+    expect(files({ rapidBytes: 43 * mb, connection: 'limited' })).toHaveLength(1);
+    expect(files({ connection: 'paused' })).toEqual([]);
+  });
+
+  it('大图额外解码受设备、连接、阅读模式、尺寸和当前页是否就绪限制', () => {
+    const changes: Partial<WindowOptions>[] = [
+      { deviceMemory: undefined }, { deviceMemory: 2 }, { connection: 'limited' }, { connection: 'paused' },
+      { strip: true }, { spread: true }, { native: true }, { canKeepFile: () => false },
+      { settled: new Map([['a:1', 43 * mb]]) }, { settled: complete(1, 43 * mb) },
+      { settled: complete(3, 30 * mb) }, { settled: new Map([['a:0', 49 * mb], ['a:1', 41 * mb]]) },
+      { settled: new Map([['a:0', 44 * mb], ['a:1', 49 * mb]]) },
+    ];
+    for (const change of changes) {
+      const slots = plan({ deviceMemory: 8, canKeepFile: () => true, settled: complete(6, 43 * mb), ...change });
+      expect(slots.some(s => s.decodeAhead)).toBe(false);
+    }
+  });
+
+  it('大图回翻保留刚看完的一跨，未请求、失败、原生或省流不会额外补图', () => {
+    const settled = complete(7, 43 * mb);
+    const previous = (options: Partial<WindowOptions>) => plan({
+      displayIndices: [6, 5], spread: true, settled, canKeepFile: () => true, ...options,
+    }).filter(s => s.index < 5);
+    expect(previous({}).map(s => [s.index, s.fileOnly])).toEqual([[4, true], [3, true]]);
+    expect(previous({ connection: 'limited' })).toEqual([]);
+    expect(previous({ native: true })).toEqual([]);
+    expect(previous({ canKeepFile: () => false })).toEqual([]);
+    settled.set('a:4', 0);
+    settled.delete('a:3');
+    expect(previous({})).toEqual([]);
+  });
+
   it('网页大图双页按跨页准备文件，不额外解码，不取屏前的远页', () => {
     const options = { canKeepFile: () => true, settled: complete(3, 70 * mb), spread: true };
     const spread = plan({ ...options, displayIndices: [2, 1] });
     expect(spread.filter(s => s.visible).map(s => s.index)).toEqual([2, 1]);
-    expect(spread.filter(s => s.fileOnly).map(s => s.index)).toEqual([3, 4, 5, 6, 7, 8]);
+    expect(spread.filter(s => s.fileOnly).map(s => s.index)).toEqual([3, 4, 5, 6, 7, 8, 0]);
   });
 
   it('大图条漫下沿仍会显示，跨话的文件只提前准备下一话开头', () => {
@@ -238,7 +300,7 @@ describe('漫画连续阅读窗口', () => {
     expect(strip.filter(s => s.visible).map(s => s.index)).toEqual([0, 1]);
     expect(strip.filter(s => s.fileOnly).map(s => s.index)).toEqual([2, 3, 4]);
     const end = plan({ ...options, displayIndices: [22], nextKey: 'b', nextCount: 20 });
-    expect(end.filter(s => s.fileOnly).map(s => s.key)).toEqual(['a:23', 'b:0', 'b:1', 'b:2']);
+    expect(end.filter(s => s.fileOnly).map(s => s.key)).toEqual(['a:23', 'b:0', 'b:1', 'b:2', 'a:21', 'a:20']);
   });
 
   it('网页跨话后仍能连翻，第四页开始只取普通在线文件，双页补齐后续跨页', () => {
@@ -247,14 +309,16 @@ describe('漫画连续阅读窗口', () => {
       settled: complete(24),
     };
     const pages = plan(next).filter(s => s.upcoming);
-    expect(pages.map(p => p.index)).toEqual([0, 1, 2, 3]);
-    expect(pages.filter(p => p.fileOnly).map(p => p.index)).toEqual([3]);
+    expect(pages.map(p => p.index)).toEqual([0, 1, 2, 3, 4]);
+    expect(pages.filter(p => p.fileOnly).map(p => p.index)).toEqual([3, 4]);
     const spread = plan({ ...next, spread: true });
-    expect(spread.filter(s => s.fileOnly).map(s => s.index)).toEqual([3, 4, 5]);
+    expect(spread.filter(s => s.fileOnly).map(s => s.index)).toEqual([3, 4, 5, 6]);
     const large = plan({ ...next, strip: true, settled: complete(24, 70 * mb) });
-    expect(large.filter(s => s.fileOnly).map(s => s.key)).toEqual(['b:0', 'b:1', 'b:2', 'b:3']);
+    expect(large.filter(s => s.upcoming && s.fileOnly).map(s => s.key)).toEqual(['b:0', 'b:1', 'b:2', 'b:3']);
     const beforeLast = plan({ ...next, displayIndices: [22] });
-    expect(beforeLast.filter(s => s.upcoming).map(p => p.index)).toEqual([0, 1, 2]);
+    expect(beforeLast.filter(s => s.upcoming).map(p => p.index)).toEqual([0, 1, 2, 3, 4]);
+    const medium = plan({ ...next, displayIndices: [22], settled: complete(24, 12 * mb) });
+    expect(medium.filter(s => s.upcoming).map(p => p.index)).toEqual([0, 1, 2]);
     expect(plan({ ...next, canKeepFile: () => false }).filter(s => s.upcoming)).toHaveLength(3);
     expect(plan({ ...next, native: true }).filter(s => s.upcoming)).toHaveLength(2);
     expect(plan({ ...next, connection: 'limited' }).some(s => s.upcoming)).toBe(false);
@@ -268,7 +332,8 @@ describe('漫画连续阅读窗口', () => {
     expect(nextSlots).toHaveLength(3);
     expect(nextSlots[0]?.key).toBe(plan({ chapterKey: 'b' })[0]?.key);
     expect(plan({ ...next, displayIndices: [23], native: true }).filter((s) => s.upcoming)).toHaveLength(2);
-    expect(shouldPrepareComicChapter(0, 8, false, 'normal')).toBe(true);
+    expect(shouldPrepareComicChapter(0, 9, false, 'normal')).toBe(true);
+    expect(shouldPrepareComicChapter(0, 10, false, 'normal')).toBe(false);
     expect(shouldPrepareComicChapter(5, 24, true, 'normal')).toBe(false);
     expect(shouldPrepareComicChapter(67, 100, false, 'normal')).toBe(true);
     expect(shouldPrepareComicChapter(23, 24, true, 'limited')).toBe(false);

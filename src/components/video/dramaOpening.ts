@@ -23,6 +23,12 @@ export function createPlaybackPlayer(
   return player;
 }
 
+/** 原生候播会先于 React 视图释放。阻止排队中的布局与超时回调再装入文件。 */
+export function releasePlaybackPlayer(player: VideoPlayer) {
+  waitingForView.delete(player);
+  player.release();
+}
+
 export function dramaSourceBinding(player: VideoPlayer, onError?: () => void) {
   const source = waitingForView.get(player);
   if (!source) return;
@@ -94,7 +100,7 @@ export function createMutedStandby(
     };
     return player;
   } catch (error) {
-    player.release();
+    releasePlaybackPlayer(player);
     throw error;
   }
 }
@@ -123,6 +129,7 @@ const queue = new NativeDramaQueue<VideoPlayer>(
     return player;
   },
   playlists,
+  releasePlaybackPlayer,
 );
 let preview: { url: string; start: () => void; stop: () => void; select: () => void } | undefined;
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
@@ -29,11 +29,6 @@ export {
 const SPEED_BADGE_STYLE_ID = 'lt-video-speed-micro-badge-css';
 
 const SPEED_BADGE_WEB_CSS = `
-@keyframes ltSpeedMicroIn {
-  0% { opacity: 0; transform: translate3d(0, -6px, 0) scale(0.86); }
-  66% { opacity: 1; transform: translate3d(0, 1px, 0) scale(1.03); }
-  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-}
 @keyframes ltSpeedChevWave {
   0%, 100% { opacity: 0.24; transform: translate3d(-1.5px, 0, 0); }
   48% { opacity: 1; transform: translate3d(2px, 0, 0); }
@@ -52,9 +47,6 @@ const SPEED_BADGE_WEB_CSS = `
   0% { transform: scaleX(0.65); opacity: 0.72; }
   100% { transform: scaleX(1); opacity: 1; }
 }
-[data-lt-speed-micro="1"] {
-  animation: ltSpeedMicroIn 0.20s cubic-bezier(0.22, 1.28, 0.36, 1) both;
-}
 [data-lt-speed-chev] {
   animation-name: ltSpeedChevWave;
   animation-timing-function: ease-in-out;
@@ -72,7 +64,6 @@ const SPEED_BADGE_WEB_CSS = `
   animation: ltSpeedDotGrow 0.20s cubic-bezier(0.22, 1.28, 0.36, 1) both;
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-lt-speed-micro="1"],
   [data-lt-speed-chev],
   [data-lt-speed-num="pop"],
   [data-lt-speed-sheen="1"],
@@ -96,7 +87,7 @@ function ensureSpeedBadgeWebCss(): void {
 }
 
 export interface VideoSpeedMicroBadgeProps {
-  /** 当前展示的倍速值；为 null 时不渲染 */
+  /** 当前展示的倍速值，传 null 时退场 */
   rate: number | null;
   /** 距离画面顶部的安全偏移（px） */
   top?: number;
@@ -235,82 +226,82 @@ export function VideoSpeedMicroBadge({
   const numPopScale = useRef(new Animated.Value(1)).current;
   const prevRateRef = useRef<number | null>(null);
 
+  const [last, setLast] = useState<{ rate: number; top: number; showTierDots: boolean } | null>(null);
+  const visible = rate !== null;
+
   useEffect(() => {
     ensureSpeedBadgeWebCss();
   }, []);
 
+  // 退场时沿用松手前的位置与档位，避免从长按样式跳回普通倍速提示。
   useEffect(() => {
-    if (rate === null) {
-      prevRateRef.current = null;
-      entryOpacity.setValue(0);
-      entryScale.setValue(0.88);
-      return;
-    }
-    const isFreshMount = prevRateRef.current === null;
-    const isTierChange = prevRateRef.current !== null && Math.abs(prevRateRef.current - rate) > 0.01;
-    prevRateRef.current = rate;
+    if (rate !== null) setLast({ rate, top, showTierDots });
+  }, [rate, top, showTierDots]);
 
+  useEffect(() => {
     if (reduceMotion) {
-      entryOpacity.setValue(1);
+      entryOpacity.setValue(visible ? 1 : 0);
       entryScale.setValue(1);
-      numPopScale.setValue(1);
+      if (!visible) setLast(null);
       return;
     }
+    if (!visible && prevRateRef.current === null) return;
+    const config = { useNativeDriver: Platform.OS !== 'web', isInteraction: false };
+    const anim = Animated.parallel([
+      Animated.timing(entryOpacity, {
+        ...config, toValue: visible ? 1 : 0, duration: visible ? 125 : 105,
+        easing: Easing.out(Easing.cubic),
+      }),
+      visible
+        ? Animated.spring(entryScale, { ...config, toValue: 1, tension: 320, friction: 18 })
+        : Animated.timing(entryScale, {
+            ...config, toValue: 0.9, duration: 105, easing: Easing.in(Easing.quad),
+          }),
+    ]);
+    anim.start(({ finished }) => {
+      if (finished && !visible) setLast(null);
+    });
+    return () => anim.stop();
+  }, [visible, reduceMotion, entryOpacity, entryScale]);
 
-    const useNative = Platform.OS !== 'web';
-    if (isFreshMount) {
-      entryOpacity.setValue(0);
-      entryScale.setValue(0.86);
-      Animated.parallel([
-        Animated.timing(entryOpacity, {
-          toValue: 1,
-          duration: 160,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: useNative,
-        }),
-        Animated.spring(entryScale, {
-          toValue: 1,
-          tension: 320,
-          friction: 18,
-          useNativeDriver: useNative,
-        }),
-      ]).start();
-    }
-    if (isTierChange) {
-      numPopScale.stopAnimation();
-      numPopScale.setValue(0.8);
-      Animated.spring(numPopScale, {
-        toValue: 1,
-        tension: 340,
-        friction: 12,
-        useNativeDriver: useNative,
-      }).start();
-    }
-  }, [rate, reduceMotion, entryOpacity, entryScale, numPopScale]);
+  useEffect(() => {
+    const prev = prevRateRef.current;
+    prevRateRef.current = rate;
+    if (Platform.OS === 'web') return;
+    numPopScale.setValue(1);
+    if (reduceMotion || prev === null || rate === null || Math.abs(prev - rate) < 0.01) return;
+    numPopScale.setValue(0.86);
+    const pop = Animated.spring(numPopScale, {
+      toValue: 1, tension: 340, friction: 14, useNativeDriver: true, isInteraction: false,
+    });
+    pop.start();
+    return () => pop.stop();
+  }, [rate, reduceMotion, numPopScale]);
 
-  const profile = useMemo(
-    () => resolveSpeedVisualProfile(rate ?? 1),
-    [rate]
-  );
+  const displayed = visible ? { rate, top, showTierDots } : reduceMotion ? null : last;
+  const shownRate = displayed?.rate;
+  const profile = useMemo(() => resolveSpeedVisualProfile(shownRate ?? 1), [shownRate]);
 
-  if (rate === null) return null;
+  if (!displayed) return null;
 
-  const rateLabel = formatSpeedMicroLabel(rate);
+  const rateLabel = formatSpeedMicroLabel(displayed.rate);
   const sheenDurationMs = profile.cycleMs > 0 ? Math.round(profile.cycleMs * 2.4) : 0;
 
   return (
     <Animated.View
       pointerEvents="none"
-      testID={testID}
+      testID={visible ? testID : undefined}
+      accessibilityElementsHidden={!visible}
+      importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
       accessibilityLiveRegion="polite"
       accessibilityLabel={`当前倍速 ${rateLabel}`}
       style={[
         styles.pill,
         {
-          top,
+          top: displayed.top,
           borderColor: profile.rimGlow,
-          opacity: Platform.OS === 'web' ? 1 : entryOpacity,
-          transform: Platform.OS === 'web' ? undefined : [{ scale: entryScale }],
+          opacity: entryOpacity,
+          transform: [{ scale: entryScale }],
         },
         Platform.OS === 'web'
           ? ({
@@ -371,10 +362,10 @@ export function VideoSpeedMicroBadge({
           {rateLabel}
         </Animated.Text>
 
-        {showTierDots ? (
+        {displayed.showTierDots ? (
           <View style={styles.tierDotsRow}>
             {SPEED_BOOST_TIERS.map((tier) => {
-              const active = Math.abs(rate - tier) < 0.05;
+              const active = Math.abs(displayed.rate - tier) < 0.05;
               return (
                 <View
                   key={tier}

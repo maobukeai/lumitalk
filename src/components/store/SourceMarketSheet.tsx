@@ -43,6 +43,10 @@ import {
 } from '../../application/videoMarketShortcuts';
 import { VIDEO_SECTION_LABELS, type VideoSourceSection } from '../../application/videoSourceSections';
 import {
+  loadStoreSourceSelectionPrefs,
+  saveStoreSourceSelectionPrefs,
+} from '../../application/storeSourcePrefs';
+import {
   getPersistedAddedSourceProbe,
   hasPersistedChannelSpeedSort,
   markChannelSpeedSorted,
@@ -175,6 +179,41 @@ export function SourceMarketSheet(
   return <SourceMarketSheetContent {...props} />;
 }
 
+const VALID_SWITCH_SECTIONS = new Set<SwitchFilter>(VIDEO_TABS);
+
+function resolveRememberedDiscoverFilter(
+  channel: StoreMarketChannel,
+  allowedIds: ReadonlySet<string>,
+  hasAdded: boolean,
+): SourceMarketFilter {
+  const saved = loadStoreSourceSelectionPrefs().marketDiscoverFilterByChannel[channel];
+  if (!saved || saved === 'all') return 'all';
+  if (saved === 'added') return hasAdded ? 'added' : 'all';
+  return allowedIds.has(saved)
+    ? (saved as SourceMarketFilter)
+    : 'all';
+}
+
+function resolveRememberedDiscoverResolution(
+  channel: StoreMarketChannel,
+  allowedResolutions: readonly VideoSourceResolution[],
+): SourceMarketResolution {
+  if (channel !== 'video' && channel !== 'drama') return 'all';
+  const saved = loadStoreSourceSelectionPrefs().marketDiscoverResolutionByChannel[channel];
+  if (!saved || saved === 'all') return 'all';
+  return allowedResolutions.includes(saved as VideoSourceResolution)
+    ? (saved as SourceMarketResolution)
+    : 'all';
+}
+
+function resolveRememberedSwitchSection(channel: StoreMarketChannel): SwitchFilter {
+  if (channel !== 'video') return 'all';
+  const saved = loadStoreSourceSelectionPrefs().marketSwitchSection;
+  return VALID_SWITCH_SECTIONS.has(saved as SwitchFilter)
+    ? (saved as SwitchFilter)
+    : 'all';
+}
+
 function SourceMarketSheetContent({
   visible,
   onClose,
@@ -216,9 +255,27 @@ function SourceMarketSheetContent({
 
   const [query, setQuery] = useState('');
   const [switchSearchOpen, setSwitchSearchOpen] = useState(false);
-  const [filterTab, setFilterTab] = useState<SourceMarketFilter>('all');
-  const [resolution, setResolution] = useState<SourceMarketResolution>('all');
-  const [section, setSection] = useState<SwitchFilter>('all');
+  const [filterTab, setFilterTab] = useState<SourceMarketFilter>(() => {
+    const raw = getCuratedPresetsByMediaKind(activeChannel);
+    const ids = new Set<string>(raw.map((p) => p.categoryId));
+    if (activeChannel === 'video') {
+      ids.add('video_cn_animation');
+      ids.add('video_jp_animation');
+    }
+    const saved = loadStoreSourceSelectionPrefs().marketDiscoverFilterByChannel[activeChannel];
+    if (!saved || saved === 'all') return 'all';
+    if (saved === 'added') return 'added';
+    return ids.has(saved) ? (saved as SourceMarketFilter) : 'all';
+  });
+  const [resolution, setResolution] = useState<SourceMarketResolution>(() => {
+    if (activeChannel !== 'video' && activeChannel !== 'drama') return 'all';
+    const raw = getCuratedPresetsByMediaKind(activeChannel);
+    const choices = RESOLUTIONS.filter((r) => raw.some((p) => p.videoResolutions?.includes(r)));
+    return resolveRememberedDiscoverResolution(activeChannel, choices);
+  });
+  const [section, setSection] = useState<SwitchFilter>(() =>
+    resolveRememberedSwitchSection(activeChannel)
+  );
   const [localAddingId, setLocalAddingId] = useState<string | null>(null);
   const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
   const [batchNotice, setBatchNotice] = useState<string | null>(null);
@@ -411,60 +468,6 @@ function SourceMarketSheetContent({
     [internalMode, onDiscover, onModeChange]
   );
 
-  useEffect(() => {
-    setFilterTab('all');
-    setResolution('all');
-    setSection('all');
-    setQuery('');
-    setSwitchSearchOpen(false);
-    setActionError(null);
-    setBatchNotice(null);
-    setLiveProbesBySourceId(null);
-    probeSortBaselineRef.current = {};
-  }, [activeChannel]);
-
-  useEffect(() => {
-    if (visible && !isSwitchMode && initialFilter) {
-      setFilterTab(initialFilter);
-      setResolution('all');
-      setQuery('');
-    }
-  }, [initialFilter, isSwitchMode, visible]);
-
-  useEffect(() => {
-    if (!visible) {
-      probeAbortRef.current?.abort();
-      probeAbortRef.current = null;
-      if (probeCompleteTimerRef.current) clearTimeout(probeCompleteTimerRef.current);
-      if (selectCloseTimerRef.current) clearTimeout(selectCloseTimerRef.current);
-      setIsProbingSources(false);
-      setProbeProgressCount(0);
-      setProbeJustCompleted(false);
-      setSelectingSourceId(null);
-      setActionError(null);
-      setBatchNotice(null);
-      setResolution('all');
-      setSection('all');
-      setSwitchSearchOpen(false);
-      setSearchBarMounted(false);
-      setQuery('');
-    }
-  }, [visible]);
-
-  useEffect(() => {
-    return () => {
-      probeAbortRef.current?.abort();
-      if (probeCompleteTimerRef.current) clearTimeout(probeCompleteTimerRef.current);
-      if (selectCloseTimerRef.current) clearTimeout(selectCloseTimerRef.current);
-      pressedSource.current?.discard();
-    };
-  }, []);
-
-  useEffect(() => {
-    resultsScroll.current?.scrollTo({ y: 0, animated: false });
-    setBatchNotice(null);
-  }, [query, filterTab, resolution, section, activeChannel, internalMode]);
-
   const channelExistingSources = useMemo(
     () =>
       existingSources.filter(
@@ -522,6 +525,103 @@ function SourceMarketSheetContent({
       ),
     [rawPresets, animationPresets]
   );
+
+  const discoverCategoryIds = useMemo(() => {
+    const ids = new Set<string>(groups.map((g) => g.categoryId));
+    if (isVideo) {
+      ids.add('video_cn_animation');
+      ids.add('video_jp_animation');
+    }
+    return ids;
+  }, [groups, isVideo]);
+
+  const updateFilterTab = useCallback(
+    (nextFilter: SourceMarketFilter) => {
+      setFilterTab(nextFilter);
+      saveStoreSourceSelectionPrefs({
+        marketDiscoverFilterByChannel: { [activeChannel]: nextFilter },
+      });
+    },
+    [activeChannel]
+  );
+
+  const updateResolution = useCallback(
+    (nextRes: SourceMarketResolution) => {
+      setResolution(nextRes);
+      saveStoreSourceSelectionPrefs({
+        marketDiscoverResolutionByChannel: { [activeChannel]: nextRes },
+      });
+    },
+    [activeChannel]
+  );
+
+  const updateSwitchSection = useCallback(
+    (nextSection: SwitchFilter) => {
+      setSection(nextSection);
+      if (isVideo) {
+        saveStoreSourceSelectionPrefs({ marketSwitchSection: nextSection });
+      }
+    },
+    [isVideo]
+  );
+
+  useEffect(() => {
+    setFilterTab(
+      resolveRememberedDiscoverFilter(
+        activeChannel,
+        discoverCategoryIds,
+        channelExistingSources.length > 0
+      )
+    );
+    setResolution(resolveRememberedDiscoverResolution(activeChannel, resolutionChoices));
+    setSection(resolveRememberedSwitchSection(activeChannel));
+    setQuery('');
+    setSwitchSearchOpen(false);
+    setActionError(null);
+    setBatchNotice(null);
+    setLiveProbesBySourceId(null);
+    probeSortBaselineRef.current = {};
+  }, [activeChannel, discoverCategoryIds, channelExistingSources.length, resolutionChoices]);
+
+  useEffect(() => {
+    if (visible && !isSwitchMode && initialFilter) {
+      updateFilterTab(initialFilter);
+      updateResolution('all');
+      setQuery('');
+    }
+  }, [initialFilter, isSwitchMode, visible, updateFilterTab, updateResolution]);
+
+  useEffect(() => {
+    if (!visible) {
+      probeAbortRef.current?.abort();
+      probeAbortRef.current = null;
+      if (probeCompleteTimerRef.current) clearTimeout(probeCompleteTimerRef.current);
+      if (selectCloseTimerRef.current) clearTimeout(selectCloseTimerRef.current);
+      setIsProbingSources(false);
+      setProbeProgressCount(0);
+      setProbeJustCompleted(false);
+      setSelectingSourceId(null);
+      setActionError(null);
+      setBatchNotice(null);
+      setSwitchSearchOpen(false);
+      setSearchBarMounted(false);
+      setQuery('');
+    }
+  }, [visible]);
+
+  useEffect(() => {
+    return () => {
+      probeAbortRef.current?.abort();
+      if (probeCompleteTimerRef.current) clearTimeout(probeCompleteTimerRef.current);
+      if (selectCloseTimerRef.current) clearTimeout(selectCloseTimerRef.current);
+      pressedSource.current?.discard();
+    };
+  }, []);
+
+  useEffect(() => {
+    resultsScroll.current?.scrollTo({ y: 0, animated: false });
+    setBatchNotice(null);
+  }, [query, filterTab, resolution, section, activeChannel, internalMode]);
 
   const normalizedQuery = query.trim().normalize('NFKC').toLowerCase();
   const queryTerms = normalizedQuery.split(/\s+/);
@@ -1281,7 +1381,7 @@ function SourceMarketSheetContent({
                     aria-selected={selected}
                     hitSlop={resolveTouchHitSlop(34)}
                     onLayout={(event) => registerLayout(key, event.nativeEvent.layout)}
-                    onPress={() => setSection(key)}
+                    onPress={() => updateSwitchSection(key)}
                     style={({ pressed }) => [
                       styles.videoPillTab,
                       WEB_NO_OUTLINE_STYLE,
@@ -1316,6 +1416,7 @@ function SourceMarketSheetContent({
 
         {showHeaderSearchBtn && searchBarMounted ? (
           <Animated.View
+            {...(Platform.OS === 'web' ? ({ dataSet: { searchShell: '1' } } as object) : null)}
             style={[
               styles.compactSearchBox,
               {
@@ -1446,7 +1547,7 @@ function SourceMarketSheetContent({
         onChangeQuery={setQuery}
         searchLabel={streamDiscovery ? `搜索${sourceNoun}名或画质` : `搜索精选${sourceNoun}`}
         filter={filterTab}
-        onChangeFilter={setFilterTab}
+        onChangeFilter={updateFilterTab}
         groups={groups}
         addedCount={channelExistingSources.length}
         showCounts={!isComic && !isStreamMedia}
@@ -1490,7 +1591,7 @@ function SourceMarketSheetContent({
             ? {
                 value: resolution,
                 choices: resolutionChoices,
-                onChange: setResolution,
+                onChange: updateResolution,
               }
             : undefined
         }
@@ -1929,9 +2030,9 @@ function SourceMarketSheetContent({
                 hitSlop={resolveTouchHitSlop(32)}
                 onPress={() => {
                   setQuery('');
-                  setFilterTab('all');
-                  setSection('all');
-                  setResolution('all');
+                  updateFilterTab('all');
+                  updateSwitchSection('all');
+                  updateResolution('all');
                 }}
               >
                 <Text style={[styles.alternativeLink, { color: accentColor }]}>查看全部</Text>
@@ -2341,6 +2442,9 @@ const styles = StyleSheet.create({
     minHeight: 36,
     fontSize: 13,
     padding: 0,
+    ...(Platform.OS === 'web'
+      ? ({ outlineStyle: 'none', outlineWidth: 0 } as unknown as TextStyle)
+      : {}),
   },
   compactClearText: {
     fontSize: 12,

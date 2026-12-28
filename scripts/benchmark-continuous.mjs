@@ -6,8 +6,12 @@ import { crc32 } from 'node:zlib';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export const comicTests = ['comic-pages', 'comic-spread', 'comic-strip'];
-export const readerGuards = ['comic-saver', 'comic-strip-saver', 'comic-phone-saver', 'comic-resume', 'comic-instant', 'comic-inflight', 'comic-retry', 'comic-reverse', 'comic-transfer', 'comic-motion', 'comic-long', 'comic-mixed', 'comic-strip-error', 'comic-offline', 'comic-offline-strip'];
-export const dramaGuards = ['drama-saver', 'drama-intent', 'drama-press', 'drama-buffer', 'drama-feedback', 'drama-reverse', 'drama-hidden', 'drama-shared', 'rapid-cold-touch', 'rapid-burst', 'rapid-slow-segment', 'rapid-dynamic-touch', 'rapid-long-touch'];
+export const comicTouchTests = ['comic-pages-touch', 'comic-spread-touch', 'comic-reverse-touch'];
+export const readerGuards = [...comicTouchTests, 'comic-saver', 'comic-strip-saver', 'comic-phone-saver', 'comic-resume', 'comic-instant', 'comic-inflight', 'comic-retry', 'comic-reverse', 'comic-transfer', 'comic-motion', 'comic-long', 'comic-mixed', 'comic-strip-error', 'comic-offline', 'comic-offline-strip'];
+const recoveryTests = ['drama-retry-touch', 'drama-skip-touch', 'drama-line-touch'];
+export const entryTests = ['drama-entry', 'drama-entry-touch'];
+export const queueTests = ['drama-queue-turn', 'drama-queue-stay'];
+export const dramaGuards = [...entryTests, ...queueTests, ...recoveryTests, 'drama-saver', 'drama-intent', 'drama-press', 'drama-buffer', 'drama-feedback', 'drama-reverse', 'drama-hidden', 'drama-shared', 'rapid-cold-touch', 'rapid-burst', 'rapid-slow-segment', 'rapid-dynamic-touch', 'rapid-long-touch'];
 export const swipeTests = ['rapid', 'rapid-hls', 'rapid-touch', 'rapid-wheel', 'rapid-mp4'];
 
 function median(values) {
@@ -16,7 +20,7 @@ function median(values) {
   return Math.round((rows[Math.floor(mid)] + rows[Math.ceil(mid)]) / 2);
 }
 
-function seedReader({ mode, dataSaver, observeOpening }) {
+function seedReader({ mode, dataSaver, observeOpening, rtl }) {
   const now = new Date().toISOString();
   const catalogUrl = 'https://api.mangadex.org/manga?availableTranslatedLanguage[]=zh';
   localStorage.setItem('lumitalk.v31.book_sources', JSON.stringify([{
@@ -26,7 +30,7 @@ function seedReader({ mode, dataSaver, observeOpening }) {
     activeChannel: 'comic', sourceIdByChannel: { comic: 'a' }, bookBrowseAllSources: false,
   }));
   localStorage.setItem('lumitalk.onlineComic.prefs.v2', JSON.stringify({
-    mode, direction: 'ltr', autoNextChapter: true, dataSaver,
+    mode, direction: rtl ? 'rtl' : 'ltr', autoNextChapter: true, dataSaver,
   }));
   window.earlyImages = [];
   if (observeOpening) new MutationObserver((records) => {
@@ -37,7 +41,7 @@ function seedReader({ mode, dataSaver, observeOpening }) {
     }
   }).observe(document, { childList: true, subtree: true });
   window.inputTimes = [];
-  for (const type of ['click', 'keydown']) {
+  for (const type of ['click', 'keydown', 'touchend']) {
     window.addEventListener(type, () => window.inputTimes.push(performance.now()), true);
   }
   window.pageImage = (chapter, number) =>
@@ -232,6 +236,26 @@ async function checkOfflineComic(page, origin, images, strip, baseline) {
   return { ms: { first, turn: median(elapsed), worst: Math.max(...elapsed) }, initial, stats, ready, resumed };
 }
 
+// 用浏览器触摸事件走阅读器自己的手势识别、翻页和回弹。按下时不算翻完，从松手计时。
+async function comicTurnInput(page, touch, rtl) {
+  if (!touch) return (forward = true) => page.keyboard.press(forward ? 'ArrowRight' : 'ArrowLeft');
+  const session = await page.context().newCDPSession(page);
+  const { width, height } = page.viewportSize();
+  return async (forward = true) => {
+    const dispatch = (type, ratio) => session.send('Input.dispatchTouchEvent', {
+      type, touchPoints: type === 'touchEnd' ? [] : [{
+        x: Math.round(width * (forward === rtl ? 1 - ratio : ratio)), y: Math.round(height * 0.49),
+      }],
+    });
+    await dispatch('touchStart', 0.72);
+    for (const x of [0.62, 0.51, 0.41, 0.28]) {
+      await dispatch('touchMove', x);
+      await delay(12);
+    }
+    await dispatch('touchEnd');
+  };
+}
+
 export async function checkComicSession(page, origin, scenario, scratch, requests, baseline, imageDelay = 210, firstWait = 730) {
   const images = Array.from({ length: 4 }, (_, i) => readFileSync(join(scratch, 'page' + (i + 1) + '.jpg')));
   if (scenario.startsWith('comic-offline')) return checkOfflineComic(page, origin, images, scenario.endsWith('-strip'), baseline);
@@ -242,7 +266,12 @@ export async function checkComicSession(page, origin, scenario, scratch, request
   const phone = scenario === 'comic-phone-saver';
   const strip = phone || scenario === 'comic-strip' || scenario === 'comic-strip-saver' || long;
   if (phone) await page.setViewportSize({ width: 360, height: 915 });
-  const spread = scenario === 'comic-spread' || scenario === 'comic-reverse';
+  const touch = comicTouchTests.includes(scenario);
+  const reverse = scenario === 'comic-reverse' || scenario === 'comic-reverse-touch';
+  const spread = scenario === 'comic-spread' || scenario === 'comic-spread-touch' || reverse;
+  const rtl = touch && spread;
+  if (touch && spread) await page.setViewportSize({ width: 1180, height: 860 });
+  const turn = await comicTurnInput(page, touch, rtl);
   const headers = { 'access-control-allow-origin': '*', 'cache-control': 'no-store' };
   const total = long ? 240 : 14;
   const pending = scenario === 'comic-instant' ? '/feed' : scenario === 'comic-inflight' ? '/chapter-1/1.jpg' : null;
@@ -288,7 +317,7 @@ export async function checkComicSession(page, origin, scenario, scratch, request
   await page.addInitScript(seedReader, {
     mode: strip ? 'webtoon' : spread ? 'spread' : 'single',
     dataSaver: scenario.endsWith('-saver'),
-    observeOpening: scenario === 'comic-resume',
+    observeOpening: scenario === 'comic-resume', rtl,
   });
   await page.goto(origin + '/store');
   const started = pending && page.waitForRequest((req) => new URL(req.url()).pathname.endsWith(pending));
@@ -341,13 +370,13 @@ export async function checkComicSession(page, origin, scenario, scratch, request
   const first = await waitForPaint(1, [1]);
   await delay(firstWait);
   const loadedAtRest = requests.filter((path) => path.endsWith('.jpg')).length;
-  if (scenario === 'comic-reverse') {
+  if (reverse) {
     const result = [];
     let current = 1;
     for (const next of [2, 4, 6, 4, 6]) {
       const pair = [next, next + 1];
       const ready = await page.evaluate((pages) => pages.every((n) => window.pageReady(1, n)), pair);
-      await page.keyboard.press(next > current ? 'ArrowRight' : 'ArrowLeft');
+      await turn(next > current);
       result.push({ next, ready, ms: await waitForPaint(1, pair) });
       current = next;
       await delay(155);
@@ -588,7 +617,7 @@ export async function checkComicSession(page, origin, scenario, scratch, request
           scroller.scrollTop += pos - scroller.getBoundingClientRect().top;
         }, [ch, n]);
       } else {
-        await page.keyboard.press('ArrowRight');
+        await turn();
       }
       turns.push(await waitForPaint(ch, indices));
       await delay(spread ? 180 : 130);
@@ -597,7 +626,7 @@ export async function checkComicSession(page, origin, scenario, scratch, request
   };
   const { turns, readyBefore } = await readPages(1, total);
   if (strip) await page.getByLabel('下一话', { exact: true }).first().click();
-  else await page.keyboard.press('ArrowRight');
+  else await turn();
   const chapter = await waitForPaint(2, [1]);
   let continuation;
   if (chapter !== null) {
@@ -620,7 +649,104 @@ export async function checkComicSession(page, origin, scenario, scratch, request
     turns, readyBefore, loadedAtRest, nextRequests, repeats, continuation, decoded: timing && decoded };
 }
 
-export async function checkRapidSwipe(page, scenario, requests, baseline, networkDelay = 0, firstWait = 720, burstWait = 55) {
+async function swipeDrama(session) {
+  const dispatch = (type, y) => session.send('Input.dispatchTouchEvent', {
+    type, touchPoints: y ? [{ x: 160, y }] : [],
+  });
+  await dispatch('touchStart', 540);
+  for (const y of [490, 430, 355, 298]) {
+    await dispatch('touchMove', y);
+    await delay(14);
+  }
+  await dispatch('touchEnd');
+}
+
+// 先让动态地址不可用，恢复后再让首份清单失败。必须通过可见控件恢复，不能直接调用回调。
+async function checkDramaRecovery(page, scenario) {
+  const skip = scenario === 'drama-skip-touch';
+  const headers = { 'access-control-allow-origin': '*' };
+  let unavailable = 'address';
+  let addresses = 0;
+  let manifests = 0;
+  await page.route('**/api/videos/100002/episodes/1/playback', async route => {
+    addresses++;
+    if (unavailable !== 'address') return route.fallback();
+    return route.fulfill({ headers, json: { data: { streams: {} } } });
+  });
+  await page.route('**/d/2/0/index.m3u8', async route => {
+    manifests++;
+    if (!unavailable) return route.fallback();
+    return route.fulfill({ headers, status: 404, body: '' });
+  });
+  await page.getByText('d测试片3', { exact: true }).first().tap();
+  const reload = page.getByText('重试加载', { exact: true });
+  await reload.waitFor();
+  unavailable = 'manifest';
+  await reload.tap();
+  const retry = page.getByRole('button', { name: '重试播放', exact: true });
+  await retry.waitFor({ timeout: 15000 });
+  assert(addresses >= 2 && manifests > 0, '没有触发地址及播放两处错误');
+  const episode = skip ? 2 : 1;
+  const start = await page.evaluate(() => performance.now());
+  if (skip) {
+    await swipeDrama(await page.context().newCDPSession(page));
+  } else if (scenario === 'drama-line-touch') {
+    await Promise.all([
+      page.waitForRequest(req => req.url().endsWith('/d/12/0/index0.ts')),
+      page.getByRole('button', { name: '切换其他线路', exact: true }).tap(),
+    ]);
+  } else {
+    unavailable = '';
+    await retry.tap();
+  }
+  await page.waitForFunction(n => [...document.querySelectorAll('video')].some(video =>
+    video.ariaLabel?.endsWith('第' + n + '集') && video.currentTime > 0 && !video.paused && video.readyState >= 2
+  ), episode);
+  await retry.waitFor({ state: 'hidden' });
+  const recovered = await page.evaluate(t => Math.round(performance.now() - t), start);
+  return { ms: { recovered }, episode, addresses, manifests };
+}
+
+// 按片名实际坐标发送一次输入。定位器的自动等待会掩盖可见卡片上方截获手势的启动层。
+async function pressDramaCard(page, touch) {
+  await page.waitForFunction(() => !document.getElementById('qingyu-boot'));
+  const rect = await page.getByText('d测试片1', { exact: true }).first().boundingBox();
+  assert(rect?.width && rect.height, '片名还未布局');
+  const x = rect.x + rect.width / 2;
+  const y = rect.y + rect.height / 2;
+  const covered = await page.evaluate(([left, top]) =>
+    Boolean(document.elementFromPoint(left, top)?.closest('[data-testid="app-launch"]')), [x, y]);
+  if (touch) await page.touchscreen.tap(x, y);
+  else await page.mouse.click(x, y);
+  return covered;
+}
+
+async function checkDramaEntry(page, touch, baseline) {
+  const covered = await pressDramaCard(page, touch);
+  if (baseline && covered) {
+    await delay(500);
+  } else {
+    await page.waitForFunction(() => window.bench.painted[0] && window.bench.played[0], null, { timeout: 5000 });
+  }
+  const result = await page.evaluate(() => {
+    const { list, actions, painted, played } = window.bench;
+    const click = actions[0];
+    const frame = painted[0];
+    return {
+      ms: {
+        list: Math.round(list), listToClick: Math.round(click - list),
+        first: frame ? Math.round(frame - click) : null, listToFrame: frame ? Math.round(frame - list) : null,
+      },
+      success: Boolean(played[0] && frame && document.querySelector('video')?.ariaLabel?.endsWith('第1集')),
+    };
+  });
+  if (!baseline) assert(!covered && result.success, '首次触摸没有直接打开首集');
+  return { ...result, covered };
+}
+
+export async function checkRapidSwipe(page, scenario, requests, baseline, networkDelay = 0, firstWait = 720, burstWait = 55, fixedClick = false) {
+  if (entryTests.includes(scenario)) return checkDramaEntry(page, scenario.endsWith('-touch'), baseline);
+  if (recoveryTests.includes(scenario)) return checkDramaRecovery(page, scenario);
   if (scenario === 'drama-intent' || scenario === 'drama-press') {
     const target = page.getByText('d测试片3', { exact: true }).first();
     await target.hover();
@@ -760,16 +886,22 @@ export async function checkRapidSwipe(page, scenario, requests, baseline, networ
   if (cold) {
     assert(!requests.some((p) => p.includes(prefix)), '第二部剧已经提前发起请求，无法测量冷开');
     await page.getByText('d测试片2', { exact: true }).first().tap();
+  } else if (fixedClick) {
+    assert(!await pressDramaCard(page, touch), '点击时开屏仍遮挡视频列表');
   } else {
     await page.getByText('d测试片1', { exact: true }).first().click();
   }
   await page.waitForFunction(() => window.bench.painted[0] && window.bench.played[0]);
-  if (cold) await page.evaluate(() => { window.bench.swipes.length = 0; });
-  await delay(firstWait);
-  if (scenario === 'drama-shared') {
-    await page.keyboard.press('ArrowDown');
-    await page.waitForFunction(() => window.bench.painted[1] && window.bench.played[1], undefined, { timeout: 6000 });
-    const sample = await page.evaluate(async () => {
+  if (cold || (fixedClick && touch)) await page.evaluate(() => { window.bench.swipes.length = 0; });
+  const stay = scenario === 'drama-queue-stay';
+  await delay(stay || scenario === 'drama-queue-turn' ? 0 : firstWait);
+  if (scenario === 'drama-shared' || queueTests.includes(scenario)) {
+    const index = stay ? 0 : 1;
+    if (!stay) {
+      await page.keyboard.press('ArrowDown');
+      await page.waitForFunction(() => window.bench.painted[1] && window.bench.played[1], undefined, { timeout: 6000 });
+    }
+    const sample = await page.evaluate(async target => {
       const video = document.querySelector('video');
       const begin = performance.now();
       const position = video.currentTime;
@@ -778,21 +910,22 @@ export async function checkRapidSwipe(page, scenario, requests, baseline, networ
       video.addEventListener('waiting', stalled);
       await new Promise((resolve) => setTimeout(resolve, 9200));
       video.removeEventListener('waiting', stalled);
-      const { actions, painted } = window.bench;
+      const { list, actions, painted } = window.bench;
       const elapsed = Math.round(performance.now() - begin);
       const played = Math.round((video.currentTime - position) * 1000);
       const quality = video.getVideoPlaybackQuality?.();
-      return { ms: { first: Math.round(painted[0] - actions[0]), turn: Math.round(painted[1] - actions[1]),
-        elapsed, played }, waiting, dropped: quality?.droppedVideoFrames, frames: quality?.totalVideoFrames,
+      return { ms: { listToClick: Math.round(actions[0] - list), first: Math.round(painted[0] - actions[0]),
+        turn: target ? Math.round(painted[target] - actions[target]) : 0, elapsed, played },
+        waiting, dropped: quality?.droppedVideoFrames, frames: quality?.totalVideoFrames,
         current: video.ariaLabel, playing: !video.paused && video.isConnected };
-    });
+    }, index);
     if (process.env.QY_TRACE) {
-      const resources = await page.evaluate(() => performance.getEntriesByType('resource')
+      const resources = await page.evaluate(target => performance.getEntriesByType('resource')
         .filter((e) => /\/(playback|index\.m3u8|index\d+\.ts)(\?|$)/.test(e.name))
-        .map((e) => [new URL(e.name).pathname, Math.round(e.startTime - window.bench.actions[1]), Math.round(e.duration)]));
+        .map((e) => [new URL(e.name).pathname, Math.round(e.startTime - window.bench.actions[target]), Math.round(e.duration)]), index);
       console.log(JSON.stringify({ resources, requests }));
     }
-    assert(sample.playing && sample.current?.endsWith('第2集'), '停留时切错剧集或播放已停止');
+    assert(sample.playing && sample.current?.endsWith('第' + (index + 1) + '集'), '停留时切错剧集或播放已停止');
     const repeated = requests.filter((path, i) => requests.indexOf(path) < i);
     if (!baseline) {
       assert(sample.ms.played >= sample.ms.elapsed - 450, '共享下载通道时播放停滞 ' + JSON.stringify(sample));
@@ -837,15 +970,7 @@ export async function checkRapidSwipe(page, scenario, requests, baseline, networ
     ready.push(requests.includes(file ? 'file:' + (1000001 + i) : prefix + i + '/index0.ts'));
     if (requests.includes(prefix + i + '/index.m3u8')) playlistAhead++;
     if (touch) {
-      const dispatch = (type, y) => session.send('Input.dispatchTouchEvent', {
-        type, touchPoints: y ? [{ x: 160, y }] : [],
-      });
-      await dispatch('touchStart', 540);
-      for (const y of [490, 430, 355, 298]) {
-        await dispatch('touchMove', y);
-        await delay(14);
-      }
-      await dispatch('touchEnd');
+      await swipeDrama(session);
     } else if (wheel) {
       await page.mouse.wheel(0, 120);
     } else {

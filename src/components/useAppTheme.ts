@@ -71,7 +71,7 @@ html[data-ui-theme="obsidian"] textarea::placeholder {
 html, body {
   transition: background-color 0.28s ease;
 }
-html[data-ui-theme] :is(button, a, input, textarea, select, [tabindex="0"], [role=button], [role=tab], [role=switch], [role=radio], [role=checkbox], [role=link], [role=slider]):focus-visible:not(:is(.lt-thought-input-shell, [data-lt-note-shell], [data-lt-ask-shell], [data-lt-search="field"]) :is(input, textarea)) {
+html[data-ui-theme] :is(button, a, input, textarea, select, [tabindex="0"], [role=button], [role=tab], [role=switch], [role=radio], [role=checkbox], [role=link], [role=slider]):focus-visible:not(:is(.lt-thought-input-shell, [data-lt-note-shell], [data-lt-ask-shell], [data-lt-search="field"], [data-search-shell]) :is(input, textarea)) {
   outline: 2px solid var(--focus-ring) !important;
   outline-offset: -2px;
   scroll-margin-block: 12px;
@@ -79,6 +79,15 @@ html[data-ui-theme] :is(button, a, input, textarea, select, [tabindex="0"], [rol
 html[data-ui-theme] :is([data-lt-search="field"], [data-lt-ask-shell], [data-lt-note-shell]):focus-within {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
+}
+html[data-ui-theme] [data-search-shell] :is(input, textarea),
+html[data-ui-theme] [data-search-shell] :is(input, textarea):focus,
+html[data-ui-theme] [data-search-shell] :is(input, textarea):focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+html[data-ui-theme] [data-search-shell]:focus-within {
+  border-color: var(--focus-ring) !important;
 }
 @media (hover: none) and (pointer: coarse) {
   /* Prevent automatic form zoom from pushing a focused field outside its sheet. */

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   AppState,
   KeyboardAvoidingView,
@@ -34,6 +34,7 @@ import { syncAndroidLaunch, syncWebIcon } from '../src/platform/appearanceIcon';
 import { useWebKeyboardInset } from '../src/components/useSoftKeyboardVisible';
 import { DesktopFloatingTitlebar } from '../src/components/DesktopWindowControls';
 import { RootOverlayPortalProvider } from '../src/components/RootOverlayPortal';
+import { useReaderStatusBarState } from '../src/components/reader/readerStatusBarController';
 import { isRealtimeVoiceTransport } from '../src/domain/types';
 import { isTauriDesktop } from '../src/platform/desktopRuntime';
 import { attachWebControlKeys } from '../src/platform/webControlKeys';
@@ -46,6 +47,7 @@ function bootstrapIfNeeded() {
 }
 
 let initialPage: Promise<unknown> | undefined;
+let directWebTab = false;
 if (Platform.OS === 'web' && typeof document !== 'undefined' && typeof window !== 'undefined' &&
     !(typeof process !== 'undefined' && process.env?.VITEST)) {
   void Promise.resolve().then(bootstrapIfNeeded);
@@ -61,6 +63,7 @@ if (Platform.OS === 'web' && typeof document !== 'undefined' && typeof window !=
       : path === 'care' ? import('./(tabs)/care')
       : import('./(tabs)/speak');
     initialPage = Promise.allSettled([...modules, page]);
+    directWebTab = path !== '';
   }
 }
 
@@ -104,7 +107,19 @@ function useDarkReadingSurface(previewDark?: boolean): boolean {
 }
 
 function AppStatusBar({ previewDark }: { previewDark?: boolean }) {
-  return <StatusBar style={useDarkReadingSurface(previewDark) ? 'light' : 'dark'} />;
+  const pathname = usePathname();
+  const readerStatusBar = useReaderStatusBarState();
+  const isDark = useDarkReadingSurface(previewDark);
+  const hidden =
+    pathname.startsWith('/book/') && readerStatusBar.active && readerStatusBar.hidden;
+  return (
+    <StatusBar
+      style={isDark ? 'light' : 'dark'}
+      hidden={hidden}
+      animated
+      hideTransitionAnimation="fade"
+    />
+  );
 }
 
 function DesktopTitlebar(): React.JSX.Element | null {
@@ -134,10 +149,14 @@ function DesktopTitlebar(): React.JSX.Element | null {
 }
 
 function WebPhoneStatusBar({ previewDark }: { previewDark?: boolean }): React.JSX.Element {
+  const pathname = usePathname();
+  const readerStatusBar = useReaderStatusBarState();
   const [clock, setClock] = useState<string>(() => formatStatusClock());
   const isDarkStatusBar = useDarkReadingSurface(previewDark);
   const inkColor = isDarkStatusBar ? '#E9EFEA' : '#1B211E';
   const phoneSpec = getFramedWebMobileSpec();
+  const hidden =
+    pathname.startsWith('/book/') && readerStatusBar.active && readerStatusBar.hidden;
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -147,7 +166,23 @@ function WebPhoneStatusBar({ previewDark }: { previewDark?: boolean }): React.JS
   }, []);
 
   return (
-    <View style={styles.webStatusBar} pointerEvents="none">
+    <View
+      testID="web-phone-status-bar"
+      {...(Platform.OS === 'web'
+        ? ({ dataSet: { statusBarHidden: hidden ? '1' : '0' } } as object)
+        : null)}
+      style={[
+        styles.webStatusBar,
+        hidden && styles.webStatusBarHidden,
+        Platform.OS === 'web'
+          ? ({
+              transition:
+                'opacity 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
+            } as object)
+          : null,
+      ]}
+      pointerEvents="none"
+    >
       <Text style={[styles.webStatusTime, { color: inkColor }]}>{clock}</Text>
       {phoneSpec.cutout === 'punch_hole' ? (
         <View style={styles.webPunchHoleCamera}>
@@ -212,6 +247,69 @@ function GlobalToastHost(): React.JSX.Element {
       position="top"
       offset={topOffset}
     />
+  );
+}
+
+function WebViewportFrame({
+  framed,
+  framedScale,
+  phoneSpec,
+  children,
+}: {
+  framed: boolean;
+  framedScale: number;
+  phoneSpec: ReturnType<typeof getFramedWebMobileSpec>;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  const parentFrame = useContext(SafeAreaFrameContext);
+  const parentInsets = useContext(SafeAreaInsetsContext);
+  const frameValue = useMemo(
+    () => (framed ? { x: 0, y: 0, width: phoneSpec.width, height: phoneSpec.height } : parentFrame),
+    [framed, phoneSpec.width, phoneSpec.height, parentFrame],
+  );
+  const insetsValue = framed ? phoneSpec.safeInsets : parentInsets;
+
+  return (
+    <SafeAreaFrameContext.Provider value={frameValue}>
+      <SafeAreaInsetsContext.Provider value={insetsValue}>
+        <View style={framed ? styles.webBackdrop : styles.root}>
+          <View
+            style={
+              framed
+                ? [
+                    styles.webPhoneBezel,
+                    {
+                      width: phoneSpec.width + phoneSpec.bezelPad * 2,
+                      height: phoneSpec.height + phoneSpec.bezelPad * 2,
+                      padding: phoneSpec.bezelPad,
+                      borderRadius: phoneSpec.cutout === 'punch_hole' ? 43 : 46,
+                      transform: [{ scale: framedScale }],
+                    },
+                    Platform.OS === 'web'
+                      ? ({
+                          backgroundImage:
+                            'linear-gradient(155deg, #3D3935 0%, #1F1D1B 48%, #2F2B28 100%)',
+                          boxShadow:
+                            '0 32px 76px rgba(20, 16, 12, 0.22), 0 8px 20px rgba(20, 16, 12, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
+                        } as Record<string, unknown>)
+                      : null,
+                  ]
+                : styles.root
+            }
+          >
+            {children}
+          </View>
+          {framed ? (
+            <View style={styles.webPhoneSpecBadge} pointerEvents="none">
+              <Text style={styles.webPhoneSpecText}>
+                {phoneSpec.label} · {phoneSpec.width}×{phoneSpec.height} dp（{phoneSpec.physicalLabel}）
+                {framedScale < 0.995 ? ` · 等比缩放 ${Math.round(framedScale * 100)}%` : ' · 1:1'}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      </SafeAreaInsetsContext.Provider>
+    </SafeAreaFrameContext.Provider>
   );
 }
 
@@ -371,56 +469,25 @@ export default function RootLayout(): React.JSX.Element {
       </RootOverlayPortalProvider>
       <GlobalToastHost />
       <AppUpdateModal />
-      {launching ? <AppLaunch initialPage={initialPage} onFinish={finishLaunch} /> : null}
+      {launching ? <AppLaunch initialPage={initialPage} directWebTab={directWebTab} onFinish={finishLaunch} /> : null}
     </View>
   );
 
-  const framedSafeFrame = useFramedWebMobile
-    ? { x: 0, y: 0, width: phoneSpec.width, height: phoneSpec.height }
-    : null;
-
   return (
     <SafeAreaProvider>
-      {useFramedWebMobile && framedSafeFrame ? (
-        <SafeAreaFrameContext.Provider value={framedSafeFrame}>
-          <SafeAreaInsetsContext.Provider value={phoneSpec.safeInsets}>
-            <View style={styles.webBackdrop}>
-              <View
-                style={[
-                  styles.webPhoneBezel,
-                  {
-                    width: phoneSpec.width + phoneSpec.bezelPad * 2,
-                    height: phoneSpec.height + phoneSpec.bezelPad * 2,
-                    padding: phoneSpec.bezelPad,
-                    borderRadius: phoneSpec.cutout === 'punch_hole' ? 43 : 46,
-                    transform: [{ scale: framedScale }],
-                  },
-                  Platform.OS === 'web'
-                    ? ({
-                        backgroundImage:
-                          'linear-gradient(155deg, #3D3935 0%, #1F1D1B 48%, #2F2B28 100%)',
-                        boxShadow:
-                          '0 32px 76px rgba(20, 16, 12, 0.22), 0 8px 20px rgba(20, 16, 12, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
-                      } as Record<string, unknown>)
-                    : null,
-                ]}
-              >
-                {appContent}
-              </View>
-              <View style={styles.webPhoneSpecBadge} pointerEvents="none">
-                <Text style={styles.webPhoneSpecText}>
-                  {phoneSpec.label} · {phoneSpec.width}×{phoneSpec.height} dp（{phoneSpec.physicalLabel}）
-                  {framedScale < 0.995 ? ` · 等比缩放 ${Math.round(framedScale * 100)}%` : ' · 1:1'}
-                </Text>
-              </View>
-            </View>
-          </SafeAreaInsetsContext.Provider>
-        </SafeAreaFrameContext.Provider>
-      ) : Platform.OS !== 'web' ? (
+      {Platform.OS === 'web' ? (
+        <WebViewportFrame
+          framed={useFramedWebMobile}
+          framedScale={framedScale}
+          phoneSpec={phoneSpec}
+        >
+          {appContent}
+        </WebViewportFrame>
+      ) : (
         <KeyboardAvoidingView behavior="padding" style={styles.root}>
           {appContent}
         </KeyboardAvoidingView>
-      ) : appContent}
+      )}
     </SafeAreaProvider>
   );
 }
@@ -479,6 +546,12 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     paddingBottom: 4,
     backgroundColor: 'transparent',
+    opacity: 1,
+    transform: [{ translateY: 0 }],
+  },
+  webStatusBarHidden: {
+    opacity: 0,
+    transform: [{ translateY: -12 }],
   },
   webStatusTime: {
     fontSize: 12,

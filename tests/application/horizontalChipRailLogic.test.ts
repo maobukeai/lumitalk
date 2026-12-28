@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   buildWebHorizontalFadeMask,
@@ -95,5 +97,18 @@ describe('horizontalChipRailLogic', () => {
         clientWidth: 320,
       })
     ).toBeNull();
+  });
+
+  it('keeps store search category tags in a single horizontal rail on mobile', () => {
+    const storeSource = fs.readFileSync(
+      path.resolve(__dirname, '../../app/(tabs)/store.tsx'),
+      'utf8'
+    );
+    expect(storeSource).toContain('testID="store-search-quick-tags"');
+    const quickTagsStyle = storeSource.match(/quickTagsWrap:\s*\{[\s\S]*?\},/)?.[0] ?? '';
+    expect(quickTagsStyle).toContain("flexWrap: 'nowrap'");
+    expect(quickTagsStyle).not.toContain("flexWrap: 'wrap'");
+    const quickChipStyle = storeSource.match(/quickTagChip:\s*\{[\s\S]*?\},/)?.[0] ?? '';
+    expect(quickChipStyle).toContain('flexShrink: 0');
   });
 });

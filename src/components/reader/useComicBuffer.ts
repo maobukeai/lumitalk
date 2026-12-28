@@ -49,12 +49,14 @@ export function useComicConnection(dataSaver = false): ComicConnection {
   return dataSaver && connection === 'normal' ? 'limited' : connection;
 }
 
-export function useComicWindow(options: Omit<Parameters<typeof planComicWindow>[0], 'native' | 'settled'>) {
+export function useComicWindow(options: Omit<Parameters<typeof planComicWindow>[0], 'native' | 'settled' | 'deviceMemory'>) {
   const [settled, setSettled] = useState(() => new Map<string, number>());
   const { chapterKey, total, displayIndices, nextKey, nextCount, strip, spread, hinted, paced, reverse, connection, rapidBytes, canKeepFile } = options;
   const slots = useMemo(() => planComicWindow({
     chapterKey, total, displayIndices, nextKey, nextCount, strip, spread, hinted, paced, reverse, connection, rapidBytes, canKeepFile, settled,
     native: Platform.OS !== 'web',
+    deviceMemory: Platform.OS === 'web'
+      ? (globalThis.navigator as { deviceMemory?: number } | undefined)?.deviceMemory : undefined,
   }), [chapterKey, total, displayIndices, nextKey, nextCount, strip, spread, hinted, paced, reverse, connection, rapidBytes, canKeepFile, settled]);
 
   useEffect(() => {

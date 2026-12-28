@@ -161,6 +161,7 @@ export function FollowedMediaSheet({
       >
         {entries.length > 4 ? (
           <View
+            {...(Platform.OS === 'web' ? ({ dataSet: { searchShell: '1' } } as object) : null)}
             style={[
               styles.searchRow,
               {

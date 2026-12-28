@@ -16,6 +16,9 @@
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useAppTheme } from '../useAppTheme';
+import { Animated } from 'react-native';
+import { useComicPageSwipe } from './useComicPageSwipe';
+import { useReadingProgress } from './useReadingProgress';
 import { resolveMangaDexChapterPages } from '../../infrastructure/bookSource/comicSourceParser';
 import { revokeComicAssetUrlsForBook } from '../../infrastructure/storage/comicAssetStore';
 import { useComicAsset } from './useComicAsset';
@@ -72,6 +75,7 @@ import {
   FROSTED_GLASS_SHARED_CSS,
   FROSTED_GLASS_THEMES,
   getFloatingIslandGlassCss,
+  comicControlTint,
   getFloatingIslandInnerChipBg,
   getFloatingIslandRimColor,
   getWebFrostedSurfaceCss,
@@ -295,9 +299,9 @@ const COMIC_READER_CSS = `
 }
 .lt-comic-topbar {
   position: fixed;
-  top: max(10px, env(safe-area-inset-top, 10px));
-  left: 10px;
-  right: 10px;
+  top: calc(10px + env(safe-area-inset-top, 0px));
+  left: calc(10px + env(safe-area-inset-left, 0px));
+  right: calc(10px + env(safe-area-inset-right, 0px));
   z-index: 40;
   display: flex;
   align-items: center;
@@ -321,9 +325,9 @@ const COMIC_READER_CSS = `
 }
 .lt-comic-bottombar {
   position: fixed;
-  left: 10px;
-  right: 10px;
-  bottom: max(10px, env(safe-area-inset-bottom, 10px));
+  left: calc(10px + env(safe-area-inset-left, 0px));
+  right: calc(10px + env(safe-area-inset-right, 0px));
+  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
   max-width: 780px;
   margin: 0 auto;
   z-index: 40;
@@ -410,15 +414,22 @@ const COMIC_READER_CSS = `
 }
 .lt-comic-popover {
   position: fixed;
-  right: 12px;
-  bottom: 136px;
+  right: calc(12px + env(safe-area-inset-right, 0px));
+  bottom: calc(136px + env(safe-area-inset-bottom, 0px));
   z-index: 55;
   width: min(376px, calc(100vw - 24px));
-  max-height: calc(100vh - 156px);
+  max-height: calc(100% - 156px - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px));
   overflow-y: auto;
+  overscroll-behavior: contain;
   border-radius: 26px;
   padding: 15px;
   animation: ltComicPopIn 0.28s cubic-bezier(0.22, 1.18, 0.36, 1) backwards;
+}
+@media (max-height: 540px) {
+  .lt-comic-popover {
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    max-height: calc(100% - 20px - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px));
+  }
 }
 .lt-comic-vpillar {
   position: relative;
@@ -1020,6 +1031,7 @@ export function ComicReader({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const pageNodeRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const wheelCooldownRef = useRef(0);
+  const webtoonTouchY = useRef<number | null>(null);
   const currentPageIdxRef = useRef(0);
   const restoredChapterIdRef = useRef<string | null>(null);
   const lastReloadNonceRef = useRef(reloadNonce);
@@ -1574,9 +1586,19 @@ export function ComicReader({
     [effectiveMode, goNextSpread, goPrevSpread, zoomScale]
   );
 
+  const swipe = useComicPageSwipe(
+    effectiveMode !== 'webtoon' && !tocOpen && !settingsOpen && zoomScale === 1,
+    viewport.w, prefs.direction, delta => {
+      setChromeVisible(false);
+      if (delta > 0) goNextSpread();
+      else goPrevSpread();
+    },
+  );
   // 翻页区三区点按（左 30% / 中 40% 切换工具栏 / 右 30%，按 RTL/LTR 自动映射上一页/下一页）
   const handlePagedClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
+      if (settingsOpen) { setSettingsOpen(false); return; }
+      if (swipe.ignoreTap()) return;
       const rect = e.currentTarget.getBoundingClientRect();
       const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
       if (relX < 0.28) {
@@ -1590,7 +1612,7 @@ export function ComicReader({
         setChromeVisible((v) => !v);
       }
     },
-    [goNextSpread, goPrevSpread, prefs.direction]
+    [goNextSpread, goPrevSpread, prefs.direction, swipe, settingsOpen]
   );
 
   // 模式分段器索引（用于平滑滑动指示胶囊）
@@ -1661,7 +1683,8 @@ export function ComicReader({
   const { isDark: appIsDark, palette: appPalette } = useAppTheme();
   const canvasGlass = theme.glass;
   const chromeDark = appIsDark || canvasGlass.isDark;
-  const glass = chromeDark && !canvasGlass.isDark ? FROSTED_GLASS_THEMES.dark : canvasGlass;
+  const baseGlass = chromeDark && !canvasGlass.isDark ? FROSTED_GLASS_THEMES.dark : canvasGlass;
+  const glass = { ...baseGlass, islandBase: comicControlTint(baseGlass) };
   const chromeRim = chromeDark ? appPalette.specularRim : appPalette.hairlineStrong;
   const islandRim = getFloatingIslandRimColor(glass);
   const islandChipBg = getFloatingIslandInnerChipBg(glass);
@@ -1671,9 +1694,12 @@ export function ComicReader({
   };
   const dimmerOpacity = computeComicDimmerOpacity(visualState.brightness);
   const eyeCareOpacity = computeComicEyeCareOpacity(visualState.eyeCare);
+  const progress = useReadingProgress(
+    Math.min(currentPageIdx, Math.max(0, enrichedPages.length - 1)), jumpToPage, activeCard.id,
+  );
   const pageProgressPct =
     enrichedPages.length > 1
-      ? Math.round((Math.min(currentPageIdx, enrichedPages.length - 1) / (enrichedPages.length - 1)) * 100)
+      ? Math.round(progress.web.value / (enrichedPages.length - 1) * 100)
       : enrichedPages.length === 1
         ? 100
         : 0;
@@ -1713,6 +1739,7 @@ export function ComicReader({
       {/* 顶部冰透液态悬浮岛工具栏 */}
       <header
         className={`lt-comic-topbar${chromeVisible ? '' : ' hidden'}`}
+        inert={!chromeVisible}
         style={{ color: glass.ink }}
       >
         <div
@@ -2001,8 +2028,18 @@ export function ComicReader({
           ref={scrollContainerRef}
           className="lt-comic-stage-scroll"
           onScroll={handleWebtoonScroll}
+          onTouchStart={event => {
+            webtoonTouchY.current = event.touches[0]?.clientY ?? null;
+          }}
+          onTouchMove={event => {
+            if (!chromeVisible || settingsOpen || event.touches.length !== 1) return;
+            const firstY = webtoonTouchY.current;
+            if (firstY !== null && Math.abs(event.touches[0]!.clientY - firstY) > 10) {
+              setChromeVisible(false);
+            }
+          }}
           onClick={() => {
-            setSettingsOpen(false);
+            if (settingsOpen) { setSettingsOpen(false); return; }
             setChromeVisible((v) => !v);
           }}
           data-testid="comic-webtoon-stage"
@@ -2143,6 +2180,8 @@ export function ComicReader({
         /* 模式 2：日漫单页 / 宽屏双页对开模式（RTL / LTR） */
         <div
           className="lt-comic-paged-stage"
+          {...swipe.handlers}
+          style={{ touchAction: zoomScale === 1 ? 'pan-y pinch-zoom' : 'auto' }}
           onClick={handlePagedClick}
           onDoubleClick={(e) => {
             e.stopPropagation();
@@ -2154,53 +2193,55 @@ export function ComicReader({
           data-mode={effectiveMode}
         >
           {activeSpread ? (
-            <div
-              className="lt-comic-spread-frame"
-              style={{
-                transform: `scale(${zoomScale})`,
-              }}
-            >
-              {pagedSlots.map((slot) => {
-                const pIdx = slot.index;
-                const page = enrichedPages[pIdx];
-                if (!page) return null;
-                return (
-                  <div
-                    key={slot.key}
-                    aria-hidden={!slot.visible || undefined}
-                    style={{
-                      ...(!slot.visible && { position: 'absolute', opacity: 0, pointerEvents: 'none', inset: 0, overflow: 'hidden' }),
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'center',
-                    }}
-                  >
-                    <ComicSmartImage
-                      page={page}
-                      assetBookId={manifest?.assetBookId}
-                      slotKey={slot.key}
-                      current={slot.visible}
-                      onSettled={onSettled}
-                      className="lt-comic-paged-img"
-                      style={imgFitStyle}
-                      alt={page.alt || `${chapterDisplayTitle} 第 ${pIdx + 1} 页`}
-                      onMeasure={handleMeasurePage}
-                    />
-                  </div>
-                );
-              })}
-            </div>
+            <Animated.View style={swipe.style}>
+              <div
+                className="lt-comic-spread-frame"
+                style={{
+                  transform: `scale(${zoomScale})`,
+                }}
+              >
+                {pagedSlots.map((slot) => {
+                  const pIdx = slot.index;
+                  const page = enrichedPages[pIdx];
+                  if (!page) return null;
+                  return (
+                    <div
+                      key={slot.key}
+                      aria-hidden={!slot.visible || undefined}
+                      style={{
+                        ...(!slot.visible && { position: 'absolute', opacity: 0, pointerEvents: 'none', inset: 0, overflow: 'hidden' }),
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <ComicSmartImage
+                        page={page}
+                        assetBookId={manifest?.assetBookId}
+                        slotKey={slot.key}
+                        current={slot.visible}
+                        onSettled={onSettled}
+                        className="lt-comic-paged-img"
+                        style={imgFitStyle}
+                        alt={page.alt || `${chapterDisplayTitle} 第 ${pIdx + 1} 页`}
+                        onMeasure={handleMeasurePage}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </Animated.View>
           ) : null}
         </div>
       )}
 
       {/* 翻页 / 双页对开末页无缝衔接磨砂工具条 */}
-      {isOnLastPagedSpread ? (
+      {isOnLastPagedSpread && chromeVisible && viewport.h >= 490 && !settingsOpen ? (
         <div
           className="lt-comic-paged-end-bar lt-frosted-grain"
           data-testid="comic-paged-end-bar"
           style={{
-            bottom: chromeVisible ? 124 : 24,
+            bottom: 'calc(134px + env(safe-area-inset-bottom, 0px))',
             ...getWebFrostedSurfaceCss(glass, 'pill'),
             ...webGlassBlur,
             border: `1px solid ${chromeRim}`,
@@ -2323,6 +2364,7 @@ export function ComicReader({
       {/* 底部圆角冰透液态悬浮控制坞 */}
       <footer
         className={`lt-comic-bottombar lt-frosted-grain${chromeVisible ? '' : ' hidden'}`}
+        inert={!chromeVisible}
         data-liquid-island="1"
         style={{
           ...getFloatingIslandGlassCss(glass, 'dock'),
@@ -2362,8 +2404,9 @@ export function ComicReader({
             className="lt-frosted-slider"
             min={0}
             max={Math.max(0, enrichedPages.length - 1)}
-            value={Math.min(currentPageIdx, Math.max(0, enrichedPages.length - 1))}
-            onChange={(e) => jumpToPage(Number(e.target.value))}
+            {...progress.web}
+            disabled={enrichedPages.length <= 1}
+            aria-valuetext={`第 ${progress.web.value + 1} 页，共 ${enrichedPages.length} 页`}
             aria-label="漫画页码进度"
             style={
               {
@@ -2399,7 +2442,7 @@ export function ComicReader({
               color: glass.ink,
             }}
           >
-            {pageLabel}
+            {progress.preview === null ? pageLabel : `${progress.preview + 1} / ${enrichedPages.length}`}
           </span>
 
           <button

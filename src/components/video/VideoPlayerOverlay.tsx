@@ -27,11 +27,14 @@ import {
 } from './videoFrostedTheme';
 import {
   computeLongPressBoostRate,
+  LONG_PRESS_BOOST_DELAY_MS,
   computeScrubSecondsFromDelta,
   formatVideoQualityLabel,
   resolveOverlaySafeInsets,
   VIDEO_PLAYBACK_RATES,
 } from './videoPlaybackTuning';
+import { useGestureInterruption } from '../useGestureInterruption';
+import { useVideoOverlayControls } from './useVideoOverlayControls';
 import {
   VideoGestureSurface,
   type VideoExternalOsd,
@@ -46,7 +49,6 @@ export { computeScrubSecondsFromDelta, formatVideoTime };
 const MINT = '#35D394';
 const MINT_TEXT = '#6FF0BC';
 const AMBER = '#F4C078';
-const FADE_DELAY_MS = 3200;
 const RATES = VIDEO_PLAYBACK_RATES;
 const SPEED_RIBBON_ESTIMATED_WIDTH = 348;
 
@@ -156,7 +158,7 @@ function TimelineTrack({
 }: TimelineTrackProps) {
   const widthRef = useRef(0);
   const draft = useRef<number | null>(null);
-  const draggingWebRef = useRef(false);
+  const pointerRef = useRef<number | null>(null);
   const grantRef = useRef<{ locationX: number; pageX: number; pageY: number } | null>(null);
   const fraction = maximum > 0 ? Math.max(0, Math.min(1, value / maximum)) : 0;
   const percent = `${fraction * 100}%` as const;
@@ -168,14 +170,14 @@ function TimelineTrack({
   };
   const end = (commit: boolean) => {
     grantRef.current = null;
-    draggingWebRef.current = false;
+    pointerRef.current = null;
     if (draft.current === null) return;
     const target = draft.current;
     draft.current = null;
     if (commit) onCommit(target);
     onPreview(null, !commit);
-    onInteract?.();
   };
+  useGestureInterruption(() => end(false), rotated);
 
   const handleNativeGrant = (event: GestureResponderEvent) => {
     if (maximum <= 0 || widthRef.current <= 0) return;
@@ -195,25 +197,18 @@ function TimelineTrack({
 
   const handleNativeMove = (event: GestureResponderEvent) => {
     if (maximum <= 0 || widthRef.current <= 0) return;
-    const { locationX, pageX, pageY } = event.nativeEvent;
+    const { pageX, pageY, touches } = event.nativeEvent;
     const grant = grantRef.current;
-    const next = grant
-      ? computeScrubSecondsFromDelta({
-          grantLocationX: grant.locationX,
-          deltaX: pageX - grant.pageX,
-          deltaY: pageY - grant.pageY,
-          trackWidth: widthRef.current,
-          maximum,
-          rotated,
-        })
-      : computeScrubSecondsFromDelta({
-          grantLocationX: locationX,
-          deltaX: 0,
-          deltaY: 0,
-          trackWidth: widthRef.current,
-          maximum,
-          rotated,
-        });
+    if (!grant) return;
+    if (touches.length > 1) { end(false); return; }
+    const next = computeScrubSecondsFromDelta({
+      grantLocationX: grant.locationX,
+      deltaX: pageX - grant.pageX,
+      deltaY: pageY - grant.pageY,
+      trackWidth: widthRef.current,
+      maximum,
+      rotated,
+    });
     preview(next);
   };
 
@@ -238,6 +233,7 @@ function TimelineTrack({
       onPointerMove={
         Platform.OS === 'web'
           ? (event) => {
+              if (event.nativeEvent.pointerType !== 'mouse' || pointerRef.current !== null) return;
               const target = event.currentTarget as unknown as HTMLElement | null;
               const clientX = (event.nativeEvent as unknown as { clientX?: number }).clientX;
               if (typeof clientX === 'number' && maximum > 0) {
@@ -295,7 +291,8 @@ function TimelineTrack({
           aria-disabled={maximum <= 0}
           data-testid="video-timeline-scrubber"
           onPointerDown={(event) => {
-            if (maximum <= 0) return;
+            if (maximum <= 0 || event.button !== 0) return;
+            if (!event.isPrimary) { end(false); return; }
             event.stopPropagation();
             event.preventDefault();
             onInteract?.();
@@ -305,7 +302,7 @@ function TimelineTrack({
             } catch {
               // Ignore synthetic pointer events without an active pointerId.
             }
-            draggingWebRef.current = true;
+            pointerRef.current = event.pointerId;
             const ratio = computeWebRatioFromClientX(el, event.clientX);
             if (ratio !== null) {
               onHoverChange?.(null);
@@ -313,7 +310,7 @@ function TimelineTrack({
             }
           }}
           onPointerMove={(event) => {
-            if (!draggingWebRef.current || maximum <= 0) return;
+            if (pointerRef.current !== event.pointerId || maximum <= 0) return;
             event.stopPropagation();
             const ratio = computeWebRatioFromClientX(event.currentTarget, event.clientX);
             if (ratio !== null) {
@@ -322,7 +319,7 @@ function TimelineTrack({
             }
           }}
           onPointerUp={(event) => {
-            if (!draggingWebRef.current) return;
+            if (pointerRef.current !== event.pointerId) return;
             event.stopPropagation();
             const el = event.currentTarget;
             const ratio = computeWebRatioFromClientX(el, event.clientX);
@@ -339,7 +336,7 @@ function TimelineTrack({
             end(true);
           }}
           onPointerCancel={(event) => {
-            if (!draggingWebRef.current) return;
+            if (pointerRef.current !== event.pointerId) return;
             event.stopPropagation();
             try {
               if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
@@ -350,8 +347,8 @@ function TimelineTrack({
             }
             end(false);
           }}
-          onLostPointerCapture={() => {
-            if (draggingWebRef.current) end(false);
+          onLostPointerCapture={(event) => {
+            if (pointerRef.current === event.pointerId) end(false);
           }}
           onClick={(event) => {
             event.stopPropagation();
@@ -408,8 +405,6 @@ function TimelineTrack({
           }}
           onStartShouldSetResponder={() => maximum > 0}
           onStartShouldSetResponderCapture={() => maximum > 0}
-          onMoveShouldSetResponder={() => maximum > 0}
-          onMoveShouldSetResponderCapture={() => maximum > 0}
           onResponderTerminationRequest={() => false}
           onResponderGrant={handleNativeGrant}
           onResponderMove={handleNativeMove}
@@ -563,18 +558,20 @@ export function VideoPlayerOverlay({
 }: OverlayProps): React.JSX.Element {
   const reduceMotion = useReduceMotion();
   const [size, setSize] = useState({ width: 640, height: 360 });
-  const [visible, setVisible] = useState(true);
   const [hudMounted, setHudMounted] = useState(true);
   const [scrub, setScrub] = useState<number | null>(null);
   const scrubOrigin = useRef<number | null>(null);
+  const scrubKeepHiddenRef = useRef(false);
   const seek = useSeekPreview();
   const seeking = seek.source !== null;
   const onTimelinePreview = (seconds: number | null, cancelled = false) => {
     setScrub(seconds);
     if (seconds === null) {
       scrubOrigin.current = null;
+      const keepControlsHidden = scrubKeepHiddenRef.current;
+      scrubKeepHiddenRef.current = false;
       if (cancelled) seek.ref.current?.dismiss();
-      else seek.ref.current?.finish();
+      else seek.ref.current?.finish(keepControlsHidden);
       return;
     }
     scrubOrigin.current ??= time.currentSec;
@@ -593,11 +590,6 @@ export function VideoPlayerOverlay({
   const hudAnim = useRef(new Animated.Value(1)).current;
   const popoverAnim = useRef(new Animated.Value(0)).current;
   const pausedOrbAnim = useRef(new Animated.Value(0)).current;
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const onLongPressBoostChangeRef = useRef(onLongPressBoostChange);
-  onLongPressBoostChangeRef.current = onLongPressBoostChange;
-  const onBoostRateChangeRef = useRef(onBoostRateChange);
-  onBoostRateChangeRef.current = onBoostRateChange;
   const keyRightHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const keyRightBoostActiveRef = useRef(false);
 
@@ -606,33 +598,59 @@ export function VideoPlayerOverlay({
     setExternalOsd({ ...payload, id: osdSeqRef.current });
   }, []);
 
-  const applyBoostRate = useCallback((rate: number | null) => {
-    if (onBoostRateChangeRef.current) {
-      onBoostRateChangeRef.current(rate);
-    } else if (onLongPressBoostChangeRef.current) {
-      onLongPressBoostChangeRef.current(rate !== null);
-    }
-  }, []);
-
   const ready = Boolean(controls?.ready);
   const playing = Boolean(controls?.playing);
-  const prevPlaybackRateRef = useRef<number>(playbackRate);
-  useEffect(() => {
-    if (Math.abs(prevPlaybackRateRef.current - playbackRate) < 0.01) return;
-    prevPlaybackRateRef.current = playbackRate;
-    if (!isLive && ready) {
-      emitOsd({ kind: 'speed', rate: playbackRate });
-    }
-  }, [playbackRate, isLive, ready, emitOsd]);
   const isBoosting = boostPlaybackRate !== null;
   const small = size.width < 560 || size.height < 280;
   const fsInsets = resolveOverlaySafeInsets({ fullScreen, rotated, safeInsets });
   const shortViewport = fullScreen && size.height - fsInsets.top - fsInsets.bottom < 206;
   const scrimMode = (small && !fullScreen) || shortViewport;
   const timelineFade = seek.source === 'timeline' ? seek.controlsOpacity : 1;
-  const dragging = scrub !== null;
   const internalPaneActive = Boolean(pane && pane !== 'detail' && !useExternalPane);
-  const autoHide = playing && !dragging && !internalPaneActive && ready && !screenLocked && !isBoosting;
+  const { visible, shouldShowHud, hide, reveal, applyBoostRate } = useVideoOverlayControls({
+    ready, playing, buffering: Boolean(controls?.buffering), dragging: scrub !== null,
+    boosting: isBoosting, fullScreen, screenLocked, paneActive: internalPaneActive,
+    onBoostRateChange, onLongPressBoostChange,
+  });
+  const suppressHoverRevealUntilRef = useRef(0);
+  const lastMousePosRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressHoverReveal = useCallback((cooldownMs = 1600) => {
+    suppressHoverRevealUntilRef.current = Math.max(
+      suppressHoverRevealUntilRef.current,
+      Date.now() + cooldownMs,
+    );
+    lastMousePosRef.current = null;
+  }, []);
+  const hideQuietly = useCallback((cooldownMs = 1600) => {
+    suppressHoverReveal(cooldownMs);
+    hide();
+  }, [suppressHoverReveal, hide]);
+
+  const prevPlaybackRateRef = useRef<number>(playbackRate);
+  const playbackRateHideCtxRef = useRef({ playing, internalPaneActive, hideQuietly });
+  playbackRateHideCtxRef.current = { playing, internalPaneActive, hideQuietly };
+  useEffect(() => {
+    if (Math.abs(prevPlaybackRateRef.current - playbackRate) < 0.01) return;
+    prevPlaybackRateRef.current = playbackRate;
+    if (!isLive && ready) {
+      emitOsd({ kind: 'speed', rate: playbackRate });
+      if (
+        playbackRateHideCtxRef.current.playing &&
+        !playbackRateHideCtxRef.current.internalPaneActive
+      ) {
+        playbackRateHideCtxRef.current.hideQuietly();
+      }
+    }
+  }, [playbackRate, isLive, ready, emitOsd]);
+
+  const wasBoostingRef = useRef(isBoosting);
+  useEffect(() => {
+    const was = wasBoostingRef.current;
+    wasBoostingRef.current = isBoosting;
+    if (was && !isBoosting) {
+      suppressHoverReveal(1600);
+    }
+  }, [isBoosting, suppressHoverReveal]);
   const resolution = controls?.resolution;
   const quality = formatVideoQualityLabel(resolution);
   const current = scrub ?? time.currentSec;
@@ -879,21 +897,6 @@ export function VideoPlayerOverlay({
     [isLive]
   );
 
-  const reveal = useCallback(() => {
-    setVisible(true);
-    if (timer.current) clearTimeout(timer.current);
-    if (autoHide) timer.current = setTimeout(() => setVisible(false), FADE_DELAY_MS);
-  }, [autoHide]);
-
-  useEffect(() => {
-    reveal();
-    return () => {
-      if (timer.current) clearTimeout(timer.current);
-    };
-  }, [reveal, fullScreen, internalPaneActive, playing]);
-
-  const shouldShowHud = visible && !screenLocked && !isBoosting;
-
   useEffect(() => {
     if (!shouldShowHud || !ready || isLive || scrub !== null) {
       setHoverTip(null);
@@ -918,7 +921,7 @@ export function VideoPlayerOverlay({
           })
         : Animated.timing(hudAnim, {
             toValue: shouldShowHud ? 1 : 0,
-            duration: reduceMotion ? 110 : shouldShowHud ? 150 : 200,
+            duration: reduceMotion ? 90 : shouldShowHud ? 150 : 155,
             easing: Easing.out(Easing.cubic),
             useNativeDriver: Platform.OS !== 'web',
           });
@@ -1046,7 +1049,7 @@ export function VideoPlayerOverlay({
   const rowWidth = size.width - fsInsets.left - fsInsets.right - (scrimMode ? 20 : 46);
   const stackClocks = small && rowWidth < (showEpisodesInBar ? 319 : 276) + (duration >= 3600 ? 34 : 0);
 
-  const handleSurfaceSingleTap = useCallback(() => {
+  const handleSurfaceSingleTap = useCallback((desktopMouse: boolean) => {
     if (internalPaneActive) {
       close();
       return;
@@ -1055,15 +1058,17 @@ export function VideoPlayerOverlay({
       reveal();
       return;
     }
-    if (!small && Platform.OS === 'web' && controls?.togglePlayback) {
+    if (desktopMouse && controls?.togglePlayback) {
+      const wasPlaying = playing;
       controls.togglePlayback();
-      reveal();
+      if (wasPlaying) reveal();
+      else hideQuietly();
     } else if (visible) {
-      setVisible(false);
+      hideQuietly();
     } else {
       reveal();
     }
-  }, [internalPaneActive, screenLocked, small, controls, visible, reveal]);
+  }, [internalPaneActive, screenLocked, controls, playing, visible, reveal, hideQuietly]);
 
   const clampPopoverRight = (desiredRight: number, popWidth: number) => {
     const targetRight = desiredRight + fsInsets.right;
@@ -1088,9 +1093,22 @@ export function VideoPlayerOverlay({
       onLayout={({ nativeEvent }) =>
         setSize({ width: nativeEvent.layout.width, height: nativeEvent.layout.height })
       }
+      onPointerUpCapture={() => {
+        if (Platform.OS === 'web') suppressHoverReveal(900);
+      }}
       onPointerMove={(event) => {
-        if (event.nativeEvent.pointerType === 'mouse' && !event.nativeEvent.buttons &&
-            !internalPaneActive && !isBoosting && !seeking) reveal();
+        if (event.nativeEvent.pointerType !== 'mouse' || event.nativeEvent.buttons) return;
+        if (internalPaneActive || isBoosting || seeking) return;
+        if (Date.now() < suppressHoverRevealUntilRef.current) return;
+        const ne = event.nativeEvent as unknown as { clientX?: number; clientY?: number };
+        const x = typeof ne.clientX === 'number' ? ne.clientX : null;
+        const y = typeof ne.clientY === 'number' ? ne.clientY : null;
+        if (x !== null && y !== null) {
+          const prev = lastMousePosRef.current;
+          lastMousePosRef.current = { x, y };
+          if (!visible && (!prev || Math.hypot(x - prev.x, y - prev.y) < 4)) return;
+        }
+        reveal();
       }}
     >
       {/* Web / 降级柔光亮度暗幕层（原生窗口亮度生效时保持 0 透明零开销） */}
@@ -1129,19 +1147,21 @@ export function VideoPlayerOverlay({
           seekPreviewRef={seek.ref}
           onSingleTap={handleSurfaceSingleTap}
           onTogglePlayback={() => {
+            const wasPlaying = playing;
             controls.togglePlayback();
-            reveal();
+            if (wasPlaying) reveal();
+            else hideQuietly();
           }}
           onDoubleTapFullscreen={onFullScreen}
           onSeekCommit={(seconds) => {
             controls.seekTo(seconds);
             setTime({ currentSec: seconds, durationSec: duration });
+            if (playing) hideQuietly();
           }}
           onVolumeChange={(level) => controls.setVolume(level)}
           onBrightnessChange={(level) => onBrightnessChange?.(level)}
           onBoostRateChange={applyBoostRate}
           onAspectModeChange={onAspectModeChange}
-          onInteract={reveal}
         />
       ) : null}
 
@@ -1156,11 +1176,13 @@ export function VideoPlayerOverlay({
       )}
 
       {/* Fullscreen Left Lock Screen Button */}
-      {fullScreen && !controls?.outroCountdownActive && !isBoosting && !seeking && (visible || screenLocked) ? (
+      {fullScreen && !controls?.outroCountdownActive && !isBoosting && !seeking && visible ? (
         <Pressable
+          testID="video-fullscreen-lock"
           accessibilityRole="button"
           accessibilityLabel={screenLocked ? '解锁屏幕' : '锁定全屏防误触'}
           onPress={() => setScreenLocked((prev) => !prev)}
+          hitSlop={5}
           style={({ pressed }) => [
             styles.lockBtn,
             { left: 14 + fsInsets.left },
@@ -1183,7 +1205,7 @@ export function VideoPlayerOverlay({
           style={[
             styles.pausedPlayOrb,
             scrimMode && styles.pausedPlayOrbCompact,
-            shortViewport && { marginTop: -36 },
+            (shortViewport || (scrimMode && size.height < 208)) && { marginTop: -36 },
             { opacity: pausedOrbAnim, transform: [{ scale: pausedOrbScale }] },
           ]}
         >
@@ -1192,9 +1214,11 @@ export function VideoPlayerOverlay({
             testID="video-center-paused-play"
             accessibilityRole="button"
             accessibilityLabel="继续播放"
+            delayLongPress={LONG_PRESS_BOOST_DELAY_MS}
+            onLongPress={() => { /* 由 Pressable 消费长按，保持暂停。 */ }}
             onPress={() => {
               controls.togglePlayback();
-              reveal();
+              hideQuietly();
             }}
             style={({ pressed }) => [
               StyleSheet.absoluteFill,
@@ -1500,7 +1524,12 @@ export function VideoPlayerOverlay({
                       onCommit={(seconds) => {
                         controls.seekTo(seconds);
                         setTime({ currentSec: seconds, durationSec: duration });
-                        reveal();
+                        if (playing) {
+                          scrubKeepHiddenRef.current = scrubOrigin.current !== null;
+                          hideQuietly();
+                        } else {
+                          reveal();
+                        }
                       }}
                     />
                   </View>
@@ -1519,8 +1548,10 @@ export function VideoPlayerOverlay({
                       accessibilityRole="button"
                       accessibilityLabel={playing ? '暂停' : '播放'}
                       onPress={() => {
+                        const wasPlaying = playing;
                         controls.togglePlayback();
-                        reveal();
+                        if (wasPlaying) reveal();
+                        else hideQuietly();
                       }}
                       style={({ pressed }) => [
                         styles.borderlessIconBtn,
@@ -1828,6 +1859,7 @@ export function VideoPlayerOverlay({
                       onPress={() => {
                         onSelectRate(rate);
                         close();
+                        if (playing) hideQuietly();
                       }}
                       style={({ pressed }) => [
                         styles.speedChip,
@@ -2151,7 +2183,7 @@ const styles = StyleSheet.create({
     zIndex: 1,
   },
   timelineWrap: { position: 'relative' },
-  trackHit: { height: 22, justifyContent: 'center', position: 'relative' },
+  trackHit: { height: 34, justifyContent: 'center', position: 'relative' },
   rail: {
     height: 3,
     borderRadius: 999,

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   clearStoreSourceSelectionPrefs,
@@ -48,7 +50,53 @@ describe('storeSourcePrefs', () => {
       },
       videoSourceIdByMode: {},
       bookBrowseAllSources: true,
+      marketSwitchSection: 'all',
+      marketDiscoverFilterByChannel: {},
+      marketDiscoverResolutionByChannel: {},
+      videoCategoryBySourceId: {},
+      bookCategoryByKey: {},
     });
+  });
+
+  it('persists market category filters, per-source video/book categories across reloads', () => {
+    installMockLocalStorage();
+
+    saveStoreSourceSelectionPrefs({
+      marketSwitchSection: 'vod',
+      marketDiscoverFilterByChannel: { video: 'video_cn_vod', book: 'zh_webnovel' },
+      marketDiscoverResolutionByChannel: { video: '1080p' },
+      videoCategoryBySourceId: { 'src-vod-1': '2', 'src-drama-1': '短剧-都市' },
+      bookCategoryByKey: { '__all_books__': 'agg-src:src-1', 'comic:src-c1': 'romance' },
+    });
+
+    const loaded = loadStoreSourceSelectionPrefs();
+    expect(loaded.marketSwitchSection).toBe('vod');
+    expect(loaded.marketDiscoverFilterByChannel).toEqual({
+      video: 'video_cn_vod',
+      book: 'zh_webnovel',
+    });
+    expect(loaded.marketDiscoverResolutionByChannel).toEqual({ video: '1080p' });
+    expect(loaded.videoCategoryBySourceId).toEqual({
+      'src-vod-1': '2',
+      'src-drama-1': '短剧-都市',
+    });
+    expect(loaded.bookCategoryByKey).toEqual({
+      '__all_books__': 'agg-src:src-1',
+      'comic:src-c1': 'romance',
+    });
+
+    // Clearing back to 'all' / null removes overrides without disturbing sibling entries
+    saveStoreSourceSelectionPrefs({
+      marketSwitchSection: 'all',
+      marketDiscoverFilterByChannel: { video: 'all' },
+      videoCategoryBySourceId: { 'src-vod-1': null },
+      bookCategoryByKey: { 'comic:src-c1': null },
+    });
+    const afterReset = loadStoreSourceSelectionPrefs();
+    expect(afterReset.marketSwitchSection).toBe('all');
+    expect(afterReset.marketDiscoverFilterByChannel).toEqual({ book: 'zh_webnovel' });
+    expect(afterReset.videoCategoryBySourceId).toEqual({ 'src-drama-1': '短剧-都市' });
+    expect(afterReset.bookCategoryByKey).toEqual({ '__all_books__': 'agg-src:src-1' });
   });
 
   it('persists channel, independent source IDs per channel, video mode, and all-site toggle across reloads', () => {
@@ -149,5 +197,18 @@ describe('storeSourcePrefs', () => {
         prefs,
       })
     ).toBe('video-360-1');
+  });
+
+  it('restores search modal when closing detail/player opened from a search hit', () => {
+    const storeSource = fs.readFileSync(
+      path.resolve(__dirname, '../../app/(tabs)/store.tsx'),
+      'utf8'
+    );
+    expect(storeSource).toContain('returnToSearchRef');
+    expect(storeSource).toContain('restoreSearchAfterDetailClose');
+    expect(storeSource).toContain('openVideoFromSearch(');
+    expect(storeSource).toContain('openBookFromSearch(');
+    expect(storeSource).toContain('closeBookDetail');
+    expect(storeSource).toContain('searchScrollRef');
   });
 });

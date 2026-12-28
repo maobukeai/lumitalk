@@ -78,7 +78,7 @@ export function shouldPrepareComicChapter(
   if (connection !== 'normal' || !total) return false;
   // 留出清单和头几张图片的两次网络往返，短章节也不等到最后一屏。
   const remaining = total - currentIndex - 1;
-  return remaining <= (spread ? 10 : 7) || (currentIndex + 1) / total >= 0.68;
+  return remaining <= (spread ? 10 : 8) || (currentIndex + 1) / total >= 0.68;
 }
 
 /** 常规滚动按有序页顶坐标二分定位。布局尚未上报完整时略过空洞。 */
@@ -134,6 +134,8 @@ export interface ComicSlot {
   upcoming: boolean;
   /** 大图先保留浏览器已发出的请求，进入显示范围后再绘制。 */
   fileOnly?: boolean;
+  /** 文件已就绪，成为紧邻的下一页时允许额外解码一张大图。 */
+  decodeAhead?: boolean;
 }
 
 export function stripPageHeight(containerWidth: number, viewportHeight: number, ratio: number) {
@@ -185,6 +187,8 @@ export function advanceComicPage(previous: ComicTurn, index: number, at = 0, mea
   return { index, at, rapid, bytes: rapid ? Math.max(previous.bytes, measured) : measured };
 }
 
+export const WEB_COMIC_DECODE_BYTES = 30 * 1024 * 1024;
+const WEB_LARGE_PAGE_BYTES = 48 * 1024 * 1024;
 export const NATIVE_COMIC_BUDGET = 36 * 1024 * 1024;
 
 /** 窗口内的图片节点可以直接晋升到前台，即便图片服务器禁止 HTTP 缓存也不需要再发请求。 */
@@ -206,6 +210,8 @@ export function planComicWindow(options: {
   /** 安卓首屏检测到图片持续传输时，限制同时下载的页数。 */
   paced?: boolean;
   native: boolean;
+  /** 浏览器报告的近似内存。不支持时沿用常规解码限制。 */
+  deviceMemory?: number;
   connection: ComicConnection;
   /** 单页快速前进时最近一次连续翻页中实测的图片大小。 */
   rapidBytes?: number;
@@ -255,6 +261,16 @@ export function planComicWindow(options: {
   }
   if (native && options.paced) maxPending = Math.min(maxPending, 3);
   const slots: ComicSlot[] = [];
+  const currentBytes = settled.get(chapterKey + ':' + first) ?? 0;
+  const singleWeb = !native && full && !strip && !options.spread && displayIndices.length === 1 &&
+    (options.deviceMemory ?? 0) >= 4;
+  const prepareLarge = singleWeb && currentBytes > 0 && currentBytes <= WEB_LARGE_PAGE_BYTES;
+  // 已看到相邻大图后可以多备一张，连续快翻再多备一张。下一话最多保留五张普通单页文件。
+  const extraFile = singleWeb && currentBytes > WEB_COMIC_DECODE_BYTES &&
+    ((settled.get(chapterKey + ':' + (first - 1)) ?? 0) > 0 || (settled.get(chapterKey + ':' + (last + 1)) ?? 0) > 0);
+  const spreadFiles = options.spread && !strip;
+  const fileLimit = spreadFiles || (extraFile && options.rapidBytes) ? 6 : extraFile ? 5 : 4;
+  const nextLimit = native ? 2 : Math.min(spreadFiles ? 7 : 5, Math.max(fileLimit, maxPending));
   let pending = 0;
   let bytes = 0;
   const add = (index: number, visible: boolean, upcoming = false) => {
@@ -263,11 +279,14 @@ export function planComicWindow(options: {
     // 跨话时保留同一个请求节点。下一话前三页之外只准备在线图片文件，
     // 避免第一屏翻完才等第四页返回，开头几页仍然优先解码。
     if (!visible && (bytes >= budget || (!native && upcoming && index >= 3))) {
-      // 预算外只保留前方四页的原始请求，双页阅读可提前到三跨。已发出的首屏请求不会因为
+      // 预算外可保留前方四至六页的原始请求，双页可提前到三跨。已发出的首屏请求不会因为
       // 第一张图刚量出尺寸就被卸载，禁止 HTTP 缓存的站点也能复用同一节点。
       const distance = (upcoming ? total : 0) + index - last;
-      const limit = options.spread && !strip ? 6 : 4;
-      if (native || !full || distance <= 0 || distance > limit || !options.canKeepFile?.(index, upcoming)) return;
+      if (native || !full || !options.canKeepFile?.(index, upcoming)) return;
+      // 回看只保留已加载的普通图片，不能因为跳页而重新下载前面的图。
+      const retain = !upcoming && index < first && (cost ?? 0) > 0;
+      const limit = upcoming ? Math.max(fileLimit, maxPending) : fileLimit;
+      if (!retain && (distance <= 0 || distance > limit)) return;
       if (cost === undefined && pending >= limit) return;
       if (cost === undefined) pending++;
       slots.push({ key, index, visible, upcoming, fileOnly: true });
@@ -276,7 +295,13 @@ export function planComicWindow(options: {
     if (!visible && cost === undefined && pending >= maxPending) return;
     if (cost === undefined) pending++;
     bytes += cost || estimate;
-    slots.push({ key, index, visible, upcoming });
+    const slot: ComicSlot = { key, index, visible, upcoming };
+    // 大图下载完成时可能仍是 fileOnly，翻页后不会再次触发 load。只给下一页解码机会，
+    // 要求当前页也已加载、两张实测都不超过 48 MiB，不扩大下载窗口。
+    if (prepareLarge && !visible && (upcoming ? total : 0) + index === last + 1 &&
+        cost !== undefined && cost > WEB_COMIC_DECODE_BYTES && cost <= WEB_LARGE_PAGE_BYTES &&
+        options.canKeepFile?.(index, upcoming)) slot.decodeAhead = true;
+    slots.push(slot);
   };
   for (const i of displayIndices) if (i >= 0 && i < total) add(i, true);
   const remaining = total - last - 1;
@@ -294,7 +319,6 @@ export function planComicWindow(options: {
   }
   for (let i = strip ? 2 : 1; i <= Math.min(remaining, ahead); i++) add(last + i, false);
   if (full && nextKey && nextCount && remaining < ahead) {
-    const nextLimit = native ? 2 : options.spread && !strip ? 6 : 4;
     for (let i = 0; i < Math.min(ahead - remaining, nextCount, nextLimit); i++) add(i, false, true);
   }
   if (!reversing) addBehind();

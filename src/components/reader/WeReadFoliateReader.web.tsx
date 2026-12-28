@@ -5,6 +5,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { useReadingProgress } from './useReadingProgress';
 import {
   buildVirtualFoliateBook,
   type FoliateVirtualBook,
@@ -496,10 +497,10 @@ function ensureReaderStyleTag(): void {
   transform: scale(0.92);
 }
 .lt-wr-float-island {
-  transition: transform 0.3s cubic-bezier(0.22, 1.18, 0.36, 1), opacity 0.22s ease, box-shadow 0.22s ease;
+  transition: transform 220ms cubic-bezier(0.2, 0.84, 0.28, 1), opacity 150ms ease, visibility 160ms, box-shadow 180ms ease;
 }
 .lt-wr-float-dock {
-  transition: transform 0.32s cubic-bezier(0.22, 1.14, 0.36, 1), opacity 0.22s ease, box-shadow 0.22s ease;
+  transition: transform 240ms cubic-bezier(0.2, 0.84, 0.28, 1), opacity 160ms ease, visibility 165ms, box-shadow 180ms ease;
 }
 .lt-wr-dock-btn {
   border-radius: 14px;
@@ -1487,6 +1488,9 @@ ${FROSTED_GLASS_SHARED_CSS}
   scroll-snap-align: start;
   transition: transform 0.2s cubic-bezier(0.22, 1.28, 0.36, 1), box-shadow 0.18s ease, border-color 0.18s ease;
 }
+@media (max-width: 360px) {
+  .lt-wr-theme-card { flex-basis: 54px; width: 54px; }
+}
 .lt-wr-theme-card:hover {
   transform: translateY(-2px);
 }
@@ -1511,6 +1515,7 @@ export function WeReadFoliateReader(
     readerFontFamily,
     readerNightMode,
     safeAreaTop = 0,
+    chromeSafeAreaTop,
     safeAreaBottom = 0,
     bookmarkedCardIds,
     completedCardIds,
@@ -1529,6 +1534,7 @@ export function WeReadFoliateReader(
     onSyncSectionFromEngine,
     onVisibleParagraphChange,
     onSpeakingVisibilityChange,
+    onStatusBarPreferenceChange,
     onSetFontSize,
     onSetLineHeight,
     onSetFontFamily,
@@ -1560,6 +1566,19 @@ export function WeReadFoliateReader(
     ensureReaderStyleTag();
   }, []);
 
+  // 这里同时运行在浏览器和内嵌阅读 WebView 内，翻页动画由排版引擎控制。
+  const [reduceMotion, setReduceMotion] = useState(() =>
+    typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+  );
+  useEffect(() => {
+    const query = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    if (!query) return;
+    const sync = () => setReduceMotion(query.matches);
+    sync();
+    query.addEventListener?.('change', sync);
+    return () => query.removeEventListener?.('change', sync);
+  }, []);
+
   // ---- 响应式双端判定（容器 >= 900px 桌面微信读书 Web × Readest；< 900px 手机微信读书 App） ----
   const shellRef = useRef<HTMLDivElement | null>(null);
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
@@ -1569,7 +1588,8 @@ export function WeReadFoliateReader(
     typeof window !== 'undefined' ? window.innerHeight : 800
   );
   const [paperCardWidth, setPaperCardWidth] = useState<number>(1000);
-  const isDesktop = viewportWidth >= 900;
+  // 大屏手机横放时也要保留触屏手势与浮动工具栏。
+  const isDesktop = viewportWidth >= 900 && viewportHeight >= 500;
 
   useEffect(() => {
     const el = shellRef.current;
@@ -2082,6 +2102,9 @@ export function WeReadFoliateReader(
   }, [theme, extendedFont, readerLineHeight, readerFontSize, visualPrefs.indent]);
 
   // ---- 应用 foliate-js 布局属性与样式 ----
+  const isScrollFlow = isDesktop
+    ? visualPrefs.desktopLayout === 'scroll'
+    : visualPrefs.mobileFlow === 'scrolled';
   const syncFoliateLayoutAndStyles = useCallback(() => {
     const view = viewRef.current;
     const renderer = view?.renderer;
@@ -2098,11 +2121,6 @@ export function WeReadFoliateReader(
       setAttrIfChanged('max-inline-size', '640px');
       setAttrIfChanged('margin', isMobileScroll ? '24px' : '60px');
       setAttrIfChanged('gap', isMobileScroll ? '5%' : '10%');
-      if (!isMobileScroll && visualPrefs.pageTurnMode !== 'none') {
-        if (!renderer.hasAttribute('animated')) renderer.setAttribute('animated', '');
-      } else if (renderer.hasAttribute('animated')) {
-        renderer.removeAttribute('animated');
-      }
     } else {
       const isScroll = visualPrefs.desktopLayout === 'scroll';
       const isSpread = visualPrefs.desktopLayout === 'spread';
@@ -2111,13 +2129,14 @@ export function WeReadFoliateReader(
       setAttrIfChanged('max-inline-size', isSpread ? '560px' : '660px');
       setAttrIfChanged('margin', isScroll ? '34px' : '38px');
       setAttrIfChanged('gap', isSpread ? '9%' : '10%');
-      if (!isScroll && visualPrefs.pageTurnMode !== 'none') {
-        if (!renderer.hasAttribute('animated')) renderer.setAttribute('animated', '');
-      } else if (renderer.hasAttribute('animated')) {
-        renderer.removeAttribute('animated');
-      }
     }
-    setAttrIfChanged('page-turn', visualPrefs.pageTurnMode);
+    const pageTurn = reduceMotion ? 'none' : visualPrefs.pageTurnMode;
+    if (!isScrollFlow && pageTurn !== 'none') {
+      if (!renderer.hasAttribute('animated')) renderer.setAttribute('animated', '');
+    } else if (renderer.hasAttribute('animated')) {
+      renderer.removeAttribute('animated');
+    }
+    setAttrIfChanged('page-turn', pageTurn);
     setAttrIfChanged('page-bg', theme.paperBg);
     setAttrIfChanged('page-accent', theme.accent);
     renderer.setStyles?.(buildInjectedCss());
@@ -2126,6 +2145,8 @@ export function WeReadFoliateReader(
     visualPrefs.desktopLayout,
     visualPrefs.mobileFlow,
     visualPrefs.pageTurnMode,
+    reduceMotion,
+    isScrollFlow,
     theme.paperBg,
     theme.accent,
     buildInjectedCss,
@@ -2381,8 +2402,11 @@ export function WeReadFoliateReader(
 
           let selectionTimer: number | undefined;
           let touchSelection = false;
+          let pausedOnTouchStart = false;
+          let readingTouch: { x: number; y: number } | null = null;
           let draggingMouse = false;
           doc.addEventListener('pointerdown', e => {
+            pausedOnTouchStart = false;
             touchSelection = e.pointerType === 'touch' || e.pointerType === 'pen';
             draggingMouse = e.pointerType === 'mouse' && e.button === 0;
           });
@@ -2479,7 +2503,9 @@ export function WeReadFoliateReader(
             }
             // 主流自动阅读交互：自动阅读进行中轻点正文任意位置立刻暂停并呼出底栏调速；暂停态再点正文继续阅读
             if (autoReadActiveRef.current) {
-              setAutoReadPaused((prev) => !prev);
+              // 滚动模式按下即暂停。同一手势随后合成的 click 不应立刻恢复。
+              if (!pausedOnTouchStart) setAutoReadPaused((prev) => !prev);
+              pausedOnTouchStart = false;
               return;
             }
             const hlState = activeHighlightStateRef.current;
@@ -2543,16 +2569,33 @@ export function WeReadFoliateReader(
 
           doc.addEventListener(
             'touchstart',
-            () => {
+            e => {
+              const finger = e.touches.length === 1 ? e.touches[0] : null;
+              readingTouch = finger && !isDesktopRef.current && mobileChromeOpenRef.current
+                ? { x: finger.clientX, y: finger.clientY } : null;
               const isScroll = isDesktopRef.current
                 ? visualPrefsRef.current.desktopLayout === 'scroll'
                 : visualPrefsRef.current.mobileFlow === 'scrolled';
-              if (isScroll && autoReadActiveRef.current && !autoReadPausedRef.current) {
+              pausedOnTouchStart = isScroll && autoReadActiveRef.current && !autoReadPausedRef.current;
+              if (pausedOnTouchStart) {
                 setAutoReadPaused(true);
               }
             },
             { passive: true }
           );
+
+          // 只监听书页文档，保留工具栏上连续拖进度、切章节的操作。
+          doc.addEventListener('touchmove', e => {
+            const finger = e.touches[0];
+            if (!finger || !readingTouch || !mobileChromeOpenRef.current || hasSelectionRef.current) return;
+            const dx = Math.abs(finger.clientX - readingTouch.x);
+            const dy = Math.abs(finger.clientY - readingTouch.y);
+            const scrolling = visualPrefsRef.current.mobileFlow === 'scrolled';
+            if (scrolling ? dy >= 16 && dy > dx : dx >= 22 && dx > dy * 1.15) {
+              readingTouch = null;
+              setMobileChromeOpen(false);
+            }
+          }, { passive: true });
 
           doc.addEventListener(
             'wheel',
@@ -2910,10 +2953,6 @@ export function WeReadFoliateReader(
   }, [engineReady, activeCard.id, searchLocate]);
 
   // ---- 自动阅读控制与驱动引擎（扫描覆盖 / 整页定时 / 上下匀速滚动） ----
-  const isScrollFlow = isDesktop
-    ? visualPrefs.desktopLayout === 'scroll'
-    : visualPrefs.mobileFlow === 'scrolled';
-
   const resetAutoReadProgress = useCallback((cancelSweep = true) => {
     autoPageElapsedRef.current = 0;
     autoScrollCarryRef.current = 0;
@@ -3034,6 +3073,22 @@ export function WeReadFoliateReader(
 
   // 同步暂停态给扫描线（定格时柔光呼吸，恢复时复归稳态），并驱动悬浮岛平滑退场后再卸载
   const autoDockOpen = autoReadActive && autoReadPaused;
+  const effectiveChromeTop = chromeSafeAreaTop ?? safeAreaTop;
+  const readerChromeVisible =
+    mobileChromeOpen ||
+    mobileAaOpen ||
+    mobileDrawerOpen ||
+    autoDockOpen ||
+    modalOpen ||
+    Boolean(searchLocate);
+
+  useEffect(() => {
+    onStatusBarPreferenceChange?.({
+      hideStatusBar: visualPrefs.hideStatusBar,
+      chromeVisible: readerChromeVisible,
+    });
+  }, [visualPrefs.hideStatusBar, readerChromeVisible, onStatusBarPreferenceChange]);
+
   useEffect(() => {
     viewRef.current?.renderer?.setAutoSweepPaused?.(autoDockOpen);
   }, [autoDockOpen]);
@@ -3670,6 +3725,14 @@ export function WeReadFoliateReader(
 
   const isBookmarked = bookmarkedCardIds.has(activeCard.id);
   const isCompleted = completedCardIds.has(activeCard.id);
+  const progress = useReadingProgress(
+    Math.round((bookFraction > 0 ? bookFraction : activeGlobalIndex / Math.max(1, flatSections.length)) * 1000),
+    value => {
+      const fraction = Math.max(0, Math.min(1, value / 1000));
+      void viewRef.current?.goToFraction(fraction).catch(() => onShowToast('未能定位到该进度，请重试', 'warning'));
+    },
+    book.id + (isDesktop ? ':wide' : ':mobile'),
+  );
   const displayPct = Math.max(
     1,
     Math.min(
@@ -3681,6 +3744,7 @@ export function WeReadFoliateReader(
       )
     )
   );
+  const previewPct = progress.preview === null ? displayPct : Math.round(progress.preview / 10);
   const showSpreadSpine =
     isDesktop && visualPrefs.desktopLayout === 'spread' && paperCardWidth >= 880;
   const mobileFullBleedPaged = !isDesktop && !isScrollFlow;
@@ -3773,10 +3837,10 @@ export function WeReadFoliateReader(
       const activeEl = tocScrollRef.current?.querySelector?.('[data-toc-active="1"]') as
         | HTMLElement
         | null;
-      activeEl?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+      activeEl?.scrollIntoView?.({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' });
     }, 140);
     return () => window.clearTimeout(timer);
-  }, [isDesktop, desktopSidebarOpen, mobileDrawerOpen, panelTab]);
+  }, [isDesktop, desktopSidebarOpen, mobileDrawerOpen, panelTab, reduceMotion]);
 
   // 搜索框展开后自动聚焦
   useEffect(() => {
@@ -3808,7 +3872,7 @@ export function WeReadFoliateReader(
       const activeEl = tocScrollRef.current?.querySelector?.('[data-toc-active="1"]') as
         | HTMLElement
         | null;
-      activeEl?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+      activeEl?.scrollIntoView?.({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' });
     }, 60);
   };
 
@@ -5235,6 +5299,8 @@ export function WeReadFoliateReader(
           color: theme.ink,
           '--lt-accent': theme.accent,
           '--lt-surface': theme.surface,
+          '--lt-reader-top': `max(${effectiveChromeTop}px, env(safe-area-inset-top, 0px))`,
+          '--lt-reader-bottom': `max(${safeAreaBottom}px, env(safe-area-inset-bottom, 0px))`,
         } as React.CSSProperties
       }
     >
@@ -5481,7 +5547,7 @@ export function WeReadFoliateReader(
                   fontSize: 12,
                   color: theme.inkSubtle,
                   userSelect: 'none',
-                  opacity: autoDockOpen || mobileChromeOpen || mobileAaOpen ? 0 : 1,
+                  opacity: readerChromeVisible ? 0 : 1,
                   transition: 'opacity 0.2s ease',
                 }}
               >
@@ -5788,20 +5854,12 @@ export function WeReadFoliateReader(
                     aria-label="全书阅读进度"
                     min={0}
                     max={1000}
-                    value={Math.round(
-                      (bookFraction > 0
-                        ? bookFraction
-                        : activeGlobalIndex / Math.max(1, flatSections.length)) * 1000
-                    )}
-                    onChange={(e) => {
-                      const frac = Math.max(0, Math.min(1, Number(e.target.value) / 1000));
-                      setBookFraction(frac);
-                      void viewRef.current?.goToFraction(frac);
-                    }}
+                    {...progress.web}
+                    aria-valuetext={previewPct + '%'}
                     style={
                       {
                         flex: 1,
-                        background: `linear-gradient(90deg, ${glass.accent} ${displayPct}%, ${glass.track} ${displayPct}%)`,
+                        background: `linear-gradient(90deg, ${glass.accent} ${previewPct}%, ${glass.track} ${previewPct}%)`,
                         '--lt-thumb-color': glass.accent,
                       } as React.CSSProperties
                     }
@@ -5820,7 +5878,7 @@ export function WeReadFoliateReader(
                       fontVariantNumeric: 'tabular-nums',
                     }}
                   >
-                    {displayPct}%
+                    {previewPct}%
                   </span>
                 </div>
 
@@ -5860,7 +5918,10 @@ export function WeReadFoliateReader(
                 <div
                   style={{
                     position: 'absolute',
-                    top: safeAreaTop > 0 ? safeAreaTop + 6 : 'max(8px, env(safe-area-inset-top, 8px))',
+                    top:
+                      effectiveChromeTop > 0
+                        ? effectiveChromeTop + 6
+                        : 'max(8px, env(safe-area-inset-top, 8px))',
                     left: 10,
                     right: 10,
                     display: 'flex',
@@ -6099,22 +6160,14 @@ export function WeReadFoliateReader(
                       aria-label="全书阅读进度"
                       min={0}
                       max={1000}
-                      value={Math.round(
-                        (bookFraction > 0
-                          ? bookFraction
-                          : activeGlobalIndex / Math.max(1, flatSections.length)) * 1000
-                      )}
-                      onChange={(e) => {
-                        const frac = Math.max(0, Math.min(1, Number(e.target.value) / 1000));
-                        setBookFraction(frac);
-                        void viewRef.current?.goToFraction(frac);
-                      }}
+                      {...progress.web}
+                      aria-valuetext={previewPct + '%'}
                       style={
                         {
                           flex: 1,
                           minWidth: 0,
                           width: '100%',
-                          background: `linear-gradient(90deg, ${glass.accent} ${displayPct}%, ${glass.track} ${displayPct}%)`,
+                          background: `linear-gradient(90deg, ${glass.accent} ${previewPct}%, ${glass.track} ${previewPct}%)`,
                           '--lt-thumb-color': glass.accent,
                         } as React.CSSProperties
                       }
@@ -6134,7 +6187,7 @@ export function WeReadFoliateReader(
                         flexShrink: 0,
                       }}
                     >
-                      {displayPct}%
+                      {previewPct}%
                     </span>
                     {(() => {
                       const nextUnloaded = findAdjacentUnloadedChapter(1);
@@ -6384,10 +6437,10 @@ export function WeReadFoliateReader(
                       }`}
                       style={{
                         position: 'absolute',
-                        top: 'max(10px, env(safe-area-inset-top, 0px))',
-                        bottom: 'max(10px, env(safe-area-inset-bottom, 0px))',
-                        left: 10,
-                        width: 'min(338px, calc(100% - 44px))',
+                        top: 'calc(10px + var(--lt-reader-top))',
+                        bottom: 'calc(10px + var(--lt-reader-bottom))',
+                        left: 'calc(10px + env(safe-area-inset-left, 0px))',
+                        width: 'min(338px, calc(100% - 44px - env(safe-area-inset-left, 0px)))',
                         borderRadius: 24,
                         overflow: 'hidden',
                         ...drawerSurfaceCss,
@@ -6413,7 +6466,7 @@ export function WeReadFoliateReader(
                 data-liquid-island="1"
                 style={{
                   position: 'absolute',
-                  bottom: isDesktop ? 76 : 46,
+                  bottom: isDesktop ? 76 : 'calc(46px + var(--lt-reader-bottom))',
                   left: '50%',
                   transform: 'translateX(-50%)',
                   maxWidth: 'calc(100% - 20px)',
@@ -6606,10 +6659,10 @@ export function WeReadFoliateReader(
                           right: 12,
                           bottom: inlineEditor ? 4 : isDesktop
                             ? 22
-                            : 'calc(12px + env(safe-area-inset-bottom, 0px))',
+                            : 'calc(12px + var(--lt-reader-bottom))',
                           maxWidth: inlineEditor ? 700 : isDesktop ? 520 : 460,
                           maxHeight: inlineEditor ? 'calc(100% - 8px)' :
-                            'calc(100% - 24px - env(safe-area-inset-bottom, 0px))',
+                            'calc(100% - 24px - var(--lt-reader-bottom) - var(--lt-reader-top))',
                           boxSizing: 'border-box',
                           overflowY: 'auto',
                           overscrollBehavior: 'contain',
@@ -7247,7 +7300,7 @@ export function WeReadFoliateReader(
                 transform: 'translateX(-50%)',
                 bottom: isDesktop
                   ? 88
-                  : 'max(16px, calc(env(safe-area-inset-bottom, 0px) + 12px))',
+                  : 'max(16px, calc(var(--lt-reader-bottom) + 12px))',
                 width: isDesktop ? 'min(396px, calc(100% - 32px))' : 'min(372px, calc(100% - 24px))',
                 display: 'flex',
                 flexDirection: 'column',

@@ -1,9 +1,9 @@
 /**
  * 离线生产包回归。只在新浏览器上下文中注入合成片单，所有请求均由 Playwright 本地响应。
- * node scripts/benchmark-playback.mjs <web 导出目录> [轮数] [场景名或 playback|continuous|guards|rapid-test|comic-test|touch-test|reading|dynamic|all] [优化前导出目录]
+ * node scripts/benchmark-playback.mjs <web 导出目录> [轮数] [场景名或 playback|continuous|guards|rapid-test|comic-test|comic-touch|touch-test|opening-test|queue-test|reading|dynamic|all] [优化前导出目录]
  */
 import assert from 'node:assert/strict';
-import { comicTests, readerGuards, dramaGuards, swipeTests, checkComicSession, checkRapidSwipe } from './benchmark-continuous.mjs';
+import { comicTests, comicTouchTests, readerGuards, dramaGuards, entryTests, queueTests, swipeTests, checkComicSession, checkRapidSwipe } from './benchmark-continuous.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -26,15 +26,16 @@ const all = [...playback, 'routes', 'catalog', 'source', 'source-touch', ...stre
 const continuous = [...comicTests, ...swipeTests];
 const groups = {
   all, playback, reading, dynamic, continuous, guards: [...readerGuards, ...dramaGuards],
-  'comic-test': comicTests, 'rapid-test': swipeTests, 'touch-test': ['rapid-touch', 'rapid-dynamic-touch'],
+  'opening-test': entryTests, 'queue-test': queueTests,
+  'comic-test': comicTests, 'comic-touch': comicTouchTests, 'rapid-test': swipeTests, 'touch-test': ['rapid-touch', 'rapid-dynamic-touch'],
 };
 assert([...Object.keys(groups), ...all, ...continuous, ...readerGuards, ...dramaGuards].includes(selected));
 const modes = groups[selected] ?? [selected];
 // 独立控制每张图或每次 HLS 响应的延迟，以及首图或首帧出现后停留的时间。
 function testDelay(name) {
   if (!process.env[name]) return;
-  assert(modes.every((mode) => comicTests.includes(mode) || groups['touch-test'].includes(mode) || ['rapid-cold-touch', 'rapid-long-touch', 'comic-motion'].includes(mode)),
-    name + ' 仅适用于 comic-test、touch-test、rapid-cold-touch、rapid-long-touch、comic-motion 及其中的单项场景');
+  assert(modes.every((mode) => comicTests.includes(mode) || comicTouchTests.includes(mode) || groups['touch-test'].includes(mode) || ['rapid-cold-touch', 'rapid-long-touch', 'comic-motion'].includes(mode)),
+    name + ' 仅适用于 comic-test、comic-touch、touch-test、rapid-cold-touch、rapid-long-touch、comic-motion 及其中的单项场景');
   const ms = Number(process.env[name]);
   assert(Number.isInteger(ms) && ms >= 0 && ms <= 1000, name + ' 应为 0 到 1000 毫秒的整数');
   return ms;
@@ -42,7 +43,7 @@ function testDelay(name) {
 const networkDelay = testDelay('QY_BENCH_DELAY_MS');
 const pageSize = process.env.QY_BENCH_PAGE_SIZE;
 if (pageSize !== undefined) {
-  assert(modes.every((mode) => comicTests.includes(mode)), '自定义页图尺寸仅适用于 comic-test 或其中的单项场景');
+  assert(modes.every((mode) => comicTests.includes(mode) || comicTouchTests.includes(mode)), '自定义页图尺寸仅适用于 comic-test、comic-touch 或其中的单项场景');
   assert(['1050x1500', '2800x4000', '3500x5000'].includes(pageSize), '页图尺寸可选 1050x1500、2800x4000、3500x5000');
 }
 const firstWait = testDelay('QY_BENCH_FIRST_WAIT_MS');
@@ -53,7 +54,7 @@ if (burstWait !== undefined) {
 }
 const listWait = process.env.QY_BENCH_LIST_WAIT_MS === undefined ? undefined : Number(process.env.QY_BENCH_LIST_WAIT_MS);
 if (listWait !== undefined) {
-  assert(modes.every((mode) => swipeTests.includes(mode) || ['rapid-dynamic-touch', 'rapid-long-touch', 'rapid-cold-touch'].includes(mode)),
+  assert(modes.every((mode) => swipeTests.includes(mode) || entryTests.includes(mode) || ['rapid-dynamic-touch', 'rapid-long-touch', 'rapid-cold-touch'].includes(mode)),
     'QY_BENCH_LIST_WAIT_MS 仅适用于短剧连切和触摸场景');
   assert(Number.isInteger(listWait) && listWait >= 0 && listWait <= 2000, '列表停留时间应为 0 到 2000 毫秒的整数');
 }
@@ -225,10 +226,10 @@ async function serve(route, mode, requests, root, stream) {
     if (gate) await gate.promise;
     const liveDelay = url.pathname.endsWith('index6.ts') ? 900 : 125;
     const segmentDelay = stream.slowSegment && url.pathname.endsWith('/index1.ts') ? 410 : networkDelay ?? 65;
-    await delay(stream.shared ? 185 : streams.includes(mode) ? liveDelay : segmentDelay);
+    await delay(stream.shared ? stream.latency : streams.includes(mode) ? liveDelay : segmentDelay);
     if (stream.shared && url.pathname.endsWith('.ts')) {
       // 共享单通道，传输同一时段只能服务一个分片，预取和播放消耗相同的资源。
-      stream.tail = (stream.tail ?? Promise.resolve()).then(() => delay(565));
+      stream.tail = (stream.tail ?? Promise.resolve()).then(() => delay(stream.transfer));
       await stream.tail;
     }
     return route.fulfill({
@@ -245,6 +246,13 @@ async function serve(route, mode, requests, root, stream) {
     const json = categories ? { code: 1, class: groups } : {
       code: 1, page, pagecount: mode === 'catalog' ? 10 : 1, list: catalog(key, mode, page, stream.episodeCount),
     };
+    if (stream.alternate && json.list && key === 'd') {
+      const item = json.list[2];
+      item.vod_play_from += '$$$backup';
+      item.vod_play_url += '$$$' + Array.from({ length: stream.episodeCount }, (_, j) =>
+        '第' + (j + 1) + '集$' + episodeUrl(key, mode, 12, j + 1)
+      ).join('#');
+    }
     const slow = mode === 'shelf' || (mode === 'catalog' && (categories || key === 'b'));
     await delay(slow ? 1800 : categories ? 60 : 125);
     return route.fulfill({ headers: responseHeaders, json });
@@ -550,7 +558,12 @@ async function measure(browser, scenario, root) {
   const gates = handoff && new Map(handoff.map((path) => [path, Promise.withResolvers()]));
   const readingGate = reading.includes(mode) ? Promise.withResolvers() : null;
   const episodeCount = scenario === 'rapid-long-touch' ? 25 : rapid ? 9 : undefined;
-  const stream = { gates, episodeCount, readingGate, slowSegment: scenario === 'rapid-slow-segment', shared: scenario === 'drama-shared' };
+  const constrained = queueTests.includes(scenario);
+  const stream = {
+    gates, episodeCount, readingGate, alternate: scenario === 'drama-line-touch', slowSegment: scenario === 'rapid-slow-segment',
+    shared: scenario === 'drama-shared' || constrained, latency: constrained ? 400 : 185,
+    transfer: scenario === 'drama-queue-stay' ? 1050 : 565,
+  };
   const waitRequest = (index) => handoff && page.waitForRequest((req) => new URL(req.url()).pathname === handoff[index]);
   await page.route('**/*', (route) => serve(route, mode, requests, root, stream).catch(() => route.abort().catch(() => {})));
   if (mode === 'dynamic-mp4') await installDesktopFixture(page, requests, rapid);
@@ -595,9 +608,10 @@ async function measure(browser, scenario, root) {
       return result;
     }
     const first = page.getByText((mode === 'drama' || dynamic.includes(mode) ? 'd' : 'a') + '测试片1', { exact: true }).first();
-    if (listWait !== undefined) {
+    const fixedClick = listWait !== undefined || entryTests.includes(scenario) || constrained;
+    if (fixedClick) {
       // 从页面实际插入片名开始，而非从 Playwright 轮询到可见元素时开始。
-      await page.waitForFunction((ms) => window.bench.list && performance.now() - window.bench.list >= ms, listWait);
+      await page.waitForFunction((ms) => window.bench.list && performance.now() - window.bench.list >= ms, listWait ?? (constrained ? 320 : 0));
     } else {
       await first.waitFor();
       await delay(320);
@@ -609,7 +623,7 @@ async function measure(browser, scenario, root) {
       return result;
     }
     if (rapid) {
-      const row = await checkRapidSwipe(page, scenario, requests, root !== current.root, networkDelay, firstWait, burstWait);
+      const row = await checkRapidSwipe(page, scenario, requests, root !== current.root, networkDelay, firstWait, burstWait, fixedClick);
       assert.deepEqual(errors, []);
       return row;
     }

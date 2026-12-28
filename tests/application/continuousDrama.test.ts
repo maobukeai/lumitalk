@@ -3,7 +3,10 @@ import * as nativeFqapiMod from '../../src/platform/nativeFqapi';
 import {
   DramaEpisodeBuffer, NativeDramaFiles, canPrepareNativeFile, resolvePlaybackEpisode, scheduleDramaOpening, warmEpisode,
 } from '../../src/components/video/videoPlaybackWarmup';
-import { clearPrefetchCacheForTest, dramaStartBufferSeconds, lookupPrefetchedHlsResource, prefetchNextEpisodeManifest } from '../../src/components/video/videoPlaybackTuning';
+import {
+  clearPrefetchCacheForTest, dramaStartBufferSeconds, getWarmDramaStart, lookupPrefetchedHlsResource,
+  prefetchNextEpisodeManifest, rememberDramaTransfer,
+} from '../../src/components/video/videoPlaybackTuning';
 import { DramaWheelGesture, dramaPreviewTargets, resolveDramaReleaseDy } from '../../src/components/video/shortDramaPlayerLogic';
 import { hasPlaybackHeadroom, hasWebPlaybackHeadroom, isFastOpeningSegment } from '../../src/components/video/playbackStandby';
 import {
@@ -503,6 +506,86 @@ describe('短剧连续预取', () => {
     }
   });
 
+  it.each([
+    { elapsed: 1400, age: 650, wait: 2040, reuse: true },
+    { elapsed: 1400, age: 650, wait: 2210, reuse: false },
+    { elapsed: 450, age: 650, wait: 1220, reuse: false },
+    { elapsed: 1400, age: 1200, wait: 1220, reuse: false },
+  ])('接管排队中的邻集首片时只使用近期同源小分片的耗时，$elapsed/$age/$wait', async ({ elapsed, age, wait, reuse }) => {
+    const pending = Promise.withResolvers<Response>();
+    const fetch = vi.fn(async (url: string) => url === segment(2) ? pending.promise : fakeResource(url));
+    vi.stubGlobal('fetch', fetch);
+    await prefetchNextEpisodeManifest(playlist(1), { warmSegments: false });
+    const owner = new AbortController();
+    const opening = prefetchNextEpisodeManifest(playlist(2), {
+      signal: owner.signal, segmentCount: 1, drama: { previousPlaylist: playlist(1) },
+    });
+    await tick();
+    rememberDramaTransfer(playlist(1), segment(1), 90_000, elapsed);
+    await vi.advanceTimersByTimeAsync(age);
+    warmEpisode(playlist(2));
+    owner.abort();
+    const result = lookupPrefetchedHlsResource(segment(2), 'arraybuffer');
+    await vi.advanceTimersByTimeAsync(wait);
+    pending.resolve(new Response(new Uint8Array(16), { headers: { 'content-length': '16' } }));
+    await opening;
+    expect((await result)?.bytes).toBe(reuse ? 16 : undefined);
+    expect(fetch.mock.calls.filter(([url]) => url === segment(2))).toHaveLength(1);
+  });
+
+  it('直取首片的计时只对同一清单短时有效，不会使开播判断成缓存命中', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => fakeResource(url)));
+    await prefetchNextEpisodeManifest(playlist(1), { warmSegments: false });
+    rememberDramaTransfer(playlist(1), segment(2), 1200, 400);
+    expect(getWarmDramaStart(playlist(1), true)).toBeUndefined();
+    rememberDramaTransfer(playlist(1), segment(1), 1200, 400);
+    expect(getWarmDramaStart(playlist(1))).toBeUndefined();
+    expect(lookupPrefetchedHlsResource(segment(1), 'arraybuffer')).toBeNull();
+    expect(getWarmDramaStart(playlist(1), true)).toEqual({ origin: 'https://fixture.example', elapsedMs: 400 });
+    rememberDramaTransfer(playlist(1), segment(1), 800_000, 900);
+    expect(getWarmDramaStart(playlist(1), true)).toEqual({ origin: undefined, elapsedMs: 900 });
+    await vi.advanceTimersByTimeAsync(1101);
+    expect(getWarmDramaStart(playlist(1), true)).toBeUndefined();
+  });
+
+  it.each(['正常', '离开', '切集', '省流', '网慢', '直播', '跨站', '长分片', '快清单'])(
+    '首集开播仅在两份慢清单匹配时错开请求低优先级的下一集首片，%s', async (mode) => {
+      const connection = { saveData: false, effectiveType: '4g', downlink: mode === '网慢' ? 2 : 8 };
+      vi.stubGlobal('navigator', { connection });
+      const session = new DramaEpisodeBuffer();
+      const fetch = vi.fn(async (url: string, _options: RequestInit) => {
+        if (!url.endsWith('.m3u8')) return fakeResource(url);
+        await new Promise(resolve => setTimeout(resolve, mode === '快清单' ? 200 : 400));
+        if (mode === '直播') return new Response(manifest.replace('PLAYLIST-TYPE:VOD', 'PLAYLIST-TYPE:EVENT').replace('#EXT-X-ENDLIST', ''));
+        if (mode === '跨站') return new Response(manifest.replace('s0.ts', 'https://second.example/s0.ts'));
+        if (mode === '长分片') return new Response(manifest.replace('EXTINF:2', 'EXTINF:12'));
+        return fakeResource(url);
+      });
+      vi.stubGlobal('fetch', fetch);
+      const selected = playlist(0);
+      const primary = prefetchNextEpisodeManifest(selected, { warmSegments: false });
+      session.update(urls, { ...starting, selected, fromBeginning: true });
+      await vi.advanceTimersByTimeAsync(500);
+      await primary;
+      const media = () => fetch.mock.calls.filter(([url]) => url.endsWith('.ts'));
+      expect(media()).toHaveLength(0);
+      if (mode === '离开') session.clear();
+      if (mode === '切集') session.update([playlist(6)], { ...starting, selected: playlist(5) });
+      if (mode === '省流') connection.saveData = true;
+      await vi.advanceTimersByTimeAsync(200);
+      if (mode === '正常') {
+        expect(media()).toEqual([
+          [segment(0).replace('s0.ts', 's1.ts'), expect.anything()],
+          [segment(1), expect.objectContaining({ priority: 'low' })],
+        ]);
+        expect(fetch.mock.calls.map(([url]) => url)).toContain(playlist(3));
+      } else {
+        expect(media()).toHaveLength(0);
+      }
+      session.clear();
+    },
+  );
+
   it.each([200, 1300])('慢清单只提前解析第三集，短时间连续接管可补首片 (%d ms)', async (elapsed) => {
     const initial = Promise.withResolvers<Response>();
     const fetch = vi.fn(async (url: string) => url === playlist(0) ? initial.promise : fakeResource(url));
@@ -645,6 +728,36 @@ describe('短剧连续预取', () => {
     expect(calls.includes(playlist(5))).toBe(ms === 400);
     expect(calls).not.toContain(playlist(6));
     expect(calls.filter(url => url.endsWith('.ts')).sort()).toEqual([1, 2, 3].map(segment));
+  });
+
+  it.each([240, 1300])('慢动态源的第四份清单只在实测小首片后短暂续接，首片仍只取两集（间隔 %d ms）', async interval => {
+    const first = Promise.withResolvers<Response>();
+    const fetch = vi.fn(async (url: string) => {
+      const episode = url.match(/episodes\/(\d+)\/playback/);
+      if (episode) return addressResponse(Number(episode[1]));
+      return url === playlist(1) ? first.promise : fakeResource(url);
+    });
+    vi.stubGlobal('fetch', fetch);
+    const ep = (n: number) => buildHuangguoPlaybackPlaceholder('104039', n);
+    const selected = await resolvePlaybackEpisode(ep(1));
+    const manifestOnly = prefetchNextEpisodeManifest(selected, { warmSegments: false });
+    await vi.advanceTimersByTimeAsync(400);
+    first.resolve(fakeResource(playlist(1)));
+    await manifestOnly;
+    rememberDramaTransfer(selected, segment(1), 100_000, 411);
+    const session = new DramaEpisodeBuffer();
+    session.update([2, 3, 4, 5].map(ep), { ...canPlay, selected: ep(1), fromBeginning: true });
+    await tick();
+    const calls = () => fetch.mock.calls.map(([url]) => url);
+    expect(calls()).toContain(playlist(5));
+    expect(calls().filter(url => url.endsWith('.ts')).sort()).toEqual([2, 3].map(segment));
+    await vi.advanceTimersByTimeAsync(interval);
+    session.update([3, 4, 5, 6].map(ep), { ...starting, selected: ep(2), fromBeginning: true });
+    await tick();
+    expect(calls().includes(playlist(6))).toBe(interval < 1100);
+    expect(calls()).not.toContain(segment(5));
+    expect(calls()).not.toContain(segment(6));
+    session.clear();
   });
 
   it.each([85, 250, 1250])('动态源短时间内重复接管时多备一份清单，首片仍不超过两集（间隔 %d ms）', async (interval) => {

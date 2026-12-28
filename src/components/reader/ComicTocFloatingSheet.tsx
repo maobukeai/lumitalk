@@ -43,6 +43,7 @@ export interface ComicTocFloatingSheetProps {
   glass: FrostedGlassTokens;
   bookTitle: string;
   bookCoverUrl?: string;
+  offline: boolean;
   chapters: readonly ComicPreviewChapter[];
   activeChapterIdx: number;
   chaptersLoading: boolean;
@@ -140,6 +141,7 @@ export function ComicTocFloatingSheet({
   glass,
   bookTitle,
   bookCoverUrl,
+  offline,
   chapters,
   activeChapterIdx,
   chaptersLoading,
@@ -177,6 +179,8 @@ export function ComicTocFloatingSheet({
   const pulseAnim = useRef(new Animated.Value(0)).current;
   const locateFlashAnim = useRef(new Animated.Value(0)).current;
   const progressBarAnim = useRef(new Animated.Value(0)).current;
+  const progressTrackWidthRef = useRef(180);
+  const [progressTrackWidth, setProgressTrackWidth] = useState(180);
 
   const progressPct = computeTocReadingProgressPct(activeChapterIdx, chapters.length);
 
@@ -468,9 +472,12 @@ export function ComicTocFloatingSheet({
   const webBtnProps = isWeb ? ({ dataSet: { dockTab: '1' } } as object) : {};
 
   // 计算浮岛高度：手机端留出顶部 ~26% 漫画透景，桌面端紧凑悬停于底栏上方
-  const sheetHeight = isWide
-    ? Math.min(480, Math.max(320, viewportHeight - desktopBottomOffset - topSafePad - 44))
-    : Math.min(560, Math.max(340, Math.round(viewportHeight * 0.68)));
+  const bottom = isWide ? desktopBottomOffset : bottomSafePad + 12;
+  const available = Math.max(0, viewportHeight - topSafePad - bottom - 10);
+  const contentHeight = chaptersLoading || hasMoreChapters ? available : 212 + chapters.length * 54;
+  const sheetHeight = Math.min(available, contentHeight, isWide
+    ? 480
+    : Math.min(560, Math.max(340, Math.round(viewportHeight * 0.68))));
 
   const sheetTranslateY = sheetAnim.interpolate({
     inputRange: [0, 1],
@@ -524,8 +531,6 @@ export function ComicTocFloatingSheet({
     inputRange: [0, 1],
     outputRange: [1, 1.045],
   });
-  const progressTrackWidthRef = useRef(180);
-  const [progressTrackWidth, setProgressTrackWidth] = useState(180);
   const progressBarTranslateX = progressBarAnim.interpolate({
     inputRange: [0, 1],
     outputRange: [-progressTrackWidth / 2, 0],
@@ -572,7 +577,7 @@ export function ComicTocFloatingSheet({
           {
             height: sheetHeight,
             borderColor: islandRim,
-            bottom: isWide ? desktopBottomOffset : bottomSafePad + 12,
+            bottom,
             ...(isWide ? { left: desktopLeftOffset } : null),
             opacity: sheetAnim,
             transform: [{ translateY: sheetTranslateY }, { scale: sheetScale }],
@@ -585,6 +590,7 @@ export function ComicTocFloatingSheet({
           borderRadius={28}
           webStyleHandled
           {...dockBackdropProps}
+          tintColor={glass.islandBase ?? dockBackdropProps.tintColor}
         />
 
         {isWeb ? (
@@ -680,7 +686,7 @@ export function ComicTocFloatingSheet({
                   />
                 </View>
                 <Text style={[styles.progressSubText, { color: glass.muted }, webNowrap]}>
-                  流式在线
+                  {offline ? '离线阅读' : '在线阅读'}
                 </Text>
               </View>
             </View>

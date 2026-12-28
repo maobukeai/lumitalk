@@ -535,6 +535,8 @@ export class Paginator extends HTMLElement {
     #scrollBounds
     #touchState
     #touchScrolled
+    #interruptTouch = () => this.#onTouchCancel()
+    #checkVisibility = () => { if (document.hidden) this.#onTouchCancel() }
     #lastVisibleRange
     constructor() {
         super()
@@ -688,6 +690,9 @@ export class Paginator extends HTMLElement {
         this.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
         this.addEventListener('touchend', this.#onTouchEnd.bind(this))
         this.addEventListener('touchcancel', this.#onTouchCancel.bind(this))
+        window.addEventListener('blur', this.#interruptTouch)
+        window.addEventListener('pagehide', this.#interruptTouch)
+        document.addEventListener('visibilitychange', this.#checkVisibility)
         this.addEventListener('load', ({ detail: { doc } }) => {
             doc.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
             doc.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
@@ -2123,8 +2128,8 @@ export class Paginator extends HTMLElement {
         }
     }
     #onTouchStart(e) {
-        if (this.#locked || this.#dragSession) {
-            this.#touchState = null
+        if (e.touches.length !== 1 || this.#locked || this.#dragSession) {
+            this.#onTouchCancel()
             return
         }
         const touch = e.changedTouches[0]
@@ -2141,11 +2146,9 @@ export class Paginator extends HTMLElement {
     }
     #onTouchMove(e) {
         const state = this.#touchState
-        if (!state || this.#locked || state.pinched) return
-        state.pinched = globalThis.visualViewport.scale > 1
-        if (this.scrolled || state.pinched) return
-        if (e.touches.length > 1) {
-            if (this.#touchScrolled) e.preventDefault()
+        if (!state || this.#locked || this.scrolled) return
+        if (e.touches.length !== 1 || globalThis.visualViewport?.scale > 1) {
+            this.#onTouchCancel()
             return
         }
         const touch = e.changedTouches[0]
@@ -2154,7 +2157,7 @@ export class Paginator extends HTMLElement {
         const totalDy = state.startY - y
         if (!state.intent) {
             if (Math.hypot(totalDx, totalDy) < 8) return
-            state.intent = Math.abs(totalDx) >= Math.abs(totalDy) * 0.85 ? 'h' : 'v'
+            state.intent = Math.abs(totalDx) > Math.abs(totalDy) * 1.15 ? 'h' : 'v'
         }
         if (state.intent !== 'h') return
         if (this.#autoSweep) {
@@ -2192,15 +2195,26 @@ export class Paginator extends HTMLElement {
         this.scrollBy(dx, dy)
     }
     #onTouchCancel() {
+        const restore = this.#touchScrolled && !this.scrolled && !this.#locked
         this.#touchScrolled = false
         this.#touchState = null
         if (this.#dragSession) {
             const drag = this.#dragSession
             this.#dragSession = null
             drag.abort()
+        } else if (restore && this.#activeSlot && this.#scrollBounds) {
+            // 平移翻页直接移动滚动容器。被打断时还原页首并撤下邻章预览。
+            this.#activeContainer[this.scrollProp] = this.#scrollBounds[0]
+            this.#clearPeek()
         }
     }
-    #onTouchEnd() {
+    #onTouchEnd(e) {
+        const touch = this.#touchState
+        if (e.touches.length || (this.#touchScrolled && touch && Math.abs(touch.startX - touch.x) < 22)) {
+            this.#onTouchCancel()
+            return
+        }
+        if (touch && e.timeStamp - touch.t > 120) touch.vx = touch.vy = 0
         const wasScrolled = this.#touchScrolled
         this.#touchScrolled = false
         const state = this.#touchState
@@ -2763,6 +2777,10 @@ export class Paginator extends HTMLElement {
         this.#view?.document?.defaultView?.focus()
     }
     destroy() {
+        window.removeEventListener('blur', this.#interruptTouch)
+        window.removeEventListener('pagehide', this.#interruptTouch)
+        document.removeEventListener('visibilitychange', this.#checkVisibility)
+        this.#onTouchCancel()
         if (this.#preloadTimer) {
             clearTimeout(this.#preloadTimer)
             this.#preloadTimer = null

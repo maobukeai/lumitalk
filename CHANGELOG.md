@@ -1,5 +1,20 @@
 # 晴语版本记录
 
+## 5.22.0
+
+2026-12-28 发布。Android 包名为 `com.lumitalk.app`，版本码为 `52200`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。
+
+### 影视播放与进度预览全面打磨（双端同步）
+
+- **选集面板与叠加控制重构**：大幅升级 `VideoEpisodePanel.tsx`、`VideoPlayerOverlay.tsx`、`VideoGestureSurface.tsx`，新增 `useVideoOverlayControls.ts` 与 `mobileControlState.test.ts`；优化 `VideoSeekPreview.tsx`、`seekPreview.ts`、`VideoSpeedMicroBadge.tsx` 与双端 `VideoPlayer`。
+- **短剧连滑与预热调优**：完善 `ShortDramaPlayerSheet.tsx`、`VideoDetailSheet.tsx`、`dramaOpening.ts`、`nativeDramaQueue.ts`、`videoPlaybackTuning.ts` 与 `videoPlaybackWarmup.ts`。
+
+### 漫画阅读、电子书状态栏与下载中心升级
+
+- **漫画滑动与阅读器手势**：新增 `NativeComicPageSlider.tsx`、`comicPageGesture.ts`、`useComicPageSwipe.ts`、`useReadingProgress.ts` 与 `readerStatusBarController.ts`；升级 `ComicReader`（双端）、`OnlineComicReader.tsx`、`ComicDetailHeroSheetContent.tsx`、`comicBuffer.ts`、`comicOpeningImage.ts`、`ReaderAaIsland.tsx`、`ReaderSettingsBentoSheet.tsx` 与 `WeReadFoliateReader`。
+- **下载中心与缓存模式动效**：重做 `app/downloads.tsx`，新增 `CacheModeMotion.tsx`、`DownloadsMotion.tsx`、`downloadsScreenLogic.ts`、`episodeDownloadModeLogic.ts` 及对应单测。
+- **书城与通用体验**：新增 `useGestureInterruption.ts`，升级 `store.tsx`、`storeSourcePrefs.ts`、`SourceMarketSheet.tsx`、`FollowedComicsSheet.tsx`、`FollowedMediaSheet.tsx`、`ScreenShell.tsx`、`AppLaunch.tsx` 与 `useAppTheme.ts`。
+
 ## 5.21.0
 
 2026-12-28 发布。Android 包名为 `com.lumitalk.app`，版本码为 `52100`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。

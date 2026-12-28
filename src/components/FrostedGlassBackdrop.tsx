@@ -23,8 +23,6 @@ export function useFrostedBlurTarget(): FrostedBlurTargetRef | null {
 
 export interface FrostedBlurTargetProps {
   targetRef: FrostedBlurTargetRef;
-  /** Android 90° 旋转伪横屏下设为 true，跳过 BlurTargetView 避免离屏采样被竖屏宽度截断 */
-  disabled?: boolean;
   style?: StyleProp<ViewStyle>;
   children: React.ReactNode;
 }
@@ -32,15 +30,15 @@ export interface FrostedBlurTargetProps {
 /**
  * 在 Android 上使用 expo-blur 的 BlurTargetView 包裹底层画面（视频/漫画/小说/页面），
  * 使同级浮层内的 FrostedGlassBackdrop 能触发硬件级实时高斯模糊（Dimezis BlurView / RenderEffect）。
- * iOS、Web 或 Android 90° 旋转伪横屏下退化为普通容器以保持零额外开销且避免截断断层。
+ * Android 旋转时只在 Context.Provider 中传 null 暂停采样。切换容器类型会卸载整棵
+ * 子树，导致播放器重建、跳回开头，并且丢失暂停状态。
  */
 export function FrostedBlurTarget({
   targetRef,
-  disabled = false,
   style,
   children,
 }: FrostedBlurTargetProps): React.JSX.Element {
-  if (Platform.OS === 'android' && !disabled) {
+  if (Platform.OS === 'android') {
     return (
       <BlurTargetView ref={targetRef} style={style}>
         {children}

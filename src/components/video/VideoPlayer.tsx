@@ -3,11 +3,12 @@ import { createVideoPlayer, isPictureInPictureSupported, VideoView, type BufferO
 import { hasPlaybackHeadroom, PlaybackStandby } from './playbackStandby';
 import { AndroidDramaStage, PlaybackSurface } from './AndroidDramaStage';
 import {
-  createMutedStandby, createPlaybackPlayer, dramaSessionArtwork, monitorDramaOpening, nativeDramaQueue, takeNativeDrama,
+  createMutedStandby, createPlaybackPlayer, dramaSessionArtwork, monitorDramaOpening, nativeDramaQueue,
+  releasePlaybackPlayer, takeNativeDrama,
 } from './dramaOpening';
 import { canReuseDramaPlayer, type DramaTarget } from './nativeDramaQueue';
 import { canPrepareNativeFile, resolvePlaybackEpisode } from './videoPlaybackWarmup';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { classifyVideoDimensions, HD_QUALITY_ERROR } from '../../infrastructure/video/videoResolution';
 import { colors, radius, resolveTouchHitSlop, spacing, typography } from '../../theme/tokens';
@@ -72,6 +73,7 @@ export function VideoPlayer(props: VideoPlayerProps) {
     <PlaybackAttempt
       key={`${playbackKey}:${currentRetry?.count ?? 0}`}
       {...props}
+      retried={Boolean(currentRetry)}
       initialPositionSec={currentRetry?.positionSec ?? props.initialPositionSec}
       onRetry={(positionSec) => setRetry({
         playbackKey,
@@ -119,7 +121,8 @@ function PlaybackAttempt({
   onSwitchLine,
   hasAlternateLines = false,
   onRetry,
-}: VideoPlayerProps & { onRetry: (positionSec?: number) => void }) {
+  retried,
+}: VideoPlayerProps & { onRetry: (positionSec?: number) => void; retried: boolean }) {
   const contentType = resolveContentType(mediaUrl, type);
   const initialRate = normalizeRate(playbackRate);
   const viewRef = useRef<VideoView>(null);
@@ -206,7 +209,7 @@ function PlaybackAttempt({
   const player = useReleasingSharedObjectWithLifecycle({
     factory: makePlayer,
     release: (previous) => {
-      if (!reusable) return previous.release();
+      if (!reusable) return releasePlaybackPlayer(previous);
       nativeDramaQueue.retire(owner, previous, pipActive ? undefined : (retired) => {
         retired.pause();
         retired.muted = true;
@@ -215,6 +218,13 @@ function PlaybackAttempt({
       });
     },
   }, [mediaUrl, contentType]);
+
+  // 连滑时原生首帧通知可能比视图卸载更晚到，不能再读取已交还或释放的播放器。
+  const mountedPlayer = useRef<typeof player | null>(null);
+  useLayoutEffect(() => {
+    mountedPlayer.current = player;
+    return () => { mountedPlayer.current = null; };
+  }, [player]);
 
   useEffect(() => {
     const normal = restoreBuffer.current;
@@ -273,12 +283,19 @@ function PlaybackAttempt({
   }, [hasBeenReady, status]);
   const [bindingFailed, setBindingFailed] = useState(false);
   const playbackError = bindingFailed || status === 'error';
+  // Android 快速切集时，旧纹理可能在解码器初始化期间被撤下。
+  // 仅为选中后首帧前失败的本地文件重新挂载一次。沿用已下载文件，不重新取地址。
+  const recoverLocal = androidDrama && integratedControls && foreground && playFromStart && playbackError &&
+    !retried && !hadFirstFrame && mediaUrl.startsWith('file:///');
+  const blockedByHd = hdGate === 'belowHd' || hdGate === 'unknown';
+  const failed = !recoverLocal && (playbackError || blockedByHd);
   const retryRef = useRef(onRetry);
   retryRef.current = onRetry;
   useEffect(() => {
     if (!androidDrama || !foreground || hadFirstFrame || !playFromStart) return;
+    if (recoverLocal) return retryRef.current();
     return monitorDramaOpening(player, playbackError, () => retryRef.current());
-  }, [androidDrama, foreground, hadFirstFrame, playFromStart, player, playbackError]);
+  }, [androidDrama, foreground, hadFirstFrame, playFromStart, player, playbackError, recoverLocal]);
   // 候播位已解好前几秒时，切到前台即可继续准备后一集。
   // 有续播/跳片头时先定位，避免把片头的缓冲误当成当前进度的余量。
   const canChain = shortDrama && playFromStart && !isLive && hdGate === 'verified' && status === 'readyToPlay';
@@ -451,6 +468,7 @@ function PlaybackAttempt({
     onDisplayControlsChange?.({
       mediaUrl,
       ready,
+      failed,
       buffering: hadFirstFrame && buffering,
       canPrefetch,
       canResolve: shortDrama && foreground && hadFirstFrame && !buffering && !playbackError,
@@ -470,7 +488,7 @@ function PlaybackAttempt({
       viaProxy: false,
     });
   }, [
-    shortDrama, foreground, hadFirstFrame, buffering, playbackError,
+    shortDrama, foreground, hadFirstFrame, buffering, playbackError, failed,
     mediaUrl, contentType, ready, canPrefetch, resolution, integratedControls, enterFullscreen, onDisplayControlsChange,
     supportsPip, pipActive, togglePictureInPicture,
     isPlaying, muted, volume, togglePlayback, seekTo, setVolume, toggleMute, outroCountdownActive,
@@ -792,6 +810,7 @@ function PlaybackAttempt({
       importantForAccessibility={checkingHd ? 'no-hide-descendants' : 'auto'}
       surfaceType={(integratedControls || enforceHd) && Platform.OS === 'android' ? 'textureView' : undefined}
       onFirstFrameRender={() => {
+        if (mountedPlayer.current !== player) return;
         hadVideoFrameRef.current = true;
         setHadFirstFrame(true);
         verifyHdTrack(player.videoTrack, player.availableVideoTracks);
@@ -801,9 +820,9 @@ function PlaybackAttempt({
   ), [owner, frameReady, showAmbientPoster, posterUrl, player, integratedControls, checkingHd, supportsPip,
     autoPipOnBackground, isLive, aspectMode, title, enforceHd, verifyHdTrack]);
 
-  const blockedByHd = hdGate === 'belowHd' || hdGate === 'unknown';
   const frameStyle = integratedControls ? styles.integratedFrame : styles.frame;
-  if (playbackError || blockedByHd) {
+  if (recoverLocal) return null;
+  if (failed) {
     const errorText = hdGate === 'belowHd'
       ? HD_QUALITY_ERROR
       : hdGate === 'unknown'
@@ -885,7 +904,7 @@ function PlaybackAttempt({
 
       {!deferFeedback && <VideoLoadingOverlay
         {...resolveVideoLoadingPresentation({
-          isError: playbackError || blockedByHd,
+          isError: failed,
           isLoading: !hasBeenReady && (status === 'idle' || status === 'loading'),
           hasFirstFrame: hadFirstFrame || (hasBeenReady && status === 'readyToPlay'),
           autoPlay,

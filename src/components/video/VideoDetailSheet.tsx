@@ -844,12 +844,24 @@ function ViewingSession({
   ).join(' · ');
   const topbarSub = [sourceName, activeLine?.label].filter(Boolean).join(' · ');
 
+  const episodeDownloadConfig =
+    activeLine && !isLive
+      ? {
+          video,
+          line: activeLine,
+          sourceId,
+          sourceName,
+          offlineOnly: Boolean(offlineParts),
+        }
+      : undefined;
+
   const episodeProps = {
     video,
     sourceName,
     activeLine,
     activeEpisodeIndex,
     watchedSet,
+    downloadConfig: episodeDownloadConfig,
     onSelectEpisode: selectEpisodeByIndex,
     onSelectLine: handleSelectLine,
   };
@@ -1186,6 +1198,7 @@ function ViewingSession({
         >
           <View
             testID={testID}
+            collapsable={false}
             style={[
               styles.workspace,
               effectiveFullScreen ? styles.fullscreenWorkspace : getVideoCanvasAmbientStyle(glass),
@@ -1282,9 +1295,11 @@ function ViewingSession({
                 </View>
               ) : null}
 
-              {/* 2. INVARIANT Unified Body — VideoPlayer 祖先链在竖屏/横屏/全屏/宽屏下 100% 稳定，绝不卸载重载 */}
+              {/* 裁剪和旋转会改变 Fabric 折叠布局的方式。保留视频画布及外层裁剪节点，
+                  避免 Android 切换全屏时将 TextureView 移到另一父节点，丢失暂停帧。 */}
               <View
                 key="video-unified-body"
+                collapsable={false}
                 style={
                   effectiveFullScreen
                     ? styles.unifiedBodyFullscreen
@@ -1295,6 +1310,7 @@ function ViewingSession({
               >
                 <View
                   key="video-primary-column"
+                  collapsable={false}
                   style={
                     effectiveFullScreen
                       ? styles.primaryColFullscreen
@@ -1306,6 +1322,7 @@ function ViewingSession({
                   {/* INVARIANT Video Stage Shell */}
                   <View
                     key="video-stage-shell"
+                    collapsable={false}
                     testID={isWide && !effectiveFullScreen ? 'video-theater-card' : undefined}
                     style={
                       effectiveFullScreen
@@ -1341,13 +1358,12 @@ function ViewingSession({
                             : [styles.mobileStage, { height: narrowHeight }],
                       ]}
                     >
-                      <View style={[styles.canvas, expandedCanvas]}>
+                      <View collapsable={false} style={[styles.canvas, expandedCanvas]}>
                         {activeEpisode && activeLine ? (
                           effectiveMediaUrl ? (
                           <>
                             <FrostedBlurTarget
                               targetRef={stageBlurTargetRef}
-                              disabled={Platform.OS === 'android' && rotateCanvas}
                               style={StyleSheet.absoluteFill}
                             >
                               <VideoPlayer
@@ -1636,7 +1652,7 @@ function ViewingSession({
                             </View>
                           </View>
 
-                          {downloadBar}
+                          {!hasEpisodes || wideTheater ? downloadBar : null}
                           {suggestions ? (
                             <View style={styles.belowTheater}>{suggestions}</View>
                           ) : null}
@@ -1652,40 +1668,46 @@ function ViewingSession({
                               getVideoFrostedCardStyle(glass, 'popover'),
                             ]}
                           >
-                            <View style={styles.mobileHeroTop}>
-                              <View style={styles.mobileHeroTitleCol}>
-                                <View style={styles.mobileHeroTitleRow}>
+                            <View style={styles.mobileHeroTitleRow}>
+                              <Text
+                                accessibilityRole="header"
+                                numberOfLines={2}
+                                style={[styles.mobileHeroTitle, { color: glass.ink }]}
+                              >
+                                {video.title}
+                              </Text>
+                              {video.rating === 'adult' ? (
+                                <Text style={styles.adultTag}>18+</Text>
+                              ) : null}
+                              {remarksLabel ? (
+                                <View
+                                  style={[
+                                    styles.statusPill,
+                                    styles.mobileStatusPill,
+                                    { backgroundColor: glass.accentSoft },
+                                  ]}
+                                >
                                   <Text
-                                    accessibilityRole="header"
-                                    numberOfLines={2}
-                                    style={[styles.mobileHeroTitle, { color: glass.ink }]}
+                                    numberOfLines={1}
+                                    style={[
+                                      styles.statusPillText,
+                                      { color: glass.accentBright },
+                                    ]}
                                   >
-                                    {video.title}
+                                    {remarksLabel}
                                   </Text>
-                                  {video.rating === 'adult' ? (
-                                    <Text style={styles.adultTag}>18+</Text>
-                                  ) : null}
-                                  {remarksLabel ? (
-                                    <View
-                                      style={[
-                                        styles.statusPill,
-                                        { backgroundColor: glass.accentSoft },
-                                      ]}
-                                    >
-                                      <Text
-                                        numberOfLines={1}
-                                        style={[
-                                          styles.statusPillText,
-                                          { color: glass.accentBright },
-                                        ]}
-                                      >
-                                        {remarksLabel}
-                                      </Text>
-                                    </View>
-                                  ) : null}
                                 </View>
-                              </View>
-
+                              ) : null}
+                            </View>
+                            <View style={styles.mobileHeroMeta}>
+                              {factsText ? (
+                                <Text
+                                  numberOfLines={1}
+                                  style={[styles.mobileHeroFacts, { color: glass.muted }]}
+                                >
+                                  {factsText}
+                                </Text>
+                              ) : null}
                               <View style={styles.heroTopActions}>
                                 <Pressable
                                   testID="video-action-favorite"
@@ -1768,15 +1790,6 @@ function ViewingSession({
                               </View>
                             </View>
 
-                            {factsText ? (
-                              <Text
-                                numberOfLines={1}
-                                style={[styles.mobileHeroFacts, { color: glass.muted }]}
-                              >
-                                {factsText}
-                              </Text>
-                            ) : null}
-
                             {hasMeaningfulVideoText(video.description) ? (
                               <Text
                                 numberOfLines={2}
@@ -1787,13 +1800,14 @@ function ViewingSession({
                             ) : null}
                           </View>
 
-                          {downloadBar}
-                          {/* Card 2: Single-Row Horizontally Swipeable Quick Episode Strip + 全部 N 集 > */}
+                          {!hasEpisodes ? downloadBar : null}
+                          {/* Card 2: 外置多行快速选集 + 同卡双态离线缓存（方案 A） */}
                           <VideoMobileEpisodeStrip
                             video={video}
                             activeLine={activeLine}
                             activeEpisodeIndex={activeEpisodeIndex}
                             watchedSet={watchedSet}
+                            downloadConfig={episodeDownloadConfig}
                             onSelectEpisode={selectEpisodeByIndex}
                             onSelectLine={handleSelectLine}
                             onOpenAllEpisodes={() => setPane('episodes')}
@@ -2116,17 +2130,17 @@ const styles = StyleSheet.create({
     maxWidth: '100%',
     minWidth: 0,
   },
-  mobileHeroTop: {
+  mobileHeroMeta: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 10,
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 6,
     zIndex: 1,
   },
-  mobileHeroTitleCol: { flex: 1, minWidth: 0, gap: 4 },
-  mobileHeroTitleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
-  mobileHeroTitle: { fontSize: 16, fontWeight: '800', lineHeight: 22 },
-  mobileHeroFacts: { fontSize: 11.5 },
+  mobileHeroTitleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, zIndex: 1 },
+  mobileHeroTitle: { flex: 1, minWidth: 0, fontSize: 16, fontWeight: '800', lineHeight: 22 },
+  mobileStatusPill: { maxWidth: '38%' },
+  mobileHeroFacts: { flex: 1, minWidth: 0, fontSize: 12, lineHeight: 17 },
   mobileSynopsis: { fontSize: 12, lineHeight: 18.5, zIndex: 1 },
   heroTopActions: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
   heroFavPillMobile: {

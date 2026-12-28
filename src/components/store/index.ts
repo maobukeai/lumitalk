@@ -71,3 +71,8 @@ export {
   StoreChannelOnboardingCard,
   type StoreChannelOnboardingCardProps,
 } from './StoreChannelOnboardingCard';
+
+export {
+  HorizontalChipRail,
+  type HorizontalChipRailProps,
+} from './HorizontalChipRail';

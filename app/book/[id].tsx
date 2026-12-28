@@ -114,6 +114,14 @@ import {
 } from '../../src/components/reader/frostedGlass';
 import { isComicBook } from '../../src/components/reader/comicManifest';
 import {
+  loadReaderVisualPrefs,
+  resolveReaderImmersiveStatusBar,
+} from '../../src/components/reader/readerVisualPrefs';
+import {
+  resetReaderStatusBarState,
+  setReaderStatusBarState,
+} from '../../src/components/reader/readerStatusBarController';
+import {
   BOOK_RATES,
   createBookReaderTtsController,
   type BookReaderTtsController,
@@ -630,7 +638,7 @@ export default function BookDetailScreen(): React.JSX.Element {
   const reduceMotion = useReduceMotion();
   const showSideBySideContrast = width >= 640;
 
-  const { width: rawWindowWidth } = useWindowDimensions();
+  const { width: rawWindowWidth, height: rawWindowHeight } = useWindowDimensions();
 
   // ---- Store State ----
   const initialized = useAppStore((s) => s.initialized);
@@ -3185,6 +3193,78 @@ export default function BookDetailScreen(): React.JSX.Element {
 
   const readerBlurTargetRef = useRef<React.ComponentRef<typeof View> | null>(null);
 
+  // 沉浸式阅读状态栏控制：默认隐藏系统/模拟状态栏，轻点屏幕唤出菜单或弹出任意对话框时同步恢复
+  const [readerHideStatusBarPref, setReaderHideStatusBarPref] = useState<boolean>(
+    () => loadReaderVisualPrefs().hideStatusBar
+  );
+  const [readerChromeVisible, setReaderChromeVisible] = useState<boolean>(false);
+  const handleReaderStatusBarChange = useCallback(
+    (next: { hideStatusBar: boolean; chromeVisible: boolean }) => {
+      setReaderHideStatusBarPref(next.hideStatusBar);
+      setReaderChromeVisible(next.chromeVisible);
+    },
+    []
+  );
+
+  // 原生端隐藏状态栏时部分机型 safeInsets.top 会波动，按屏幕方向锁定最大稳定顶距防止正文重排跳动
+  const stableSafeTopRef = useRef<{ orientKey: string; top: number }>({
+    orientKey: '',
+    top: 0,
+  });
+  const orientKey = `${Math.round(rawWindowWidth)}x${Math.round(rawWindowHeight)}`;
+  if (stableSafeTopRef.current.orientKey !== orientKey) {
+    stableSafeTopRef.current = { orientKey, top: safeInsets.top };
+  } else if (safeInsets.top > stableSafeTopRef.current.top) {
+    stableSafeTopRef.current.top = safeInsets.top;
+  }
+  const stableSafeTop =
+    Platform.OS === 'web' ? safeInsets.top : stableSafeTopRef.current.top;
+
+  const isBookComic = Boolean(book && isComicBook(book));
+  const useUnifiedFoliateEarly = Platform.OS === 'web' || isDomWebViewAvailable();
+  const useFramedWebMobileEarly =
+    Platform.OS === 'web' && rawWindowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
+  const hostModalOpen = Boolean(
+    readOptions ||
+      connectForReading ||
+      searchOpen ||
+      askAiVisible ||
+      unlockSectionId ||
+      confirmRefineId ||
+      editingNote
+  );
+  const readerStatusBarPolicy = resolveReaderImmersiveStatusBar({
+    onBookRoute: Boolean(book && activeCard && activeChapter && useUnifiedFoliateEarly),
+    isComic: isBookComic,
+    hideStatusBarPref: readerHideStatusBarPref,
+    chromeVisible: readerChromeVisible || hostModalOpen,
+    systemSafeTop: stableSafeTop,
+    isFramedWebMobile: useFramedWebMobileEarly,
+    isNativeDevice: Platform.OS !== 'web',
+  });
+
+  useEffect(() => {
+    if (!book || !activeCard || !activeChapter || isBookComic || !useUnifiedFoliateEarly) {
+      resetReaderStatusBarState();
+      return;
+    }
+    setReaderStatusBarState({
+      active: true,
+      hidden: readerStatusBarPolicy.hidden,
+      hidePref: readerHideStatusBarPref,
+    });
+  }, [
+    book,
+    activeCard,
+    activeChapter,
+    isBookComic,
+    useUnifiedFoliateEarly,
+    readerStatusBarPolicy.hidden,
+    readerHideStatusBarPref,
+  ]);
+
+  useEffect(() => () => resetReaderStatusBarState(), []);
+
   useEffect(() => {
     if (Platform.OS !== 'android' || !tocOpen) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -3706,11 +3786,11 @@ export default function BookDetailScreen(): React.JSX.Element {
       );
     });
 
-  const edgeToEdgeWebFoliate = Platform.OS === 'web' && useUnifiedFoliateReader;
+  const edgeToEdgeFoliate = useUnifiedFoliateReader && !isComicBook(book);
 
   return (
     <SafeAreaView
-      edges={edgeToEdgeWebFoliate ? ['left', 'right'] : ['top', 'left', 'right', 'bottom']}
+      edges={edgeToEdgeFoliate ? ['left', 'right'] : ['top', 'left', 'right', 'bottom']}
       style={[styles.root, { backgroundColor: palette.canvasBg }]}
     >
       {Platform.OS !== 'web' ? <DawnReaderAmbientBg theme={paperTheme} /> : null}
@@ -3784,8 +3864,10 @@ export default function BookDetailScreen(): React.JSX.Element {
             readerLineHeight={readerLineHeight}
             readerFontFamily={readerFontFamily}
             readerNightMode={readerNightMode}
-            safeAreaTop={edgeToEdgeWebFoliate ? safeInsets.top : 0}
-            safeAreaBottom={edgeToEdgeWebFoliate ? safeInsets.bottom : 0}
+            safeAreaTop={edgeToEdgeFoliate ? readerStatusBarPolicy.contentTopInset : 0}
+            chromeSafeAreaTop={edgeToEdgeFoliate ? readerStatusBarPolicy.chromeTopInset : 0}
+            safeAreaBottom={edgeToEdgeFoliate ? safeInsets.bottom : 0}
+            onStatusBarPreferenceChange={handleReaderStatusBarChange}
             bookmarkedCardIds={bookmarkedCardIdSet}
             completedCardIds={completedCardIdSet}
             bookReadingNotes={bookReadingNotes}

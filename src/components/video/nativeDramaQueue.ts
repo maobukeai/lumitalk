@@ -57,6 +57,7 @@ export class NativeDramaQueue<T extends PreviewPlayer> {
     private readonly resolve: (url: string, signal: AbortSignal) => Promise<string>,
     private readonly create: (target: DramaTarget, uri: string, second: boolean, reusable?: T) => T,
     private readonly playlists?: AndroidDramaPlaylists,
+    private readonly releasePlayer: (player: T) => void = player => player.release(),
   ) {}
 
   /** 登记当前画面，播放器本身仍由前台组件持有。 */
@@ -184,14 +185,14 @@ export class NativeDramaQueue<T extends PreviewPlayer> {
         this.resumePreparation?.();
         this.notifyViews();
       }
-      player.release();
+      this.releasePlayer(player);
       return;
     }
     const slot: NonNullable<typeof this.spare> = { player };
     this.spare = slot;
     void Promise.resolve().then(() => reset(player)).then(() => {
       if (this.spare !== slot) {
-        player.release();
+        this.releasePlayer(player);
         return;
       }
       slot.expiry = setTimeout(() => this.takeSpare(false), 550);
@@ -202,7 +203,7 @@ export class NativeDramaQueue<T extends PreviewPlayer> {
         this.resumePreparation?.();
         this.notifyViews();
       }
-      player.release();
+      this.releasePlayer(player);
     });
   }
 
@@ -230,7 +231,7 @@ export class NativeDramaQueue<T extends PreviewPlayer> {
     if (slot?.expiry === undefined) return;
     clearTimeout(slot.expiry);
     if (reuse) return slot.player;
-    slot.player.release();
+    this.releasePlayer(slot.player);
   }
 
   update(owner: object, targets: readonly DramaTarget[], state: 'ready' | 'arriving' | 'hold' | 'stop') {
@@ -377,7 +378,7 @@ export class NativeDramaQueue<T extends PreviewPlayer> {
     clearTimeout(job.overlapTimer);
     job.listener?.remove();
     job.controller.abort();
-    job.player?.release();
+    if (job.player) this.releasePlayer(job.player);
   }
 
   reduce() {

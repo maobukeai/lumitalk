@@ -9,6 +9,11 @@ export interface StoreSourceSelectionPrefs {
   sourceIdByChannel: Record<StoreSourceChannel, string | null>;
   videoSourceIdByMode: Partial<Record<StoreVideoMode, string>>;
   bookBrowseAllSources: boolean;
+  marketSwitchSection: string;
+  marketDiscoverFilterByChannel: Partial<Record<StoreSourceChannel, string>>;
+  marketDiscoverResolutionByChannel: Partial<Record<StoreSourceChannel, string>>;
+  videoCategoryBySourceId: Record<string, string | null>;
+  bookCategoryByKey: Record<string, string>;
 }
 
 export interface StoreSourceSelectionPatch {
@@ -16,6 +21,11 @@ export interface StoreSourceSelectionPatch {
   sourceIdByChannel?: Partial<Record<StoreSourceChannel, string | null>>;
   videoSourceIdByMode?: Partial<Record<StoreVideoMode, string | null>>;
   bookBrowseAllSources?: boolean;
+  marketSwitchSection?: string | null;
+  marketDiscoverFilterByChannel?: Partial<Record<StoreSourceChannel, string | null>>;
+  marketDiscoverResolutionByChannel?: Partial<Record<StoreSourceChannel, string | null>>;
+  videoCategoryBySourceId?: Record<string, string | null>;
+  bookCategoryByKey?: Record<string, string | null>;
 }
 
 const STORAGE_KEY = 'lumitalk.store.sourceSelection.v1';
@@ -35,6 +45,11 @@ function createDefaultPrefs(): StoreSourceSelectionPrefs {
     },
     videoSourceIdByMode: {},
     bookBrowseAllSources: true,
+    marketSwitchSection: 'all',
+    marketDiscoverFilterByChannel: {},
+    marketDiscoverResolutionByChannel: {},
+    videoCategoryBySourceId: {},
+    bookCategoryByKey: {},
   };
 }
 
@@ -60,6 +75,34 @@ function normalizeSourceId(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function parseChannelStringMap(raw: unknown): Partial<Record<StoreSourceChannel, string>> {
+  const result: Partial<Record<StoreSourceChannel, string>> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
+  const obj = raw as Record<string, unknown>;
+  for (const ch of VALID_CHANNELS) {
+    const val = normalizeSourceId(obj[ch]);
+    if (val) result[ch] = val;
+  }
+  return result;
+}
+
+function parseCategoryMap<T extends string | null>(raw: unknown, allowNull: boolean): Record<string, T> {
+  const result: Record<string, T> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
+  const obj = raw as Record<string, unknown>;
+  for (const [rawKey, rawVal] of Object.entries(obj)) {
+    const cleanKey = normalizeSourceId(rawKey);
+    if (!cleanKey) continue;
+    if (rawVal === null && allowNull) {
+      result[cleanKey] = null as T;
+    } else {
+      const cleanVal = normalizeSourceId(rawVal);
+      if (cleanVal) result[cleanKey] = cleanVal as T;
+    }
+  }
+  return result;
 }
 
 function parsePrefs(raw: string | null): StoreSourceSelectionPrefs {
@@ -111,6 +154,11 @@ function parsePrefs(raw: string | null): StoreSourceSelectionPrefs {
         typeof obj.bookBrowseAllSources === 'boolean'
           ? obj.bookBrowseAllSources
           : true,
+      marketSwitchSection: normalizeSourceId(obj.marketSwitchSection) ?? 'all',
+      marketDiscoverFilterByChannel: parseChannelStringMap(obj.marketDiscoverFilterByChannel),
+      marketDiscoverResolutionByChannel: parseChannelStringMap(obj.marketDiscoverResolutionByChannel),
+      videoCategoryBySourceId: parseCategoryMap<string | null>(obj.videoCategoryBySourceId, true),
+      bookCategoryByKey: parseCategoryMap<string>(obj.bookCategoryByKey, false),
     };
   } catch {
     return defaults;
@@ -172,6 +220,67 @@ export function saveStoreSourceSelectionPrefs(
     }
   }
 
+  const nextDiscoverFilterByChannel: Partial<Record<StoreSourceChannel, string>> = {
+    ...current.marketDiscoverFilterByChannel,
+  };
+  if (patch.marketDiscoverFilterByChannel) {
+    for (const ch of VALID_CHANNELS) {
+      if (ch in patch.marketDiscoverFilterByChannel) {
+        const clean = normalizeSourceId(patch.marketDiscoverFilterByChannel[ch]);
+        if (clean && clean !== 'all') nextDiscoverFilterByChannel[ch] = clean;
+        else delete nextDiscoverFilterByChannel[ch];
+      }
+    }
+  }
+
+  const nextDiscoverResolutionByChannel: Partial<Record<StoreSourceChannel, string>> = {
+    ...current.marketDiscoverResolutionByChannel,
+  };
+  if (patch.marketDiscoverResolutionByChannel) {
+    for (const ch of VALID_CHANNELS) {
+      if (ch in patch.marketDiscoverResolutionByChannel) {
+        const clean = normalizeSourceId(patch.marketDiscoverResolutionByChannel[ch]);
+        if (clean && clean !== 'all') nextDiscoverResolutionByChannel[ch] = clean;
+        else delete nextDiscoverResolutionByChannel[ch];
+      }
+    }
+  }
+
+  const nextVideoCategoryBySourceId: Record<string, string | null> = {
+    ...current.videoCategoryBySourceId,
+  };
+  if (patch.videoCategoryBySourceId) {
+    for (const [rawSid, rawCid] of Object.entries(patch.videoCategoryBySourceId)) {
+      const cleanSid = normalizeSourceId(rawSid);
+      if (!cleanSid) continue;
+      if (rawCid === null) {
+        delete nextVideoCategoryBySourceId[cleanSid];
+      } else {
+        const cleanCid = normalizeSourceId(rawCid);
+        if (cleanCid) nextVideoCategoryBySourceId[cleanSid] = cleanCid;
+        else delete nextVideoCategoryBySourceId[cleanSid];
+      }
+    }
+  }
+
+  const nextBookCategoryByKey: Record<string, string> = {
+    ...current.bookCategoryByKey,
+  };
+  if (patch.bookCategoryByKey) {
+    for (const [rawKey, rawTab] of Object.entries(patch.bookCategoryByKey)) {
+      const cleanKey = normalizeSourceId(rawKey);
+      if (!cleanKey) continue;
+      const cleanTab = normalizeSourceId(rawTab);
+      if (cleanTab) nextBookCategoryByKey[cleanKey] = cleanTab;
+      else delete nextBookCategoryByKey[cleanKey];
+    }
+  }
+
+  const nextMarketSwitchSection =
+    patch.marketSwitchSection !== undefined
+      ? (normalizeSourceId(patch.marketSwitchSection) ?? 'all')
+      : current.marketSwitchSection;
+
   const next: StoreSourceSelectionPrefs = {
     activeChannel: nextChannel,
     hasSavedChannel,
@@ -181,6 +290,11 @@ export function saveStoreSourceSelectionPrefs(
       typeof patch.bookBrowseAllSources === 'boolean'
         ? patch.bookBrowseAllSources
         : current.bookBrowseAllSources,
+    marketSwitchSection: nextMarketSwitchSection,
+    marketDiscoverFilterByChannel: nextDiscoverFilterByChannel,
+    marketDiscoverResolutionByChannel: nextDiscoverResolutionByChannel,
+    videoCategoryBySourceId: nextVideoCategoryBySourceId,
+    bookCategoryByKey: nextBookCategoryByKey,
   };
 
   const serialized = JSON.stringify({
@@ -188,6 +302,12 @@ export function saveStoreSourceSelectionPrefs(
     sourceIdByChannel: next.sourceIdByChannel,
     videoSourceIdByMode: next.videoSourceIdByMode,
     bookBrowseAllSources: next.bookBrowseAllSources,
+    marketSwitchSection:
+      next.marketSwitchSection !== 'all' ? next.marketSwitchSection : undefined,
+    marketDiscoverFilterByChannel: next.marketDiscoverFilterByChannel,
+    marketDiscoverResolutionByChannel: next.marketDiscoverResolutionByChannel,
+    videoCategoryBySourceId: next.videoCategoryBySourceId,
+    bookCategoryByKey: next.bookCategoryByKey,
   });
 
   const storage = getPrefsStorage();

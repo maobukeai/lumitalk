@@ -5,7 +5,7 @@
  * 原生端同样支持无间隙竖向条漫与单页右→左/左→右翻页、动态 MangaDex 取图与本地 CBZ 资产读取。
  */
 
-import { type ComponentRef, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -21,13 +21,15 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import {
   FrostedBlurTarget,
   FrostedBlurTargetContext,
   FrostedGlassBackdrop,
 } from '../FrostedGlassBackdrop';
 import { useReduceMotion } from '../ScreenShell';
+import { useComicPageSwipe } from './useComicPageSwipe';
+import { NativeComicPageSlider } from './NativeComicPageSlider';
+import { useReadingProgress } from './useReadingProgress';
 import { useAppTheme } from '../useAppTheme';
 import { resolveTouchHitSlop } from '../../theme/tokens';
 import type { KnowledgeItem } from '../../domain/types';
@@ -55,6 +57,7 @@ import {
   getFloatingIslandGlassStyle,
   getFloatingIslandInnerChipBg,
   getFloatingIslandNativeBackdropProps,
+  comicControlTint,
   getFloatingIslandRimColor,
 } from './frostedGlass';
 
@@ -126,7 +129,7 @@ export function ComicReader({
   onMarkSectionRead,
 }: ComicReaderProps) {
   const { width, height } = useWindowDimensions();
-  const insets = useContext(SafeAreaInsetsContext);
+  const [pageHeight, setPageHeight] = useState(0);
   const reduceMotion = useReduceMotion();
   const manifest = useMemo(
     () => parseComicChapterManifest(activeCard.rawSourceText),
@@ -261,6 +264,14 @@ export function ComicReader({
   }, [pages, width]);
   const strip = prefs.mode === 'webtoon';
   const listKey = chapterKey + ':' + width;
+  const stripRef = useRef<FlatList<ComicPageRef>>(null);
+  const progress = useReadingProgress(currentPageIdx + 1, page => {
+    if (!pages.length) return;
+    const index = clampComicPageIndex(page - 1, pages.length);
+    setCurrentPageIdx(index);
+    if (strip) stripRef.current?.scrollToOffset({ offset: webtoonLayouts[index]!.offset, animated: false });
+  }, `${listKey}:${prefs.mode}:${prefs.direction}:${chromeVisible && !tocOpen}`);
+  const targetPage = progress.preview ?? currentPageIdx + 1;
   const [visibleStrip, setVisibleStrip] = useState<{ key: string; indices: number[] }>();
   // 屏幕边缘只露一行的图片也要显示，保存阅读进度仍沿用 30% 的阈值。
   const viewabilityPairs = useMemo<FlatListProps<ComicPageRef>['viewabilityConfigCallbackPairs']>(() => [
@@ -336,6 +347,11 @@ export function ComicReader({
     ]
   );
 
+  const swipe = useComicPageSwipe(!strip && !tocOpen && pages.length > 0, width, prefs.direction, delta => {
+    setChromeVisible(false);
+    stepPage(delta);
+  });
+
   useEffect(() => {
     const anim =
       chromeVisible && !reduceMotion
@@ -366,12 +382,11 @@ export function ComicReader({
   const islandChipBg = getFloatingIslandInnerChipBg(glass);
   const islandGlassStyle = getFloatingIslandGlassStyle(glass, 'island', Platform.OS === 'web');
   const dockGlassStyle = getFloatingIslandGlassStyle(glass, 'dock', Platform.OS === 'web');
-  const islandBackdropProps = getFloatingIslandNativeBackdropProps(glass, 'island');
-  const dockBackdropProps = getFloatingIslandNativeBackdropProps(glass, 'dock');
+  const islandBackdropProps = { ...getFloatingIslandNativeBackdropProps(glass, 'island'), tintColor: comicControlTint(glass) };
+  const dockBackdropProps = { ...getFloatingIslandNativeBackdropProps(glass, 'dock'), tintColor: comicControlTint(glass) };
   const comicBlurTargetRef = useRef<ComponentRef<typeof View> | null>(null);
   const nativeOverlayBg = 'transparent';
-  const topInset = Math.max(insets?.top ?? 0, Platform.OS === 'ios' ? 44 : 10);
-  const bottomInset = Math.max(insets?.bottom ?? 0, Platform.OS === 'ios' ? 18 : 10);
+  // 本地漫画由书籍页面的 SafeAreaView 承载，避免状态栏和手势区留白被重复计算。
   const topBarTranslateY = chromeAnim.interpolate({
     inputRange: [0, 1],
     outputRange: [reduceMotion ? 0 : -20, 0],
@@ -408,11 +423,13 @@ export function ComicReader({
       ) : !pages.length ? null : prefs.mode === 'webtoon' ? (
         <FlatList
           key={listKey}
+          ref={stripRef}
           initialScrollIndex={currentPageIdx}
           data={pages}
           keyExtractor={(_, idx) => `${activeCard.id}-p-${idx}`}
           style={styles.flex}
           contentContainerStyle={styles.webtoonContainer}
+          onScrollBeginDrag={() => setChromeVisible(false)}
           showsVerticalScrollIndicator={false}
           getItemLayout={(_, index) => webtoonLayouts[index]!}
           windowSize={connection === 'normal' ? 7 : 3}
@@ -517,10 +534,12 @@ export function ComicReader({
           }
         />
       ) : (
-        <View style={styles.flex}>
+        <View style={styles.flex} {...swipe.handlers}>
           <Pressable
             style={[styles.center, styles.flex]}
+            onLayout={event => setPageHeight(Math.round(event.nativeEvent.layout.height))}
             onPress={(e) => {
+              if (swipe.ignoreTap()) return;
               const x = e.nativeEvent.locationX;
               if (x < width * 0.3) {
                 stepPage(prefs.direction === 'rtl' ? 1 : -1);
@@ -549,19 +568,19 @@ export function ComicReader({
                 </View>
               ) : null;
               return (
-                <View
+                <Animated.View
                   key={slot.key}
                   pointerEvents="none"
                   accessibilityElementsHidden={!slot.visible}
                   importantForAccessibility={slot.visible ? 'auto' : 'no-hide-descendants'}
-                  style={!slot.visible ? { position: 'absolute', opacity: 0 } : undefined}
+                  style={!slot.visible ? { position: 'absolute', opacity: 0 } : swipe.style}
                 >
                   <NativePageImage
                     page={page}
                     assetBookId={manifest?.assetBookId}
                     fallback={fallbackPageIndices[idx]}
                     width={width}
-                    height={height * 0.92}
+                    height={pageHeight || height * 0.92}
                     color={glass.accent}
                     current={slot.visible}
                     onSettled={(w, h) => onSettled(slot.key, w, h)}
@@ -570,19 +589,19 @@ export function ComicReader({
                       handlePageImageError(page, idx);
                     }}
                   />
-                </View>
+                </Animated.View>
               );
             })}
           </Pressable>
 
-          {pages.length > 0 && currentPageIdx === pages.length - 1 ? (
+          {chromeVisible && pageHeight >= 490 && pages.length > 0 && currentPageIdx === pages.length - 1 ? (
             <View
               style={[
                 styles.pagedEndBar,
                 webGlassBackdropStyle,
                 {
-                  bottom: chromeVisible ? 84 : 24,
-                  backgroundColor: glass.glassPillFallback,
+                  bottom: pages.length > 1 ? 120 : 84,
+                  backgroundColor: comicControlTint(glass),
                   borderColor: rimBorder,
                   borderWidth: 1,
                 },
@@ -640,7 +659,7 @@ export function ComicReader({
             styles.topBar,
             islandGlassStyle,
             {
-              top: topInset + 6,
+              top: 8,
               borderWidth: 1,
               borderColor: islandRim,
               overflow: 'hidden',
@@ -658,6 +677,8 @@ export function ComicReader({
           />
           <Pressable
             onPress={onBack}
+            accessibilityRole="button"
+            accessibilityLabel="返回书架"
             hitSlop={resolveTouchHitSlop(44)}
             style={({ pressed }) => [
               styles.btn,
@@ -679,6 +700,8 @@ export function ComicReader({
           </View>
           <Pressable
             onPress={onToggleBookmark}
+            accessibilityRole="button"
+            accessibilityLabel={isBookmarked ? '移除本话书签' : '添加本话书签'}
             hitSlop={resolveTouchHitSlop(44)}
             style={({ pressed }) => [
               styles.btn,
@@ -692,7 +715,7 @@ export function ComicReader({
             ]}
           >
             <Text style={[styles.btnText, { color: isBookmarked ? glass.accentBright : glass.ink }]}>
-              {isBookmarked ? '已收藏' : '书签'}
+              {isBookmarked ? '已标记' : '书签'}
             </Text>
           </Pressable>
         </Animated.View>
@@ -705,7 +728,7 @@ export function ComicReader({
             styles.bottomBar,
             dockGlassStyle,
             {
-              bottom: bottomInset + 8,
+              bottom: 10,
               borderWidth: 1,
               borderColor: islandRim,
               overflow: 'hidden',
@@ -721,6 +744,38 @@ export function ComicReader({
             webStyleHandled
             {...dockBackdropProps}
           />
+          {pages.length > 1 && (
+            <View style={[styles.progressRow, styles.zAbove]}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="上一话"
+                disabled={!prevSection}
+                onPress={() => prevSection && onNavigateSection(prevSection)}
+                style={({ pressed }) => [styles.chapterButton, !prevSection && { opacity: 0.4 }, pressed && styles.pressed]}
+              >
+                <Text style={[styles.pillText, { color: glass.ink }]}>上一话</Text>
+              </Pressable>
+              <NativeComicPageSlider
+                progress={progress}
+                page={targetPage}
+                count={pages.length}
+                rtl={!strip && prefs.direction === 'rtl'}
+                glass={glass}
+              />
+              <Text style={[styles.pageCounter, { color: progress.preview === null ? glass.ink : glass.accentBright }]}>
+                {targetPage}/{pages.length}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="下一话"
+                disabled={!nextSection}
+                onPress={() => nextSection && onNavigateSection(nextSection, { markPreviousRead: true })}
+                style={({ pressed }) => [styles.chapterButton, !nextSection && { opacity: 0.4 }, pressed && styles.pressed]}
+              >
+                <Text style={[styles.pillText, { color: glass.ink }]}>下一话</Text>
+              </Pressable>
+            </View>
+          )}
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -809,6 +864,8 @@ export function ComicReader({
             </Pressable>
             <Pressable
               onPress={() => setTocOpen((v) => !v)}
+              accessibilityRole="button"
+              accessibilityLabel="打开漫画目录"
               hitSlop={resolveTouchHitSlop(44)}
               style={({ pressed }) => [
                 styles.pill,
@@ -967,6 +1024,15 @@ const styles = StyleSheet.create({
   },
   bottomBarScroll: {
     width: '100%',
+  },
+  progressRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, minHeight: 40,
+  },
+  chapterButton: {
+    minHeight: 40, minWidth: 44, alignItems: 'center', justifyContent: 'center',
+  },
+  pageCounter: {
+    minWidth: 32, fontSize: 12, fontWeight: '600', textAlign: 'center', fontVariant: ['tabular-nums'],
   },
   bottomBarScrollContent: {
     flexGrow: 1,

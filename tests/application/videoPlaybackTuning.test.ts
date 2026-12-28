@@ -6,7 +6,10 @@ import {
   computeLongPressBoostRate,
   computeScrubSecondsFromDelta,
   computeVideoSuggestionLayout,
+  createPrefetchAwareHlsLoader,
   formatVideoQualityLabel,
+  isEncryptedHlsFragmentContext,
+  isEncryptedHlsLevelDetails,
   LONG_PRESS_BOOST_DELAY_MS,
   MAX_HLS_MEDIA_RECOVERIES,
   MAX_HLS_NETWORK_RECOVERIES,
@@ -15,6 +18,7 @@ import {
   resolveRotatedCanvasDimensions,
   resolveVideoLayoutMode,
   resolveVideoLoadingPresentation,
+  shouldDisableProgressiveForHlsError,
   shouldShowAmbientPoster,
   VIDEO_BUFFERING_DEBOUNCE_MS,
 } from '../../src/components/video/videoPlaybackTuning';
@@ -366,5 +370,92 @@ describe('videoPlaybackTuning', () => {
     expect(formatVideoQualityLabel({ width: 1280, height: 544 })).toBe('720P');
     expect(formatVideoQualityLabel({ width: 854, height: 480 })).toBe('480P');
     expect(formatVideoQualityLabel(null)).toBeNull();
+  });
+
+  it('disables progressive chunked loading cleanly for AES-128 encrypted HLS playlists and fragments', () => {
+    expect(buildHlsTuningConfig(false, { progressive: false }).progressive).toBe(false);
+    expect(buildHlsTuningConfig(false, { progressive: true }).progressive).toBe(true);
+
+    expect(isEncryptedHlsLevelDetails(null)).toBe(false);
+    expect(isEncryptedHlsLevelDetails({ encryptedFragments: [], fragments: [{ encrypted: false }] })).toBe(false);
+    expect(
+      isEncryptedHlsLevelDetails({
+        encryptedFragments: [],
+        fragments: [{ decryptdata: { method: 'NONE', encrypted: false } }],
+      }),
+    ).toBe(false);
+    expect(isEncryptedHlsLevelDetails({ encryptedFragments: [{}] })).toBe(true);
+    expect(isEncryptedHlsLevelDetails({ fragments: [{ encrypted: true }] })).toBe(true);
+    expect(
+      isEncryptedHlsLevelDetails({
+        fragments: [{ levelkeys: { identity: { method: 'AES-128', encrypted: true } } }],
+      }),
+    ).toBe(true);
+
+    expect(isEncryptedHlsFragmentContext({ frag: { encrypted: false } })).toBe(false);
+    expect(isEncryptedHlsFragmentContext({ frag: { encrypted: true } })).toBe(true);
+    expect(
+      isEncryptedHlsFragmentContext({ frag: { decryptdata: { method: 'AES-128' } } }),
+    ).toBe(true);
+
+    // 针对 WebCrypto / 软解半截密文报错或解封装探测崩溃，立即触发无感降级
+    expect(
+      shouldDisableProgressiveForHlsError({
+        type: 'mediaError',
+        details: 'fragParsingError',
+        fatal: false,
+        reason: 'transmuxer-worker push error',
+        error: { message: 'WebCrypto and softwareDecrypt: failed to decrypt data' },
+      }),
+    ).toBe(true);
+    expect(
+      shouldDisableProgressiveForHlsError({
+        type: 'mediaError',
+        details: 'fragParsingError',
+        fatal: false,
+        reason: 'Failed to find demuxer by probing fragment data',
+      }),
+    ).toBe(true);
+    expect(
+      shouldDisableProgressiveForHlsError({
+        type: 'mediaError',
+        details: 'fragDecryptError',
+        fatal: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldDisableProgressiveForHlsError({
+        type: 'networkError',
+        details: 'fragLoadError',
+        fatal: true,
+      }),
+    ).toBe(false);
+
+    // PrefetchAwareHlsLoader 对加密切片自动将 highWaterMark 强制为 Infinity，明文切片保持流式 highWaterMark
+    const seenHighWaterMarks: number[] = [];
+    class FakeBaseLoader {
+      stats = { loading: { start: 0, first: 0, end: 0 }, loaded: 0, total: 0 };
+      context: unknown = null;
+      abort() {}
+      destroy() {}
+      load(_ctx: unknown, cfg: { highWaterMark: number }) {
+        seenHighWaterMarks.push(cfg.highWaterMark);
+      }
+    }
+    const Wrapped = createPrefetchAwareHlsLoader(FakeBaseLoader as never);
+    const loader = new (Wrapped as unknown as new () => {
+      load: (ctx: unknown, cfg: unknown, cb: unknown) => void;
+    })();
+    loader.load(
+      { url: 'https://cdn.example/plain.ts', responseType: 'arraybuffer', frag: { encrypted: false } },
+      { highWaterMark: 131072 },
+      {},
+    );
+    loader.load(
+      { url: 'https://cdn.example/enc.ts', responseType: 'arraybuffer', frag: { encrypted: true } },
+      { highWaterMark: 131072 },
+      {},
+    );
+    expect(seenHighWaterMarks).toEqual([131072, Infinity]);
   });
 });

@@ -4,6 +4,7 @@ import {
   Easing,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -34,6 +35,7 @@ import {
 export interface ReaderSettingsBentoSheetProps {
   visible: boolean;
   isWide: boolean;
+  maxHeight: number;
   glass: FrostedGlassTokens;
   mode: ComicReadingMode;
   effectiveMode: ComicReadingMode;
@@ -418,6 +420,7 @@ function BentoToggleTile({
 export function ReaderSettingsBentoSheet({
   visible,
   isWide,
+  maxHeight,
   glass,
   mode,
   effectiveMode,
@@ -541,6 +544,7 @@ export function ReaderSettingsBentoSheet({
 
   if (!mounted) return null;
 
+  const compact = maxHeight < 332;
   const islandRim = getFloatingIslandRimColor(glass);
   const chipBg = getFloatingIslandInnerChipBg(glass);
   const dockGlassStyle = getFloatingIslandGlassStyle(glass, 'dock', isWeb);
@@ -618,9 +622,11 @@ export function ReaderSettingsBentoSheet({
         accessibilityViewIsModal
         style={[
           styles.floatingIsland,
+          compact && { paddingVertical: 8 },
           isWide ? styles.floatingIslandWide : styles.floatingIslandMobile,
           dockGlassStyle as object,
           {
+            maxHeight,
             borderColor: islandRim,
             bottom: isWide ? desktopBottomOffset : bottomSafePad + 12,
             ...(isWide ? { right: desktopRightOffset } : null),
@@ -635,6 +641,7 @@ export function ReaderSettingsBentoSheet({
           borderRadius={28}
           webStyleHandled
           {...dockBackdropProps}
+          tintColor={glass.islandBase ?? dockBackdropProps.tintColor}
         />
 
         {isWeb ? (
@@ -667,7 +674,7 @@ export function ReaderSettingsBentoSheet({
           />
         ) : null}
 
-        <View style={styles.contentStack}>
+        <View style={[styles.contentStack, compact && { gap: 6 }]}>
           {/* 顶行：紧凑标题 + 关闭按钮 */}
           <View style={styles.headerRow}>
             <View style={styles.headerCopy}>
@@ -675,7 +682,7 @@ export function ReaderSettingsBentoSheet({
                 阅读控制
               </Text>
               <Text numberOfLines={1} style={[styles.headerSub, { color: glass.muted }]}>
-                点按即时切换排版与偏好
+                切换排版与偏好
               </Text>
             </View>
             <Pressable
@@ -683,6 +690,7 @@ export function ReaderSettingsBentoSheet({
               onPress={onClose}
               accessibilityRole="button"
               accessibilityLabel="关闭设置"
+              hitSlop={6}
               style={({ pressed }) => [
                 styles.closeBtn,
                 { backgroundColor: chipBg, borderColor: islandRim },
@@ -693,217 +701,224 @@ export function ReaderSettingsBentoSheet({
             </Pressable>
           </View>
 
-          {/* 第一层：左侧动态版面示意 + 右侧 2×2 模式格 */}
-          <Animated.View
-            style={[
-              styles.topBentoRow,
-              { opacity: row1Anim, transform: [{ translateY: row1Y }] },
-            ]}
+          <ScrollView
+            style={{ flexGrow: 0, flexShrink: 1 }}
+            contentContainerStyle={{ gap: compact ? 6 : 10 }}
+            showsVerticalScrollIndicator={false}
+            bounces={false}
           >
-            <LiveLayoutSchematic
-              modeKey={activeModeKey}
-              webtoonMaxWidth={webtoonMaxWidth}
-              glass={glass}
-              rimColor={islandRim}
-              reduceMotion={reduceMotion}
-            />
+            {/* 第一层：左侧动态版面示意 + 右侧 2×2 模式格 */}
+            <Animated.View
+              style={[
+                styles.topBentoRow,
+                { opacity: row1Anim, transform: [{ translateY: row1Y }] },
+              ]}
+            >
+              <LiveLayoutSchematic
+                modeKey={activeModeKey}
+                webtoonMaxWidth={webtoonMaxWidth}
+                glass={glass}
+                rimColor={islandRim}
+                reduceMotion={reduceMotion}
+              />
 
-            <View style={styles.modeGrid2x2}>
-              {COMIC_BENTO_MODES.map((opt) => {
-                const active = activeModeKey === opt.key;
-                const fg = active ? accent : glass.ink;
-                return (
-                  <Pressable
-                    key={opt.key}
-                    {...webBtnProps}
-                    testID={`comic-bento-mode-${opt.key}`}
-                    onPress={() => {
-                      if (opt.key === 'spread' && !isWide) {
-                        onSpreadNarrowHint?.();
-                      }
-                      onSelectMode(resolveBentoModePatch(opt.key));
-                    }}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: active }}
-                    style={({ pressed }) => [
-                      styles.modeTile,
-                      active
-                        ? {
-                            backgroundColor: glass.accentSoft,
-                            borderColor: glass.accentBorder,
-                            borderWidth: 1.5,
-                          }
-                        : {
-                            backgroundColor: chipBg,
-                            borderColor: islandRim,
-                            borderWidth: 1,
-                          },
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <ModeGlyph modeKey={opt.key} color={fg} />
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        styles.modeTileLabel,
-                        { color: fg, fontWeight: active ? '700' : '600' },
+              <View style={styles.modeGrid2x2}>
+                {COMIC_BENTO_MODES.map((opt) => {
+                  const active = activeModeKey === opt.key;
+                  const fg = active ? accent : glass.ink;
+                  return (
+                    <Pressable
+                      key={opt.key}
+                      {...webBtnProps}
+                      testID={`comic-bento-mode-${opt.key}`}
+                      onPress={() => {
+                        if (opt.key === 'spread' && !isWide) {
+                          onSpreadNarrowHint?.();
+                        }
+                        onSelectMode(resolveBentoModePatch(opt.key));
+                      }}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      style={({ pressed }) => [
+                        styles.modeTile,
+                        active
+                          ? {
+                              backgroundColor: glass.accentSoft,
+                              borderColor: glass.accentBorder,
+                              borderWidth: 1.5,
+                            }
+                          : {
+                              backgroundColor: chipBg,
+                              borderColor: islandRim,
+                              borderWidth: 1,
+                            },
+                        pressed && styles.pressed,
                       ]}
                     >
-                      {opt.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </Animated.View>
+                      <ModeGlyph modeKey={opt.key} color={fg} />
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          styles.modeTileLabel,
+                          { color: fg, fontWeight: active ? '700' : '600' },
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </Animated.View>
 
-          {/* 第二层：条漫下为弹性滑动幅宽槽；翻页/双页下为优雅手势速览提示条（防高度跳变） */}
-          <Animated.View
-            style={{ opacity: row2Anim, transform: [{ translateY: row2Y }] }}
-          >
-            {effectiveMode === 'webtoon' ? (
-              <View style={styles.widthBarRow}>
-                <Text style={[styles.widthLabel, { color: glass.muted }]}>版面宽度</Text>
+            {/* 第二层：条漫下为弹性滑动幅宽槽；翻页/双页下为优雅手势速览提示条（防高度跳变） */}
+            <Animated.View
+              style={{ opacity: row2Anim, transform: [{ translateY: row2Y }] }}
+            >
+              {effectiveMode === 'webtoon' ? (
+                <View style={styles.widthBarRow}>
+                  <Text style={[styles.widthLabel, { color: glass.muted }]}>版面宽度</Text>
+                  <View
+                    onLayout={(ev: LayoutChangeEvent) => {
+                      const w = ev.nativeEvent.layout.width;
+                      if (w > 60 && Math.abs(w - segTrackWidth) > 1) {
+                        setSegTrackWidth(w);
+                      }
+                    }}
+                    style={[
+                      styles.widthTrack,
+                      { backgroundColor: trackBg, borderColor: islandRim },
+                    ]}
+                  >
+                    <Animated.View
+                      pointerEvents="none"
+                      style={[
+                        styles.widthThumb,
+                        {
+                          width: segItemW,
+                          backgroundColor: thumbBg,
+                          borderWidth: glass.isDark ? 1 : 0,
+                          borderColor: glass.isDark ? 'rgba(255, 255, 255, 0.18)' : 'transparent',
+                          transform: [{ translateX: widthThumbTranslateX }],
+                        },
+                        isWeb
+                          ? ({
+                              boxShadow: glass.isDark
+                                ? '0 2px 8px rgba(0, 0, 0, 0.34)'
+                                : '0 2px 8px rgba(18, 34, 27, 0.12)',
+                            } as object)
+                          : null,
+                      ]}
+                    />
+                    {COMIC_BENTO_WIDTH_PRESETS.map((preset, idx) => {
+                      const active = idx === activeWidthIdx;
+                      return (
+                        <Pressable
+                          key={preset.key}
+                          testID={`comic-bento-width-${preset.key}`}
+                          onPress={() => onSelectWebtoonWidth(preset.value)}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: active }}
+                          style={styles.widthSegBtn}
+                        >
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              styles.widthSegText,
+                              {
+                                color: active ? accent : glass.muted,
+                                fontWeight: active ? '700' : '600',
+                              },
+                            ]}
+                          >
+                            {preset.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : (
                 <View
-                  onLayout={(ev: LayoutChangeEvent) => {
-                    const w = ev.nativeEvent.layout.width;
-                    if (w > 60 && Math.abs(w - segTrackWidth) > 1) {
-                      setSegTrackWidth(w);
-                    }
-                  }}
+                  testID="comic-bento-gesture-hint"
                   style={[
-                    styles.widthTrack,
-                    { backgroundColor: trackBg, borderColor: islandRim },
+                    styles.gestureHintPill,
+                    { backgroundColor: chipBg, borderColor: islandRim },
                   ]}
                 >
-                  <Animated.View
-                    pointerEvents="none"
-                    style={[
-                      styles.widthThumb,
-                      {
-                        width: segItemW,
-                        backgroundColor: thumbBg,
-                        borderWidth: glass.isDark ? 1 : 0,
-                        borderColor: glass.isDark ? 'rgba(255, 255, 255, 0.18)' : 'transparent',
-                        transform: [{ translateX: widthThumbTranslateX }],
-                      },
-                      isWeb
-                        ? ({
-                            boxShadow: glass.isDark
-                              ? '0 2px 8px rgba(0, 0, 0, 0.34)'
-                              : '0 2px 8px rgba(18, 34, 27, 0.12)',
-                          } as object)
-                        : null,
-                    ]}
-                  />
-                  {COMIC_BENTO_WIDTH_PRESETS.map((preset, idx) => {
-                    const active = idx === activeWidthIdx;
-                    return (
-                      <Pressable
-                        key={preset.key}
-                        testID={`comic-bento-width-${preset.key}`}
-                        onPress={() => onSelectWebtoonWidth(preset.value)}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: active }}
-                        style={styles.widthSegBtn}
-                      >
-                        <Text
-                          numberOfLines={1}
-                          style={[
-                            styles.widthSegText,
-                            {
-                              color: active ? accent : glass.muted,
-                              fontWeight: active ? '700' : '600',
-                            },
-                          ]}
-                        >
-                          {preset.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
+                  <View style={[styles.gestureHintDot, { backgroundColor: accent }]} />
+                  <Text numberOfLines={1} style={[styles.gestureHintText, { color: glass.ink2 }]}>
+                    {activeModeMeta.gestureHint}
+                  </Text>
                 </View>
-              </View>
-            ) : (
-              <View
-                testID="comic-bento-gesture-hint"
-                style={[
-                  styles.gestureHintPill,
-                  { backgroundColor: chipBg, borderColor: islandRim },
-                ]}
-              >
-                <View style={[styles.gestureHintDot, { backgroundColor: accent }]} />
-                <Text numberOfLines={1} style={[styles.gestureHintText, { color: glass.ink2 }]}>
-                  {activeModeMeta.gestureHint}
-                </Text>
-              </View>
-            )}
-          </Animated.View>
+              )}
+            </Animated.View>
 
-          {/* 第三层：3 枚 Bento 开关磁贴（高清原图/省流 · 自动预热 · 显示微标） */}
-          <Animated.View
-            style={[
-              styles.bentoGrid3,
-              { opacity: row3Anim, transform: [{ translateY: row3Y }] },
-            ]}
-          >
-            <BentoToggleTile
-              testID="comic-bento-tile-quality"
-              active={supportsDataSaverQuality ? !dataSaver : false}
-              disabled={!supportsDataSaverQuality}
-              title={supportsDataSaverQuality ? (dataSaver ? '省流模式' : '高清原图') : '原画直出'}
-              sub={supportsDataSaverQuality ? '图片画质' : '该源仅原画'}
-              icon={
-                <HdGlyph
-                  color={
-                    supportsDataSaverQuality
-                      ? !dataSaver
-                        ? accent
-                        : glass.ink
-                      : glass.muted
-                  }
-                />
-              }
-              glass={glass}
-              chipBg={chipBg}
-              rimColor={islandRim}
-              reduceMotion={reduceMotion}
-              accessibilityLabel={
-                supportsDataSaverQuality
-                  ? dataSaver
-                    ? '当前省流模式，点击切换高清原图'
-                    : '当前高清原图，点击切换省流模式'
-                  : '当前漫画源仅提供原画，不支持画质切换'
-              }
-              onPress={onToggleDataSaver}
-            />
-            <BentoToggleTile
-              testID="comic-bento-tile-preload"
-              active={autoNextChapter}
-              title={autoNextChapter ? '自动预热' : '已关闭'}
-              sub="下话预载"
-              icon={<BoltGlyph color={autoNextChapter ? accent : glass.ink} />}
-              glass={glass}
-              chipBg={chipBg}
-              rimColor={islandRim}
-              reduceMotion={reduceMotion}
-              accessibilityLabel="自动预热下一话"
-              onPress={onToggleAutoNextChapter}
-            />
-            <BentoToggleTile
-              testID="comic-bento-tile-badge"
-              active={showCornerHud}
-              title={showCornerHud ? '显示微标' : '已隐藏'}
-              sub="沉浸浮标"
-              icon={<CornerBadgeGlyph color={showCornerHud ? accent : glass.ink} />}
-              glass={glass}
-              chipBg={chipBg}
-              rimColor={islandRim}
-              reduceMotion={reduceMotion}
-              accessibilityLabel="沉浸态显示右下角微标"
-              onPress={onToggleShowCornerHud}
-            />
-          </Animated.View>
+            {/* 第三层：3 枚 Bento 开关磁贴（高清原图/省流 · 自动预热 · 显示微标） */}
+            <Animated.View
+              style={[
+                styles.bentoGrid3,
+                { opacity: row3Anim, transform: [{ translateY: row3Y }] },
+              ]}
+            >
+              <BentoToggleTile
+                testID="comic-bento-tile-quality"
+                active={supportsDataSaverQuality ? !dataSaver : false}
+                disabled={!supportsDataSaverQuality}
+                title={supportsDataSaverQuality ? (dataSaver ? '省流模式' : '高清原图') : '原画直出'}
+                sub={supportsDataSaverQuality ? '图片画质' : '该源仅原画'}
+                icon={
+                  <HdGlyph
+                    color={
+                      supportsDataSaverQuality
+                        ? !dataSaver
+                          ? accent
+                          : glass.ink
+                        : glass.muted
+                    }
+                  />
+                }
+                glass={glass}
+                chipBg={chipBg}
+                rimColor={islandRim}
+                reduceMotion={reduceMotion}
+                accessibilityLabel={
+                  supportsDataSaverQuality
+                    ? dataSaver
+                      ? '当前省流模式，点击切换高清原图'
+                      : '当前高清原图，点击切换省流模式'
+                    : '当前漫画源仅提供原画，不支持画质切换'
+                }
+                onPress={onToggleDataSaver}
+              />
+              <BentoToggleTile
+                testID="comic-bento-tile-preload"
+                active={autoNextChapter}
+                title={autoNextChapter ? '自动预热' : '已关闭'}
+                sub="下话预载"
+                icon={<BoltGlyph color={autoNextChapter ? accent : glass.ink} />}
+                glass={glass}
+                chipBg={chipBg}
+                rimColor={islandRim}
+                reduceMotion={reduceMotion}
+                accessibilityLabel="自动预热下一话"
+                onPress={onToggleAutoNextChapter}
+              />
+              <BentoToggleTile
+                testID="comic-bento-tile-badge"
+                active={showCornerHud}
+                title={showCornerHud ? '显示微标' : '已隐藏'}
+                sub="沉浸浮标"
+                icon={<CornerBadgeGlyph color={showCornerHud ? accent : glass.ink} />}
+                glass={glass}
+                chipBg={chipBg}
+                rimColor={islandRim}
+                reduceMotion={reduceMotion}
+                accessibilityLabel="沉浸态显示右下角微标"
+                onPress={onToggleShowCornerHud}
+              />
+            </Animated.View>
+          </ScrollView>
         </View>
       </Animated.View>
     </View>
@@ -939,6 +954,8 @@ const styles = StyleSheet.create({
     zIndex: 1,
   },
   contentStack: {
+    flexShrink: 1,
+    minHeight: 0,
     gap: 10,
     zIndex: 2,
   },
@@ -1047,7 +1064,7 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   modeTile: {
-    width: '48%',
+    flexBasis: '45%',
     flexGrow: 1,
     minHeight: 50,
     borderRadius: 15,

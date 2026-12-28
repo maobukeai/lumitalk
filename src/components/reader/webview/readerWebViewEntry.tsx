@@ -116,6 +116,9 @@ interface DynamicPropsPayload {
   readerLineHeight: ReaderLineHeightPreset;
   readerFontFamily: ReaderFontFamilyPreset;
   readerNightMode: boolean;
+  safeAreaTop?: number;
+  chromeSafeAreaTop?: number;
+  safeAreaBottom?: number;
   bookmarkedCardIds: string[];
   completedCardIds: string[];
   bookReadingNotes: ReadingNoteItem[];
@@ -356,6 +359,9 @@ function ReaderWebViewHost(): React.JSX.Element {
       readerLineHeight={dyn.readerLineHeight}
       readerFontFamily={dyn.readerFontFamily}
       readerNightMode={dyn.readerNightMode}
+      safeAreaTop={dyn.safeAreaTop}
+      chromeSafeAreaTop={dyn.chromeSafeAreaTop}
+      safeAreaBottom={dyn.safeAreaBottom}
       bookmarkedCardIds={bookmarkedCardIds}
       completedCardIds={completedCardIds}
       bookReadingNotes={dyn.bookReadingNotes}
@@ -383,6 +389,9 @@ function ReaderWebViewHost(): React.JSX.Element {
       }
       onSpeakingVisibilityChange={(inView) =>
         sendHostEvent('speakingVisibilityChange', { inView })
+      }
+      onStatusBarPreferenceChange={(statusState) =>
+        sendHostEvent('statusBarChange', statusState)
       }
       onSetFontSize={(size) => {
         setState((prev) =>

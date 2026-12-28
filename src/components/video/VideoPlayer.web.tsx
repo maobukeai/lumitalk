@@ -17,16 +17,19 @@ import {
   createPrefetchAwareHlsLoader,
   forgetProxyPreferredHost,
   getCachedHlsConstructor,
+  isEncryptedHlsLevelDetails,
   MAX_HLS_MEDIA_RECOVERIES,
   MAX_HLS_NETWORK_RECOVERIES,
   NEXT_EPISODE_PREFETCH_RATIO,
   preconnectStreamOrigin,
   prefetchNextEpisodeManifest,
   preloadHlsModule,
+  rememberDramaTransfer,
   rememberProxyPreferredHost,
   resolveVideoLoadingPresentation,
   resolveWebPlaybackStart,
   resolveWebPrefetchUrl,
+  shouldDisableProgressiveForHlsError,
   shouldLimitVideoPrefetch,
   shouldPreferProxyForUrl,
   shouldShowAmbientPoster,
@@ -183,6 +186,7 @@ function WebPlaybackSession({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [usingHlsJs, setUsingHlsJs] = useState(false);
   const [preferNative, setPreferNative] = useState(false);
+  const [disableProgressive, setDisableProgressive] = useState(false);
   const [localRate, setLocalRate] = useState<number>(() => normalizeRate(playbackRate));
   const [localAspectMode, setLocalAspectMode] = useState<'contain' | 'cover'>(
     () => aspectMode ?? 'contain',
@@ -813,7 +817,7 @@ function WebPlaybackSession({
         setUsingHlsJs(true);
         const seekOnStart = !isLive && initialTarget().seconds > 0;
         const hls = new Hls({
-          ...buildHlsTuningConfig(Boolean(isLive)),
+          ...buildHlsTuningConfig(Boolean(isLive), { progressive: !disableProgressive }),
           ...(seekOnStart ? { autoStartLoad: false } : {}),
         });
         // 先让 hls.js 选出支持渐进加载的 FetchLoader。构造时传自定义 loader 会禁用 progressive。
@@ -859,9 +863,9 @@ function WebPlaybackSession({
         if (shortDrama) hls.on(Hls.Events.FRAG_BUFFERED, (_, { frag, part, stats, id }) => {
           if (!openingSegmentReady && !seekOnStart && id === 'main' && !part && typeof frag.sn === 'number' &&
               frag.start <= 0.125 && !stats.retry && !stats.aborted && stats.loaded > 0) {
-            openingSegmentReady = isFastOpeningSegment(
-              frag.duration, video.playbackRate, stats.loading.end - stats.loading.start,
-            );
+            const elapsed = stats.loading.end - stats.loading.start;
+            if (!cancelled && !failed) rememberDramaTransfer(activeUrl, frag.url, stats.loaded, elapsed);
+            openingSegmentReady = isFastOpeningSegment(frag.duration, video.playbackRate, elapsed);
           }
           checkBuffer();
         });
@@ -869,8 +873,27 @@ function WebPlaybackSession({
           clearSlowDirectStallTimer();
         });
 
+        // 检测到 AES-128/256 等整片加密清单时，在首个分片与 Transmuxer 初始化前关闭 progressive：
+        // 避免 hls.js 边下边切 128KB 残片喂给 WebCrypto/软解导致 PKCS#7 padding 校验崩溃，
+        // 同时让密钥与分片并行下载以进一步提速。
+        const disableProgressiveIfEncrypted = (details: Parameters<typeof isEncryptedHlsLevelDetails>[0]) => {
+          if (hls.config.progressive && isEncryptedHlsLevelDetails(details)) {
+            hls.config.progressive = false;
+          }
+        };
+
+        hls.on(Hls.Events.LEVEL_LOADED, (_event, data) => {
+          disableProgressiveIfEncrypted(data?.details);
+        });
+        hls.on(Hls.Events.AUDIO_TRACK_LOADED, (_event, data) => {
+          disableProgressiveIfEncrypted(data?.details);
+        });
+
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (cancelled || qualityRejected) return;
+          if (hls.levels.some((lvl) => isEncryptedHlsLevelDetails(lvl?.details))) {
+            hls.config.progressive = false;
+          }
           if (enforceHd) {
             const hd = selectHdHlsLevels(hls.levels);
             if (hd) {
@@ -895,7 +918,22 @@ function WebPlaybackSession({
         });
 
         hls.on(Hls.Events.ERROR, (_event, data) => {
-          if (cancelled || qualityRejected || !data.fatal) return;
+          if (cancelled || qualityRejected) return;
+
+          // 二重防线：若流式 progressive 期间出现加密解密失败或解封装探测崩溃（即使尚未升级为 fatal），
+          // 立即无感切回整片下载模式重建播放，不再白等 6 次分片失败后弹「视频解码异常」。
+          if (!disableProgressive && hls.config.progressive && shouldDisableProgressiveForHlsError(data)) {
+            if (!isLiveRef.current && lastKnownTimeRef.current > 1) {
+              initialPositionRef.current = lastKnownTimeRef.current;
+              hasSeekedInitialRef.current = false;
+            }
+            hls.destroy();
+            hlsInstance = null;
+            setDisableProgressive(true);
+            return;
+          }
+
+          if (!data.fatal) return;
 
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
             const httpStatus = data.response?.code;
@@ -1041,7 +1079,7 @@ function WebPlaybackSession({
         // ignore cleanup error
       }
     };
-  }, [activeUrl, isHls, isLive, attempt, useProxy, canProxy, emitProgress, enforceHd, preferNative, shortDrama]);
+  }, [activeUrl, isHls, isLive, attempt, useProxy, canProxy, emitProgress, enforceHd, preferNative, disableProgressive, shortDrama]);
 
   const enterFullscreen = useCallback(async () => {
     const stage = stageRef.current;
@@ -1121,6 +1159,7 @@ function WebPlaybackSession({
     onDisplayControlsChange?.({
       mediaUrl,
       ready,
+      failed: status === 'error',
       buffering: hasFirstFrame && buffering,
       canResolve: shortDrama && hasFirstFrame && !buffering && (!isHls || usingHlsJs),
       canPrefetch: hasFirstFrame && hasHeadroom && !buffering && (!isHls || usingHlsJs),
@@ -1140,7 +1179,7 @@ function WebPlaybackSession({
       viaProxy: useProxy,
     });
   }, [
-    mediaUrl, shortDrama, ready, hasFirstFrame, hasHeadroom, buffering, usingHlsJs, playing, muted, volume, togglePlayback, seekTo, toggleMute, setVolume, outroCountdownActive,
+    mediaUrl, shortDrama, ready, status, hasFirstFrame, hasHeadroom, buffering, usingHlsJs, playing, muted, volume, togglePlayback, seekTo, toggleMute, setVolume, outroCountdownActive,
     isHls, resolution, useProxy, availableDisplayModes, pipActive, enterFullscreen, handleTogglePip, onDisplayControlsChange,
   ]);
 

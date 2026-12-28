@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-native', () => ({
@@ -103,5 +105,17 @@ describe('OPPO Find X9 framed mobile preview spec', () => {
 
     // 1280x960 及以上窗口保持 1:1 原始清晰度
     expect(resolveFramedWebMobileScale(1280, 960, OPPO_FIND_X9_SPEC)).toBe(1);
+  });
+
+  it('keeps WebViewportFrame depth invariant around appContent so orientation resize across 460px never unmounts video', () => {
+    const rootLayoutPath = path.resolve(__dirname, '../../app/_layout.tsx');
+    const rootLayoutSource = fs.readFileSync(rootLayoutPath, 'utf8');
+    expect(rootLayoutSource).toContain('<WebViewportFrame');
+    expect(rootLayoutSource).not.toContain('{useFramedWebMobile && framedSafeFrame ?');
+
+    const sheetPath = path.resolve(__dirname, '../../src/components/video/VideoDetailSheet.tsx');
+    const sheetSource = fs.readFileSync(sheetPath, 'utf8');
+    expect(sheetSource).toMatch(/testID=\{testID\}\s+collapsable=\{false\}/);
+    expect(sheetSource).toMatch(/key="video-primary-column"\s+collapsable=\{false\}/);
   });
 });

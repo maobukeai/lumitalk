@@ -540,6 +540,56 @@ describe('安卓单页预载范围', () => {
     await vi.advanceTimersByTimeAsync(1000);
   });
 
+  it.each([
+    { gap: 280, bytes: 44_800_000, step: 1, count: 3 },
+    { gap: 350, bytes: 22_400_000, step: 1, count: 3 },
+    { gap: 285, bytes: 11_200_000, step: 1, count: 3 },
+    { gap: 285, bytes: 9_000_000, step: 1, count: 2 },
+    { gap: 351, bytes: 44_800_000, step: 1, count: 2 },
+    { gap: 280, bytes: 6_300_000, step: 1, count: 2 },
+    { gap: 280, bytes: 44_800_000, step: 3, count: 2 },
+  ])('连续单页翻到最后一页，按间隔 $gap 和尺寸 $bytes 补下一话开头，不为跳页扩窗（步长 $step）', ({ gap, bytes, step, count }) => {
+    vi.useFakeTimers();
+    Image.prefetch.mockResolvedValue(true);
+    const files = new AndroidComicFiles();
+    const current = pages.slice(0, 12);
+    const next = pages.slice(12);
+    const upcoming = { pages: next, mounted: [] };
+    files.update(current, 11 - step, { full: false, upcoming, measuredBytes: bytes });
+    expect(requests()).not.toContain(next[2]!.src);
+    vi.advanceTimersByTime(gap);
+    files.update(current, 11, { full: false, upcoming });
+    // 当前页的实际大小可能晚于手势抵达。重算相同位置应沿用翻页间隔。
+    files.update(current, 11, { full: false, upcoming, measuredBytes: bytes });
+    const urls = requests().filter(url => next.some(page => page.src === url));
+    expect(urls).toEqual(next.slice(0, count).map(page => page.src));
+    files.clear();
+  });
+
+  it('回看两页再前翻时接管下一话的在途文件，离开话尾才取消', () => {
+    vi.useFakeTimers();
+    let id = 0;
+    Image.prefetch.mockImplementation((_url, callback) => {
+      callback(++id);
+      return new Promise(() => {});
+    });
+    const files = new AndroidComicFiles();
+    const current = pages.slice(0, 12);
+    const next = pages.slice(12);
+    const options = { full: false, measuredBytes: 44_800_000, upcoming: { pages: next, mounted: [] } };
+    for (const index of [5, 6, 7, 6, 5, 6, 7]) {
+      vi.advanceTimersByTime(195);
+      files.update(current, index, options);
+    }
+    const firstTwo = next.slice(0, 2).map(page => page.src);
+    expect(requests().filter(url => next.some(page => page.src === url))).toEqual(firstTwo);
+    const ids = firstTwo.map(url => requests().indexOf(url) + 1);
+    for (const requestId of ids) expect(Image.abortPrefetch).not.toHaveBeenCalledWith(requestId);
+    files.update(current, 2, options);
+    for (const requestId of ids) expect(Image.abortPrefetch).toHaveBeenCalledWith(requestId);
+    files.clear();
+  });
+
   it('跨话预取随远跳取消，慢翻不会提前挤掉本话图片', () => {
     vi.useFakeTimers();
     const files = new AndroidComicFiles();

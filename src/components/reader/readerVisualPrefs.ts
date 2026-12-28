@@ -556,6 +556,8 @@ export interface ReaderVisualPrefs {
   brightness: number;
   indent: boolean;
   useKaiFont: boolean;
+  /** 手机阅读时默认隐藏系统状态栏（轻点屏幕唤出菜单时同步显示） */
+  hideStatusBar: boolean;
   defaultHlColor: HighlightColorKey;
   defaultHlStyle: HighlightStyleKey;
 }
@@ -586,9 +588,88 @@ export const DEFAULT_READER_VISUAL_PREFS: ReaderVisualPrefs = {
   brightness: 100,
   indent: true,
   useKaiFont: false,
+  hideStatusBar: true,
   defaultHlColor: 'amber',
   defaultHlStyle: 'squiggly',
 };
+
+export interface ReaderStatusBarPolicyInput {
+  readonly onBookRoute: boolean;
+  readonly isComic?: boolean;
+  readonly hideStatusBarPref: boolean;
+  readonly chromeVisible: boolean;
+  readonly systemSafeTop: number;
+  readonly isFramedWebMobile: boolean;
+  readonly isNativeDevice?: boolean;
+}
+
+export interface ReaderStatusBarPolicy {
+  readonly hidden: boolean;
+  /** 纸页与极简页眉顶部安全留白（不随菜单显隐变化，防止正文跳动重分页） */
+  readonly contentTopInset: number;
+  /** 顶部悬浮返回栏与抽屉的避让顶距（始终避开唤出后的状态栏） */
+  readonly chromeTopInset: number;
+}
+
+/** Web 手机预览壳沉浸隐藏状态栏后，正文顶部仅留轻盈呼吸圆角距（px） */
+export const READER_IMMERSIVE_WEB_TOP_PAD = 10;
+
+/**
+ * 统一解析电子书阅读页的状态栏显隐策略与顶部安全区留白：
+ * - 非书籍阅读页或漫画页：保持系统状态栏常驻；
+ * - 电子书阅读且开启「沉浸隐藏状态栏」：默认隐藏状态栏，轻点唤出菜单/抽屉/弹窗时同步恢复；
+ * - contentTopInset 仅随偏好与设备形态计算、不依赖 chromeVisible，确保菜单显隐零抖动、零重排；
+ * - 原生真机端保留物理挖孔/灵动岛安全顶距（微收 6dp 贴合页眉自带内距），杜绝正文撞孔。
+ */
+export function resolveReaderImmersiveStatusBar(
+  input: ReaderStatusBarPolicyInput
+): ReaderStatusBarPolicy {
+  const safeTop =
+    Number.isFinite(input.systemSafeTop) && input.systemSafeTop > 0
+      ? Math.round(input.systemSafeTop)
+      : 0;
+
+  if (!input.onBookRoute || input.isComic) {
+    return {
+      hidden: false,
+      contentTopInset: safeTop,
+      chromeTopInset: safeTop,
+    };
+  }
+
+  const hidden = input.hideStatusBarPref && !input.chromeVisible;
+
+  if (!input.hideStatusBarPref) {
+    return {
+      hidden: false,
+      contentTopInset: safeTop,
+      chromeTopInset: safeTop,
+    };
+  }
+
+  if (input.isFramedWebMobile) {
+    return {
+      hidden,
+      contentTopInset: READER_IMMERSIVE_WEB_TOP_PAD,
+      chromeTopInset: safeTop,
+    };
+  }
+
+  if (input.isNativeDevice) {
+    return {
+      hidden,
+      contentTopInset:
+        safeTop > 0 ? Math.max(READER_IMMERSIVE_WEB_TOP_PAD, safeTop - 6) : READER_IMMERSIVE_WEB_TOP_PAD,
+      chromeTopInset: safeTop,
+    };
+  }
+
+  return {
+    hidden,
+    contentTopInset: safeTop,
+    chromeTopInset: safeTop,
+  };
+}
 
 import { getNativePrefsStorage } from '../../infrastructure/storage/nativePrefsStorage';
 
@@ -733,6 +814,10 @@ export function loadReaderVisualPrefs(): ReaderVisualPrefs {
         typeof parsed.useKaiFont === 'boolean'
           ? parsed.useKaiFont
           : DEFAULT_READER_VISUAL_PREFS.useKaiFont,
+      hideStatusBar:
+        typeof parsed.hideStatusBar === 'boolean'
+          ? parsed.hideStatusBar
+          : DEFAULT_READER_VISUAL_PREFS.hideStatusBar,
       defaultHlColor: isHlColor(parsed.defaultHlColor)
         ? parsed.defaultHlColor
         : DEFAULT_READER_VISUAL_PREFS.defaultHlColor,

@@ -67,6 +67,8 @@ export interface WeReadFoliateReaderProps {
   readonly readerNightMode: boolean;
   /** 沉浸纸色全屏延伸时的顶部与底部安全区留白（dp），由外层 SafeAreaInsets 注入 */
   readonly safeAreaTop?: number;
+  /** 菜单/抽屉展开时避让系统/模拟状态栏的顶部留白（dp），默认回退到 safeAreaTop */
+  readonly chromeSafeAreaTop?: number;
   readonly safeAreaBottom?: number;
   readonly bookmarkedCardIds: ReadonlySet<string>;
   readonly completedCardIds: ReadonlySet<string>;
@@ -95,6 +97,11 @@ export interface WeReadFoliateReaderProps {
   readonly onVisibleParagraphChange?: (cardId: string, paragraphIndex: number) => void;
   /** 汇报当前朗读段落是否仍在屏幕可见区内（false 时提示「回到朗读处」） */
   readonly onSpeakingVisibilityChange?: (inView: boolean) => void;
+  /** 汇报阅读器沉浸状态栏偏好与菜单显隐状态，供宿主控制原生/模拟状态栏 */
+  readonly onStatusBarPreferenceChange?: (state: {
+    hideStatusBar: boolean;
+    chromeVisible: boolean;
+  }) => void;
   readonly onSetFontSize: (size: number) => void;
   readonly onSetLineHeight: (preset: ReaderLineHeightPreset) => void;
   readonly onSetFontFamily: (preset: ReaderFontFamilyPreset) => void;
@@ -318,6 +325,9 @@ export function WeReadFoliateReader(
       readerLineHeight: p.readerLineHeight,
       readerFontFamily: p.readerFontFamily,
       readerNightMode: p.readerNightMode,
+      safeAreaTop: p.safeAreaTop ?? 0,
+      chromeSafeAreaTop: p.chromeSafeAreaTop ?? p.safeAreaTop ?? 0,
+      safeAreaBottom: p.safeAreaBottom ?? 0,
       bookmarkedCardIds: Array.from(p.bookmarkedCardIds),
       completedCardIds: Array.from(p.completedCardIds),
       bookReadingNotes: p.bookReadingNotes,
@@ -389,6 +399,9 @@ export function WeReadFoliateReader(
     props.readerLineHeight,
     props.readerFontFamily,
     props.readerNightMode,
+    props.safeAreaTop,
+    props.chromeSafeAreaTop,
+    props.safeAreaBottom,
     props.bookmarkedCardIds,
     props.completedCardIds,
     props.bookReadingNotes,
@@ -593,6 +606,17 @@ export function WeReadFoliateReader(
         case 'speakingVisibilityChange':
           if (typeof args.inView === 'boolean') {
             p.onSpeakingVisibilityChange?.(args.inView);
+          }
+          break;
+        case 'statusBarChange':
+          if (
+            typeof args.hideStatusBar === 'boolean' &&
+            typeof args.chromeVisible === 'boolean'
+          ) {
+            p.onStatusBarPreferenceChange?.({
+              hideStatusBar: args.hideStatusBar,
+              chromeVisible: args.chromeVisible,
+            });
           }
           break;
         case 'setFontSize':

@@ -14,9 +14,30 @@ import {
 } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import type { BookSourceBookItem, ComicReadingHint } from '../../domain/types';
+import type { ComicChapterPreviewResult, ComicPreviewChapter } from '../../infrastructure/bookSource/comicPreviewClient';
 import type { ComicWatchRecord } from '../../infrastructure/bookSource/comicWatchHistory';
+import { partKey, readableIssue } from '../../infrastructure/offline/model';
+import { mediaDownloads, type MediaRequest } from '../../infrastructure/offline/queue';
+import { allComicChapters, comicRequest, type ComicTarget } from '../../infrastructure/offline/requests';
 import { resolveTouchHitSlop } from '../../theme/tokens';
 import { BookIcon, CheckIcon, PlusIcon, RefreshIcon } from '../Icons';
+import {
+  CacheActionDock,
+  CachePickBounce,
+  CacheStatusStrip,
+  CacheTogglePill,
+  type CacheMotionPalette,
+} from '../downloads/CacheModeMotion';
+import {
+  OFFLINE_LOCATION_HINT,
+  areAllVisiblePartsSelected,
+  canSelectPartForDownload,
+  resolveCurrentPartQuickAction,
+  resolvePartDownloadVisual,
+  summarizePartDownloads,
+  toggleSelectVisibleParts,
+} from '../downloads/episodeDownloadModeLogic';
+import { useDownloads } from '../downloads/useDownloads';
 import { useReduceMotion } from '../ScreenShell';
 import { useAppTheme } from '../useAppTheme';
 import { resolveComicImageUrlForWeb, type ComicPageRef } from '../reader/comicManifest';
@@ -242,6 +263,11 @@ export interface ComicDetailHeroSheetContentProps {
   readonly isCompact?: boolean;
   readonly isOnlineComic: boolean;
   readonly downloadActions?: React.ReactNode;
+  /** 融合方案 A：在线漫画选话卡片内原地双态离线缓存配置 */
+  readonly chapterDownload?: {
+    readonly target: ComicTarget;
+    readonly preview: ComicChapterPreviewResult;
+  } | null;
   readonly hasNoReadableChapters: boolean;
   readonly followed: boolean;
   readonly imported: boolean;
@@ -291,6 +317,7 @@ export function ComicDetailHeroSheetContent({
   isCompact = false,
   isOnlineComic,
   downloadActions,
+  chapterDownload = null,
   hasNoReadableChapters,
   followed,
   imported,
@@ -331,6 +358,17 @@ export function ComicDetailHeroSheetContent({
   const previewAbortRef = useRef<AbortController | null>(null);
   const previewAttemptedRef = useRef(false);
 
+  // ---- 同卡双态离线缓存（方案 A）----
+  const { rows: downloadRows, error: downloadStoreError } = useDownloads();
+  const [cacheMode, setCacheMode] = useState(false);
+  const [selectedCacheKeys, setSelectedCacheKeys] = useState<Set<string>>(() => new Set());
+  const [cacheNotice, setCacheNotice] = useState('');
+  const [cacheProblem, setCacheProblem] = useState('');
+  const [cacheSubmitting, setCacheSubmitting] = useState(false);
+  const [fullDownloadChapters, setFullDownloadChapters] = useState<ComicPreviewChapter[] | null>(null);
+  const [loadingFullDownloadList, setLoadingFullDownloadList] = useState(false);
+  const loadFullAbortRef = useRef<AbortController | null>(null);
+
   // ---- 强化动效系统（全部遵循 reduceMotion）----
   const heroAnim = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current;
   const coverScale = useRef(new Animated.Value(reduceMotion ? 1 : 0.92)).current;
@@ -347,12 +385,20 @@ export function ComicDetailHeroSheetContent({
     previewAbortRef.current?.abort();
     previewAbortRef.current = null;
     previewAttemptedRef.current = false;
+    loadFullAbortRef.current?.abort();
+    loadFullAbortRef.current = null;
     setDescExpanded(false);
     setOrder('asc');
     setChaptersExpanded(false);
     setPreviewExpanded(false);
     setSelectedPreviewIdx(null);
     setPreviewState({ status: 'idle' });
+    setCacheMode(false);
+    setSelectedCacheKeys(new Set());
+    setCacheNotice('');
+    setCacheProblem('');
+    setFullDownloadChapters(null);
+    setLoadingFullDownloadList(false);
     previewAnim.setValue(0);
     sortSpinAnim.setValue(0);
 
@@ -416,6 +462,7 @@ export function ComicDetailHeroSheetContent({
     return () => {
       enter.stop();
       previewAbortRef.current?.abort();
+      loadFullAbortRef.current?.abort();
     };
   }, [
     book.id,
@@ -583,7 +630,7 @@ export function ComicDetailHeroSheetContent({
   const chapterCells = useMemo(
     () =>
       buildComicDetailChapterCells({
-        chapters,
+        chapters: fullDownloadChapters ?? chapters,
         order,
         activeChapterId: watchRecord?.chapterId || null,
         activeChapterIndex:
@@ -591,15 +638,250 @@ export function ComicDetailHeroSheetContent({
             ? watchRecord.chapterIndex
             : null,
       }),
-    [chapters, order, watchRecord]
+    [fullDownloadChapters, chapters, order, watchRecord]
+  );
+
+  const downloadEnabled = Boolean(
+    chapterDownload && (fullDownloadChapters ?? chapterDownload.preview.chapters).length > 0
+  );
+  const downloadChapterList = useMemo(
+    () => (chapterDownload ? (fullDownloadChapters ?? chapterDownload.preview.chapters) : []),
+    [chapterDownload, fullDownloadChapters]
+  );
+  const downloadRequestsById = useMemo(() => {
+    const reqMap = new Map<string, { key: string; req: MediaRequest }>();
+    const allKeys: string[] = [];
+    if (!chapterDownload) return { reqMap, allKeys };
+    downloadChapterList.forEach((ch, idx) => {
+      const req = comicRequest(chapterDownload.target, ch, idx);
+      const key = partKey(req.part);
+      reqMap.set(ch.id, { key, req });
+      allKeys.push(key);
+    });
+    return { reqMap, allKeys };
+  }, [chapterDownload, downloadChapterList]);
+
+  const currentChapterEntry = useMemo(() => {
+    const activeId = watchRecord?.chapterId;
+    if (activeId && downloadRequestsById.reqMap.has(activeId)) {
+      return downloadRequestsById.reqMap.get(activeId) ?? null;
+    }
+    const first = downloadChapterList[0];
+    return first ? (downloadRequestsById.reqMap.get(first.id) ?? null) : null;
+  }, [watchRecord?.chapterId, downloadRequestsById.reqMap, downloadChapterList]);
+
+  const downloadSummary = useMemo(
+    () =>
+      summarizePartDownloads(
+        downloadRequestsById.allKeys,
+        downloadRows,
+        currentChapterEntry?.key ?? null
+      ),
+    [downloadRequestsById.allKeys, downloadRows, currentChapterEntry?.key]
+  );
+
+  const pulseListMotion = useCallback(() => {
+    if (reduceMotion) return;
+    listFlowAnim.setValue(0.76);
+    Animated.spring(listFlowAnim, {
+      toValue: 1,
+      tension: 245,
+      friction: 20,
+      useNativeDriver: useNative,
+    }).start();
+  }, [listFlowAnim, reduceMotion, useNative]);
+
+  const handleToggleCacheMode = useCallback(() => {
+    setCacheMode((prev) => {
+      const next = !prev;
+      if (!next) setSelectedCacheKeys(new Set());
+      setCacheProblem('');
+      return next;
+    });
+    pulseListMotion();
+  }, [pulseListMotion]);
+
+  const handleToggleSelectChapterKey = useCallback(
+    (key: string) => {
+      if (!canSelectPartForDownload(key, downloadRows)) {
+        const existing = downloadRows.get(key);
+        if (existing?.status === 'running' || existing?.status === 'waiting') {
+          mediaDownloads.pause(key);
+          setCacheNotice('已暂停该话下载');
+        } else if (existing?.status === 'paused') {
+          mediaDownloads.resume(key);
+          setCacheNotice('已继续该话下载');
+        } else if (existing?.status === 'saved') {
+          setCacheNotice(OFFLINE_LOCATION_HINT);
+        }
+        return;
+      }
+      setSelectedCacheKeys((prev) => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+    },
+    [downloadRows]
+  );
+
+  const selectedCacheCount = useMemo(() => {
+    let count = 0;
+    selectedCacheKeys.forEach((k) => {
+      if (canSelectPartForDownload(k, downloadRows)) count += 1;
+    });
+    return count;
+  }, [selectedCacheKeys, downloadRows]);
+
+  const currentChapterQuickAction = useMemo(
+    () =>
+      resolveCurrentPartQuickAction(
+        currentChapterEntry ? downloadRows.get(currentChapterEntry.key) : undefined,
+        '话'
+      ),
+    [currentChapterEntry, downloadRows]
+  );
+
+  const handleQuickDownloadCurrentChapter = useCallback(async () => {
+    if (!currentChapterEntry) return;
+    setCacheProblem('');
+    try {
+      if (currentChapterQuickAction.kind === 'pause') {
+        mediaDownloads.pause(currentChapterEntry.key);
+        setCacheNotice('已暂停当前话下载');
+        return;
+      }
+      if (currentChapterQuickAction.kind === 'resume') {
+        mediaDownloads.resume(currentChapterEntry.key);
+        setCacheNotice('已继续当前话下载');
+        return;
+      }
+      if (currentChapterQuickAction.kind === 'saved') {
+        setCacheNotice(OFFLINE_LOCATION_HINT);
+        return;
+      }
+      setCacheSubmitting(true);
+      const count = await mediaDownloads.enqueue([currentChapterEntry.req]);
+      setCacheNotice(count > 0 ? `已加入离线队列，${OFFLINE_LOCATION_HINT}` : OFFLINE_LOCATION_HINT);
+    } catch (err) {
+      setCacheProblem(readableIssue(err));
+    } finally {
+      setCacheSubmitting(false);
+    }
+  }, [currentChapterEntry, currentChapterQuickAction.kind]);
+
+  const handleConfirmSelectedChapters = useCallback(async () => {
+    const chosen: MediaRequest[] = [];
+    downloadRequestsById.reqMap.forEach(({ key, req }) => {
+      if (selectedCacheKeys.has(key) && canSelectPartForDownload(key, downloadRows)) {
+        chosen.push(req);
+      }
+    });
+    if (!chosen.length) return;
+    setCacheProblem('');
+    setCacheSubmitting(true);
+    try {
+      const count = await mediaDownloads.enqueue(chosen);
+      setSelectedCacheKeys(new Set());
+      setCacheMode(false);
+      pulseListMotion();
+      setCacheNotice(
+        count > 0
+          ? `已添加 ${count} 话到缓存队列，${OFFLINE_LOCATION_HINT}`
+          : OFFLINE_LOCATION_HINT
+      );
+    } catch (err) {
+      setCacheProblem(readableIssue(err));
+    } finally {
+      setCacheSubmitting(false);
+    }
+  }, [downloadRequestsById.reqMap, selectedCacheKeys, downloadRows, pulseListMotion]);
+
+  const handleRetryChapterDownloadError = useCallback(async () => {
+    const targetKey = downloadSummary.firstErrorKey ?? currentChapterEntry?.key;
+    if (!targetKey) return;
+    let found: MediaRequest | null = null;
+    downloadRequestsById.reqMap.forEach(({ key, req }) => {
+      if (key === targetKey) found = req;
+    });
+    if (!found) return;
+    setCacheProblem('');
+    try {
+      await mediaDownloads.enqueue([found]);
+      setCacheNotice('已重新提交下载任务');
+    } catch (err) {
+      setCacheProblem(readableIssue(err));
+    }
+  }, [downloadSummary.firstErrorKey, currentChapterEntry?.key, downloadRequestsById.reqMap]);
+
+  const handleLoadFullDownloadChapters = useCallback(() => {
+    if (!chapterDownload || loadingFullDownloadList || fullDownloadChapters) return;
+    loadFullAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadFullAbortRef.current = controller;
+    setLoadingFullDownloadList(true);
+    setCacheProblem('');
+    void allComicChapters(chapterDownload.target, chapterDownload.preview, controller.signal)
+      .then(
+        (all) => {
+          if (!controller.signal.aborted) {
+            setFullDownloadChapters(all);
+            setChaptersExpanded(true);
+            setCacheNotice(`已载入全部 ${all.length} 话`);
+          }
+        },
+        () => {
+          if (!controller.signal.aborted) {
+            setCacheProblem('暂时无法加载后续目录，请重试。');
+          }
+        }
+      )
+      .finally(() => {
+        if (loadFullAbortRef.current === controller) loadFullAbortRef.current = null;
+        if (!controller.signal.aborted) setLoadingFullDownloadList(false);
+      });
+  }, [chapterDownload, loadingFullDownloadList, fullDownloadChapters]);
+
+  const cachePalette: CacheMotionPalette = useMemo(
+    () => ({
+      ink: palette.ink,
+      ink2: palette.ink,
+      muted: palette.muted,
+      cardBg: palette.surfaceElevated,
+      subtleBg: palette.surfaceSubtle,
+      border: palette.hairlineStrong,
+      accent: palette.pine,
+      accentBright: palette.pine,
+      accentSoft: palette.pineSoft,
+      accentBorder: palette.pineBorder,
+      amber: isDark ? palette.warm : '#C25B1E',
+      amberSoft: palette.warmSoft,
+      amberBorder: isDark ? 'rgba(244, 192, 120, 0.36)' : 'rgba(200, 96, 36, 0.28)',
+      isDark,
+    }),
+    [palette, isDark]
   );
 
   const INITIAL_CHAPTER_LIMIT = 16;
   const canExpandChapters = chapterCells.length > INITIAL_CHAPTER_LIMIT;
   const visibleCells =
-    canExpandChapters && !chaptersExpanded
+    canExpandChapters && !chaptersExpanded && !cacheMode
       ? chapterCells.slice(0, INITIAL_CHAPTER_LIMIT)
       : chapterCells;
+
+  const visibleChapterKeys = useMemo(
+    () =>
+      visibleCells
+        .map((c) => downloadRequestsById.reqMap.get(c.chapter.id)?.key)
+        .filter((k): k is string => Boolean(k)),
+    [visibleCells, downloadRequestsById.reqMap]
+  );
+  const allVisibleChaptersSelect = useMemo(
+    () => areAllVisiblePartsSelected(visibleChapterKeys, selectedCacheKeys, downloadRows),
+    [visibleChapterKeys, selectedCacheKeys, downloadRows]
+  );
+  const cacheErrorText = cacheProblem || downloadStoreError || downloadSummary.firstErrorMessage || '';
 
   const solidBtnText = isDark ? '#081611' : '#FFFFFF';
   const glassCardStyle: ViewStyle = {
@@ -1041,7 +1323,7 @@ export function ComicDetailHeroSheetContent({
           </View>
         ) : null}
 
-        {/* 2 列真标题徽章章节目录 */}
+        {/* 2 列真标题徽章章节目录（融合方案 A · 同卡双态离线缓存） */}
         {isOnlineComic ? (
           <View
             testID="comic-detail-chapter-section"
@@ -1049,8 +1331,16 @@ export function ComicDetailHeroSheetContent({
           >
             <View style={styles.chapterHeadRow}>
               <View style={styles.chapterHeadLeft}>
-                <Text style={[styles.chapterTitle, { color: palette.ink }]}>选话阅读</Text>
-                {displayedTotal > 0 ? (
+                <Text style={[styles.chapterTitle, { color: palette.ink }]}>
+                  {cacheMode ? '选话缓存' : '选话阅读'}
+                </Text>
+                {cacheMode ? (
+                  <Text numberOfLines={1} style={[styles.chapterCacheSub, { color: palette.muted }]}>
+                    {downloadSummary.savedCount > 0
+                      ? `已下 ${downloadSummary.savedCount} 话${downloadSummary.totalSizeLabel ? ` · ${downloadSummary.totalSizeLabel}` : ''}`
+                      : '点选下方加入队列'}
+                  </Text>
+                ) : displayedTotal > 0 ? (
                   <View
                     style={[
                       styles.chapterCountPill,
@@ -1058,47 +1348,153 @@ export function ComicDetailHeroSheetContent({
                     ]}
                   >
                     <Text style={[styles.chapterCountText, { color: palette.muted }]}>
-                      {hasMoreChapters
-                        ? `已载 ${chapters.length} 话`
-                        : `01–${String(displayedTotal).padStart(2, '0')}`}
+                      {hasMoreChapters && !fullDownloadChapters
+                        ? `已载 ${chapterCells.length} 话`
+                        : `01–${String(Math.max(displayedTotal, chapterCells.length)).padStart(2, '0')}`}
                     </Text>
                   </View>
                 ) : null}
               </View>
 
-              {chapters.length > 1 ? (
-                <Pressable
-                  testID="comic-detail-sort-btn"
-                  onPress={handleToggleOrder}
-                  hitSlop={resolveTouchHitSlop(32)}
-                  accessibilityRole="button"
-                  accessibilityLabel={order === 'asc' ? '切换为倒序排列' : '切换为正序排列'}
-                  style={({ pressed }) => [
-                    styles.sortPillBtn,
-                    {
-                      backgroundColor:
-                        order === 'desc' ? palette.pineSoft : palette.surfaceElevated,
-                      borderColor:
-                        order === 'desc' ? palette.pineBorder : palette.hairlineStrong,
-                    },
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <Animated.View style={{ transform: [{ rotate: sortRotate }] }}>
-                    <SortGlyph color={order === 'desc' ? palette.pine : palette.ink} />
-                  </Animated.View>
-                  <Text
-                    style={[
-                      styles.sortPillText,
-                      { color: order === 'desc' ? palette.pine : palette.ink },
-                      WEB_NOWRAP_STYLE,
-                    ]}
-                  >
-                    {order === 'asc' ? '正序' : '倒序'}
-                  </Text>
-                </Pressable>
-              ) : null}
+              <View style={styles.chapterHeadActions}>
+                {!cacheMode ? (
+                  <>
+                    {chapterCells.length > 1 ? (
+                      <Pressable
+                        testID="comic-detail-sort-btn"
+                        onPress={handleToggleOrder}
+                        hitSlop={resolveTouchHitSlop(32)}
+                        accessibilityRole="button"
+                        accessibilityLabel={order === 'asc' ? '切换为倒序排列' : '切换为正序排列'}
+                        style={({ pressed }) => [
+                          styles.sortPillBtn,
+                          {
+                            backgroundColor:
+                              order === 'desc' ? palette.pineSoft : palette.surfaceElevated,
+                            borderColor:
+                              order === 'desc' ? palette.pineBorder : palette.hairlineStrong,
+                          },
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Animated.View style={{ transform: [{ rotate: sortRotate }] }}>
+                          <SortGlyph color={order === 'desc' ? palette.pine : palette.ink} />
+                        </Animated.View>
+                        <Text
+                          style={[
+                            styles.sortPillText,
+                            { color: order === 'desc' ? palette.pine : palette.ink },
+                            WEB_NOWRAP_STYLE,
+                          ]}
+                        >
+                          {order === 'asc' ? '正序' : '倒序'}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                    {downloadEnabled ? (
+                      <CacheTogglePill
+                        testID="comic-detail-cache-toggle"
+                        savedCount={downloadSummary.savedCount}
+                        activeCount={downloadSummary.activeCount}
+                        errorCount={downloadSummary.errorCount}
+                        palette={cachePalette}
+                        accessibilityLabel="进入选话离线缓存模式"
+                        onPress={handleToggleCacheMode}
+                      />
+                    ) : null}
+                  </>
+                ) : (
+                  <>
+                    {chapterDownload?.preview.hasMoreChapters && !fullDownloadChapters ? (
+                      <Pressable
+                        hitSlop={resolveTouchHitSlop(28)}
+                        disabled={loadingFullDownloadList}
+                        accessibilityRole="button"
+                        onPress={handleLoadFullDownloadChapters}
+                        style={({ pressed }) => [
+                          styles.cacheHeaderActionPill,
+                          {
+                            backgroundColor: palette.surfaceElevated,
+                            borderColor: palette.hairlineStrong,
+                            opacity: loadingFullDownloadList ? 0.5 : pressed ? 0.72 : 1,
+                          },
+                        ]}
+                      >
+                        <Text style={[styles.cacheHeaderActionText, { color: palette.ink }, WEB_NOWRAP_STYLE]}>
+                          {loadingFullDownloadList ? '加载中…' : '载入全部'}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                    <Pressable
+                      testID="comic-detail-cache-select-all"
+                      hitSlop={resolveTouchHitSlop(28)}
+                      disabled={allVisibleChaptersSelect.selectableCount === 0}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        const { nextSelected } = toggleSelectVisibleParts(
+                          visibleChapterKeys,
+                          selectedCacheKeys,
+                          downloadRows
+                        );
+                        setSelectedCacheKeys(nextSelected);
+                      }}
+                      style={({ pressed }) => [
+                        styles.cacheHeaderActionPill,
+                        {
+                          backgroundColor: palette.pineSoft,
+                          borderColor: palette.pineBorder,
+                          opacity:
+                            allVisibleChaptersSelect.selectableCount === 0
+                              ? 0.45
+                              : pressed
+                                ? 0.72
+                                : 1,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.cacheHeaderActionText, { color: palette.pine }, WEB_NOWRAP_STYLE]}>
+                        {allVisibleChaptersSelect.allSelected ? '取消全选' : '全选'}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      testID="comic-detail-cache-done"
+                      hitSlop={resolveTouchHitSlop(28)}
+                      accessibilityRole="button"
+                      onPress={handleToggleCacheMode}
+                      style={({ pressed }) => [
+                        styles.cacheHeaderActionPill,
+                        {
+                          backgroundColor: palette.surfaceSubtle,
+                          borderColor: palette.hairlineStrong,
+                        },
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text style={[styles.cacheHeaderActionText, { color: palette.ink }, WEB_NOWRAP_STYLE]}>
+                        完成
+                      </Text>
+                    </Pressable>
+                  </>
+                )}
+              </View>
             </View>
+
+            {cacheErrorText ? (
+              <CacheStatusStrip
+                tone="error"
+                message={cacheErrorText}
+                retryLabel="重试"
+                palette={cachePalette}
+                onRetry={() => void handleRetryChapterDownloadError()}
+              />
+            ) : cacheNotice ? (
+              <CacheStatusStrip
+                tone="info"
+                message={cacheNotice}
+                palette={cachePalette}
+                onDismiss={() => setCacheNotice('')}
+              />
+            ) : null}
 
             {chaptersLoading ? (
               <View style={styles.chapterLoadingRow}>
@@ -1162,76 +1558,180 @@ export function ComicDetailHeroSheetContent({
                     { opacity: listFlowAnim, transform: [{ translateY: listY }] },
                   ]}
                 >
-                  {visibleCells.map((cell) => (
-                    <Pressable
-                      key={`${cell.chapter.id}-${cell.canonicalIndex}`}
-                      testID={`comic-detail-ch-${cell.canonicalIndex}`}
-                      onPress={() => onSelectChapter(cell.chapter, cell.canonicalIndex)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`阅读第 ${cell.badge} 话 ${cell.cleanTitle}`}
-                      style={({ pressed }) => [
-                        styles.chapterCell,
-                        cell.isActive
-                          ? {
-                              backgroundColor: palette.pineSoft,
-                              borderColor: palette.pineBorder,
-                              borderWidth: 1.5,
-                            }
-                          : {
-                              backgroundColor: palette.surfaceElevated,
-                              borderColor: palette.hairline,
-                              borderWidth: 1,
-                            },
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <View
-                        style={[
-                          styles.chapterBadge,
-                          {
-                            backgroundColor: cell.isActive
-                              ? palette.pine
-                              : isDark
-                                ? 'rgba(255,255,255,0.10)'
-                                : 'rgba(25, 94, 71, 0.08)',
-                          },
+                  {visibleCells.map((cell) => {
+                    const dlEntry = downloadRequestsById.reqMap.get(cell.chapter.id);
+                    const dlKey = dlEntry?.key ?? null;
+                    const dlVisual = resolvePartDownloadVisual(
+                      dlKey ? downloadRows.get(dlKey) : undefined
+                    );
+                    const isSaved = dlVisual.status === 'saved';
+                    const isActiveDl =
+                      dlVisual.status === 'running' ||
+                      dlVisual.status === 'waiting' ||
+                      dlVisual.status === 'paused';
+                    const isErrorDl = dlVisual.status === 'error';
+                    const isPicked = Boolean(
+                      cacheMode && dlKey && !dlVisual.locked && selectedCacheKeys.has(dlKey)
+                    );
+                    const isLockedInCache = cacheMode && dlVisual.locked;
+                    const highlighted = cacheMode ? isPicked : cell.isActive;
+
+                    const cellPressable = (
+                      <Pressable
+                        testID={`comic-detail-ch-${cell.canonicalIndex}`}
+                        onPress={() => {
+                          if (cacheMode && dlKey) {
+                            handleToggleSelectChapterKey(dlKey);
+                          } else {
+                            onSelectChapter(cell.chapter, cell.canonicalIndex);
+                          }
+                        }}
+                        accessibilityRole={cacheMode ? 'checkbox' : 'button'}
+                        accessibilityState={
+                          cacheMode ? { checked: isPicked } : { selected: cell.isActive }
+                        }
+                        accessibilityLabel={
+                          cacheMode
+                            ? `${isPicked ? '取消缓存' : '选择缓存'} 第 ${cell.badge} 话 ${cell.cleanTitle}${dlVisual.badgeText ? `，${dlVisual.badgeText}` : ''}`
+                            : `阅读第 ${cell.badge} 话 ${cell.cleanTitle}${isSaved ? '，已离线缓存' : ''}`
+                        }
+                        style={({ pressed }) => [
+                          styles.chapterCell,
+                          cacheMode && styles.chapterCellInBounce,
+                          highlighted
+                            ? {
+                                backgroundColor: palette.pineSoft,
+                                borderColor: cacheMode ? palette.pine : palette.pineBorder,
+                                borderWidth: 1.5,
+                              }
+                            : {
+                                backgroundColor: palette.surfaceElevated,
+                                borderColor: palette.hairline,
+                                borderWidth: 1,
+                              },
+                          isLockedInCache && { opacity: 0.68 },
+                          pressed && styles.pressed,
                         ]}
                       >
+                        {isActiveDl && dlVisual.progressPct > 0 ? (
+                          <View
+                            pointerEvents="none"
+                            style={[
+                              styles.chapterProgressFill,
+                              {
+                                width: `${dlVisual.progressPct}%` as `${number}%`,
+                                backgroundColor: palette.pineSoft,
+                              },
+                            ]}
+                          />
+                        ) : null}
+
+                        <View
+                          style={[
+                            styles.chapterBadge,
+                            {
+                              backgroundColor: highlighted
+                                ? palette.pine
+                                : isDark
+                                  ? 'rgba(255,255,255,0.10)'
+                                  : 'rgba(25, 94, 71, 0.08)',
+                            },
+                          ]}
+                        >
+                          {isPicked ? (
+                            <CheckIcon size={11} color={solidBtnText} strokeWidth={2.8} />
+                          ) : (
+                            <Text
+                              style={[
+                                styles.chapterBadgeText,
+                                {
+                                  color: highlighted
+                                    ? solidBtnText
+                                    : isDark
+                                      ? 'rgba(235,245,240,0.82)'
+                                      : 'rgba(25, 74, 59, 0.78)',
+                                },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {cell.badge}
+                            </Text>
+                          )}
+                        </View>
                         <Text
                           style={[
-                            styles.chapterBadgeText,
+                            styles.chapterCellTitle,
                             {
-                              color: cell.isActive
-                                ? solidBtnText
-                                : isDark
-                                  ? 'rgba(235,245,240,0.82)'
-                                  : 'rgba(25, 74, 59, 0.78)',
+                              color: highlighted
+                                ? palette.pine
+                                : isLockedInCache
+                                  ? palette.muted
+                                  : palette.ink,
                             },
                           ]}
                           numberOfLines={1}
                         >
-                          {cell.badge}
+                          {cell.cleanTitle}
                         </Text>
-                      </View>
-                      <Text
-                        style={[
-                          styles.chapterCellTitle,
-                          { color: cell.isActive ? palette.pine : palette.ink },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {cell.cleanTitle}
-                      </Text>
-                      {cell.isActive ? (
-                        <View
-                          style={[styles.activeDot, { backgroundColor: palette.pine }]}
-                        />
-                      ) : null}
-                    </Pressable>
-                  ))}
+
+                        {/* 右侧状态角标：缓存中进度 / 已离线绿勾 / 勾选空圆 / 当前在读圆点 */}
+                        {isActiveDl ? (
+                          <Text style={[styles.chapterDlBadgeText, { color: palette.pine }]}>
+                            {dlVisual.badgeText}
+                          </Text>
+                        ) : isSaved ? (
+                          <View
+                            style={[
+                              styles.chapterSavedChip,
+                              { backgroundColor: palette.pineSoft },
+                            ]}
+                          >
+                            <CheckIcon size={10} color={palette.pine} strokeWidth={2.8} />
+                          </View>
+                        ) : cacheMode ? (
+                          <View
+                            style={[
+                              styles.chapterPickCircle,
+                              {
+                                borderColor: isPicked ? palette.pine : palette.hairlineStrong,
+                                backgroundColor: isPicked ? palette.pine : 'transparent',
+                              },
+                            ]}
+                          >
+                            {isPicked ? (
+                              <CheckIcon size={8.5} color={solidBtnText} strokeWidth={3} />
+                            ) : null}
+                          </View>
+                        ) : isErrorDl ? (
+                          <View style={styles.chapterErrDot} />
+                        ) : cell.isActive ? (
+                          <View
+                            style={[styles.activeDot, { backgroundColor: palette.pine }]}
+                          />
+                        ) : null}
+                      </Pressable>
+                    );
+
+                    if (cacheMode) {
+                      return (
+                        <CachePickBounce
+                          key={`${cell.chapter.id}-${cell.canonicalIndex}`}
+                          picked={isPicked}
+                          style={styles.chapterCellSlot}
+                        >
+                          {cellPressable}
+                        </CachePickBounce>
+                      );
+                    }
+                    return (
+                      <React.Fragment key={`${cell.chapter.id}-${cell.canonicalIndex}`}>
+                        {cellPressable}
+                      </React.Fragment>
+                    );
+                  })}
                 </Animated.View>
 
-                {canExpandChapters ? (
+                {canExpandChapters && !cacheMode ? (
                   <Pressable
                     onPress={() => setChaptersExpanded((v) => !v)}
                     hitSlop={resolveTouchHitSlop(32)}
@@ -1256,6 +1756,31 @@ export function ComicDetailHeroSheetContent({
                         : `展开全部 ${chapterCells.length} 话`}
                     </Text>
                   </Pressable>
+                ) : null}
+
+                {cacheMode ? (
+                  <CacheActionDock
+                    unit="话"
+                    selectedCount={selectedCacheCount}
+                    quickActionLabel={currentChapterQuickAction.label}
+                    quickActionDisabled={currentChapterQuickAction.disabled}
+                    busy={cacheSubmitting}
+                    palette={cachePalette}
+                    onQuickCurrent={() => void handleQuickDownloadCurrentChapter()}
+                    onConfirmSelected={() => void handleConfirmSelectedChapters()}
+                  />
+                ) : downloadSummary.savedCount > 0 || downloadSummary.activeCount > 0 ? (
+                  <View style={styles.chapterOfflineFooter}>
+                    <CheckIcon size={11} color={palette.pine} strokeWidth={2.6} />
+                    <Text style={[styles.chapterOfflineFooterText, { color: palette.muted }]}>
+                      {downloadSummary.savedCount > 0
+                        ? `已离线 ${downloadSummary.savedCount} 话${downloadSummary.totalSizeLabel ? ` · ${downloadSummary.totalSizeLabel}` : ''}`
+                        : `正在缓存 ${downloadSummary.activeCount} 话`}
+                      {downloadSummary.savedCount > 0 && downloadSummary.activeCount > 0
+                        ? ` · 队列中 ${downloadSummary.activeCount} 话`
+                        : ''}
+                    </Text>
+                  </View>
                 ) : null}
               </>
             )}
@@ -1621,6 +2146,29 @@ const styles = StyleSheet.create({
     fontSize: 14.5,
     fontWeight: '800',
   },
+  chapterCacheSub: {
+    fontSize: 11.5,
+    fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+  },
+  chapterHeadActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  cacheHeaderActionPill: {
+    height: 28,
+    paddingHorizontal: 9,
+    borderRadius: 999,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cacheHeaderActionText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
   chapterCountPill: {
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
@@ -1661,7 +2209,14 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 8,
   },
+  chapterCellSlot: {
+    flexBasis: '48%',
+    flexGrow: 1,
+    maxWidth: '49%',
+  },
   chapterCell: {
+    position: 'relative',
+    overflow: 'hidden',
     flexBasis: '48%',
     flexGrow: 1,
     maxWidth: '49%',
@@ -1672,6 +2227,61 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
+  },
+  chapterCellInBounce: {
+    flexBasis: 'auto',
+    maxWidth: '100%',
+    width: '100%',
+  },
+  chapterProgressFill: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+  },
+  chapterDlBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
+    zIndex: 1,
+  },
+  chapterSavedChip: {
+    width: 17,
+    height: 17,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+    zIndex: 1,
+  },
+  chapterPickCircle: {
+    width: 15,
+    height: 15,
+    borderRadius: 8,
+    borderWidth: 1.2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+    zIndex: 1,
+  },
+  chapterErrDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#E58A35',
+    flexShrink: 0,
+    zIndex: 1,
+  },
+  chapterOfflineFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingTop: 2,
+  },
+  chapterOfflineFooterText: {
+    fontSize: 11.5,
+    fontVariant: ['tabular-nums'],
   },
   chapterBadge: {
     minWidth: 26,

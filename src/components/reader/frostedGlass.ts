@@ -490,6 +490,13 @@ export function getFloatingIslandGlassStyle(
   return getFloatingIslandGlassCss(tokens, kind);
 }
 
+/** 图像的明暗会随每一次翻页变化。给漫画控件保留一层稳定的底色。 */
+export function comicControlTint(tokens: FrostedGlassTokens): string {
+  return tokens.isDark
+    ? tokens.key === 'gray' ? 'rgba(32, 39, 48, 0.86)' : 'rgba(15, 21, 27, 0.86)'
+    : 'rgba(255, 253, 249, 0.88)';
+}
+
 /** 原生 iOS / Android FrostedGlassBackdrop 对应的低遮挡冰透染色与轻模糊参数 */
 export function getFloatingIslandNativeBackdropProps(
   tokens: FrostedGlassTokens,
@@ -525,7 +532,8 @@ export function getFloatingIslandInnerChipBg(tokens: FrostedGlassTokens): string
 
 /** 共享的 Web 端微蚀刻颗粒与精密玻璃滑块 CSS 片段 */
 export const FROSTED_GLASS_SHARED_CSS = `
-.lt-frosted-grain {
+/* 纹理只提供默认定位。不能覆盖浮层自身的 fixed 或 absolute。 */
+:where(.lt-frosted-grain) {
   position: relative;
 }
 .lt-frosted-grain::before {
@@ -538,17 +546,27 @@ export const FROSTED_GLASS_SHARED_CSS = `
   background-image: ${FROSTED_GLASS_GRAIN_DATA_URI};
   z-index: 0;
 }
-.lt-frosted-grain > * {
+:where(.lt-frosted-grain) > * {
   position: relative;
   z-index: 1;
 }
 .lt-frosted-slider {
   -webkit-appearance: none;
   appearance: none;
-  height: 6px;
+  /* 保留纤细的视觉轨道，扩大手指可以抓住的区域。 */
+  height: 38px;
+  margin-block: 0;
+  background-size: 100% 6px !important;
+  background-repeat: no-repeat !important;
+  background-position: center !important;
+  touch-action: none;
   border-radius: 999px;
   outline: none;
   cursor: pointer;
+}
+.lt-frosted-slider:focus-visible {
+  outline: 2px solid var(--lt-thumb-color, #1B7655);
+  outline-offset: 1px;
 }
 .lt-frosted-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
@@ -562,8 +580,11 @@ export const FROSTED_GLASS_SHARED_CSS = `
   transition: transform 130ms ease;
   cursor: pointer;
 }
-.lt-frosted-slider::-webkit-slider-thumb:hover {
+.lt-frosted-slider:active::-webkit-slider-thumb {
   transform: scale(1.12);
+}
+@media (prefers-reduced-motion: reduce) {
+  .lt-frosted-slider::-webkit-slider-thumb { transition: none; }
 }
 .lt-frosted-slider::-moz-range-thumb {
   width: 18px;

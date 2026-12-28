@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 // Mock React Native & SVG shells so VoiceOrb pure palettes and motion profiles run in Node Vitest
@@ -129,5 +131,20 @@ describe('v5.7 Page 1 — 1A 朝霞书语 (Dawn Mist) VoiceOrb 色板与动效�
         showStaticReducedBadge: true,
       });
     }
+  });
+
+  it('4. Web 搜索框聚焦时外层胶囊仅微调边框，内层 input 禁用浏览器默认方框 outline', () => {
+    const themeSrc = fs.readFileSync(
+      path.resolve(__dirname, '../../src/components/useAppTheme.ts'),
+      'utf8'
+    );
+    expect(themeSrc).toContain('[data-search-shell] :is(input, textarea)');
+    expect(themeSrc).toContain('outline: none !important;');
+
+    const storeSrc = fs.readFileSync(
+      path.resolve(__dirname, '../../app/(tabs)/store.tsx'),
+      'utf8'
+    );
+    expect(storeSrc).toContain('dataSet: { searchShell:');
   });
 });

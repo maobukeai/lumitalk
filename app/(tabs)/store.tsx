@@ -60,6 +60,7 @@ import {
   ComicPosterCover,
   FollowedComicsSheet,
   FollowedMediaSheet,
+  HorizontalChipRail,
   SourceMarketSheet,
   StoreChannelOnboardingCard,
   StoreFilterSortBar,
@@ -102,7 +103,7 @@ import type {
 import { preloadComponent } from '../../src/components/preloadComponent';
 import type { BookSourceConfig } from '../../src/domain/types';
 import { ComicChapterBuffer } from '../../src/components/reader/comicBuffer';
-import { ChapterDownloads, ComicVolumeDownloads } from '../../src/components/downloads/DownloadPicker';
+import { ComicVolumeDownloads } from '../../src/components/downloads/DownloadPicker';
 import { comicVolumeRequests } from '../../src/infrastructure/offline/requests';
 import type { ComicOpening, OnlineComicProgressPayload } from '../../src/components/reader/OnlineComicReader';
 
@@ -1287,7 +1288,20 @@ export default function BookstoreScreen(): React.JSX.Element {
       ? rawRouteSourceId.trim()
       : initialSourcePrefs.sourceIdByChannel.drama
   );
-  const [videoCategory, setVideoCategory] = useState<{ sourceId: string; id: string } | null>(null);
+  const [videoCategory, setVideoCategory] = useState<{ sourceId: string; id: string } | null>(
+    () => {
+      const targetChannel: 'video' | 'drama' =
+        (routeChannelValid ? rawRouteChannel : initialSourcePrefs.activeChannel) === 'drama'
+          ? 'drama'
+          : 'video';
+      const sid =
+        rawRouteChannel === targetChannel && rawRouteSourceId?.trim()
+          ? rawRouteSourceId.trim()
+          : initialSourcePrefs.sourceIdByChannel[targetChannel];
+      const savedCat = sid ? initialSourcePrefs.videoCategoryBySourceId[sid] : null;
+      return sid && savedCat ? { sourceId: sid, id: savedCat } : null;
+    }
+  );
   const [videoSortModeState, setVideoSortModeState] = useState<{
     sourceId: string;
     mode: VideoCatalogSortMode;
@@ -1453,8 +1467,24 @@ export default function BookstoreScreen(): React.JSX.Element {
     }, [])
   );
 
-  // 页面视图状态
-  const [activeTabId, setActiveTabId] = useState<string>(FEATURED_TAB_ID);
+  const [bookBrowseAllSources, setBookBrowseAllSources] = useState<boolean>(
+    () => initialSourcePrefs.bookBrowseAllSources
+  );
+
+  const [activeTabId, setActiveTabId] = useState<string>(() => {
+    const startChannel = routeChannelValid
+      ? (rawRouteChannel as StoreTabChannel)
+      : initialSourcePrefs.activeChannel;
+    if (startChannel === 'book' && initialSourcePrefs.bookBrowseAllSources) {
+      return initialSourcePrefs.bookCategoryByKey['__all_books__'] ?? FEATURED_TAB_ID;
+    }
+    const sid =
+      rawRouteChannel === startChannel && rawRouteSourceId?.trim()
+        ? rawRouteSourceId.trim()
+        : initialSourcePrefs.sourceIdByChannel[startChannel];
+    const key = sid ? `${startChannel}:${sid}` : null;
+    return (key && initialSourcePrefs.bookCategoryByKey[key]) || FEATURED_TAB_ID;
+  });
   const [categoryPanelExpanded, setCategoryPanelExpanded] = useState<boolean>(false);
   const [renderedLibraryCount, setRenderedLibraryCount] = useState<number>(
     STORE_RENDER_BATCH_SIZE
@@ -1468,12 +1498,12 @@ export default function BookstoreScreen(): React.JSX.Element {
   const [resumingLastChat, setResumingLastChat] = useState<boolean>(false);
 
   // 搜索 Sheet（支持当前源 / 全源聚合）
-  const [bookBrowseAllSources, setBookBrowseAllSources] = useState<boolean>(
-    () => initialSourcePrefs.bookBrowseAllSources
-  );
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchScope, setSearchScope] = useState<'current' | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const returnToSearchRef = useRef<boolean>(false);
+  const searchScrollOffsetRef = useRef<number>(0);
+  const searchScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const [remoteSearching, setRemoteSearching] = useState<boolean>(false);
   const remoteSearchSeqRef = useRef<number>(0);
   const remoteSearchAbortRef = useRef<AbortController | null>(null);
@@ -1883,6 +1913,30 @@ export default function BookstoreScreen(): React.JSX.Element {
   }, [initialized, isStreamVideoChannel, isDramaChannel, isVideoChannel, resolvedActiveVideoSource, videoBrowseMode]);
 
   const activeVideoSourceId = resolvedActiveVideoSource?.id ?? null;
+
+  const updateVideoCategoryForSource = useCallback(
+    (sourceId: string | null, categoryId: string | null, persist = true) => {
+      if (!sourceId) {
+        setVideoCategory(null);
+        return;
+      }
+      setVideoCategory(categoryId ? { sourceId, id: categoryId } : null);
+      if (persist) {
+        saveStoreSourceSelectionPrefs({
+          videoCategoryBySourceId: { [sourceId]: categoryId },
+        });
+      }
+    },
+    []
+  );
+
+  // 当切换或恢复到另一个影视/短剧源且未显式覆盖分类时，从持久化中恢复该源上次选择的分类
+  useEffect(() => {
+    if (!isStreamVideoChannel || !activeVideoSourceId) return;
+    if (videoCategory?.sourceId === activeVideoSourceId) return;
+    const saved = loadStoreSourceSelectionPrefs().videoCategoryBySourceId[activeVideoSourceId];
+    setVideoCategory(saved ? { sourceId: activeVideoSourceId, id: saved } : null);
+  }, [isStreamVideoChannel, activeVideoSourceId, videoCategory?.sourceId]);
   // Category IDs are local to a provider. Switch the source and its chosen category in one render.
   const videoCategoryId = videoCategory?.sourceId === activeVideoSourceId ? videoCategory.id : null;
   const switcherCategories = useMemo(() => {
@@ -3871,20 +3925,45 @@ export default function BookstoreScreen(): React.JSX.Element {
     getBookStructureUpgradeHint,
   ]);
 
-  // 切换书源时重置单源搜索、筛选与展开状态
+  const activeBookCategoryPrefKey = isBookAllSourcesActive
+    ? '__all_books__'
+    : activeSourceId
+      ? `${activeChannel}:${activeSourceId}`
+      : null;
+
+  // 切换书源/频道时重置单源搜索与筛选，并恢复该源上次记忆的分类
   useEffect(() => {
     setRemoteSearchBooks(null);
     setRemoteSearchMeta(null);
-    setActiveTabId(FEATURED_TAB_ID);
     setFilterState(DEFAULT_STORE_FILTER_STATE);
-  }, [activeSourceId]);
+    if (!activeBookCategoryPrefKey) {
+      setActiveTabId(FEATURED_TAB_ID);
+      return;
+    }
+    const savedTab = loadStoreSourceSelectionPrefs().bookCategoryByKey[activeBookCategoryPrefKey];
+    setActiveTabId(savedTab ?? FEATURED_TAB_ID);
+  }, [activeBookCategoryPrefKey]);
+
+  const selectBookCategoryTab = useCallback(
+    (tabId: string) => {
+      setActiveTabId(tabId);
+      setCategoryPanelExpanded(false);
+      if (activeBookCategoryPrefKey) {
+        saveStoreSourceSelectionPrefs({
+          bookCategoryByKey: {
+            [activeBookCategoryPrefKey]: tabId === FEATURED_TAB_ID ? null : tabId,
+          },
+        });
+      }
+    },
+    [activeBookCategoryPrefKey]
+  );
 
   const handleSwitchChannel = (nextChannel: StoreTabChannel) => {
     if (nextChannel === activeChannel) return;
     manualChannelPickedRef.current = true;
     setActiveChannel(nextChannel);
     saveStoreSourceSelectionPrefs({ activeChannel: nextChannel });
-    setActiveTabId(FEATURED_TAB_ID);
     setFilterState(DEFAULT_STORE_FILTER_STATE);
     setVideoFilterState(DEFAULT_VIDEO_FILTER_STATE);
     clearRemoteSearchResults();
@@ -3952,8 +4031,11 @@ export default function BookstoreScreen(): React.JSX.Element {
       manualChannelPickedRef.current = true;
       lastSourceIdByChannelRef.current.drama = matchedDrama.id;
       setActiveChannel('drama');
-      if (categoryId !== undefined || matchedDrama.id !== activeVideoSourceId) {
-        setVideoCategory(categoryId ? { sourceId: matchedDrama.id, id: categoryId } : null);
+      if (categoryId !== undefined) {
+        updateVideoCategoryForSource(matchedDrama.id, categoryId ?? null);
+      } else if (matchedDrama.id !== activeVideoSourceId) {
+        const saved = loadStoreSourceSelectionPrefs().videoCategoryBySourceId[matchedDrama.id] ?? null;
+        setVideoCategory(saved ? { sourceId: matchedDrama.id, id: saved } : null);
       }
       setSelectedDramaSourceId(matchedDrama.id);
       saveStoreSourceSelectionPrefs({
@@ -3972,8 +4054,11 @@ export default function BookstoreScreen(): React.JSX.Element {
         matchedVideo.videoProtocol === 'm3u_iptv' ? 'live' : 'vod';
       lastVideoSourceIdByMode.current[mode] = matchedVideo.id;
       setActiveChannel('video');
-      if (categoryId !== undefined || matchedVideo.id !== activeVideoSourceId) {
-        setVideoCategory(categoryId ? { sourceId: matchedVideo.id, id: categoryId } : null);
+      if (categoryId !== undefined) {
+        updateVideoCategoryForSource(matchedVideo.id, categoryId ?? null);
+      } else if (matchedVideo.id !== activeVideoSourceId) {
+        const saved = loadStoreSourceSelectionPrefs().videoCategoryBySourceId[matchedVideo.id] ?? null;
+        setVideoCategory(saved ? { sourceId: matchedVideo.id, id: saved } : null);
       }
       setSelectedVideoSourceId(matchedVideo.id);
       saveStoreSourceSelectionPrefs({
@@ -4124,7 +4209,12 @@ export default function BookstoreScreen(): React.JSX.Element {
       setSourceMarketMode(null);
       setSourceMarketVideoFilter(undefined);
       if (targetChannel === 'video' || targetChannel === 'drama') {
-        setVideoCategory(videoTargetCategory ? { sourceId: targetSourceId, id: videoTargetCategory } : null);
+        if (videoTargetCategory) {
+          updateVideoCategoryForSource(targetSourceId, videoTargetCategory);
+        } else {
+          const saved = loadStoreSourceSelectionPrefs().videoCategoryBySourceId[targetSourceId] ?? null;
+          setVideoCategory(saved ? { sourceId: targetSourceId, id: saved } : null);
+        }
         if (targetChannel === 'drama') {
           setSelectedDramaSourceId(targetSourceId);
           saveStoreSourceSelectionPrefs({
@@ -4477,6 +4567,18 @@ export default function BookstoreScreen(): React.JSX.Element {
     setResumingFollowedMediaKey(null);
   }, []);
 
+  const restoreSearchAfterDetailClose = useCallback(() => {
+    if (!returnToSearchRef.current) return;
+    returnToSearchRef.current = false;
+    setSearchOpen(true);
+    const savedOffset = searchScrollOffsetRef.current;
+    if (savedOffset > 0 && typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        searchScrollRef.current?.scrollTo({ y: savedOffset, animated: false });
+      });
+    }
+  }, []);
+
   const openVideoDetail = useCallback(
     (video: MacCmsVideo, sourceIdOverride?: string | null, catalog?: readonly MacCmsVideo[]) => {
       cancelVideoResume();
@@ -4487,6 +4589,15 @@ export default function BookstoreScreen(): React.JSX.Element {
       setActivePlayback({ video, sourceId: targetSourceId, watchRecord: existingRecord, catalog });
     },
     [activeVideoSourceId, cancelVideoResume]
+  );
+
+  const openVideoFromSearch = useCallback(
+    (video: MacCmsVideo, sourceIdOverride?: string | null, catalog?: readonly MacCmsVideo[]) => {
+      returnToSearchRef.current = true;
+      setSearchOpen(false);
+      openVideoDetail(video, sourceIdOverride, catalog);
+    },
+    [openVideoDetail]
   );
 
   // 翻页时保留原条目的回调。切源或替换条目后按新对象取值，不把旧播放地址带到新片单。
@@ -5904,6 +6015,15 @@ export default function BookstoreScreen(): React.JSX.Element {
     remoteSearchMeta,
   ]);
 
+  const openBookFromSearch = (
+    book: BookSourceBookItem,
+    sourceIdOverride?: string | null
+  ) => {
+    returnToSearchRef.current = true;
+    setSearchOpen(false);
+    openBookDetail(book, sourceIdOverride);
+  };
+
   const openBookDetail = (
     book: BookSourceBookItem,
     sourceIdOverride?: string | null
@@ -5935,12 +6055,14 @@ export default function BookstoreScreen(): React.JSX.Element {
     setUpgradeFeedback(null);
     setRetryingPrivateCover(false);
     resetBookSourceDownloadStage();
+    restoreSearchAfterDetailClose();
   };
 
   const handleOpenBookReader = (
     bookId: string,
     options?: { chapterIndex?: number; cardId?: string | null }
   ) => {
+    returnToSearchRef.current = false;
     setSelectedBook(null);
     setSelectedBookSourceId(null);
     setDetailReadyBookId(null);
@@ -6114,6 +6236,7 @@ export default function BookstoreScreen(): React.JSX.Element {
       setDetailReadyBookId(null);
       setUpgradeFeedback(null);
       resetBookSourceDownloadStage();
+      returnToSearchRef.current = false;
       router.navigate('/(tabs)?channel=voice' as Href);
     } catch (err) {
       if (!selectedBook) showToast('加载图书失败，请检查书源后重试。', 'error');
@@ -6161,6 +6284,7 @@ export default function BookstoreScreen(): React.JSX.Element {
       setDetailReadyBookId(null);
       setUpgradeFeedback(null);
       resetBookSourceDownloadStage();
+      returnToSearchRef.current = false;
       router.navigate('/(tabs)?channel=voice' as Href);
     } catch (err) {
       setDetailError(
@@ -7133,6 +7257,8 @@ export default function BookstoreScreen(): React.JSX.Element {
                   const totalSources = isStreamVideoChannel
                     ? activeStreamChannelSources.length
                     : activeChannelSources.length;
+                  returnToSearchRef.current = false;
+                  searchScrollOffsetRef.current = 0;
                   setSearchScope(totalSources > 1 ? 'all' : 'current');
                   setSearchOpen(true);
                 }}
@@ -7187,8 +7313,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                 >
                   <Pressable
                     onPress={() => {
-                      setActiveTabId(FEATURED_TAB_ID);
-                      setCategoryPanelExpanded(false);
+                      selectBookCategoryTab(FEATURED_TAB_ID);
                     }}
                     hitSlop={resolveTouchHitSlop(34)}
                     accessibilityRole="tab"
@@ -7228,8 +7353,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                       <Pressable
                         key={cat.id}
                         onPress={() => {
-                          setActiveTabId(cat.id);
-                          setCategoryPanelExpanded(false);
+                          selectBookCategoryTab(cat.id);
                         }}
                         hitSlop={resolveTouchHitSlop(34)}
                         accessibilityRole="tab"
@@ -7358,8 +7482,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                 >
                   <Pressable
                     onPress={() => {
-                      setActiveTabId(FEATURED_TAB_ID);
-                      setCategoryPanelExpanded(false);
+                      selectBookCategoryTab(FEATURED_TAB_ID);
                     }}
                     accessibilityRole="button"
                     accessibilityState={{ selected: activeTabId === FEATURED_TAB_ID }}
@@ -7437,8 +7560,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                       <Pressable
                         key={cat.id}
                         onPress={() => {
-                          setActiveTabId(cat.id);
-                          setCategoryPanelExpanded(false);
+                          selectBookCategoryTab(cat.id);
                         }}
                         accessibilityRole="button"
                         accessibilityState={{ selected: active }}
@@ -7614,7 +7736,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                     categories={visibleVideoCategories}
                     categoryId={videoCategoryId}
                     onCategory={(id) => {
-                      setVideoCategory(id && activeVideoSourceId ? { sourceId: activeVideoSourceId, id } : null);
+                      updateVideoCategoryForSource(activeVideoSourceId, id);
                       if (id && activeVideoSourceId && activeVideoSupportsSortModes && activeVideoSortMode === 'new_rank') {
                         setVideoSortModeState({ sourceId: activeVideoSourceId, mode: 'latest' });
                       }
@@ -7628,7 +7750,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                               return;
                             }
                             if (mode === 'new_rank') {
-                              setVideoCategory(null);
+                              updateVideoCategoryForSource(activeVideoSourceId, null);
                             }
                             setVideoSortModeState({ sourceId: activeVideoSourceId, mode });
                           }
@@ -8415,7 +8537,14 @@ export default function BookstoreScreen(): React.JSX.Element {
       <SheetModal
         entrance="fade"
         visible={searchOpen}
-        onClose={() => setSearchOpen(false)}
+        scrollRef={searchScrollRef}
+        onScroll={(event) => {
+          searchScrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+        }}
+        onClose={() => {
+          returnToSearchRef.current = false;
+          setSearchOpen(false);
+        }}
         title={
           isStreamVideoChannel
             ? videoSearchLabel
@@ -8523,6 +8652,7 @@ export default function BookstoreScreen(): React.JSX.Element {
           </View>
 
           <View
+            {...(Platform.OS === 'web' ? ({ dataSet: { searchShell: '1' } } as object) : null)}
             style={[
               styles.searchInputWrap,
               {
@@ -8658,34 +8788,65 @@ export default function BookstoreScreen(): React.JSX.Element {
             </Pressable>
           ) : null}
 
-          <View style={styles.quickTagsWrap}>
-            {(isDramaChannel
+          {(() => {
+            const quickTags = isDramaChannel
               ? DRAMA_SEARCH_QUICK_TAGS
               : isVideoChannel
                 ? VIDEO_SEARCH_QUICK_TAGS
                 : isComicChannel
                   ? COMIC_SEARCH_QUICK_TAGS
-                  : SEARCH_QUICK_TAGS
-            ).map((tag) => (
-              <Pressable
-                key={tag}
-                hitSlop={resolveTouchHitSlop(32)}
-                onPress={() => {
-                  setSearchQuery(tag);
-                  if (canRunRemoteSearchForCurrentScope) {
-                    void handleRemoteSearchSubmit(tag);
-                  }
-                }}
-                style={({ pressed }) => [
-                  styles.quickTagChip,
-                  { backgroundColor: activePalette.pineSoft },
-                  pressed && styles.tactilePressed,
-                ]}
+                  : SEARCH_QUICK_TAGS;
+            const trimmedQuery = searchQuery.trim();
+            const activeQuickTag = quickTags.find((tag) => tag === trimmedQuery);
+            return (
+              <HorizontalChipRail
+                testID="store-search-quick-tags"
+                activeKey={activeQuickTag}
+                accessibilityRole="radiogroup"
+                accessibilityLabel="搜索快速分类"
+                contentContainerStyle={styles.quickTagsWrap}
               >
-                <Text style={[styles.quickTagText, { color: activePalette.pine }]}>{tag}</Text>
-              </Pressable>
-            ))}
-          </View>
+                {(registerLayout) =>
+                  quickTags.map((tag) => {
+                    const selected = activeQuickTag === tag;
+                    return (
+                      <Pressable
+                        key={tag}
+                        accessibilityRole="radio"
+                        aria-checked={selected}
+                        hitSlop={resolveTouchHitSlop(32)}
+                        onLayout={(event) => registerLayout(tag, event.nativeEvent.layout)}
+                        onPress={() => {
+                          setSearchQuery(tag);
+                          if (canRunRemoteSearchForCurrentScope) {
+                            void handleRemoteSearchSubmit(tag);
+                          }
+                        }}
+                        style={({ pressed }) => [
+                          styles.quickTagChip,
+                          {
+                            backgroundColor: selected ? activePalette.pine : activePalette.pineSoft,
+                          },
+                          pressed && styles.tactilePressed,
+                        ]}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.quickTagText,
+                            { color: selected ? solidAccentText : activePalette.pine },
+                            selected && { fontWeight: '700' },
+                          ]}
+                        >
+                          {tag}
+                        </Text>
+                      </Pressable>
+                    );
+                  })
+                }
+              </HorizontalChipRail>
+            );
+          })()}
 
           {isStreamVideoChannel ? (
             searchScope === 'all' ? (
@@ -8800,8 +8961,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                               }
                               highlightQuery={searchQuery}
                               onPress={() => {
-                                setSearchOpen(false);
-                                openVideoDetail(video, group.sourceId, group.items);
+                                openVideoFromSearch(video, group.sourceId, group.items);
                               }}
                             />
                           ))}
@@ -8852,8 +9012,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                         onPrepare={prepareDrama}
                         highlightQuery={searchQuery}
                         onPress={() => {
-                          setSearchOpen(false);
-                          openVideoDetail(video, activeVideoSourceId, videoCurrentSearchResults);
+                          openVideoFromSearch(video, activeVideoSourceId, videoCurrentSearchResults);
                         }}
                       />
                     ))}
@@ -9012,8 +9171,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                                 key={`${group.sourceId}-${book.id}`}
                                 {...webCardLiftAttr}
                                 onPress={() => {
-                                  setSearchOpen(false);
-                                  openBookDetail(book, group.sourceId);
+                                  openBookFromSearch(book, group.sourceId);
                                 }}
                                 accessibilityRole="button"
                                 accessibilityLabel={`查看《${book.title}》，来自 ${group.sourceName}`}
@@ -9169,8 +9327,7 @@ export default function BookstoreScreen(): React.JSX.Element {
                         key={book.id}
                         {...webCardLiftAttr}
                         onPress={() => {
-                          setSearchOpen(false);
-                          openBookDetail(book, activeSourceId);
+                          openBookFromSearch(book, activeSourceId);
                         }}
                         accessibilityRole="button"
                         accessibilityLabel={`查看《${book.title}》`}
@@ -9269,27 +9426,34 @@ export default function BookstoreScreen(): React.JSX.Element {
             sourceName={selectedBookSource?.name}
             isCompact={isCompact}
             isOnlineComic={isSelectedOnlineComic}
-            downloadActions={selectedComicProtocol && selectedBookSource && comicPreview?.chapters.length ? (
-              <ChapterDownloads
-                key={selectedPreviewKey}
-                target={{ book: selectedBook, source: selectedBookSource, protocol: selectedComicProtocol,
-                  adult: isAdultCuratedSource(selectedBookSource) }}
-                preview={comicPreview}
-                currentChapterId={selectedOnlineComicRecord?.chapterId}
-              />
-            ) : selectedBookSource && selectedBook.format === 'comic' && !selectedComicProtocol ? (
-              <ComicVolumeDownloads key={selectedPreviewKey} load={async signal => {
-                const service = getAppRuntime().services.bookSource;
-                const catalog = selectedBookCatalog ?? (await service.loadCatalog(selectedBookSource.id, { signal })).catalog;
-                const { bytes } = await service.downloadBookForPreview({
-                  sourceId: selectedBookSource.id, book: selectedBook, catalog, signal,
-                });
-                return comicVolumeRequests({
-                  book: selectedBook, source: selectedBookSource, protocol: catalog.protocol ?? 'lumitalk_v1',
-                  adult: isAdultCuratedSource(selectedBookSource),
-                }, bytes);
-              }} />
-            ) : null}
+            chapterDownload={
+              selectedComicProtocol && selectedBookSource && comicPreview?.chapters.length
+                ? {
+                    target: {
+                      book: selectedBook,
+                      source: selectedBookSource,
+                      protocol: selectedComicProtocol,
+                      adult: isAdultCuratedSource(selectedBookSource),
+                    },
+                    preview: comicPreview,
+                  }
+                : null
+            }
+            downloadActions={
+              selectedBookSource && selectedBook.format === 'comic' && !selectedComicProtocol ? (
+                <ComicVolumeDownloads key={selectedPreviewKey} load={async signal => {
+                  const service = getAppRuntime().services.bookSource;
+                  const catalog = selectedBookCatalog ?? (await service.loadCatalog(selectedBookSource.id, { signal })).catalog;
+                  const { bytes } = await service.downloadBookForPreview({
+                    sourceId: selectedBookSource.id, book: selectedBook, catalog, signal,
+                  });
+                  return comicVolumeRequests({
+                    book: selectedBook, source: selectedBookSource, protocol: catalog.protocol ?? 'lumitalk_v1',
+                    adult: isAdultCuratedSource(selectedBookSource),
+                  }, bytes);
+                }} />
+              ) : null
+            }
             hasNoReadableChapters={selectedComicHasNoReadableChapters}
             followed={isSelectedOnlineComicFollowed}
             imported={Boolean(selectedBookImportedId)}
@@ -9661,7 +9825,10 @@ export default function BookstoreScreen(): React.JSX.Element {
               )
             }
             onSaveProgress={handleSaveOnlineComicProgress}
-            onClose={() => setOnlineComicSession(null)}
+            onClose={() => {
+              setOnlineComicSession(null);
+              restoreSearchAfterDetailClose();
+            }}
           />
         </React.Suspense>
       ) : null}
@@ -9684,6 +9851,7 @@ export default function BookstoreScreen(): React.JSX.Element {
             const handleCloseModal = () => {
               setMediaFavorites(loadMediaFavorites());
               setActivePlayback(null);
+              restoreSearchAfterDetailClose();
             };
             if (isSelectedVideoDrama) {
               return (
@@ -10638,7 +10806,7 @@ function createStoreStyles(palette: AppSurfacePalette) {
     color: DAWN_INK,
     padding: 0,
     ...(Platform.OS === 'web'
-      ? ({ outlineStyle: 'none' } as unknown as TextStyle)
+      ? ({ outlineStyle: 'none', outlineWidth: 0 } as unknown as TextStyle)
       : {}),
   },
   searchClearBtn: {
@@ -10652,10 +10820,14 @@ function createStoreStyles(palette: AppSurfacePalette) {
   },
   quickTagsWrap: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
+    alignItems: 'center',
     gap: 8,
+    paddingVertical: 1,
+    paddingRight: 4,
   },
   quickTagChip: {
+    flexShrink: 0,
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: radius.pill,
@@ -10665,6 +10837,9 @@ function createStoreStyles(palette: AppSurfacePalette) {
     fontSize: 12,
     color: INK_GREEN,
     fontWeight: '600',
+    ...(Platform.OS === 'web'
+      ? ({ whiteSpace: 'nowrap' } as unknown as TextStyle)
+      : null),
   },
   searchCountHint: {
     fontSize: 12,

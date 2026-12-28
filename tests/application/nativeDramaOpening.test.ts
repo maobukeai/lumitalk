@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AndroidDramaPlaylists } from '../../src/components/video/androidDramaPlaylists';
 import {
   createPlaybackPlayer, dramaSourceBinding, dramaSessionArtwork, nativeDramaQueue, scheduleDramaOpening,
-  warmVideoSelection, takeNativeDrama,
+  warmVideoSelection, takeNativeDrama, releasePlaybackPlayer,
 } from '../../src/components/video/dramaOpening';
 
 const appState = vi.hoisted(() => {
@@ -96,7 +96,26 @@ describe('安卓短剧显示区域和本地片源', () => {
     binding.dispose();
   });
 
-  it('同步装入失败交给当前集的重试界面，不会再被超时回调触发', () => {
+  it.each([false, true])('候播先于视图释放，跳过残留的布局和超时回调（已布局 %s）', laidOut => {
+    const { player, create, replace } = playerFactory();
+    player.release = vi.fn();
+    createPlaybackPlayer(create, source, true);
+    const failed = vi.fn();
+    const binding = dramaSourceBinding(player, failed)!;
+    binding.mount();
+    if (laidOut) binding.onLayout();
+    vi.advanceTimersByTime(17);
+    releasePlaybackPlayer(player);
+    binding.onLayout();
+    vi.advanceTimersByTime(600);
+    expect(dramaSourceBinding(player)).toBeUndefined();
+    expect(player.release).toHaveBeenCalledOnce();
+    expect(replace).not.toHaveBeenCalled();
+    expect(failed).not.toHaveBeenCalled();
+    binding.dispose();
+  });
+
+  it('同步装入失败告知当前集，不会再被超时回调触发', () => {
     const { player, create, replace } = playerFactory();
     createPlaybackPlayer(create, source, true);
     replace.mockImplementation(() => { throw new Error('unavailable'); });

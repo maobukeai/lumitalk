@@ -119,6 +119,7 @@ export function FollowedComicsSheet({
       <View style={styles.sheetBody} testID="followed-comics-sheet">
         {entries.length > 4 ? (
           <View
+            {...(Platform.OS === 'web' ? ({ dataSet: { searchShell: '1' } } as object) : null)}
             style={[
               styles.searchRow,
               {

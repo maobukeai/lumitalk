@@ -31,14 +31,15 @@ function releaseStartupImage() {
 
 interface AppLaunchProps {
   initialPage?: Promise<unknown>;
+  directWebTab?: boolean;
   onFinish: () => void;
 }
 
-export function AppLaunch({ initialPage, onFinish }: AppLaunchProps) {
+export function AppLaunch({ initialPage, directWebTab = false, onFinish }: AppLaunchProps) {
   const { palette, icon } = useAppTheme();
   const initialized = useAppStore(s => s.initialized);
   const failed = useAppStore(s => !s.initialized && !!s.error);
-  const reduceMotion = useReduceMotion();
+  const reduceMotion = useReduceMotion() || directWebTab;
   const routeReady = useSegments().length > 0;
   const [laidOut, setLaidOut] = useState(false);
   const [started, setStarted] = useState(!native);
@@ -54,9 +55,11 @@ export function AppLaunch({ initialPage, onFinish }: AppLaunchProps) {
   }, []);
 
   useLayoutEffect(() => {
-    if (!native) releaseStartupImage();
+    // 直达标签页沿用 HTML 启动图，初始化和目标模块就绪后直接交给页面。
+    // 不再叠加可点击的开屏层，否则用户点首卡时可能只跳过了开屏。
+    if (!native && !directWebTab) releaseStartupImage();
     return releaseStartupImage;
-  }, []);
+  }, [directWebTab]);
 
   useEffect(() => {
     if (started) return;
@@ -133,6 +136,7 @@ export function AppLaunch({ initialPage, onFinish }: AppLaunchProps) {
     return () => fade.stop();
   }, [closing, failed, onFinish, opacity, reduceMotion]);
 
+  if (directWebTab) return null;
   return (
     <Animated.View
       testID="app-launch"

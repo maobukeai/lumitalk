@@ -62,6 +62,7 @@ export function SourceMarketFilters({
   return (
     <View style={styles.toolbar}>
       <View
+        {...(Platform.OS === 'web' ? ({ dataSet: { searchShell: '1' } } as object) : null)}
         style={[
           styles.searchBox,
           {
@@ -214,7 +215,16 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     minHeight: 44,
   },
-  searchInput: { flex: 1, minWidth: 0, minHeight: 40, fontSize: 13.5, padding: 0 },
+  searchInput: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 40,
+    fontSize: 13.5,
+    padding: 0,
+    ...(Platform.OS === 'web'
+      ? ({ outlineStyle: 'none', outlineWidth: 0 } as unknown as TextStyle)
+      : {}),
+  },
   clear: { fontWeight: '700', fontSize: 12, paddingVertical: 8, paddingHorizontal: 4 },
   choicesContent: {
     flexDirection: 'row',

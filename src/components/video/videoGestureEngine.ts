@@ -26,6 +26,14 @@ export const GESTURE_PINCH_SHRINK_RATIO = 0.88;
 export const GESTURE_WHEEL_VOLUME_STEP = 0.05;
 export const GESTURE_WHEEL_SEEK_STEP_SEC = 5;
 
+/** 即使主线程繁忙、定时器延后，或暂停时不允许倍速，长按松手也不能补发点击。 */
+export function isPlayerTap(
+  dx: number, dy: number, elapsedMs: number, longPressMs: number
+): boolean {
+  return elapsedMs >= 0 && elapsedMs < longPressMs &&
+    Math.max(Math.abs(dx), Math.abs(dy)) <= GESTURE_LONG_PRESS_MOVE_LIMIT_PX;
+}
+
 export type DragGestureKind = 'seek' | 'brightness' | 'volume';
 export type DoubleTapZone = 'rewind' | 'toggle' | 'forward';
 export type BoostSlideRate = 1.5 | 2 | 3;

@@ -1228,6 +1228,7 @@ export interface SheetModalProps {
   keepHeightOnFilter?: boolean;
   nightMode?: boolean;
   scrollRef?: React.Ref<React.ComponentRef<typeof ScrollView>>;
+  onScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
   testID?: string;
 }
 
@@ -1250,6 +1251,7 @@ function SheetModalContent({
   keepHeightOnFilter = false,
   nightMode,
   scrollRef,
+  onScroll,
   testID,
 }: SheetModalProps): React.JSX.Element {
   const insets = useContext(SafeAreaInsetsContext);
@@ -1520,6 +1522,8 @@ function SheetModalContent({
         <ScrollView
           ref={scrollRef}
           tabIndex={isWeb && canScroll ? 0 : undefined}
+          onScroll={onScroll}
+          scrollEventThrottle={16}
           onLayout={isWeb ? e => measureScroll('viewport', e.nativeEvent.layout.height) : undefined}
           onContentSizeChange={isWeb ? (_, h) => measureScroll('content', h) : undefined}
           showsVerticalScrollIndicator={short || !isWide}
