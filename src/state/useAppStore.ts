@@ -6,6 +6,8 @@
  * - Store 仅通过 `AppServices`、`AppRuntime` 与跨平台文档解析/选择器交互，严禁让 `app/` 页面直接接触 `src/infrastructure/`。
  */
 
+import { readingAnchor, type ReadingAnchor } from '../domain/readingAnchor';
+import { PreferenceWrites } from './preferenceWrites';
 import { create } from 'zustand';
 import { matchingCatalogBooks, normalizeBookTitleForCoverMatch } from '../application/catalogBookIndex';
 import appConfig from '../../app.json';
@@ -265,6 +267,7 @@ import {
 import type { TextDelivery } from '../application/textReference';
 import { initialLearningSnapshot } from '../application/seedService';
 import { clearLearningCache } from '../platform/clearLearningCache';
+import { comicBackupWarning } from '../infrastructure/backup/comicBackup';
 import { mediaDownloads } from '../infrastructure/offline/queue';
 import {
   parseAndValidateBackup,
@@ -304,6 +307,7 @@ import {
 import {
   createBrowserLocalStorage,
   createMemoryKeyValueStorage,
+  DEFAULT_CALL_AUDIO_KEY,
   DEFAULT_VOICE_PRIVACY_KEY,
   type KeyValueStorage,
 } from '../infrastructure/storage/secretStore';
@@ -317,6 +321,7 @@ import {
   PCM_INPUT_SAMPLE_RATE,
   PCM_OUTPUT_SAMPLE_RATE,
   type AudioCaptureHandle,
+  type PreparedLiveCapture,
 } from '../infrastructure/voice/webAudioBridge';
 import { liveMeter, rememberPcm } from '../infrastructure/voice/liveMeter';
 import { pickDocument } from '../platform/filePicker';
@@ -653,6 +658,7 @@ export interface PersistedBookReadingProgress {
   chapterTitle: string;
   scrollOffset: number;
   listeningParagraph?: number;
+  readingAnchor?: ReadingAnchor;
   completedCardIds: string[];
   bookmarkedCardIds: string[];
   updatedAt: string;
@@ -671,6 +677,7 @@ export interface SaveBookReadingPositionInput {
   chapterTitle: string;
   scrollOffset?: number;
   listeningParagraph?: number;
+  readingAnchor?: ReadingAnchor;
   markRead?: boolean;
 }
 
@@ -1420,11 +1427,12 @@ export interface AppStoreState {
   switchEndpointModel(
     input: SwitchEndpointModelInput
   ): Promise<SwitchEndpointModelResult>;
-  exportBackup(options?: { omitAudio?: boolean }): Promise<ExportBackupResult>;
-  resetLearningData(): Promise<'cleared' | 'partial' | 'failed'>;
+  exportBackup(options?: { omitAudio?: boolean; omitComicAssets?: boolean }): Promise<ExportBackupResult>;
+  resetLearningData(options?: { retryCleanup?: boolean }): Promise<'cleared' | 'partial' | 'failed'>;
   previewBackup(rawJsonOrSnapshot: string | unknown): BackupValidationResult;
   importBackup(
-    rawJsonOrSnapshot: string | BackupSnapshot
+    rawJsonOrSnapshot: string | BackupSnapshot,
+    options?: { forReset?: boolean }
   ): Promise<ImportBackupResult>;
 
   // ---- Actions：GitHub 自动更新 ----
@@ -1835,34 +1843,13 @@ async function readStoredCustomCheckinTasks(): Promise<CustomCheckinTask[] | nul
 }
 
 // 同一键按变更顺序落盘，恢复时等待旧数据集的异步写入（包括无需等待的收藏、目录）完成。
-const pendingReadingWrites = new Map<string, Promise<void>>();
-function writeReadingPreference(key: string, value: string | null): Promise<void> {
+const pendingReadingWrites = new PreferenceWrites();
+function writeReadingPreference(key: string, value: string | null | (() => string)): Promise<void> {
   const storage = getPreferencesStorage();
-  const save = async () => {
+  return pendingReadingWrites.run(key, async () => {
     if (value === null) await storage.removeItem(key);
-    else await storage.setItem(key, value);
-  };
-  const previous = pendingReadingWrites.get(key);
-  const write = previous ? previous.then(save) : save();
-  const finish = () => {
-    if (pendingReadingWrites.get(key) === settled) pendingReadingWrites.delete(key);
-  };
-  const settled = write.then(finish, finish);
-  pendingReadingWrites.set(key, settled);
-  return write;
-}
-
-async function writeStoredCustomCheckinTasks(
-  tasks: CustomCheckinTask[]
-): Promise<void> {
-  try {
-    await writeReadingPreference(
-      CUSTOM_CHECKIN_TASKS_STORAGE_KEY,
-      JSON.stringify(tasks)
-    );
-  } catch {
-    // 忽略本地存储写入失败（如隐私模式配额限制）
-  }
+    else await storage.setItem(key, typeof value === 'function' ? value() : value);
+  });
 }
 
 let inFlightAppUpdateCheck: Promise<UpdateCheckResult> | null = null;
@@ -1926,6 +1913,7 @@ async function readStoredReadingProgress(): Promise<Record<
         chapterIndex,
         chapterTitle,
         scrollOffset,
+        ...readingAnchor(obj.readingAnchor),
         ...listeningPosition(obj.listeningParagraph),
         completedCardIds,
         bookmarkedCardIds,
@@ -1939,13 +1927,13 @@ async function readStoredReadingProgress(): Promise<Record<
 }
 
 async function writeStoredReadingProgress(
-  map: Record<string, PersistedBookReadingProgress>,
+  map: Record<string, PersistedBookReadingProgress> | (() => Record<string, PersistedBookReadingProgress>),
   options?: { throwOnError?: boolean }
 ): Promise<void> {
   try {
     await writeReadingPreference(
       READING_PROGRESS_STORAGE_KEY,
-      JSON.stringify(map)
+      () => JSON.stringify(typeof map === 'function' ? map() : map)
     );
   } catch (err) {
     if (options?.throwOnError) {
@@ -2273,6 +2261,15 @@ function writeStoredFavoriteReplies(
   return writeReadingPreference(FAVORITE_REPLIES_STORAGE_KEY, JSON.stringify(items)).catch(() => undefined);
 }
 
+function currentScenarioTarget(state: AppStoreState) {
+  const previous = state.lastScopedBookTarget;
+  return {
+    bookId: state.voiceBookId?.trim() || previous?.bookId?.trim() || '',
+    chapterId: state.voiceChapterId?.trim() || previous?.chapterId?.trim() || null,
+    cardId: previous?.cardId?.trim() || state.selectedKnowledgeId?.trim() || null,
+  };
+}
+
 function buildChapterScenarioCacheKey(
   bookId: string | null | undefined,
   chapterId?: string | null,
@@ -2407,6 +2404,9 @@ function writeStoredChapterScenarios(
     return Promise.resolve();
   }
 }
+
+type CleanupTask = () => void | Promise<void>;
+let pendingLearningCleanup: { epoch: number; tasks: CleanupTask[] } | undefined;
 
 function prepareReadingRestore(reading: BackupReadingState | undefined, current: AppStoreState) {
   const readingProgressByBook = normalizeRestoredReadingProgress(reading?.readingProgressByBook ?? {});
@@ -2650,6 +2650,7 @@ function normalizeRestoredReadingProgress(
         entry.scrollOffset >= 0
           ? entry.scrollOffset
           : 0,
+      ...readingAnchor(entry.readingAnchor),
       ...listeningPosition(entry.listeningParagraph),
       completedCardIds: dedupeCleanStrings(entry.completedCardIds),
       bookmarkedCardIds: dedupeCleanStrings(entry.bookmarkedCardIds),
@@ -3444,7 +3445,11 @@ function rememberOpenAIAssistantPcm(responseId: string, pcm: string, save: boole
   }
 }
 
-function discardUnsavedOpenAIAssistantPcm(): void {
+function discardUnsavedCallAudio(): void {
+  liveUserPcmChunks = [];
+  liveAssistantPcmChunks = [];
+  pendingLiveUserWav = null;
+  pendingLiveAssistantWav = null;
   for (const responseId of openAIAssistantPcm.keys()) openAIAssistantPcm.set(responseId, null);
 }
 
@@ -3709,6 +3714,15 @@ function createInitialDataState() {
 
 export const useAppStore = create<AppStoreState>((set, get) => {
   let historyOpenSeq = 0;
+  let scenarioRequestSeq = 0;
+  let pendingScenarioRequest: AbortController | null = null;
+  const cancelScenarioRequest = () => {
+    if (!pendingScenarioRequest) return;
+    scenarioRequestSeq += 1;
+    pendingScenarioRequest.abort();
+    pendingScenarioRequest = null;
+    set({ generatingChapterScenarios: false });
+  };
   const pushToast = (message: string, type: ToastType = 'info') => {
     const cleaned = message.trim();
     if (!cleaned) return;
@@ -3751,6 +3765,23 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   // the previous UI snapshot and must not discard the next queued edit.
   let noteWrites = Promise.resolve();
   let noteLocks = 0;
+  const commitCheckins = async (before: CustomCheckinTask[], next: CustomCheckinTask[]) => {
+    const epoch = datasetEpoch;
+    try {
+      await pendingReadingWrites.run(CUSTOM_CHECKIN_TASKS_STORAGE_KEY, async () => {
+        if (noteLocks || epoch !== datasetEpoch || before !== get().customCheckinTasks) {
+          throw new Error('打卡列表已变化');
+        }
+        await getPreferencesStorage().setItem(CUSTOM_CHECKIN_TASKS_STORAGE_KEY, JSON.stringify(next));
+        if (epoch !== datasetEpoch) throw new Error('数据已切换');
+        set({ customCheckinTasks: next });
+      });
+      return true;
+    } catch {
+      pushToast('打卡更改未保存，请检查本机存储后重试。', 'error');
+      return false;
+    }
+  };
   const withoutNoteEdits = <Args extends unknown[], R>(run: (...args: Args) => Promise<R>) =>
     async (...args: Args): Promise<R> => {
       noteLocks++;
@@ -4875,9 +4906,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       prevPrefs.voiceEndpointId !== latestPrefs.voiceEndpointId
     ) {
       if (latestPrefs.saveCallAudio === false) {
-        liveUserPcmChunks = [];
-        liveAssistantPcmChunks = [];
-        discardUnsavedOpenAIAssistantPcm();
+        discardUnsavedCallAudio();
       }
       set({ voicePreferences: latestPrefs });
       syncRuntimeSpeechPreferences(latestPrefs);
@@ -4913,6 +4942,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       if (
         key !== null &&
         key !== DEFAULT_VOICE_PRIVACY_KEY &&
+        key !== DEFAULT_CALL_AUDIO_KEY &&
         key !== VOICE_PREFS_STORAGE_KEY
       ) {
         return;
@@ -4936,9 +4966,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           const nextAutoSpeak = latestPrefs.autoSpeakReplies !== false;
 
           if (latestPrefs.saveCallAudio === false) {
-            liveUserPcmChunks = [];
-            liveAssistantPcmChunks = [];
-            discardUnsavedOpenAIAssistantPcm();
+            discardUnsavedCallAudio();
           }
           set({ voicePreferences: latestPrefs });
           syncRuntimeSpeechPreferences(latestPrefs);
@@ -5677,7 +5705,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     runtime: AppRuntime,
     handle: DeviceSpeechCapableHandle,
     sessionId: string,
-    gen: number
+    gen: number,
+    prepared?: PreparedLiveCapture
   ): Promise<'started' | 'cancelled'> => {
     const beforeCap = get();
     if (
@@ -5733,12 +5762,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         }
         activeVoiceHandle.sendAudioChunk(audioBase64, mimeType);
     };
-    const captureHandle = isRealtimeVoiceTransport(handle.transport) && captureBridge.startLiveCapture
-      ? await captureBridge.startLiveCapture(forwardAudio, (message) => {
-          if (activeVoiceHandle !== handle) return;
-          suspendVoiceSession(message);
-        })
-      : await captureBridge.startCapture(forwardAudio, () => activeVoiceHandle?.commitUtterance?.());
+    const captureHandle = prepared
+      ? prepared.activate(forwardAudio)
+      : isRealtimeVoiceTransport(handle.transport) && captureBridge.startLiveCapture
+        ? await captureBridge.startLiveCapture(forwardAudio, (message) => {
+            if (activeVoiceHandle !== handle) return;
+            suspendVoiceSession(message);
+          })
+        : await captureBridge.startCapture(forwardAudio, () => activeVoiceHandle?.commitUtterance?.());
 
     const afterCap = get();
     if (
@@ -5789,6 +5820,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     const startToken = myGen;
     const startContextVersion = voiceContextVersion;
     const initialSettingsSeq = voiceSettingsSeq;
+    let preparedMic: PreparedLiveCapture | undefined;
     // v5.3 P0-B-4：首行（任何 await 之前）立即登记在途代际并挂接 AbortController，
     // 确保准备期（await stopAll / oldHandle.close）切 localOnly B 或清除选段能第一时间中断本连接！
     voiceStartInFlightGen = myGen;
@@ -6110,6 +6142,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     const isActiveConnectedHandle = (): boolean => get().voiceScreenFocused && isCurrentConnectedHandle();
 
     try {
+      // Browser permission and input availability must be resolved before the
+      // provider receives a book excerpt. Keyboard sessions never request audio.
+      if (options?.enableMicrophone && runtime.platform === 'web' &&
+          activeStartTransport !== 'device_speech' && !expectedLocalOnly &&
+          runtime.audioBridge?.prepareLiveCapture) {
+        preparedMic = await runtime.audioBridge.prepareLiveCapture(connectAbortController.signal);
+        if (!isConnectTargetStillValid()) return;
+      }
       const started = await runtime.services.voice.startVoiceCoachSession({
         voiceMode: mode,
         resumeInterruptedId: resumeLive?.sessionId,
@@ -7393,7 +7433,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             runtime,
             activeVoiceHandle,
             started.session.id,
-            myGen
+            myGen,
+            preparedMic
           );
           if (
             captureResult === 'cancelled' ||
@@ -7801,6 +7842,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
     }
     } finally {
+      // Activated streams belong to the session. Otherwise release on all exits.
+      if (preparedMic) await preparedMic.release();
       if (voiceStartInFlightGen === myGen) {
         voiceStartInFlightGen = null;
       }
@@ -8532,8 +8575,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         return null;
       }
       const next = [...existing, parsed.data];
-      set({ customCheckinTasks: next });
-      await writeStoredCustomCheckinTasks(next);
+      if (!await commitCheckins(existing, next)) return null;
       let dueToday = true;
       try {
         dueToday = isCustomCheckinTaskDueOnDate(parsed.data, today);
@@ -8583,8 +8625,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         return null;
       }
       const next = existing.map((item, i) => (i === idx ? parsed.data : item));
-      set({ customCheckinTasks: next });
-      await writeStoredCustomCheckinTasks(next);
+      if (!await commitCheckins(existing, next)) return null;
       pushToast('已更新自定义打卡', 'success');
       return parsed.data;
     },
@@ -8593,8 +8634,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const existing = get().customCheckinTasks;
       const next = existing.filter((item) => item.id !== id);
       if (next.length === existing.length) return false;
-      set({ customCheckinTasks: next });
-      await writeStoredCustomCheckinTasks(next);
+      if (!await commitCheckins(existing, next)) return false;
       pushToast('已删除自定义打卡', 'info');
       return true;
     },
@@ -9041,7 +9081,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           : 0;
       const nowIso = new Date().toISOString();
 
-      let nextMapToPersist: Record<string, PersistedBookReadingProgress> = {};
       set((state) => {
         const existing = state.readingProgressByBook[cleanBookId];
         const safeScrollOffset =
@@ -9067,6 +9106,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           chapterIndex: safeChapterIndex,
           chapterTitle: cleanChapterTitle,
           scrollOffset: safeScrollOffset,
+          ...readingAnchor(input.readingAnchor ??
+            (existing?.cardId === cleanCardId ? existing.readingAnchor : undefined)),
           ...listeningPosition(input.listeningParagraph ??
             (existing?.cardId === cleanCardId ? existing.listeningParagraph : undefined)),
           completedCardIds: nextCompleted,
@@ -9077,7 +9118,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           ...state.readingProgressByBook,
           [cleanBookId]: nextEntry,
         };
-        nextMapToPersist = nextMap;
 
         // v4.1 关键性能优化与防草稿重置：纯滚动仅更新 readingProgressByBook 并持久化，绝不重建 bookShelf 对象引用
         if (
@@ -9111,49 +9151,47 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         };
       });
 
-      await writeStoredReadingProgress(nextMapToPersist);
+      await writeStoredReadingProgress(() => get().readingProgressByBook);
     },
 
     async toggleBookCardBookmark(bookId, cardId) {
       const cleanBookId = bookId.trim();
       const cleanCardId = cardId.trim();
-      if (!cleanBookId || !cleanCardId || noteLocks || deletingBooks.has(cleanBookId)) return false;
-
-      let nextBookmarked = false;
-      let nextMapToPersist: Record<string, PersistedBookReadingProgress> = {};
-      set((state) => {
-        const existing = state.readingProgressByBook[cleanBookId];
-        const prevBookmarks = existing?.bookmarkedCardIds ?? [];
-        const hasBookmark = prevBookmarks.includes(cleanCardId);
-        nextBookmarked = !hasBookmark;
-        const nextBookmarks = nextBookmarked
-          ? dedupeCleanStrings([...prevBookmarks, cleanCardId])
-          : prevBookmarks.filter((id) => id !== cleanCardId);
-
-        // 严禁改写 cardId / chapterIndex / chapterTitle / scrollOffset，彻底杜绝收藏跳回第 1 节
-        const nextEntry: PersistedBookReadingProgress = {
-          bookId: cleanBookId,
-          cardId: existing?.cardId ?? '',
-          chapterIndex: existing?.chapterIndex ?? 0,
-          chapterTitle: existing?.chapterTitle ?? '',
-          scrollOffset: existing?.scrollOffset ?? 0,
-          ...listeningPosition(existing?.listeningParagraph),
-          completedCardIds: existing ? [...existing.completedCardIds] : [],
-          bookmarkedCardIds: nextBookmarks,
-          updatedAt: existing?.updatedAt ?? new Date(0).toISOString(),
-        };
-        const nextMap: Record<string, PersistedBookReadingProgress> = {
-          ...state.readingProgressByBook,
-          [cleanBookId]: nextEntry,
-        };
-        nextMapToPersist = nextMap;
-        return {
-          readingProgressByBook: nextMap,
-        };
-      });
-
-      await writeStoredReadingProgress(nextMapToPersist);
-      return nextBookmarked;
+      const epoch = datasetEpoch;
+      const blocked = () => !cleanBookId || !cleanCardId || noteLocks ||
+        deletingBooks.has(cleanBookId) || epoch !== datasetEpoch;
+      try {
+        return await pendingReadingWrites.run(READING_PROGRESS_STORAGE_KEY, async () => {
+          if (blocked()) throw new Error('书库已变化');
+          const map = get().readingProgressByBook;
+          const entry = map[cleanBookId] ?? {
+            bookId: cleanBookId, cardId: '', chapterIndex: 0, chapterTitle: '',
+            scrollOffset: 0, completedCardIds: [], bookmarkedCardIds: [],
+            updatedAt: new Date(0).toISOString(),
+          };
+          const previous = entry.bookmarkedCardIds;
+          const adding = !previous.includes(cleanCardId);
+          const bookmarkedCardIds = adding
+            ? dedupeCleanStrings([...previous, cleanCardId])
+            : previous.filter(id => id !== cleanCardId);
+          await getPreferencesStorage().setItem(READING_PROGRESS_STORAGE_KEY, JSON.stringify({
+            ...map, [cleanBookId]: { ...entry, bookmarkedCardIds },
+          }));
+          if (epoch !== datasetEpoch || (map[cleanBookId] && !get().readingProgressByBook[cleanBookId])) {
+            throw new Error('书库已变化');
+          }
+          // 滚动、朗读可能在写入期间推进，合并书签时保留最新位置。
+          set(({ readingProgressByBook: latest }) => ({
+            readingProgressByBook: {
+              ...latest, [cleanBookId]: { ...(latest[cleanBookId] ?? entry), bookmarkedCardIds },
+            },
+          }));
+          return adding;
+        });
+      } catch (error) {
+        pushToast('书签更改未保存，请稍后重试。', 'error');
+        throw error;
+      }
     },
 
     async markBookCardRead(bookId, cardId) {
@@ -9161,7 +9199,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const cleanCardId = cardId.trim();
       if (!cleanBookId || !cleanCardId || noteLocks || deletingBooks.has(cleanBookId)) return;
 
-      let nextMapToPersist: Record<string, PersistedBookReadingProgress> = {};
       set((state) => {
         const existing = state.readingProgressByBook[cleanBookId];
         const prevCompleted = existing?.completedCardIds ?? [];
@@ -9177,6 +9214,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           chapterIndex: existing?.chapterIndex ?? 0,
           chapterTitle: existing?.chapterTitle ?? '',
           scrollOffset: existing?.scrollOffset ?? 0,
+          ...readingAnchor(existing?.readingAnchor),
           ...listeningPosition(existing?.listeningParagraph),
           completedCardIds: nextCompleted,
           bookmarkedCardIds: existing ? [...existing.bookmarkedCardIds] : [],
@@ -9186,7 +9224,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           ...state.readingProgressByBook,
           [cleanBookId]: nextEntry,
         };
-        nextMapToPersist = nextMap;
 
         const allItems =
           allKnowledgeItemsSnapshot.length > 0
@@ -9207,7 +9244,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         };
       });
 
-      await writeStoredReadingProgress(nextMapToPersist);
+      await writeStoredReadingProgress(() => get().readingProgressByBook);
     },
 
     setReaderFontSize(size) {
@@ -9890,11 +9927,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         const comicAssetBookId = parseComicChapterManifest(item.rawSourceText)?.assetBookId;
         if (comicAssetBookId) comicAssetIdsToDelete.add(comicAssetBookId);
       }
-      await Promise.all(
-        Array.from(comicAssetIdsToDelete).map((assetId) =>
-          deleteComicAssetsForBook(assetId).catch(() => undefined)
-        )
-      );
+      const assetCleanup = await Promise.allSettled([...comicAssetIdsToDelete].map(deleteComicAssetsForBook));
 
       // 2. 一次性清理本机偏好存储中的阅读进度、封面映射与书源分类映射
       const curState = get();
@@ -10000,7 +10033,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
       const persistTasks: Promise<unknown>[] = [];
       if (hadDirectory) persistTasks.push(writeStoredWebnovelDirectories(nextDirectories));
-      if (hadProgress) persistTasks.push(writeStoredReadingProgress(nextProgress));
+      if (hadProgress) persistTasks.push(writeStoredReadingProgress(() => get().readingProgressByBook));
       if (hadBookCover) persistTasks.push(writeStoredBookCovers(nextBookCovers));
       if (hadPersonalCover) {
         persistTasks.push(
@@ -10043,7 +10076,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
       const deletedBookCount = affectedBookKeys.size;
 
-      if (deletedCardIds.length > 0 || deletedNoteCount > 0) {
+      if (assetCleanup.some(r => r.status === 'rejected')) {
+        pushToast('已从书架删除，但部分本机漫画页图未能清理。', 'warning');
+      } else if (deletedCardIds.length > 0 || deletedNoteCount > 0) {
         pushToast(
           cleanBookIds.length === 1
             ? singleBookTitle
@@ -10075,6 +10110,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       try {
         const stateBefore = get();
         if (localOnly) {
+          cancelScenarioRequest();
           voiceContextVersion += 1;
         }
         const affectsOnlineBefore =
@@ -10158,6 +10194,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       try {
         const stateBefore = get();
         if (localOnly) {
+          cancelScenarioRequest();
           voiceContextVersion += 1;
         }
         const affectsOnlineBefore =
@@ -10238,25 +10275,19 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     async generateChapterScenarios(options) {
-      const generationEpoch = datasetEpoch;
+      const cancelled = { ok: false, scenarios: [], fromCache: false, message: '场景请求已取消。' };
+      if (options?.signal?.aborted) return cancelled;
+      cancelScenarioRequest();
       const state = get();
-      const targetBookId =
-        options?.bookId?.trim() ||
-        state.voiceBookId?.trim() ||
-        state.lastScopedBookTarget?.bookId?.trim() ||
-        '';
-      const targetCardId =
-        options?.cardId?.trim() ||
-        state.lastScopedBookTarget?.cardId?.trim() ||
-        state.selectedKnowledgeId?.trim() ||
-        null;
+      const selection = currentScenarioTarget(state);
+      const targetBookId = options?.bookId?.trim() || selection.bookId;
+      const targetCardId = options?.cardId?.trim() || selection.cardId;
       const matchedCard = targetCardId
         ? allKnowledgeItemsSnapshot.find((it) => it.id === targetCardId) ?? null
         : null;
       const targetChapterId =
         options?.chapterId?.trim() ||
-        state.voiceChapterId?.trim() ||
-        state.lastScopedBookTarget?.chapterId?.trim() ||
+        selection.chapterId ||
         matchedCard?.chapterId?.trim() ||
         null;
       const shelfBook = targetBookId ? get().getBookById(targetBookId) : null;
@@ -10302,6 +10333,19 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         }
       }
 
+      const request = createTrackedCoachRequest();
+      const seq = ++scenarioRequestSeq;
+      pendingScenarioRequest = request.controller;
+      const cancel = () => {
+        if (seq === scenarioRequestSeq) cancelScenarioRequest();
+      };
+      options?.signal?.addEventListener('abort', cancel, { once: true });
+      const isCurrent = () => {
+        const latest = currentScenarioTarget(get());
+        return request.isEpochCurrent() && seq === scenarioRequestSeq &&
+          latest.bookId === selection.bookId && latest.chapterId === selection.chapterId &&
+          latest.cardId === selection.cardId;
+      };
       set({ generatingChapterScenarios: true });
       try {
         const activeEp = get().activeEndpoint;
@@ -10318,12 +10362,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
                 model: activeEp.model,
               }
             : undefined,
-          signal: options?.signal,
+          signal: request.controller.signal,
         });
 
-        if (generationEpoch !== datasetEpoch) {
-          return { ok: false, scenarios: [], fromCache: false, message: '书库已更新，已忽略旧场景。' };
-        }
+        if (!isCurrent()) return cancelled;
         if (res.scenarios.length > 0) {
           const picked = res.scenarios[0]!;
           const previousBatchIds = new Set(
@@ -10373,11 +10415,17 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           blockedByLocalOnly,
         };
       } catch (err) {
+        if (!isCurrent()) return cancelled;
         const msg = extractErrorMessage(err);
         pushToast(`生成本章场景失败：${msg}`, 'warning');
         return { ok: false, scenarios: [], fromCache: false, message: msg };
       } finally {
-        if (generationEpoch === datasetEpoch) set({ generatingChapterScenarios: false });
+        options?.signal?.removeEventListener('abort', cancel);
+        request.cleanup();
+        if (seq === scenarioRequestSeq) {
+          pendingScenarioRequest = null;
+          if (request.epoch === datasetEpoch) set({ generatingChapterScenarios: false });
+        }
       }
     },
 
@@ -10519,6 +10567,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         return;
       }
 
+      cancelScenarioRequest();
       suspendVoiceSession();
     },
 
@@ -11005,6 +11054,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       // v5.3 P0-B-4：只要目标或隐私发生变化，无论是否已进入 connecting（含准备期 await stopAll），
       // 必须无条件立即递增 voiceStartToken + voiceContextVersion 并 abort 在途连接，绝不被旧目标 A 劫持！
       if (hasAnyTargetChange) {
+        cancelScenarioRequest();
         voiceStartToken += 1;
         voiceContextVersion += 1;
         voiceModeSwitchSeq += 1;
@@ -11202,6 +11252,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     shuffleDialogueScenario(book) {
+      cancelScenarioRequest();
       const state = get();
       const targetBookId =
         book?.id?.trim() ||
@@ -11296,6 +11347,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     selectDialogueScenario(scenario) {
+      cancelScenarioRequest();
       set((cur) => ({
         activeDialogueScenario: scenario,
         recentDialogueScenarioIds: [
@@ -15725,9 +15777,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       syncRuntimeSpeechPreferences(saved);
 
       if (saved.saveCallAudio === false) {
-        liveUserPcmChunks = [];
-        liveAssistantPcmChunks = [];
-        discardUnsavedOpenAIAssistantPcm();
+        discardUnsavedCallAudio();
       }
       const nextAutoSpeak = saved.autoSpeakReplies !== false;
       if (prefs.autoSpeakReplies === false || !nextAutoSpeak) {
@@ -15873,6 +15923,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             entry.scrollOffset >= 0
               ? entry.scrollOffset
               : 0,
+          ...readingAnchor(cleanCardId && cleanCardId === entry.cardId ? entry.readingAnchor : undefined),
           ...listeningPosition(cleanCardId && cleanCardId === entry.cardId ? entry.listeningParagraph : undefined),
           completedCardIds: dedupeCleanStrings(completedCardIds),
           bookmarkedCardIds: dedupeCleanStrings(bookmarkedCardIds),
@@ -15957,7 +16008,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       };
 
       return getServices().settings.exportAppBackup({
-        readingState, omitAudio: options?.omitAudio,
+        readingState, omitAudio: options?.omitAudio, omitComicAssets: options?.omitComicAssets,
       });
     },
 
@@ -15965,65 +16016,57 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       return parseAndValidateBackup(rawJsonOrSnapshot);
     },
 
-    async resetLearningData() {
-      // Reuse the restore path to cancel in-flight AI, mic, books and pending writes
-      // before replacing the learning tables in a single transaction.
-      const result = await get().importBackup(initialLearningSnapshot());
-      if (!result.ok) return 'failed';
-      const storage = getPreferencesStorage();
-      const cleanup = await Promise.allSettled([
-        clearLearningCache(getRuntime().platform),
-        clearAllComicAssets(),
-        getRuntime().platform === 'web' && typeof indexedDB === 'undefined'
-          ? Promise.resolve() : mediaDownloads.clear(),
-        Promise.resolve(clearVideoWatchHistory()),
-        Promise.resolve().then(clearAllComicWatchData),
-        Promise.resolve().then(clearDramaFavorites),
-        Promise.resolve(resetBookHistoryHiddenMap()),
-        Promise.resolve(clearComicPageProgress()),
-        Promise.resolve(clearNoteHighlightStyles()),
-        ...[
-          READING_PROGRESS_STORAGE_KEY,
-          READING_NOTES_STORAGE_KEY,
-          FAVORITE_REPLIES_STORAGE_KEY,
-          PERSONAL_COVERS_KEY,
-          BOOK_COVERS_STORAGE_KEY,
-          BOOK_CATEGORIES_STORAGE_KEY,
-          USER_INTERESTS_STORAGE_KEY,
-          DIALOGUE_RESUME_KEY,
-          CUSTOM_CHECKIN_TASKS_STORAGE_KEY,
-          CHAPTER_SCENARIOS_CACHE_KEY,
-          'lumitalk.shelf.hiddenBookIds.v1',
-          'lumitalk.reader.search_history.v1',
-          'lumitalk.comic.pageProgress.v1',
-          'lumitalk.reader.noteHighlightStyles.v1',
-          'lumitalk.v2.recent_recommended_history',
-        ].map(async (key) => {
-          await storage.removeItem(key);
-          try {
-            (globalThis as { localStorage?: Storage }).localStorage?.removeItem?.(key);
-          } catch {
-            // ignore restricted browser storage
-          }
-          try {
-            getNativePrefsStorage()?.removeItem(key);
-          } catch {
-            // ignore native prefs error
-          }
-        }),
-      ]);
-      set({
-        userInterests: [],
-        hasCompletedInterestOnboarding: false,
-        bookCategoriesByBookId: {},
-        customCheckinTasks: [],
-        chapterScenariosCache: {},
-        generatingChapterScenarios: false,
-      });
-      if (cleanup.some(r => r.status === 'rejected')) {
-        pushToast('主记录已清除，部分缓存清理失败。请重试。', 'warning');
+    async resetLearningData(options) {
+      let tasks: CleanupTask[];
+      if (options?.retryCleanup) {
+        if (pendingLearningCleanup?.epoch !== datasetEpoch) return 'failed';
+        tasks = pendingLearningCleanup.tasks;
+      } else {
+        // 主库提交成功后，失败重试仅处理遗留项目，不再覆盖数据库。
+        const result = await get().importBackup(initialLearningSnapshot(), { forReset: true });
+        if (!result.ok) return 'failed';
+        const storage = getPreferencesStorage();
+        const { platform } = getRuntime();
+        tasks = [
+          () => clearLearningCache(platform),
+          clearAllComicAssets,
+          () => platform === 'web' && typeof indexedDB === 'undefined' ? undefined : mediaDownloads.clear(),
+          () => clearVideoWatchHistory({ verify: true }),
+          clearAllComicWatchData, clearDramaFavorites, resetBookHistoryHiddenMap,
+          clearComicPageProgress, clearNoteHighlightStyles,
+          ...[
+            READING_PROGRESS_STORAGE_KEY, READING_NOTES_STORAGE_KEY, FAVORITE_REPLIES_STORAGE_KEY,
+            PERSONAL_COVERS_KEY, BOOK_COVERS_STORAGE_KEY, BOOK_CATEGORIES_STORAGE_KEY,
+            USER_INTERESTS_STORAGE_KEY, DIALOGUE_RESUME_KEY, CUSTOM_CHECKIN_TASKS_STORAGE_KEY,
+            CHAPTER_SCENARIOS_CACHE_KEY, 'lumitalk.shelf.hiddenBookIds.v1',
+            'lumitalk.reader.search_history.v1', 'lumitalk.comic.pageProgress.v1',
+            'lumitalk.reader.noteHighlightStyles.v1', 'lumitalk.v2.recent_recommended_history',
+          ].map(key => async () => {
+            const stores = new Set([storage, globalThis.localStorage, getNativePrefsStorage()]);
+            for (const target of stores) {
+              if (!target) continue;
+              await target.removeItem(key);
+              if (await target.getItem(key) !== null) throw new Error('本机记录清除后校验失败。');
+            }
+          }),
+        ];
+        if (result.refreshFailed) tasks.push(() => get().refreshAll());
+        set({
+          userInterests: [], hasCompletedInterestOnboarding: false,
+          bookCategoriesByBookId: {}, customCheckinTasks: [],
+          chapterScenariosCache: {}, generatingChapterScenarios: false,
+        });
+      }
+      const epoch = datasetEpoch;
+      const cleanup = await Promise.allSettled(tasks.map(async run => run()));
+      const remaining = tasks.filter((_, index) => cleanup[index]?.status === 'rejected');
+      if (epoch !== datasetEpoch) return 'partial';
+      if (remaining.length) {
+        pendingLearningCleanup = { epoch, tasks: remaining };
+        pushToast('主记录已清除，部分本机数据清理或界面刷新未完成。请重试。', 'warning');
         return 'partial';
       }
+      pendingLearningCleanup = undefined;
       pushToast('已清除本机的学习记录，保留了连接设置', 'success');
       return 'cleared';
     },
@@ -16533,7 +16576,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       });
     },
 
-    importBackup: withoutNoteEdits(async (rawJsonOrSnapshot: string | BackupSnapshot): Promise<ImportBackupResult> => {
+    importBackup: withoutNoteEdits(async (
+      rawJsonOrSnapshot: string | BackupSnapshot,
+      options?: { forReset?: boolean },
+    ): Promise<ImportBackupResult> => {
       if (noteLocks > 1 || deletingBooks.size) {
         const message = '正在更新书库，请稍后重试。';
         pushToast(message, 'error');
@@ -16711,24 +16757,16 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       });
 
       // 3. 阅读数据与数据库共同恢复，失败后从保留的数据集重新加载。
+      let res: ImportBackupResult;
+      let prepared: ReturnType<typeof prepareReadingRestore>;
       try {
-        const { values, patch } = prepareReadingRestore(validation.snapshot.readingState, get());
-        const res = await importWithReadingPreferences(validation.snapshot, values);
+        prepared = prepareReadingRestore(validation.snapshot.readingState, get());
+        res = await importWithReadingPreferences(validation.snapshot, prepared.values);
         if (!res.ok) {
           await get().refreshAll().catch(() => undefined);
           pushToast(res.message, 'error');
           return res;
         }
-        set(patch);
-        await rememberDialogue(getPreferencesStorage(), null, '', []);
-        await get().refreshAll();
-        set({ careNotesByProfile: {}, selectedCareProfileId: null, viewingHistoryVoiceSession: null });
-        if (res.hasReadingState) {
-          pushToast('已恢复备份中的学习和阅读记录', 'success');
-        } else {
-          pushToast('旧版备份不含阅读进度/书签/笔记/收藏，11 项成长记录已恢复', 'warning');
-        }
-        return res;
       } catch (err) {
         const msg = extractErrorMessage(err);
         await get()
@@ -16742,6 +16780,28 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           issues: [msg],
         };
       }
+
+      // 数据库已经提交。此后只重试界面读取，不再导入，更不能让清除流程提前退出。
+      pendingLearningCleanup = undefined;
+      set(prepared.patch);
+      await rememberDialogue(getPreferencesStorage(), null, '', []);
+      try {
+        await get().refreshAll();
+      } catch {
+        try { await get().refreshAll(); }
+        catch { res = { ...res, refreshFailed: true }; }
+      }
+      set({ careNotesByProfile: {}, selectedCareProfileId: null, viewingHistoryVoiceSession: null });
+      if (options?.forReset) return res;
+      const warnings = [
+        res.refreshFailed ? '书架刷新失败，请重新打开应用。' : null,
+        res.cleanupFailed ? '部分旧漫画页图未能清理。' : null,
+        comicBackupWarning(res.snapshot),
+      ].filter(Boolean);
+      if (warnings.length) pushToast('备份已恢复。' + warnings.join(''), 'warning');
+      else if (!res.hasReadingState) pushToast('旧版备份不含阅读进度/书签/笔记/收藏，11 项成长记录已恢复', 'warning');
+      else pushToast('已恢复备份中的学习和阅读记录', 'success');
+      return res;
     }),
 
     // ---- v3.1 私有在线书源 ----
@@ -19349,7 +19409,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             [existingBookId]: {
               bookId: existingBookId,
               cardId: mappedItem.id,
-              chapterIndex: Math.max(0, (mappedItem.chapterIndex ?? 1) - 1),
+              chapterIndex: Math.max(1, mappedItem.chapterIndex ?? 1),
+              ...readingAnchor(freshBookProgress?.cardId === mappedItem.id ? freshBookProgress.readingAnchor : undefined),
+              ...listeningPosition(freshBookProgress?.cardId === mappedItem.id ? freshBookProgress.listeningParagraph : undefined),
               chapterTitle:
                 mappedItem.chapterTitle?.trim() ||
                 freshBookProgress?.chapterTitle ||

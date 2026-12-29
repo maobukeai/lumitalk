@@ -430,6 +430,7 @@ export function createBrowserLocalStorage(): KeyValueStorage | null {
 
 const DEFAULT_ENDPOINTS_KEY = 'lumitalk.v2.endpoints';
 const DEFAULT_VOICE_PREFS_KEY = 'lumitalk.v2.voice_preferences';
+export const DEFAULT_CALL_AUDIO_KEY = DEFAULT_VOICE_PREFS_KEY + '.saveCallAudio';
 export const DEFAULT_VOICE_PRIVACY_KEY = 'lumitalk.voice.privacy.v1';
 const DEFAULT_RECENT_RECOMMENDED_KEY = 'lumitalk.v2.recent_recommended_history';
 const MAX_RECOMMENDED_HISTORY_ITEMS_PER_KEY = 10_000;
@@ -454,6 +455,19 @@ const VoicePrivacyRecordSchema = z
   .strict();
 
 const PartialVoicePreferencesSchema = VoicePreferencesSchema.partial().strict();
+
+// Instances in one runtime can share the same backing store. A rejected write
+// must reach its caller without blocking the next independent patch.
+const pendingVoiceWrites = new Map<string, Promise<void>>();
+function serializeVoiceWrite<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  const next = (pendingVoiceWrites.get(key) ?? Promise.resolve()).then(operation);
+  const finish = () => {
+    if (pendingVoiceWrites.get(key) === settled) pendingVoiceWrites.delete(key);
+  };
+  const settled = next.then(finish, finish);
+  pendingVoiceWrites.set(key, settled);
+  return next;
+}
 
 const StoredRecentRecommendedHistorySchema = z.record(
   LocalDateSchema,
@@ -538,6 +552,7 @@ export class LocalEndpointConfigStore implements EndpointConfigStore {
   private readonly storage: KeyValueStorage;
   private readonly endpointsKey: string;
   private readonly voicePrefsKey: string;
+  private readonly callAudioKey: string;
   private readonly voicePrivacyKey: string;
   private readonly recentRecommendedKey: string;
   private readonly idGenerator: (providerId: string) => string;
@@ -549,6 +564,7 @@ export class LocalEndpointConfigStore implements EndpointConfigStore {
       createMemoryKeyValueStorage();
     this.endpointsKey = options.endpointsKey ?? DEFAULT_ENDPOINTS_KEY;
     this.voicePrefsKey = options.voicePrefsKey ?? DEFAULT_VOICE_PREFS_KEY;
+    this.callAudioKey = this.voicePrefsKey + '.saveCallAudio';
     this.voicePrivacyKey = options.voicePrivacyKey ?? DEFAULT_VOICE_PRIVACY_KEY;
     this.recentRecommendedKey =
       options.recentRecommendedKey ?? DEFAULT_RECENT_RECOMMENDED_KEY;
@@ -902,15 +918,27 @@ export class LocalEndpointConfigStore implements EndpointConfigStore {
     };
   }
 
+  private async readCallAudioChoice(): Promise<boolean | undefined> {
+    try {
+      const raw = await this.storage.getItem(this.callAudioKey);
+      // Only a missing key means a legacy installation or a fresh default.
+      return raw === null ? undefined : raw === 'true';
+    } catch {
+      return false;
+    }
+  }
+
   async getVoicePreferences(): Promise<VoicePreferences> {
     try {
-      const [rawPrefs, privacyRecord] = await Promise.all([
+      const [rawPrefs, privacyRecord, audioChoice] = await Promise.all([
         this.storage.getItem(this.voicePrefsKey),
         this.readVoicePrivacyRecord(),
+        this.readCallAudioChoice(),
       ]);
 
       if (!rawPrefs) {
         const result: VoicePreferences = { channel: 'auto' };
+        if (audioChoice !== undefined) result.saveCallAudio = audioChoice;
         if (privacyRecord !== null) {
           result.allowUserNoteInVoiceTools =
             privacyRecord.allowUserNoteInVoiceTools;
@@ -952,9 +980,8 @@ export class LocalEndpointConfigStore implements EndpointConfigStore {
         if (validated.data.ttsRate !== undefined) {
           result.ttsRate = validated.data.ttsRate;
         }
-        if (validated.data.saveCallAudio !== undefined) {
-          result.saveCallAudio = validated.data.saveCallAudio;
-        }
+        const saveAudio = audioChoice ?? validated.data.saveCallAudio;
+        if (saveAudio !== undefined) result.saveCallAudio = saveAudio;
         if (validated.data.autoSpeakReplies !== undefined) {
           result.autoSpeakReplies = validated.data.autoSpeakReplies;
         }
@@ -993,7 +1020,14 @@ export class LocalEndpointConfigStore implements EndpointConfigStore {
       throw new Error(`保存本地语音通道偏好失败（严禁含敏感密钥字段）：${msg}`);
     }
 
-    const patch = validated.data;
+    return serializeVoiceWrite(this.voicePrefsKey, () => this.applyVoicePatch(validated.data));
+  }
+
+  private async applyVoicePatch(patch: Partial<VoicePreferences>): Promise<VoicePreferences> {
+    // Other tabs updating voice/rate/endpoint never write the recording key.
+    if (patch.saveCallAudio === false) {
+      await this.storage.setItem(this.callAudioKey, 'false');
+    }
     const hasNonPrivacyPatch =
       patch.channel !== undefined ||
       patch.voiceEndpointId !== undefined ||
@@ -1001,7 +1035,6 @@ export class LocalEndpointConfigStore implements EndpointConfigStore {
       patch.geminiLiveVoiceId !== undefined ||
       patch.openAIRealtimeVoiceId !== undefined ||
       patch.autoMatchRoleVoice !== undefined ||
-      patch.saveCallAudio !== undefined ||
       patch.localTtsVoiceId !== undefined ||
       patch.ttsRate !== undefined ||
       patch.autoSpeakReplies !== undefined ||
@@ -1009,18 +1042,10 @@ export class LocalEndpointConfigStore implements EndpointConfigStore {
       patch.bookNarrationScope !== undefined;
 
     if (hasNonPrivacyPatch) {
-      let existing: VoicePreferences | null = null;
-      try {
-        const raw = await this.storage.getItem(this.voicePrefsKey);
-        if (raw) {
-          const prevParsed = VoicePreferencesSchema.safeParse(JSON.parse(raw));
-          if (prevParsed.success) {
-            existing = prevParsed.data;
-          }
-        }
-      } catch {
-        existing = null;
-      }
+      const raw = await this.storage.getItem(this.voicePrefsKey);
+      // Never overwrite unreadable settings with defaults. Legacy audio choices
+      // remain intact until the user explicitly changes the dedicated setting.
+      const existing = raw === null ? null : VoicePreferencesSchema.parse(JSON.parse(raw));
 
       // 绝不把 allowUserNoteInVoiceTools 写入 voicePrefsKey，顺带清除旧键残留
       const merged: VoicePreferences = {
@@ -1066,8 +1091,7 @@ export class LocalEndpointConfigStore implements EndpointConfigStore {
         merged.autoMatchRoleVoice = nextAutoMatchRoleVoice;
       }
 
-      const saveCallAudio = patch.saveCallAudio ?? existing?.saveCallAudio;
-      if (saveCallAudio !== undefined) merged.saveCallAudio = saveCallAudio;
+      if (existing?.saveCallAudio !== undefined) merged.saveCallAudio = existing.saveCallAudio;
 
       const nextLocalTtsVoiceId =
         patch.localTtsVoiceId !== undefined
@@ -1116,6 +1140,9 @@ export class LocalEndpointConfigStore implements EndpointConfigStore {
     // 仅当显式传入 allowUserNoteInVoiceTools 时才写入独立隐私键（物理零触碰隔离）
     if (patch.allowUserNoteInVoiceTools !== undefined) {
       await this.writeVoicePrivacyRecord(patch.allowUserNoteInVoiceTools);
+    }
+    if (patch.saveCallAudio === true) {
+      await this.storage.setItem(this.callAudioKey, 'true');
     }
 
     return this.getVoicePreferences();

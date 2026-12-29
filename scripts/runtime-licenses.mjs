@@ -56,6 +56,7 @@ for (const modulePath of [...packages].sort()) {
 }
 const vendored = [
   { name: 'foliate-js@vendored', file: path.join(root, 'public/vendor/foliate-js/LICENSE') },
+  { name: 'Anime4K-CNN-x2-S@3.2', file: path.join(root, 'assets/licenses/anime4k.txt') },
 ];
 for (const entry of vendored) {
   if (!fs.existsSync(entry.file)) throw new Error('Missing vendored license: ' + entry.file);

@@ -680,6 +680,7 @@ export async function resolveMangaDexChapterPages(params: {
     return {
       index: idx,
       src,
+      sourceQuality: primarySegment === 'data' ? 'original' : 'saver',
       ...(fallbackSrc && fallbackSrc !== src ? { fallbackSrc } : {}),
     };
   });
@@ -732,6 +733,7 @@ function buildPepperCarrotPageUrls(
     const pPad = String(p).padStart(2, '0');
     pages.push({
       index: p - 1,
+      sourceQuality: 'original',
       src: `https://www.peppercarrot.com/0_sources/${ep.name}/hi-res/${lang}_Pepper-and-Carrot_by-David-Revoy_E${epNum}P${pPad}.jpg`,
       fallbackSrc: `https://www.peppercarrot.com/0_sources/${ep.name}/low-res/${lang}_Pepper-and-Carrot_by-David-Revoy_E${epNum}P${pPad}.jpg`,
     });

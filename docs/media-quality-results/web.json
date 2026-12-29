@@ -1,0 +1,1713 @@
+{
+  "timing": {
+    "video": [
+      {
+        "mode": "video",
+        "build": "baseline",
+        "n": 0,
+        "ms": {
+          "list": 535,
+          "mount": 27,
+          "playing": 308,
+          "frame": 313,
+          "next": 63,
+          "nextFrame": 48,
+          "switchList": 170,
+          "switchTotal": 227
+        },
+        "repeated": []
+      },
+      {
+        "mode": "video",
+        "build": "current",
+        "n": 0,
+        "ms": {
+          "list": 541,
+          "mount": 33,
+          "playing": 209,
+          "frame": 189,
+          "next": 170,
+          "nextFrame": 165,
+          "switchList": 159,
+          "switchTotal": 209
+        },
+        "repeated": []
+      },
+      {
+        "mode": "video",
+        "build": "current",
+        "n": 1,
+        "ms": {
+          "list": 528,
+          "mount": 28,
+          "playing": 201,
+          "frame": 185,
+          "next": 45,
+          "nextFrame": 33,
+          "switchList": 169,
+          "switchTotal": 215
+        },
+        "repeated": []
+      },
+      {
+        "mode": "video",
+        "build": "baseline",
+        "n": 1,
+        "ms": {
+          "list": 523,
+          "mount": 29,
+          "playing": 216,
+          "frame": 202,
+          "next": 49,
+          "nextFrame": 42,
+          "switchList": 159,
+          "switchTotal": 210
+        },
+        "repeated": []
+      },
+      {
+        "mode": "video",
+        "build": "baseline",
+        "n": 2,
+        "ms": {
+          "list": 529,
+          "mount": 31,
+          "playing": 225,
+          "frame": 213,
+          "next": 53,
+          "nextFrame": 40,
+          "switchList": 165,
+          "switchTotal": 216
+        },
+        "repeated": []
+      },
+      {
+        "mode": "video",
+        "build": "current",
+        "n": 2,
+        "ms": {
+          "list": 532,
+          "mount": 29,
+          "playing": 207,
+          "frame": 190,
+          "next": 49,
+          "nextFrame": 37,
+          "switchList": 164,
+          "switchTotal": 220
+        },
+        "repeated": []
+      },
+      {
+        "mode": "video",
+        "build": "baseline",
+        "count": 3,
+        "median": {
+          "list": 529,
+          "mount": 29,
+          "playing": 225,
+          "frame": 213,
+          "next": 53,
+          "nextFrame": 42,
+          "switchList": 165,
+          "switchTotal": 216
+        }
+      },
+      {
+        "mode": "video",
+        "build": "current",
+        "count": 3,
+        "median": {
+          "list": 532,
+          "mount": 29,
+          "playing": 207,
+          "frame": 189,
+          "next": 49,
+          "nextFrame": 37,
+          "switchList": 164,
+          "switchTotal": 215
+        }
+      }
+    ],
+    "drama": [
+      {
+        "mode": "drama",
+        "build": "baseline",
+        "n": 0,
+        "ms": {
+          "list": 560,
+          "mount": 20,
+          "playing": 120,
+          "frame": 126,
+          "next": 40,
+          "nextFrame": 65,
+          "nextShow": 40,
+          "nextShowFrame": 38,
+          "seekFrame": 89,
+          "back": 30,
+          "backFrame": 31
+        },
+        "repeated": [
+          "/d/0/1/index1.ts"
+        ]
+      },
+      {
+        "mode": "drama",
+        "build": "current",
+        "n": 0,
+        "ms": {
+          "list": 532,
+          "mount": 21,
+          "playing": 87,
+          "frame": 85,
+          "next": 28,
+          "nextFrame": 28,
+          "nextShow": 33,
+          "nextShowFrame": 30,
+          "seekFrame": 88,
+          "back": 32,
+          "backFrame": 29
+        },
+        "repeated": [
+          "/d/0/1/index1.ts"
+        ]
+      },
+      {
+        "mode": "drama",
+        "build": "current",
+        "n": 1,
+        "ms": {
+          "list": 550,
+          "mount": 21,
+          "playing": 119,
+          "frame": 107,
+          "next": 28,
+          "nextFrame": 26,
+          "nextShow": 26,
+          "nextShowFrame": 28,
+          "seekFrame": 89,
+          "back": 30,
+          "backFrame": 29
+        },
+        "repeated": [
+          "/d/0/1/index1.ts"
+        ]
+      },
+      {
+        "mode": "drama",
+        "build": "baseline",
+        "n": 1,
+        "ms": {
+          "list": 520,
+          "mount": 20,
+          "playing": 83,
+          "frame": 80,
+          "next": 28,
+          "nextFrame": 25,
+          "nextShow": 26,
+          "nextShowFrame": 24,
+          "seekFrame": 90,
+          "back": 26,
+          "backFrame": 30
+        },
+        "repeated": [
+          "/d/0/1/index1.ts"
+        ]
+      },
+      {
+        "mode": "drama",
+        "build": "baseline",
+        "n": 2,
+        "ms": {
+          "list": 526,
+          "mount": 20,
+          "playing": 82,
+          "frame": 80,
+          "next": 29,
+          "nextFrame": 27,
+          "nextShow": 29,
+          "nextShowFrame": 28,
+          "seekFrame": 86,
+          "back": 32,
+          "backFrame": 30
+        },
+        "repeated": [
+          "/d/0/1/index1.ts"
+        ]
+      },
+      {
+        "mode": "drama",
+        "build": "current",
+        "n": 2,
+        "ms": {
+          "list": 520,
+          "mount": 22,
+          "playing": 86,
+          "frame": 85,
+          "next": 31,
+          "nextFrame": 32,
+          "nextShow": 34,
+          "nextShowFrame": 32,
+          "seekFrame": 83,
+          "back": 29,
+          "backFrame": 30
+        },
+        "repeated": [
+          "/d/0/1/index1.ts"
+        ]
+      },
+      {
+        "mode": "drama",
+        "build": "current",
+        "n": 3,
+        "ms": {
+          "list": 512,
+          "mount": 19,
+          "playing": 82,
+          "frame": 78,
+          "next": 27,
+          "nextFrame": 24,
+          "nextShow": 30,
+          "nextShowFrame": 29,
+          "seekFrame": 88,
+          "back": 28,
+          "backFrame": 29
+        },
+        "repeated": [
+          "/d/0/1/index1.ts"
+        ]
+      },
+      {
+        "mode": "drama",
+        "build": "baseline",
+        "n": 3,
+        "ms": {
+          "list": 535,
+          "mount": 19,
+          "playing": 88,
+          "frame": 85,
+          "next": 25,
+          "nextFrame": 30,
+          "nextShow": 36,
+          "nextShowFrame": 34,
+          "seekFrame": 89,
+          "back": 34,
+          "backFrame": 32
+        },
+        "repeated": [
+          "/d/0/1/index1.ts"
+        ]
+      },
+      {
+        "mode": "drama",
+        "build": "baseline",
+        "n": 4,
+        "ms": {
+          "list": 526,
+          "mount": 21,
+          "playing": 86,
+          "frame": 90,
+          "next": 29,
+          "nextFrame": 27,
+          "nextShow": 30,
+          "nextShowFrame": 29,
+          "seekFrame": 88,
+          "back": 37,
+          "backFrame": 35
+        },
+        "repeated": [
+          "/d/0/1/index1.ts"
+        ]
+      },
+      {
+        "mode": "drama",
+        "build": "current",
+        "n": 4,
+        "ms": {
+          "list": 523,
+          "mount": 20,
+          "playing": 89,
+          "frame": 85,
+          "next": 30,
+          "nextFrame": 28,
+          "nextShow": 34,
+          "nextShowFrame": 32,
+          "seekFrame": 87,
+          "back": 31,
+          "backFrame": 29
+        },
+        "repeated": [
+          "/d/0/1/index1.ts"
+        ]
+      },
+      {
+        "mode": "drama",
+        "build": "current",
+        "n": 5,
+        "ms": {
+          "list": 527,
+          "mount": 21,
+          "playing": 85,
+          "frame": 80,
+          "next": 30,
+          "nextFrame": 28,
+          "nextShow": 31,
+          "nextShowFrame": 33,
+          "seekFrame": 90,
+          "back": 32,
+          "backFrame": 29
+        },
+        "repeated": [
+          "/d/0/1/index1.ts"
+        ]
+      },
+      {
+        "mode": "drama",
+        "build": "baseline",
+        "n": 5,
+        "ms": {
+          "list": 526,
+          "mount": 19,
+          "playing": 90,
+          "frame": 87,
+          "next": 33,
+          "nextFrame": 30,
+          "nextShow": 28,
+          "nextShowFrame": 27,
+          "seekFrame": 85,
+          "back": 28,
+          "backFrame": 30
+        },
+        "repeated": [
+          "/d/0/1/index1.ts"
+        ]
+      },
+      {
+        "mode": "drama",
+        "build": "baseline",
+        "n": 6,
+        "ms": {
+          "list": 519,
+          "mount": 19,
+          "playing": 83,
+          "frame": 81,
+          "next": 32,
+          "nextFrame": 30,
+          "nextShow": 35,
+          "nextShowFrame": 33,
+          "seekFrame": 92,
+          "back": 30,
+          "backFrame": 29
+        },
+        "repeated": [
+          "/d/0/1/index1.ts"
+        ]
+      },
+      {
+        "mode": "drama",
+        "build": "current",
+        "n": 6,
+        "ms": {
+          "list": 532,
+          "mount": 21,
+          "playing": 90,
+          "frame": 87,
+          "next": 31,
+          "nextFrame": 28,
+          "nextShow": 38,
+          "nextShowFrame": 35,
+          "seekFrame": 89,
+          "back": 34,
+          "backFrame": 35
+        },
+        "repeated": [
+          "/d/0/1/index1.ts"
+        ]
+      },
+      {
+        "mode": "drama",
+        "build": "baseline",
+        "count": 7,
+        "median": {
+          "list": 526,
+          "mount": 20,
+          "playing": 86,
+          "frame": 85,
+          "next": 29,
+          "nextFrame": 30,
+          "nextShow": 30,
+          "nextShowFrame": 29,
+          "seekFrame": 89,
+          "back": 30,
+          "backFrame": 30
+        }
+      },
+      {
+        "mode": "drama",
+        "build": "current",
+        "count": 7,
+        "median": {
+          "list": 527,
+          "mount": 21,
+          "playing": 87,
+          "frame": 85,
+          "next": 30,
+          "nextFrame": 28,
+          "nextShow": 33,
+          "nextShowFrame": 32,
+          "seekFrame": 88,
+          "back": 31,
+          "backFrame": 29
+        }
+      }
+    ],
+    "rapidTouch": [
+      {
+        "mode": "rapid-touch",
+        "build": "baseline",
+        "n": 0,
+        "ms": {
+          "listToClick": 383,
+          "first": 154,
+          "turn": 28,
+          "worst": 64,
+          "last": 32
+        },
+        "success": true,
+        "shown": 6,
+        "repeated": []
+      },
+      {
+        "mode": "rapid-touch",
+        "build": "current",
+        "n": 0,
+        "ms": {
+          "listToClick": 374,
+          "first": 80,
+          "turn": 29,
+          "worst": 33,
+          "last": 29
+        },
+        "success": true,
+        "shown": 6,
+        "repeated": []
+      },
+      {
+        "mode": "rapid-touch",
+        "build": "current",
+        "n": 1,
+        "ms": {
+          "listToClick": 363,
+          "first": 79,
+          "turn": 26,
+          "worst": 31,
+          "last": 31
+        },
+        "success": true,
+        "shown": 6,
+        "repeated": []
+      },
+      {
+        "mode": "rapid-touch",
+        "build": "baseline",
+        "n": 1,
+        "ms": {
+          "listToClick": 361,
+          "first": 74,
+          "turn": 26,
+          "worst": 31,
+          "last": 26
+        },
+        "success": true,
+        "shown": 6,
+        "repeated": []
+      },
+      {
+        "mode": "rapid-touch",
+        "build": "baseline",
+        "n": 2,
+        "ms": {
+          "listToClick": 367,
+          "first": 82,
+          "turn": 25,
+          "worst": 29,
+          "last": 25
+        },
+        "success": true,
+        "shown": 6,
+        "repeated": []
+      },
+      {
+        "mode": "rapid-touch",
+        "build": "current",
+        "n": 2,
+        "ms": {
+          "listToClick": 358,
+          "first": 74,
+          "turn": 24,
+          "worst": 30,
+          "last": 24
+        },
+        "success": true,
+        "shown": 6,
+        "repeated": []
+      },
+      {
+        "mode": "rapid-touch",
+        "build": "baseline",
+        "count": 3,
+        "median": {
+          "listToClick": 367,
+          "first": 82,
+          "turn": 26,
+          "worst": 31,
+          "last": 26
+        }
+      },
+      {
+        "mode": "rapid-touch",
+        "build": "current",
+        "count": 3,
+        "median": {
+          "listToClick": 363,
+          "first": 79,
+          "turn": 26,
+          "worst": 31,
+          "last": 29
+        }
+      }
+    ],
+    "comic": [
+      {
+        "mode": "comic-pages",
+        "build": "baseline",
+        "n": 0,
+        "ms": {
+          "first": 50,
+          "turn": 6,
+          "worst": 7,
+          "chapter": 7
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-pages",
+        "build": "current",
+        "n": 0,
+        "ms": {
+          "first": 50,
+          "turn": 6,
+          "worst": 8,
+          "chapter": 7
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-pages",
+        "build": "current",
+        "n": 1,
+        "ms": {
+          "first": 53,
+          "turn": 5,
+          "worst": 8,
+          "chapter": 7
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-pages",
+        "build": "baseline",
+        "n": 1,
+        "ms": {
+          "first": 50,
+          "turn": 6,
+          "worst": 8,
+          "chapter": 7
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-pages",
+        "build": "baseline",
+        "n": 2,
+        "ms": {
+          "first": 47,
+          "turn": 5,
+          "worst": 7,
+          "chapter": 7
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-pages",
+        "build": "current",
+        "n": 2,
+        "ms": {
+          "first": 48,
+          "turn": 5,
+          "worst": 7,
+          "chapter": 8
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-pages",
+        "build": "baseline",
+        "count": 3,
+        "median": {
+          "first": 50,
+          "turn": 6,
+          "worst": 7,
+          "chapter": 7
+        }
+      },
+      {
+        "mode": "comic-pages",
+        "build": "current",
+        "count": 3,
+        "median": {
+          "first": 50,
+          "turn": 5,
+          "worst": 8,
+          "chapter": 7
+        }
+      },
+      {
+        "mode": "comic-spread",
+        "build": "baseline",
+        "n": 0,
+        "ms": {
+          "first": 49,
+          "turn": 5,
+          "worst": 7,
+          "chapter": 7
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-spread",
+        "build": "current",
+        "n": 0,
+        "ms": {
+          "first": 52,
+          "turn": 5,
+          "worst": 7,
+          "chapter": 7
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-spread",
+        "build": "current",
+        "n": 1,
+        "ms": {
+          "first": 58,
+          "turn": 6,
+          "worst": 7,
+          "chapter": 8
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-spread",
+        "build": "baseline",
+        "n": 1,
+        "ms": {
+          "first": 50,
+          "turn": 6,
+          "worst": 8,
+          "chapter": 8
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-spread",
+        "build": "baseline",
+        "n": 2,
+        "ms": {
+          "first": 48,
+          "turn": 6,
+          "worst": 8,
+          "chapter": 7
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-spread",
+        "build": "current",
+        "n": 2,
+        "ms": {
+          "first": 50,
+          "turn": 6,
+          "worst": 8,
+          "chapter": 8
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-spread",
+        "build": "baseline",
+        "count": 3,
+        "median": {
+          "first": 49,
+          "turn": 6,
+          "worst": 8,
+          "chapter": 7
+        }
+      },
+      {
+        "mode": "comic-spread",
+        "build": "current",
+        "count": 3,
+        "median": {
+          "first": 52,
+          "turn": 6,
+          "worst": 7,
+          "chapter": 8
+        }
+      },
+      {
+        "mode": "comic-strip",
+        "build": "baseline",
+        "n": 0,
+        "ms": {
+          "first": 58,
+          "turn": 1,
+          "worst": 5,
+          "chapter": 9
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-strip",
+        "build": "current",
+        "n": 0,
+        "ms": {
+          "first": 58,
+          "turn": 1,
+          "worst": 5,
+          "chapter": 8
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-strip",
+        "build": "current",
+        "n": 1,
+        "ms": {
+          "first": 55,
+          "turn": 1,
+          "worst": 4,
+          "chapter": 7
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-strip",
+        "build": "baseline",
+        "n": 1,
+        "ms": {
+          "first": 61,
+          "turn": 1,
+          "worst": 5,
+          "chapter": 7
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-strip",
+        "build": "baseline",
+        "n": 2,
+        "ms": {
+          "first": 59,
+          "turn": 1,
+          "worst": 5,
+          "chapter": 8
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-strip",
+        "build": "current",
+        "n": 2,
+        "ms": {
+          "first": 55,
+          "turn": 1,
+          "worst": 5,
+          "chapter": 7
+        },
+        "repeats": []
+      },
+      {
+        "mode": "comic-strip",
+        "build": "baseline",
+        "count": 3,
+        "median": {
+          "first": 59,
+          "turn": 1,
+          "worst": 5,
+          "chapter": 8
+        }
+      },
+      {
+        "mode": "comic-strip",
+        "build": "current",
+        "count": 3,
+        "median": {
+          "first": 55,
+          "turn": 1,
+          "worst": 5,
+          "chapter": 7
+        }
+      }
+    ]
+  },
+  "initialPlayback": [
+    {
+      "mode": "video",
+      "build": "baseline",
+      "n": 0,
+      "ms": {
+        "list": 589,
+        "mount": 35,
+        "playing": 297,
+        "frame": 303,
+        "next": 59,
+        "nextFrame": 48,
+        "switchList": 183,
+        "switchTotal": 269
+      },
+      "repeated": []
+    },
+    {
+      "mode": "video",
+      "build": "current",
+      "n": 0,
+      "ms": {
+        "list": 531,
+        "mount": 30,
+        "playing": 217,
+        "frame": 202,
+        "next": 58,
+        "nextFrame": 44,
+        "switchList": 166,
+        "switchTotal": 215
+      },
+      "repeated": []
+    },
+    {
+      "mode": "video",
+      "build": "current",
+      "n": 1,
+      "ms": {
+        "list": 552,
+        "mount": 39,
+        "playing": 244,
+        "frame": 222,
+        "next": 168,
+        "nextFrame": 162,
+        "switchList": 174,
+        "switchTotal": 217
+      },
+      "repeated": []
+    },
+    {
+      "mode": "video",
+      "build": "baseline",
+      "n": 1,
+      "ms": {
+        "list": 533,
+        "mount": 28,
+        "playing": 210,
+        "frame": 196,
+        "next": 44,
+        "nextFrame": 36,
+        "switchList": 169,
+        "switchTotal": 214
+      },
+      "repeated": []
+    },
+    {
+      "mode": "video",
+      "build": "baseline",
+      "n": 2,
+      "ms": {
+        "list": 517,
+        "mount": 29,
+        "playing": 218,
+        "frame": 195,
+        "next": 47,
+        "nextFrame": 42,
+        "switchList": 165,
+        "switchTotal": 216
+      },
+      "repeated": []
+    },
+    {
+      "mode": "video",
+      "build": "current",
+      "n": 2,
+      "ms": {
+        "list": 514,
+        "mount": 25,
+        "playing": 198,
+        "frame": 185,
+        "next": 47,
+        "nextFrame": 36,
+        "switchList": 166,
+        "switchTotal": 211
+      },
+      "repeated": []
+    },
+    {
+      "mode": "video",
+      "build": "current",
+      "n": 3,
+      "ms": {
+        "list": 517,
+        "mount": 26,
+        "playing": 197,
+        "frame": 182,
+        "next": 47,
+        "nextFrame": 37,
+        "switchList": 161,
+        "switchTotal": 212
+      },
+      "repeated": []
+    },
+    {
+      "mode": "video",
+      "build": "baseline",
+      "n": 3,
+      "ms": {
+        "list": 521,
+        "mount": 27,
+        "playing": 192,
+        "frame": 180,
+        "next": 45,
+        "nextFrame": 37,
+        "switchList": 167,
+        "switchTotal": 212
+      },
+      "repeated": []
+    },
+    {
+      "mode": "video",
+      "build": "baseline",
+      "n": 4,
+      "ms": {
+        "list": 518,
+        "mount": 28,
+        "playing": 196,
+        "frame": 185,
+        "next": 48,
+        "nextFrame": 37,
+        "switchList": 162,
+        "switchTotal": 214
+      },
+      "repeated": []
+    },
+    {
+      "mode": "video",
+      "build": "current",
+      "n": 4,
+      "ms": {
+        "list": 518,
+        "mount": 26,
+        "playing": 203,
+        "frame": 187,
+        "next": 47,
+        "nextFrame": 33,
+        "switchList": 166,
+        "switchTotal": 212
+      },
+      "repeated": []
+    },
+    {
+      "mode": "video",
+      "build": "baseline",
+      "count": 5,
+      "median": {
+        "list": 521,
+        "mount": 28,
+        "playing": 210,
+        "frame": 195,
+        "next": 47,
+        "nextFrame": 37,
+        "switchList": 167,
+        "switchTotal": 214
+      }
+    },
+    {
+      "mode": "video",
+      "build": "current",
+      "count": 5,
+      "median": {
+        "list": 518,
+        "mount": 26,
+        "playing": 203,
+        "frame": 187,
+        "next": 47,
+        "nextFrame": 37,
+        "switchList": 166,
+        "switchTotal": 212
+      }
+    },
+    {
+      "mode": "drama",
+      "build": "baseline",
+      "n": 0,
+      "ms": {
+        "list": 513,
+        "mount": 19,
+        "playing": 87,
+        "frame": 95,
+        "next": 36,
+        "nextFrame": 33,
+        "nextShow": 26,
+        "nextShowFrame": 25,
+        "seekFrame": 86,
+        "back": 26,
+        "backFrame": 28
+      },
+      "repeated": [
+        "/d/0/1/index1.ts"
+      ]
+    },
+    {
+      "mode": "drama",
+      "build": "current",
+      "n": 0,
+      "ms": {
+        "list": 510,
+        "mount": 22,
+        "playing": 199,
+        "frame": 184,
+        "next": 176,
+        "nextFrame": 177,
+        "nextShow": 177,
+        "nextShowFrame": 174,
+        "seekFrame": 81,
+        "back": 96,
+        "backFrame": 96
+      },
+      "repeated": [
+        "/d/0/1/index0.ts",
+        "/d/0/1/index1.ts"
+      ]
+    },
+    {
+      "mode": "drama",
+      "build": "current",
+      "n": 1,
+      "ms": {
+        "list": 511,
+        "mount": 21,
+        "playing": 85,
+        "frame": 80,
+        "next": 26,
+        "nextFrame": 28,
+        "nextShow": 26,
+        "nextShowFrame": 24,
+        "seekFrame": 84,
+        "back": 24,
+        "backFrame": 22
+      },
+      "repeated": [
+        "/d/0/1/index1.ts"
+      ]
+    },
+    {
+      "mode": "drama",
+      "build": "baseline",
+      "n": 1,
+      "ms": {
+        "list": 504,
+        "mount": 19,
+        "playing": 76,
+        "frame": 77,
+        "next": 26,
+        "nextFrame": 24,
+        "nextShow": 26,
+        "nextShowFrame": 25,
+        "seekFrame": 87,
+        "back": 27,
+        "backFrame": 29
+      },
+      "repeated": [
+        "/d/0/1/index1.ts"
+      ]
+    },
+    {
+      "mode": "drama",
+      "build": "baseline",
+      "n": 2,
+      "ms": {
+        "list": 513,
+        "mount": 19,
+        "playing": 78,
+        "frame": 76,
+        "next": 31,
+        "nextFrame": 27,
+        "nextShow": 30,
+        "nextShowFrame": 31,
+        "seekFrame": 86,
+        "back": 25,
+        "backFrame": 28
+      },
+      "repeated": [
+        "/d/0/1/index1.ts"
+      ]
+    },
+    {
+      "mode": "drama",
+      "build": "current",
+      "n": 2,
+      "ms": {
+        "list": 506,
+        "mount": 23,
+        "playing": 90,
+        "frame": 86,
+        "next": 27,
+        "nextFrame": 28,
+        "nextShow": 30,
+        "nextShowFrame": 28,
+        "seekFrame": 91,
+        "back": 35,
+        "backFrame": 33
+      },
+      "repeated": [
+        "/d/0/1/index1.ts"
+      ]
+    },
+    {
+      "mode": "drama",
+      "build": "current",
+      "n": 3,
+      "ms": {
+        "list": 543,
+        "mount": 23,
+        "playing": 217,
+        "frame": 203,
+        "next": 174,
+        "nextFrame": 168,
+        "nextShow": 174,
+        "nextShowFrame": 172,
+        "seekFrame": 68,
+        "back": 94,
+        "backFrame": 95
+      },
+      "repeated": [
+        "/d/0/1/index0.ts",
+        "/d/0/1/index1.ts"
+      ]
+    },
+    {
+      "mode": "drama",
+      "build": "baseline",
+      "n": 3,
+      "ms": {
+        "list": 526,
+        "mount": 18,
+        "playing": 88,
+        "frame": 85,
+        "next": 26,
+        "nextFrame": 23,
+        "nextShow": 37,
+        "nextShowFrame": 35,
+        "seekFrame": 85,
+        "back": 30,
+        "backFrame": 32
+      },
+      "repeated": [
+        "/d/0/1/index1.ts"
+      ]
+    },
+    {
+      "mode": "drama",
+      "build": "baseline",
+      "n": 4,
+      "ms": {
+        "list": 531,
+        "mount": 20,
+        "playing": 88,
+        "frame": 86,
+        "next": 35,
+        "nextFrame": 34,
+        "nextShow": 29,
+        "nextShowFrame": 32,
+        "seekFrame": 104,
+        "back": 34,
+        "backFrame": 31
+      },
+      "repeated": [
+        "/d/0/1/index1.ts"
+      ]
+    },
+    {
+      "mode": "drama",
+      "build": "current",
+      "n": 4,
+      "ms": {
+        "list": 541,
+        "mount": 24,
+        "playing": 116,
+        "frame": 103,
+        "next": 34,
+        "nextFrame": 31,
+        "nextShow": 34,
+        "nextShowFrame": 32,
+        "seekFrame": 84,
+        "back": 32,
+        "backFrame": 30
+      },
+      "repeated": [
+        "/d/0/1/index1.ts"
+      ]
+    },
+    {
+      "mode": "drama",
+      "build": "baseline",
+      "count": 5,
+      "median": {
+        "list": 513,
+        "mount": 19,
+        "playing": 87,
+        "frame": 85,
+        "next": 31,
+        "nextFrame": 27,
+        "nextShow": 29,
+        "nextShowFrame": 31,
+        "seekFrame": 86,
+        "back": 27,
+        "backFrame": 29
+      }
+    },
+    {
+      "mode": "drama",
+      "build": "current",
+      "count": 5,
+      "median": {
+        "list": 511,
+        "mount": 23,
+        "playing": 116,
+        "frame": 103,
+        "next": 34,
+        "nextFrame": 31,
+        "nextShow": 34,
+        "nextShowFrame": 32,
+        "seekFrame": 84,
+        "back": 35,
+        "backFrame": 33
+      }
+    }
+  ],
+  "switchTests": [
+    {
+      "key": "video-desktop",
+      "width": 1366,
+      "height": 900,
+      "samples": [],
+      "start": {
+        "size": [
+          1280,
+          720
+        ],
+        "time": 1.09,
+        "fit": "contain"
+      },
+      "low": {
+        "size": [
+          640,
+          360
+        ],
+        "time": 4.09,
+        "fit": "contain"
+      },
+      "hasEnhancement": true,
+      "high": {
+        "size": [
+          1280,
+          720
+        ],
+        "time": 6.09,
+        "fit": "contain"
+      }
+    },
+    {
+      "key": "video-phone",
+      "width": 390,
+      "height": 844,
+      "samples": [],
+      "start": {
+        "size": [
+          1280,
+          720
+        ],
+        "time": 0.04,
+        "fit": "contain"
+      },
+      "low": {
+        "size": [
+          640,
+          360
+        ],
+        "time": 4.09,
+        "fit": "contain"
+      },
+      "hasEnhancement": true,
+      "high": {
+        "size": [
+          1280,
+          720
+        ],
+        "time": 6.08,
+        "fit": "contain"
+      }
+    },
+    {
+      "key": "video-landscape",
+      "width": 844,
+      "height": 390,
+      "samples": [],
+      "start": {
+        "size": [
+          1280,
+          720
+        ],
+        "time": 0.03,
+        "fit": "contain"
+      },
+      "low": {
+        "size": [
+          640,
+          360
+        ],
+        "time": 4.09,
+        "fit": "contain"
+      },
+      "hasEnhancement": true,
+      "high": {
+        "size": [
+          1280,
+          720
+        ],
+        "time": 6.09,
+        "fit": "contain"
+      }
+    },
+    {
+      "key": "drama-phone",
+      "width": 390,
+      "height": 844,
+      "samples": [],
+      "start": {
+        "size": [
+          720,
+          1280
+        ],
+        "time": 0.04,
+        "fit": "contain"
+      },
+      "subtitleClearance": 42,
+      "low": {
+        "size": [
+          360,
+          640
+        ],
+        "time": 4.09,
+        "fit": "contain"
+      },
+      "hasEnhancement": true,
+      "high": {
+        "size": [
+          720,
+          1280
+        ],
+        "time": 6.09,
+        "fit": "contain"
+      },
+      "rotated": true
+    },
+    {
+      "key": "drama-small",
+      "width": 320,
+      "height": 640,
+      "samples": [],
+      "start": {
+        "size": [
+          720,
+          1280
+        ],
+        "time": 1.09,
+        "fit": "contain"
+      },
+      "subtitleClearance": 34,
+      "low": {
+        "size": [
+          360,
+          640
+        ],
+        "time": 4.09,
+        "fit": "contain"
+      },
+      "hasEnhancement": true,
+      "high": {
+        "size": [
+          720,
+          1280
+        ],
+        "time": 6.09,
+        "fit": "contain"
+      },
+      "rotated": true
+    },
+    {
+      "key": "drama-desktop",
+      "width": 1920,
+      "height": 1080,
+      "samples": [],
+      "start": {
+        "size": [
+          720,
+          1280
+        ],
+        "time": 0.04,
+        "fit": "cover"
+      },
+      "low": {
+        "size": [
+          360,
+          640
+        ],
+        "time": 4.09,
+        "fit": "cover"
+      },
+      "hasEnhancement": true,
+      "high": {
+        "size": [
+          720,
+          1280
+        ],
+        "time": 6.09,
+        "fit": "cover"
+      }
+    }
+  ],
+  "playbackSamples": [
+    {
+      "key": "video-desktop",
+      "width": 1366,
+      "height": 900,
+      "samples": [
+        {
+          "mode": "off",
+          "outputs": {
+            "original": 20
+          },
+          "playedSeconds": 5.23,
+          "frames": 125,
+          "dropped": 0,
+          "source": [
+            640,
+            360
+          ]
+        },
+        {
+          "mode": "detail",
+          "outputs": {
+            "cubic 944 531": 20
+          },
+          "playedSeconds": 5.1,
+          "frames": 123,
+          "dropped": 0,
+          "source": [
+            640,
+            360
+          ]
+        },
+        {
+          "mode": "anime",
+          "outputs": {
+            "anime4k 944 531": 20
+          },
+          "playedSeconds": 5.09,
+          "frames": 123,
+          "dropped": 0,
+          "source": [
+            640,
+            360
+          ]
+        }
+      ],
+      "start": {
+        "size": [
+          1280,
+          720
+        ],
+        "time": 0.18,
+        "fit": "contain"
+      },
+      "low": {
+        "size": [
+          640,
+          360
+        ],
+        "time": 4.09,
+        "fit": "contain"
+      },
+      "hasEnhancement": true,
+      "high": {
+        "size": [
+          1280,
+          720
+        ],
+        "time": 28.09,
+        "fit": "contain"
+      }
+    },
+    {
+      "key": "drama-desktop",
+      "width": 1920,
+      "height": 1080,
+      "samples": [
+        {
+          "mode": "off",
+          "outputs": {
+            "original": 20
+          },
+          "playedSeconds": 5.21,
+          "frames": 125,
+          "dropped": 0,
+          "source": [
+            360,
+            640
+          ]
+        },
+        {
+          "mode": "detail",
+          "outputs": {
+            "cubic 606 1078": 20
+          },
+          "playedSeconds": 5.08,
+          "frames": 122,
+          "dropped": 0,
+          "source": [
+            360,
+            640
+          ]
+        },
+        {
+          "mode": "anime",
+          "outputs": {
+            "anime4k 606 1078": 20
+          },
+          "playedSeconds": 5.12,
+          "frames": 123,
+          "dropped": 0,
+          "source": [
+            360,
+            640
+          ]
+        }
+      ],
+      "start": {
+        "size": [
+          720,
+          1280
+        ],
+        "time": 0.04,
+        "fit": "cover"
+      },
+      "low": {
+        "size": [
+          360,
+          640
+        ],
+        "time": 4.09,
+        "fit": "cover"
+      },
+      "hasEnhancement": true,
+      "high": {
+        "size": [
+          720,
+          1280
+        ],
+        "time": 28.09,
+        "fit": "cover"
+      }
+    }
+  ],
+  "comicDetail": [
+    {
+      "mode": "comic-strip",
+      "build": "current",
+      "n": 0,
+      "ms": {
+        "first": 57
+      },
+      "actual": [
+        {
+          "mode": "gpu",
+          "shader": "anime4k",
+          "output": [
+            1290,
+            1844
+          ],
+          "source": [
+            420,
+            600
+          ],
+          "size": [
+            860,
+            1229
+          ],
+          "delta": 0,
+          "pxDiff": 0,
+          "taps": "none"
+        }
+      ],
+      "cors": [
+        "anonymous",
+        "anonymous",
+        "anonymous",
+        "anonymous",
+        "anonymous",
+        "anonymous",
+        "anonymous"
+      ]
+    },
+    {
+      "mode": "comic-offline",
+      "build": "current",
+      "n": 0,
+      "ms": {
+        "first": 416
+      },
+      "actual": [
+        {
+          "mode": "gpu",
+          "shader": "anime4k",
+          "output": [
+            630,
+            900
+          ],
+          "source": [
+            420,
+            600
+          ],
+          "size": [
+            420,
+            600
+          ],
+          "delta": 0,
+          "pxDiff": 0,
+          "taps": "none",
+          "changedPixels": 51136,
+          "total": 567000,
+          "meanChange": 1.68784126984127
+        }
+      ],
+      "cors": []
+    }
+  ]
+}

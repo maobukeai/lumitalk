@@ -129,6 +129,7 @@ interface DynamicPropsPayload {
   modalOpen?: boolean;
   searchLocate: WeReadSearchLocateState | null;
   initialTocOpen?: boolean;
+  initialReadingAnchor?: import('../../../domain/readingAnchor').ReadingAnchor;
   canRefineChapter: boolean;
   distillingChapter: boolean;
   webnovelContinuation?: {
@@ -372,6 +373,7 @@ function ReaderWebViewHost(): React.JSX.Element {
       modalOpen={dyn.modalOpen}
       searchLocate={dyn.searchLocate}
       initialTocOpen={dyn.initialTocOpen}
+      initialReadingAnchor={dyn.initialReadingAnchor}
       canRefineChapter={dyn.canRefineChapter}
       distillingChapter={dyn.distillingChapter}
       onBack={() => sendHostEvent('back')}
@@ -384,8 +386,8 @@ function ReaderWebViewHost(): React.JSX.Element {
           markPreviousCardId: markPreviousCardId ?? null,
         })
       }
-      onVisibleParagraphChange={(cardId, paragraphIndex) =>
-        sendHostEvent('visibleParagraphChange', { cardId, paragraphIndex })
+      onVisibleParagraphChange={(cardId, paragraphIndex, offset) =>
+        sendHostEvent('visibleParagraphChange', { cardId, paragraphIndex, offset })
       }
       onSpeakingVisibilityChange={(inView) =>
         sendHostEvent('speakingVisibilityChange', { inView })

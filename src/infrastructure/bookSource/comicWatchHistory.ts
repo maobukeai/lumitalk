@@ -314,5 +314,7 @@ export function clearComicWatchHistory(): void {
 /** 仅用于清除学习数据，同时移除阅读历史和追漫。 */
 export function clearAllComicWatchData(): void {
   memoryStore.clear();
-  getWatchStorage()?.removeItem(STORAGE_KEY);
+  const storage = getWatchStorage();
+  storage?.removeItem(STORAGE_KEY);
+  if (storage && storage.getItem(STORAGE_KEY) !== null) throw new Error('漫画历史未能清除。');
 }

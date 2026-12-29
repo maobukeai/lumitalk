@@ -2064,6 +2064,7 @@ export async function resolveOnlineComicChapterPages(
       ? rawPages.map((p) => ({
           ...p,
           src: p.fallbackSrc ?? p.src,
+          sourceQuality: p.fallbackSrc ? 'saver' as const : p.sourceQuality,
           fallbackSrc: p.src,
         }))
       : rawPages;

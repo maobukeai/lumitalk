@@ -484,4 +484,3 @@ const makeStyles = (p: AppSurfacePalette) => {
     },
   });
 };
-

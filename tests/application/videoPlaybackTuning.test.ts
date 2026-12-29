@@ -111,21 +111,47 @@ describe('videoPlaybackTuning', () => {
     expect(NEXT_EPISODE_PREFETCH_RATIO).toBeLessThan(0.9);
   });
 
-  it('builds fast-start native ExoPlayer / AVPlayer buffer and seek tolerance options', () => {
-    const vodBuf = buildNativeBufferOptions(false);
-    expect(vodBuf.minBufferForPlayback).toBeLessThanOrEqual(0.6);
-    expect(vodBuf.preferredForwardBufferDuration).toBeGreaterThanOrEqual(30);
-    expect(vodBuf.prioritizeTimeOverSizeThreshold).toBe(true);
-    expect(vodBuf.maxBufferBytes).toBe(64 * 1024 * 1024);
+  it('scales native VOD media time with speed while keeping the startup threshold and Android byte limit', () => {
+    for (const [rate, expected] of [[0.5, 90], [1, 90], [1.25, 113], [2, 180], [3, 270], [NaN, 90]]) {
+      const vod = buildNativeBufferOptions(false, 'https://a.test/movie.m3u8', { rate });
+      expect(vod.preferredForwardBufferDuration).toBe(expected);
+      expect(vod.minBufferForPlayback).toBe(0.5);
+      expect(vod.waitsToMinimizeStalling).toBe(true);
+      expect(vod.prioritizeTimeOverSizeThreshold).toBe(false);
+      expect(vod.maxBufferBytes).toBe(96 * 1024 * 1024);
+    }
+  });
+
+  it('gives sustained native stalls more playout time and backs off on memory warnings', () => {
+    const url = 'https://a.test/movie.mp4';
+    const recovering = buildNativeBufferOptions(false, url, { rate: 3, recovering: true });
+    expect(recovering.minBufferForPlayback).toBe(2.5);
+    expect(recovering.preferredForwardBufferDuration).toBe(270);
+    expect(buildNativeBufferOptions(false, url, { rate: 1, recovering: true }).minBufferForPlayback)
+      .toBe(recovering.minBufferForPlayback);
+    const reduced = buildNativeBufferOptions(false, url, { rate: 3, lowMemory: true });
+    expect(reduced.preferredForwardBufferDuration).toBe(35);
+    expect(reduced.maxBufferBytes).toBe(32 * 1024 * 1024);
+    expect(reduced.prioritizeTimeOverSizeThreshold).toBe(false);
+  });
+
+  it('preserves fast-start native short drama, local, live and seek options', () => {
+    const fast = { rate: 3, recovering: true };
+    const drama = buildNativeBufferOptions(false, 'https://a.test/drama.m3u8', { ...fast, shortDrama: true });
+    expect(drama.minBufferForPlayback).toBe(0.5);
+    expect(drama.preferredForwardBufferDuration).toBe(35);
+    expect(drama.maxBufferBytes).toBe(64 * 1024 * 1024);
 
     // 本地已解密 file:// 短剧秒出首帧，无需等待长时间网络缓冲
     const localFileBuf = buildNativeBufferOptions(false, 'file:///data/cache/fqapi_plain_v2/123.mp4');
     expect(localFileBuf.minBufferForPlayback).toBeLessThanOrEqual(0.25);
     expect(localFileBuf.waitsToMinimizeStalling).toBe(false);
+    expect(buildNativeBufferOptions(false, 'content://offline/123', fast)).toEqual(localFileBuf);
 
-    const liveBuf = buildNativeBufferOptions(true);
+    const liveBuf = buildNativeBufferOptions(true, undefined, fast);
     expect(liveBuf.minBufferForPlayback).toBeLessThanOrEqual(0.8);
     expect(liveBuf.waitsToMinimizeStalling).toBe(false);
+    expect(liveBuf.preferredForwardBufferDuration).toBe(10);
 
     const seek = buildNativeSeekTolerance();
     expect(seek.toleranceBefore).toBe(0.5);
@@ -268,6 +294,22 @@ describe('videoPlaybackTuning', () => {
         stageHeight: 232,
       }),
     ).toEqual({ width: 840, height: 412 });
+  });
+
+  it('本地视频使用单行提示，首帧出现就退场，播放中的缓冲仅显示底边反馈', () => {
+    const local = {
+      isError: false, isLoading: true, hasFirstFrame: false, autoPlay: true, buffering: false, isLocal: true,
+    };
+    expect(resolveVideoLoadingPresentation(local)).toMatchObject({
+      visible: true, variant: 'local', title: '正在打开本地视频', subtitle: null,
+    });
+    const ready = { ...local, hasFirstFrame: true, isLoading: false };
+    expect(resolveVideoLoadingPresentation(ready).visible).toBe(false);
+    expect(resolveVideoLoadingPresentation({ ...ready, buffering: true })).toMatchObject({
+      visible: true, variant: 'buffering',
+    });
+    expect(resolveVideoLoadingPresentation({ ...local, checkingHd: true }).title).toBe('正在确认高清画质');
+    expect(resolveVideoLoadingPresentation({ ...local, isError: true }).visible).toBe(false);
   });
 
   it('resolves unified video loading and buffering overlay states cleanly across lifecycle stages', () => {

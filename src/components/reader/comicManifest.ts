@@ -27,6 +27,10 @@ export interface ComicPageRef {
   src?: string;
   /** 可选低清/备用图片 URL（主图加载失败时自动降级） */
   fallbackSrc?: string;
+  /** 只由明确提供双档的来源标记。备用链接若存在，对应另一档。 */
+  sourceQuality?: 'original' | 'saver';
+  /** 当次成功展示的页图，可为未标明画质的镜像。仅用于阅读器，不序列化。 */
+  displayedQuality?: 'original' | 'saver' | 'fallback';
   /** 本地二进制资产键（.cbz / 图片 EPUB，存入 comicAssetStore） */
   assetKey?: string;
   /** 在线漫画离线副本，仅在本机恢复，不写入书籍正文清单。 */
@@ -69,6 +73,8 @@ export interface ComicReaderPrefs {
   webtoonMaxWidth: number;
   /** MangaDex 画质偏好：高清原图 vs 省流压缩图 */
   dataSaver: boolean;
+  /** 条漫模式滑到底部自动跳转下一话（默认开启） */
+  autoNextChapter?: boolean;
 }
 
 export const DEFAULT_COMIC_READER_PREFS: ComicReaderPrefs = {
@@ -79,6 +85,7 @@ export const DEFAULT_COMIC_READER_PREFS: ComicReaderPrefs = {
   canvasTheme: 'paper',
   webtoonMaxWidth: 820,
   dataSaver: false,
+  autoNextChapter: true,
 };
 
 export interface ComicSpreadItem {
@@ -111,6 +118,7 @@ export function serializeComicChapterManifest(
     index: typeof p.index === 'number' ? p.index : idx,
     ...(p.src ? { src: p.src } : {}),
     ...(p.fallbackSrc ? { fallbackSrc: p.fallbackSrc } : {}),
+    ...(p.sourceQuality ? { sourceQuality: p.sourceQuality } : {}),
     ...(p.assetKey ? { assetKey: p.assetKey } : {}),
     ...(p.mimeType ? { mimeType: p.mimeType } : {}),
     ...(typeof p.width === 'number' && p.width > 0 ? { width: Math.round(p.width) } : {}),
@@ -163,6 +171,7 @@ export function parseComicChapterManifest(
         ...(typeof p.fallbackSrc === 'string' && p.fallbackSrc.trim()
           ? { fallbackSrc: p.fallbackSrc.trim() }
           : {}),
+        ...(p.sourceQuality === 'original' || p.sourceQuality === 'saver' ? { sourceQuality: p.sourceQuality } : {}),
         ...(typeof p.assetKey === 'string' && p.assetKey.trim()
           ? { assetKey: p.assetKey.trim() }
           : {}),

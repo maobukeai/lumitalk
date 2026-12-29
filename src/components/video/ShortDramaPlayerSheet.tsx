@@ -62,6 +62,7 @@ import {
   getCinemaNativeBackdropProps,
 } from './videoFrostedTheme';
 import { VideoPlayer, type VideoPlayerDisplayControls } from './VideoPlayer';
+import { VideoQualityPanel } from './VideoQualityPanel';
 import {
   isHuangguoPlaybackPlaceholder,
   peekResolvedHuangguoPlaybackUrl,
@@ -74,6 +75,7 @@ import {
 import {
   computeLongPressBoostRate,
   computeScrubSecondsFromDelta,
+  isPlaybackPaused,
   resolveOverlaySafeInsets,
   sanitizeSelectablePlaybackRate,
 } from './videoPlaybackTuning';
@@ -97,6 +99,7 @@ import {
   computeLandscapeSeekTarget,
   computeLandscapeVerticalLevel,
   cycleDramaPlaybackRate,
+  dramaRailBottom,
   dramaPreviewTargets,
   formatDramaCompactTopBadge,
   formatDramaEpisodeBadge,
@@ -134,7 +137,7 @@ const DRAWER_MAX_WIDTH = 560;
 const DRAWER_PADDING = 16;
 const EPISODE_GAP = 8;
 
-type DramaDrawerMode = null | 'episodes' | 'info';
+type DramaDrawerMode = null | 'episodes' | 'info' | 'quality';
 type LandscapeGestureHud =
   | { kind: 'brightness'; level: number }
   | { kind: 'volume'; level: number; muted: boolean };
@@ -162,6 +165,21 @@ export interface ShortDramaPlayerSheetProps {
 
 interface ScrubberHandle {
   update: (currentSec: number, durationSec: number) => void;
+}
+
+// Rail measurements must not rerender the playback session during startup.
+function DramaActionRail({
+  stageHeight, stageWidth, topInset, bottomInset, landscapeVideo, style, ...props
+}: React.ComponentProps<typeof Animated.View> & {
+  stageHeight: number; stageWidth: number; topInset: number; bottomInset: number; landscapeVideo: boolean;
+}) {
+  const [height, setHeight] = useState(300);
+  const measure = useCallback((event: LayoutChangeEvent) => {
+    setHeight(Math.ceil(event.nativeEvent.layout.height));
+  }, []);
+  const bottom = landscapeVideo ? bottomInset + 52 :
+    dramaRailBottom(stageHeight, stageWidth, height, topInset, bottomInset);
+  return <Animated.View {...props} onLayout={measure} style={[style, { bottom }]} />;
 }
 
 function DramaHeartGlyph({
@@ -635,6 +653,7 @@ function ShortDramaSession({
   const [landscapeGestureHud, setLandscapeGestureHud] = useState<LandscapeGestureHud | null>(null);
   const [landscapeSkipBadge, setLandscapeSkipBadge] = useState<LandscapeSkipBadge | null>(null);
   const [aspectPreference, setAspectPreference] = useState<DramaAspectPreference>('auto');
+  const [qualityPreference, setQualityPreference] = useState('auto');
   const [autoNext, setAutoNext] = useState(true);
   const [cleanMode, setCleanMode] = useState(false);
   const [synopsisExpanded, setSynopsisExpanded] = useState(false);
@@ -1929,8 +1948,8 @@ function ShortDramaSession({
   }, [activeGroup, reverseOrder]);
 
   const remarks = formatVideoRemarks(video.remarks);
-  const isPaused = Boolean(currentControls?.ready && !currentControls.playing);
-  const isLandscapeVideo = isLandscapeVideoResolution(displayControls?.resolution);
+  const isPaused = isPlaybackPaused(currentControls);
+  const isLandscapeVideo = isLandscapeVideoResolution(currentControls?.resolution);
   const effectiveRate = boostRate ?? playbackRate;
   const isRateBoosted = boostRate !== null || Math.abs(playbackRate - 1) > 0.01;
   const rawTopInset = Math.max(insets?.top ?? 0, Platform.OS === 'ios' ? 44 : 10);
@@ -1988,11 +2007,11 @@ function ShortDramaSession({
     () =>
       resolveDramaAspectMode({
         preference: aspectPreference,
-        resolution: displayControls?.resolution,
-        stageWidth,
-        stageHeight,
+        resolution: currentControls?.resolution,
+        stageWidth: effectiveStageWidth,
+        stageHeight: effectiveStageHeight,
       }),
-    [aspectPreference, displayControls?.resolution, stageWidth, stageHeight]
+    [aspectPreference, currentControls?.resolution, effectiveStageWidth, effectiveStageHeight]
   );
 
   useEffect(() => {
@@ -2253,6 +2272,8 @@ function ShortDramaSession({
               effectiveMediaUrl ? (
                 <VideoPlayer
                   mediaUrl={effectiveMediaUrl}
+                  qualityPreference={qualityPreference}
+                  onQualityFallback={setQualityPreference}
                   type={activeEpisode.contentType}
                   title={`${video.title} ${activeEpisode.title}`}
                   enforceHd={effectiveEnforceHd}
@@ -2305,7 +2326,7 @@ function ShortDramaSession({
                     visible={showFeedback}
                     variant="initial"
                     title="正在解析剧集"
-                    subtitle="准备高清画质"
+                    subtitle="准备播放"
                   />
                 </View>
               )
@@ -2494,7 +2515,7 @@ function ShortDramaSession({
           ) : null}
 
           {/* 暂停居中晶透冰玻播放圆钮 */}
-          {showFeedback && !errorActionsVisible && isPaused && !currentControls?.buffering && !seeking ? (
+          {showFeedback && !errorActionsVisible && isPaused && !seeking ? (
             <View pointerEvents="none" style={styles.centerPauseWrap}>
               <Animated.View
                 {...webCinemaGlassProps}
@@ -2694,6 +2715,22 @@ function ShortDramaSession({
             )}
 
             <View style={styles.topRightActions}>
+              <Pressable
+                {...webCinemaGlassProps}
+                onPress={() => setDrawer('quality')}
+                testID="drama-action-quality"
+                accessibilityRole="button"
+                accessibilityLabel="画质与画面比例"
+                style={({ pressed }) => [
+                  styles.topLinePill,
+                  nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={18}
+                  webStyleHandled {...pillBackdropProps} />
+                <Text style={[styles.topLineText, styles.zAbove]}>画质</Text>
+              </Pressable>
               {landscapeMode ? (
                 <Pressable
                   {...webCinemaGlassProps}
@@ -2719,7 +2756,7 @@ function ShortDramaSession({
                   </Text>
                 </Pressable>
               ) : null}
-              {availableLines.length > 1 ? (
+              {availableLines.length > 1 && stageWidth >= 380 ? (
                 <Pressable
                   {...webCinemaGlassProps}
                   onPress={handleCycleLine}
@@ -2840,14 +2877,15 @@ function ShortDramaSession({
 
           {/* 5. 方案 B+ 右侧 4 颗晶透冰玻操作球（追剧 / 选集 / 等宽倍速 / 清屏） */}
           {!landscapeMode ? (
-            <Animated.View
+            <DramaActionRail
+              stageHeight={stageHeight} stageWidth={stageWidth} topInset={topInset}
+              bottomInset={bottomInset} landscapeVideo={isLandscapeVideo}
               pointerEvents={hideChrome || seeking ? 'none' : 'box-none'}
               accessibilityElementsHidden={hideChrome || seeking}
               importantForAccessibility={hideChrome || seeking ? 'no-hide-descendants' : 'auto'}
               style={[
                 styles.rightRail,
                 {
-                  bottom: bottomInset + 52,
                   opacity: seekChromeOpacity,
                   transform: [{ translateX: rightRailTranslateX }],
                 },
@@ -3081,7 +3119,7 @@ function ShortDramaSession({
                   <Text style={styles.railLabel}>清屏</Text>
                 </Pressable>
               </Animated.View>
-            </Animated.View>
+            </DramaActionRail>
           ) : null}
 
           {showExitClean ? (
@@ -3519,25 +3557,26 @@ function ShortDramaSession({
           ) : null}
 
           {/* 8. 简介与播放设置半屏晶透冰玻抽屉 */}
-          {drawer === 'info' ? (
+          {drawer === 'info' || drawer === 'quality' ? (
             <View style={styles.drawerOverlay}>
               <Pressable
                 style={StyleSheet.absoluteFill}
                 accessibilityRole="button"
-                accessibilityLabel="关闭简介抽屉"
+                accessibilityLabel={drawer === 'quality' ? '关闭画质抽屉' : '关闭简介抽屉'}
                 onPress={() => setDrawer(null)}
               />
               <Animated.View
-                testID="drama-info-drawer"
+                testID={drawer === 'quality' ? 'drama-quality-drawer' : 'drama-info-drawer'}
                 style={[
                   styles.drawerSheet,
                   nativeGlassOverlayBg ? { backgroundColor: nativeGlassOverlayBg } : null,
                   {
-                    maxHeight: Math.round(stageHeight * 0.62),
+                    maxHeight: Math.round(stageHeight * (landscapeMode ? 0.9 : 0.68)),
                     paddingBottom: bottomInset + 16,
                     opacity: drawerAnim,
                     transform: [{ translateY: drawerSheetTranslateY }],
                   },
+                  landscapeMode && styles.drawerSheetLandscape,
                 ]}
               >
                 <FrostedGlassBackdrop
@@ -3551,7 +3590,7 @@ function ShortDramaSession({
                 />
                 <View style={styles.drawerHandle} />
                 <View style={styles.drawerHeader}>
-                  <VideoPosterCover
+                  {drawer === 'info' ? <VideoPosterCover
                     width={54}
                     height={74}
                     title={video.title}
@@ -3559,15 +3598,16 @@ function ShortDramaSession({
                     rating={video.rating}
                     borderRadius={10}
                     compact
-                  />
+                  /> : null}
                   <View style={styles.drawerTitleCopy}>
                     <Text numberOfLines={2} style={styles.drawerTitle}>
-                      {video.title}
+                      {drawer === 'quality' ? '画质与画面比例' : video.title}
                     </Text>
                     <Text numberOfLines={1} style={styles.drawerSub}>
-                      {[video.year, video.category, video.area].filter(hasMeaningfulVideoText).join(' · ') || '竖屏短剧'}
+                      {drawer === 'quality' ? video.title :
+                        [video.year, video.category, video.area].filter(hasMeaningfulVideoText).join(' · ') || '竖屏短剧'}
                     </Text>
-                    {remarks ? (
+                    {remarks && drawer === 'info' ? (
                       <Text numberOfLines={1} style={styles.infoRemarkText}>
                         {remarks}
                       </Text>
@@ -3585,7 +3625,9 @@ function ShortDramaSession({
                 </View>
 
                 <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.infoScrollContent}>
-                  {hasMeaningfulVideoText(video.description) ? (
+                  {drawer === 'quality' ? (
+                    <VideoQualityPanel controls={currentControls} preference={qualityPreference} onSelect={setQualityPreference} />
+                  ) : hasMeaningfulVideoText(video.description) ? (
                     <Text style={styles.infoDescription}>{video.description.trim()}</Text>
                   ) : (
                     <Text style={styles.infoDescriptionMuted}>暂无剧情简介</Text>
@@ -3877,6 +3919,7 @@ const styles = StyleSheet.create({
   topCompactBadge: {
     position: 'relative',
     overflow: 'hidden',
+    flexShrink: 1,
     maxWidth: '54%',
     minHeight: 34,
     flexDirection: 'row',
@@ -4445,6 +4488,7 @@ const styles = StyleSheet.create({
   },
   infoSettingRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
@@ -4459,6 +4503,7 @@ const styles = StyleSheet.create({
   },
   infoToggleGroup: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 6,
   },

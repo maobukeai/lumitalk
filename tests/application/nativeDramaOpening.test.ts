@@ -26,7 +26,7 @@ const video = {
 };
 const owner = {};
 
-describe('安卓短剧显示区域和本地片源', () => {
+describe('安卓影视与短剧的本地片源', () => {
   const source = { uri: 'file:///cache/first.mp4' };
   function playerFactory() {
     const replace = vi.fn();
@@ -129,12 +129,34 @@ describe('安卓短剧显示区域和本地片源', () => {
     binding.dispose();
   });
 
-  it('普通视频本地文件和短剧网络地址仍可直接加载', () => {
+  it.each([
+    'file:///downloads/video.mp4', 'file:///downloads/index.m3u8', 'content://media/video/12',
+    'asset:///video.mp4', 'android.resource://local/raw/video',
+  ])('影视前台播放 %s 时，先挂载视图，再一次性装入带元数据的片源', (uri) => {
+    const { create, player, replace } = playerFactory();
+    const movie = { uri, metadata: { title: '第 12 集' } };
+    expect(createPlaybackPlayer(create, movie)).toBe(player);
+    expect(create).toHaveBeenCalledWith(null);
+    const binding = dramaSourceBinding(player)!;
+    binding.mount();
+    vi.advanceTimersByTime(120);
+    expect(replace).not.toHaveBeenCalled();
+    binding.onLayout();
+    vi.advanceTimersByTime(32);
+    expect(replace).toHaveBeenCalledWith(movie, true);
+    binding.onLayout();
+    vi.advanceTimersByTime(1000);
+    expect(replace).toHaveBeenCalledOnce();
+    binding.dispose();
+  });
+
+  it('无视图的候播和网络片源不等待布局', () => {
     const { create, player } = playerFactory();
     const stream = { uri: 'https://fixture.example/first.m3u8' };
     createPlaybackPlayer(create, source, false);
     createPlaybackPlayer(create, stream, true);
-    expect(create.mock.calls).toEqual([[source], [stream]]);
+    createPlaybackPlayer(create, stream);
+    expect(create.mock.calls).toEqual([[source], [stream], [stream]]);
     expect(dramaSourceBinding(player)).toBeUndefined();
   });
 });

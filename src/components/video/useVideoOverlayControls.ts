@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isPlaybackPaused } from './videoPlaybackTuning';
 
 interface OverlayState {
   ready: boolean;
   playing: boolean;
   buffering: boolean;
+  waitingForData?: boolean;
   dragging: boolean;
   boosting: boolean;
   fullScreen: boolean;
@@ -15,7 +17,8 @@ interface OverlayState {
 
 /** 播放栏的显隐由操作决定。倍速、缓冲和拖动结束只能恢复计时。 */
 export function useVideoOverlayControls(state: OverlayState) {
-  const { ready, playing, buffering, dragging, boosting, fullScreen, screenLocked, paneActive } = state;
+  const { ready, playing, dragging, boosting, fullScreen, screenLocked, paneActive } = state;
+  const paused = isPlaybackPaused(state);
   const [visible, setVisible] = useState(true);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const current = useRef(state);
@@ -62,10 +65,10 @@ export function useVideoOverlayControls(state: OverlayState) {
     }
   }, [fullScreen, paneActive, screenLocked]);
   useEffect(() => {
-    if (ready && !playing && !buffering && !screenLocked && !dragging && !boosting) {
+    if (paused && !screenLocked && !dragging && !boosting) {
       setVisible(true);
     }
-  }, [ready, playing, buffering, screenLocked, dragging, boosting]);
+  }, [paused, screenLocked, dragging, boosting]);
 
-  return { visible, shouldShowHud: visible && !screenLocked && !boosting, hide, reveal, applyBoostRate };
+  return { visible, paused, shouldShowHud: visible && !screenLocked && !boosting, hide, reveal, applyBoostRate };
 }

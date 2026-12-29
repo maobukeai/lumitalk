@@ -14,7 +14,7 @@ export interface TransferContext {
 
 export interface MediaRequest {
   part: MediaPart;
-  run: (ctx: TransferContext) => Promise<Pick<SavedMedia, 'format' | 'files' | 'playlists'>>;
+  run: (ctx: TransferContext) => Promise<Pick<SavedMedia, 'format' | 'files' | 'playlists' | 'videoQuality'>>;
 }
 
 interface Task {

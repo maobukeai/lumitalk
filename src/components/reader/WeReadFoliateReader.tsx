@@ -82,6 +82,7 @@ export interface WeReadFoliateReaderProps {
   readonly modalOpen?: boolean;
   readonly searchLocate: WeReadSearchLocateState | null;
   readonly initialTocOpen?: boolean;
+  readonly initialReadingAnchor?: import('../../domain/readingAnchor').ReadingAnchor;
   readonly canRefineChapter: boolean;
   readonly distillingChapter: boolean;
   readonly onBack: () => void;
@@ -94,7 +95,7 @@ export interface WeReadFoliateReaderProps {
     markPreviousCardId?: string | null
   ) => void;
   /** 同步当前页面最上方可见的正文段落索引，供点「朗读」时从当前正在看的页面起读 */
-  readonly onVisibleParagraphChange?: (cardId: string, paragraphIndex: number) => void;
+  readonly onVisibleParagraphChange?: (cardId: string, paragraphIndex: number, offset?: number) => void;
   /** 汇报当前朗读段落是否仍在屏幕可见区内（false 时提示「回到朗读处」） */
   readonly onSpeakingVisibilityChange?: (inView: boolean) => void;
   /** 汇报阅读器沉浸状态栏偏好与菜单显隐状态，供宿主控制原生/模拟状态栏 */
@@ -338,6 +339,7 @@ export function WeReadFoliateReader(
       modalOpen: p.modalOpen,
       searchLocate: p.searchLocate,
       initialTocOpen: p.initialTocOpen,
+      initialReadingAnchor: p.initialReadingAnchor,
       canRefineChapter: p.canRefineChapter,
       distillingChapter: p.distillingChapter,
       webnovelContinuation: p.webnovelContinuation
@@ -407,6 +409,7 @@ export function WeReadFoliateReader(
     props.bookReadingNotes,
     props.modalOpen,
     props.initialTocOpen,
+    props.initialReadingAnchor,
     props.canRefineChapter,
     props.distillingChapter,
     props.webnovelContinuation?.loadedChapters,
@@ -600,7 +603,8 @@ export function WeReadFoliateReader(
         }
         case 'visibleParagraphChange':
           if (typeof args.cardId === 'string' && typeof args.paragraphIndex === 'number') {
-            p.onVisibleParagraphChange?.(args.cardId, args.paragraphIndex);
+            p.onVisibleParagraphChange?.(args.cardId, args.paragraphIndex,
+              typeof args.offset === 'number' ? args.offset : 0);
           }
           break;
         case 'speakingVisibilityChange':

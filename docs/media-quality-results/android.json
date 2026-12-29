@@ -1,0 +1,82 @@
+{
+  "comic": {
+    "width": 680,
+    "height": 1010,
+    "off": 6.172,
+    "on": 7.67,
+    "difference": {
+      "changed": 42016,
+      "mae": 0.1714,
+      "max": 14
+    },
+    "repeat": {
+      "changed": 0,
+      "mae": 0,
+      "max": 0
+    }
+  },
+  "movie": {
+    "width": 680,
+    "height": 352,
+    "off": 14.147,
+    "on": 17.52,
+    "difference": {
+      "changed": 14561,
+      "mae": 0.2362,
+      "max": 14
+    },
+    "repeat": {
+      "changed": 0,
+      "mae": 0,
+      "max": 0
+    },
+    "cadence": {
+      "off": {
+        "frames": 107,
+        "fps": 24.01,
+        "p95Ms": 51.18,
+        "maxMs": 52.1,
+        "over80Ms": 0
+      },
+      "on": {
+        "frames": 107,
+        "fps": 23.99,
+        "p95Ms": 51.37,
+        "maxMs": 71.75,
+        "over80Ms": 0
+      }
+    }
+  },
+  "drama": {
+    "width": 680,
+    "height": 1010,
+    "off": 12.532,
+    "on": 13.388,
+    "difference": {
+      "changed": 34939,
+      "mae": 0.1291,
+      "max": 14
+    },
+    "repeat": {
+      "changed": 0,
+      "mae": 0,
+      "max": 0
+    },
+    "cadence": {
+      "off": {
+        "frames": 107,
+        "fps": 24,
+        "p95Ms": 52.16,
+        "maxMs": 58.62,
+        "over80Ms": 0
+      },
+      "on": {
+        "frames": 107,
+        "fps": 23.99,
+        "p95Ms": 51.68,
+        "maxMs": 55.05,
+        "over80Ms": 0
+      }
+    }
+  }
+}

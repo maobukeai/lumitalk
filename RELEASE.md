@@ -1,6 +1,6 @@
 # Android 与 Windows 桌面端构建和发布
 
-5.22.0 的 Android 应用 ID 为 `com.lumitalk.app`，版本码为 `52200`（编译目标 API 37，运行目标 API 36，最低 API 24）；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。版本号见 [app.json](app.json)、[package.json](package.json) 与 [desktop/src-tauri/tauri.conf.json](desktop/src-tauri/tauri.conf.json)。
+5.23.0 的 Android 应用 ID 为 `com.lumitalk.app`，版本码为 `52300`（编译目标 API 37，运行目标 API 36，最低 API 24）；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。版本号见 [app.json](app.json)、[package.json](package.json) 与 [desktop/src-tauri/tauri.conf.json](desktop/src-tauri/tauri.conf.json)。
 
 ## 获取和校验发布包
 
@@ -8,10 +8,10 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| `LumiTalk-5.22.0-arm64-v8a.apk` | Android 标准版，适合运行 64 位 ARM 系统的手机（应用内更新优先匹配） |
-| `LumiTalk-5.22.0-universal.apk` | Android 兼容版，支持 arm64-v8a、armeabi-v7a、x86 和 x86_64，不确定架构时选此包 |
-| `LumiTalk-5.22.0.aab` | 用于商店测试和分发的 Android App Bundle，手机直接安装请选 APK |
-| `LumiTalk-5.22.0-windows-x64-setup.exe` | Windows 64 位桌面端安装程序（NSIS，基于 Tauri 2.0 + WebView2） |
+| `LumiTalk-5.23.0-arm64-v8a.apk` | Android 标准版，适合运行 64 位 ARM 系统的手机（应用内更新优先匹配） |
+| `LumiTalk-5.23.0-universal.apk` | Android 兼容版，支持 arm64-v8a、armeabi-v7a、x86 和 x86_64，不确定架构时选此包 |
+| `LumiTalk-5.23.0.aab` | 用于商店测试和分发的 Android App Bundle，手机直接安装请选 APK |
+| `LumiTalk-5.23.0-windows-x64-setup.exe` | Windows 64 位桌面端安装程序（NSIS，基于 Tauri 2.0 + WebView2） |
 | `SHA256SUMS.txt` | 以上全部发布文件的 SHA-256 摘要 |
 
 两个 APK 使用相同的应用 ID、版本和签名。发布时保留兼容版的 `universal` 文件名标记，供已安装的旧版客户端识别。在 GitHub 草稿中上传全部文件并核对摘要后再公开。
@@ -20,8 +20,8 @@
 
 ```powershell
 Get-Content .\SHA256SUMS.txt
-Get-FileHash -Algorithm SHA256 .\LumiTalk-5.22.0-*.apk, .\LumiTalk-5.22.0.aab, .\LumiTalk-5.22.0-windows-x64-setup.exe
-Get-ChildItem .\LumiTalk-5.22.0-*.apk | ForEach-Object {
+Get-FileHash -Algorithm SHA256 .\LumiTalk-5.23.0-*.apk, .\LumiTalk-5.23.0.aab, .\LumiTalk-5.23.0-windows-x64-setup.exe
+Get-ChildItem .\LumiTalk-5.23.0-*.apk | ForEach-Object {
     & "$env:ANDROID_HOME\build-tools\37.0.0\apksigner.bat" verify --verbose --print-certs $_.FullName
 }
 ```
@@ -34,7 +34,12 @@ Get-ChildItem .\LumiTalk-5.22.0-*.apk | ForEach-Object {
 
 从干净的源码目录开始。保留锁文件，勿复制自己的书库、服务地址、凭证或原生调试工程。
 
+`npm run check:source -- --clean` 会拦截未纳管的构建输入以及和 HEAD 不一致的修改。如提示缺失，请逐项核对文件用途，在发布分支提交必要源码后从干净检出重试。修改阅读器后运行 `npm run reader:build-webview`，把生成文件随源码提交。在干净检出中重建后，使用 `npm run check:source -- --reader` 比对嵌入页。
+
+[自动检查](.github/workflows/verify.yml) 覆盖拉取请求、合并队列和版本标签。发布前等待 Verify app and desktop 全部通过，并在仓库规则中将该检查设为合并必需。Web 目录每次都需重新导出并执行 `npm run check:release -- dist`。
+
 ```powershell
+npm run check:source -- --clean
 npm ci
 npm run check:release
 npm run typecheck

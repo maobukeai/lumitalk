@@ -1,5 +1,7 @@
 import { parsePublicVideoHttpUrl } from '../video/macCmsClient';
-import { DownloadIssue } from './model';
+import { parseHlsVideoLevel } from '../video/videoResolution';
+import { DownloadIssue, type SavedMedia } from './model';
+import { describeDownload, selectDownloadLevel, type DownloadVideoOptions } from './videoQuality';
 
 export interface ByteRange { start: number; length: number }
 export interface Segment {
@@ -12,6 +14,7 @@ export interface PlaylistText { url: string; text: string }
 export interface HlsPlan {
   segments: Segment[];
   playlists: Array<{ name: string; text: string }>;
+  videoQuality?: SavedMedia['videoQuality'];
 }
 
 export const LIVE_MESSAGE = '直播没有固定结束时间，无法下载。请选择点播影片。';
@@ -116,7 +119,7 @@ function collectTrack(lines: string[], base: string, plan: HlsPlan) {
 }
 
 export async function planHls(
-  source: string, load: (url: string) => Promise<PlaylistText>
+  source: string, load: (url: string) => Promise<PlaylistText>, options: DownloadVideoOptions = {},
 ): Promise<HlsPlan> {
   const plan: HlsPlan = { segments: [], playlists: [] };
   const seen = new Set<string>();
@@ -132,12 +135,7 @@ export async function planHls(
       if (!l.startsWith('#EXT-X-STREAM-INF:')) return [];
       const uri = lines[i + 1];
       if (!uri || uri.startsWith('#')) return [];
-      const resolution = attr(l, 'RESOLUTION').split('x');
-      return [{
-        url: uri, pixels: (Number(resolution[0]) * Number(resolution[1])) || 0,
-        bandwidth: Number(attr(l, 'BANDWIDTH')) || 0, group: attr(l, 'AUDIO'),
-        compatibility: /^(?:hvc1|hev1|av01|dvhe)/i.test(attr(l, 'CODECS')) ? 0 : 1,
-      }];
+      return [{ url: uri, ...parseHlsVideoLevel(l), group: attr(l, 'AUDIO') }];
     });
     if (variants.length === 0) {
       const track = collectTrack(lines, media.url, plan);
@@ -150,14 +148,17 @@ export async function planHls(
           { name: 'index.m3u8', text: [
             '#EXTM3U', '#EXT-X-VERSION:7',
             '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="main",NAME="Audio",DEFAULT=YES,AUTOSELECT=YES,URI="track1.m3u8"',
-            '#EXT-X-STREAM-INF:BANDWIDTH=' + (bandwidth || 3000000) + ',AUDIO="main"',
+            '#EXT-X-STREAM-INF:BANDWIDTH=' + (bandwidth || 3000000) +
+              (plan.videoQuality ? ',RESOLUTION=' + plan.videoQuality.width + 'x' + plan.videoQuality.height : '') +
+              ',AUDIO="main"',
             'track0.m3u8', '',
           ].join('\n') });
       }
       return plan;
     }
-    variants.sort((a, b) => b.compatibility - a.compatibility || b.pixels - a.pixels || b.bandwidth - a.bandwidth);
-    const chosen = variants[0]!;
+    if (variants.length > 256) throw invalid();
+    const chosen = await selectDownloadLevel(variants, options);
+    plan.videoQuality = describeDownload(chosen) ?? plan.videoQuality;
     if (chosen.group) {
       const tracks = lines.filter(l => l.startsWith('#EXT-X-MEDIA:') &&
         attr(l, 'TYPE') === 'AUDIO' && attr(l, 'GROUP-ID') === chosen.group);
@@ -165,7 +166,7 @@ export async function planHls(
       const uri = primary && attr(primary, 'URI');
       if (uri) audio = publicMediaUrl(uri, media.url);
     }
-    if (Number.isSafeInteger(chosen.bandwidth) && chosen.bandwidth > 0) bandwidth = chosen.bandwidth;
+    if (chosen.bitrate && Number.isSafeInteger(chosen.bitrate)) bandwidth = chosen.bitrate;
     current = publicMediaUrl(chosen.url, media.url);
   }
   throw invalid();

@@ -374,9 +374,12 @@ describe('播放器和预热交接', () => {
   });
 
   it('根据实际倍速和缓冲余量暂停预热，接近片尾且已缓完时仍可接力', () => {
-    expect(hasPlaybackHeadroom(1, 8, 100, 1, false)).toBe(true);
-    expect(hasPlaybackHeadroom(1, 8, 100, 2, false)).toBe(false);
-    expect(hasPlaybackHeadroom(1, 8, 100, 2, true)).toBe(true);
+    expect(hasPlaybackHeadroom(1, 8, 100, 1, false)).toBe(false);
+    expect(hasPlaybackHeadroom(1, 16, 100, 1, false)).toBe(true);
+    expect(hasPlaybackHeadroom(1, 16, 100, 2, false)).toBe(false);
+    expect(hasPlaybackHeadroom(1, 16, 100, 2, true)).toBe(true);
+    expect(hasPlaybackHeadroom(1, 16, 100, 3, true)).toBe(false);
+    expect(hasPlaybackHeadroom(1, 46, 100, 3, false)).toBe(true);
     expect(hasPlaybackHeadroom(10, 11, 100, 1, true)).toBe(false);
     expect(hasPlaybackHeadroom(99, 100, 100, 3, false)).toBe(true);
     expect(hasPlaybackHeadroom(0, -1, 0, 1, false)).toBe(false);

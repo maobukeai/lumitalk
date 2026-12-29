@@ -16,7 +16,6 @@ export const GITHUB_DOWNLOAD_MIRROR_PREFIXES: readonly string[] = [
 ];
 
 const DEFAULT_UPDATE_TIMEOUT_MS = 12_000;
-const MIRROR_MANIFEST_TIMEOUT_MS = 5_000;
 
 interface CachedApiReleaseEntry {
   etag: string;
@@ -28,43 +27,6 @@ const cachedApiReleaseByUrl = new Map<string, CachedApiReleaseEntry>();
 /** 仅供单元测试重置 GitHub API ETag 缓存 */
 export function clearUpdateApiCacheForTests(): void {
   cachedApiReleaseByUrl.clear();
-}
-
-function buildMirrorManifestUrls(manifestUrl: string): string[] {
-  if (!isTrustedGitHubUrl(manifestUrl)) return [];
-  const trimmed = manifestUrl.trim();
-  const isOfficialManifest = new RegExp(
-    `^https://github\\.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/`,
-    'i'
-  ).test(trimmed);
-  if (!isOfficialManifest) return [];
-  return GITHUB_DOWNLOAD_MIRROR_PREFIXES.map((prefix) => `${prefix}${trimmed}`);
-}
-
-async function fetchJsonWithSubTimeout(
-  fetchFn: typeof fetch,
-  url: string,
-  outerSignal: AbortSignal,
-  subTimeoutMs: number
-): Promise<Response> {
-  const subController = new AbortController();
-  const onOuterAbort = () => subController.abort();
-  if (outerSignal.aborted) {
-    subController.abort();
-  } else {
-    outerSignal.addEventListener('abort', onOuterAbort, { once: true });
-  }
-  const subTimer = setTimeout(() => subController.abort(), Math.max(1000, subTimeoutMs));
-  try {
-    return await fetchFn(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: subController.signal,
-    });
-  } finally {
-    clearTimeout(subTimer);
-    outerSignal.removeEventListener('abort', onOuterAbort);
-  }
 }
 
 export interface ParsedSemver {
@@ -892,41 +854,6 @@ export async function checkForGitHubUpdate(
     const manifestUrl =
       options.manifestUrl ??
       (isDefaultOfficialApi ? GITHUB_LATEST_MANIFEST_URL : null);
-    const triedMirrorManifestUrls = new Set<string>();
-
-    const tryMirrorManifests = async (): Promise<GitHubReleaseInfo | null> => {
-      if (!manifestUrl) return null;
-      const mirrorUrls = buildMirrorManifestUrls(manifestUrl);
-      const perAttemptMs = Math.min(
-        MIRROR_MANIFEST_TIMEOUT_MS,
-        Math.max(2000, Math.floor(timeoutMs * 0.5))
-      );
-      for (const mirrorUrl of mirrorUrls) {
-        if (controller.signal.aborted) break;
-        if (triedMirrorManifestUrls.has(mirrorUrl)) continue;
-        triedMirrorManifestUrls.add(mirrorUrl);
-        try {
-          const mirrorRes = await fetchJsonWithSubTimeout(
-            fetchFn,
-            mirrorUrl,
-            controller.signal,
-            perAttemptMs
-          );
-          if (mirrorRes.ok && typeof mirrorRes.json === 'function') {
-            const payload: unknown = await mirrorRes.json();
-            // parseGitHubRelease 仍强制要求所有下载链接与 htmlUrl 通过 isTrustedGitHubUrl 校验
-            const release = parseGitHubRelease(payload, {
-              supportedAbis: resolvedAbis,
-            });
-            if (release) return release;
-          }
-        } catch {
-          // 当前加速镜像超时或不可用，顺延下一候选
-        }
-      }
-      return null;
-    };
-
     if (manifestUrl && isTrustedGitHubUrl(manifestUrl)) {
       // 1a. 非浏览器端（Android / iOS / Node）或显式指定 manifestUrl：直连官方静态 latest.json，零限流
       if (!isBrowserDom || options.manifestUrl) {
@@ -949,12 +876,6 @@ export async function checkForGitHubUpdate(
           }
         } catch {
           // latest.json 暂不可用（如旧版本未附带或网络抖动），自动继续回退
-        }
-      } else {
-        // 1b. Web 浏览器端：优先走支持 CORS 的静态 latest.json 镜像通道，绕开 api.github.com 60次/小时匿名限流
-        const mirrorRelease = await tryMirrorManifests();
-        if (mirrorRelease) {
-          return toReleaseResult(mirrorRelease);
         }
       }
     }
@@ -1065,13 +986,8 @@ export async function checkForGitHubUpdate(
             }
           }
         } catch {
-          // fallback failed, continue to mirror manifest fallback
+          // 版本查询只使用 GitHub。限流时保留人工重试入口。
         }
-      }
-      // 最后兜底：若尚有未尝试的静态 latest.json 镜像线路，再试一次避免触发限流提示
-      const mirrorFallbackRelease = await tryMirrorManifests();
-      if (mirrorFallbackRelease) {
-        return toReleaseResult(mirrorFallbackRelease);
       }
       return {
         status: 'error',

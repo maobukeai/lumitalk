@@ -4871,7 +4871,9 @@ describe('v2.6 Voice Edge Cases & Live Resource Isolation Regressions', () => {
       activeProcessorCb!({
         inputBuffer: { getChannelData: () => new Float32Array(320).fill(0.2) },
       });
-      const socketBAudioFrames = sockets[1]!
+      // A was superseded while waiting for permission; only B may open a socket.
+      expect(sockets).toHaveLength(1);
+      const socketBAudioFrames = sockets[0]!
         .sentJson()
         .filter((msg) => Boolean(msg.realtimeInput));
       expect(socketBAudioFrames.length).toBeGreaterThan(0);

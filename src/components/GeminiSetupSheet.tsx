@@ -322,4 +322,3 @@ const makeStyles = (p: AppSurfacePalette) => {
     secondary: { alignItems: 'center', justifyContent: 'center', minHeight: 44, marginTop: -4 },
   });
 };
-

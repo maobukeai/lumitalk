@@ -9,6 +9,8 @@ export interface VideoPlayerDisplayControls {
   ready: boolean;
   /** 正在显示可交互的播放失败提示。 */
   failed?: boolean;
+  /** 原生播放器等待数据时会先报告停止播放，界面不能将这段时间当作用户暂停。 */
+  waitingForData?: boolean;
   /** 首帧之后的缓冲状态，仅用于现有控件的状态文案。 */
   buffering?: boolean;
   /** 已出首帧且没有缓冲，允许后台加载下一集。 */
@@ -25,6 +27,8 @@ export interface VideoPlayerDisplayControls {
   outroCountdownActive?: boolean;
   mediaFormat: 'hls' | 'progressive';
   resolution?: VideoFrameResolution;
+  quality?: import('./videoQuality').VideoQualityInfo;
+  enhancementStatus?: string;
   viaProxy: boolean;
   enterFullscreen?: () => Promise<void>;
   togglePictureInPicture?: () => Promise<void>;
@@ -36,6 +40,8 @@ export interface VideoPlayerProps {
   type: 'hls' | 'progressive';
   title: string;
   enforceHd?: boolean;
+  qualityPreference?: string;
+  onQualityFallback?: (preference: 'auto') => void;
   posterUrl?: string | null;
   isLive?: boolean;
   autoPlay?: boolean;

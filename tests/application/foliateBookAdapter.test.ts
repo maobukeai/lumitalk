@@ -234,6 +234,76 @@ describe('foliateBookAdapter', () => {
   });
 });
 
+describe('virtual section XHTML cache', () => {
+  function makeCacheProbe(summaries: string[]) {
+    // A rebuild reads the source. A cache hit returns the XHTML without touching it.
+    let reads = 0;
+    const cards = summaries.map((summary, index) => ({
+      ...makeSampleCard({ id: `cache-${index}`, rawSourceText: '' }),
+      get summary() {
+        reads++;
+        return summary;
+      },
+    }));
+    const chapter = { chapterId: 'cache', chapterIndex: 1, chapterTitle: '缓存测试', cards };
+    const book = buildVirtualFoliateBook({
+      id: 'cache',
+      title: '测试书',
+      author: '测试作者',
+      chapters: [chapter],
+      sections: cards.map((card, index) => ({
+        card, chapter, globalIndex: index, indexInChapter: index,
+      })),
+    });
+    const loadWasCached = (index: number) => {
+      const before = reads;
+      book.sections[index]!.loadMarkup();
+      return reads === before;
+    };
+    return { book, loadWasCached };
+  }
+
+  it('keeps the eight most recently accessed sections even if the caller never unloads', () => {
+    const { book, loadWasCached } = makeCacheProbe(Array.from({ length: 9 }, (_, i) => String(i)));
+    for (let i = 0; i < 8; i++) expect(loadWasCached(i)).toBe(false);
+    expect(loadWasCached(0)).toBe(true);
+    expect(loadWasCached(8)).toBe(false);
+    expect(loadWasCached(0)).toBe(true);
+    expect(loadWasCached(1)).toBe(false);
+    book.destroy();
+  });
+
+  it('bounds escaped markup by total character count and skips oversized entries', () => {
+    const large = '&'.repeat(60_000); // 300,000 characters after XML escaping
+    const { book, loadWasCached } = makeCacheProbe([large, large, large + large]);
+    expect(loadWasCached(0)).toBe(false);
+    expect(loadWasCached(0)).toBe(true);
+    expect(loadWasCached(1)).toBe(false);
+    expect(loadWasCached(0)).toBe(false);
+    expect(book.sections[2]!.loadMarkup().length).toBeGreaterThan(512 * 1024);
+    expect(loadWasCached(2)).toBe(false);
+    expect(loadWasCached(0)).toBe(true);
+    book.destroy();
+  });
+
+  it('releases markup on unload with or without a Blob URL and clears the book on destroy', async () => {
+    const { book, loadWasCached } = makeCacheProbe(['一', '二']);
+    await book.sections[0]!.load();
+    expect(loadWasCached(0)).toBe(true);
+    expect(loadWasCached(1)).toBe(false);
+    book.sections[0]!.unload();
+    expect(loadWasCached(0)).toBe(false);
+    expect(loadWasCached(1)).toBe(true);
+    book.sections[1]!.unload();
+    book.sections[1]!.unload();
+    expect(loadWasCached(1)).toBe(false);
+    book.destroy();
+    expect(loadWasCached(0)).toBe(false);
+    expect(loadWasCached(1)).toBe(false);
+    book.destroy();
+  });
+});
+
 describe('readerVisualPrefs', () => {
   it('keeps small page labels readable on every preset and custom paper', () => {
     const papers = [

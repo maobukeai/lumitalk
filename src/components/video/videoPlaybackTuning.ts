@@ -4,10 +4,20 @@
 
 import type { FragmentLoaderContext, HlsConfig } from 'hls.js';
 import type { BufferOptions, SeekTolerance } from 'expo-video';
+import type { HlsVodBuffer } from './hlsVodBuffer';
+import type { VideoPlayerDisplayControls } from './videoPlayerTypes';
 import { DESKTOP_MEDIA_ORIGIN, getLocalProxyOrigin, isTauriDesktop } from '../../platform/desktopRuntime';
+import {
+  canStartHlsLevel, parseHlsVideoLevel, selectBestHlsLevel, videoConnectionProfile, type HlsVideoLevel,
+} from '../../infrastructure/video/videoResolution';
 
 /** 长按画面触发临时倍速的按住阈值（ms），对标腾讯视频 / 爱奇艺 / B 站手感 */
 export const LONG_PRESS_BOOST_DELAY_MS = 260;
+
+/** ExoPlayer 在没有媒体的时间线上也可能报告结束，此时不能自动切集。 */
+export function hasPlaybackTimeline(wasReady: boolean, hadFrame: boolean, duration: number): boolean {
+  return wasReady || hadFrame || (Number.isFinite(duration) && duration > 0);
+}
 
 /** HLS.js 致命网络 / 解码错误最大自动恢复次数 */
 export const MAX_HLS_NETWORK_RECOVERIES = 3;
@@ -152,9 +162,9 @@ export function shouldShowAmbientPoster(options: {
 /**
  * 为 Web 端 HLS.js 生成高吞吐防卡顿 + 首帧秒开配置。
  * - 开启 Web Worker 分离 TS/fMP4 解封装，避免阻塞主线程导致 UI/字幕掉帧；
- * - 开启 startFragPrefetch 预取下一个分片，消除切片切换停顿；
+ * - 开启 startFragPrefetch，在媒体元素挂载前即可加载首片；
  * - 放宽 maxBufferHole 与 nudge 重试，自动平滑跳过第三方资源站 m3u8 常见微小时间戳断层；
- * - 提高点播前向缓冲上限（45s–90s）并限制回看缓冲（30s），兼顾抗抖动与内存占用。
+ * - 普通影视由 HlsVodBuffer 在确认清单不再滚动后按倍速扩充缓冲。
  */
 export function buildHlsTuningConfig(
   isLive: boolean,
@@ -266,14 +276,13 @@ export function shouldDisableProgressiveForHlsError(
   return Boolean(errorData.fatal);
 }
 
-/**
- * 为 Android (ExoPlayer) / iOS (AVPlayer) 生成快速起播 + 长缓冲抗抖动配置。
- * - 本地已落盘文件（`file://`，如内置红果短剧解密 MP4）：只需 0.15s 起播缓冲即可瞬间吐首帧；
- * - 在线点播（影视 / 短剧 HLS）：`minBufferForPlayback` 降至 0.5s（默认 2.0s），大幅缩短首帧等待，
- *   同时保持 35s 前向缓冲与 64MB 上限防止高码率 1080p 卡顿；
- * - 直播流：0.6s 快速拉起，关闭停顿等待。
- */
-export function buildNativeBufferOptions(isLive: boolean, mediaUrl?: string | null): BufferOptions {
+/** 普通在线点播按实际观看时长留余量。直播、本地和短剧保留各自的快速起播策略。 */
+export function buildNativeBufferOptions(
+  isLive: boolean,
+  mediaUrl?: string | null,
+  { rate = 1, shortDrama = false, recovering = false, lowMemory = false }:
+    { rate?: number; shortDrama?: boolean; recovering?: boolean; lowMemory?: boolean } = {},
+): BufferOptions {
   if (isLive) {
     return {
       minBufferForPlayback: 0.6,
@@ -282,7 +291,7 @@ export function buildNativeBufferOptions(isLive: boolean, mediaUrl?: string | nu
       prioritizeTimeOverSizeThreshold: true,
     };
   }
-  if (typeof mediaUrl === 'string' && mediaUrl.startsWith('file://')) {
+  if (isLocalVideoFile(mediaUrl ?? undefined)) {
     return {
       minBufferForPlayback: 0.15,
       preferredForwardBufferDuration: 15,
@@ -291,12 +300,24 @@ export function buildNativeBufferOptions(isLive: boolean, mediaUrl?: string | nu
       maxBufferBytes: 32 * 1024 * 1024,
     };
   }
+  if (shortDrama) {
+    return {
+      minBufferForPlayback: 0.5,
+      preferredForwardBufferDuration: 35,
+      waitsToMinimizeStalling: true,
+      prioritizeTimeOverSizeThreshold: true,
+      maxBufferBytes: 64 * 1024 * 1024,
+    };
+  }
+  const speed = Number.isFinite(rate) ? Math.min(4, Math.max(1, rate)) : 1;
   return {
-    minBufferForPlayback: 0.5,
-    preferredForwardBufferDuration: 35,
+    // ExoPlayer 的起播/恢复门槛按实际播放秒数计算，前向缓冲则按媒体秒数计算。
+    minBufferForPlayback: recovering ? 2.5 : 0.5,
+    preferredForwardBufferDuration: lowMemory ? 35 : Math.ceil(90 * speed),
     waitsToMinimizeStalling: true,
-    prioritizeTimeOverSizeThreshold: true,
-    maxBufferBytes: 64 * 1024 * 1024,
+    // expo-video 同时把前向时长设为 minBuffer 和 maxBuffer，时间优先会越过字节阈值。
+    prioritizeTimeOverSizeThreshold: false,
+    maxBufferBytes: (lowMemory ? 32 : 96) * 1024 * 1024,
   };
 }
 
@@ -590,9 +611,16 @@ export function canUseHlsMediaSource(): boolean {
   return typeof navigator === 'undefined' || navigator.vendor !== 'Apple Computer, Inc.';
 }
 
+export function videoPrefetchConnection(): 'limited' | 'slow' | 'normal' {
+  return videoConnectionProfile();
+}
+
 export function shouldLimitVideoPrefetch(): boolean {
-  const connection = (globalThis.navigator as { connection?: { saveData?: boolean; effectiveType?: string } } | undefined)?.connection;
-  return Boolean(connection?.saveData || /^(slow-2g|2g|3g)$/.test(connection?.effectiveType ?? ''));
+  return videoPrefetchConnection() !== 'normal';
+}
+
+export function hasWarmHlsSegment(url: string): boolean {
+  return Boolean(peekHlsRamAsset(url)?.buffer || hlsInflight.has(url));
 }
 
 async function readBoundedBuffer(resp: Response, limit: number): Promise<ArrayBuffer | null> {
@@ -809,6 +837,7 @@ export function lookupPrefetchedHlsResource(
 export function createPrefetchAwareHlsLoader(
   BaseLoader: HlsConfig['loader'],
   options?: {
+    vodBuffer?: HlsVodBuffer;
     onMediaCacheHit?: () => void;
     onMediaLoadProgress?: (info: {
       url: string;
@@ -821,14 +850,20 @@ export function createPrefetchAwareHlsLoader(
   const onMediaLoadProgress = options?.onMediaLoadProgress;
   return class PrefetchAwareHlsLoader extends BaseLoader {
     private prefetchAborted = false;
+    private abortSegment?: (notify: boolean) => void;
 
     override abort(): void {
       this.prefetchAborted = true;
+      if (this.abortSegment) {
+        this.abortSegment(true);
+        return;
+      }
       super.abort();
     }
 
     override destroy(): void {
       this.prefetchAborted = true;
+      this.abortSegment?.(false);
       super.destroy();
     }
 
@@ -871,18 +906,47 @@ export function createPrefetchAwareHlsLoader(
 
       // hls.js 对完整分片传 0/0，对真正的字节范围请求传非零 rangeEnd。
       const isFullRequest = !context.rangeStart && !context.rangeEnd;
-      const hitPromise = isFullRequest
+      const segment = isFullRequest && context.type === 'media-fragment'
+        ? options?.vodBuffer?.take(context as FragmentLoaderContext) : undefined;
+      const hitPromise: Promise<{
+        url: string; data: string | ArrayBuffer; bytes: number; transferMs?: number; firstByteMs?: number;
+      } | null> | null = segment?.result ?? (isFullRequest
         ? lookupPrefetchedHlsResource(context.url, context.responseType)
-        : null;
+        : null);
       if (!hitPromise) {
         super.load(context, effectiveConfig, wrappedCallbacks);
         return;
       }
 
       this.context = context;
+      if (segment) {
+        // 等待在途分片时也要让 hls.js 能测量等待、取消下载和紧急降档。
+        this.stats.loading.start = startMs;
+        this.abortSegment = (notify) => {
+          this.abortSegment = undefined;
+          segment.controller.abort();
+          this.stats.aborted = true;
+          if (notify) callbacks.onAbort?.(this.stats, context, null);
+        };
+        segment.attach(this.stats, effectiveConfig.loadPolicy?.maxLoadTimeMs, effectiveConfig.highWaterMark,
+          isMediaSegment && callbacks.onProgress ? (chunk) => {
+            if (!this.prefetchAborted) wrappedCallbacks.onProgress?.(this.stats, context, chunk, null);
+          } : undefined);
+      }
       void hitPromise.then((hit) => {
         if (this.prefetchAborted) return;
+        this.abortSegment = undefined;
         if (!hit) {
+          // 交给解码器的前缀不能重复投喂。发生断流时由 hls.js 重置本片再重试。
+          if (segment?.delivered) {
+            if (segment.timedOut) callbacks.onTimeout(this.stats, context, null);
+            else callbacks.onError({ code: 502, text: 'Incomplete segment' }, context, null, this.stats);
+            return;
+          }
+          this.stats.loading.start = 0;
+          this.stats.loading.first = 0;
+          this.stats.loading.end = 0;
+          this.stats.loaded = this.stats.total = 0;
           super.load(context, effectiveConfig, wrappedCallbacks);
           return;
         }
@@ -892,14 +956,17 @@ export function createPrefetchAwareHlsLoader(
         }
         const endMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
         const stats = this.stats;
-        stats.loading.start = startMs;
-        stats.loading.first = endMs;
+        // 保留实际传输时间，避免 ABR 把内存交接速度误认为可用网络带宽。
+        stats.loading.start = hit.transferMs !== undefined ? endMs - hit.transferMs : startMs;
+        stats.loading.first = hit.firstByteMs !== undefined ? stats.loading.start + hit.firstByteMs : endMs;
         stats.loading.end = endMs;
         stats.loaded = hit.bytes;
         stats.total = hit.bytes;
-        // progressive 模式的解复用器通过 onProgress 收数据（预热命中已是完整整片），onSuccess 只表示结束。
+        // 流式模式只补发尚未交接的尾部，已缓存的整片则一次交付。
         const stream = isMediaSegment && Boolean(callbacks.onProgress);
-        if (stream) callbacks.onProgress?.(stats, context, hit.data, null);
+        if (stream && typeof hit.data !== 'string' && hit.data.byteLength) {
+          callbacks.onProgress?.(stats, context, hit.data, null);
+        }
         if (this.prefetchAborted) return;
         callbacks.onSuccess(
           { url: hit.url, data: stream ? new ArrayBuffer(0) : hit.data, code: 200 },
@@ -1096,28 +1163,20 @@ export function preconnectStreamOrigin(rawUrl?: string | null): void {
 function extractPreferredHlsVariantUrl(manifestText: string, baseUrl: string): string | null {
   if (!manifestText.includes('#EXT-X-STREAM-INF')) return null;
   const lines = manifestText.split(/\r?\n/);
-  let best: string | null = null;
-  let bestArea = -1;
-  let area: number | undefined;
+  const variants: (HlsVideoLevel & { url: string })[] = [];
+  let pending: HlsVideoLevel | undefined;
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (line.startsWith('#EXT-X-STREAM-INF')) {
-      const match = line.match(/RESOLUTION=(\d+)x(\d+)/i);
-      area = match ? Number(match[1]) * Number(match[2]) : 0;
-    } else if (area !== undefined && line && !line.startsWith('#')) {
-      // 同 selectBestHlsLevel 取最大分辨率。分辨率相同或缺失时保留首个可用地址。
-      if (area > bestArea) {
-        try {
-          best = new URL(line, baseUrl).href;
-          bestArea = area;
-        } catch {
-          // 跳过错误的地址，继续检查后面的档位。
-        }
-      }
-      area = undefined;
+      pending = parseHlsVideoLevel(line);
+    } else if (pending && line && !line.startsWith('#')) {
+      try { variants.push({ ...pending, url: new URL(line, baseUrl).href }); }
+      catch { /* 跳过无效地址。 */ }
+      pending = undefined;
     }
   }
-  return best;
+  const best = selectBestHlsLevel(variants);
+  return (best === null ? variants.find(canStartHlsLevel) : variants[best])?.url ?? null;
 }
 
 function extractFirstHlsKeyUrl(manifestText: string, baseUrl: string): string | null {
@@ -1188,6 +1247,8 @@ export async function prefetchNextEpisodeManifest(
       // 弱网让前台播放器按带宽选档，避免先取一份不会播放的高码率子清单。
       if (!master?.text || signal?.aborted || onlyManifest || shouldLimitVideoPrefetch()) return;
       const variant = extractPreferredHlsVariantUrl(master.text, master.finalUrl);
+      // 无可用视频档时，不能把主清单里的子清单地址当作视频分片预取。
+      if (!variant && master.text.includes('#EXT-X-STREAM-INF')) return;
       if (variant) preconnectStreamOrigin(variant);
       const media = variant ? await fetchAndCacheHlsAsset(variant, 'text', rawUrl, signal) : master;
       if (!media?.text || media.rolling || signal?.aborted) return;
@@ -1397,22 +1458,27 @@ export function resolveRotatedCanvasDimensions(params: {
 
 export interface VideoLoadingPresentation {
   visible: boolean;
-  variant: 'initial' | 'buffering';
+  variant: 'initial' | 'local' | 'buffering';
   tone: 'emerald' | 'amber';
   title: string;
   subtitle: string | null;
 }
 
+export function isLocalVideoFile(uri?: string): boolean {
+  return !!uri && /^(?:file|content|asset|android\.resource):\//i.test(uri);
+}
+
 /** 播中网络波动显示轻态缓冲胶囊的防抖阈值（ms），过滤常规切片无缝切换，避免一闪一闪 */
 export const VIDEO_BUFFERING_DEBOUNCE_MS = 260;
 
-/**
- * 统一解析 Web / Native 播放器的加载与缓冲浮层呈现：
- * - 错误态：立即隐藏（让位给错误重试面板）；
- * - 初始起播 / 仅加载到 metadata 尚未吐出首帧（autoPlay）/ 画质校验中 / 本地代理加速切线：
- *   展示完整 A+B+C 融合起播态（星环声波冰玻球 + 状态胶囊 + 银幕柔光 + 底部翡翠/琥珀流光条）；
- * - 首帧播放后的网络卡顿缓冲：自动退化为轻态单行迷你星环胶囊，不压暗、不挡脸。
- */
+/** 跳播时原生端会立即停止出帧，缓冲文案则会延后显示。两者之间仍然是等待，不是暂停。 */
+export function isPlaybackPaused(
+  controls?: Pick<VideoPlayerDisplayControls, 'ready' | 'playing' | 'waitingForData' | 'buffering'> | null,
+): boolean {
+  return Boolean(controls?.ready && !controls.playing && !controls.waitingForData && !controls.buffering);
+}
+
+/** 本地文件只显示一行提示，播放中的缓冲仅显示底边流光。 */
 export function resolveVideoLoadingPresentation(params: {
   isError: boolean;
   isLoading: boolean;
@@ -1422,6 +1488,7 @@ export function resolveVideoLoadingPresentation(params: {
   checkingHd?: boolean;
   useProxy?: boolean;
   isLive?: boolean;
+  isLocal?: boolean;
 }): VideoLoadingPresentation {
   if (params.isError) {
     return { visible: false, variant: 'initial', tone: 'emerald', title: '', subtitle: null };
@@ -1436,6 +1503,9 @@ export function resolveVideoLoadingPresentation(params: {
     };
   }
   if (params.isLoading || (params.autoPlay && !params.hasFirstFrame)) {
+    if (params.isLocal && !params.isLive) {
+      return { visible: true, variant: 'local', tone: 'emerald', title: '正在打开本地视频', subtitle: null };
+    }
     if (params.useProxy) {
       return {
         visible: true,

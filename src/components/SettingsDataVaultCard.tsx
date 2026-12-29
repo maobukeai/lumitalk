@@ -37,6 +37,7 @@ export interface SettingsDataVaultCardProps {
   audioSizeHint: string;
   audioSwitchDisabled: boolean;
   onToggleIncludeRecordings: (next: boolean) => void;
+  comicOptions?: { include: boolean; onChange: (next: boolean) => void };
   privacyNotice: string;
   onExportBackup: () => void;
   onImportBackup: () => void;
@@ -157,6 +158,7 @@ export function SettingsDataVaultCard({
   audioSizeHint,
   audioSwitchDisabled,
   onToggleIncludeRecordings,
+  comicOptions,
   privacyNotice,
   onExportBackup,
   onImportBackup,
@@ -323,6 +325,27 @@ export function SettingsDataVaultCard({
               false: isDark ? '#2E3645' : '#D2DBD6',
               true: palette.primarySolid,
             }}
+            thumbColor="#FFFFFF"
+          />
+        </View>
+      ) : null}
+
+      {comicOptions ? (
+        <View style={[s.audioBox, { backgroundColor: slotBg }]}>
+          <View style={s.audioCopy}>
+            <Text style={[s.audioTitle, { color: palette.ink }]}>备份本机导入的漫画页图</Text>
+            <Text style={[s.audioSub, { color: palette.muted }]}>
+              {comicOptions.include
+                ? '页图会增大备份文件。「离线下载」中的漫画与视频不随备份迁移。'
+                : '只保留漫画目录和学习记录，换设备时请保留原始 CBZ。'}
+            </Text>
+          </View>
+          <SwitchControl
+            accessibilityLabel="备份包含本机导入的漫画页图"
+            value={comicOptions.include}
+            onValueChange={comicOptions.onChange}
+            disabled={audioSwitchDisabled}
+            trackColor={{ false: isDark ? '#2E3645' : '#D2DBD6', true: palette.primarySolid }}
             thumbColor="#FFFFFF"
           />
         </View>

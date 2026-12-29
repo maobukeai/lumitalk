@@ -1,5 +1,6 @@
 import { Image, Platform } from 'react-native';
 import { NATIVE_COMIC_BUDGET } from './comicBuffer';
+import { comicCrossOrigin } from './comicClarity';
 import { getComicImageHeaders, resolveComicImageUrlForWeb, type ComicPageRef } from './comicManifest';
 
 // 带请求头的原生尺寸查询无法取消。跨阅读器限制总量，旧任务退出后再给新页面扩展。
@@ -49,7 +50,10 @@ export async function prepareOpeningImage(
     link.rel = 'preload';
     link.as = 'image';
     link.fetchPriority = 'low';
-    link.href = resolveComicImageUrlForWeb(src);
+    const url = resolveComicImageUrlForWeb(src);
+    const cors = comicCrossOrigin(url);
+    if (cors) link.crossOrigin = cors;
+    link.href = url;
     const release = () => {
       link.remove();
       signal.removeEventListener('abort', release);

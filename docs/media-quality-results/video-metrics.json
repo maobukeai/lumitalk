@@ -1,0 +1,72 @@
+{
+  "chrome": "154.0.8037.92",
+  "ffmpeg": "ffmpeg version 9.0-full_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers",
+  "fps": 24,
+  "count": 48,
+  "crf": 24,
+  "codec": "libx264 yuv420p BT.709",
+  "scale": 2,
+  "previewFrame": 25,
+  "results": [
+    {
+      "orientation": "landscape",
+      "width": 1280,
+      "height": 720,
+      "device": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5060 (0x00002D05) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "alignedFrames": 48,
+      "samples": [
+        {
+          "mode": "default",
+          "psnr": 26.134,
+          "ssim": 0.92049,
+          "captionSSIM": 0.95913,
+          "temporalMAE": 5.0549
+        },
+        {
+          "mode": "cubic",
+          "psnr": 26.747,
+          "ssim": 0.9302,
+          "captionSSIM": 0.96561,
+          "temporalMAE": 4.9578
+        },
+        {
+          "mode": "anime4k",
+          "psnr": 27.982,
+          "ssim": 0.94119,
+          "captionSSIM": 0.97368,
+          "temporalMAE": 4.6474
+        }
+      ]
+    },
+    {
+      "orientation": "portrait",
+      "width": 720,
+      "height": 1280,
+      "device": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5060 (0x00002D05) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "alignedFrames": 48,
+      "samples": [
+        {
+          "mode": "default",
+          "psnr": 26.948,
+          "ssim": 0.90701,
+          "captionSSIM": 0.94927,
+          "temporalMAE": 3.9644
+        },
+        {
+          "mode": "cubic",
+          "psnr": 27.566,
+          "ssim": 0.91884,
+          "captionSSIM": 0.95861,
+          "temporalMAE": 3.7894
+        },
+        {
+          "mode": "anime4k",
+          "psnr": 29.129,
+          "ssim": 0.94298,
+          "captionSSIM": 0.96867,
+          "temporalMAE": 3.2833
+        }
+      ]
+    }
+  ]
+}

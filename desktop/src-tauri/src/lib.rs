@@ -17,8 +17,8 @@ static FOCUS_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // 显式安装 rustls ring 加密提供者，保证 reqwest 与 fqapi_core 共用且不 panic
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // 进程中的 reqwest 与 fqapi_core 共用同一 TLS 提供者。
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("qingyu-proxy", |_ctx, req, responder| {

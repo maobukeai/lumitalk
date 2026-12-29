@@ -4,7 +4,11 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { colors, radius, resolveTouchHitSlop, spacing, typography } from '../../theme/tokens';
 import { classifyVideoDimensions, HD_QUALITY_ERROR, selectBestHlsLevel, selectHdHlsLevels } from '../../infrastructure/video/videoResolution';
 import type { VideoFrameResolution, VideoPlayerProps } from './videoPlayerTypes';
+import { declaredBitrate, selectedQualityChoice, webQualityChoices, type VideoQualityInfo } from './videoQuality';
 import { VideoLoadingOverlay } from './VideoLoadingOverlay';
+import { HlsVodBuffer } from './hlsVodBuffer';
+import { canEnhanceVideo, useAnimeUpscale, useVideoEnhancement } from './useVideoEnhancement';
+import { loadMediaRenderer } from '../../platform/loadMediaRenderer';
 import { hasWebPlaybackHeadroom, isFastOpeningSegment } from './playbackStandby';
 import { isLocalDramaFile, takeLocalDramaVideo } from './localVideoStandby';
 import {
@@ -113,6 +117,7 @@ function LocalDramaSurface({ url, videoRef, title, style, poster }: {
     const host = container.current;
     if (!host) return;
     const video = takeLocalDramaVideo(url) ?? document.createElement('video');
+    if (!video.crossOrigin) video.crossOrigin = 'anonymous';
     video.tabIndex = 0;
     video.playsInline = true;
     video.preload = 'auto';
@@ -137,6 +142,8 @@ function LocalDramaSurface({ url, videoRef, title, style, poster }: {
 function WebPlaybackSession({
   mediaUrl,
   enforceHd = false,
+  qualityPreference = 'auto',
+  onQualityFallback,
   type,
   title,
   posterUrl,
@@ -193,6 +200,20 @@ function WebPlaybackSession({
   );
   const [pipActive, setPipActive] = useState(false);
   const [resolution, setResolution] = useState<VideoFrameResolution>();
+  const [qualityInfo, setQualityInfo] = useState<VideoQualityInfo>();
+  const [enhance] = useVideoEnhancement();
+  const [anime] = useAnimeUpscale();
+  const [enhancementStatus, setEnhancementStatus] = useState('');
+  const [preserveRange, setPreserveRange] = useState(false);
+  const preferenceRef = useRef(qualityPreference);
+  const fallbackRef = useRef(onQualityFallback);
+  fallbackRef.current = onQualityFallback;
+  const applyQualityRef = useRef<(() => void) | null>(null);
+  // Switching levels must not recreate the video element, HLS loader or playback session.
+  useEffect(() => {
+    preferenceRef.current = qualityPreference;
+    applyQualityRef.current?.();
+  }, [qualityPreference]);
   const [introToastText, setIntroToastText] = useState<string | null>(null);
   const [outroCountdownSec, setOutroCountdownSec] = useState<number | null>(null);
   const [outroCancelled, setOutroCancelled] = useState(false);
@@ -362,8 +383,30 @@ function WebPlaybackSession({
   }, []);
 
   const activeUrl = useProxy && canProxy ? buildLocalStreamProxyUrl(mediaUrl, isHls) : mediaUrl;
-  const useAnonymousCors = useProxy || usingHlsJs;
+  // The desktop file protocol grants anonymous access on both 200 and 206 responses.
+  const useAnonymousCors = useProxy || usingHlsJs || isLocalDramaFile(activeUrl);
   const ready = status === 'ready';
+  useEffect(() => {
+    const video = videoRef.current;
+    setEnhancementStatus('');
+    if (!enhance || !integratedControls || !video || !ready || !hasFirstFrame || !canEnhanceVideo() ||
+        pipActive || isLive || preserveRange || buffering || localRate > 1.25) return;
+    let cancelled = false;
+    let dispose: (() => void) | undefined;
+    const timer = setTimeout(() => {
+      void Promise.all([import('./videoDetailRenderer.web'), loadMediaRenderer()]).then(([{ enhancePlayback }, { detailRenderer }]) => {
+        if (!cancelled && videoRef.current === video) {
+          dispose = enhancePlayback(video, localAspectMode, anime, setEnhancementStatus, detailRenderer);
+        }
+      }).catch(() => { /* retain hardware playback */ });
+    }, DRAMA_PREVIEW_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      dispose?.();
+    };
+  }, [activeUrl, attempt, enhance, anime, integratedControls, ready, hasFirstFrame, pipActive, isLive,
+    preserveRange, buffering, localRate, localAspectMode]);
   const showAmbientPoster = !deferFeedback && !(shortDrama && ready && localAspectMode === 'cover') &&
     shouldShowAmbientPoster({ posterUrl, ready, resolution });
 
@@ -392,6 +435,7 @@ function WebPlaybackSession({
 
     let cancelled = false;
     let hlsInstance: HlsType | null = null;
+    let vodBuffer: HlsVodBuffer | undefined;
     let expandBuffer: ReturnType<typeof setTimeout> | undefined;
     let hasSpareBuffer = false;
     let openingSegmentReady = false;
@@ -461,9 +505,12 @@ function WebPlaybackSession({
     setPlaying(false);
     setErrorMessage(null);
     setResolution(undefined);
+    setQualityInfo(undefined);
+    setPreserveRange(false);
 
     const failPlayback = (message: string) => {
       failed = true;
+      vodBuffer?.clear();
       if (qualityTimeout !== null) clearTimeout(qualityTimeout);
       clearBufferingIndicator();
       video.pause();
@@ -745,8 +792,11 @@ function WebPlaybackSession({
     };
 
     const handleRateChange = () => {
-      if (cancelled || isLiveRef.current || video.readyState < video.HAVE_METADATA || video.playbackRate === rateRef.current) return;
+      if (cancelled || isLiveRef.current || video.readyState < video.HAVE_METADATA) return;
       const nextRate = normalizeRate(video.playbackRate);
+      vodBuffer?.setRate(nextRate);
+      checkBuffer();
+      if (video.playbackRate === rateRef.current) return;
       setLocalRate(nextRate);
       onPlaybackRateChangeRef.current?.(nextRate);
     };
@@ -820,8 +870,14 @@ function WebPlaybackSession({
           ...buildHlsTuningConfig(Boolean(isLive), { progressive: !disableProgressive }),
           ...(seekOnStart ? { autoStartLoad: false } : {}),
         });
+        if (!isLive && !shortDrama && !localBlob) {
+          vodBuffer = new HlsVodBuffer(hls.config);
+          vodBuffer.setRate(rateRef.current);
+          hls.on(Hls.Events.DESTROYING, () => vodBuffer?.clear());
+        }
         // 先让 hls.js 选出支持渐进加载的 FetchLoader。构造时传自定义 loader 会禁用 progressive。
         if (!isLive && !localBlob) hls.config.loader = createPrefetchAwareHlsLoader(hls.config.loader, {
+          vodBuffer,
           onMediaCacheHit: () => { if (!firstFrameSeen) openingSegmentReady = true; },
           onMediaLoadProgress: ({ elapsedMs, loadedBytes, totalBytes }) => {
             if (cancelled || failed || firstFrameSeen || useProxy || !canProxy || hasTriedSlowProxyRef.current) return;
@@ -845,7 +901,11 @@ function WebPlaybackSession({
           }, DRAMA_PREVIEW_MS);
         }
 
-        hls.on(Hls.Events.FRAG_LOADING, () => {
+        hls.on(Hls.Events.FRAG_LOADING, (_, { frag }) => {
+          if (vodBuffer && !cancelled && !failed) {
+            const level = hls.levels[frag.level];
+            vodBuffer.onLoading(frag, level?.details, hls.levels.length === 1 && !level?.bitrate);
+          }
           if (cancelled || failed || firstFrameSeen || useProxy || !canProxy || hasTriedSlowProxyRef.current) {
             return;
           }
@@ -869,7 +929,8 @@ function WebPlaybackSession({
           }
           checkBuffer();
         });
-        hls.on(Hls.Events.FRAG_LOADED, () => {
+        hls.on(Hls.Events.FRAG_LOADED, (_, { frag }) => {
+          vodBuffer?.onLoaded(frag);
           clearSlowDirectStallTimer();
         });
 
@@ -889,6 +950,39 @@ function WebPlaybackSession({
           disableProgressiveIfEncrypted(data?.details);
         });
 
+        let choices: VideoQualityInfo['choices'] = [];
+        const publishQuality = (level: number) => {
+          if (cancelled || failed || hlsInstance !== hls) return;
+          const current = hls.levels[level];
+          setPreserveRange(Boolean(current && ((current.videoRange && current.videoRange !== 'SDR') ||
+            current.frameRate > 40)));
+          // averageBitrate can fall back to hls.js's live estimate for a media-only playlist.
+          // Show only values declared by the master, never a measured sample as the nominal rate.
+          const bitrate = declaredBitrate(Number(current?.attrs?.['AVERAGE-BANDWIDTH']), Number(current?.attrs?.BANDWIDTH));
+          // A media-only playlist normally has no declared size or rate. Its
+          // decoded size already arrives via loadedmetadata. Avoid publishing
+          // another state change to the whole player as the first segment loads.
+          setQualityInfo(prev => {
+            if (!choices.length && !bitrate) return undefined;
+            return prev?.choices === choices && prev.bitrate === bitrate
+              ? prev : { mode: 'level', choices, bitrate };
+          });
+        };
+        const applyQuality = () => {
+          if (cancelled || failed || hlsInstance !== hls) return;
+          const next = selectedQualityChoice(choices, preferenceRef.current)?.level ?? -1;
+          if (next === hls.manualLevel) return;
+          vodBuffer?.clear();
+          // nextLevel preserves the fragment currently being shown. -1 restores adaptive playback.
+          hls.nextLevel = next;
+        };
+        hls.on(Hls.Events.LEVEL_SWITCHED, (_, { level }) => publishQuality(level));
+        hls.on(Hls.Events.LEVELS_UPDATED, () => {
+          if (applyQualityRef.current !== applyQuality || cancelled || failed) return;
+          choices = webQualityChoices(hls.levels);
+          publishQuality(hls.currentLevel);
+          applyQuality();
+        });
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (cancelled || qualityRejected) return;
           if (hls.levels.some((lvl) => isEncryptedHlsLevelDetails(lvl?.details))) {
@@ -901,13 +995,21 @@ function WebPlaybackSession({
               hd.remove.forEach((index) => hls.removeLevel(index));
               hls.startLevel = shouldLimitVideoPrefetch() ? 0 : hd.start;
             }
-          } else if (!shouldLimitVideoPrefetch()) {
-            // 不硬拦截低清/非标比例片源，但多码率流仍默认从最高清档位起播并保留平滑降级空间。
+          } else {
+            // 与预取使用相同的网络策略。自动模式保留平滑降级空间。
             const best = selectBestHlsLevel(hls.levels);
             if (best !== null) {
               hls.startLevel = best;
             }
           }
+          choices = webQualityChoices(hls.levels);
+          applyQualityRef.current = applyQuality;
+          const manual = selectedQualityChoice(choices, preferenceRef.current)?.level;
+          if (manual !== undefined) {
+            hls.startLevel = manual;
+            hls.loadLevel = manual;
+          }
+          publishQuality(hls.currentLevel);
           if (seekOnStart) {
             // 单码率片单在这里已知总时长。超长片头、过期进度都不能选到片尾以外的分片。
             const details = hls.levels[0]?.details;
@@ -919,6 +1021,12 @@ function WebPlaybackSession({
 
         hls.on(Hls.Events.ERROR, (_event, data) => {
           if (cancelled || qualityRejected) return;
+          // hls.js may abandon a manually selected rendition while recovering. Reflect the
+          // actual policy so the user can select that rendition again, or leave it on auto.
+          if (hlsInstance === hls && hls.autoLevelEnabled && selectedQualityChoice(choices, preferenceRef.current)) {
+            preferenceRef.current = 'auto';
+            fallbackRef.current?.('auto');
+          }
 
           // 二重防线：若流式 progressive 期间出现加密解密失败或解封装探测崩溃（即使尚未升级为 fatal），
           // 立即无感切回整片下载模式重建播放，不再白等 6 次分片失败后弹「视频解码异常」。
@@ -1019,6 +1127,8 @@ function WebPlaybackSession({
 
     return () => {
       cancelled = true;
+      applyQualityRef.current = null;
+      vodBuffer?.clear();
       refreshController?.abort();
       clearSlowDirectStallTimer();
       if (qualityTimeout !== null) clearTimeout(qualityTimeout);
@@ -1173,6 +1283,8 @@ function WebPlaybackSession({
       outroCountdownActive,
       mediaFormat: isHls ? 'hls' : 'progressive',
       resolution: ready ? resolution : undefined,
+      enhancementStatus,
+      quality: ready ? qualityInfo : undefined,
       enterFullscreen: ready && availableDisplayModes.fullscreen ? enterFullscreen : undefined,
       togglePictureInPicture: ready && availableDisplayModes.pip ? handleTogglePip : undefined,
       pictureInPictureActive: pipActive,
@@ -1180,7 +1292,7 @@ function WebPlaybackSession({
     });
   }, [
     mediaUrl, shortDrama, ready, status, hasFirstFrame, hasHeadroom, buffering, usingHlsJs, playing, muted, volume, togglePlayback, seekTo, toggleMute, setVolume, outroCountdownActive,
-    isHls, resolution, useProxy, availableDisplayModes, pipActive, enterFullscreen, handleTogglePip, onDisplayControlsChange,
+    isHls, resolution, qualityInfo, enhancementStatus, useProxy, availableDisplayModes, pipActive, enterFullscreen, handleTogglePip, onDisplayControlsChange,
   ]);
 
   useEffect(() => () => onDisplayControlsChange?.(null), [onDisplayControlsChange]);
@@ -1363,6 +1475,7 @@ function WebPlaybackSession({
             buffering,
             useProxy,
             isLive,
+            isLocal: localBlob,
           })}
         />}
 

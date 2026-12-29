@@ -6,6 +6,7 @@ import {
 const urls = [1, 2].map((i) => 'http://qingyu-media.localhost/file?path=' + i + '.mp4');
 class Preview extends EventTarget {
   muted = false;
+  crossOrigin = '';
   src = '';
   error = false;
   removeAttribute(key: string) { if (key === 'src') this.src = ''; }
@@ -40,6 +41,7 @@ describe('桌面短剧文件预读', () => {
     expect(videos).toHaveLength(0);
     prepareLocalDramaVideo(urls[0]!, controller.signal);
     expect(videos[0]!.muted).toBe(true);
+    expect(videos[0]!.crossOrigin).toBe('anonymous');
     expect(videos[0]!.play).not.toHaveBeenCalled();
     controller.abort();
     expect(videos[0]!.src).toBe('');

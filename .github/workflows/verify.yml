@@ -1,0 +1,55 @@
+name: Verify
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main, master, 'release/**']
+    tags: ['v*']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify app and desktop
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CI: 'true'
+      EXPO_NO_DOTENV: '1'
+      EXPO_NO_TELEMETRY: '1'
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - name: Check release inputs
+        run: node scripts/check-release-source.mjs --clean
+      - run: npm ci --include=dev
+      - run: npm run desktop:setup
+      - run: npm run check:release
+      # Generate with the locked Vite installation in the actual checkout.
+      # The clean runner can discard this file after comparison.
+      - run: npm run reader:build-webview
+      - name: Compare the rebuilt reader with the checked-in bundle
+        run: node scripts/check-release-source.mjs --reader
+      - run: npm run typecheck
+      - run: npm test
+      - run: node --test tools/openai-voice/server.test.mjs
+      - run: npm run build:web
+      - run: npm run check:release -- dist
+      - name: Install stable Rust for Windows
+        run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --no-self-update
+      - run: cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked --lib
+      - name: Check for unexpected build changes
+        run: node scripts/check-release-source.mjs --clean

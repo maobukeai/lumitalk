@@ -1,4 +1,6 @@
 import { useReadingFollow } from '../../src/components/useReadingFollow';
+import { chapterStart } from '../../src/domain/readingAnchor';
+import { useReaderAnchor } from '../../src/components/reader/useReaderAnchor';
 import { useSoftKeyboardVisible } from '../../src/components/useSoftKeyboardVisible';
 import { pickReadingExercise } from '../../src/content/spokenExercises';
 import { normalizeHeadingForCompare, sectionReadingContent } from '../../src/domain/readingText';
@@ -45,6 +47,7 @@ import Svg, {
   Stop as SvgStop,
 } from 'react-native-svg';
 import { RecitationSheet } from '../../src/components/RecitationSheet';
+import { narrationLabel, narrationRecovery, type OnlineNarrationSession } from '../../src/components/reader/narrationSession';
 import { GeminiSetupSheet } from '../../src/components/GeminiSetupSheet';
 import { OpenAISetupSheet } from '../../src/components/OpenAISetupSheet';
 import { getAppRuntime } from '../../src/bootstrap';
@@ -912,12 +915,7 @@ export default function BookDetailScreen(): React.JSX.Element {
     const hasExplicitChapterParamChange =
       chapterParamKey.length > 0 &&
       chapterParamKey !== lastHandledChapterIndexParamRef.current;
-    const chapterIndexCardId =
-      parsedChapterIndex !== null
-        ? (book.chapters[parsedChapterIndex]?.cards[0]?.id ??
-            flatSections[parsedChapterIndex]?.card.id ??
-            '')
-        : '';
+    const chapterIndexCardId = chapterStart(book.chapters, parsedChapterIndex);
 
     const persisted = useAppStore.getState().readingProgressByBook[book.id];
     const persistedCardId = persisted?.cardId?.trim() || '';
@@ -1202,8 +1200,7 @@ export default function BookDetailScreen(): React.JSX.Element {
   const readerFocusedRef = useRef(false);
   const onlineCardRef = useRef<string | null>(null);
   const onlineNarrationGuardRef = useRef<(() => boolean) | null>(null);
-  const onlineEngineRef = useRef<BookNarrationEngine | typeof OPENAI_REALTIME_TRANSPORT | null>(null);
-  const onlineScopeRef = useRef<BookNarrationScope>('paragraph');
+  const narrationSessionRef = useRef<OnlineNarrationSession | null>(null);
   const chapterBatchesRef = useRef<ChapterNarrationBatch[] | null>(null);
   const activeChapterBatchIndexRef = useRef<number>(0);
   const lastReportedChapterParaRef = useRef<number>(-1);
@@ -1261,17 +1258,19 @@ export default function BookDetailScreen(): React.JSX.Element {
     cardId: string;
     index: number;
   } | null>(null);
+  const saveAnchor = useReaderAnchor(book?.id);
   const handleVisibleParagraphChange = useCallback(
-    (cardId: string, paragraphIndex: number) => {
+    (cardId: string, paragraphIndex: number, offset = 0) => {
       if (!Number.isFinite(paragraphIndex) || paragraphIndex < 0) return;
       const safeIdx = Math.floor(paragraphIndex);
+      saveAnchor(cardId, safeIdx, offset);
       const prev = visiblePageParagraphRef.current;
       if (prev && prev.cardId === cardId && prev.index === safeIdx) return;
       const next = { cardId, index: safeIdx };
       visiblePageParagraphRef.current = next;
       setVisiblePageParagraph(next);
     },
-    []
+    [saveAnchor]
   );
   const alignedInitialAudiobookRate = useMemo<BookReaderTtsRate>(
     () => resolveNearestBookReaderTtsRate(preferredTtsRate),
@@ -1663,8 +1662,7 @@ export default function BookDetailScreen(): React.JSX.Element {
     ttsControllerRef.current = null;
     onlineCardRef.current = null;
     onlineNarrationGuardRef.current = null;
-    onlineEngineRef.current = null;
-    onlineScopeRef.current = 'paragraph';
+    narrationSessionRef.current = null;
     chapterBatchesRef.current = null;
     setBuffering(false);
     setAudiobookCompleted(false);
@@ -1741,6 +1739,7 @@ export default function BookDetailScreen(): React.JSX.Element {
                 listeningParagraph: mappedPara,
               });
             }
+            audiobookParagraphIndexRef.current = mappedPara;
             setAudiobookParagraphIndex(mappedPara);
             return;
           }
@@ -1782,33 +1781,31 @@ export default function BookDetailScreen(): React.JSX.Element {
           }
         },
         onError: (msg) => {
-          const failedOpenAI = onlineEngineRef.current === OPENAI_REALTIME_TRANSPORT;
-          const failedOnlineGoogle = Boolean(onlineCardRef.current) && !failedOpenAI;
+          const session = narrationSessionRef.current;
           const failedParagraph = chapterBatchesRef.current
             ? audiobookParagraphIndexRef.current
             : ctrl.getSnapshot().currentIndex;
           handleCloseAudiobook();
-          if (failedOpenAI && ctx) {
-            Alert.alert('OpenAI 朗读已暂停', `${msg}\n\n可从第 ${failedParagraph + 1} 段继续。`, [
-              { text: '取消', style: 'cancel' },
-              {
-                text: '使用设备语音',
-                onPress: () => {
-                  const current = latestPositionContextRef.current;
-                  if (!readerFocusedRef.current || !current || ttsControllerRef.current ||
-                      current.bookId !== ctx.bookId || current.cardId !== ctx.cardId) return;
-                  startDeviceNarrationRef.current(failedParagraph);
+          if (session && ctx && latestPositionContextRef.current?.cardId === ctx.cardId) {
+            const recovery = narrationRecovery(session, msg, failedParagraph);
+            if (recovery.openAI && Platform.OS !== 'web') {
+              Alert.alert(recovery.title, recovery.detail, [
+                { text: '取消', style: 'cancel' },
+                {
+                  text: '使用设备语音',
+                  onPress: () => {
+                    const current = latestPositionContextRef.current;
+                    if (!readerFocusedRef.current || !current || ttsControllerRef.current ||
+                        current.bookId !== ctx.bookId || current.cardId !== ctx.cardId) return;
+                    startDeviceNarrationRef.current(recovery.index);
+                  },
                 },
-              },
-            ]);
-            return;
-          }
-          // 在线 Google 朗读出错（如 429 额度不足或连线中断）时，自动带着当前段号重新打开面板，方便用户一键切换引擎或设备朗读
-          if (failedOnlineGoogle && ctx && latestPositionContextRef.current?.cardId === ctx.cardId) {
-            const safeMsg =
-              msg || '在线朗读暂时不可用，可切换「实时极速」或「使用设备语音朗读」。';
-            setReadOptionsMessage(safeMsg);
-            setReadOptionsResumeIndex(failedParagraph);
+              ]);
+              return;
+            }
+            // React Native Web 的 Alert.alert 不显示弹窗，直接打开带断点和设备语音的面板。
+            setReadOptionsMessage(`${recovery.title}\n${recovery.detail}`);
+            setReadOptionsResumeIndex(recovery.index);
             setReadOptions(true);
             return;
           }
@@ -2111,7 +2108,8 @@ export default function BookDetailScreen(): React.JSX.Element {
         }),
       ]).start();
     }
-    const nowBookmarked = await toggleBookCardBookmark(book.id, activeCard.id);
+    const nowBookmarked = await toggleBookCardBookmark(book.id, activeCard.id).catch(() => null);
+    if (nowBookmarked === null) return;
     showToast(nowBookmarked ? '已添加本节书签' : '已取消本节书签', 'info');
   };
 
@@ -2206,8 +2204,9 @@ export default function BookDetailScreen(): React.JSX.Element {
     const beforeSend = async () => isStillAuthorized() && await beforeSendOnline() && isStillAuthorized();
     onlineNarrationGuardRef.current = isOnline ? isStillAuthorized : null;
     onlineCardRef.current = isOnline ? activeCard.id : null;
-    onlineEngineRef.current = isOnline ? chosenEngine : null;
-    onlineScopeRef.current = chosenScope;
+    narrationSessionRef.current = endpoint
+      ? { providerId: endpoint.providerId, engine: chosenEngine, scope: chosenScope }
+      : null;
     chapterBatchesRef.current = batches && batches.length > 0 ? batches : null;
     activeChapterBatchIndexRef.current = 0;
     lastReportedChapterParaRef.current = -1;
@@ -2235,6 +2234,7 @@ export default function BookDetailScreen(): React.JSX.Element {
       );
       if (nextPara === lastReportedChapterParaRef.current) return;
       lastReportedChapterParaRef.current = nextPara;
+      audiobookParagraphIndexRef.current = nextPara;
       setAudiobookParagraphIndex(nextPara);
       const ctx = latestPositionContextRef.current;
       if (ctx && ctx.cardId === activeCard.id) {
@@ -2325,11 +2325,8 @@ export default function BookDetailScreen(): React.JSX.Element {
     const upcoming = nextSectionRef.current;
     if (!upcoming || !book) return;
     const wasOnline = Boolean(onlineCardRef.current);
-    const prevEngine =
-      onlineEngineRef.current && onlineEngineRef.current !== OPENAI_REALTIME_TRANSPORT
-        ? onlineEngineRef.current
-        : undefined;
-    const prevScope = onlineScopeRef.current;
+    const prevEngine = narrationSessionRef.current?.engine;
+    const prevScope = narrationSessionRef.current?.scope;
     const nextIsLocalOnly =
       book.privacyScope === 'all_local' || upcoming.card.localOnly === true;
 
@@ -2482,7 +2479,7 @@ export default function BookDetailScreen(): React.JSX.Element {
       const nextBatches = buildChapterNarrationBatches(
         readableParagraphs,
         nextIdx,
-        onlineEngineRef.current === 'tts_stream' ? CHAPTER_NARRATION_MAX_CHARS : 1200
+        narrationSessionRef.current?.engine === 'tts_stream' ? CHAPTER_NARRATION_MAX_CHARS : 1200
       );
       chapterBatchesRef.current = nextBatches.length > 0 ? nextBatches : null;
       activeChapterBatchIndexRef.current = 0;
@@ -3584,14 +3581,10 @@ export default function BookDetailScreen(): React.JSX.Element {
   const webTopSafePad = useFramedWebMobile ? 38 : 0;
 
   const chapterLine = formatChapterHeading(activeChapter);
-  const playingOpenAI = onlineEngineRef.current === OPENAI_REALTIME_TRANSPORT;
-  const playingLive = onlineEngineRef.current === 'live_realtime';
-  const playingChapter = onlineScopeRef.current === 'chapter';
-  const audiobookSource = playingOpenAI ? 'OpenAI 朗读' : onlineCardRef.current
-    ? `AI ${playingChapter ? '整章' : ''}${playingLive ? '实时' : '流式'}`
-    : '本机';
+  const playingChapter = narrationSessionRef.current?.scope === 'chapter';
+  const audiobookSource = narrationLabel(narrationSessionRef.current, buffering);
   const audiobookTitle = buffering
-    ? (playingOpenAI ? '正在生成 OpenAI 语音…' : playingLive ? '正在连线实时语音…' : '正在连接流式朗读…')
+    ? audiobookSource
     : `${audiobookSource} · ${activeCard.title}`;
   const titleMatchesChapter = normalizeHeadingForCompare(activeCard.title.split(/\s*·\s*第\s*\d+\s*\//)[0] ?? '')
     === normalizeHeadingForCompare(activeChapter.chapterTitle);
@@ -3901,6 +3894,7 @@ export default function BookDetailScreen(): React.JSX.Element {
             onBack={handleBack}
             onNavigateSection={handleNavigateToSection}
             onSyncSectionFromEngine={handleSyncSectionFromEngine}
+            initialReadingAnchor={savedBookProgress?.cardId === activeCard.id ? savedBookProgress.readingAnchor : undefined}
             onVisibleParagraphChange={handleVisibleParagraphChange}
             onSpeakingVisibilityChange={(inView) => setWebSpeakingOffPage(!inView)}
             onSetFontSize={(sz) => void setReaderFontSize(sz)}

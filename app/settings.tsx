@@ -15,6 +15,7 @@ import { fetchVideoSourceCatalog } from '../src/infrastructure/video/m3uPlaylist
 import { hasCallContent, countVoiceSessionAudios } from '../src/domain/practiceHistory';
 import { DataPrivacy } from '../src/components/DataPrivacy';
 import { SettingsDataVaultCard } from '../src/components/SettingsDataVaultCard';
+import { parseComicChapterManifest } from '../src/components/reader/comicManifest';
 import { SettingsTextServiceCard } from '../src/components/SettingsTextServiceCard';
 import { backupFileName, backupSizeInBytes, saveMobileBackup } from '../src/platform/backupFile';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -528,6 +529,8 @@ interface ParsedBackupPreview {
   userInterestLabels: string[];
   bookCoversCount: number;
   legacyWarning?: string;
+  comicWarning?: string;
+  comicPageCount: number;
 }
 
 function buildBackupPreviewFromSnapshot(
@@ -574,6 +577,8 @@ function buildBackupPreviewFromSnapshot(
     userInterestLabels,
     bookCoversCount,
     legacyWarning: summary.legacyWarning,
+    comicWarning: summary.comicWarning,
+    comicPageCount: snapshot.comicAssets?.length ?? 0,
   };
 }
 
@@ -817,6 +822,12 @@ export default function SettingsScreen(): React.JSX.Element {
   );
   const [recordingChoice, setIncludeRecordings] = useState<boolean | null>(null);
   const includeRecordings = recordingChoice ?? !currentBackupAudioCounts.preferLight;
+  const shelf = useAppStore(s => s.bookShelf);
+  const hasLocalComics = useMemo(() => shelf.some(book => book.chapters.some(chapter =>
+    chapter.cards.some(card => !!parseComicChapterManifest(card.rawSourceText)?.assetBookId)
+  )), [shelf]);
+  const [includeComicAssets, setIncludeComicAssets] = useState(true);
+  const omitComicAssets = hasLocalComics && !includeComicAssets;
   const audioSizeHint = currentBackupAudioCounts.encodedBytes > 0
     ? `录音${currentBackupAudioCounts.unknown ? '至少' : '约'} ${formatBackupByteSize(currentBackupAudioCounts.encodedBytes)}。`
     : '';
@@ -2131,7 +2142,7 @@ export default function SettingsScreen(): React.JSX.Element {
     setExportOpen(true);
     setExporting(true);
     try {
-      const res = await exportBackup({ omitAudio: !includeRecordings });
+      const res = await exportBackup({ omitAudio: !includeRecordings, omitComicAssets });
       setExportResult(res);
     } catch (err) {
       showToast(
@@ -2187,7 +2198,8 @@ export default function SettingsScreen(): React.JSX.Element {
         if (!name) return;
         setExportOpen(false);
         setExportResult(null);
-        showToast(includeRecordings ? '完整备份已保存' : '轻量备份已保存，不含录音', 'success');
+        showToast(omitComicAssets ? '备份已保存，不含本机漫画页图' :
+          includeRecordings ? '完整备份已保存' : '轻量备份已保存，不含录音', 'success');
       }
     } catch {
       showToast(Platform.OS === 'web' ? '下载失败，请检查浏览器权限或使用一键复制' :
@@ -5276,6 +5288,7 @@ export default function SettingsScreen(): React.JSX.Element {
         audioSizeHint={audioSizeHint}
         audioSwitchDisabled={exporting || writingBackup || exportOpen}
         onToggleIncludeRecordings={setIncludeRecordings}
+        comicOptions={hasLocalComics ? { include: includeComicAssets, onChange: setIncludeComicAssets } : undefined}
         privacyNotice={
           includeRecordings ? BACKUP_AUDIO_PRIVACY_REMINDER : LIGHT_BACKUP_NOTICE
         }
@@ -5765,6 +5778,9 @@ export default function SettingsScreen(): React.JSX.Element {
         <View style={styles.noticeBox}>
           <Text style={styles.noticeText}>
             {includeRecordings ? BACKUP_AUDIO_PRIVACY_REMINDER : LIGHT_BACKUP_NOTICE}
+            {omitComicAssets ? ' 未附带本机漫画页图，请另行保留原始 CBZ。'
+              : exportResult?.snapshot.comicAssets?.length
+                ? ` 含本机导入的漫画页图 ${exportResult.snapshot.comicAssets.length} 张。` : ''}
           </Text>
         </View>
 
@@ -5999,8 +6015,15 @@ export default function SettingsScreen(): React.JSX.Element {
               <Text style={styles.previewBannerText}>
                 11 项成长记录校验通过（Schema v{importPreview.schemaVersion}）· 共{' '}
                 {importPreview.totalRows} 条记录
+                {importPreview.comicPageCount > 0 ? `，附带漫画页图 ${importPreview.comicPageCount} 张` : ''}
               </Text>
             </View>
+
+            {importPreview.comicWarning ? (
+              <View style={styles.amberNoticeBox}>
+                <Text accessibilityRole="alert" style={styles.noticeText}>{importPreview.comicWarning}</Text>
+              </View>
+            ) : null}
 
             <View style={styles.tableCountGrid}>
               {importPreview.counts.map((c) => (

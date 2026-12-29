@@ -1,0 +1,492 @@
+{
+  "chrome": "154.0.8037.92",
+  "device": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5060 (0x00002D05) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+  "samples": [
+    {
+      "scale": 1.5,
+      "format": "png",
+      "mode": "default",
+      "psnr": 20.132,
+      "ssim": 0.86948,
+      "text": {
+        "psnr": 17.349,
+        "ssim": 0.86568
+      },
+      "smallText": {
+        "psnr": 15.071,
+        "ssim": 0.77464
+      },
+      "lines": {
+        "psnr": 19.895,
+        "ssim": 0.85916
+      },
+      "gradient": {
+        "psnr": 33.507,
+        "ssim": 0.88359
+      },
+      "smooth": {
+        "psnr": 52.309,
+        "ssim": 0.9956
+      }
+    },
+    {
+      "scale": 1.5,
+      "format": "png",
+      "mode": "cubic",
+      "psnr": 21.041,
+      "ssim": 0.894,
+      "text": {
+        "psnr": 18.168,
+        "ssim": 0.89418
+      },
+      "smallText": {
+        "psnr": 15.329,
+        "ssim": 0.79957
+      },
+      "lines": {
+        "psnr": 20.948,
+        "ssim": 0.88687
+      },
+      "gradient": {
+        "psnr": 34.899,
+        "ssim": 0.90095
+      },
+      "smooth": {
+        "psnr": 54.613,
+        "ssim": 0.99626
+      }
+    },
+    {
+      "scale": 1.5,
+      "format": "png",
+      "mode": "anime4k",
+      "psnr": 22.905,
+      "ssim": 0.93292,
+      "text": {
+        "psnr": 19.497,
+        "ssim": 0.92759
+      },
+      "smallText": {
+        "psnr": 15.876,
+        "ssim": 0.83776
+      },
+      "lines": {
+        "psnr": 24.05,
+        "ssim": 0.94056
+      },
+      "gradient": {
+        "psnr": 36.95,
+        "ssim": 0.93061
+      },
+      "smooth": {
+        "psnr": 54.445,
+        "ssim": 0.9961
+      }
+    },
+    {
+      "scale": 1.5,
+      "format": "jpeg",
+      "mode": "default",
+      "psnr": 19.962,
+      "ssim": 0.86131,
+      "text": {
+        "psnr": 17.209,
+        "ssim": 0.85267
+      },
+      "smallText": {
+        "psnr": 14.994,
+        "ssim": 0.74923
+      },
+      "lines": {
+        "psnr": 19.665,
+        "ssim": 0.84786
+      },
+      "gradient": {
+        "psnr": 33.494,
+        "ssim": 0.88341
+      },
+      "smooth": {
+        "psnr": 53.035,
+        "ssim": 0.99564
+      }
+    },
+    {
+      "scale": 1.5,
+      "format": "jpeg",
+      "mode": "cubic",
+      "psnr": 20.873,
+      "ssim": 0.8843,
+      "text": {
+        "psnr": 18.049,
+        "ssim": 0.88024
+      },
+      "smallText": {
+        "psnr": 15.241,
+        "ssim": 0.77074
+      },
+      "lines": {
+        "psnr": 20.685,
+        "ssim": 0.87276
+      },
+      "gradient": {
+        "psnr": 34.852,
+        "ssim": 0.89989
+      },
+      "smooth": {
+        "psnr": 53.144,
+        "ssim": 0.99576
+      }
+    },
+    {
+      "scale": 1.5,
+      "format": "jpeg",
+      "mode": "anime4k",
+      "psnr": 22.508,
+      "ssim": 0.91772,
+      "text": {
+        "psnr": 19.175,
+        "ssim": 0.90718
+      },
+      "smallText": {
+        "psnr": 15.707,
+        "ssim": 0.79735
+      },
+      "lines": {
+        "psnr": 23.434,
+        "ssim": 0.92054
+      },
+      "gradient": {
+        "psnr": 36.741,
+        "ssim": 0.92544
+      },
+      "smooth": {
+        "psnr": 53.192,
+        "ssim": 0.99583
+      }
+    },
+    {
+      "scale": 2,
+      "format": "png",
+      "mode": "default",
+      "psnr": 18.224,
+      "ssim": 0.81238,
+      "text": {
+        "psnr": 15.424,
+        "ssim": 0.77492
+      },
+      "smallText": {
+        "psnr": 13.774,
+        "ssim": 0.62377
+      },
+      "lines": {
+        "psnr": 17.953,
+        "ssim": 0.78338
+      },
+      "gradient": {
+        "psnr": 33.479,
+        "ssim": 0.87885
+      },
+      "smooth": {
+        "psnr": 50.385,
+        "ssim": 0.9958
+      }
+    },
+    {
+      "scale": 2,
+      "format": "png",
+      "mode": "cubic",
+      "psnr": 18.984,
+      "ssim": 0.84128,
+      "text": {
+        "psnr": 16.107,
+        "ssim": 0.81339
+      },
+      "smallText": {
+        "psnr": 13.992,
+        "ssim": 0.66117
+      },
+      "lines": {
+        "psnr": 18.84,
+        "ssim": 0.81755
+      },
+      "gradient": {
+        "psnr": 34.767,
+        "ssim": 0.8929
+      },
+      "smooth": {
+        "psnr": 52.423,
+        "ssim": 0.99629
+      }
+    },
+    {
+      "scale": 2,
+      "format": "png",
+      "mode": "anime4k",
+      "psnr": 21.218,
+      "ssim": 0.90434,
+      "text": {
+        "psnr": 17.468,
+        "ssim": 0.87728
+      },
+      "smallText": {
+        "psnr": 14.223,
+        "ssim": 0.72856
+      },
+      "lines": {
+        "psnr": 23.489,
+        "ssim": 0.93574
+      },
+      "gradient": {
+        "psnr": 35.716,
+        "ssim": 0.89999
+      },
+      "smooth": {
+        "psnr": 52.408,
+        "ssim": 0.9962
+      }
+    },
+    {
+      "scale": 2,
+      "format": "jpeg",
+      "mode": "default",
+      "psnr": 18.089,
+      "ssim": 0.80397,
+      "text": {
+        "psnr": 15.308,
+        "ssim": 0.76117
+      },
+      "smallText": {
+        "psnr": 13.71,
+        "ssim": 0.60263
+      },
+      "lines": {
+        "psnr": 17.78,
+        "ssim": 0.77206
+      },
+      "gradient": {
+        "psnr": 33.482,
+        "ssim": 0.87868
+      },
+      "smooth": {
+        "psnr": 50.004,
+        "ssim": 0.99541
+      }
+    },
+    {
+      "scale": 2,
+      "format": "jpeg",
+      "mode": "cubic",
+      "psnr": 18.86,
+      "ssim": 0.83077,
+      "text": {
+        "psnr": 16.011,
+        "ssim": 0.79686
+      },
+      "smallText": {
+        "psnr": 13.922,
+        "ssim": 0.63205
+      },
+      "lines": {
+        "psnr": 18.66,
+        "ssim": 0.80292
+      },
+      "gradient": {
+        "psnr": 34.745,
+        "ssim": 0.89253
+      },
+      "smooth": {
+        "psnr": 50.78,
+        "ssim": 0.99567
+      }
+    },
+    {
+      "scale": 2,
+      "format": "jpeg",
+      "mode": "anime4k",
+      "psnr": 20.85,
+      "ssim": 0.88527,
+      "text": {
+        "psnr": 17.198,
+        "ssim": 0.84822
+      },
+      "smallText": {
+        "psnr": 14.108,
+        "ssim": 0.6777
+      },
+      "lines": {
+        "psnr": 22.728,
+        "ssim": 0.90777
+      },
+      "gradient": {
+        "psnr": 35.708,
+        "ssim": 0.89982
+      },
+      "smooth": {
+        "psnr": 50.794,
+        "ssim": 0.99565
+      }
+    },
+    {
+      "scale": 3,
+      "format": "png",
+      "mode": "default",
+      "psnr": 15.485,
+      "ssim": 0.68592,
+      "text": {
+        "psnr": 12.834,
+        "ssim": 0.58607
+      },
+      "smallText": {
+        "psnr": 12.757,
+        "ssim": 0.49872
+      },
+      "lines": {
+        "psnr": 15.037,
+        "ssim": 0.62325
+      },
+      "gradient": {
+        "psnr": 28.486,
+        "ssim": 0.84845
+      },
+      "smooth": {
+        "psnr": 50.538,
+        "ssim": 0.99554
+      }
+    },
+    {
+      "scale": 3,
+      "format": "png",
+      "mode": "cubic",
+      "psnr": 15.763,
+      "ssim": 0.70685,
+      "text": {
+        "psnr": 13.083,
+        "ssim": 0.62009
+      },
+      "smallText": {
+        "psnr": 12.829,
+        "ssim": 0.52453
+      },
+      "lines": {
+        "psnr": 15.343,
+        "ssim": 0.64683
+      },
+      "gradient": {
+        "psnr": 29.228,
+        "ssim": 0.85363
+      },
+      "smooth": {
+        "psnr": 51.951,
+        "ssim": 0.99578
+      }
+    },
+    {
+      "scale": 3,
+      "format": "png",
+      "mode": "anime4k",
+      "psnr": 16.93,
+      "ssim": 0.77559,
+      "text": {
+        "psnr": 13.761,
+        "ssim": 0.68923
+      },
+      "smallText": {
+        "psnr": 12.844,
+        "ssim": 0.54935
+      },
+      "lines": {
+        "psnr": 17.49,
+        "ssim": 0.77674
+      },
+      "gradient": {
+        "psnr": 30.22,
+        "ssim": 0.8608
+      },
+      "smooth": {
+        "psnr": 52.008,
+        "ssim": 0.99569
+      }
+    },
+    {
+      "scale": 3,
+      "format": "jpeg",
+      "mode": "default",
+      "psnr": 15.41,
+      "ssim": 0.67344,
+      "text": {
+        "psnr": 12.771,
+        "ssim": 0.57091
+      },
+      "smallText": {
+        "psnr": 12.712,
+        "ssim": 0.48596
+      },
+      "lines": {
+        "psnr": 14.94,
+        "ssim": 0.60667
+      },
+      "gradient": {
+        "psnr": 28.452,
+        "ssim": 0.84273
+      },
+      "smooth": {
+        "psnr": 47.523,
+        "ssim": 0.98918
+      }
+    },
+    {
+      "scale": 3,
+      "format": "jpeg",
+      "mode": "cubic",
+      "psnr": 15.685,
+      "ssim": 0.69201,
+      "text": {
+        "psnr": 13.015,
+        "ssim": 0.60068
+      },
+      "smallText": {
+        "psnr": 12.773,
+        "ssim": 0.50429
+      },
+      "lines": {
+        "psnr": 15.249,
+        "ssim": 0.62796
+      },
+      "gradient": {
+        "psnr": 29.171,
+        "ssim": 0.8474
+      },
+      "smooth": {
+        "psnr": 47.91,
+        "ssim": 0.98889
+      }
+    },
+    {
+      "scale": 3,
+      "format": "jpeg",
+      "mode": "anime4k",
+      "psnr": 16.751,
+      "ssim": 0.75226,
+      "text": {
+        "psnr": 13.609,
+        "ssim": 0.65889
+      },
+      "smallText": {
+        "psnr": 12.758,
+        "ssim": 0.52235
+      },
+      "lines": {
+        "psnr": 17.251,
+        "ssim": 0.74674
+      },
+      "gradient": {
+        "psnr": 30.026,
+        "ssim": 0.85114
+      },
+      "smooth": {
+        "psnr": 46.609,
+        "ssim": 0.98573
+      }
+    }
+  ]
+}

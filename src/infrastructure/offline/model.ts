@@ -40,6 +40,9 @@ export interface SavedFile {
   mime: string;
   width?: number;
   height?: number;
+  comicVariant?: 'original' | 'saver' | 'fallback';
+  /** 文件头实测值，与来源提供的版面尺寸分开记录。 */
+  comicPixels?: { width: number; height: number };
   contentTransform?: import('../../components/reader/comicManifest').ComicPageRef['contentTransform'];
 }
 
@@ -49,9 +52,20 @@ export interface SavedMedia extends MediaPart {
   bytes: number;
   savedAt: number;
   format: 'comic' | 'progressive' | 'hls';
+  /** 本地保存的 HLS 档位，以清单声明为准。旧下载、单流缺少信息时不显示。 */
+  videoQuality?: { width: number; height: number; codec?: string; bitrate?: number };
   files: SavedFile[];
   /** 从属播放列表在前。仅含本地文件名，原始清单、请求头和签名链接不落盘。 */
   playlists?: { name: string; text: string }[];
+}
+
+export type DownloadQuality = 'best' | '1080' | '720' | 'compatible';
+
+export function savedVideoQuality(saved?: SavedMedia) {
+  const level = saved?.videoQuality;
+  if (!level || !Number.isSafeInteger(level.width) || !Number.isSafeInteger(level.height) ||
+      level.width <= 0 || level.height <= 0) return '';
+  return level.width + '×' + level.height + (level.codec ? ' · ' + level.codec : '');
 }
 
 export function compareSavedParts(a: SavedMedia, b: SavedMedia) {

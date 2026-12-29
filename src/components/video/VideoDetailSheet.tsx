@@ -3,6 +3,7 @@ import {
   Animated,
   BackHandler,
   Image,
+  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -26,6 +27,7 @@ import {
   FrostedGlassBackdrop,
 } from '../FrostedGlassBackdrop';
 import { RootOverlayPortal } from '../RootOverlayPortal';
+import { useModalViewport, useSoftKeyboardVisible } from '../useSoftKeyboardVisible';
 import { useAppStore } from '../../state/useAppStore';
 import { useReduceMotion, useResponsiveLayout } from '../ScreenShell';
 import { useAppTheme } from '../useAppTheme';
@@ -40,10 +42,11 @@ import {
 import { resolveTouchHitSlop } from '../../theme/tokens';
 import { isMediaFavorite, toggleMediaFavorite } from '../../infrastructure/video/dramaFavorites';
 import { VideoPlayer, type VideoPlayerDisplayControls } from './VideoPlayer';
+import { VideoQualityPanel } from './VideoQualityPanel';
 import { EpisodeDownloads } from '../downloads/DownloadPicker';
 import { useLocalMedia } from '../downloads/useDownloads';
 import { mediaDownloads } from '../../infrastructure/offline/queue';
-import { partKey, type SavedMedia } from '../../infrastructure/offline/model';
+import { partKey, savedVideoQuality, type SavedMedia } from '../../infrastructure/offline/model';
 import { VideoLoadingOverlay } from './VideoLoadingOverlay';
 import {
   isHuangguoPlaybackPlaceholder,
@@ -231,7 +234,11 @@ function ViewingSession({
   const { width, height } = useResponsiveLayout();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const isFramed = width < windowWidth;
-  const { isDesktopWide, isPhoneLandscape } = resolveVideoLayoutMode(width, height);
+  // RN Web 用 visualViewport 测量窗口。键盘可以把竖屏压成宽大于高，方向仍按布局视口判断。
+  const layoutHeight = Platform.OS === 'web' && !isFramed && typeof window !== 'undefined'
+    ? Math.max(height, window.innerHeight)
+    : height;
+  const { isDesktopWide, isPhoneLandscape } = resolveVideoLayoutMode(width, layoutHeight);
   const isWide = isDesktopWide;
   const { theme: globalUiTheme, setTheme: setGlobalUiTheme } = useAppTheme();
 
@@ -295,6 +302,8 @@ function ViewingSession({
   const [selectedLineId, setSelectedLineId] = useState(initial.lineId);
   const [selectedEpisodeId, setSelectedEpisodeId] = useState(initial.episodeId);
   const [resumePositionSec, setResumePositionSec] = useState(initial.position);
+  const [qualityPreference, setQualityPreference] = useState('auto');
+  const [preferOnline, setPreferOnline] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(() =>
     sanitizeSelectablePlaybackRate(watchRecord?.playbackRate)
   );
@@ -428,13 +437,14 @@ function ViewingSession({
   const activeEpisodeIndex = episodes.findIndex((ep) => ep.id === selectedEpisodeId);
   const activeEpisode = episodes[activeEpisodeIndex];
   // 仅在打开或切集时选取本地文件，当前集下载完成不会打断正在播放的网络视频。
-  const localEpisode = useMemo(() => {
+  const downloadedEpisode = useMemo(() => {
     if (!activeEpisode || !activeLine || isLive) return undefined;
     if (offlineParts) return offlineParts.find(p => p.lineId === activeLine.id && p.partId === activeEpisode.id);
     return mediaDownloads.snapshot().rows.get(partKey({
       kind: 'video', sourceId, workId: video.id, lineId: activeLine.id, partId: activeEpisode.id,
     }))?.saved;
   }, [activeEpisode, activeLine, isLive, sourceId, video.id, offlineParts]);
+  const localEpisode = preferOnline && !offlineParts ? undefined : downloadedEpisode;
   const needsDynamicResolve = Boolean(
     !offlineParts && !localEpisode && activeEpisode && isHuangguoPlaybackPlaceholder(activeEpisode.url)
   );
@@ -489,7 +499,7 @@ function ViewingSession({
       episodes, currentIndex: activeEpisodeIndex, isWeb: Platform.OS === 'web', forceProxy: currentVideoViaProxy,
     });
   }, [effectiveMediaUrl, localEpisode, isLive, activeEpisodeIndex, episodes, canPrefetch, currentVideoViaProxy]);
-  const playbackKey = JSON.stringify([selectedLineId, selectedEpisodeId]);
+  const playbackKey = JSON.stringify([selectedLineId, selectedEpisodeId, localEpisode?.id]);
   playbackKeyRef.current = playbackKey;
   const hasEpisodes = !isLive && episodes.length > 1;
   const hasPrevEpisode = hasEpisodes && activeEpisodeIndex > 0;
@@ -508,6 +518,7 @@ function ViewingSession({
       if (!ep || nextIndex === activeEpisodeIndex) return;
       if (ep.url) warmEpisode(ep.url, Platform.OS === 'web');
       setSelectedEpisodeId(ep.id);
+      setPreferOnline(false);
       setResumePositionSec(0);
       timeSnapshotRef.current = { currentSec: 0, durationSec: 0 };
     },
@@ -535,6 +546,7 @@ function ViewingSession({
       const position = isSameEpisode && !video.isLive ? timeSnapshotRef.current.currentSec : 0;
       if (!video.isLive && matchedEp.url) warmEpisode(matchedEp.url, Platform.OS === 'web');
       setSelectedLineId(targetLine.id);
+      setPreferOnline(false);
       setSelectedEpisodeId(matchedEp.id);
       setResumePositionSec(Math.floor(position));
       timeSnapshotRef.current = { currentSec: position, durationSec: 0 };
@@ -781,7 +793,17 @@ function ViewingSession({
   const showDesktopTopbar = isWide && !effectiveFullScreen;
   const useBottomSheet = Boolean(!nativePipActive && pane && (pane === 'detail' || isMobilePortrait));
 
-  const narrowHeight = Math.min(Math.round((width * 9) / 16), Math.floor(height * 0.44));
+  const { visibleHeight, onLayout: measureViewport, keyboardPadding } = useModalViewport(height, isFramed);
+  const keyboardVisible = useSoftKeyboardVisible();
+  const searchingEpisodes = isMobilePortrait && pane === 'episodes' && keyboardVisible;
+  const stageTopInset = Platform.OS === 'web' ? 0 : insets?.top ?? 0;
+  // 选集抽屉从视频下沿开始。键盘弹出时先收紧抽屉，再按需让出输入框和首行结果的高度。
+  const stageSpacing = stageTopInset + 14;
+  const narrowHeight = Math.min(
+    Math.round((width * 9) / 16),
+    Math.floor(layoutHeight * 0.44),
+    searchingEpisodes ? Math.max(78, visibleHeight - stageSpacing - 150) : Infinity,
+  );
   const sidebarWidth = Math.max(320, Math.min(368, Math.round(width * 0.29)));
   const desktopBodyWidth = Math.max(360, Math.min(1360, width) - 32);
   const desktopStageWidth = wideTheater
@@ -866,6 +888,25 @@ function ViewingSession({
     onSelectLine: handleSelectLine,
   };
 
+  const switchPlaybackSource = downloadedEpisode && activeEpisode?.url && !offlineParts ? () => {
+    setPane(null);
+    setBoostPlaybackRate(null);
+    setResumePositionSec(timeSnapshotRef.current.currentSec);
+    // A released blob URL must not be reused after switching back to the downloaded file.
+    setResolveAttempt(attempt => attempt + 1);
+    setPreferOnline(Boolean(localEpisode));
+  } : undefined;
+  const qualityPanel = pane === 'lines' ? (
+    <VideoQualityPanel
+      controls={displayControls?.mediaUrl === effectiveMediaUrl ? displayControls : null}
+      preference={qualityPreference}
+      onSelect={setQualityPreference}
+      dark={!useBottomSheet || glass.isDark}
+      savedLabel={savedVideoQuality(downloadedEpisode)}
+      local={Boolean(localEpisode)}
+      onSwitchSource={switchPlaybackSource}
+    />
+  ) : null;
   const renderOverlayPaneContent = () => {
     if (pane === 'episodes') {
       return <VideoEpisodePanel {...episodeProps} compact onDismiss={() => setPane(null)} />;
@@ -878,6 +919,7 @@ function ViewingSession({
           showsVerticalScrollIndicator={false}
           nestedScrollEnabled
         >
+          {qualityPanel}
           {availableLines.map((line) => {
             const active = activeLine?.id === line.id;
             return (
@@ -941,7 +983,7 @@ function ViewingSession({
 
   const renderBottomSheetBody = () => {
     if (pane === 'episodes') {
-      return <VideoEpisodePanel {...episodeProps} sheetMode />;
+      return <VideoEpisodePanel {...episodeProps} sheetMode searching={searchingEpisodes} />;
     }
 
     if (pane === 'speed') {
@@ -992,6 +1034,7 @@ function ViewingSession({
     if (pane === 'lines') {
       return (
         <View style={styles.sheetLinesList}>
+          {qualityPanel}
           {availableLines.map((line) => {
             const active = activeLine?.id === line.id;
             return (
@@ -1149,7 +1192,7 @@ function ViewingSession({
 
   const bottomSheetMeta =
     pane === 'episodes'
-      ? { title: `全部选集（共 ${episodes.length} 集）`, sub: '上方视频保持播放，点选集数立即无缝切换' }
+      ? { title: `全部选集（共 ${episodes.length} 集）`, sub: '点击集数即可切换' }
       : pane === 'speed'
         ? { title: '倍速播放', sub: '上方视频保持播放，点选倍速立即生效' }
         : pane === 'lines'
@@ -1190,15 +1233,19 @@ function ViewingSession({
           />
         ) : null}
 
-        <View
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          enabled={Platform.OS === 'ios' && isMobilePortrait}
           style={[
             styles.modal,
+            isMobilePortrait && keyboardPadding,
             { backgroundColor: effectiveFullScreen ? '#06090B' : glass.canvas },
           ]}
         >
           <View
             testID={testID}
             collapsable={false}
+            onLayout={measureViewport}
             style={[
               styles.workspace,
               effectiveFullScreen ? styles.fullscreenWorkspace : getVideoCanvasAmbientStyle(glass),
@@ -1369,6 +1416,8 @@ function ViewingSession({
                               <VideoPlayer
                                 key={playbackKey}
                                 integratedControls
+                                qualityPreference={qualityPreference}
+                                onQualityFallback={setQualityPreference}
                                 mediaUrl={effectiveMediaUrl}
                                 enforceHd={needsDynamicResolve ? false : enforceHd}
                                 type={activeEpisode.contentType}
@@ -1449,7 +1498,7 @@ function ViewingSession({
                                 onBrightnessChange={handleBrightnessChange}
                                 aspectMode={aspectMode}
                                 onAspectModeChange={(nextMode) => setAspectMode(nextMode)}
-                                hideForPip={nativePipActive}
+                                hideControls={nativePipActive || (searchingEpisodes && narrowHeight < 144)}
                                 skipIntroSec={skipIntroSec}
                                 skipOutroSec={skipOutroSec}
                                 hasActiveTimer={sleepTimer !== 'off'}
@@ -1499,6 +1548,11 @@ function ViewingSession({
                               >
                                 <Text style={{ color: '#111111', fontSize: 13, fontWeight: '600' }}>重试加载</Text>
                               </Pressable>
+                              {switchPlaybackSource ? (
+                                <Pressable accessibilityRole="button" onPress={switchPlaybackSource} style={{ padding: 9 }}>
+                                  <Text style={styles.emptyStageText}>{localEpisode ? '切到在线' : '切到本机'}</Text>
+                                </Pressable>
+                              ) : null}
                             </View>
                           ) : (
                             <View style={StyleSheet.absoluteFill}>
@@ -1514,7 +1568,7 @@ function ViewingSession({
                                 visible
                                 variant="initial"
                                 title={localEpisode ? '正在打开离线视频' : '正在解析片源'}
-                                subtitle={localEpisode ? '读取本机文件' : '准备高清剧集'}
+                                subtitle={localEpisode ? '读取本机文件' : '准备播放'}
                               />
                             </View>
                           )
@@ -1672,7 +1726,12 @@ function ViewingSession({
                               <Text
                                 accessibilityRole="header"
                                 numberOfLines={2}
-                                style={[styles.mobileHeroTitle, { color: glass.ink }]}
+                                textBreakStrategy="balanced"
+                                style={[
+                                  styles.mobileHeroTitle,
+                                  { color: glass.ink },
+                                  Platform.OS === 'web' && ({ textWrap: 'balance' } as object),
+                                ]}
                               >
                                 {video.title}
                               </Text>
@@ -1708,7 +1767,7 @@ function ViewingSession({
                                   {factsText}
                                 </Text>
                               ) : null}
-                              <View style={styles.heroTopActions}>
+                              <View style={[styles.heroTopActions, styles.mobileHeroActions]}>
                                 <Pressable
                                   testID="video-action-favorite"
                                   accessibilityRole="button"
@@ -1840,7 +1899,7 @@ function ViewingSession({
                 <View
                   style={[
                     styles.sheetLayer,
-                    isMobilePortrait ? { top: narrowHeight + 14 } : StyleSheet.absoluteFill,
+                    isMobilePortrait ? { top: narrowHeight + stageSpacing } : StyleSheet.absoluteFill,
                   ]}
                   accessibilityViewIsModal
                 >
@@ -1861,17 +1920,21 @@ function ViewingSession({
                         borderTopColor: glass.border,
                         paddingBottom: Math.max(16, (insets?.bottom ?? 0) + 12),
                       },
+                      searchingEpisodes && styles.searchingSheet,
                     ]}
                   >
                     <FrostedGlassBackdrop
                       variant={glass.key}
                       kind="drawer"
+                      tintColor={Platform.OS === 'android'
+                        ? glass.isDark ? 'rgba(19,25,31,0.82)' : 'rgba(253,251,247,0.82)'
+                        : undefined}
                       borderTopLeftRadius={26}
                       borderTopRightRadius={26}
                       webStyleHandled
                     />
-                    <View style={[styles.sheetHandle, { backgroundColor: glass.ink }]} />
-                    <View style={styles.sheetHeader}>
+                    {!searchingEpisodes ? <View style={[styles.sheetHandle, { backgroundColor: glass.ink }]} /> : null}
+                    <View style={[styles.sheetHeader, searchingEpisodes && { display: 'none' }]}>
                       <View style={styles.sheetHeaderCopy}>
                         <Text style={[styles.sheetTitle, { color: glass.ink }]}>
                           {bottomSheetMeta.title}
@@ -1919,7 +1982,7 @@ function ViewingSession({
           {!showDesktopTopbar && !nativePipActive ? (
             <DesktopFloatingTitlebar dark={effectiveFullScreen || glass.isDark} overlay />
           ) : null}
-        </View>
+        </KeyboardAvoidingView>
       </VideoGlassThemeContext.Provider>
     </RootOverlayPortal>
   );
@@ -2132,6 +2195,7 @@ const styles = StyleSheet.create({
   },
   mobileHeroMeta: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'flex-end',
     gap: 6,
@@ -2140,7 +2204,8 @@ const styles = StyleSheet.create({
   mobileHeroTitleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, zIndex: 1 },
   mobileHeroTitle: { flex: 1, minWidth: 0, fontSize: 16, fontWeight: '800', lineHeight: 22 },
   mobileStatusPill: { maxWidth: '38%' },
-  mobileHeroFacts: { flex: 1, minWidth: 0, fontSize: 12, lineHeight: 17 },
+  mobileHeroFacts: { maxWidth: '100%', marginRight: 'auto', fontSize: 12, lineHeight: 17 },
+  mobileHeroActions: { maxWidth: '100%', flexWrap: 'wrap', justifyContent: 'flex-end' },
   mobileSynopsis: { fontSize: 12, lineHeight: 18.5, zIndex: 1 },
   heroTopActions: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
   heroFavPillMobile: {
@@ -2210,6 +2275,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     gap: 12,
   },
+  searchingSheet: { maxHeight: '100%', paddingTop: 8, paddingBottom: 8, gap: 6 },
   sheetHandle: {
     width: 36,
     height: 4,

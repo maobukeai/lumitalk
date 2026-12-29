@@ -722,6 +722,10 @@ export const BackupBookReadingProgressSchema = z
     chapterIndex: z.number().int().min(0).max(100_000),
     chapterTitle: z.string().max(200),
     scrollOffset: z.number().finite().min(0).max(10_000_000),
+    readingAnchor: z.object({
+      paragraphIndex: z.number().int().min(0).max(100_000),
+      offset: z.number().int().min(0).max(10_000_000),
+    }).optional(),
     listeningParagraph: z.number().int().min(0).max(100_000).optional(),
     completedCardIds: z.array(z.string().trim().min(1).max(120)).max(20_000),
     bookmarkedCardIds: z.array(z.string().trim().min(1).max(120)).max(20_000),
@@ -832,6 +836,15 @@ export const BackupReadingStateSchema = z
   })
   .strict();
 
+const BackupComicAssetSchema = z.object({
+  bookId: z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),
+  assetKey: z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),
+  mimeType: z.string().regex(/^image\/(jpeg|png|webp|gif|avif|bmp)$/),
+  // 与 CBZ 解析器的单页 18 MiB 上限一致，按 Base64 长度校验。
+  base64: z.string().min(4).max(24 * 1024 * 1024)
+    .refine(value => value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(value), '无效的漫画页图数据'),
+}).strict();
+
 export const BackupSnapshotSchema = z
   .object({
     exportVersion: z.literal(1),
@@ -839,6 +852,8 @@ export const BackupSnapshotSchema = z
     exportedAt: IsoUtcSchema,
     tables: BackupTablesSchema,
     readingState: BackupReadingStateSchema.optional(),
+    comicAssets: z.array(BackupComicAssetSchema).optional(),
+    archivedKnowledgeIds: z.array(z.string().trim().min(1).max(200)).optional(),
   })
   .strict()
   .superRefine((snapshot, ctx) => {
@@ -981,6 +996,9 @@ export const BackupSnapshotSchema = z
       }
     });
 
+    // 仅明确归档且有对应奖励的已删卡片可缺少正文。旧备份中意外丢失的卡片仍须拒绝。
+    const archived = new Set(snapshot.archivedKnowledgeIds);
+    const unmatched = new Set(archived);
     // 4. reward_events 与业务表引用一致性校验
     tables.reward_events.forEach((ev, index) => {
       let valid = true;
@@ -996,7 +1014,7 @@ export const BackupSnapshotSchema = z
           valid = curriculumIds.has(ev.sourceId);
           break;
         case 'knowledge':
-          valid = knowledgeIds.has(ev.sourceId);
+          valid = knowledgeIds.has(ev.sourceId) || unmatched.delete(ev.sourceId);
           break;
         case 'roleplay':
           valid = coachSessionIds.has(ev.sourceId);
@@ -1019,6 +1037,10 @@ export const BackupSnapshotSchema = z
         });
       }
     });
+
+    if (unmatched.size || archived.size !== (snapshot.archivedKnowledgeIds?.length ?? 0)) {
+      ctx.addIssue({ code: 'custom', path: ['archivedKnowledgeIds'], message: '已删卡片与历史奖励不匹配。' });
+    }
 
     // 5. readingState 完整性与卡片引用一致性校验（可选，向后兼容 v1/v2/v3 旧备份）
     const { readingState } = snapshot;

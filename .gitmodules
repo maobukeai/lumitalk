@@ -1,0 +1,3 @@
+[submodule "design/vendor/foliate-js"]
+	path = design/vendor/foliate-js
+	url = https://github.com/johnfactotum/foliate-js.git

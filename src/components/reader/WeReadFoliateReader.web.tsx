@@ -5,6 +5,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { finishedSection, resumeLocation } from '../../domain/readingAnchor';
 import { useReadingProgress } from './useReadingProgress';
 import {
   buildVirtualFoliateBook,
@@ -1527,6 +1528,7 @@ export function WeReadFoliateReader(
     modalOpen = false,
     searchLocate,
     initialTocOpen,
+    initialReadingAnchor,
     canRefineChapter,
     distillingChapter,
     onBack,
@@ -2154,8 +2156,10 @@ export function WeReadFoliateReader(
 
   // ---- 将已保存读书笔记渲染为真实 foliate-js SVG 波浪线/荧光高亮（串行队列防并发删插重影） ----
   const highlightPaintQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const fractionJumps = useRef(0);
   const activeHighlightStateRef = useRef({
     activeCardId: activeCard.id,
+    initialReadingAnchor,
     audiobookOpen,
     audiobookSpeaking,
     audiobookParagraphIndex,
@@ -2163,11 +2167,17 @@ export function WeReadFoliateReader(
   });
   activeHighlightStateRef.current = {
     activeCardId: activeCard.id,
+    initialReadingAnchor,
     audiobookOpen,
     audiobookSpeaking,
     audiobookParagraphIndex,
     searchLocate,
   };
+
+  // Foliate paragraphs are rendered as escaped plain text (one text node).
+  const visibleOffset = (range: Range | undefined, index: number) =>
+    range?.startContainer.nodeType === 3 && range.startContainer.parentElement?.id === 'p-' + index
+      ? range.startOffset : 0;
 
   const extractVisibleParagraphIndex = useCallback(
     (range: Range | null | undefined, doc: Document | null | undefined): number | null => {
@@ -2572,7 +2582,7 @@ export function WeReadFoliateReader(
             e => {
               const finger = e.touches.length === 1 ? e.touches[0] : null;
               readingTouch = finger && !isDesktopRef.current && mobileChromeOpenRef.current
-                ? { x: finger.clientX, y: finger.clientY } : null;
+                ? { x: finger.screenX, y: finger.screenY } : null;
               const isScroll = isDesktopRef.current
                 ? visualPrefsRef.current.desktopLayout === 'scroll'
                 : visualPrefsRef.current.mobileFlow === 'scrolled';
@@ -2588,8 +2598,9 @@ export function WeReadFoliateReader(
           doc.addEventListener('touchmove', e => {
             const finger = e.touches[0];
             if (!finger || !readingTouch || !mobileChromeOpenRef.current || hasSelectionRef.current) return;
-            const dx = Math.abs(finger.clientX - readingTouch.x);
-            const dy = Math.abs(finger.clientY - readingTouch.y);
+            // 平移翻页时 iframe 跟着手指移动，文档内的 clientX 可能几乎不变。
+            const dx = Math.abs(finger.screenX - readingTouch.x);
+            const dy = Math.abs(finger.screenY - readingTouch.y);
             const scrolling = visualPrefsRef.current.mobileFlow === 'scrolled';
             if (scrolling ? dy >= 16 && dy > dx : dx >= 22 && dx > dy * 1.15) {
               readingTouch = null;
@@ -2770,7 +2781,7 @@ export function WeReadFoliateReader(
               const movedForward = prevIdx >= 0 && secIdx > prevIdx;
               // 若用户非目录跳转（手势划翻）跨过了未加载章节缺口（例如第 1 章直接滑进已缓存的第 500 章），自动改为加载紧邻的第 2 章
               const dirMeta = webnovelDirectoryRef.current;
-              if (dirMeta && prevSec) {
+              if (dirMeta && prevSec && !fractionJumps.current) {
                 const delta = targetSec.chapter.chapterIndex - prevSec.chapter.chapterIndex;
                 if (movedForward && delta > 1) {
                   const expectedNext = prevSec.chapter.chapterIndex + 1;
@@ -2795,7 +2806,7 @@ export function WeReadFoliateReader(
               engineCurrentCardIdRef.current = targetSec.card.id;
               onSyncSectionRef.current(
                 targetSec,
-                movedForward ? prevId : null
+                finishedSection(prevIdx, secIdx, fractionJumps.current > 0) ? prevId : null
               );
             }
             // 提取当前屏幕上最上方真实可见的段落号，供点「朗读」时精准从当前页起读
@@ -2807,7 +2818,7 @@ export function WeReadFoliateReader(
               activeContent?.doc
             );
             if (visibleParaIdx !== null) {
-              onVisibleParagraphChangeRef.current?.(targetSec.card.id, visibleParaIdx);
+              onVisibleParagraphChangeRef.current?.(targetSec.card.id, visibleParaIdx, visibleOffset(detail.range, visibleParaIdx));
             }
             // 同步当前朗读段是否仍在当前可见页内，用户手翻离页时显示「回到朗读处」
             const hlSt = activeHighlightStateRef.current;
@@ -2861,7 +2872,10 @@ export function WeReadFoliateReader(
         const targetInitCardId = activeHighlightStateRef.current.activeCardId;
         engineCurrentCardIdRef.current = targetInitCardId;
         engineInitializedRef.current = false;
-        await view.init({ lastLocation: targetInitCardId });
+        const initial = activeHighlightStateRef.current;
+        await view.init({
+          lastLocation: resumeLocation(targetInitCardId, initial.searchLocate ? undefined : initial.initialReadingAnchor),
+        });
         if (!cancelled) {
           engineInitializedRef.current = true;
           setEngineReady(true);
@@ -2872,7 +2886,7 @@ export function WeReadFoliateReader(
           const initDoc = view.renderer?.getContents?.()[0]?.doc;
           const initPara = extractVisibleParagraphIndex(initLoc?.range, initDoc);
           if (initPara !== null) {
-            onVisibleParagraphChangeRef.current?.(targetInitCardId, initPara);
+            onVisibleParagraphChangeRef.current?.(targetInitCardId, initPara, visibleOffset(initLoc?.range, initPara));
           }
         }
       } catch (err) {
@@ -3729,7 +3743,12 @@ export function WeReadFoliateReader(
     Math.round((bookFraction > 0 ? bookFraction : activeGlobalIndex / Math.max(1, flatSections.length)) * 1000),
     value => {
       const fraction = Math.max(0, Math.min(1, value / 1000));
-      void viewRef.current?.goToFraction(fraction).catch(() => onShowToast('未能定位到该进度，请重试', 'warning'));
+      const view = viewRef.current;
+      if (!view) return;
+      fractionJumps.current++;
+      void view.goToFraction(fraction)
+        .finally(() => { fractionJumps.current--; })
+        .catch(() => onShowToast('未能定位到该进度，请重试', 'warning'));
     },
     book.id + (isDesktop ? ':wide' : ':mobile'),
   );

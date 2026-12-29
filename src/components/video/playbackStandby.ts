@@ -43,7 +43,8 @@ export function hasPlaybackHeadroom(
   const ahead = (buffered - position) / Math.max(1, rate);
   // 短剧首帧回调时播放时钟可能仍为零。保留起停差值，避免在阈值附近反复取消。
   if (shortDrama) return ahead >= (started ? 1.5 : 3);
-  return ahead >= (started ? 2 : 6);
+  // 普通影视先给当前集攒够 15 秒实际观看时间，余量跌到 6 秒以内就让出带宽。
+  return ahead >= (started ? 6 : 15);
 }
 
 /** 冷开只在一整段已落入缓冲，且本段的下载速度至少是播放速度四倍时提早准备邻集。 */

@@ -5,13 +5,22 @@ import {
   comicSwipeStep,
 } from '../../src/components/reader/comicPageGesture';
 import { isPlayerTap } from '../../src/components/video/videoGestureEngine';
-import { LONG_PRESS_BOOST_DELAY_MS } from '../../src/components/video/videoPlaybackTuning';
+import { hasPlaybackTimeline, LONG_PRESS_BOOST_DELAY_MS } from '../../src/components/video/videoPlaybackTuning';
 import {
   isCompactDramaLandscape,
   resolveDramaStageLayout,
 } from '../../src/components/video/shortDramaPlayerLogic';
 
-describe('手机播放器的轻点判定', () => {
+describe('手机播放器的手势和播放状态', () => {
+  it('安卓本地文件加载前的结束通知不能跳集，有实际内容后仍能连播', () => {
+    for (const length of [0, -1, NaN, Infinity]) {
+      expect(hasPlaybackTimeline(false, false, length)).toBe(false);
+    }
+    expect(hasPlaybackTimeline(true, false, 0)).toBe(true);
+    expect(hasPlaybackTimeline(false, true, 0)).toBe(true);
+    expect(hasPlaybackTimeline(false, false, 96)).toBe(true);
+  });
+
   it('长按到倍速阈值时，松手不会再补发轻点，包括暂停时或长按计时器延后时', () => {
     const delay = LONG_PRESS_BOOST_DELAY_MS;
     expect(isPlayerTap(0, 0, delay - 1, delay)).toBe(true);

@@ -2,7 +2,7 @@
  * 晴语（LumiTalk）本地漫画二进制图片资产库
  *
  * - Web 端持久化存储到独立 IndexedDB (`lumitalk_comic_assets_v1`)，避免把数十 MB 图片塞进 localStorage / SQLite；
- * - 非浏览器或无 IndexedDB 环境（Vitest / Node / 降级运行态）优雅使用内存 Map；
+ * - 无浏览器、无原生文件系统的 Node 单测可使用内存 Map。实际客户端仅在落盘后确认成功。
  * - 删除书籍时调用 `deleteComicAssetsForBook(bookId)` 彻底回收磁盘与内存 ObjectURL，不留孤儿缓存。
  */
 
@@ -172,13 +172,40 @@ function openComicAssetDb(): Promise<IDBDatabase | null> {
           store.createIndex('by_bookId', 'bookId', { unique: false });
         }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => { db.close(); dbPromise = null; };
+        resolve(db);
+      };
       req.onerror = () => resolve(null);
     } catch {
       resolve(null);
     }
+  }).then(db => {
+    if (!db) dbPromise = null;
+    return db;
   });
   return dbPromise;
+}
+
+function requiresDisk(): boolean {
+  return hasIndexedDb() || typeof document !== 'undefined' ||
+    (typeof navigator !== 'undefined' && navigator.product === 'ReactNative');
+}
+
+/** 同步 put 抛错也要中止整批写入，避免只提交前几页。 */
+async function changePages(db: IDBDatabase, work: (store: IDBObjectStore) => void) {
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error('漫画页图操作已中止。'));
+    try {
+      work(tx.objectStore(STORE_NAME));
+    } catch (error) {
+      try { tx.abort(); } catch { /* 事务可能已中止。 */ }
+      reject(error);
+    }
+  });
 }
 
 function toCleanArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -251,7 +278,8 @@ export async function saveComicAssets(
       // 桌面端成功落盘后不再常驻整本图片 ArrayBuffer，后续读取走 qingyu-media 零拷贝协议
       return records.length;
     } catch {
-      // 桌面写盘失败时回退 IndexedDB/内存路径
+      // 桌面文件系统失败后允许回退到 IndexedDB，但不能只保留内存副本。
+      if (!hasIndexedDb()) throw new Error('漫画页图未写入本机，请检查可用空间。');
     }
   }
 
@@ -272,31 +300,19 @@ export async function saveComicAssets(
     return records.length;
   }
 
-  for (const rec of records) {
-    putMemoryAssetLru(rec);
-  }
-
   const db = await openComicAssetDb();
-  if (!db) {
-    return records.length;
-  }
-
-  await new Promise<void>((resolve, reject) => {
+  if (db) {
     try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      for (const rec of records) {
-        store.put(rec);
-      }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error('保存漫画本地图片失败'));
-    } catch (err) {
-      reject(err);
+      await changePages(db, store => {
+        for (const record of records) store.put(record);
+      });
+    } catch {
+      throw new Error('未能保存漫画页图。请检查本机可用空间和存储权限后重试。');
     }
-  }).catch(() => {
-    // IndexedDB 写入异常时保留内存副本，避免阻断本次阅读
-  });
-
+  } else if (requiresDisk()) {
+    throw new Error('本机存储不可用，未能保存漫画页图。');
+  }
+  for (const rec of records) putMemoryAssetLru(rec);
   return records.length;
 }
 
@@ -312,6 +328,24 @@ export async function getComicAssetRecord(
   const id = makeRecordId(cleanBookId, cleanAssetKey);
   const inMem = touchMemoryAssetLru(id);
   if (inMem) return inMem;
+
+  if (isTauriDesktop()) {
+    try {
+      const path = await invokeDesktop<string | null>('comic_asset_get_path', {
+        bookId: cleanBookId, assetKey: cleanAssetKey,
+      });
+      if (path) {
+        const response = await fetch(toDesktopMediaUrl(path));
+        if (response.ok && response.status === 200) {
+          const bytes = await response.arrayBuffer();
+          if (bytes.byteLength) return {
+            id, bookId: cleanBookId, assetKey: cleanAssetKey,
+            bytes, mimeType: extToMime(path), createdAt: Date.now(),
+          };
+        }
+      }
+    } catch { /* 旧版桌面应用可能将页图保存在 IndexedDB。 */ }
+  }
 
   const nativeFs = tryLoadExpoFs();
   if (nativeFs) {
@@ -459,52 +493,44 @@ export async function deleteComicAssetsForBook(bookId: string): Promise<void> {
     }
   }
 
-  if (isTauriDesktop()) {
-    try {
-      await invokeDesktop<void>('comic_asset_delete_book', { bookId: cleanBookId });
-    } catch {
-      // ignore desktop cleanup error
-    }
-  }
+  await removeStoredPages(cleanBookId);
+}
 
-  const nativeFs = tryLoadExpoFs();
-  if (nativeFs) {
-    try {
-      const bookDir = new nativeFs.Directory(
-        nativeFs.Paths.document,
-        NATIVE_COMIC_ROOT_DIR,
-        sanitizeFsSegment(cleanBookId)
-      );
-      if (bookDir.exists) {
-        bookDir.delete();
+async function removeStoredPages(bookId?: string) {
+  // 桌面也可能留有旧的 IndexedDB 副本，两处都尝试后再报告结果。
+  const tasks = [async () => {
+    if (isTauriDesktop()) {
+      if (bookId) await invokeDesktop<void>('comic_asset_delete_book', { bookId });
+      else await invokeDesktop<void>('comic_asset_clear_all');
+    }
+  }, async () => {
+    const fs = tryLoadExpoFs();
+    if (fs) {
+      const root = new fs.Directory(fs.Paths.document, NATIVE_COMIC_ROOT_DIR);
+      const dir = bookId ? new fs.Directory(root, sanitizeFsSegment(bookId)) : root;
+      if (dir.exists) await dir.delete();
+      if (dir.exists) throw new Error('漫画页图目录未清除。');
+      return;
+    }
+    const db = await openComicAssetDb();
+    if (!db) {
+      if (requiresDisk()) throw new Error('无法访问漫画页图存储。');
+      return;
+    }
+    await changePages(db, store => {
+      if (!bookId) {
+        store.clear();
+        return;
       }
-    } catch {
-      // ignore fs cleanup error
-    }
-  }
-
-  const db = await openComicAssetDb();
-  if (!db) return;
-
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const index = store.index('by_bookId');
-      const cursorReq = index.openCursor(IDBKeyRange.only(cleanBookId));
-      cursorReq.onsuccess = () => {
-        const cursor = cursorReq.result;
-        if (cursor) {
-          cursor.delete();
-          cursor.continue();
-        }
+      const request = store.index('by_bookId').openCursor(bookId);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (cursor) { cursor.delete(); cursor.continue(); }
       };
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
+    });
+  }];
+  const results = await Promise.allSettled(tasks.map(run => run()));
+  if (results.some(result => result.status === 'rejected')) throw new Error('未能完整清除本机漫画页图。');
 }
 
 /**
@@ -528,40 +554,5 @@ export async function clearAllComicAssets(): Promise<void> {
   memoryStore.clear();
   memoryStoreBytes = 0;
 
-  if (isTauriDesktop()) {
-    try {
-      await invokeDesktop<void>('comic_asset_clear_all');
-    } catch {
-      // ignore desktop cleanup error
-    }
-  }
-
-  const nativeFs = tryLoadExpoFs();
-  if (nativeFs) {
-    try {
-      const rootDir = new nativeFs.Directory(
-        nativeFs.Paths.document,
-        NATIVE_COMIC_ROOT_DIR
-      );
-      if (rootDir.exists) {
-        rootDir.delete();
-      }
-    } catch {
-      // ignore fs cleanup error
-    }
-  }
-
-  const db = await openComicAssetDb();
-  if (!db) return;
-
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).clear();
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
+  await removeStoredPages();
 }

@@ -6,13 +6,15 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
   type ViewStyle,
 } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { FrostedGlassBackdrop } from '../FrostedGlassBackdrop';
 import { useReduceMotion } from '../ScreenShell';
+import type { VideoLoadingPresentation } from './videoPlaybackTuning';
 
-export type VideoLoadingVariant = 'initial' | 'buffering';
+export type VideoLoadingVariant = VideoLoadingPresentation['variant'];
 export type VideoLoadingTone = 'emerald' | 'amber';
 
 export interface VideoLoadingOverlayProps {
@@ -24,7 +26,7 @@ export interface VideoLoadingOverlayProps {
   testID?: string;
 }
 
-const EXIT_DURATION_MS = 190;
+const EXIT_DURATION_MS = 110;
 const WEB_STYLE_ID = 'lt-video-loading-fused-css';
 
 const MINT = '#35D394';
@@ -32,22 +34,10 @@ const MINT_BRIGHT = '#6FF0BC';
 const AMBER = '#F4C078';
 
 const WEB_LOADING_CSS = `
-@keyframes ltVidLoadVeilIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-@keyframes ltVidLoadVeilOut {
-  from { opacity: 1; }
-  to { opacity: 0; }
-}
 @keyframes ltVidLoadOrbIn {
   0% { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.86); }
   66% { opacity: 1; transform: translate3d(0, -1.5px, 0) scale(1.03); }
   100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-}
-@keyframes ltVidLoadOrbOut {
-  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-  to { opacity: 0; transform: translate3d(0, -4px, 0) scale(1.06); }
 }
 @keyframes ltVidLoadPillIn {
   0% { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.92); }
@@ -99,10 +89,15 @@ const WEB_LOADING_CSS = `
   }
 }
 [data-lt-vidload="veil-in"] {
-  animation: ltVidLoadVeilIn 0.22s ease-out both;
+  opacity: 1;
+  transition: opacity 160ms ease-out;
+}
+@starting-style {
+  [data-lt-vidload="veil-in"] { opacity: 0; }
 }
 [data-lt-vidload="veil-out"] {
-  animation: ltVidLoadVeilOut 0.19s ease-in forwards;
+  opacity: 0;
+  transition: opacity ${EXIT_DURATION_MS}ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 [data-lt-vidload="orb-in-emerald"] {
   animation:
@@ -114,14 +109,8 @@ const WEB_LOADING_CSS = `
     ltVidLoadOrbIn 0.32s cubic-bezier(0.22, 1.28, 0.36, 1) both,
     ltVidLoadHaloAmber 1.85s ease-in-out 0.16s infinite;
 }
-[data-lt-vidload="orb-out"] {
-  animation: ltVidLoadOrbOut 0.19s ease-in forwards;
-}
 [data-lt-vidload="pill-in"] {
   animation: ltVidLoadPillIn 0.30s cubic-bezier(0.22, 1.26, 0.36, 1) 0.055s both;
-}
-[data-lt-vidload="pill-out"] {
-  animation: ltVidLoadOrbOut 0.18s ease-in forwards;
 }
 [data-lt-vidload="ring-cw"] {
   animation: ltVidLoadSpinCw 1.06s cubic-bezier(0.42, 0.12, 0.58, 0.88) infinite;
@@ -156,6 +145,7 @@ const WEB_LOADING_CSS = `
 @media (prefers-reduced-motion: reduce) {
   [data-lt-vidload] {
     animation: none !important;
+    transition: none !important;
   }
 }
 `;
@@ -169,13 +159,7 @@ function ensureWebLoadingStyles(): void {
   document.head.appendChild(style);
 }
 
-/**
- * 晴语 A+B+C 融合影院级加载与缓冲动效覆盖层（Web + Android/iOS 原生全统一）：
- * - 首帧起播（variant="initial"）：斜向银幕柔和扫光 + 58px 冰玻双轨反向星环球（球心 3 柱呼吸声波）+
- *   冰玻状态短胶囊（三点律动）+ 底边 2.5px 翡翠→琥珀流光条；
- * - 播中缓冲（variant="buffering"）：仅保留底边流光，缓冲文案由播放器已有的标题栏显示；
- * - 加载完成自动平滑淡出（190ms）无缝衔接首帧，杜绝生硬闪消失。
- */
+/** 打开本地文件或播放器较矮时只显示一行，播放中的缓冲仅在底边提示。 */
 export function VideoLoadingOverlay({
   visible,
   variant = 'initial',
@@ -188,14 +172,14 @@ export function VideoLoadingOverlay({
   const reduceMotion = useReduceMotion();
 
   const [mounted, setMounted] = useState(visible);
-  const [railWidth, setRailWidth] = useState(360);
-  const [closing, setClosing] = useState(false);
+  const { fontScale } = useWindowDimensions();
+  const [viewport, setViewport] = useState({ width: 360, height: 0 });
+  const closing = !visible;
   const [snap, setSnap] = useState({ variant, tone, title, subtitle });
-  const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 原生端硬件驱动动画值（Web 端走零 JS 线程开销的 CSS Keyframes）
-  const nativeFade = useRef(new Animated.Value(visible ? 1 : 0)).current;
-  const nativePop = useRef(new Animated.Value(visible ? 1 : 0.9)).current;
+  const nativeFade = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current;
+  const nativePop = useRef(new Animated.Value(reduceMotion ? 1 : 0.94)).current;
   const spinCw = useRef(new Animated.Value(0)).current;
   const spinCcw = useRef(new Animated.Value(0)).current;
   const eqWave1 = useRef(new Animated.Value(0.45)).current;
@@ -208,81 +192,47 @@ export function VideoLoadingOverlay({
   }, []);
 
   useEffect(() => {
-    if (visible) {
-      if (exitTimerRef.current) {
-        clearTimeout(exitTimerRef.current);
-        exitTimerRef.current = null;
-      }
-      setSnap({ variant, tone, title, subtitle });
-      setClosing(false);
-      setMounted(true);
-      if (!isWeb) {
-        if (reduceMotion) {
-          nativeFade.setValue(1);
-          nativePop.setValue(1);
-        } else {
-          nativeFade.setValue(0);
-          nativePop.setValue(0.88);
-          Animated.parallel([
-            Animated.timing(nativeFade, {
-              toValue: 1,
-              duration: 210,
-              easing: Easing.out(Easing.cubic),
-              useNativeDriver: true,
-            }),
-            Animated.spring(nativePop, {
-              toValue: 1,
-              tension: 210,
-              friction: 18,
-              useNativeDriver: true,
-            }),
-          ]).start();
-        }
-      }
-      return;
-    }
+    if (!visible) return;
+    setSnap({ variant, tone, title, subtitle });
+    setMounted(true);
+  }, [visible, variant, tone, title, subtitle]);
 
+  // 切线、首次出帧和再次缓冲可能紧挨着到达。沿用当前透明度，避免从完全不透明重新开始。
+  useEffect(() => {
     if (!mounted) return;
     if (reduceMotion) {
-      setMounted(false);
-      setClosing(false);
+      nativeFade.setValue(1);
+      nativePop.setValue(1);
+      if (!visible) setMounted(false);
       return;
     }
-    setClosing(true);
-    if (!isWeb) {
-      Animated.parallel([
-        Animated.timing(nativeFade, {
-          toValue: 0,
-          duration: EXIT_DURATION_MS,
-          easing: Easing.in(Easing.quad),
-          useNativeDriver: true,
-        }),
-        Animated.timing(nativePop, {
-          toValue: 1.05,
-          duration: EXIT_DURATION_MS,
-          easing: Easing.in(Easing.quad),
-          useNativeDriver: true,
-        }),
-      ]).start(({ finished }) => {
-        if (finished) {
-          setMounted(false);
-          setClosing(false);
-        }
-      });
-      return;
+    if (isWeb) {
+      if (visible) return;
+      const timer = setTimeout(() => setMounted(false), EXIT_DURATION_MS);
+      return () => clearTimeout(timer);
     }
-    exitTimerRef.current = setTimeout(() => {
-      exitTimerRef.current = null;
-      setMounted(false);
-      setClosing(false);
-    }, EXIT_DURATION_MS);
-  }, [visible, variant, tone, title, subtitle, mounted, isWeb, reduceMotion, nativeFade, nativePop]);
+    const animation = Animated.parallel([
+      Animated.timing(nativeFade, {
+        toValue: visible ? 1 : 0,
+        duration: visible ? 160 : EXIT_DURATION_MS,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(nativePop, {
+        toValue: visible ? 1 : 0.96,
+        duration: visible ? 210 : EXIT_DURATION_MS,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]);
+    animation.start(({ finished }) => {
+      if (finished && !visible) setMounted(false);
+    });
+    return () => animation.stop();
+  }, [visible, mounted, isWeb, reduceMotion, nativeFade, nativePop]);
 
-  useEffect(() => {
-    return () => {
-      if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
-    };
-  }, []);
+  const compact = snap.variant === 'local' || (viewport.height > 0 && viewport.height < 174) ||
+    viewport.width < Math.max(288, 244 * fontScale);
 
   // 原生端循环动效：星环正反双轨旋转 + 三柱声波呼吸 + 底边流光
   useEffect(() => {
@@ -340,9 +290,11 @@ export function VideoLoadingOverlay({
     const b3 = makeBarLoop(eqWave3, 320);
 
     cometLoop.start();
-    if (snap.variant === 'initial') {
-      cwLoop.start();
-      ccwLoop.start();
+    if (snap.variant !== 'buffering') {
+      if (!compact) {
+        cwLoop.start();
+        ccwLoop.start();
+      }
       b1.start();
       b2.start();
       b3.start();
@@ -356,9 +308,9 @@ export function VideoLoadingOverlay({
       b2.stop();
       b3.stop();
     };
-  }, [isWeb, mounted, reduceMotion, snap.variant, spinCw, spinCcw, eqWave1, eqWave2, eqWave3, cometProg]);
+  }, [isWeb, mounted, reduceMotion, snap.variant, compact, spinCw, spinCcw, eqWave1, eqWave2, eqWave3, cometProg]);
 
-  if (!mounted) return null;
+  if (!mounted || (closing && reduceMotion)) return null;
 
   const isAmber = snap.tone === 'amber';
   const primaryArc = isAmber ? AMBER : MINT;
@@ -378,7 +330,7 @@ export function VideoLoadingOverlay({
   });
   const cometTranslate = cometProg.interpolate({
     inputRange: [0, 1],
-    outputRange: [-railWidth * 0.36, railWidth],
+    outputRange: [-viewport.width * 0.36, viewport.width],
   });
 
   const webGlassSurface: ViewStyle = isWeb
@@ -411,9 +363,29 @@ export function VideoLoadingOverlay({
       } as unknown as ViewStyle)
     : { backgroundColor: 'rgba(8, 12, 16, 0.38)' };
 
+  const equalizer = (
+    <View style={styles.eqRow}>
+      {[eqWave1, eqWave2, eqWave3].map((value, i) => (
+        <Animated.View
+          key={i}
+          {...(isWeb ? ({ dataSet: { ltVidload: 'eq-' + (i + 1) } } as object) : null)}
+          style={[
+            styles.eqBar,
+            i === 1 ? styles.eqBarCenter : styles.eqBarSide,
+            { backgroundColor: [MINT_BRIGHT, '#FFFFFF', AMBER][i] },
+            !isWeb && !reduceMotion && { transform: [{ scaleY: value }] },
+          ]}
+        />
+      ))}
+    </View>
+  );
+
   return (
     <Animated.View
       testID={testID}
+      onLayout={({ nativeEvent: { layout: { width, height } } }) => {
+        setViewport(previous => previous.width === width && previous.height === height ? previous : { width, height });
+      }}
       pointerEvents="none"
       {...(isWeb
         ? ({
@@ -426,35 +398,30 @@ export function VideoLoadingOverlay({
         : null)}
       style={[
         styles.root,
-        snap.variant === 'initial' && initialVeil,
+        snap.variant === 'initial' && !compact && initialVeil,
         !isWeb && { opacity: nativeFade },
       ]}
     >
       {/* B 基因：首帧起播时的斜向银幕柔和扫光（播中缓冲时关闭以免干扰静止帧） */}
-      {snap.variant === 'initial' && isWeb && !reduceMotion ? (
+      {snap.variant === 'initial' && !compact && isWeb && !reduceMotion ? (
         <View
           {...({ dataSet: { ltVidload: 'sweep' } } as object)}
           style={[styles.sweepBeam, webSweepStyle]}
         />
       ) : null}
 
-      {snap.variant === 'initial' ? (
+      {snap.variant !== 'buffering' ? (
         <Animated.View
           style={[
             styles.centerStack,
             !isWeb && { transform: [{ scale: nativePop }] },
           ]}
         >
-          {/* C + B 基因：58px 冰玻光环核心球 + 正反双轨星环 + 球心 3 柱呼吸声波 */}
-          <View
+          {!compact && <View
             {...(isWeb
               ? ({
                   dataSet: {
-                    ltVidload: closing
-                      ? 'orb-out'
-                      : isAmber
-                        ? 'orb-in-amber'
-                        : 'orb-in-emerald',
+                    ltVidload: isAmber ? 'orb-in-amber' : 'orb-in-emerald',
                   },
                 } as object)
               : null)}
@@ -506,57 +473,21 @@ export function VideoLoadingOverlay({
               </Svg>
             </Animated.View>
 
-            {/* 球心 3 柱微光呼吸声波 */}
-            <View
-              style={[
-                styles.eqRow,
-                isWeb
-                  ? ({ filter: 'drop-shadow(0 0 8px rgba(53, 211, 148, 0.48))' } as unknown as ViewStyle)
-                  : null,
-              ]}
-            >
-              <Animated.View
-                {...(isWeb ? ({ dataSet: { ltVidload: 'eq-1' } } as object) : null)}
-                style={[
-                  styles.eqBar,
-                  styles.eqBarSide,
-                  { backgroundColor: MINT_BRIGHT },
-                  !isWeb && !reduceMotion && { transform: [{ scaleY: eqWave1 }] },
-                ]}
-              />
-              <Animated.View
-                {...(isWeb ? ({ dataSet: { ltVidload: 'eq-2' } } as object) : null)}
-                style={[
-                  styles.eqBar,
-                  styles.eqBarCenter,
-                  { backgroundColor: '#FFFFFF' },
-                  !isWeb && !reduceMotion && { transform: [{ scaleY: eqWave2 }] },
-                ]}
-              />
-              <Animated.View
-                {...(isWeb ? ({ dataSet: { ltVidload: 'eq-3' } } as object) : null)}
-                style={[
-                  styles.eqBar,
-                  styles.eqBarSide,
-                  { backgroundColor: AMBER },
-                  !isWeb && !reduceMotion && { transform: [{ scaleY: eqWave3 }] },
-                ]}
-              />
-            </View>
-          </View>
+            {equalizer}
+          </View>}
 
-          {/* A 基因：冰玻状态短胶囊 + 三点律动 */}
           <View
             {...(isWeb
-              ? ({ dataSet: { ltVidload: closing ? 'pill-out' : 'pill-in' } } as object)
+              ? ({ dataSet: { ltVidload: 'pill-in' } } as object)
               : null)}
             style={[styles.statusPill, { borderColor: pillBorder }, webGlassSurface]}
           >
             <FrostedGlassBackdrop variant="cinema" kind="pill" borderRadius={999} webStyleHandled />
+            {compact ? equalizer : null}
             <Text accessibilityLiveRegion="polite" numberOfLines={1} style={styles.statusTitle}>
               {snap.title}
             </Text>
-            <View style={styles.dotsRow}>
+            {!compact && <View style={styles.dotsRow}>
               {[1, 2, 3].map((idx) => (
                 <View
                   key={idx}
@@ -564,8 +495,8 @@ export function VideoLoadingOverlay({
                   style={[styles.dot, { backgroundColor: dotColor }]}
                 />
               ))}
-            </View>
-            {snap.subtitle ? (
+            </View>}
+            {!compact && snap.subtitle ? (
               <>
                 <View style={styles.pillSep} />
                 <Text numberOfLines={1} style={styles.statusSub}>
@@ -579,7 +510,6 @@ export function VideoLoadingOverlay({
 
       {/* 跳转后只在底边显示流光，避免与手势提示、字幕及进度条重叠。 */}
       <View
-        onLayout={isWeb ? undefined : event => setRailWidth(event.nativeEvent.layout.width)}
         accessible={snap.variant === 'buffering'}
         accessibilityRole="progressbar"
         accessibilityLabel={snap.title}
@@ -683,7 +613,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     letterSpacing: 0.3,
-    flexShrink: 0,
+    flexShrink: 1,
     zIndex: 1,
   },
   pillSep: {
@@ -697,7 +627,7 @@ const styles = StyleSheet.create({
     color: 'rgba(255, 255, 255, 0.68)',
     fontSize: 11,
     fontWeight: '500',
-    flexShrink: 0,
+    flexShrink: 1,
     zIndex: 1,
   },
   dotsRow: {

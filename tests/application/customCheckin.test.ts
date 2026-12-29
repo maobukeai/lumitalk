@@ -56,6 +56,22 @@ async function setupRuntimeWithClock(initialDate: string) {
   };
 }
 
+it('打卡增删改存储失败时保留原列表，恢复可写后可重试', async () => {
+  const { storage } = await setupRuntimeWithClock('2026-05-11');
+  const { addCustomCheckinTask, updateCustomCheckinTask, deleteCustomCheckinTask } = useAppStore.getState();
+  const input = { title: '读书', dimension: 'expression', schedule: 'daily' } as const;
+  const task = await addCustomCheckinTask(input);
+  expect(task).toBeTruthy();
+  const put = storage.setItem;
+  storage.setItem = async () => { throw new Error('quota'); };
+  expect(await addCustomCheckinTask(input)).toBeNull();
+  expect(await updateCustomCheckinTask(task!.id, { title: '改名' })).toBeNull();
+  expect(await deleteCustomCheckinTask(task!.id)).toBe(false);
+  expect(useAppStore.getState().customCheckinTasks).toEqual([task]);
+  storage.setItem = put;
+  expect(await deleteCustomCheckinTask(task!.id)).toBe(true);
+});
+
 describe('custom checkin domain helpers', () => {
   it('evaluates daily, weekdays, and once schedules purely by calendar date', () => {
     // 2026-12-18 是周五，2026-12-19 是周六，2026-12-20 是周日，2026-12-21 是周一

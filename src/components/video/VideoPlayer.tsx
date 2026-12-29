@@ -1,23 +1,30 @@
 import { useEvent, useEventListener, useReleasingSharedObjectWithLifecycle } from 'expo';
 import { createVideoPlayer, isPictureInPictureSupported, VideoView, type BufferOptions, type VideoTrack } from 'expo-video';
 import { hasPlaybackHeadroom, PlaybackStandby } from './playbackStandby';
+import { NativeVideoProgress } from './nativeVideoProgress';
 import { AndroidDramaStage, PlaybackSurface } from './AndroidDramaStage';
+import { useNativeDetail } from '../../platform/nativeDetail';
+import { useVideoEnhancement } from './useVideoEnhancement';
 import {
   createMutedStandby, createPlaybackPlayer, dramaSessionArtwork, monitorDramaOpening, nativeDramaQueue,
   releasePlaybackPlayer, takeNativeDrama,
 } from './dramaOpening';
 import { canReuseDramaPlayer, type DramaTarget } from './nativeDramaQueue';
+import { updateNativePlaybackStatus } from './nativePlaybackStatus';
 import { canPrepareNativeFile, resolvePlaybackEpisode } from './videoPlaybackWarmup';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { AppState, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { classifyVideoDimensions, HD_QUALITY_ERROR } from '../../infrastructure/video/videoResolution';
 import { colors, radius, resolveTouchHitSlop, spacing, typography } from '../../theme/tokens';
 import type { VideoFrameResolution, VideoPlayerProps } from './videoPlayerTypes';
+import { declaredBitrate, nativeQualityChoices, selectedQualityChoice, type VideoQualityInfo } from './videoQuality';
 import { VideoLoadingOverlay } from './VideoLoadingOverlay';
 import {
   buildNativeBufferOptions,
   buildNativeSeekTolerance,
   dramaStartBufferSeconds,
+  hasPlaybackTimeline,
+  isLocalVideoFile,
   resolveVideoLoadingPresentation,
   shouldShowAmbientPoster,
   shouldLimitVideoPrefetch,
@@ -89,6 +96,7 @@ export function VideoPlayer(props: VideoPlayerProps) {
 
 function PlaybackAttempt({
   mediaUrl,
+  qualityPreference = 'auto',
   type,
   title,
   enforceHd = false,
@@ -134,6 +142,10 @@ function PlaybackAttempt({
   const [outroCancelled, setOutroCancelled] = useState(false);
   const [hdGate, setHdGate] = useState<HdGate>(enforceHd ? 'checking' : 'verified');
   const [resolution, setResolution] = useState<VideoFrameResolution>();
+  const [enhance] = useVideoEnhancement();
+  const [sdr, setSdr] = useState(false);
+  const [qualityInfo, setQualityInfo] = useState<VideoQualityInfo>();
+  const appliedLimit = useRef<string | null>(null);
   const hdGateRef = useRef(hdGate);
   const hadVideoFrameRef = useRef(false);
   const wasMutedRef = useRef(initialMuted);
@@ -150,6 +162,7 @@ function PlaybackAttempt({
   const outroCancelledRef = useRef(outroCancelled);
 
   const hasSeekedInitialRef = useRef(false);
+  const [progress] = useState(() => new NativeVideoProgress());
   const hasAutoSkippedOutroRef = useRef(false);
   const outroCountdownActiveRef = useRef(false);
   const lastProgressSentAtRef = useRef(0);
@@ -168,6 +181,8 @@ function PlaybackAttempt({
   outroCancelledRef.current = outroCancelled;
 
   const owner = useRef({}).current;
+  const onlineVod = !isLive && !shortDrama && !isLocalVideoFile(mediaUrl);
+  const androidVod = Platform.OS === 'android' && onlineVod;
   const androidDrama = Platform.OS === 'android' && shortDrama && !isLive && !enforceHd;
   const fileQueue = androidDrama && canPrepareNativeFile(mediaUrl, nextEpisodeUrl);
   // 已有候播接管且旧集清空后，可以把下一份完整文件装入同一纹理，省去重新挂载和等布局。
@@ -185,18 +200,20 @@ function PlaybackAttempt({
     const instance = waiting ?? createPlaybackPlayer(createVideoPlayer, {
       uri: mediaUrl, contentType,
       metadata: { title, artwork: shortDrama ? dramaSessionArtwork(posterUrl) : posterUrl || undefined },
-    }, androidDrama && integratedControls);
+    });
     if (reusable) nativeDramaQueue.attach(owner, instance);
     tookStandby.current = sampleOnStart && Boolean(waiting);
     instance.timeUpdateEventInterval = sampleOnStart ? 0 : 1;
     instance.preservesPitch = true;
     try {
-      const normal = buildNativeBufferOptions(isLive, mediaUrl);
-      // 连滑时不要为很快会跳过的一集下载几十秒。冷开、续播、跳片头沿用完整缓冲。
-      restoreBuffer.current = tookStandby.current && contentType === 'hls' && playFromStart ? normal : null;
-      instance.bufferOptions = restoreBuffer.current
-        ? { ...normal, preferredForwardBufferDuration: dramaStartBufferSeconds(initialRate) }
-        : normal;
+      if (!onlineVod) {
+        const normal = buildNativeBufferOptions(isLive, mediaUrl, { shortDrama });
+        // 连滑时不要为很快会跳过的一集下载几十秒。冷开、续播、跳片头沿用完整缓冲。
+        restoreBuffer.current = tookStandby.current && contentType === 'hls' && playFromStart ? normal : null;
+        instance.bufferOptions = restoreBuffer.current
+          ? { ...normal, preferredForwardBufferDuration: dramaStartBufferSeconds(initialRate) }
+          : normal;
+      }
       instance.seekTolerance = buildNativeSeekTolerance();
     } catch {
       // Older runtimes may lack buffer options.
@@ -212,6 +229,8 @@ function PlaybackAttempt({
       if (!reusable) return releasePlaybackPlayer(previous);
       nativeDramaQueue.retire(owner, previous, pipActive ? undefined : (retired) => {
         retired.pause();
+        // This player may be assigned to a different episode or even a new series.
+        if (appliedLimit.current) retired.maxResolution = null;
         retired.muted = true;
         retired.timeUpdateEventInterval = 0;
         return retired.replaceAsync(null);
@@ -225,6 +244,21 @@ function PlaybackAttempt({
     mountedPlayer.current = player;
     return () => { mountedPlayer.current = null; };
   }, [player]);
+
+  const limit = selectedQualityChoice(qualityInfo?.choices, qualityPreference);
+  useEffect(() => {
+    if (contentType !== 'hls' || mountedPlayer.current !== player) return;
+    const key = limit ? `${limit.width}x${limit.height}` : null;
+    if (appliedLimit.current === key) return;
+    try {
+      player.maxResolution = limit ? { width: limit.width, height: limit.height } : null;
+      appliedLimit.current = key;
+    } catch {
+      // Older native builds can still play using the system's adaptive selection.
+      setQualityInfo(prev => prev && { ...prev, choices: [] });
+      appliedLimit.current = null;
+    }
+  }, [player, contentType, limit]);
 
   useEffect(() => {
     const normal = restoreBuffer.current;
@@ -240,22 +274,26 @@ function PlaybackAttempt({
     return () => clearTimeout(timer);
   }, [player]);
 
-  useEffect(() => {
-    if (enforceHd || autoPlay) player.play();
-    return () => player.pause();
-  }, [player, enforceHd, autoPlay]);
-
-  // useEvent 只在订阅时需要初值。避免每次进度和手势更新都跨到原生读取四个属性。
+  // 只在订阅时读取初值，避免每次进度和手势更新都跨到原生读取属性。
   const initialEvents = useMemo(() => ({
-    status: { status: player.status },
     playing: { isPlaying: player.playing },
     muted: { muted: player.muted },
     volume: { volume: player.volume },
   }), [player]);
-  const { status } = useEvent(player, 'statusChange', initialEvents.status);
+  const [{ status, seeking }, updateStatus] = useReducer(updateNativePlaybackStatus, player,
+    (current) => ({ status: current.status, seeking: false }));
+  useEventListener(player, 'statusChange', (event) => updateStatus(event.status));
   const { isPlaying } = useEvent(player, 'playingChange', initialEvents.playing);
   const { muted } = useEvent(player, 'mutedChange', initialEvents.muted);
   const { volume } = useEvent(player, 'volumeChange', initialEvents.volume);
+  useEffect(() => {
+    // 首片或候播可能在渲染与订阅之间就绪。补读一次，避免漏掉首次 ready 后无法识别卡顿。
+    if (onlineVod) updateStatus(player.status);
+  }, [player, onlineVod]);
+  useEffect(() => {
+    if (enforceHd || autoPlay) player.play();
+    return () => player.pause();
+  }, [player, enforceHd, autoPlay]);
   const [hasBeenReady, setHasBeenReady] = useState(false);
   const [hadFirstFrame, setHadFirstFrame] = useState(false);
   const [hasHeadroom, setHasHeadroom] = useState(false);
@@ -265,6 +303,23 @@ function PlaybackAttempt({
     return () => subscription.remove();
   }, []);
   const [buffering, setBuffering] = useState(false);
+  const [lowMemory, setLowMemory] = useState(false);
+  useEffect(() => {
+    if (!onlineVod) return;
+    const subscription = AppState.addEventListener('memoryWarning', () => setLowMemory(true));
+    return () => subscription.remove();
+  }, [onlineVod]);
+  // 在 play() 前更新当前播放器。倍速变化时原地扩充前向缓冲，不重新装载片源。
+  // ExoPlayer 跳转和卡顿恢复共用起播门槛。拖动、续播、跳片头仍按 0.5 秒拉起。
+  const recovering = androidVod && hadFirstFrame && buffering && status === 'loading' && !seeking;
+  useLayoutEffect(() => {
+    if (!onlineVod) return;
+    try {
+      player.bufferOptions = buildNativeBufferOptions(false, mediaUrl, { rate: initialRate, recovering, lowMemory });
+    } catch {
+      // 旧运行环境不支持动态调整时保留播放器默认值。
+    }
+  }, [player, onlineVod, mediaUrl, initialRate, recovering, lowMemory]);
   useEffect(() => {
     setHasBeenReady(false);
     setHadFirstFrame(false);
@@ -300,7 +355,8 @@ function PlaybackAttempt({
   // 有续播/跳片头时先定位，避免把片头的缓冲误当成当前进度的余量。
   const canChain = shortDrama && playFromStart && !isLive && hdGate === 'verified' && status === 'readyToPlay';
   const localFile = fileQueue && playFromStart;
-  const canPrefetch = foreground && !buffering && !playbackError &&
+  const canPrefetch = foreground && !lowMemory && !buffering && !playbackError &&
+    (!onlineVod || (status === 'readyToPlay' && !seeking)) &&
     (localFile || ((hadFirstFrame || canChain) && hasHeadroom));
   useEffect(() => {
     if (androidDrama || !shortDrama || !foreground || !(hadFirstFrame || canChain) || !nextEpisodeUrl || isLive || hasHeadroom ||
@@ -361,7 +417,7 @@ function PlaybackAttempt({
   // 清理跟随播放目标的生命周期。拖动或缓冲时已准备好的四秒数据无需再下载。
   useEffect(() => releaseCandidate, [releaseCandidate, mediaUrl, nextEpisodeUrl, nextEpisodeType, type]);
   useEffect(() => {
-    if (shortDrama || !foreground || playbackError || isLive || !nextEpisodeUrl || nextEpisodeUrl === mediaUrl) {
+    if (shortDrama || !foreground || lowMemory || playbackError || isLive || !nextEpisodeUrl || nextEpisodeUrl === mediaUrl) {
       releaseCandidate();
       return;
     }
@@ -382,7 +438,8 @@ function PlaybackAttempt({
     if (!canPrefetch) return;
     const controller = new AbortController();
     void resolvePlaybackEpisode(nextEpisodeUrl, controller.signal).then((uri) => {
-      if (controller.signal.aborted || uri === mediaUrl) return;
+      // 普通影视的后台候播没有渲染表面，本地文件直接等选中再打开。
+      if (controller.signal.aborted || uri === mediaUrl || (Platform.OS === 'android' && isLocalVideoFile(uri))) return;
       const discard = standby.prepare(uri, () => createMutedStandby({
         url: nextEpisodeUrl, type: nextEpisodeType ?? type, title: nextEpisodeTitle,
         posterUrl: nextEpisodePosterUrl ?? posterUrl,
@@ -390,7 +447,7 @@ function PlaybackAttempt({
       candidateRef.current = { uri, discard };
     }).catch(() => {}); // 资源不足、解析失败时仍可正常冷启动。
     return () => controller.abort();
-  }, [shortDrama, canPrefetch, hasHeadroom, foreground, playbackError, isLive, nextEpisodeUrl, nextEpisodeType, nextEpisodeTitle,
+  }, [shortDrama, canPrefetch, hasHeadroom, foreground, lowMemory, playbackError, isLive, nextEpisodeUrl, nextEpisodeType, nextEpisodeTitle,
     mediaUrl, type, posterUrl, nextEpisodePosterUrl, releaseCandidate]);
   const ready =
     hdGate === 'verified' &&
@@ -423,10 +480,13 @@ function PlaybackAttempt({
     if (player.playing) {
       player.pause();
     } else {
-      if (!isLive && player.duration > 0 && player.currentTime >= player.duration) player.replay();
+      if (!isLive && player.duration > 0 && player.currentTime >= player.duration) {
+        player.replay();
+        if (androidVod) updateStatus('seek');
+      }
       player.play();
     }
-  }, [ready, player, isLive]);
+  }, [ready, player, isLive, androidVod]);
 
   const setVolume = useCallback((level: number) => {
     if (!ready || hdGateRef.current !== 'verified' || !Number.isFinite(level)) return;
@@ -448,6 +508,11 @@ function PlaybackAttempt({
     onTimeSnapshotRef.current?.(position, safeDuration);
   }, []);
 
+  const seekPlayer = useCallback((seconds: number) => {
+    player.currentTime = seconds;
+    if (androidVod) updateStatus('seek');
+  }, [player, androidVod]);
+
   const seekTo = useCallback((seconds: number) => {
     if (!ready || hdGateRef.current !== 'verified' || isLive || !Number.isFinite(seconds)) return;
     const rawDuration = player.duration;
@@ -456,19 +521,21 @@ function PlaybackAttempt({
     if (!Number.isFinite(duration) || duration <= 0) return;
     const target = Math.max(0, Math.min(seconds, duration));
     try {
-      player.currentTime = target;
+      seekPlayer(target);
     } catch {
       return;
     }
+    progress.userSeek();
     updateSnapshot(target, duration);
-    if (!player.playing) onProgressRef.current?.(target, duration);
-  }, [ready, player, updateSnapshot, isLive]);
+    if (target === 0 || !player.playing) onProgressRef.current?.(target, duration);
+  }, [ready, player, updateSnapshot, isLive, seekPlayer, progress]);
 
   useEffect(() => {
     onDisplayControlsChange?.({
       mediaUrl,
       ready,
       failed,
+      waitingForData: status === 'loading',
       buffering: hadFirstFrame && buffering,
       canPrefetch,
       canResolve: shortDrama && foreground && hadFirstFrame && !buffering && !playbackError,
@@ -482,14 +549,15 @@ function PlaybackAttempt({
       outroCountdownActive,
       mediaFormat: contentType,
       resolution: ready ? resolution : undefined,
+      quality: ready ? qualityInfo : undefined,
       enterFullscreen: ready && !integratedControls ? enterFullscreen : undefined,
       togglePictureInPicture: ready && supportsPip ? togglePictureInPicture : undefined,
       pictureInPictureActive: pipActive,
       viaProxy: false,
     });
   }, [
-    shortDrama, foreground, hadFirstFrame, buffering, playbackError, failed,
-    mediaUrl, contentType, ready, canPrefetch, resolution, integratedControls, enterFullscreen, onDisplayControlsChange,
+    shortDrama, foreground, hadFirstFrame, status, buffering, playbackError, failed,
+    mediaUrl, contentType, ready, canPrefetch, resolution, qualityInfo, integratedControls, enterFullscreen, onDisplayControlsChange,
     supportsPip, pipActive, togglePictureInPicture,
     isPlaying, muted, volume, togglePlayback, seekTo, setVolume, toggleMute, outroCountdownActive,
   ]);
@@ -507,6 +575,7 @@ function PlaybackAttempt({
   }, [player]);
 
   const verifyHdTrack = useCallback((track: VideoTrack | null, tracks: VideoTrack[]) => {
+    setSdr(track?.videoRange === 'sdr' && (track.frameRate ?? 0) <= 40);
     const supportedTracks = tracks.filter((candidate) => candidate.isSupported !== false);
     // A single iOS asset track without a rendition URL has native asset dimensions.
     // A list of advertised adaptive renditions cannot identify the track in use.
@@ -516,10 +585,21 @@ function PlaybackAttempt({
     );
     const quality = classifyTrack(measuredTrack);
     const displayTrack = measuredTrack ?? (supportedTracks.length === 1 ? supportedTracks[0] : null);
+    const bitrate = declaredBitrate(displayTrack?.averageBitrate, displayTrack?.peakBitrate);
+    const choices = contentType === 'hls' && tracks.length ? nativeQualityChoices(supportedTracks, enforceHd) : null;
+    const sourceSizeOnly = Boolean(displayTrack && !measuredTrack);
+    setQualityInfo(prev => {
+      // videoTrackChange may carry just the current track. Keep the full sourceLoad list.
+      const next = choices ?? prev?.choices ?? [];
+      if (prev && prev.bitrate === bitrate && prev.sourceSizeOnly === sourceSizeOnly &&
+          prev.choices.length === next.length && next.every((item, index) =>
+            prev.choices[index]?.width === item.width && prev.choices[index]?.height === item.height)) return prev;
+      return { mode: 'limit', choices: next, bitrate, sourceSizeOnly };
+    });
     if (displayTrack && displayTrack.size.width > 0 && displayTrack.size.height > 0) {
       const { width, height } = displayTrack.size;
       setResolution((current) => current?.width === width && current.height === height ? current : { width, height });
-    }
+    } else setResolution(undefined);
     if (!enforceHd || hdGateRef.current === 'belowHd' || hdGateRef.current === 'unknown') return;
     if (quality === 'hd') {
       updateHdGate('verified');
@@ -531,7 +611,7 @@ function PlaybackAttempt({
       return;
     }
     updateHdGate('checking');
-  }, [enforceHd, updateHdGate]);
+  }, [enforceHd, updateHdGate, contentType]);
 
   useEventListener(player, 'videoTrackChange', ({ videoTrack }) => {
     verifyHdTrack(videoTrack, videoTrack && !enforceHd ? [] : player.availableVideoTracks);
@@ -619,6 +699,7 @@ function PlaybackAttempt({
     if (isLive) return;
 
     const duration = player.duration;
+    progress.begin(0);
     updateSnapshot(androidDrama ? lastPositionRef.current : player.currentTime, duration);
     const initPos =
       typeof initialPositionRef.current === 'number' &&
@@ -636,8 +717,9 @@ function PlaybackAttempt({
           ? Math.min(introSec, Math.max(0, duration - 5))
           : introSec;
       if (target > 1) {
+        progress.begin(target);
         try {
-          player.currentTime = target;
+          seekPlayer(target);
           updateSnapshot(target, duration);
           setIntroToastText(`已自动跳过片头 ${formatClock(target)}`);
         } catch {
@@ -653,8 +735,9 @@ function PlaybackAttempt({
           ? Math.min(initPos, Math.max(0, duration - 2))
           : initPos;
       if (clamped > INITIAL_SEEK_THRESHOLD_SEC) {
+        progress.begin(clamped);
         try {
-          player.currentTime = clamped;
+          seekPlayer(clamped);
           updateSnapshot(clamped, duration);
         } catch {
           // ignore unseekable stream error
@@ -662,13 +745,13 @@ function PlaybackAttempt({
       }
     } else if (enforceHd && player.currentTime > 1) {
       try {
-        player.currentTime = initPos;
+        seekPlayer(initPos);
         updateSnapshot(initPos, duration);
       } catch {
         // Some streams do not support seeking after validation.
       }
     }
-  }, [status, hdGate, isLive, player, enforceHd, autoPlay, updateSnapshot, androidDrama]);
+  }, [status, hdGate, isLive, player, enforceHd, autoPlay, updateSnapshot, androidDrama, seekPlayer, progress]);
 
   useEventListener(player, 'playbackRateChange', ({ playbackRate: nextRate }) => {
     if (!isLive && Number.isFinite(nextRate) && nextRate > 0) {
@@ -677,6 +760,7 @@ function PlaybackAttempt({
   });
 
   useEventListener(player, 'timeUpdate', ({ currentTime, bufferedPosition }) => {
+    if (seeking && bufferedPosition > currentTime) updateStatus('buffered');
     if (hdGateRef.current !== 'verified' || hasAutoSkippedOutroRef.current || !Number.isFinite(currentTime) || currentTime < 0) return;
     const startupSample = sampleOnStart && (currentTime === 0 || !hasSeekedInitialRef.current);
     if (startupSample && !canChain) return;
@@ -688,8 +772,8 @@ function PlaybackAttempt({
         hasPlaybackHeadroom(currentTime, bufferedPosition, duration, initialRate, started || continuing, shortDrama)
       );
     }
-    // 候播接管时的零秒采样只用于判断缓冲，不能用来覆盖已有续播位置。
-    if (startupSample) return;
+    // 普通点播与候播共用保护。首帧前和异步定位期间的采样只用于判断缓冲。
+    if (!isLive && !progress.acceptSample(currentTime, isPlaying, hadVideoFrameRef.current)) return;
     updateSnapshot(currentTime, duration);
 
     const now = Date.now();
@@ -742,14 +826,15 @@ function PlaybackAttempt({
       outroCountdownActiveRef.current = false;
       setOutroCountdownSec(null);
     }
-    if (lastPositionRef.current > 0) {
+    if (progress.canSave && lastPositionRef.current > 0) {
       onProgressRef.current?.(lastPositionRef.current, lastDurationRef.current);
     }
   });
 
   useEventListener(player, 'playToEnd', () => {
-    // ExoPlayer 在空时间线上也会发出结束通知，不能让刚挂载的播放器自动跳集。
-    if (androidDrama && !hasBeenReady && !hadVideoFrameRef.current && !lastDurationRef.current) return;
+    if (!isLive && !progress.canFinish(hadVideoFrameRef.current)) return;
+    if (Platform.OS === 'android' &&
+        !hasPlaybackTimeline(hasBeenReady, hadVideoFrameRef.current, lastDurationRef.current)) return;
     if (hdGateRef.current !== 'verified' || hasAutoSkippedOutroRef.current) return;
     outroCountdownActiveRef.current = false;
     setOutroCountdownSec(null);
@@ -764,11 +849,11 @@ function PlaybackAttempt({
 
   useEffect(() => {
     return () => {
-      if (lastPositionRef.current > 0) {
+      if (progress.canSave && lastPositionRef.current > 0) {
         onProgressRef.current?.(lastPositionRef.current, lastDurationRef.current);
       }
     };
-  }, []);
+  }, [progress]);
 
   const handleCancelOutro = useCallback(() => {
     outroCountdownActiveRef.current = false;
@@ -781,6 +866,10 @@ function PlaybackAttempt({
     shouldShowAmbientPoster({ posterUrl, ready, resolution });
   // 进度、暂停和手势提示的更新无需向原生层重新提交播放器视图。
   const frameReady = !androidDrama || status === 'readyToPlay';
+  useNativeDetail(viewRef, Boolean(enhance && sdr && foreground && integratedControls &&
+    !isLive && !pipActive && !lowMemory && !buffering && initialRate <= 1.25 &&
+    hadFirstFrame && status === 'readyToPlay' && resolution &&
+    Math.max(resolution.width, resolution.height) <= 1920), 'video', mediaUrl);
   const surface = useMemo(() => (
     <PlaybackSurface
       owner={owner}
@@ -837,7 +926,7 @@ function PlaybackAttempt({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="重试播放"
-            onPress={() => onRetry(lastPositionRef.current > 0 || lastDurationRef.current > 0 ? lastPositionRef.current : undefined)}
+            onPress={() => onRetry(progress.canSave ? lastPositionRef.current : undefined)}
             style={styles.retryButton}
           >
             <Text style={styles.retryText}>重试播放</Text>
@@ -911,6 +1000,7 @@ function PlaybackAttempt({
           buffering,
           checkingHd,
           isLive,
+          isLocal: isLocalVideoFile(mediaUrl),
         })}
       />}
     </View>

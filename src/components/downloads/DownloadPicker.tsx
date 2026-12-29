@@ -2,7 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { isAdultCuratedSource } from '../../content/curatedBookSources';
 import type { ComicChapterPreviewResult, ComicPreviewChapter } from '../../infrastructure/bookSource/comicPreviewClient';
-import { formatBytes, partKey, readableIssue, rowFraction, type DownloadRow } from '../../infrastructure/offline/model';
+import {
+  formatBytes, partKey, readableIssue, rowFraction, savedVideoQuality, type DownloadQuality, type DownloadRow,
+} from '../../infrastructure/offline/model';
+import { DownloadQualityBar } from './DownloadQualityBar';
 import { mediaDownloads, type MediaRequest } from '../../infrastructure/offline/queue';
 import { allComicChapters, comicRequest, episodeRequest, type ComicTarget, type VideoTarget } from '../../infrastructure/offline/requests';
 import { getAppPalette, type AppSurfacePalette } from '../../theme/tokens';
@@ -111,8 +114,10 @@ export function EpisodeDownloads({ target, current, dark, offlineOnly, local }: 
   const { preset } = useAppTheme();
   const palette = getAppPalette(dark ? 'obsidian' : 'dawn', preset);
   const { video, line, sourceId, sourceName } = target;
+  const [quality, setQuality] = useState<DownloadQuality>('best');
   const requests = useMemo(() => offlineOnly ? [] : line.episodes.map((_, i) =>
-    episodeRequest({ video, line, sourceId, sourceName }, i)), [video, line, sourceId, sourceName, offlineOnly]);
+    episodeRequest({ video, line, sourceId, sourceName }, i, { quality })),
+    [video, line, sourceId, sourceName, offlineOnly, quality]);
   if (offlineOnly) {
     return (
       <View style={[s.info, { backgroundColor: palette.pineSoftTint }]}>
@@ -123,7 +128,9 @@ export function EpisodeDownloads({ target, current, dark, offlineOnly, local }: 
       </View>
     );
   }
-  return <Picker requests={requests} current={current} palette={palette} local={local} checkLive={video.isLive} />;
+  return <Picker requests={requests} current={current} palette={palette} local={local} checkLive={video.isLive}
+    qualityChoice={!video.isLive && line.episodes.some(e => e.contentType === 'hls')
+      ? { quality, onChange: setQuality } : undefined} />;
 }
 
 type Props = {
@@ -133,10 +140,11 @@ type Props = {
   local?: boolean;
   checkLive?: boolean;
   initiallyOpen?: boolean;
+  qualityChoice?: { quality: DownloadQuality; onChange: (value: DownloadQuality) => void };
   loadFull?: (signal: AbortSignal) => Promise<void>;
 };
 
-function Picker({ requests, current, palette: p, local, loadFull, checkLive, initiallyOpen }: Props) {
+function Picker({ requests, current, palette: p, local, loadFull, checkLive, initiallyOpen, qualityChoice }: Props) {
   const { rows, error } = useDownloads();
   const [open, setOpen] = useState(Boolean(initiallyOpen && requests.length > 1));
   const [selected, setSelected] = useState(new Set<string>());
@@ -155,7 +163,7 @@ function Picker({ requests, current, palette: p, local, loadFull, checkLive, ini
   const row = rows.get(partKey(active.part));
   const primary = stateText(row) || label;
   const secondary = row?.status === 'saved'
-    ? (local ? '本机播放' : formatBytes(row.received))
+    ? (savedVideoQuality(row.saved) || (local ? '本机播放' : formatBytes(row.received)))
     : row?.status === 'running' || row?.status === 'waiting' ? '暂停'
     : row?.status === 'error' ? '' : checkLive ? '仅支持点播' : only ? (comic ? '离线阅读' : '离线观看') : active.part.partTitle;
   const Icon = row?.status === 'saved' ? CheckIcon : row?.status === 'error' ? RefreshIcon : DownloadIcon;
@@ -216,6 +224,9 @@ function Picker({ requests, current, palette: p, local, loadFull, checkLive, ini
           </Pressable>
         ) : null}
       </View>
+      {qualityChoice && available.length > 0 ? (
+        <DownloadQualityBar {...qualityChoice} accent={p.pine} tint={p.pineSoftTint} muted={p.muted} />
+      ) : null}
       {row?.status === 'running' || row?.status === 'paused' ? (
         <View style={[s.track, { backgroundColor: p.pineSoft }]}>
           <View style={{ width: (rowFraction(row) * 100 + '%') as `${number}%`, height: 3, backgroundColor: p.pine }} />

@@ -1718,10 +1718,10 @@ export function createKnowledgeUseCases(
       return result;
     } finally {
       // 失败或全部跳过的临时图片不再占用磁盘。保留暂存数据以便重试。
-      for (const id of pending.keys()) {
-        await deleteComicAssetsForBook(id);
-        importingComicNamespaces.delete(id);
-      }
+      await Promise.allSettled([...pending.keys()].map(async id => {
+        try { await deleteComicAssetsForBook(id); }
+        finally { importingComicNamespaces.delete(id); }
+      }));
     }
   };
 

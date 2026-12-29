@@ -55,7 +55,7 @@ const practices = (credentialDescription: string) => [
   ['文字与复盘', '你主动使用在线提炼、问答、建议或复盘时，相关文字会发给配置的文字服务。使用前请检查服务商、选中的内容和额度。请避免输入密码、联系方式或他人隐私。'],
   ['图书、漫画、影视与朗读', '连接在线书源、漫源、影视点播或 IPTV 直播源时，相应第三方服务器会收到目录、页图、媒体流和必要的访问凭证请求；18+ 来源默认隐藏，需主动开启筛选。导入本地电子书与 CBZ 漫画默认仅在本机解析与缓存。自选封面生成本机缩略图并随备份导出。选择在线朗读时，获准使用的朗读文字会发给所选语音服务；仅本机材料需安装离线音色。'],
   ['跟读与发音反馈', '跟读录音可在本机回听。选择 OpenAI 后，主动点「分析这次跟读」会将参考短句和本次最长 15 秒的录音经你配置的语音服务发送给 OpenAI。'],
-  ['离线下载', '选中的漫画页图和影视文件会从来源下载到本机，不随学习备份导出。网页正式版会另存离线界面。可在「书架 → 离线下载 → 管理」中移除文件，保留阅读和观看进度。'],
+  ['漫画备份与离线下载', '本机导入的 CBZ 页图默认随未加密的备份导出，可单独关闭并保留原始文件。「离线下载」中的漫画页图和影视文件不随学习备份导出。网页正式版会另存离线界面。可在「书架 → 离线下载 → 管理」中移除文件，保留阅读和观看进度。'],
   ['批注与记录', '语音检索是否使用个人批注，可在语音设置中选择。手账、阅读进度、漫画与影视观看历史、通话记录和录音存在本机。在「声音与朗读」中关闭「保存通话原声」，之后的通话只保留文字。自行导出的文件可能包含私密内容。'],
   ['连接凭证', credentialDescription],
   ['保存与删除', '学习数据留在本机，直到你清除、覆盖或移除应用数据。未加密的导出文件由你保管。清除本机记录不会删除已导出文件、服务商记录、密钥和书源连接。'],
@@ -136,6 +136,7 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
   const [panel, setPanel] = useState<'details' | 'erase' | 'report' | 'licenses' | null>(null);
   const [license, setLicense] = useState<number | null>(null);
   const [confirmation, setConfirmation] = useState('');
+  const [retryCleanup, setRetryCleanup] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
 
@@ -178,6 +179,7 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
   const close = () => {
     if (busy) return;
     setLicense(null);
+    setRetryCleanup(false);
     setConfirmation('');
     setMessage('');
     setPanel(null);
@@ -186,7 +188,8 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
     if (!ready) return;
     setBusy(true);
     try {
-      const outcome = await reset();
+      const outcome = await reset({ retryCleanup });
+      setRetryCleanup(outcome === 'partial');
       if (outcome === 'cleared') {
         setConfirmation('');
         setMessage('');
@@ -195,7 +198,7 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
       } else {
         setMessage(
           outcome === 'partial'
-            ? '学习记录已移除，部分本机缓存未能清除。请重试。'
+            ? '主记录已移除，部分本机数据清理或界面刷新未完成。重试只处理未完成的项目。'
             : '清除未完成，请检查存储空间后重试。'
         );
       }
@@ -585,13 +588,13 @@ export function DataPrivacy({ onCleared }: { onCleared: () => void }) {
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="永久清除"
+              accessibilityLabel={retryCleanup ? '重试未完成项' : '永久清除'}
               disabled={!ready}
               onPress={() => void erase()}
               style={[s.confirm, !ready && s.disabled]}
             >
               <Text style={s.confirmText}>
-                {busy ? '正在清除…' : '永久清除'}
+                {busy ? '正在清除…' : retryCleanup ? '重试未完成项' : '永久清除'}
               </Text>
             </Pressable>
           </View>

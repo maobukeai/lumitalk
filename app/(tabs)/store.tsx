@@ -152,6 +152,9 @@ import {
   prioritizeSourcesForSearch,
   resolveAutoSearchDebounceMs,
   runStreamingSearchPool,
+  searchSourcesInScope,
+  storeSearchContext,
+  type StoreSearchScope,
 } from '../../src/application/streamingSearchEngine';
 import { isMainlandComicProtocol } from '../../src/domain/comicSourceMetadata';
 import {
@@ -246,8 +249,8 @@ import {
 } from '../../src/infrastructure/video/videoWatchHistory';
 import {
   buildUnifiedStoreHistory,
+  clearBookHistory,
   hideBookFromHistory,
-  hideBooksFromHistory,
   loadBookHistoryHiddenMap,
   type StoreHistoryFilter,
   type StoreMediaHistoryItem,
@@ -1499,8 +1502,8 @@ export default function BookstoreScreen(): React.JSX.Element {
 
   // 搜索 Sheet（支持当前源 / 全源聚合）
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
-  const [searchScope, setSearchScope] = useState<'current' | 'all'>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchScopes, setSearchScopes] = useState<Partial<Record<StoreTabChannel, StoreSearchScope>>>({});
+  const [searchDraft, setSearchDraft] = useState({ key: '', text: '' });
   const returnToSearchRef = useRef<boolean>(false);
   const searchScrollOffsetRef = useRef<number>(0);
   const searchScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
@@ -1556,12 +1559,6 @@ export default function BookstoreScreen(): React.JSX.Element {
     setVideoCrossRemoteMap({});
     setVideoCrossRemoteMeta(null);
   }, [cancelInFlightRemoteSearch]);
-
-  // 切换频道时清理搜索状态，避免图书/漫画/影视/短剧搜索词与远程缓存串台
-  useEffect(() => {
-    setSearchQuery('');
-    clearRemoteSearchResults();
-  }, [activeChannel, clearRemoteSearchResults]);
 
   // 关闭搜索抽屉时立即中止在途远程检索请求
   useEffect(() => {
@@ -2118,6 +2115,22 @@ export default function BookstoreScreen(): React.JSX.Element {
   }, [initialized, isStreamVideoChannel, isComicChannel, resolvedActiveSource]);
 
   const activeSourceId = resolvedActiveSource?.id ?? null;
+  const { scope: searchScope, key: searchTargetKey } = useMemo(() =>
+    storeSearchContext(
+      activeChannel, searchScopes[activeChannel],
+      isStreamVideoChannel ? activeStreamChannelSources : activeChannelSources,
+      isStreamVideoChannel ? activeVideoSourceId : activeSourceId,
+    ), [activeChannel, searchScopes, isStreamVideoChannel, activeStreamChannelSources,
+      activeChannelSources, activeVideoSourceId, activeSourceId]);
+  // 重新打开同一频道沿用已选范围。换源时在本次渲染就隔离旧词，不能等 effect 才阻止发包。
+  const searchQuery = searchDraft.key === searchTargetKey ? searchDraft.text : '';
+  const setSearchQuery = (text: string) => setSearchDraft({ key: searchTargetKey, text });
+  const setSearchScope = (scope: StoreSearchScope) =>
+    setSearchScopes(prev => ({ ...prev, [activeChannel]: scope }));
+  useEffect(() => {
+    setSearchDraft(current => current.key === searchTargetKey ? current : { key: searchTargetKey, text: '' });
+    clearRemoteSearchResults();
+  }, [searchTargetKey, clearRemoteSearchResults]);
   const activeCatalogStatus = activeSourceId ? bookSourceCatalogStatusById[activeSourceId] : undefined;
   const isBookAllSourcesActive =
     !isComicChannel &&
@@ -4940,7 +4953,7 @@ export default function BookstoreScreen(): React.JSX.Element {
           updatedAtMs: item.updatedAtMs,
         }));
       if (booksToHide.length > 0) {
-        setBookHistoryHiddenMap(hideBooksFromHistory(booksToHide));
+        setBookHistoryHiddenMap(clearBookHistory(booksToHide));
       }
       if (filter === 'all' || filter === 'comic') {
         clearComicWatchHistory();
@@ -5367,12 +5380,7 @@ export default function BookstoreScreen(): React.JSX.Element {
     };
 
     if (isStreamVideoChannel) {
-      const rawTargets =
-        searchScope === 'all'
-          ? activeStreamChannelSources
-          : resolvedActiveVideoSource
-            ? [resolvedActiveVideoSource]
-            : [];
+      const rawTargets = searchSourcesInScope(searchScope, activeStreamChannelSources, activeVideoSourceId);
       const targetSources = onlySourceIdSet
         ? rawTargets.filter((s) => onlySourceIdSet.has(s.id))
         : rawTargets;
@@ -5954,7 +5962,7 @@ export default function BookstoreScreen(): React.JSX.Element {
     }
   };
 
-  // 全四频道（图书 / 漫画 / 影视 / 短剧）智能极速防抖触发实时检索（>=2字 200ms，单字 480ms），切范围自动复用缓存或补搜
+  // 四频道实时检索只接受当前范围的输入。多字防抖 200ms，单字防抖 480ms。
   useEffect(() => {
     if (!searchOpen) return;
     const cleanQuery = searchQuery.trim();
@@ -7254,12 +7262,8 @@ export default function BookstoreScreen(): React.JSX.Element {
                     setSourceMarketMode('discover');
                     return;
                   }
-                  const totalSources = isStreamVideoChannel
-                    ? activeStreamChannelSources.length
-                    : activeChannelSources.length;
                   returnToSearchRef.current = false;
                   searchScrollOffsetRef.current = 0;
-                  setSearchScope(totalSources > 1 ? 'all' : 'current');
                   setSearchOpen(true);
                 }}
                 hitSlop={{ top: 6, bottom: 6 }}

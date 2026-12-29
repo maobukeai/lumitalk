@@ -44,6 +44,9 @@ export interface ReaderSettingsBentoSheetProps {
   dataSaver: boolean;
   /** 当前漫画源是否原生支持高清 / 省流双档切换（仅 MangaDex / Pepper&Carrot 为 true） */
   supportsDataSaverQuality?: boolean;
+  clarity: boolean;
+  onToggleClarity: () => void;
+  qualityOverride?: string;
   autoNextChapter: boolean;
   showCornerHud: boolean;
   bottomSafePad: number;
@@ -428,6 +431,9 @@ export function ReaderSettingsBentoSheet({
   webtoonMaxWidth,
   dataSaver,
   supportsDataSaverQuality = true,
+  clarity,
+  onToggleClarity,
+  qualityOverride,
   autoNextChapter,
   showCornerHud,
   bottomSafePad,
@@ -682,9 +688,27 @@ export function ReaderSettingsBentoSheet({
                 阅读控制
               </Text>
               <Text numberOfLines={1} style={[styles.headerSub, { color: glass.muted }]}>
-                切换排版与偏好
+                {qualityOverride ? '本页显示' + qualityOverride : '切换排版与偏好'}
               </Text>
             </View>
+            <Pressable
+              {...webBtnProps}
+              testID="comic-clarity-switch"
+              accessibilityRole="switch"
+              accessibilityLabel="清晰增强"
+              accessibilityState={{ checked: clarity }}
+              onPress={onToggleClarity}
+              hitSlop={5}
+              style={({ pressed }) => [
+                styles.claritySwitch,
+                { backgroundColor: clarity ? glass.accentSoft : chipBg, borderColor: islandRim },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={[styles.bentoTileTitle, { color: clarity ? glass.accentBright : glass.muted }]}>
+                清晰增强 · {clarity ? '开' : '关'}
+              </Text>
+            </Pressable>
             <Pressable
               {...webBtnProps}
               onPress={onClose}
@@ -865,8 +889,8 @@ export function ReaderSettingsBentoSheet({
                 testID="comic-bento-tile-quality"
                 active={supportsDataSaverQuality ? !dataSaver : false}
                 disabled={!supportsDataSaverQuality}
-                title={supportsDataSaverQuality ? (dataSaver ? '省流模式' : '高清原图') : '原画直出'}
-                sub={supportsDataSaverQuality ? '图片画质' : '该源仅原画'}
+                title={supportsDataSaverQuality ? (dataSaver ? '省流优先' : '高清优先') : '源图显示'}
+                sub={supportsDataSaverQuality ? '取图偏好' : '单档图片'}
                 icon={
                   <HdGlyph
                     color={
@@ -885,23 +909,23 @@ export function ReaderSettingsBentoSheet({
                 accessibilityLabel={
                   supportsDataSaverQuality
                     ? dataSaver
-                      ? '当前省流模式，点击切换高清原图'
-                      : '当前高清原图，点击切换省流模式'
-                    : '当前漫画源仅提供原画，不支持画质切换'
+                      ? '当前省流优先，点击切换高清优先'
+                      : '当前高清优先，点击切换省流优先'
+                    : '当前图片不支持切换来源画质'
                 }
                 onPress={onToggleDataSaver}
               />
               <BentoToggleTile
                 testID="comic-bento-tile-preload"
                 active={autoNextChapter}
-                title={autoNextChapter ? '自动预热' : '已关闭'}
-                sub="下话预载"
+                title={autoNextChapter ? '自动下一话' : '手动换话'}
+                sub="滑到底连看"
                 icon={<BoltGlyph color={autoNextChapter ? accent : glass.ink} />}
                 glass={glass}
                 chipBg={chipBg}
                 rimColor={islandRim}
                 reduceMotion={reduceMotion}
-                accessibilityLabel="自动预热下一话"
+                accessibilityLabel="滑到底部自动跳转下一话"
                 onPress={onToggleAutoNextChapter}
               />
               <BentoToggleTile
@@ -1137,6 +1161,12 @@ const styles = StyleSheet.create({
   bentoGrid3: {
     flexDirection: 'row',
     gap: 7,
+  },
+  claritySwitch: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 16,
+    borderWidth: 1,
   },
   bentoTileWrap: {
     flex: 1,

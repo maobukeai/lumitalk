@@ -23,7 +23,15 @@ import { resolveMangaDexChapterPages } from '../../infrastructure/bookSource/com
 import { revokeComicAssetUrlsForBook } from '../../infrastructure/storage/comicAssetStore';
 import { useComicAsset } from './useComicAsset';
 import { comicPageAtOffset } from './comicBuffer';
+import {
+  COMIC_AUTO_NEXT_DELAY_MS,
+  shouldArmComicAutoNext,
+  shouldCancelComicAutoNext,
+} from './comicAutoNextLogic';
 import { useComicConnection, useComicPageList, useComicWindow } from './useComicBuffer';
+import { comicCrossOrigin, comicVariant, variantLabel, type ComicVariant } from './comicClarity';
+import { useComicCanvas } from './useComicCanvas';
+import { useComicClarity } from './useComicClarity';
 import {
   buildComicSpreads,
   clampComicPageIndex,
@@ -176,6 +184,7 @@ function loadComicPrefsForBook(
         canvasTheme: parsedGlobal.canvasTheme ?? fallback.canvasTheme,
         webtoonMaxWidth: parsedGlobal.webtoonMaxWidth ?? fallback.webtoonMaxWidth,
         dataSaver: parsedGlobal.dataSaver ?? fallback.dataSaver,
+        autoNextChapter: parsedGlobal.autoNextChapter ?? fallback.autoNextChapter,
         ...parsedBook,
       };
     }
@@ -212,6 +221,7 @@ function saveComicPrefsForBook(bookId: string, prefs: ComicReaderPrefs): void {
         canvasTheme: prefs.canvasTheme,
         webtoonMaxWidth: prefs.webtoonMaxWidth,
         dataSaver: prefs.dataSaver,
+        autoNextChapter: prefs.autoNextChapter ?? true,
       })
     );
   } catch {
@@ -236,6 +246,10 @@ const COMIC_READER_CSS = `
   overflow: hidden;
   user-select: none;
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+@keyframes ltComicAutoNextFill {
+  from { width: 0%; }
+  to { width: 100%; }
 }
 .lt-comic-stage-scroll {
   flex: 1;
@@ -552,6 +566,8 @@ function ensureComicStyleTag(): void {
 
 interface ComicSmartImageProps {
   page: ComicPageRef;
+  clarity: boolean;
+  zoom?: number;
   assetBookId?: string;
   className?: string;
   style?: React.CSSProperties;
@@ -559,11 +575,13 @@ interface ComicSmartImageProps {
   slotKey?: string;
   current?: boolean;
   onSettled?: (key: string, width?: number, height?: number) => void;
-  onMeasure?: (index: number, width: number, height: number) => void;
+  onMeasure?: (index: number, width: number, height: number, quality: ComicVariant) => void;
 }
 
 function ComicSmartImage({
   page,
+  clarity,
+  zoom,
   assetBookId,
   className,
   style,
@@ -597,6 +615,8 @@ function ComicSmartImage({
     }
     return '';
   }, [page.fallbackSrc, page.src, primarySrc, stage]);
+  const imageRef = useRef<HTMLImageElement>(null);
+  useComicCanvas(imageRef, effectiveSrc, current && clarity, zoom, page.mimeType);
 
   if (!effectiveSrc && stage !== 'failed') {
     return (
@@ -665,6 +685,8 @@ function ComicSmartImage({
 
   return (
     <img
+      ref={imageRef}
+      crossOrigin={comicCrossOrigin(effectiveSrc)}
       src={effectiveSrc}
       alt={alt}
       loading="eager"
@@ -678,7 +700,7 @@ function ComicSmartImage({
         if (!current) void img.decode?.().catch(() => {});
         if (slotKey) onSettled?.(slotKey, img.naturalWidth, img.naturalHeight);
         if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-          onMeasure?.(page.index, img.naturalWidth, img.naturalHeight);
+          onMeasure?.(page.index, img.naturalWidth, img.naturalHeight, comicVariant(page, stage === 'fallback'));
         }
       }}
       onError={() => {
@@ -701,6 +723,7 @@ function ComicSmartImage({
 
 interface WebtoonWindowedPageProps {
   page: ComicPageRef;
+  clarity: boolean;
   index: number;
   slotKey?: string;
   current: boolean;
@@ -710,12 +733,13 @@ interface WebtoonWindowedPageProps {
   alt: string;
   caption?: string;
   captionStyle: React.CSSProperties;
-  onMeasure?: (index: number, width: number, height: number) => void;
+  onMeasure?: ComicSmartImageProps['onMeasure'];
 }
 
 /** 只更新窗口边缘的图片。远处的节点只承担布局和直接跳页定位。 */
 const WebtoonWindowedPage = React.memo(function WebtoonWindowedPage({
   page,
+  clarity,
   index,
   slotKey,
   current,
@@ -741,6 +765,7 @@ const WebtoonWindowedPage = React.memo(function WebtoonWindowedPage({
       {slotKey ? (
         <ComicSmartImage
           page={page}
+          clarity={clarity}
           slotKey={slotKey}
           onSettled={onSettled}
           assetBookId={assetBookId}
@@ -1015,8 +1040,9 @@ export function ComicReader({
   );
 
   const [measuredDims, setMeasuredDims] = useState<
-    Record<number, { width: number; height: number }>
+    Record<number, { width: number; height: number; displayedQuality: ComicVariant }>
   >({});
+  const [clarity, toggleClarity] = useComicClarity();
   const connection = useComicConnection(prefs.dataSaver);
   const [loadingChapter, setLoadingChapter] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -1211,12 +1237,8 @@ export function ComicReader({
   const enrichedPages = useMemo<ComicPageRef[]>(() => {
     return pages.map((p, idx) => {
       const dim = measuredDims[idx];
-      if (!dim || (p.width && p.height)) return p;
-      return {
-        ...p,
-        width: p.width ?? dim.width,
-        height: p.height ?? dim.height,
-      };
+      if (!dim) return p;
+      return { ...p, ...dim };
     });
   }, [measuredDims, pages]);
 
@@ -1324,6 +1346,8 @@ export function ComicReader({
         if (!url) continue;
         try {
           const img = new Image();
+          const cors = comicCrossOrigin(url);
+          if (cors) img.crossOrigin = cors;
           img.referrerPolicy = 'no-referrer';
           img.decoding = 'async';
           img.onload = () => {
@@ -1421,11 +1445,11 @@ export function ComicReader({
   const stripSlots = useMemo(() => new Map(pagedSlots.map((slot) => [slot.index, slot])), [pagedSlots]);
 
   const handleMeasurePage = useCallback(
-    (index: number, width: number, height: number) => {
+    (index: number, width: number, height: number, displayedQuality: ComicVariant) => {
       setMeasuredDims((prev) => {
         const cur = prev[index];
-        if (cur && cur.width === width && cur.height === height) return prev;
-        return { ...prev, [index]: { width, height } };
+        if (cur && cur.width === width && cur.height === height && cur.displayedQuality === displayedQuality) return prev;
+        return { ...prev, [index]: { width, height, displayedQuality } };
       });
     },
     []
@@ -1554,11 +1578,125 @@ export function ComicReader({
     tocOpen,
   ]);
 
-  // 条漫模式下随滚动同步当前页码
+  const prevScrollTopRef = useRef(0);
+  const chapterEnteredAtRef = useRef(Date.now());
+  const autoNextTimerRef = useRef<number | null>(null);
+  const autoNextArmedRef = useRef(false);
+  const autoNextTriggeredKeyRef = useRef('');
+  const autoNextDismissedKeyRef = useRef('');
+  const [autoNextArmed, setAutoNextArmed] = useState(false);
+
+  const autoNextEnabled = prefs.autoNextChapter !== false;
+
+  const cancelAutoNext = useCallback(
+    (markDismissed = false) => {
+      if (autoNextTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(autoNextTimerRef.current);
+        autoNextTimerRef.current = null;
+      }
+      if (autoNextArmedRef.current) {
+        autoNextArmedRef.current = false;
+        setAutoNextArmed(false);
+      }
+      if (markDismissed) {
+        autoNextDismissedKeyRef.current = chapterKey;
+      }
+    },
+    [chapterKey]
+  );
+
+  useEffect(() => {
+    chapterEnteredAtRef.current = Date.now();
+    prevScrollTopRef.current = 0;
+    autoNextTriggeredKeyRef.current = '';
+    autoNextDismissedKeyRef.current = '';
+    cancelAutoNext(false);
+    const container = scrollContainerRef.current;
+    if (container && pendingWebtoonScrollPageRef.current === null) {
+      container.scrollTop = 0;
+    }
+  }, [chapterKey, cancelAutoNext]);
+
+  useEffect(() => {
+    return () => {
+      if (autoNextTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(autoNextTimerRef.current);
+        autoNextTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!autoNextArmedRef.current) return;
+    if (!autoNextEnabled || !nextSection || effectiveMode !== 'webtoon' || tocOpen || settingsOpen || loadingChapter) {
+      cancelAutoNext(false);
+    }
+  }, [autoNextEnabled, nextSection, effectiveMode, tocOpen, settingsOpen, loadingChapter, cancelAutoNext]);
+
+  const armAutoNext = useCallback(() => {
+    if (autoNextArmedRef.current || !autoNextEnabled || !nextSection || typeof window === 'undefined') return;
+    autoNextArmedRef.current = true;
+    setAutoNextArmed(true);
+    const keySnapshot = chapterKey;
+    const targetSection = nextSection;
+    if (autoNextTimerRef.current !== null) window.clearTimeout(autoNextTimerRef.current);
+    autoNextTimerRef.current = window.setTimeout(() => {
+      autoNextTimerRef.current = null;
+      autoNextArmedRef.current = false;
+      setAutoNextArmed(false);
+      autoNextTriggeredKeyRef.current = keySnapshot;
+      const container = scrollContainerRef.current;
+      if (container) container.scrollTop = 0;
+      onMarkSectionRead();
+      onNavigateSection(targetSection, { markPreviousRead: true });
+    }, COMIC_AUTO_NEXT_DELAY_MS);
+  }, [autoNextEnabled, nextSection, chapterKey, onMarkSectionRead, onNavigateSection]);
+
+  // 条漫模式下随滚动同步当前页码 + 滑到底自动跳下一话
   const handleWebtoonScroll = useCallback(() => {
     if (effectiveMode !== 'webtoon' || isProgrammaticScrollRef.current) return;
     const container = scrollContainerRef.current;
     if (!container || enrichedPages.length === 0) return;
+    const offsetY = container.scrollTop;
+    const movementY = offsetY - prevScrollTopRef.current;
+    prevScrollTopRef.current = offsetY;
+    const viewportHeight = container.clientHeight;
+    const contentHeight = container.scrollHeight;
+    const blocked = tocOpen || settingsOpen || loadingChapter;
+
+    if (autoNextArmedRef.current) {
+      if (
+        shouldCancelComicAutoNext({
+          enabled: autoNextEnabled,
+          hasNextChapter: Boolean(nextSection),
+          mode: effectiveMode,
+          blocked,
+          offsetY,
+          viewportHeight,
+          contentHeight,
+        })
+      ) {
+        cancelAutoNext(false);
+      }
+    } else if (
+      shouldArmComicAutoNext({
+        enabled: autoNextEnabled,
+        hasNextChapter: Boolean(nextSection),
+        mode: effectiveMode,
+        blocked,
+        pageCount: enrichedPages.length,
+        offsetY,
+        viewportHeight,
+        contentHeight,
+        movementY,
+        elapsedSinceChapterEnterMs: Date.now() - chapterEnteredAtRef.current,
+        alreadyTriggeredForChapter: autoNextTriggeredKeyRef.current === chapterKey,
+        dismissedForChapter: autoNextDismissedKeyRef.current === chapterKey,
+      })
+    ) {
+      armAutoNext();
+    }
+
     const rect = container.getBoundingClientRect();
     const probeY = rect.top + rect.height * 0.35;
     const bestIdx = comicPageAtOffset(
@@ -1567,7 +1705,18 @@ export function ComicReader({
       probeY,
     );
     if (bestIdx !== currentPageIdxRef.current) setCurrentPageIdx(bestIdx);
-  }, [effectiveMode, enrichedPages.length]);
+  }, [
+    effectiveMode,
+    enrichedPages.length,
+    tocOpen,
+    settingsOpen,
+    loadingChapter,
+    autoNextEnabled,
+    nextSection,
+    chapterKey,
+    cancelAutoNext,
+    armAutoNext,
+  ]);
 
   // 翻页模式下支持滚轮快速切页
   const handlePagedWheel = useCallback(
@@ -1788,6 +1937,7 @@ export function ComicReader({
               }}
             >
               {chapterDisplayTitle} · 第 {pageLabel} 页
+              {measuredDims[currentPageIdx]?.displayedQuality ? ' · ' + variantLabel(measuredDims[currentPageIdx]?.displayedQuality) : ''}
             </div>
           </div>
         </div>
@@ -2057,6 +2207,7 @@ export function ComicReader({
               <WebtoonWindowedPage
                 key={`${activeCard.id}-${prefs.dataSaver}-${reloadNonce}-p-${idx}`}
                 page={page}
+                clarity={clarity}
                 index={idx}
                 current={stripSlots.get(idx)?.visible ?? false}
                 slotKey={stripSlots.get(idx)?.key}
@@ -2077,16 +2228,65 @@ export function ComicReader({
               style={{
                 ...getWebFrostedSurfaceCss(glass, 'pill'),
                 ...webGlassBlur,
-                border: `1px solid ${chromeRim}`,
+                border: `1px solid ${autoNextArmed && nextSection ? glass.accentBorder : chromeRim}`,
                 color: glass.ink,
               }}
               onClick={(e) => e.stopPropagation()}
             >
-              <div style={{ fontSize: 13, color: glass.muted }}>
-                本话已读完 · {chapterDisplayTitle}
+              <div
+                style={{
+                  fontSize: 13,
+                  fontWeight: autoNextArmed && nextSection ? 600 : 400,
+                  color: autoNextArmed && nextSection ? glass.accent : glass.muted,
+                }}
+              >
+                {autoNextArmed && nextSection
+                  ? `即将自动进入下一话 · ${nextChapterTitle}`
+                  : `本话已读完 · ${chapterDisplayTitle}`}
               </div>
+              {autoNextArmed && nextSection ? (
+                <div
+                  style={{
+                    width: '100%',
+                    height: 4,
+                    borderRadius: 999,
+                    background: glass.recessedBg,
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    style={{
+                      height: '100%',
+                      borderRadius: 999,
+                      background: glass.accent,
+                      animation: `ltComicAutoNextFill ${COMIC_AUTO_NEXT_DELAY_MS}ms linear forwards`,
+                    }}
+                  />
+                </div>
+              ) : null}
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
-                {prevSection ? (
+                {autoNextArmed && nextSection ? (
+                  <button
+                    type="button"
+                    onClick={() => cancelAutoNext(true)}
+                    style={{
+                      border: `1px solid ${appPalette.hairline}`,
+                      background: glass.cardBg,
+                      color: glass.ink,
+                      minHeight: 44,
+                      padding: '8px 16px',
+                      borderRadius: 999,
+                      fontSize: 13,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                    }}
+                  >
+                    <span>留在当前</span>
+                  </button>
+                ) : prevSection ? (
                   <button
                     type="button"
                     onClick={() => onNavigateSection(prevSection)}
@@ -2109,7 +2309,7 @@ export function ComicReader({
                     <span>上一话</span>
                   </button>
                 ) : null}
-                {!isCompleted ? (
+                {!isCompleted && !autoNextArmed ? (
                   <button
                     type="button"
                     onClick={onMarkSectionRead}
@@ -2135,6 +2335,7 @@ export function ComicReader({
                   <button
                     type="button"
                     onClick={() => {
+                      cancelAutoNext(false);
                       onMarkSectionRead();
                       onNavigateSection(nextSection, {
                         markPreviousRead: true,
@@ -2163,7 +2364,7 @@ export function ComicReader({
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      继续下一话：{nextChapterTitle}
+                      {autoNextArmed ? '立即下一话' : `继续下一话：${nextChapterTitle}`}
                     </span>
                     <IconChevronRight size={15} />
                   </button>
@@ -2209,6 +2410,7 @@ export function ComicReader({
                       key={slot.key}
                       aria-hidden={!slot.visible || undefined}
                       style={{
+                        position: 'relative',
                         ...(!slot.visible && { position: 'absolute', opacity: 0, pointerEvents: 'none', inset: 0, overflow: 'hidden' }),
                         display: 'flex',
                         flexDirection: 'column',
@@ -2217,12 +2419,16 @@ export function ComicReader({
                     >
                       <ComicSmartImage
                         page={page}
+                        clarity={clarity}
+                        zoom={zoomScale}
                         assetBookId={manifest?.assetBookId}
                         slotKey={slot.key}
                         current={slot.visible}
                         onSettled={onSettled}
                         className="lt-comic-paged-img"
-                        style={imgFitStyle}
+                        style={prefs.fit === 'original' && page.width
+                          ? { ...imgFitStyle, width: page.width / (window.devicePixelRatio || 1) }
+                          : imgFitStyle}
                         alt={page.alt || `${chapterDisplayTitle} 第 ${pIdx + 1} 页`}
                         onMeasure={handleMeasurePage}
                       />
@@ -2957,6 +3163,30 @@ export function ComicReader({
                 </div>
               </div>
             )}
+
+            {/* 滑到底部自动下一话开关 */}
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: 13,
+                color: glass.ink,
+                cursor: 'pointer',
+              }}
+            >
+              <span>滑到底部自动下一话</span>
+              <input
+                type="checkbox"
+                checked={autoNextEnabled}
+                onChange={(e) => updatePrefs({ autoNextChapter: e.target.checked })}
+              />
+            </label>
+
+            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 13, color: glass.ink, cursor: 'pointer' }}>
+              <span>清晰增强</span>
+              <input type="checkbox" checked={clarity} onChange={toggleClarity} />
+            </label>
 
             {/* MangaDex 画质开关 */}
             {manifest?.remoteResolver?.provider === 'mangadex' ? (

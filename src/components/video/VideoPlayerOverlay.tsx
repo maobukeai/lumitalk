@@ -7,6 +7,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
   type GestureResponderEvent,
 } from 'react-native';
@@ -29,7 +30,6 @@ import {
   computeLongPressBoostRate,
   LONG_PRESS_BOOST_DELAY_MS,
   computeScrubSecondsFromDelta,
-  formatVideoQualityLabel,
   resolveOverlaySafeInsets,
   VIDEO_PLAYBACK_RATES,
 } from './videoPlaybackTuning';
@@ -490,8 +490,8 @@ interface OverlayProps {
   onBrightnessChange?: (level: number) => void;
   aspectMode?: 'contain' | 'cover';
   onAspectModeChange?: (mode: 'contain' | 'cover') => void;
-  /** 进入原生画中画小窗时彻底隐藏所有 HUD，确保小窗满铺纯净画面 */
-  hideForPip?: boolean;
+  /** 画中画和键盘上方的小画幅只展示视频，避免上下两排控件重叠。 */
+  hideControls?: boolean;
   skipIntroSec?: number;
   skipOutroSec?: number;
   hasActiveTimer?: boolean;
@@ -521,7 +521,6 @@ export function VideoPlayerOverlay({
   isLive,
   hasEpisodes,
   hasLines,
-  activeLineLabel,
   fullScreen,
   rotated = false,
   safeInsets,
@@ -538,7 +537,7 @@ export function VideoPlayerOverlay({
   onBrightnessChange,
   aspectMode = 'contain',
   onAspectModeChange,
-  hideForPip = false,
+  hideControls = false,
   skipIntroSec = 0,
   skipOutroSec = 0,
   hasActiveTimer = false,
@@ -558,6 +557,8 @@ export function VideoPlayerOverlay({
 }: OverlayProps): React.JSX.Element {
   const reduceMotion = useReduceMotion();
   const [size, setSize] = useState({ width: 640, height: 360 });
+  const [clockWidth, setClockWidth] = useState(0);
+  const { fontScale } = useWindowDimensions();
   const [hudMounted, setHudMounted] = useState(true);
   const [scrub, setScrub] = useState<number | null>(null);
   const scrubOrigin = useRef<number | null>(null);
@@ -607,8 +608,9 @@ export function VideoPlayerOverlay({
   const scrimMode = (small && !fullScreen) || shortViewport;
   const timelineFade = seek.source === 'timeline' ? seek.controlsOpacity : 1;
   const internalPaneActive = Boolean(pane && pane !== 'detail' && !useExternalPane);
-  const { visible, shouldShowHud, hide, reveal, applyBoostRate } = useVideoOverlayControls({
-    ready, playing, buffering: Boolean(controls?.buffering), dragging: scrub !== null,
+  const { visible, paused, shouldShowHud, hide, reveal, applyBoostRate } = useVideoOverlayControls({
+    ready, playing, buffering: Boolean(controls?.buffering), waitingForData: controls?.waitingForData,
+    dragging: scrub !== null || seeking,
     boosting: isBoosting, fullScreen, screenLocked, paneActive: internalPaneActive,
     onBoostRateChange, onLongPressBoostChange,
   });
@@ -652,7 +654,9 @@ export function VideoPlayerOverlay({
     }
   }, [isBoosting, suppressHoverReveal]);
   const resolution = controls?.resolution;
-  const quality = formatVideoQualityLabel(resolution);
+  // Use the actual short edge for portrait and cropped widescreen frames.
+  const quality = resolution && !controls?.quality?.sourceSizeOnly
+    ? `${Math.min(resolution.width, resolution.height)}P` : null;
   const current = scrub ?? time.currentSec;
   const duration = time.durationSec;
   const muted = Boolean(controls?.muted || controls?.volume === 0);
@@ -721,7 +725,7 @@ export function VideoPlayerOverlay({
   };
 
   useEffect(() => {
-    if (Platform.OS !== 'web' || typeof window === 'undefined' || hideForPip) return;
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || hideControls) return;
 
     const isEditable = (target: EventTarget | null) => {
       const el = target as HTMLElement | null;
@@ -868,7 +872,7 @@ export function VideoPlayerOverlay({
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp, true);
     };
-  }, [hideForPip, emitOsd, applyBoostRate]);
+  }, [hideControls, emitOsd, applyBoostRate]);
 
   useEffect(() => {
     if (!fullScreen) {
@@ -956,7 +960,7 @@ export function VideoPlayerOverlay({
   }, [internalPaneActive, pane, popoverAnim, reduceMotion]);
 
   const showPausedOrb = Boolean(
-    ready && controls && !playing && !controls.buffering && !screenLocked &&
+    paused && controls && !screenLocked &&
     !internalPaneActive && !seeking && !controls.outroCountdownActive
   );
   useEffect(() => {
@@ -1041,13 +1045,14 @@ export function VideoPlayerOverlay({
       ? (duration - skipOutroSec) / duration
       : null;
 
-  const qualityLabel = quality ?? (activeLineLabel ? activeLineLabel.slice(0, 5) : '超清');
+  const qualityLabel = quality ?? '画质';
   const rateText = Math.abs(playbackRate - 1) < 0.01 ? '倍速' : formatPlaybackRateLabel(playbackRate);
   const rateActive = Math.abs(playbackRate - 1) >= 0.01;
   const showEpisodesInBar = hasEpisodes && (fullScreen || wideTheater);
-  // Stack the two clocks in narrow windows, keeping all actions reachable.
-  const rowWidth = size.width - fsInsets.left - fsInsets.right - (scrimMode ? 20 : 46);
-  const stackClocks = small && rowWidth < (showEpisodesInBar ? 319 : 276) + (duration >= 3600 ? 34 : 0);
+  // 线路名、倍速和字号都会改变操作栏剩余宽度。按时间区域实测宽度排版，跨小时时保持布局稳定。
+  const clockChars = duration >= 36000 ? 8 : duration >= 3600 ? 7 : 5;
+  const clockLineWidth = (clockChars * 2 + 2) * 7 * Math.min(1.15, fontScale);
+  const stackClocks = clockWidth > 0 && clockWidth < clockLineWidth;
 
   const handleSurfaceSingleTap = useCallback((desktopMouse: boolean) => {
     if (internalPaneActive) {
@@ -1082,7 +1087,7 @@ export function VideoPlayerOverlay({
     ? computeSoftwareDimmerOpacity(brightness)
     : 0;
 
-  if (hideForPip) {
+  if (hideControls) {
     return <View pointerEvents="none" style={StyleSheet.absoluteFill} />;
   }
 
@@ -1590,17 +1595,24 @@ export function VideoPlayerOverlay({
                         <Text style={styles.liveText}>直播</Text>
                       </View>
                     ) : (
-                      <Text
-                        numberOfLines={stackClocks ? 2 : 1}
-                        maxFontSizeMultiplier={1.15}
-                        style={[styles.timeText, stackClocks && styles.timeStack]}
+                      <View
+                        style={styles.timeSlot}
+                        onLayout={({ nativeEvent }) => setClockWidth(Math.floor(nativeEvent.layout.width))}
                       >
-                        {formatVideoTime(current)}
-                        <Text style={styles.timeDim}>
-                          {stackClocks ? '\n' : ' / '}
-                          {duration > 0 ? formatVideoTime(duration) : '--:--'}
+                        <Text
+                          numberOfLines={stackClocks ? 2 : 1}
+                          maxFontSizeMultiplier={1.15}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.85}
+                          style={[styles.timeText, stackClocks && styles.timeStack]}
+                        >
+                          {formatVideoTime(current)}
+                          <Text style={styles.timeDim}>
+                            {stackClocks ? '\n' : ' / '}
+                            {duration > 0 ? formatVideoTime(duration) : '--:--'}
+                          </Text>
                         </Text>
-                      </Text>
+                      </View>
                     )}
                   </View>
 
@@ -1624,9 +1636,10 @@ export function VideoPlayerOverlay({
                       </Pressable>
                     ) : null}
 
-                    {hasLines || quality ? (
+                    {hasLines || controls ? (
                       <Pressable
                         {...webCtrlProps}
+                        testID="video-bar-quality-btn"
                         hitSlop={resolveTouchHitSlop(36)}
                         accessibilityRole="button"
                         accessibilityLabel="清晰度与播放线路"
@@ -1922,10 +1935,10 @@ export function VideoPlayerOverlay({
                 styles.floatingPopover,
                 styles.linesPopover,
                 {
-                  right: clampPopoverRight(small ? 16 : 172, 192),
-                  bottom: 84 + fsInsets.bottom,
+                  right: clampPopoverRight(small ? 16 : 172, 310),
+                  bottom: (size.height < 300 ? 12 : 84) + fsInsets.bottom,
                   maxWidth: Math.max(168, size.width - 24 - fsInsets.left - fsInsets.right),
-                  maxHeight: Math.max(180, size.height - 98 - fsInsets.top - fsInsets.bottom),
+                  maxHeight: Math.max(100, size.height - (size.height < 300 ? 24 : 98) - fsInsets.top - fsInsets.bottom),
                   opacity: popoverAnim,
                   transform: [{ translateY: popoverTranslateY }, { scale: popoverScale }],
                 },
@@ -2298,13 +2311,12 @@ const styles = StyleSheet.create({
     borderRadius: 3,
     backgroundColor: '#3EE09F',
   },
+  timeSlot: { flex: 1, minWidth: 0, marginLeft: 4 },
   timeText: {
     color: 'rgba(255, 255, 255, 0.94)',
     fontSize: 12,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
-    marginLeft: 4,
-    flexShrink: 1,
   },
   timeStack: { fontSize: 11, lineHeight: 14 },
   timeDim: { color: 'rgba(255, 255, 255, 0.56)' },
@@ -2393,7 +2405,7 @@ const styles = StyleSheet.create({
   },
   linesPopover: {
     right: 174,
-    width: 186,
+    width: 310,
     padding: 8,
     gap: 3,
   },

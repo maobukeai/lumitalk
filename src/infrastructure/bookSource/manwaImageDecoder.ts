@@ -1,9 +1,6 @@
-import CryptoCore from 'crypto-js/core';
-import AES from 'crypto-js/aes';
-import Utf8 from 'crypto-js/enc-utf8';
-import Base64 from 'crypto-js/enc-base64';
+import { cbc } from '@noble/ciphers/aes.js';
+import { bytesToBase64 } from '../voice/webAudioBridge';
 
-const MANWA_IMAGE_KEY = 'my2ecret782ecret';
 const MANWA_KEY_BYTES = new Uint8Array([
   109, 121, 50, 101, 99, 114, 101, 116, 55, 56, 50, 101, 99, 114, 101, 116,
 ]);
@@ -28,22 +25,6 @@ function getWebCryptoManwaKey(): Promise<CryptoKey | null> {
   return cachedWebCryptoKeyPromise;
 }
 
-function toWordArray(bytes: Uint8Array): CryptoCore.lib.WordArray {
-  const words: number[] = [];
-  for (let i = 0; i < bytes.length; i += 1) {
-    words[i >>> 2] = (words[i >>> 2] ?? 0) | (bytes[i]! << (24 - (i % 4) * 8));
-  }
-  return CryptoCore.lib.WordArray.create(words, bytes.length);
-}
-
-function fromWordArray(wordArray: CryptoCore.lib.WordArray): Uint8Array {
-  const output = new Uint8Array(wordArray.sigBytes);
-  for (let i = 0; i < wordArray.sigBytes; i += 1) {
-    output[i] = (wordArray.words[i >>> 2]! >>> (24 - (i % 4) * 8)) & 0xff;
-  }
-  return output;
-}
-
 function getImageMimeType(bytes: Uint8Array): string | null {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
   if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
@@ -66,20 +47,18 @@ export function decodeManwaImage(
   let mimeType = getImageMimeType(imageBytes);
   if (!mimeType) {
     if (bytes.length % 16 !== 0) throw new Error('漫蛙图片数据不完整。');
-    const key = Utf8.parse(MANWA_IMAGE_KEY);
-    const decrypted = AES.decrypt(
-      CryptoCore.lib.CipherParams.create({ ciphertext: toWordArray(bytes) }),
-      key,
-      { iv: key, mode: CryptoCore.mode.CBC, padding: CryptoCore.pad.Pkcs7 }
-    );
-    imageBytes = fromWordArray(decrypted);
+    try {
+      imageBytes = cbc(MANWA_KEY_BYTES, MANWA_KEY_BYTES).decrypt(bytes);
+    } catch {
+      throw new Error('漫蛙图片解密后格式无效。');
+    }
     mimeType = getImageMimeType(imageBytes);
   }
   if (!mimeType) throw new Error('漫蛙图片解密后格式无效。');
   return {
     bytes: imageBytes,
     mimeType,
-    base64: options?.includeBase64 === false ? '' : Base64.stringify(toWordArray(imageBytes)),
+    base64: options?.includeBase64 === false ? '' : bytesToBase64(imageBytes),
   };
 }
 
@@ -97,7 +76,7 @@ export async function decodeManwaImageAsync(
     return {
       bytes,
       mimeType: directMime,
-      base64: options?.includeBase64 === false ? '' : Base64.stringify(toWordArray(bytes)),
+      base64: options?.includeBase64 === false ? '' : bytesToBase64(bytes),
     };
   }
   if (bytes.length % 16 !== 0) throw new Error('漫蛙图片数据不完整。');
@@ -120,7 +99,7 @@ export async function decodeManwaImageAsync(
         return {
           bytes: imageBytes,
           mimeType,
-          base64: options?.includeBase64 === false ? '' : Base64.stringify(toWordArray(imageBytes)),
+          base64: options?.includeBase64 === false ? '' : bytesToBase64(imageBytes),
         };
       }
     } catch {

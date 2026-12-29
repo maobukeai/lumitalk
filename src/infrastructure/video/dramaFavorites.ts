@@ -507,6 +507,8 @@ export function clearDramaFavorites(): void {
   // before memory caches are cleared.
   storage?.removeItem(DRAMA_FAVORITES_STORAGE_KEY);
   storage?.removeItem(MEDIA_FAVORITES_STORAGE_KEY);
+  if (storage && (storage.getItem(DRAMA_FAVORITES_STORAGE_KEY) !== null ||
+      storage.getItem(MEDIA_FAVORITES_STORAGE_KEY) !== null)) throw new Error('影视收藏未能清除。');
   favoritesMemory = [];
   richFavoritesMemory.clear();
   richFavoritesRaw = undefined;

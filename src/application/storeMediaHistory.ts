@@ -56,7 +56,8 @@ export interface BuildUnifiedStoreHistoryParams {
 }
 
 const BOOK_HISTORY_HIDDEN_STORAGE_KEY = 'lumitalk.book.readHistoryHidden.v1';
-const MAX_HIDDEN_BOOK_ENTRIES = 200;
+// 空字符串不是有效图书 ID，作为同一份 v1 映射中的全局清空时间，兼容旧版逐本记录。
+const CLEARED_THROUGH = '';
 
 let bookHiddenMemoryStore: Record<string, number> = {};
 
@@ -76,18 +77,13 @@ function getHiddenStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
 function sanitizeHiddenMap(raw: unknown): Record<string, number> {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
-  const entries: Array<[string, number]> = [];
+  const out: Record<string, number> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     const key = k.trim();
-    if (!key) continue;
+    if (!key && k !== CLEARED_THROUGH) continue;
     if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
-      entries.push([key, v]);
+      out[key] = v;
     }
-  }
-  entries.sort((a, b) => b[1] - a[1]);
-  const out: Record<string, number> = {};
-  for (const [k, v] of entries.slice(0, MAX_HIDDEN_BOOK_ENTRIES)) {
-    out[k] = v;
   }
   return out;
 }
@@ -153,6 +149,24 @@ export function hideBooksFromHistory(
     current[cleanId] = Math.max(current[cleanId] ?? 0, safeTs);
   }
   return persistHiddenMap(current);
+}
+
+/** 清空当前图书历史只需一个截止时间。时钟回拨或导入造成的未来时间戳按书单独隐藏。 */
+export function clearBookHistory(
+  entries: ReadonlyArray<{ bookId: string; updatedAtMs: number }>,
+  now = Date.now(),
+): Record<string, number> {
+  const current = loadBookHistoryHiddenMap();
+  const cutoff = Math.max(current[CLEARED_THROUGH] ?? 0, now);
+  const next: Record<string, number> = { [CLEARED_THROUGH]: cutoff };
+  for (const [id, time] of Object.entries(current)) {
+    if (time > cutoff) next[id] = time;
+  }
+  for (const { bookId, updatedAtMs } of entries) {
+    const id = bookId.trim();
+    if (id && updatedAtMs > cutoff) next[id] = Math.max(next[id] ?? 0, updatedAtMs);
+  }
+  return persistHiddenMap(next);
 }
 
 export function resetBookHistoryHiddenMap(): void {
@@ -277,21 +291,17 @@ export function buildUnifiedStoreHistory(
     const parsedTs = Date.parse(entry.updatedAt || '');
     const updatedAtMs = Number.isFinite(parsedTs) ? parsedTs : 0;
     if (updatedAtMs <= 0) continue;
-    if ((bookHiddenMap?.[book.id] ?? 0) >= updatedAtMs) continue;
+    if (Math.max(bookHiddenMap?.[CLEARED_THROUGH] ?? 0, bookHiddenMap?.[book.id] ?? 0) >= updatedAtMs) continue;
 
     const rawChapterTitle = entry.chapterTitle?.trim() ?? '';
     const chapterLabel =
       rawChapterTitle && rawChapterTitle !== book.title.trim()
         ? rawChapterTitle
-        : `第 ${Math.max(0, entry.chapterIndex) + 1} 章`;
-    const chapterFallbackPct =
-      book.chapters.length > 0
-        ? Math.min(100, Math.round(((Math.max(0, entry.chapterIndex) + 1) / book.chapters.length) * 100))
-        : 0;
-    const progressPercent = Math.max(
-      0,
-      Math.min(100, Math.round(book.readProgressPercent > 0 ? book.readProgressPercent : chapterFallbackPct))
-    );
+        : `第 ${Math.max(1, entry.chapterIndex)} 章`;
+    // 章号从 1 开始且可能不连续。所在章节不能代表已读比例。
+    const progressPercent = Number.isFinite(book.readProgressPercent)
+      ? Math.max(0, Math.min(100, Math.round(book.readProgressPercent)))
+      : 0;
     const progressText =
       progressPercent > 0 ? `${chapterLabel} · ${progressPercent}%` : chapterLabel;
 

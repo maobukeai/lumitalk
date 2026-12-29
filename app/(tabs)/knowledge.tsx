@@ -3823,7 +3823,7 @@ export default function ShelfAndNotesScreen(): React.JSX.Element {
 
                         <Pressable
                           onPress={() =>
-                            void toggleBookCardBookmark(bm.bookId, bm.cardId)
+                            void toggleBookCardBookmark(bm.bookId, bm.cardId).catch(() => undefined)
                           }
                           accessibilityRole="button"
                           accessibilityLabel={`取消《${bm.bookTitle}》书签`}

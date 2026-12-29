@@ -1,6 +1,8 @@
 import ExpoModulesCore
 import Foundation
 import Network
+import AVFoundation
+import VideoToolbox
 
 // AVPlayer 的 HLS 加载器需要 HTTP。每次打开只暴露该集的本地清单与媒体分段，
 // 仅监听回环地址，随机路径随播放会话销毁。服务端没有网络转发能力。
@@ -10,6 +12,19 @@ public final class QingyuOfflineModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("QingyuOffline")
+
+    AsyncFunction("supportsVideoAsync") { (codec: String, width: Int, height: Int, fps: Double) -> Bool in
+      guard min(width, height) > 0, max(width, height) <= 4096, fps > 0, fps <= 60 else { return false }
+      let type: CMVideoCodecType
+      switch codec.prefix(4).lowercased() {
+      case "avc1", "avc3": type = kCMVideoCodecType_H264
+      case "hvc1", "hev1": type = kCMVideoCodecType_HEVC
+      case "av01": type = 0x61763031 // 'av01'
+      default: return false
+      }
+      return VTIsHardwareDecodeSupported(type) &&
+        AVURLAsset.isPlayableExtendedMIMEType("video/mp4; codecs=\"\(codec)\"")
+    }
 
     AsyncFunction("excludeFromBackupAsync") { () throws -> Void in
       guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first

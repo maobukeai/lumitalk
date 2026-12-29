@@ -4,6 +4,7 @@ import {
   computeLandscapeSeekTarget,
   computeLandscapeVerticalLevel,
   cycleDramaPlaybackRate,
+  dramaRailBottom,
   formatDramaCompactTopBadge,
   formatDramaEpisodeBadge,
   isDramaFavorite,
@@ -223,7 +224,15 @@ describe('短剧沉浸式竖屏播放器逻辑（shortDramaPlayerLogic）', () =
     expect(formatDramaEpisodeBadge('超长的一段剧集标题文字超过十个字', 0, 1)).toBe('全集');
   });
 
-  it('resolveDramaAspectMode 自动完整显示横屏漫剧/短剧，竖屏短剧自动沉浸铺满', () => {
+  it('竖屏操作栏避开画面下方长字幕，短屏和大字号保留顶部操作空间', () => {
+    for (const [w, h, rail] of [[390, 844, 300], [320, 640, 345], [810, 1440, 300]] as const) {
+      const end = h - dramaRailBottom(h, w, rail, 20, 10);
+      expect(end).toBeLessThanOrEqual(h / 2 + Math.min(h, w * 16 / 9) * 0.19);
+      expect(end - rail).toBeGreaterThanOrEqual(78);
+    }
+  });
+
+  it('resolveDramaAspectMode 保护横屏和竖屏字幕，只在裁切不超过 5% 时自动铺满', () => {
     // 16:9 与 4:3 横屏漫剧：绝不放大裁切成竖屏
     expect(
       resolveDramaAspectMode({
@@ -250,7 +259,7 @@ describe('短剧沉浸式竖屏播放器逻辑（shortDramaPlayerLogic）', () =
         stageHeight: 844,
       })
     ).toBe('contain');
-    // 9:16 正常竖屏短剧在全面屏手机上自动铺满
+    // 9:16 在全面屏手机上铺满会裁掉约 18% 的源宽度。
     expect(
       resolveDramaAspectMode({
         preference: 'auto',
@@ -258,7 +267,10 @@ describe('短剧沉浸式竖屏播放器逻辑（shortDramaPlayerLogic）', () =
         stageWidth: 390,
         stageHeight: 844,
       })
-    ).toBe('cover');
+    ).toBe('contain');
+    expect(resolveDramaAspectMode({
+      preference: 'auto', resolution: { width: 1080, height: 1920 }, stageWidth: 390, stageHeight: 700,
+    })).toBe('cover');
     // 分辨率未就绪时先 contain，避免首帧闪一下放大裁切
     expect(
       resolveDramaAspectMode({
@@ -319,20 +331,22 @@ describe('短剧沉浸式竖屏播放器逻辑（shortDramaPlayerLogic）', () =
       resolveDramaStageLayout({ windowWidth: 1280, windowHeight: 800, landscapeMode: false })
     ).toEqual({
       isDesktopFrame: true,
-      stageWidth: 440,
+      stageWidth: 450,
       stageHeight: 800,
       rotateCanvas: false,
     });
 
-    // 大屏平板竖持（如 1024×1366 iPad）-> 适当放宽至 540px，不局促也不超出屏幕宽度
+    // 大屏平板和桌面按视口高度显示完整竖画幅。
     expect(
       resolveDramaStageLayout({ windowWidth: 1024, windowHeight: 1366, landscapeMode: false })
     ).toEqual({
       isDesktopFrame: true,
-      stageWidth: 540,
+      stageWidth: 768,
       stageHeight: 1366,
       rotateCanvas: false,
     });
+    expect(resolveDramaStageLayout({ windowWidth: 2560, windowHeight: 1440, landscapeMode: false }))
+      .toMatchObject({ stageWidth: 810, stageHeight: 1440, rotateCanvas: false });
   });
 
   it('formatDramaCompactTopBadge 与 buildDramaBottomMetaLine 精炼方案 B+ 顶栏与底部文案', () => {

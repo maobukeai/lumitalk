@@ -682,6 +682,7 @@ export interface BackupBookReadingProgress {
   chapterTitle: string;
   scrollOffset: number;
   listeningParagraph?: number;
+  readingAnchor?: import('./readingAnchor').ReadingAnchor;
   completedCardIds: string[];
   bookmarkedCardIds: string[];
   updatedAt: IsoUtcString;
@@ -737,12 +738,23 @@ export interface BackupReadingState {
   customCheckinTasks?: CustomCheckinTask[];
 }
 
+/** 本机导入的漫画页。独立离线下载库不随学习数据迁移。 */
+export interface BackupComicAsset {
+  bookId: string;
+  assetKey: string;
+  mimeType: string;
+  base64: string;
+}
+
 export interface BackupSnapshot {
   exportVersion: 1;
   schemaVersion: BackupSchemaVersion;
   exportedAt: IsoUtcString;
   tables: BackupTables;
   readingState?: BackupReadingState;
+  comicAssets?: BackupComicAsset[];
+  /** 仅记录已删卡片的 ID，以便保留学习奖励，不保留正文。 */
+  archivedKnowledgeIds?: string[];
 }
 
 export type DimensionXpTotals = Record<Dimension, number>;

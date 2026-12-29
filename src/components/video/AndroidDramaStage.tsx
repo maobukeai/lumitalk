@@ -47,13 +47,21 @@ export function AndroidDramaStage({ children }: { children: ReactNode }) {
   );
 }
 
-const Layer = memo(function Layer({ player, active }: { player: VideoPlayer; active?: ActiveView }) {
-  const [bindingFailed, setBindingFailed] = useState(false);
-  const binding = useMemo(() => dramaSourceBinding(player, () => setBindingFailed(true)), [player]);
+// 同一播放器只由持有实际 VideoView 的一层负责启动本地解码。
+function useSurfaceBinding(player: VideoPlayer | undefined, onError: () => void) {
+  const report = useRef(onError);
+  report.current = onError;
+  const binding = useMemo(() => player && dramaSourceBinding(player, () => report.current()), [player]);
   useLayoutEffect(() => {
     binding?.mount();
     return binding?.dispose;
   }, [binding]);
+  return binding;
+}
+
+const Layer = memo(function Layer({ player, active }: { player: VideoPlayer; active?: ActiveView }) {
+  const [bindingFailed, setBindingFailed] = useState(false);
+  const binding = useSurfaceBinding(player, () => setBindingFailed(true));
   useLayoutEffect(() => {
     // 候播失败只在这集真正被选中后反馈，避免打断当前集。
     if (bindingFailed) active?.onBindingError();
@@ -105,6 +113,7 @@ const Layer = memo(function Layer({ player, active }: { player: VideoPlayer; act
 
 export function PlaybackSurface(view: ActiveView) {
   const setActive = useContext(StageContext);
+  const binding = useSurfaceBinding(setActive ? undefined : view.player, view.onBindingError);
   const owner = view.owner;
   useLayoutEffect(() => { setActive?.(view); }, [setActive, view]);
   useLayoutEffect(() => () => {
@@ -112,7 +121,7 @@ export function PlaybackSurface(view: ActiveView) {
   }, [setActive, owner]);
   if (setActive) return null;
   const { owner: _owner, frameReady: _frameReady, viewRef, backdrop, onBindingError: _onBindingError, ...props } = view;
-  return <>{backdrop}<VideoView ref={viewRef} {...props} /></>;
+  return <>{backdrop}<VideoView ref={viewRef} {...props} onLayout={binding?.onLayout ?? props.onLayout} /></>;
 }
 
 const styles = StyleSheet.create({

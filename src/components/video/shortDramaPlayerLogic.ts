@@ -172,7 +172,7 @@ export interface DramaAspectResolution {
  * - 默认 `auto`：
  *   - 尚未测得视频分辨率时先用 `contain`，避免横屏短剧/漫剧首帧先被放大裁切再回缩；
  *   - 测得为横屏或近方形画面（宽高比 >= 1.02，如 16:9 / 4:3 漫剧）一律 `contain` 完整展示，绝不强行放大裁切；
- *   - 正常竖屏短剧（宽高比 < 1.02）在竖屏舞台比例接近时自动 `cover` 沉浸铺满。
+ *   - 仅当铺满会裁掉的总宽度或总高度不超过 5% 时才自动铺满，保护两侧文字与字幕。
  */
 export function resolveDramaAspectMode(params: {
   preference: DramaAspectPreference;
@@ -192,7 +192,7 @@ export function resolveDramaAspectMode(params: {
   }
   const videoRatio = resolution.width / resolution.height;
   // 横屏（16:9 / 4:3 / 21:9）或方屏（1:1）：完整显示，禁止裁剪成竖屏
-  if (videoRatio >= 1.02) {
+  if (videoRatio >= 1) {
     return 'contain';
   }
   // 竖屏视频：仅当舞台也是竖屏且纵横比差异不过大时启用 cover 沉浸铺满
@@ -206,12 +206,10 @@ export function resolveDramaAspectMode(params: {
     if (stageRatio >= 1) {
       return 'contain';
     }
-    const distortion = Math.max(videoRatio / stageRatio, stageRatio / videoRatio);
-    if (distortion > 1.45) {
-      return 'contain';
-    }
+    const visibleFraction = Math.min(videoRatio / stageRatio, stageRatio / videoRatio);
+    return visibleFraction >= 0.95 ? 'cover' : 'contain';
   }
-  return 'cover';
+  return 'contain';
 }
 
 export interface DramaStageLayout {
@@ -219,6 +217,17 @@ export interface DramaStageLayout {
   stageWidth: number;
   stageHeight: number;
   rotateCanvas: boolean;
+}
+
+/** Leave the lower third of a centred portrait frame free of the persistent side controls.
+ * A short screen or larger accessibility font must still leave room for the top bar.
+ */
+export function dramaRailBottom(stageHeight: number, stageWidth: number, railHeight: number,
+  topInset: number, bottomInset: number) {
+  const pictureHeight = Math.min(stageHeight, stageWidth * 16 / 9);
+  const subtitleClearance = Math.ceil(stageHeight / 2 - pictureHeight * 0.15);
+  const available = stageHeight - topInset - 58 - railHeight;
+  return Math.max(bottomInset + 52, Math.min(subtitleClearance, available));
 }
 
 /**
@@ -243,7 +252,7 @@ export function isCompactDramaLandscape(width: number, height: number): boolean 
 
 /**
  * 计算短剧播放器的舞台尺寸与旋转状态：
- * - 竖屏模式：宽屏设备居中展示 9:16 竖框（340~440px），手机窄屏满屏；
+ * - 竖屏模式：宽屏设备按可用高度居中展示 9:16 竖框，手机窄屏满屏；
  * - 横屏模式：
  *   - 竖握手机（windowHeight > windowWidth）：画布宽高互换并顺时针旋转 90° 满屏横看，无需销毁播放器；
  *   - 电脑/平板宽屏（windowWidth >= windowHeight）：释放竖框限制，展开为全视口横屏大画布。
@@ -272,9 +281,8 @@ export function resolveDramaStageLayout(params: {
     };
   }
   const isDesktopFrame = safeW >= 600;
-  const maxPortraitStageWidth = safeH >= 960 ? 540 : 440;
   const stageWidth = isDesktopFrame
-    ? Math.min(maxPortraitStageWidth, Math.max(340, Math.floor((safeH * 9) / 16)), safeW)
+    ? Math.min(Math.max(340, Math.round((safeH * 9) / 16)), safeW)
     : safeW;
   return {
     isDesktopFrame,

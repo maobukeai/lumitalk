@@ -5,6 +5,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useReadingProgress } from '../../src/components/reader/useReadingProgress';
 import { useVideoOverlayControls } from '../../src/components/video/useVideoOverlayControls';
+import { VIDEO_BUFFERING_DEBOUNCE_MS } from '../../src/components/video/videoPlaybackTuning';
 
 // 只挂载状态和 effect，避免依赖原生播放器、计时精度和视频源。
 function mountControls<T>(read: () => T) {
@@ -84,6 +85,39 @@ it('缓冲期间保持画面，暂停后显示控件，锁定时仅短暂显示�
     expect(controls.current().visible).toBe(true);
     act(() => { vi.advanceTimersByTime(1900); });
     expect(controls.current().visible).toBe(false);
+  } finally {
+    controls.dispose();
+  }
+});
+
+it.each([110, 700])('原生快进等待 %i 毫秒时，不闪暂停图标、不唤起播放栏，之后仍能主动暂停', (delay) => {
+  vi.useFakeTimers();
+  const playback = { ...normalPlayback, waitingForData: false };
+  const controls = mountControls(() => useVideoOverlayControls(playback));
+  const checkHidden = () => {
+    controls.render();
+    expect(controls.current().paused).toBe(false);
+    expect(controls.current().shouldShowHud).toBe(false);
+  };
+  try {
+    act(() => controls.current().hide());
+    playback.dragging = true;
+    playback.playing = false;
+    playback.waitingForData = true;
+    checkHidden();
+    playback.dragging = false;
+    checkHidden();
+    act(() => { vi.advanceTimersByTime(delay); });
+    playback.buffering = delay >= VIDEO_BUFFERING_DEBOUNCE_MS;
+    checkHidden();
+    playback.waitingForData = false;
+    playback.playing = true;
+    playback.buffering = false;
+    checkHidden();
+    playback.playing = false;
+    controls.render();
+    expect(controls.current().paused).toBe(true);
+    expect(controls.current().shouldShowHud).toBe(true);
   } finally {
     controls.dispose();
   }

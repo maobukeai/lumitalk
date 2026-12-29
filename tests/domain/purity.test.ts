@@ -21,6 +21,7 @@ describe('domain layer purity & unified exports', () => {
       'knowledgeEngine.ts',
       'libraryEngine.ts',
       'practiceHistory.ts',
+      'readingAnchor.ts',
       'readingFollow.ts',
       'readingText.ts',
       'schemas.ts',

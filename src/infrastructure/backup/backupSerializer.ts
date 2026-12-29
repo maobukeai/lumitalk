@@ -29,6 +29,7 @@ import {
   type XpLedgerEntry,
 } from '../../domain/types';
 import { BUSINESS_TABLE_NAMES } from '../database/migrations';
+import { comicBackupIssue } from './comicBackup';
 
 export const BACKUP_EXPORT_VERSION = 1 as const;
 export const BACKUP_SCHEMA_VERSION = LATEST_BACKUP_SCHEMA_VERSION;
@@ -211,6 +212,8 @@ export function sanitizeBackupSnapshot(snapshot: BackupSnapshot): BackupSnapshot
     schemaVersion: snapshot.schemaVersion,
     exportedAt: snapshot.exportedAt,
     tables: cleanTables,
+    ...(snapshot.archivedKnowledgeIds ? { archivedKnowledgeIds: [...snapshot.archivedKnowledgeIds] } : {}),
+    ...(snapshot.comicAssets ? { comicAssets: stripSecretFields(snapshot.comicAssets) } : {}),
     ...(cleanReadingState !== undefined
       ? { readingState: cleanReadingState }
       : {}),
@@ -346,6 +349,8 @@ function parseRewardEventKeyTuple(eventKey: string): string[] | null {
 function verifyDeepConsistency(snapshot: BackupSnapshot): string[] {
   const issues: string[] = [];
   const { tables } = snapshot;
+  const comicIssue = comicBackupIssue(snapshot);
+  if (comicIssue) issues.push(comicIssue);
 
   const rewardEventMap = new Map(
     tables.reward_events.map((e) => [e.eventKey, e])

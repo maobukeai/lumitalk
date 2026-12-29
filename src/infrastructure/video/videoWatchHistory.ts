@@ -351,7 +351,7 @@ export function removeVideoWatchRecord(sourceId: string, videoId: string): void 
   persistRecords(next);
 }
 
-export function clearVideoWatchHistory(): void {
+export function clearVideoWatchHistory(options?: { verify?: boolean }): void {
   memoryStore.clear();
   lastStored = undefined;
   clearVideoCatalogSnapshots();
@@ -359,8 +359,11 @@ export function clearVideoWatchHistory(): void {
   if (storage) {
     try {
       storage.removeItem(STORAGE_KEY);
-    } catch {
-      // Ignore storage errors.
+      if (options?.verify && storage.getItem(STORAGE_KEY) !== null) {
+        throw new Error('观看历史仍在本机存储中。');
+      }
+    } catch (error) {
+      if (options?.verify) throw error;
     }
   }
 }

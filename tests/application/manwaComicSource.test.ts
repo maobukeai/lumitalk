@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import * as CryptoJS from 'crypto-js';
+import { createCipheriv } from 'node:crypto';
 
 import { fetchCatalog, searchOpdsCatalog } from '../../src/infrastructure/bookSource/bookSourceClient';
 import {
@@ -96,20 +96,9 @@ describe('漫蛙中文 18+ 漫画源', () => {
 
   it('decrypts a sample AES-CBC page into a recognized image and rejects invalid payloads', () => {
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
-    const words: number[] = [];
-    for (let index = 0; index < pngBytes.length; index += 1) {
-      words[index >>> 2] = (words[index >>> 2] ?? 0) | (pngBytes[index]! << (24 - (index % 4) * 8));
-    }
-    const key = CryptoJS.enc.Utf8.parse('my2ecret782ecret');
-    const encrypted = CryptoJS.AES.encrypt(
-      CryptoJS.lib.WordArray.create(words, pngBytes.length),
-      key,
-      { iv: key, mode: CryptoJS.mode.CBC, padding: CryptoJS.pad.Pkcs7 },
-    ).ciphertext;
-    const encryptedBytes = new Uint8Array(encrypted.sigBytes);
-    for (let index = 0; index < encrypted.sigBytes; index += 1) {
-      encryptedBytes[index] = (encrypted.words[index >>> 2]! >>> (24 - (index % 4) * 8)) & 0xff;
-    }
+    const key = Buffer.from('my2ecret782ecret');
+    const cipher = createCipheriv('aes-128-cbc', key, key);
+    const encryptedBytes = new Uint8Array(Buffer.concat([cipher.update(pngBytes), cipher.final()]));
     expect(decodeManwaImage(encryptedBytes)).toMatchObject({ mimeType: 'image/png' });
     expect([...decodeManwaImage(encryptedBytes).bytes.slice(0, 8)]).toEqual([...pngBytes.slice(0, 8)]);
     expect(() => decodeManwaImage(new Uint8Array([1, 2, 3]))).toThrow('不完整');

@@ -13,6 +13,7 @@ import {
 import Svg, { Path } from 'react-native-svg';
 import {
   formatBytes,
+  savedVideoQuality,
   partKey,
   rowFraction,
   type DownloadRow,
@@ -448,6 +449,7 @@ function ExpandedPartsList({
     >
       {items.map((part) => {
         const key = partKey(part);
+        const quality = savedVideoQuality(part);
         const checked = selected.has(key);
         return (
           <Pressable
@@ -455,7 +457,7 @@ function ExpandedPartsList({
             testID="offline-part"
             accessibilityRole={editing ? 'checkbox' : 'button'}
             aria-checked={editing ? checked : undefined}
-            accessibilityLabel={part.partTitle}
+            accessibilityLabel={quality ? part.partTitle + '，' + quality : part.partTitle}
             onPress={() => (editing ? onSelectPart(key) : onOpenPart(part))}
             style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
               styles.partRow,
@@ -470,6 +472,7 @@ function ExpandedPartsList({
             )}
             <Text numberOfLines={1} style={[styles.partTitle, { color: palette.ink }]}>
               {part.partTitle}
+              {quality ? ' · ' + quality : ''}
               {part.lineName ? ` · ${part.lineName}` : ''}
             </Text>
             <Text style={[styles.partSize, { color: palette.muted }]}>

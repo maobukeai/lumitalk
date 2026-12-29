@@ -201,6 +201,33 @@ describe('offline comics', () => {
 });
 
 describe('offline video', () => {
+  it('keeps the chosen rendition across restarts without replacing an existing download when preferences change', async () => {
+    const { queue, disk } = setup();
+    const target = video('master.m3u8');
+    const master = [
+      '#EXTM3U',
+      '#EXT-X-STREAM-INF:BANDWIDTH=1700000,CODECS="avc1.4d401f",RESOLUTION=1280x720', 'small.m3u8',
+      '#EXT-X-STREAM-INF:BANDWIDTH=8000000,CODECS="mp4a.40.2,hvc1.1.6.L153.B0",RESOLUTION=3840x2160', 'large.m3u8',
+    ].join('\n');
+    const fetchMedia = vi.fn(async (url: string) => reply(
+      url.endsWith('master.m3u8') ? master : url.endsWith('m3u8') ? manifest : segment,
+    ));
+    const options = { fetchMedia, supports: async () => true, proxy: null };
+    const small = episodeRequest(target, 0, { ...options, quality: '720' });
+    const best = episodeRequest(target, 0, { ...options, quality: 'best' });
+    await queue.enqueue([small]);
+    const saved = (await status(queue, small)).saved!;
+    expect(saved.videoQuality).toMatchObject({ width: 1280, height: 720, codec: 'AVC' });
+    expect(fetchMedia.mock.calls.map(call => call[0])).toEqual([origin + 'master.m3u8', origin + 'small.m3u8', origin + 'seg.ts']);
+    const reopened = new MediaDownloads(() => disk);
+    expect(await reopened.enqueue([best])).toBe(0);
+    expect(reopened.localParts(small.part)[0]?.videoQuality).toEqual(saved.videoQuality);
+    expect(JSON.stringify(await disk.list())).not.toContain(origin);
+    await reopened.remove(partKey(saved));
+    expect(await reopened.enqueue([best])).toBe(1);
+    expect((await status(reopened, best)).saved?.videoQuality).toMatchObject({ width: 3840, height: 2160, codec: 'HEVC' });
+  });
+
   it('selects a compatible variant and default audio, localizes MAP and consecutive byte ranges', async () => {
     const available: Record<string, string> = {
       'root.m3u8': [

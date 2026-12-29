@@ -11,7 +11,8 @@ import {
 } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 import type { MacCmsPlaybackLine, MacCmsVideo } from '../../infrastructure/video/macCmsClient';
-import { partKey, readableIssue } from '../../infrastructure/offline/model';
+import { partKey, readableIssue, savedVideoQuality, type DownloadQuality } from '../../infrastructure/offline/model';
+import { DownloadQualityBar } from '../downloads/DownloadQualityBar';
 import { mediaDownloads, type MediaRequest } from '../../infrastructure/offline/queue';
 import { episodeRequest } from '../../infrastructure/offline/requests';
 import { CheckIcon, ChevronIcon, SearchIcon, SoundWaveIcon } from '../Icons';
@@ -68,6 +69,8 @@ export interface VideoEpisodePanelProps {
   compact?: boolean;
   /** true = 嵌入移动端浅色磨砂底部抽屉内部（不套外层卡片边框，直接渲染搜索+选集网格） */
   sheetMode?: boolean;
+  /** 软键盘占用屏幕时优先显示输入框和匹配的集数。 */
+  searching?: boolean;
   onDismiss?: () => void;
   focusRequest?: number;
   suggestions?: React.ReactNode;
@@ -213,6 +216,7 @@ function useVideoEpisodeCacheController(
   const { rows, error: storeError } = useDownloads();
   const reduceMotion = useReduceMotion();
   const [cacheMode, setCacheMode] = useState(false);
+  const [quality, setQuality] = useState<DownloadQuality>('best');
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [notice, setNotice] = useState('');
   const [problem, setProblem] = useState('');
@@ -236,9 +240,9 @@ function useVideoEpisodeCacheController(
   const requests = useMemo<MediaRequest[]>(() => {
     if (!enabled || !video || !line) return [];
     return line.episodes.map((_, idx) =>
-      episodeRequest({ video, line, sourceId, sourceName }, idx)
+      episodeRequest({ video, line, sourceId, sourceName }, idx, { quality })
     );
-  }, [enabled, video, line, sourceId, sourceName]);
+  }, [enabled, video, line, sourceId, sourceName, quality]);
 
   const keys = useMemo(() => requests.map((req) => partKey(req.part)), [requests]);
   const keyToRequest = useMemo(() => {
@@ -289,7 +293,8 @@ function useVideoEpisodeCacheController(
           mediaDownloads.resume(key);
           setNotice('已继续该集下载');
         } else if (existing?.status === 'saved') {
-          setNotice(OFFLINE_LOCATION_HINT);
+          const saved = savedVideoQuality(existing.saved);
+          setNotice(saved ? '已下载 ' + saved : OFFLINE_LOCATION_HINT);
         }
         return;
       }
@@ -427,6 +432,8 @@ function useVideoEpisodeCacheController(
     enabled,
     offlineOnly,
     cacheMode,
+    qualityChoice: cacheMode && line?.episodes.some(e => e.contentType === 'hls')
+      ? { quality, onChange: setQuality } : undefined,
     toggleCacheMode,
     selectedCount: getSelectedCount,
     toggleSelectKey,
@@ -603,7 +610,7 @@ export function VideoMobileEpisodeStrip({
       testID="video-mobile-episode-strip"
       style={[styles.mobileStripCard, getVideoFrostedCardStyle(glass, 'popover')]}
     >
-      {/* Header Row: 选集 / 选集缓存 双态单行栏 */}
+      {/* 空间不够时让整组按钮换行，保留集数和缓存状态。 */}
       {hasEpisodes ? (
         <View style={styles.mobileStripHeader}>
           <View style={styles.mobileStripTitleWrap}>
@@ -672,7 +679,7 @@ export function VideoMobileEpisodeStrip({
                   ]}
                 >
                   <SearchIcon size={11} color={glass.ink2} />
-                  <Text style={[styles.mobileHeaderPillText, { color: glass.ink2 }]}>搜集</Text>
+                  <Text style={[styles.mobileHeaderPillText, { color: glass.ink2 }]}>搜索</Text>
                 </Pressable>
               </>
             ) : (
@@ -719,6 +726,10 @@ export function VideoMobileEpisodeStrip({
         </View>
       ) : null}
 
+      {cache.qualityChoice ? (
+        <DownloadQualityBar {...cache.qualityChoice} accent={cachePalette.accentBright}
+          tint={cachePalette.accentSoft} muted={cachePalette.muted} />
+      ) : null}
       {/* 离线只读 / 受限报错 / 队列操作单行轻提示条 */}
       {cache.offlineOnly ? (
         <CacheStatusStrip
@@ -1164,11 +1175,13 @@ function EpisodePanelBody({
   sourceName,
   compact = false,
   sheetMode = false,
+  searching = false,
   focusRequest = 0,
   onDismiss,
   suggestions,
 }: VideoEpisodePanelProps) {
   const glass = useVideoGlassTokens();
+  const searchInput = useRef<React.ComponentRef<typeof TextInput>>(null);
   const { entries, groups, byDate } = useMemo(() => indexEpisodes(activeLine), [activeLine]);
   const hasEpisodes = !video.isLive && entries.length > 1;
   const cache = useVideoEpisodeCacheController(compact ? undefined : downloadConfig, activeEpisodeIndex);
@@ -1330,8 +1343,17 @@ function EpisodePanelBody({
     outputRange: [6, 0],
   });
 
+  // Web 的 mousedown 会在 click 前让输入框失焦。先保持列表位置，避免键盘收起后点空或点错集。
+  const keepSearchFocus = Platform.OS === 'web' && searching
+    ? { onMouseDown: (event: React.MouseEvent) => {
+        if (event.target instanceof Element && event.target.closest('button, [role="button"]')) {
+          event.preventDefault();
+        }
+      } }
+    : {};
+
   const renderEpisodesBody = () => (
-    <View style={styles.epBody}>
+    <View {...keepSearchFocus} style={styles.epBody}>
       {compact ? (
         <View style={[styles.compactHeading, { borderBottomColor: palette.border }]}>
           <Text accessibilityRole="header" style={[styles.compactTitle, { color: palette.ink }]}>
@@ -1414,12 +1436,13 @@ function EpisodePanelBody({
         >
           <SearchIcon size={14} color={palette.muted} />
           <TextInput
+            ref={searchInput}
             value={query}
             onChangeText={setQuery}
-            accessibilityLabel="搜索集号或集名"
+            accessibilityLabel={byDate ? '搜索日期或期名' : '搜索集号或集名'}
             autoCapitalize="none"
             autoCorrect={false}
-            placeholder={byDate ? '搜日期或期名…' : '搜集数（如 08）…'}
+            placeholder={byDate ? '日期或期名' : '集号或集名'}
             placeholderTextColor={palette.muted}
             style={[
               styles.searchInput,
@@ -1441,62 +1464,76 @@ function EpisodePanelBody({
           ) : null}
         </View>
 
-        <Pressable
-          hitSlop={resolveTouchHitSlop(36)}
-          accessibilityRole="button"
-          accessibilityLabel="定位当前集"
-          onPress={locateCurrent}
-          style={({ pressed }) => [
-            styles.toolPill,
-            { backgroundColor: palette.cardBg, borderColor: palette.border },
-            pressed && styles.pressed,
-          ]}
-        >
-          <Svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke={palette.ink2} strokeWidth={1.9}>
-            <Circle cx={12} cy={12} r={7.4} />
-            <Path d="M12 1v4m11 7h-4m-7 11v-4M1 12h4" strokeLinecap="round" />
-            <Circle cx={12} cy={12} r={1.6} fill={palette.ink2} />
-          </Svg>
-        </Pressable>
+        {searching ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="收起键盘"
+            hitSlop={resolveTouchHitSlop(36)}
+            onPress={() => searchInput.current?.blur()}
+            style={({ pressed }) => [styles.searchDone, pressed && styles.pressed]}
+          >
+            <Text style={[styles.orderLabel, { color: palette.accentBright }]}>完成</Text>
+          </Pressable>
+        ) : (
+          <View style={styles.searchActions}>
+            <Pressable
+              hitSlop={resolveTouchHitSlop(36)}
+              accessibilityRole="button"
+              accessibilityLabel="定位当前集"
+              onPress={locateCurrent}
+              style={({ pressed }) => [
+                styles.toolPill,
+                { backgroundColor: palette.cardBg, borderColor: palette.border },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke={palette.ink2} strokeWidth={1.9}>
+                <Circle cx={12} cy={12} r={7.4} />
+                <Path d="M12 1v4m11 7h-4m-7 11v-4M1 12h4" strokeLinecap="round" />
+                <Circle cx={12} cy={12} r={1.6} fill={palette.ink2} />
+              </Svg>
+            </Pressable>
 
-        <Pressable
-          hitSlop={resolveTouchHitSlop(36)}
-          accessibilityRole="button"
-          accessibilityLabel={descending ? '切换正序' : '切换倒序'}
-          onPress={toggleOrder}
-          style={({ pressed }) => [
-            styles.orderPill,
-            { backgroundColor: palette.cardBg, borderColor: palette.border },
-            pressed && styles.pressed,
-          ]}
-        >
-          <Svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke={palette.ink2} strokeWidth={2}>
-            <Path
-              d={
-                descending
-                  ? 'M7 20V4M3 8l4-4 4 4M17 4v16M13 16l4 4 4-4'
-                  : 'M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4'
-              }
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </Svg>
-          <Text style={[styles.orderLabel, { color: palette.ink2 }]}>
-            {descending ? '倒序' : '正序'}
-          </Text>
-        </Pressable>
+            <Pressable
+              hitSlop={resolveTouchHitSlop(36)}
+              accessibilityRole="button"
+              accessibilityLabel={descending ? '切换正序' : '切换倒序'}
+              onPress={toggleOrder}
+              style={({ pressed }) => [
+                styles.orderPill,
+                { backgroundColor: palette.cardBg, borderColor: palette.border },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke={palette.ink2} strokeWidth={2}>
+                <Path
+                  d={
+                    descending
+                      ? 'M7 20V4M3 8l4-4 4 4M17 4v16M13 16l4 4 4-4'
+                      : 'M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4'
+                  }
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </Svg>
+              <Text style={[styles.orderLabel, { color: palette.ink2 }]}>
+                {descending ? '倒序' : '正序'}
+              </Text>
+            </Pressable>
 
-        {cache.enabled && !cache.cacheMode ? (
-          <CacheTogglePill
-            testID="video-panel-cache-toggle"
-            savedCount={cache.summary.savedCount}
-            activeCount={cache.summary.activeCount}
-            errorCount={cache.summary.errorCount}
-            palette={cachePalette}
-            accessibilityLabel="进入选集离线缓存模式"
-            onPress={cache.toggleCacheMode}
-          />
-        ) : null}
+            {cache.enabled && !cache.cacheMode ? (
+              <CacheTogglePill
+                testID="video-panel-cache-toggle"
+                savedCount={cache.summary.savedCount}
+                activeCount={cache.summary.activeCount}
+                errorCount={cache.summary.errorCount}
+                palette={cachePalette}
+                accessibilityLabel="进入选集离线缓存模式"
+                onPress={cache.toggleCacheMode}
+              />
+            ) : null}
+          </View>
+        )}
       </View>
 
       {cache.cacheMode ? (
@@ -1564,7 +1601,11 @@ function EpisodePanelBody({
         />
       ) : null}
 
-      <View style={styles.rangeBar}>
+      {cache.qualityChoice ? (
+        <DownloadQualityBar {...cache.qualityChoice} accent={cachePalette.accentBright}
+          tint={cachePalette.accentSoft} muted={cachePalette.muted} />
+      ) : null}
+      <View style={[styles.rangeBar, searching && { display: 'none' }]}>
         <View style={styles.rangeLeft}>
           {!search && tabs.length > 1 ? (
             <EpisodeTabs
@@ -1843,9 +1884,20 @@ const styles = StyleSheet.create({
   },
   lineDot: { width: 6, height: 6, borderRadius: 3, flexShrink: 0 },
   lineChipText: { fontSize: 12, fontWeight: '600', flexShrink: 1 },
-  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 },
+  searchRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, minWidth: 0 },
+  searchActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    maxWidth: '100%',
+    marginLeft: 'auto',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 8,
+  },
   searchBox: {
-    flex: 1,
+    flexGrow: 1,
+    flexBasis: 136,
+    maxWidth: '100%',
     minWidth: 0,
     minHeight: 36,
     borderRadius: 12,
@@ -1856,6 +1908,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   searchInput: { flex: 1, minWidth: 0, fontSize: 12.5, height: 36, paddingVertical: 0 },
+  searchDone: { minWidth: 42, minHeight: 36, alignItems: 'center', justifyContent: 'center' },
   clearSearchBtn: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
   clearSearchText: { fontSize: 16, fontWeight: '700', lineHeight: 18 },
   toolPill: {
@@ -2038,16 +2091,21 @@ const styles = StyleSheet.create({
   },
   mobileStripHeader: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
     zIndex: 1,
   },
-  mobileStripTitleWrap: { flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 },
+  mobileStripTitleWrap: { flexDirection: 'row', alignItems: 'center', gap: 7, maxWidth: '100%' },
   mobileStripTitle: { fontSize: 14, fontWeight: '800' },
   mobileStripSub: { fontSize: 11.5, fontVariant: ['tabular-nums'], flexShrink: 1 },
   mobileHeaderActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    maxWidth: '100%',
+    marginLeft: 'auto',
+    justifyContent: 'flex-end',
     alignItems: 'center',
     gap: 6,
     flexShrink: 0,
@@ -2057,7 +2115,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
-    height: 28,
+    minHeight: 28,
     paddingHorizontal: 9,
     borderRadius: 999,
     borderWidth: 1,

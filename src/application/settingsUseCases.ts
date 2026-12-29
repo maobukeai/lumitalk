@@ -11,6 +11,9 @@
 
 import { archivedCall } from './archiveVoice';
 import {
+  comicBackupWarning, exportComicAssets, restoreSnapshotWithComics,
+} from '../infrastructure/backup/comicBackup';
+import {
   isOpenAIRealtimeDirectEndpoint,
   liveDestination,
   openAIRealtimeBrokerAccessCodeIssue,
@@ -227,6 +230,7 @@ export interface TestEndpointConnectionInput {
 
 export interface ExportAppBackupOptions {
   omitAudio?: boolean;
+  omitComicAssets?: boolean;
   readingState?: BackupReadingState;
 }
 
@@ -251,12 +255,15 @@ export interface BackupImportSummaryPreview {
   hasReadingState: boolean;
   readingCounts?: BackupReadingCounts;
   legacyWarning?: string;
+  comicWarning?: string;
 }
 
 export type ImportBackupResult =
   | {
       ok: true;
       snapshot: BackupSnapshot;
+      cleanupFailed?: boolean;
+      refreshFailed?: boolean;
       tableCounts: Record<string, number>;
       readingState: BackupReadingState | null;
       hasReadingState: boolean;
@@ -295,6 +302,7 @@ export function previewBackupImportSummary(
 
 export function summarizeValidatedBackup(snapshot: BackupSnapshot): BackupImportSummaryPreview {
   const tableCounts: Record<string, number> = {};
+  const comicWarning = comicBackupWarning(snapshot);
   for (const [tableName, rows] of Object.entries(snapshot.tables)) {
     tableCounts[tableName] = rows.length;
   }
@@ -306,6 +314,7 @@ export function summarizeValidatedBackup(snapshot: BackupSnapshot): BackupImport
       tableCounts,
       hasReadingState: false,
       legacyWarning: LEGACY_BACKUP_READING_STATE_WARNING,
+      ...(comicWarning ? { comicWarning } : {}),
     };
   }
 
@@ -319,6 +328,7 @@ export function summarizeValidatedBackup(snapshot: BackupSnapshot): BackupImport
     ok: true,
     tableCounts,
     hasReadingState: true,
+    ...(comicWarning ? { comicWarning } : {}),
     readingCounts: {
       books: progressEntries.length,
       bookmarks,
@@ -1349,34 +1359,16 @@ export function createSettingsUseCases(
       const knowledgeIdSet = new Set(
         rawSnapshot.tables.knowledge_items.map((item) => item.id)
       );
-      const orphanedKnowledgeEventKeys = new Set<string>();
-      const validRewardEvents = rawSnapshot.tables.reward_events.filter((ev) => {
-        if (ev.sourceType === 'knowledge' && !knowledgeIdSet.has(ev.sourceId)) {
-          orphanedKnowledgeEventKeys.add(ev.eventKey);
-          return false;
-        }
-        return true;
-      });
-      const baseSnapshot: BackupSnapshot =
-        orphanedKnowledgeEventKeys.size > 0
-          ? {
-              ...rawSnapshot,
-              tables: {
-                ...rawSnapshot.tables,
-                reward_events: validRewardEvents,
-                xp_ledger: rawSnapshot.tables.xp_ledger.filter(
-                  (entry) => !orphanedKnowledgeEventKeys.has(entry.eventKey)
-                ),
-              },
-            }
-          : rawSnapshot;
-      const candidateSnapshot: BackupSnapshot =
-        options?.readingState !== undefined
-          ? {
-              ...baseSnapshot,
-              readingState: options.readingState,
-            }
-          : baseSnapshot;
+      const archivedKnowledgeIds = rawSnapshot.tables.reward_events
+        .filter(ev => ev.sourceType === 'knowledge' && !knowledgeIdSet.has(ev.sourceId))
+        .map(ev => ev.sourceId);
+      const comicAssets = options?.omitComicAssets ? [] : await exportComicAssets(rawSnapshot.tables.knowledge_items);
+      const candidateSnapshot: BackupSnapshot = {
+        ...rawSnapshot,
+        ...(archivedKnowledgeIds.length ? { archivedKnowledgeIds } : {}),
+        ...(comicAssets.length ? { comicAssets } : {}),
+        ...(options?.readingState ? { readingState: options.readingState } : {}),
+      };
       // Validate once before serialization. Parsing a second copy of a large audio archive
       // can exhaust the JS heap on devices with limited memory.
       const snapshot = prepareBackupExport(candidateSnapshot);
@@ -1405,11 +1397,10 @@ export function createSettingsUseCases(
       }
 
       const { tables } = validation.snapshot;
-      const snapshot = {
+      const { snapshot, cleanupFailed } = await restoreSnapshotWithComics(deps.repository, {
         ...validation.snapshot,
         tables: { ...tables, voice_sessions: tables.voice_sessions.map(archivedCall) },
-      };
-      await deps.repository.importSnapshot(snapshot);
+      });
 
       const tableCounts: Record<string, number> = {};
       for (const [tableName, rows] of Object.entries(
@@ -1421,6 +1412,7 @@ export function createSettingsUseCases(
       return {
         ok: true,
         snapshot,
+        ...(cleanupFailed ? { cleanupFailed } : {}),
         tableCounts,
         readingState: validation.snapshot.readingState ?? null,
         hasReadingState: validation.hasReadingState,

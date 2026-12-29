@@ -42,6 +42,8 @@ export function prepareLocalDramaVideo(url: string, signal: AbortSignal): void {
   video.addEventListener('error', discard, { once: true });
   video.muted = true;
   video.playsInline = true;
+  // Match LocalDramaSurface before setting src so a handoff can reuse the same request.
+  video.crossOrigin = 'anonymous';
   video.preload = 'auto';
   video.src = url;
 }

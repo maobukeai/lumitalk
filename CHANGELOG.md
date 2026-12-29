@@ -1,5 +1,23 @@
 # 晴语版本记录
 
+## 5.23.0
+
+2026-12-29 发布。Android 包名为 `com.lumitalk.app`，版本码为 `52300`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。
+
+### 画质增强与超分渲染引擎（双端同步）
+
+- **原生与 Web 画质增强**：新增 Android 原生渲染模块 `modules/qingyu-detail`（`DetailSurface.kt` / `QingyuDetailModule.kt`）与 Web/桌面端 `mediaSharpen.web.ts`、`animeWeights.web.ts`、`videoDetailRenderer.web.ts`（附 `assets/licenses/anime4k.txt` 许可说明）。
+- **视频与漫画清晰度控制**：新增 `VideoQualityPanel.tsx`、`DownloadQualityBar.tsx`、`videoQuality.ts`、`detailBudget.ts`、`comicClarity.ts`、`useComicClarity.ts`、`NativeComicImage.tsx`、`docs/media-picture-quality.md` 与 `docs/media-quality-validation.md`。
+
+### HLS 缓冲、离线下载与播放器体验升级
+
+- **原生离线模块与分段缓冲**：新增 `modules/qingyu-offline/android`、`hlsVodBuffer.ts`、`hlsSegmentTransfer.ts`、`nativePlaybackStatus.ts`、`nativeVideoProgress.ts` 与 `src/infrastructure/offline/videoQuality.ts`；升级双端 `VideoPlayer`、`VideoLoadingOverlay.tsx`、`ShortDramaPlayerSheet.tsx`、`VideoDetailSheet.tsx`、`VideoEpisodePanel.tsx` 与 `DownloadPicker.tsx`。
+
+### 漫画续读、数据备份与发布校验加固
+
+- **阅读与备份增强**：新增 `comicAutoNextLogic.ts`、`comicChapterResume.ts`、`comicBackup.ts`、`narrationSession.ts`、`readingAnchor.ts`、`useReaderAnchor.ts` 与 `preferenceWrites.ts`；升级双端 `ComicReader`、`OnlineComicReader.tsx`、`foliateBookAdapter.ts`、`comicAssetStore.ts`、`secretStore.ts` 与 `useAppStore.ts`。
+- **工程与质量门禁**：新增 `scripts/check-release-source.mjs`、`.github/workflows/verify.yml` 及画质/性能基准脚本与回归探测测试（196 个测试文件 / 1,967 项用例通过）。
+
 ## 5.22.0
 
 2026-12-28 发布。Android 包名为 `com.lumitalk.app`，版本码为 `52200`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。

@@ -53,7 +53,7 @@ export interface FoliateVirtualBook {
   sections: FoliateVirtualSection[];
   resolveHref: (
     href: string
-  ) => { index: number; anchor: (doc: Document) => Element | number | null } | null;
+  ) => { index: number; anchor: (doc: Document) => Element | Range | number | null } | null;
   splitTOCHref: (href?: string) => string[];
   getTOCFragment: (doc: Document, id: string) => Element | null;
   destroy: () => void;
@@ -246,6 +246,10 @@ ${bodyParts.join('\n')}
 </html>`;
 }
 
+// 保留近期阅读的小节。长章节按转义后 XHTML 的 UTF-16 码元数另设总预算。
+const MAX_XHTML_CACHE_ENTRIES = 8;
+const MAX_XHTML_CACHE_CHARS = 512 * 1024;
+
 /**
  * 构建零 ZIP 开销的 foliate-js 虚拟电子书对象，可直接传入 `foliateView.open(book)`。
  */
@@ -256,12 +260,35 @@ export function buildVirtualFoliateBook(
   const blobUrls = new Map<string, string>();
   const xhtmlCache = new Map<string, string>();
   const sectionIndexById = new Map<string, number>();
+  let cachedChars = 0;
+
+  const dropXhtml = (id: string): void => {
+    const cached = xhtmlCache.get(id);
+    if (cached === undefined) return;
+    cachedChars -= cached.length;
+    xhtmlCache.delete(id);
+  };
 
   const getXhtml = (sec: FoliateAdapterSection): string => {
-    const cached = xhtmlCache.get(sec.card.id);
-    if (cached) return cached;
+    const id = sec.card.id;
+    const cached = xhtmlCache.get(id);
+    if (cached !== undefined) {
+      xhtmlCache.delete(id);
+      xhtmlCache.set(id, cached);
+      return cached;
+    }
     const built = buildSectionXhtml(sec, totalSections, input.title);
-    xhtmlCache.set(sec.card.id, built);
+    if (built.length > MAX_XHTML_CACHE_CHARS) return built;
+    while (
+      xhtmlCache.size >= MAX_XHTML_CACHE_ENTRIES ||
+      cachedChars + built.length > MAX_XHTML_CACHE_CHARS
+    ) {
+      const oldest = xhtmlCache.keys().next();
+      if (oldest.done) break;
+      dropXhtml(oldest.value);
+    }
+    xhtmlCache.set(id, built);
+    cachedChars += built.length;
     return built;
   };
 
@@ -292,6 +319,7 @@ export function buildVirtualFoliateBook(
         return url;
       },
       unload(): void {
+        dropXhtml(sec.card.id);
         const existing = blobUrls.get(sec.card.id);
         if (existing) {
           URL.revokeObjectURL(existing);
@@ -339,8 +367,20 @@ export function buildVirtualFoliateBook(
       if (index === undefined) return null;
       return {
         index,
-        anchor: (doc: Document) =>
-          fragPart ? doc.getElementById(fragPart) ?? 0 : 0,
+        anchor: (doc: Document) => {
+          if (!fragPart) return 0;
+          const match = /^(p-\d+):(\d+)$/.exec(fragPart);
+          const paragraph = doc.getElementById(match?.[1] ?? fragPart);
+          const offset = Number(match?.[2] ?? 0);
+          const text = paragraph?.firstChild;
+          if (!offset || text?.nodeType !== 3 || offset >= (text.textContent?.length ?? 0)) {
+            return paragraph ?? 0;
+          }
+          const range = doc.createRange();
+          range.setStart(text, offset);
+          range.setEnd(text, offset + 1);
+          return range;
+        },
       };
     },
     splitTOCHref(href?: string): string[] {
@@ -362,6 +402,7 @@ export function buildVirtualFoliateBook(
       }
       blobUrls.clear();
       xhtmlCache.clear();
+      cachedChars = 0;
     },
   };
 }

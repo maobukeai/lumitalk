@@ -4,7 +4,7 @@ import type { VideoPlayer, VideoSourceObject } from 'expo-video';
 import { isFanqiePlaybackPlaceholder } from '../../infrastructure/video/fanqieDramaSource';
 import { AndroidDramaPlaylists } from './androidDramaPlaylists';
 import { NativeDramaQueue, type DramaTarget } from './nativeDramaQueue';
-import { buildNativeBufferOptions, shouldLimitVideoPrefetch } from './videoPlaybackTuning';
+import { buildNativeBufferOptions, isLocalVideoFile, shouldLimitVideoPrefetch } from './videoPlaybackTuning';
 import {
   pickTargetEpisodeForWarmup, resolvePlaybackEpisode, scheduleDramaOpening as prepareMetadata,
   warmVideoPlaybackTarget, type WarmableVideoItem, type WarmableWatchRecord,
@@ -15,9 +15,9 @@ import {
 const waitingForView = new WeakMap<VideoPlayer, VideoSourceObject>();
 
 export function createPlaybackPlayer(
-  create: typeof import('expo-video').createVideoPlayer, source: VideoSourceObject, inDramaStage: boolean,
+  create: typeof import('expo-video').createVideoPlayer, source: VideoSourceObject, hasPlaybackView = true,
 ) {
-  if (!inDramaStage || Platform.OS !== 'android' || !source.uri?.startsWith('file:///')) return create(source);
+  if (!hasPlaybackView || Platform.OS !== 'android' || !isLocalVideoFile(source.uri)) return create(source);
   const player = create(null);
   waitingForView.set(player, source);
   return player;

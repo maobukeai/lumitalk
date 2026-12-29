@@ -1,5 +1,7 @@
 import type { BookSourceBookItem, BookSourceConfig, BookSourceProtocol } from '../../domain/types';
 import { getComicImageHeaders, parseComicChapterManifest, type ComicPageRef } from '../../components/reader/comicManifest';
+import { comicVariant } from '../../components/reader/comicClarity';
+import { readImageDimensions } from '../documents/cbzParser';
 import {
   resolveOnlineComicChapterPages, type ComicPreviewChapter, type ComicChapterPreviewResult,
   fetchComicChapterPreviewList, resolveMangaDexChapterPagesCached,
@@ -7,6 +9,7 @@ import {
 import type { MacCmsPlaybackLine, MacCmsVideo } from '../video/macCmsClient';
 import { isHuangguoPlaybackPlaceholder } from '../video/huangguoDramaSource';
 import { planHls, type Segment } from './hls';
+import type { DownloadVideoOptions } from './videoQuality';
 import { MediaTransfer, type FetchMedia } from './net';
 import { DownloadIssue, ensureActive, type MediaPart, type SavedFile } from './model';
 import type { MediaRequest, TransferContext } from './queue';
@@ -111,9 +114,14 @@ async function savePage(
       const { bytes } = await transfer.bytes(url, { referer: getComicImageHeaders(url)?.Referer, allowData: true });
       // 需要源格式转换的页保留原始文件，仍由现有阅读器在显示时处理。
       const [extension, mime] = page.contentTransform ? ['bin', 'application/octet-stream'] as const : imageFormat(bytes);
+      const fallback = url !== page.src;
+      const dimensions = !page.contentTransform ? readImageDimensions(bytes, mime) : null;
+      const size = page.width && page.height ? page : dimensions;
       output = {
         file: { name: 'p' + index + '.' + extension, size: bytes.length, mime,
-          width: page.width, height: page.height, contentTransform: page.contentTransform },
+          width: size?.width, height: size?.height, comicVariant: comicVariant(page, fallback),
+          comicPixels: dimensions ?? undefined,
+          contentTransform: page.contentTransform },
         bytes,
       };
       break;
@@ -192,7 +200,7 @@ function checkSegment(bytes: Uint8Array) {
   }
 }
 
-export function episodeRequest(target: VideoTarget, index: number, options: TransferOptions = {}): MediaRequest {
+export function episodeRequest(target: VideoTarget, index: number, options: TransferOptions & DownloadVideoOptions = {}): MediaRequest {
   const { video, line, sourceId, sourceName } = target;
   const episode = line.episodes[index];
   if (!episode) throw new DownloadIssue('没有可下载的选集。');
@@ -221,7 +229,7 @@ export function episodeRequest(target: VideoTarget, index: number, options: Tran
         return { format: 'progressive', files: [file] };
       }
       ctx.update({ message: '解析点播线路' });
-      const plan = await planHls(url, link => transfer.playlist(link));
+      const plan = await planHls(url, link => transfer.playlist(link), options);
       const files = await saveBatch(plan.segments, ctx, async ({ url: link, name, range, mime }: Segment) => {
         const { bytes } = await transfer.bytes(link, { range });
         checkSegment(bytes);
@@ -235,7 +243,7 @@ export function episodeRequest(target: VideoTarget, index: number, options: Tran
         await ctx.save(file, bytes);
         files.push(file);
       }
-      return { format: 'hls', files, playlists: plan.playlists };
+      return { format: 'hls', files, playlists: plan.playlists, videoQuality: plan.videoQuality };
     },
   };
 }

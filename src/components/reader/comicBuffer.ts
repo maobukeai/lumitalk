@@ -139,9 +139,10 @@ export interface ComicSlot {
 }
 
 export function stripPageHeight(containerWidth: number, viewportHeight: number, ratio: number) {
-  return containerWidth > 0
-    ? Math.round(containerWidth / Math.max(0.04, Math.min(6, ratio)))
-    : Math.round(viewportHeight * 0.9);
+  if (!(containerWidth > 0)) return Math.round(viewportHeight * 0.9);
+  // 真实条漫可能长于 25 倍页宽。仅限制异常清单造成的极端布局尺寸。
+  const safeRatio = ratio > 0 && Number.isFinite(ratio) ? ratio : 0.7;
+  return Math.max(1, Math.min(131072, Math.round(containerWidth / safeRatio)));
 }
 
 /** 末项是整章高度，始终保有未挂载页的逻辑位置，可直接跳到远处。 */

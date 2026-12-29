@@ -39,9 +39,16 @@ export interface AudioCaptureHandle {
   stop(): Promise<void>;
 }
 
+/** A local input stream with no receiver until the online handshake succeeds. */
+export interface PreparedLiveCapture {
+  activate(onAudioChunk: (audioBase64: string) => void): AudioCaptureHandle;
+  release(): Promise<void>;
+}
+
 export interface AudioBridge {
   readonly supportsPcmStreaming?: boolean;
   readonly supportsTrackedPcmPlayback?: boolean;
+  prepareLiveCapture?(signal: AbortSignal): Promise<PreparedLiveCapture>;
   /** Native duplex stream. startCapture remains available for utterance/file transports. */
   startLiveCapture?(
     onAudioChunk: (audioBase64: string) => void,
@@ -443,6 +450,8 @@ export interface WebAudioContextLike {
 }
 
 export interface WebMediaTrackLike {
+  readonly kind?: string;
+  readonly readyState?: string;
   stop(): void;
 }
 
@@ -520,6 +529,56 @@ export class WebMicrophoneCapture {
 
   get isActive(): boolean {
     return this.activeCaptureId !== null;
+  }
+
+  isReady(captureId: number): boolean {
+    const stream = this.captureInstances.get(captureId)?.stream;
+    return this.activeCaptureId === captureId && !!stream?.getTracks().some(track =>
+      (!track.kind || track.kind === 'audio') && track.readyState !== 'ended'
+    );
+  }
+
+  async prepare(signal: AbortSignal): Promise<PreparedLiveCapture> {
+    const interrupted = () => Object.assign(new Error('麦克风准备已取消。'), { name: 'AbortError' });
+    if (signal.aborted) throw interrupted();
+    let forward: ((pcm: string) => void) | undefined;
+    // start() registers its own capture generation synchronously before waiting
+    // for permission. Cancelling this attempt can only retire that generation.
+    const acquiring = this.start(pcm => forward?.(pcm));
+    const id = this.captureGeneration;
+    let rejectPending!: (error: Error) => void;
+    const cancelled = new Promise<never>((_, reject) => { rejectPending = reject; });
+    const release = async () => {
+      signal.removeEventListener('abort', cancel);
+      if (!forward) await this.stop(id);
+    };
+    const cancel = () => {
+      rejectPending(interrupted());
+      void release();
+    };
+    const verify = () => {
+      if (signal.aborted || id !== this.captureGeneration) throw interrupted();
+      if (!this.isReady(id)) {
+        throw new AudioBridgeError('MIC_PERMISSION_DENIED', '麦克风没有可用的音轨，请检查设备或改用打字。');
+      }
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      const handle = await Promise.race([acquiring, cancelled]);
+      verify();
+      return {
+        activate: listener => {
+          verify();
+          forward = listener;
+          signal.removeEventListener('abort', cancel);
+          return handle;
+        },
+        release,
+      };
+    } catch (error) {
+      await release();
+      throw error;
+    }
   }
 
   get isMuted(): boolean {
@@ -980,6 +1039,11 @@ export class WebAudioBridge implements AudioBridge {
   }) {
     this.microphone = new WebMicrophoneCapture(options?.microphone);
     this.player = new WebPcm24Player(options?.player);
+  }
+
+  prepareLiveCapture(signal: AbortSignal): Promise<PreparedLiveCapture> {
+    this.player.prime();
+    return this.microphone.prepare(signal);
   }
 
   async startCapture(

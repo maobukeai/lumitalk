@@ -1,8 +1,9 @@
 /**
- * 离线生产包回归。只在新浏览器上下文中注入合成片单，所有请求均由 Playwright 本地响应。
- * node scripts/benchmark-playback.mjs <web 导出目录> [轮数] [场景名或 playback|continuous|guards|rapid-test|comic-test|comic-touch|touch-test|opening-test|queue-test|reading|dynamic|all] [优化前导出目录]
+ * 离线生产包回归。仅在新浏览器上下文中注入合成片单，所有请求由 Playwright 或本机 HTTP 服务响应。
+ * node scripts/benchmark-playback.mjs <web 导出目录> [轮数] [场景名或 playback|buffering|buffer-network|continuous|guards|rapid-test|comic-test|comic-touch|touch-test|opening-test|queue-test|reading|dynamic|all] [优化前导出目录]
  */
 import assert from 'node:assert/strict';
+import { networkCases, startSharedHls } from './benchmark-shared-hls.mjs';
 import { comicTests, comicTouchTests, readerGuards, dramaGuards, entryTests, queueTests, swipeTests, checkComicSession, checkRapidSwipe } from './benchmark-continuous.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -18,6 +19,12 @@ const count = Number(process.argv[3] || 5);
 const selected = process.argv[4] || 'playback';
 assert(Number.isInteger(count) && count > 0);
 const playback = ['video', 'drama'];
+// 2 秒一片。常速遇到一次慢响应，倍速时单个请求的等待时间持续超过该片播放时间。
+const buffering = {
+  'buffer-1x': { rate: 1, segmentMs: 950, thirdSegmentMs: 3550 },
+  'buffer-2x': { rate: 2, segmentMs: 1250 },
+  'buffer-3x': { rate: 3, segmentMs: 950 },
+};
 const dynamic = ['dynamic-hls', 'dynamic-mp4'];
 const reading = ['book', 'comic', 'opds'];
 // rolling 模拟放在普通点播目录里的滚动 HLS，不能把第一版清单一直复用。
@@ -25,11 +32,12 @@ const streams = ['live', 'rolling'];
 const all = [...playback, 'routes', 'catalog', 'source', 'source-touch', ...streams, ...reading, 'shelf', ...dynamic, 'handoff'];
 const continuous = [...comicTests, ...swipeTests];
 const groups = {
-  all, playback, reading, dynamic, continuous, guards: [...readerGuards, ...dramaGuards],
+  all, playback, buffering: Object.keys(buffering), reading, dynamic, continuous, guards: [...readerGuards, ...dramaGuards],
+  'buffer-network': Object.keys(networkCases),
   'opening-test': entryTests, 'queue-test': queueTests,
   'comic-test': comicTests, 'comic-touch': comicTouchTests, 'rapid-test': swipeTests, 'touch-test': ['rapid-touch', 'rapid-dynamic-touch'],
 };
-assert([...Object.keys(groups), ...all, ...continuous, ...readerGuards, ...dramaGuards].includes(selected));
+assert([...Object.keys(groups), ...groups.buffering, ...groups['buffer-network'], 'buffer-switch', ...all, ...continuous, ...readerGuards, ...dramaGuards].includes(selected));
 const modes = groups[selected] ?? [selected];
 // 独立控制每张图或每次 HLS 响应的延迟，以及首图或首帧出现后停留的时间。
 function testDelay(name) {
@@ -139,6 +147,7 @@ async function serveMp4(route, url, requests) {
 
 async function serve(route, mode, requests, root, stream) {
   const url = new URL(route.request().url());
+  if (url.origin === stream.network?.origin && url.pathname.endsWith('.ts')) return route.continue();
   if (mode === 'dynamic-mp4' && url.hostname === 'qingyu-media.localhost') return serveMp4(route, url, requests);
   if (mode === 'dynamic-mp4' && url.hostname === 'qingyu-proxy.localhost' && url.pathname === '/__dev_opds_proxy') {
     const upstream = new URL(url.searchParams.get('url'));
@@ -153,7 +162,7 @@ async function serve(route, mode, requests, root, stream) {
     await delay(140);
     return route.fulfill({ headers: responseHeaders, json: { data: { streams: { main: 'https://cdn.example.com' + path } } } });
   }
-  if (url.origin === origin) {
+  if (url.origin === origin || url.origin === stream.network?.origin) {
     const rel = url.pathname.match(/\.[a-z0-9]+$/i) ? decodeURIComponent(url.pathname) : '/index.html';
     const file = resolve(root, '.' + rel);
     if (!file.startsWith(root + sep)) return route.abort();
@@ -217,6 +226,11 @@ async function serve(route, mode, requests, root, stream) {
   }
   if (url.hostname === 'cdn.example.com' && /^\/[a-d]\/\d+\/\d+\/index(?:\.m3u8|\d+\.ts)$/.test(url.pathname)) {
     requests.push(url.pathname);
+    if (stream.network) {
+      assert(url.pathname.endsWith('index.m3u8'));
+      await delay(65);
+      return route.fulfill({ body: stream.network.playlist(url.pathname), headers: responseHeaders, contentType: mime['.m3u8'] });
+    }
     if (streams.includes(mode) && url.pathname.endsWith('index.m3u8')) {
       stream.startedAt ??= performance.now();
       await delay(65);
@@ -226,7 +240,16 @@ async function serve(route, mode, requests, root, stream) {
     if (gate) await gate.promise;
     const liveDelay = url.pathname.endsWith('index6.ts') ? 900 : 125;
     const segmentDelay = stream.slowSegment && url.pathname.endsWith('/index1.ts') ? 410 : networkDelay ?? 65;
-    await delay(stream.shared ? stream.latency : streams.includes(mode) ? liveDelay : segmentDelay);
+    if (stream.buffer && url.pathname.endsWith('.ts')) {
+      // 只计当前集，下一集预热不能计入并发量。不同请求各自延迟，不模拟共享带宽上限。
+      const { segmentMs, thirdSegmentMs } = stream.buffer;
+      const currentEpisode = url.pathname.startsWith('/a/0/0/');
+      if (currentEpisode) stream.maxConcurrent = Math.max(stream.maxConcurrent, ++stream.active);
+      await delay(thirdSegmentMs && url.pathname.endsWith('/index2.ts') ? thirdSegmentMs : segmentMs);
+      if (currentEpisode) stream.active--;
+    } else {
+      await delay(stream.shared ? stream.latency : streams.includes(mode) ? liveDelay : segmentDelay);
+    }
     if (stream.shared && url.pathname.endsWith('.ts')) {
       // 共享单通道，传输同一时段只能服务一个分片，预取和播放消耗相同的资源。
       stream.tail = (stream.tail ?? Promise.resolve()).then(() => delay(stream.transfer));
@@ -319,8 +342,13 @@ function seedBrowser(mode) {
       state.waitStart = 0;
     }
   }, true);
-  document.addEventListener('waiting', () => {
-    if (state.played[0] && !state.waitStart) state.waitStart = performance.now();
+  document.addEventListener('waiting', ({ target }) => {
+    if (mode.startsWith('buffer-') && (players.get(target) !== 0 || !state.painted[0])) return;
+    if (state.played[0] && !state.waitStart) {
+      state.waitStart = performance.now();
+      state.stalls = (state.stalls || 0) + 1;
+      if (mode.startsWith('buffer-')) (state.stallPositions ??= []).push(Math.round(target.currentTime * 1000));
+    }
   }, true);
   new MutationObserver(() => {
     const text = document.body?.textContent || '';
@@ -343,7 +371,10 @@ function seedBrowser(mode) {
     state.labels[i] = video.getAttribute('aria-label');
     video.addEventListener('loadstart', () => { state.loading[i] = performance.now(); }, { once: true });
     video.addEventListener('loadedmetadata', () => { state.metadata[i] = performance.now(); }, { once: true });
-    video.requestVideoFrameCallback(() => { state.painted[i] = performance.now(); });
+    video.requestVideoFrameCallback(() => {
+      state.painted[i] = performance.now();
+      if (i === 0) state.firstPosition = video.currentTime;
+    });
   }).observe(document, { childList: true, subtree: true });
 }
 
@@ -533,6 +564,76 @@ async function checkRoutes(page, requests) {
   return { ms: Object.fromEntries(Object.entries(ms).map(([k, v]) => [k, Math.round(v)])), requestedHomeChunkAtEntry };
 }
 
+async function checkBuffering(page, requests, stream) {
+  // 只统计首帧后的等待，采样时仍未结束的也计入。共享带宽的长片观察 9 秒。
+  const result = await page.locator('video').evaluate(async (video, { switchMs, duration }) => {
+    const waitUntil = ms => new Promise(resolve => setTimeout(resolve, Math.max(0, window.bench.painted[0] + ms - performance.now())));
+    if (switchMs) {
+      await waitUntil(switchMs);
+      if (video.playbackRate !== 1) throw new Error('未以常速起播');
+      video.playbackRate = 3;
+    }
+    await waitUntil(duration);
+    const { painted, actions, firstPosition, stalls, waitMs, waitStart } = window.bench;
+    const now = performance.now();
+    const position = video.currentTime;
+    const ranges = video.buffered;
+    let ahead = 0;
+    for (let i = 0; i < ranges.length; i++) {
+      if (ranges.start(i) <= position && ranges.end(i) > position) ahead = ranges.end(i) - position;
+    }
+    return {
+      ms: {
+        frame: Math.round(painted[0] - actions[0]), elapsed: Math.round(now - painted[0]),
+        waiting: Math.round((waitMs || 0) + (waitStart ? now - waitStart : 0)),
+        advanced: Math.round((position - firstPosition) * 1000), ahead: Math.round(ahead * 1000),
+      },
+      stalls: stalls || 0, stallPositions: window.bench.stallPositions ?? [], rate: video.playbackRate, paused: video.paused,
+    };
+  }, { switchMs: stream.buffer.switchMs, duration: stream.network ? 9000 : 6500 });
+  assert.equal(result.rate, stream.buffer.switchMs ? 3 : stream.buffer.rate, '未按目标倍速播放');
+  assert(!result.paused && result.ms.advanced > 2000, '视频未连续推进 ' + JSON.stringify(result));
+  const segments = requests.filter((path) => path.startsWith('/a/0/0/') && path.endsWith('.ts'));
+  assert(segments.includes('/a/0/0/index2.ts'), '没有请求第三个分片');
+  return {
+    ...result, ...stream.network?.stats, maxConcurrent: stream.maxConcurrent, segments: segments.length,
+    repeated: segments.filter((path, index) => segments.indexOf(path) < index),
+  };
+}
+
+// 长视频确认实际写入了连续缓冲，变速不重载。跳到未缓冲处时应放弃旧下载方向。
+async function checkBufferSwitch(page, requests) {
+  const video = page.locator('video');
+  const waitAhead = (seconds) => page.waitForFunction(target => {
+    const { buffered, currentTime } = document.querySelector('video');
+    for (let i = 0; i < buffered.length; i++) {
+      if (buffered.start(i) <= currentTime && buffered.end(i) >= currentTime + target) return true;
+    }
+    return false;
+  }, seconds);
+  await waitAhead(118);
+  const normal = await video.evaluate(v => {
+    const ahead = v.buffered.end(0) - v.currentTime;
+    v.playbackRate = 3;
+    return ahead;
+  });
+  await waitAhead(350);
+  const fast = await video.evaluate(v => {
+    const ahead = v.buffered.end(0) - v.currentTime;
+    v.currentTime = 530;
+    return ahead;
+  });
+  await page.waitForFunction(() => {
+    const video = document.querySelector('video');
+    return !video.seeking && !video.paused && video.playbackRate === 3 && video.currentTime > 532;
+  });
+  const segments = requests.filter(path => path.startsWith('/a/0/0/') && path.endsWith('.ts'));
+  assert(segments.includes('/a/0/0/index265.ts'), '跳转没有命中目标位置');
+  assert.equal(segments.length, new Set(segments).size, '倍速或跳转导致重复请求');
+  assert.equal(requests.filter(path => path === '/a/0/0/index.m3u8').length, 1);
+  return { ms: { normalAhead: Math.round(normal * 1000), fastAhead: Math.round(fast * 1000) } };
+}
+
 async function measure(browser, scenario, root) {
   const rapid = swipeTests.includes(scenario) || dramaGuards.includes(scenario);
   const touchscreen = scenario.endsWith('-touch');
@@ -545,11 +646,17 @@ async function measure(browser, scenario, root) {
     locale: 'zh-CN', hasTouch: touchscreen || mode === 'routes', isMobile: touchscreen, serviceWorkers: 'block',
   });
   // 本地合成的资源没有真实网络带宽，不能让浏览器从机器当前负载推测为 2G/3G。
-  if (rapid || [...comicTests, ...readerGuards].includes(mode)) await page.addInitScript((saver) => {
+  if (scenario === 'handoff' || mode.startsWith('buffer-') || rapid || [...comicTests, ...readerGuards].includes(mode)) await page.addInitScript((saver) => {
     Object.defineProperty(navigator, 'connection', {
       configurable: true, value: Object.assign(new EventTarget(), { effectiveType: saver ? '3g' : '4g', saveData: saver }),
     });
   }, scenario === 'drama-saver');
+  const buffer = buffering[mode] ?? networkCases[mode];
+  if (buffer) await page.addInitScript((playbackRate) => {
+    localStorage.setItem('lumitalk.video.watchHistory.v1', JSON.stringify([{
+      sourceId: 'a', videoId: '1', title: 'a测试片1', positionSec: 0, playbackRate,
+    }]));
+  }, buffer.rate);
   const requests = [];
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -560,11 +667,18 @@ async function measure(browser, scenario, root) {
   const episodeCount = scenario === 'rapid-long-touch' ? 25 : rapid ? 9 : undefined;
   const constrained = queueTests.includes(scenario);
   const stream = {
+    buffer, active: 0, maxConcurrent: 0,
     gates, episodeCount, readingGate, alternate: scenario === 'drama-line-touch', slowSegment: scenario === 'rapid-slow-segment',
     shared: scenario === 'drama-shared' || constrained, latency: constrained ? 400 : 185,
     transfer: scenario === 'drama-queue-stay' ? 1050 : 565,
   };
-  const waitRequest = (index) => handoff && page.waitForRequest((req) => new URL(req.url()).pathname === handoff[index]);
+  // 首卡在点击前就可能开始预热。已经到达并被 gate 拦住的请求无需再等第二次。
+  const waitRequest = (index) => {
+    if (!handoff) return null;
+    const path = handoff[index];
+    if (requests.includes(path)) return Promise.resolve();
+    return page.waitForRequest(req => new URL(req.url()).pathname === path);
+  };
   await page.route('**/*', (route) => serve(route, mode, requests, root, stream).catch(() => route.abort().catch(() => {})));
   if (mode === 'dynamic-mp4') await installDesktopFixture(page, requests, rapid);
   if (![...comicTests, ...readerGuards].includes(mode)) await page.addInitScript(seedBrowser, dynamic.includes(mode) ? 'drama' : mode);
@@ -572,6 +686,7 @@ async function measure(browser, scenario, root) {
   const waitFrame = (i) => page.waitForFunction((index) =>
     window.bench.played[index] && window.bench.painted[index], i);
   try {
+    if (networkCases[mode]) stream.network = await startSharedHls(scratch, stream, requests);
     if ([...comicTests, ...readerGuards].includes(mode)) {
       const row = await checkComicSession(page, origin, mode, scratch, requests, root !== current.root, networkDelay, firstWait);
       assert.deepEqual(errors, []);
@@ -596,7 +711,8 @@ async function measure(browser, scenario, root) {
       assert.deepEqual(errors, []);
       return { ms };
     }
-    await page.goto(origin + '/store');
+    // 分片与页面同源，浏览器无需访问其他本地网络地址。
+    await page.goto((stream.network?.origin ?? origin) + '/store');
     if (mode === 'routes') {
       const result = await checkRoutes(page, requests);
       assert.deepEqual(errors, []);
@@ -633,6 +749,16 @@ async function measure(browser, scenario, root) {
     requestingNextShow?.catch(() => {});
     await first.click();
     await waitFrame(0);
+    if (mode === 'buffer-switch') {
+      const result = await checkBufferSwitch(page, requests);
+      assert.deepEqual(errors, []);
+      return result;
+    }
+    if (stream.buffer) {
+      const result = await checkBuffering(page, requests, stream);
+      assert.deepEqual(errors, []);
+      return result;
+    }
     if (streams.includes(mode)) {
       const start = await page.locator('video').evaluate((v) => v.currentTime);
       await delay(11_000);
@@ -730,6 +856,7 @@ async function measure(browser, scenario, root) {
       repeated: requests.filter((key, i) => requests.indexOf(key) < i),
     };
   } finally {
+    stream.network?.close();
     readingGate?.resolve();
     gates?.forEach((gate) => gate.resolve());
     await page.close();
@@ -746,9 +873,12 @@ try {
     '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=700x2100:rate=1', '-an',
     '-frames:v', '1', '-q:v', '3', 'tall.jpg',
   ], { cwd: scratch, windowsHide: true });
+  const sharedHls = modes.some(mode => networkCases[mode]);
   if (modes.some((mode) => !['catalog', 'source', 'source-touch', 'routes', ...reading, ...comicTests, ...readerGuards].includes(mode))) execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', [
-    '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=480x270:rate=24', '-t', '24', '-an',
+    '-v', 'error', '-f', 'lavfi', '-i', selected === 'buffer-switch' ? 'testsrc2=size=192x108:rate=24' : sharedHls ? 'testsrc2=size=640x360:rate=24' : 'testsrc2=size=480x270:rate=24',
+    '-t', selected === 'buffer-switch' ? '600' : sharedHls ? '40' : '24', '-an',
     '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-g', '48', '-sc_threshold', '0',
+    ...(sharedHls ? ['-b:v', '1200k', '-maxrate', '1200k', '-minrate', '1200k', '-bufsize', '1200k', '-x264-params', 'nal-hrd=cbr'] : []),
     '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod', 'index.m3u8',
   ], { cwd: scratch, windowsHide: true });
   if (modes.includes('dynamic-mp4') || modes.includes('rapid-mp4')) execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', [

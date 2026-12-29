@@ -2731,7 +2731,7 @@ export default function SpeakScreen(): React.JSX.Element {
 
   const allowCallMicrophone = async () => {
     if (preflight.current || !useAppStore.getState().voiceScreenFocused) return false;
-    // Resolve system permission before creating a session or sending any book context.
+    // 原生权限弹窗会暂时切后台。Web 在 Store 关闭旧通话后预检并复用同一条音轨。
     if (Platform.OS !== 'web') {
       const controller = new AbortController();
       preflight.current = controller;

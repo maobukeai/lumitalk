@@ -1,5 +1,28 @@
 import type { SourceProbeResult } from './sourceRecommendationEngine';
 
+export type StoreSearchScope = 'current' | 'all';
+
+export function searchSourcesInScope<T extends { id: string }>(
+  scope: StoreSearchScope,
+  sources: readonly T[],
+  activeSourceId: string | null,
+) {
+  return scope === 'all' ? sources : sources.filter(source => source.id === activeSourceId);
+}
+
+/** 只有频道、范围和目标地址都没变，才可对旧词继续实时检索。 */
+export function storeSearchContext(
+  channel: string,
+  selected: StoreSearchScope | undefined,
+  sources: readonly { id: string; catalogUrl: string }[],
+  activeSourceId: string | null,
+) {
+  const scope = selected ?? (sources.length <= 1 ? 'current' : 'all');
+  const targets = searchSourcesInScope(scope, sources, activeSourceId);
+  const key = JSON.stringify([channel, scope, targets.map(({ id, catalogUrl }) => [id, catalogUrl])]);
+  return { scope, key };
+}
+
 export interface StreamingSearchSettledEvent<TSource, TResult> {
   readonly source: TSource;
   readonly ok: boolean;

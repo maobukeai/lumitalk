@@ -551,6 +551,14 @@ describe('useAppStore update workflow & persistence', () => {
     expect(getState().updateRelease?.version).toBe('5.9.0');
   });
 
+  it('does not make automatic update requests after opting out', async () => {
+    await setupStore();
+    await useAppStore.getState().setAutoCheckUpdates(false);
+    const fetchImpl = vi.fn();
+    await useAppStore.getState().checkForAppUpdate({ manual: false, fetchImpl });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it('does not interrupt an active voice call with an automatic update prompt', async () => {
     await setupStore();
     useAppStore.setState({ activeVoiceSessionId: 'active-call-1' });
@@ -867,28 +875,16 @@ describe('useAppStore update workflow & persistence', () => {
     }
   });
 
-  it('uses CORS static latest.json mirror first in browser DOM to avoid GitHub API 60/hr rate limits', async () => {
+  it.each([200, 403, 429])('only checks GitHub in browsers, including HTTP %s', async status => {
     vi.stubGlobal('window', {});
     vi.stubGlobal('document', {});
-    const calledUrls: string[] = [];
-    const fetchMock = vi.fn(async (url: string) => {
-      calledUrls.push(url);
-      if (url.includes('latest.json') && url.startsWith('https://gh-proxy.com/')) {
-        return makeMockResponse(200, makeReleasePayload({ tag_name: 'v5.16.1' }));
-      }
-      throw new Error(`Should not hit rate-limited GitHub API: ${url}`);
-    });
-
+    const fetchMock = vi.fn(async () =>
+      makeMockResponse(status, makeReleasePayload({ tag_name: 'v5.16.1' })));
     const result = await checkForGitHubUpdate({
-      currentVersion: '5.16.0',
-      fetchImpl: fetchMock as unknown as typeof fetch,
+      currentVersion: '5.16.0', fetchImpl: fetchMock as unknown as typeof fetch,
     });
-    expect(result.status).toBe('available');
-    if (result.status === 'available') {
-      expect(result.release.version).toBe('5.16.1');
-    }
-    expect(calledUrls).toHaveLength(1);
-    expect(calledUrls[0]).toBe(`https://gh-proxy.com/${GITHUB_LATEST_MANIFEST_URL}`);
+    expect(result.status).toBe(status === 200 ? 'available' : 'error');
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(GITHUB_LATEST_RELEASE_API_URL, expect.anything());
   });
 
   it('sends If-None-Match ETag and handles 304 Not Modified without consuming GitHub API quota', async () => {

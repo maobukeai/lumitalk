@@ -517,6 +517,37 @@ async fn fetch_with_safe_redirects(
     Err((502, "Upstream redirect loop".to_string(), false))
 }
 
+// 只有正常读到 EOF 才能把清单或分片交给播放器。中途断流要让加载器重试，
+// 避免把残缺数据连同上游的成功状态和缓存策略一起送入 WebView。
+async fn read_proxy_body(
+    resp: &mut reqwest::Response,
+    manifest: bool,
+) -> Result<Vec<u8>, Response<Vec<u8>>> {
+    let (limit, too_large) = if manifest {
+        (MAX_HLS_MANIFEST_BYTES, "HLS manifest too large")
+    } else {
+        (MAX_PROXY_BYTES, "Upstream payload exceeds 200MB limit")
+    };
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| {
+        cors_response(
+            StatusCode::BAD_GATEWAY,
+            "text/plain; charset=utf-8",
+            b"Incomplete upstream response".to_vec(),
+        )
+    })? {
+        if body.len() + chunk.len() > limit {
+            return Err(cors_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "text/plain; charset=utf-8",
+                too_large.as_bytes().to_vec(),
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 async fn handle_proxy_async(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
     let method = req.method().clone();
     if method == Method::OPTIONS {
@@ -589,9 +620,9 @@ async fn handle_proxy_async(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
     upstream_headers.insert(
         "user-agent".to_string(),
         if is_mangadex {
-            "LumiTalk/5.22.0".to_string()
+            "LumiTalk/5.23.0".to_string()
         } else {
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.22.0".to_string()
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LumiTalk/5.23.0".to_string()
         },
     );
     let default_referer = cdn_referer_override(&target_host)
@@ -897,19 +928,14 @@ async fn fetch_route_attempt(
         .unwrap_or("application/octet-stream")
         .to_string();
 
-    if rewrite_hls && status.is_success() {
-        let mut buf = Vec::new();
-        while let Ok(Some(chunk)) = resp.chunk().await {
-            if buf.len() + chunk.len() > MAX_HLS_MANIFEST_BYTES {
-                return cors_response(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "text/plain; charset=utf-8",
-                    b"HLS manifest too large".to_vec(),
-                );
-            }
-            buf.extend_from_slice(&chunk);
-        }
-        let text = String::from_utf8_lossy(&buf);
+    let manifest = rewrite_hls && status.is_success();
+    let body_start = Instant::now();
+    let body = match read_proxy_body(&mut resp, manifest).await {
+        Ok(body) => body,
+        Err(error) => return error,
+    };
+    if manifest {
+        let text = String::from_utf8_lossy(&body);
         let rewritten = rewrite_hls_manifest(&text, &final_url);
         // 点播清单（含 #EXT-X-ENDLIST 或主多码率清单 #EXT-X-STREAM-INF）补短时 Cache-Control，
         // 让前端预热（prefetchNextEpisodeManifest）100% 命中 WebView2 HTTP 缓存；直播流不缓存。
@@ -972,18 +998,6 @@ async fn fetch_route_attempt(
         }
     }
 
-    let body_start = Instant::now();
-    let mut body = Vec::new();
-    while let Ok(Some(chunk)) = resp.chunk().await {
-        if body.len() + chunk.len() > MAX_PROXY_BYTES {
-            return cors_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "text/plain; charset=utf-8",
-                b"Upstream payload exceeds 200MB limit".to_vec(),
-            );
-        }
-        body.extend_from_slice(&chunk);
-    }
     if can_switch_route && is_large_media && status.is_success() {
         record_segment_throughput(
             &target_host,
@@ -1009,6 +1023,60 @@ pub fn handle_scheme_request(req: Request<Vec<u8>>, responder: UriSchemeResponde
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_manifest_and_segment_are_retryable() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                for line in BufReader::new(&stream).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                // 声明 32 字节，发送部分正文后断开。
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 32\r\nConnection: close\r\n\r\npartial")
+                    .unwrap();
+            }
+        });
+        // 与桌面入口保持相同的 reqwest 初始化方式，测试流量仅走本机 HTTP。
+        #[allow(deprecated)]
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        tauri::async_runtime::block_on(async {
+            let client = build_http_client(false).unwrap();
+            for manifest in [true, false] {
+                let mut resp = client
+                    .get(&url)
+                    .timeout(Duration::from_secs(5))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+                let error = read_proxy_body(&mut resp, manifest).await.unwrap_err();
+                assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
+                assert!(!error.headers().contains_key(header::CACHE_CONTROL));
+            }
+        });
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn complete_body_keeps_the_manifest_size_limit_separate() {
+        tauri::async_runtime::block_on(async {
+            let bytes = vec![0_u8; MAX_HLS_MANIFEST_BYTES + 1];
+            let mut manifest = reqwest::Response::from(Response::new(bytes.clone()));
+            let error = read_proxy_body(&mut manifest, true).await.unwrap_err();
+            assert_eq!(error.status(), StatusCode::PAYLOAD_TOO_LARGE);
+            let mut segment = reqwest::Response::from(Response::new(bytes.clone()));
+            assert!(read_proxy_body(&mut segment, false).await.unwrap() == bytes);
+        });
+    }
 
     #[test]
     fn ssrf_blocks_private_and_loopback() {

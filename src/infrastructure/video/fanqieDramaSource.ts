@@ -114,7 +114,7 @@ function getTargetTabConfig(catalogUrl: string): TargetChannelConfig {
       tabType: REAL_DRAMA_TAB_TYPE,
       fallbackCellId: REAL_DRAMA_CELL_FALLBACK,
       defaultCategory: '真人短剧',
-      lineLabel: '红果官方（1080p）',
+      lineLabel: '红果官方',
     };
   }
   if (/\/category\/ai-drama(?:\/catalog\.json)?\/?$/i.test(catalogUrl)) {
@@ -124,7 +124,7 @@ function getTargetTabConfig(catalogUrl: string): TargetChannelConfig {
       tabType: MANJU_TAB_TYPE,
       fallbackCellId: MANJU_CELL_FALLBACK,
       defaultCategory: 'AI漫剧',
-      lineLabel: '红果官方（1080p）',
+      lineLabel: '红果官方',
     };
   }
   return {
@@ -133,7 +133,7 @@ function getTargetTabConfig(catalogUrl: string): TargetChannelConfig {
     tabType: MANJU_TAB_TYPE,
     fallbackCellId: MANJU_CELL_FALLBACK,
     defaultCategory: '漫剧',
-    lineLabel: '红果官方（1080p）',
+    lineLabel: '红果官方',
   };
 }
 

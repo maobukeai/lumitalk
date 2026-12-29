@@ -69,12 +69,54 @@ vi.mock('../../src/infrastructure/bookSource/manwaImageDecoder', () => ({
 }));
 vi.mock('../../src/infrastructure/bookSource/comicPreviewClient', () => ({
   detectComicPreviewProtocol: (...args: unknown[]) => mockDetectComicPreviewProtocol(...args),
-  fetchComicChapterPreviewList: async ({ book }: { book: { id: string } }) => {
+  fetchComicChapterPreviewList: async ({ book, offset = 0 }: { book: { id: string }; offset?: number }) => {
     if (book.id === 'B') throw new Error('第二本目录暂时加载失败');
+    if (book.id === 'long') {
+      return {
+        chapters: Array.from({ length: Math.min(60, 1050 - offset) }, (_, i) => ({
+          id: 'c' + (offset + i + 1), title: String(offset + i + 1), index: offset + i,
+        })),
+        totalCount: 1050, hasMoreChapters: offset + 60 < 1050, nextOffset: offset + 60,
+      };
+    }
     return { chapters: [{ id: 'A-1', title: 'A的第一话', index: 0 }] };
   },
   resolveOnlineComicChapterPages: async () => [{ index: 0 }, { index: 1 }],
 }));
+
+it('长目录只有在确认目标 ID 后才会写入目标准确的章页，章节缺失时不写回', async () => {
+  const { createRoot } = createRequire(import.meta.url)('react-dom/client') as {
+    createRoot: (container: unknown) => { render(n: ReactNode): void; unmount(): void };
+  };
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
+  vi.stubGlobal('window', { HTMLIFrameElement: class {} });
+  const root = createRoot({
+    nodeType: 1, tagName: 'DIV', addEventListener: vi.fn(),
+    ownerDocument: { nodeType: 9, addEventListener: vi.fn(), defaultView: window },
+  });
+  const written: OnlineComicProgressPayload[] = [];
+  const render = (chapterId: string) => act(async () => {
+    root.render(createElement(OnlineComicReader, {
+      visible: true,
+      book: { id: 'long', title: '长篇', code: '', path: '', dimension: 'sunshine', author: '',
+        format: 'comic', categoryId: '', chapterCount: 1050, sizeBytes: 0 },
+      source: { id: 's', name: '样例源', mediaKind: 'comic', catalogUrl: 'https://example.org/',
+        authType: 'none', enabled: true, createdAt: '', updatedAt: '' },
+      initialChapterId: chapterId, initialChapterIndex: 999, initialPageIndex: 1,
+      onClose: vi.fn(), onSaveProgress: (p: OnlineComicProgressPayload) => written.push(p),
+    } satisfies OnlineComicReaderProps));
+  });
+  try {
+    await render('removed');
+    expect(written).toEqual([]);
+    await render('c1000');
+    expect(written).toMatchObject([{ chapterId: 'c1000', chapterIndex: 999, pageIndex: 1 }]);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
 
 it('关掉 A 再打开 B，B 加载失败时不能保存 A 的章节和页码', async () => {
   const { createRoot } = createRequire(import.meta.url)('react-dom/client') as {
