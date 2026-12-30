@@ -6,9 +6,11 @@
  */
 
 import { type ComponentRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
 import {
   ActivityIndicator,
   Animated,
+  BackHandler,
   Easing,
   FlatList,
   type FlatListProps,
@@ -19,6 +21,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -28,6 +31,7 @@ import {
   FrostedGlassBackdrop,
 } from '../FrostedGlassBackdrop';
 import { useReduceMotion } from '../ScreenShell';
+import { comicDirectoryLabel, useComicDirectory, type ComicDirectoryProps } from './useComicDirectory';
 import { useComicPageSwipe } from './useComicPageSwipe';
 import { NativeComicPageSlider } from './NativeComicPageSlider';
 import { useReadingProgress } from './useReadingProgress';
@@ -81,6 +85,7 @@ export interface ComicReaderProps {
   completedCardIds: ReadonlySet<string>;
   initialTocOpen?: boolean;
   onBack: () => void;
+  onOpenQuiz: () => void;
   onNavigateSection: (
     section: WeReadFlatSection,
     options?: { markPreviousRead?: boolean }
@@ -138,6 +143,7 @@ export function ComicReader({
   completedCardIds,
   initialTocOpen,
   onBack,
+  onOpenQuiz,
   onNavigateSection,
   onToggleBookmark,
   onMarkSectionRead,
@@ -157,6 +163,14 @@ export function ComicReader({
   });
   const [chromeVisible, setChromeVisible] = useState(true);
   const [tocOpen, setTocOpen] = useState(() => Boolean(initialTocOpen));
+  useFocusEffect(useCallback(() => {
+    if (!tocOpen || Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setTocOpen(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [tocOpen]));
   const [fallbackPageIndices, setFallbackPageIndices] = useState<Record<number, boolean>>({});
   const [failedPageIndices, setFailedPageIndices] = useState<Record<number, boolean>>({});
   const [reloadTick, setReloadTick] = useState(0);
@@ -542,7 +556,6 @@ export function ComicReader({
   const islandBackdropProps = { ...getFloatingIslandNativeBackdropProps(glass, 'island'), tintColor: comicControlTint(glass) };
   const dockBackdropProps = { ...getFloatingIslandNativeBackdropProps(glass, 'dock'), tintColor: comicControlTint(glass) };
   const comicBlurTargetRef = useRef<ComponentRef<typeof View> | null>(null);
-  const nativeOverlayBg = 'transparent';
   // 本地漫画由书籍页面的 SafeAreaView 承载，避免状态栏和手势区留白被重复计算。
   const topBarTranslateY = chromeAnim.interpolate({
     inputRange: [0, 1],
@@ -852,9 +865,9 @@ export function ComicReader({
 
       <FrostedBlurTargetContext.Provider value={comicBlurTargetRef}>
         <Animated.View
-          pointerEvents={chromeVisible ? 'auto' : 'none'}
-          accessibilityElementsHidden={!chromeVisible}
-          importantForAccessibility={chromeVisible ? 'auto' : 'no-hide-descendants'}
+          pointerEvents={chromeVisible && !tocOpen ? 'auto' : 'none'}
+          accessibilityElementsHidden={!chromeVisible || tocOpen}
+          importantForAccessibility={chromeVisible && !tocOpen ? 'auto' : 'no-hide-descendants'}
           style={[
             styles.topBar,
             islandGlassStyle,
@@ -921,9 +934,9 @@ export function ComicReader({
         </Animated.View>
 
         <Animated.View
-          pointerEvents={chromeVisible ? 'auto' : 'none'}
-          accessibilityElementsHidden={!chromeVisible}
-          importantForAccessibility={chromeVisible ? 'auto' : 'no-hide-descendants'}
+          pointerEvents={chromeVisible && !tocOpen ? 'auto' : 'none'}
+          accessibilityElementsHidden={!chromeVisible || tocOpen}
+          importantForAccessibility={chromeVisible && !tocOpen ? 'auto' : 'no-hide-descendants'}
           style={[
             styles.bottomBar,
             dockGlassStyle,
@@ -983,6 +996,21 @@ export function ComicReader({
             style={[styles.bottomBarScroll, styles.zAbove]}
             contentContainerStyle={styles.bottomBarScrollContent}
           >
+            <Pressable
+              onPress={() => setTocOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="打开漫画目录"
+              hitSlop={resolveTouchHitSlop(44)}
+              style={({ pressed }) => [
+                styles.pill,
+                { backgroundColor: glass.accentSoft, borderColor: glass.accentBorder, borderWidth: 1 },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={[styles.pillText, { color: glass.accentBright }]}>
+                目录
+              </Text>
+            </Pressable>
             <Pressable
               onPress={() =>
                 setPrefs((p) => ({
@@ -1078,68 +1106,106 @@ export function ComicReader({
             >
               <Text style={[styles.pillText, { color: glass.ink }]}>{canvasGlass.label}</Text>
             </Pressable>
-            <Pressable
-              onPress={() => setTocOpen((v) => !v)}
-              accessibilityRole="button"
-              accessibilityLabel="打开漫画目录"
-              hitSlop={resolveTouchHitSlop(44)}
-              style={({ pressed }) => [
-                styles.pill,
-                { backgroundColor: glass.accentSoft, borderColor: glass.accentBorder, borderWidth: 1 },
-                pressed && styles.pressed,
-              ]}
-            >
-              <Text style={[styles.pillText, { color: glass.accentBright }]}>
-                目录 ({flatSections.length})
-              </Text>
-            </Pressable>
           </ScrollView>
         </Animated.View>
 
         {tocOpen ? (
-          <View style={[styles.tocOverlay, { backgroundColor: nativeOverlayBg, overflow: 'hidden' }]}>
-            <FrostedGlassBackdrop variant={glass.key} kind="drawer" />
-            <View style={[styles.tocHeader, styles.zAbove]}>
-              <Text style={[styles.title, { color: glass.ink }]}>全部章节（{flatSections.length}）</Text>
-              <Pressable
-                onPress={() => setTocOpen(false)}
-                style={[styles.btn, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }]}
-              >
-                <Text style={[styles.btnText, { color: glass.ink }]}>关闭</Text>
-              </Pressable>
-            </View>
-            <ScrollView style={[styles.flex, styles.zAbove]}>
-              {flatSections.map((sec, idx) => {
-                const active = sec.card.id === activeCard.id;
-                return (
-                  <Pressable
-                    key={sec.card.id}
-                    onPress={() => {
-                      setTocOpen(false);
-                      onNavigateSection(sec);
-                    }}
-                    style={[
-                      styles.tocRow,
-                      { borderBottomColor: glass.border },
-                      active && { backgroundColor: glass.accentSoft, borderRadius: 10 },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.tocText,
-                        { color: active ? glass.accentBright : glass.ink, fontWeight: active ? '700' : '500' },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {idx + 1}. {sec.card.chapterTitle || sec.card.title}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          </View>
+          <ComicDirectory
+            flatSections={flatSections} activeCard={activeCard} activeGlobalIndex={activeGlobalIndex}
+            bookmarkedCardIds={bookmarkedCardIds} completedCardIds={completedCardIds}
+            glass={glass} onClose={() => setTocOpen(false)}
+            onNavigateSection={onNavigateSection} onOpenQuiz={onOpenQuiz}
+          />
         ) : null}
       </FrostedBlurTargetContext.Provider>
+    </View>
+  );
+}
+
+function ComicDirectory(props: ComicDirectoryProps) {
+  const { rows, focusIndex, query, setQuery, marked, setMarked, searchable, empty,
+    locateCurrent, locate, filterKey } = useComicDirectory(props);
+  const { activeCard, glass, completedCardIds, bookmarkedCardIds, onNavigateSection, onClose, onOpenQuiz } = props;
+  const { height, fontScale } = useWindowDimensions();
+  const rowHeight = Math.max(50, Math.ceil(26 + 21 * fontScale));
+  const list = useRef<FlatList<WeReadFlatSection>>(null);
+  const listKey = JSON.stringify([filterKey, locate, focusIndex, rowHeight]);
+  const viewport = useRef({ key: listKey, size: 0, manual: false });
+  const chip = [styles.btn, { backgroundColor: glass.cardBg, borderColor: glass.border, borderWidth: 1 }];
+  const tint = { backgroundColor: glass.accentSoft, borderColor: glass.accentBorder };
+  const ink = { color: glass.ink };
+  const accent = { color: glass.accentBright };
+  return (
+    <View accessibilityViewIsModal style={[styles.tocOverlay, { paddingTop: height < 500 ? 6 : 18 }]}>
+      <FrostedGlassBackdrop variant={glass.key} kind="drawer" />
+      <View style={[styles.tocHeader, styles.zAbove]}>
+        <Text style={[styles.title, ink, styles.flex]} numberOfLines={1} accessibilityRole="header">
+          目录 · {rows.length} 话
+        </Text>
+        <Pressable accessibilityRole="button" onPress={() => { onClose(); onOpenQuiz(); }}
+          style={({ pressed }) => [chip, tint, pressed && styles.pressed]}>
+          <Text style={[styles.btnText, accent]}>看图练习</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="关闭目录" onPress={onClose}
+          style={({ pressed }) => [chip, pressed && styles.pressed]}>
+          <Text style={[styles.btnText, ink]}>关闭</Text>
+        </Pressable>
+      </View>
+      {searchable ? (
+        <View style={[styles.tocHeader, styles.zAbove]}>
+          <TextInput value={query} onChangeText={setQuery} placeholder="话数或标题" accessibilityLabel="搜索漫画章节"
+            placeholderTextColor={glass.muted} autoCorrect={false} returnKeyType="search" maxLength={100}
+            clearButtonMode="while-editing" style={[styles.tocSearch, ink, { borderColor: glass.border, backgroundColor: glass.cardBg }]} />
+          <Pressable accessibilityRole="button" accessibilityState={{ selected: marked }} accessibilityLabel="仅看书签"
+            onPress={() => setMarked(v => !v)} style={({ pressed }) => [chip, marked && tint, pressed && styles.pressed]}>
+            <Text style={[styles.btnText, marked ? accent : ink]}>书签</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="定位当前章节" onPress={locateCurrent}
+            style={({ pressed }) => [chip, pressed && styles.pressed]}>
+            <Text style={[styles.btnText, ink]}>当前</Text>
+          </Pressable>
+        </View>
+      ) : null}
+      <FlatList
+        key={listKey}
+        ref={list}
+        style={[styles.flex, styles.zAbove]} data={rows} keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag" windowSize={5} initialNumToRender={16} maxToRenderPerBatch={16}
+        onScrollBeginDrag={() => { viewport.current.manual = true; }}
+        onLayout={e => {
+          const size = e.nativeEvent.layout.height;
+          const prev = viewport.current;
+          const same = prev.key === listKey;
+          viewport.current = { key: listKey, size, manual: same && prev.manual };
+          // 横屏时靠近书尾的一屏容纳不了原来的行数。手动翻目录后则保留浏览位置。
+          if (!same || !prev.size || !size || prev.manual || size >= prev.size || filterKey) return;
+          const center = (focusIndex + 0.5) * rowHeight - size / 2;
+          const offset = Math.max(0, Math.min(center, rows.length * rowHeight - size));
+          list.current?.scrollToOffset({ offset, animated: false });
+        }}
+        getItemLayout={(_, index) => ({ index, length: rowHeight, offset: index * rowHeight })}
+        initialScrollIndex={Math.max(0, focusIndex - (height < 500 ? 1 : 3))}
+        keyExtractor={sec => sec.card.id}
+        ListEmptyComponent={<Text style={[styles.tocEmpty, { color: glass.muted }]}>{empty}</Text>}
+        renderItem={({ item }) => {
+          const id = item.card.id;
+          const active = id === activeCard.id;
+          const badge = [bookmarkedCardIds.has(id) && '书签', completedCardIds.has(id) && '已读'].filter(Boolean).join(' · ');
+          return (
+            <Pressable accessibilityRole="button" accessibilityState={{ selected: active }}
+              onPress={() => { onClose(); if (!active) onNavigateSection(item); }}
+              style={({ pressed }) => [
+                styles.tocRow, { height: rowHeight, borderBottomColor: glass.border },
+                active && { backgroundColor: glass.accentSoft, borderRadius: 10 }, pressed && styles.pressed,
+              ]}>
+              <Text style={[styles.tocText, active ? [accent, { fontWeight: '700' }] : ink]} numberOfLines={1}>
+                {comicDirectoryLabel(item)}
+              </Text>
+              {!!badge && <Text style={{ color: active ? glass.accentBright : glass.muted, fontSize: 12 }}>{badge}</Text>}
+            </Pressable>
+          );
+        }}
+      />
     </View>
   );
 }
@@ -1299,24 +1365,24 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     right: 0,
-    backgroundColor: '#14171B',
-    paddingTop: 48,
+    overflow: 'hidden',
     paddingHorizontal: 16,
   },
   tocHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 12,
+    gap: 8,
+    marginBottom: 10,
   },
+  tocSearch: { flex: 1, minWidth: 0, minHeight: 40, paddingHorizontal: 12, fontSize: 14, borderWidth: 1, borderRadius: 16 },
+  tocEmpty: { padding: 20, textAlign: 'center', fontSize: 14 },
   tocRow: {
-    minHeight: 48,
-    paddingVertical: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
     paddingHorizontal: 12,
-    justifyContent: 'center',
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: 'rgba(255,255,255,0.08)',
   },
-  tocRowActive: { backgroundColor: 'rgba(52,211,153,0.16)', borderRadius: 8 },
-  tocText: { color: '#F2F4F7', fontSize: 14 },
+  tocText: { flex: 1, minWidth: 0, fontSize: 14 },
 });

@@ -689,6 +689,7 @@ export interface BackupBookReadingProgress {
 }
 
 export interface BackupReadingNoteItem {
+  highlight?: import('./noteHighlight').NoteHighlightAppearance;
   id: string;
   bookId: string;
   bookTitle: string;
@@ -724,8 +725,21 @@ export interface BackupReaderPreferences {
   uiDensity?: UiDensityMode;
 }
 
+export const MAX_COMIC_PAGE_PROGRESS_BOOKS = 80;
+export const MAX_COMIC_PAGE_PROGRESS_CHAPTERS_PER_BOOK = 300;
+
+/** 与图片目录解耦，恢复时只按稳定的书号与章节卡号匹配。 */
+export interface BackupComicPageProgress {
+  bookId: string;
+  cardId: string;
+  pageIndex: number;
+  totalPages: number;
+  updatedAt: number;
+}
+
 export interface BackupReadingState {
   readingProgressByBook: Record<string, BackupBookReadingProgress>;
+  comicPageProgress?: BackupComicPageProgress[];
   webnovelDirectoriesByBookId?: Record<string, import('./webnovelDirectory').WebnovelDirectory>;
   readingNotes: BackupReadingNoteItem[];
   favoriteReplies: BackupFavoriteReplyItem[];

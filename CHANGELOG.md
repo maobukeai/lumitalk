@@ -1,5 +1,23 @@
 # 晴语版本记录
 
+## 5.24.0
+
+2026-12-30 发布。Android 包名为 `com.lumitalk.app`，版本码为 `52400`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。
+
+### 离线阅读、GB18030 编码与批量导入升级（双端同步）
+
+- **GB18030 编码与文档解析增强**：新增 `src/infrastructure/documents/gb18030.ts`、`gb18030-index.json`、`bookTextEncoding.ts` 与 `scripts/build-gb18030-index.mjs`；升级 `documentParser.ts`、`sqliteRepository.ts`、`indexedDbRepository.ts` 与 `knowledgeUseCases.ts`。
+- **目录批量导入与离线外壳加固**：新增 `importDirectory.ts`、`ImportDirectory.tsx`、`importSelection.ts` 与 `docs/offline-reader-validation.md`；升级 `browserShell.ts`、`offline-app-worker.js`、`app/(tabs)/knowledge.tsx` 与 `useAppStore.ts`。
+
+### HLS 点播缓冲与播放稳定性优化
+
+- **分段缓冲与传输调优**：优化 `hlsVodBuffer.ts`、`hlsSegmentTransfer.ts`、`videoPlaybackTuning.ts` 与 `VideoPlayer.web.tsx`，并补齐回归单测。
+
+### 漫画目录、阅读复习与语音对话体验打磨
+
+- **阅读与复习联动**：新增 `useComicDirectory.ts`、`ReadingReviewDateSheet.tsx`、`ReaderWindow.tsx` 与 `comicDirectory.test.ts`；升级双端 `ComicReader`、`WeReadFoliateReader`、`app/book/[id].tsx`、`app/quiz/index.tsx`、`checkinUseCases.ts`、`knowledgeEngine.ts`、`libraryEngine.ts` 与 `voiceSessionEngine.ts`。
+- **核验与门禁脚本**：新增 `check-text-import.mjs`、`check-offline-downloads.mjs`、`check-reader-webview.mjs`、`check-comic-toc.mjs`、`check-comic-backup.mjs` 与 `check-offline-review.mjs`；全量 `npm test` 通过 214 个测试文件 / 2,148 项用例。
+
 ## 5.23.0
 
 2026-12-29 发布。Android 包名为 `com.lumitalk.app`，版本码为 `52300`；Windows 桌面端标识为 `com.lumitalk.desktop`（Tauri 2.0 + WebView2）。

@@ -14,7 +14,7 @@ import appConfig from '../../app.json';
 import { isUnavailableCuratedSource } from '../content/curatedBookSources';
 import {
   clearAllComicAssets,
-  deleteComicAssetsForBook,
+  deleteComicAssetsForBooks,
 } from '../infrastructure/storage/comicAssetStore';
 import { getNativePrefsStorage } from '../infrastructure/storage/nativePrefsStorage';
 import { clearAllComicWatchData } from '../infrastructure/bookSource/comicWatchHistory';
@@ -22,10 +22,16 @@ import { clearDramaFavorites } from '../infrastructure/video/dramaFavorites';
 import { clearVideoWatchHistory } from '../infrastructure/video/videoWatchHistory';
 import { resetBookHistoryHiddenMap } from '../application/storeMediaHistory';
 import {
+  adoptComicProgressStore,
   clearComicPageProgress,
+  COMIC_PAGE_PROGRESS_STORAGE_KEY,
+  comicProgressStoreForRestore,
+  exportComicPageProgress,
   parseComicChapterManifest,
+  removeComicPageProgress,
 } from '../components/reader/comicManifest';
-import { clearNoteHighlightStyles } from '../components/reader/readerVisualPrefs';
+import { clearNoteHighlightStyles, loadNoteHighlightStyles } from '../components/reader/readerVisualPrefs';
+import { noteHighlight, type NoteHighlightAppearance } from '../domain/noteHighlight';
 import { bumpVoiceEndpointCacheEpoch } from '../infrastructure/voice/geminiVoices';
 import {
   checkForGitHubUpdate,
@@ -63,7 +69,9 @@ import {
   previewBackupImportSummary,
   resolveFirstQuizQuestionMeta,
   resolveTodayLocalDate,
+  selectKnowledgeItems,
   StaleCoachRequestError,
+  type TodayStateSnapshot,
   VoiceLocalOnlyBlockedError,
   type AddCareNoteInput,
   type AllowOnlineReviewOption,
@@ -147,10 +155,12 @@ import {
 import { BUILTIN_BOOKS } from '../content/knowledgeBase';
 import {
   buildBookShelf,
+  updateBookReadingProgress,
   computeLibraryStats,
   isCustomCheckinTaskDueOnDate,
   LIBRARY_TOPICS,
-  LOOSE_NOTES_BOOK_ID,
+  bookOwnerId,
+  shelfGroupId,
   resolveContinueLearning,
   type BookChapterSummary,
   type BookPrivacyScope,
@@ -164,13 +174,13 @@ import {
 } from '../domain';
 import { getCardNonWhitespaceBodyLength, isBoilerplateContentCard } from '../domain/bookMatter';
 import { resolveBookCategoryLabel } from '../domain/libraryEngine';
+import { readingPracticeText } from '../domain/readingText';
 import {
   buildProfileDraft,
   type ProfileDraftField,
 } from '../domain/careEngine';
 import type { StreakSummary } from '../domain/growthEngine';
 import {
-  parseDynamicQuizId,
   resolvePrimaryQuizTypeForCard,
   type DynamicQuizMode,
   type DynamicQuizQuestion,
@@ -682,6 +692,7 @@ export interface SaveBookReadingPositionInput {
 }
 
 export interface ReadingNoteItem {
+  highlight?: NoteHighlightAppearance;
   id: string;
   bookId: string;
   bookTitle: string;
@@ -1149,7 +1160,8 @@ export interface AppStoreState {
   markCardStudied(cardId: string): void;
   getBookById(bookId: string): EnhancedBookShelfItem | null;
   saveBookReadingPosition(input: SaveBookReadingPositionInput): Promise<void>;
-  toggleBookCardBookmark(bookId: string, cardId: string): Promise<boolean>;
+  /** 列表的移除按钮指定 false，防止重复点击或延迟的消息重新添加书签。 */
+  toggleBookCardBookmark(bookId: string, cardId: string, desired?: boolean): Promise<boolean>;
   markBookCardRead(bookId: string, cardId: string): Promise<void>;
   setReaderFontSize(size: number): Promise<void>;
   toggleReaderNightMode(): Promise<void>;
@@ -1179,7 +1191,7 @@ export interface AppStoreState {
   addReadingNote(
     input: Omit<ReadingNoteItem, 'id' | 'createdAt'>
   ): Promise<ReadingNoteItem>;
-  editReadingNote(id: string, note: string, original?: string): Promise<void>;
+  editReadingNote(id: string, note: string, original?: string, appearance?: NoteHighlightAppearance): Promise<void>;
   deleteReadingNote(id: string, original?: string): Promise<void>;
   askAboutBookPassage(
     input: AskAboutBookPassageInput
@@ -1235,7 +1247,8 @@ export interface AppStoreState {
     needsTextSetup?: boolean;
     blockedByLocalOnly?: boolean;
   }>;
-  markKnowledgeUnderstood(knowledgeId: string): Promise<void>;
+  markKnowledgeUnderstood(knowledgeId: string, expected?: KnowledgeItem): Promise<void>;
+  rescheduleReadingReview(current: KnowledgeItem, nextReviewAt: LocalDateString, selectedOn?: LocalDateString): Promise<void>;
   getFirstQuizPreviewMeta(
     knowledgeId: string,
     options?: {
@@ -1572,19 +1585,6 @@ const EMPTY_LIBRARY_STATS: LibraryStats = {
   totalBooks: 0,
   learnedCards: 0,
 };
-
-function hasActiveKnowledgeFilter(
-  filter: KnowledgeListFilter,
-  query: string
-): boolean {
-  return Boolean(
-    query.trim() ||
-      filter.dimension ||
-      filter.source ||
-      filter.mastery ||
-      filter.bookmarked !== undefined
-  );
-}
 
 const READING_PROGRESS_STORAGE_KEY = 'lumitalk.v4.reading_progress.v1';
 const WEBNOVEL_DIRECTORIES_STORAGE_KEY = 'lumitalk.v5.webnovel_directories.v1';
@@ -2153,6 +2153,7 @@ async function readStoredReadingNotes(): Promise<ReadingNoteItem[] | null> {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return null;
     const notes: ReadingNoteItem[] = [];
+    let legacyStyles: ReturnType<typeof loadNoteHighlightStyles> | undefined;
     for (const item of parsed) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
       const obj = item as Record<string, unknown>;
@@ -2161,9 +2162,13 @@ async function readStoredReadingNotes(): Promise<ReadingNoteItem[] | null> {
       const cardId = typeof obj.cardId === 'string' ? obj.cardId.trim() : '';
       const note = typeof obj.note === 'string' ? obj.note.trim() : '';
       if (!id || !bookId || !note) continue;
+      const highlight = noteHighlight('highlight' in obj
+        ? obj.highlight
+        : (legacyStyles ??= loadNoteHighlightStyles())[id]);
       notes.push({
         id,
         bookId,
+        ...(highlight ? { highlight } : {}),
         bookTitle:
           typeof obj.bookTitle === 'string' ? obj.bookTitle.trim() : '',
         chapterIndex:
@@ -2189,6 +2194,11 @@ async function readStoredReadingNotes(): Promise<ReadingNoteItem[] | null> {
   }
 }
 
+// 旧版把样式单独存在偏好里。只对缺字段的旧数据补读，导入的同名笔记不能继承其他书库的划线。
+function storedReadingNotes(notes: readonly ReadingNoteItem[]) {
+  return notes.map(note => note.highlight ? note : { ...note, highlight: null });
+}
+
 async function writeStoredReadingNotes(
   notes: readonly ReadingNoteItem[],
   options?: { throwOnError?: boolean }
@@ -2196,7 +2206,7 @@ async function writeStoredReadingNotes(
   try {
     await getPreferencesStorage().setItem(
       READING_NOTES_STORAGE_KEY,
-      JSON.stringify(notes)
+      JSON.stringify(storedReadingNotes(notes))
     );
   } catch (err) {
     if (options?.throwOnError) {
@@ -2409,6 +2419,7 @@ type CleanupTask = () => void | Promise<void>;
 let pendingLearningCleanup: { epoch: number; tasks: CleanupTask[] } | undefined;
 
 function prepareReadingRestore(reading: BackupReadingState | undefined, current: AppStoreState) {
+  const comicProgress = comicProgressStoreForRestore(reading?.comicPageProgress ?? []);
   const readingProgressByBook = normalizeRestoredReadingProgress(reading?.readingProgressByBook ?? {});
   const readingNotes = normalizeRestoredReadingNotes(reading?.readingNotes ?? []);
   const favoriteReplies = normalizeRestoredFavoriteReplies(reading?.favoriteReplies ?? []);
@@ -2425,9 +2436,10 @@ function prepareReadingRestore(reading: BackupReadingState | undefined, current:
   // null 表示移除旧数据集的记录。旧备份中缺少的设备偏好则沿用当前设置。
   const values: Record<string, unknown> = {
     [READING_PROGRESS_STORAGE_KEY]: reading ? readingProgressByBook : null,
+    [COMIC_PAGE_PROGRESS_STORAGE_KEY]: reading?.comicPageProgress?.length ? comicProgress : null,
     [WEBNOVEL_DIRECTORIES_STORAGE_KEY]: Object.keys(webnovelDirectoriesByBookId).length
       ? webnovelDirectoriesByBookId : null,
-    [READING_NOTES_STORAGE_KEY]: reading ? readingNotes : null,
+    [READING_NOTES_STORAGE_KEY]: reading ? storedReadingNotes(readingNotes) : null,
     [FAVORITE_REPLIES_STORAGE_KEY]: reading ? favoriteReplies : null,
     [PERSONAL_COVERS_KEY]: reading ? personalCoversByBookId : null,
     [BOOK_COVERS_STORAGE_KEY]: reading ? bookCoversByBookId : null,
@@ -2440,6 +2452,7 @@ function prepareReadingRestore(reading: BackupReadingState | undefined, current:
 
   return {
     values,
+    comicProgress,
     patch: {
       readingProgressByBook, readingNotes, favoriteReplies, webnovelDirectoriesByBookId,
       bookCoversByBookId, personalCoversByBookId, customCheckinTasks,
@@ -2679,6 +2692,7 @@ function normalizeRestoredReadingNotes(
       cardId: item.cardId.trim(),
       passage: item.passage.trim(),
       note: item.note.trim(),
+      ...(item.highlight ? { highlight: item.highlight } : {}),
       createdAt: item.createdAt.trim() || new Date(0).toISOString(),
     }));
 }
@@ -2817,6 +2831,34 @@ function findCatalogCoverUriForShelfBook(
   return null;
 }
 
+function deriveReadingChange(
+  state: AppStoreState,
+  bookId: string,
+  progress: Record<string, PersistedBookReadingProgress>,
+  recentCardId: string | null,
+) {
+  const previous = state.readingProgressByBook[bookId];
+  const bookShelf = state.bookShelf.map(book => book.id === bookId
+    ? updateBookReadingProgress(book, progress[bookId]!, previous)
+    : book);
+  const recent = recentCardId ?? resolveMostRecentReadingCardId(progress,
+    allKnowledgeItemsSnapshot.length ? allKnowledgeItemsSnapshot : state.knowledgeItems);
+  return {
+    bookShelf,
+    continueLearning: resolveContinueLearning(bookShelf, recent, progress),
+    readingProgressByBook: progress,
+  };
+}
+
+function deriveLibraryStats(
+  items: readonly KnowledgeItem[],
+  today: LocalDateString,
+  favoriteRepliesCount: number,
+): LibraryStats {
+  const stats = computeLibraryStats(items, today);
+  return { ...stats, bookmarkedCount: stats.bookmarkedCount + favoriteRepliesCount };
+}
+
 function deriveLibraryState(
   allItems: readonly KnowledgeItem[],
   today: LocalDateString,
@@ -2872,22 +2914,10 @@ function deriveLibraryState(
     effectiveRecentCardId,
     readingProgressByBook
   );
-  const bookmarkedCardsCount = allItems.reduce(
-    (sum, item) => sum + (item.bookmarked ? 1 : 0),
-    0
-  );
-  const rawStats = computeLibraryStats(
-    allItems,
-    today,
-    bookmarkedCardsCount + favoriteRepliesCount
-  );
   return {
     bookShelf,
     continueLearning,
-    libraryStats: {
-      ...rawStats,
-      totalBooks: bookShelf.length,
-    },
+    libraryStats: deriveLibraryStats(allItems, today, favoriteRepliesCount),
   };
 }
 
@@ -3858,10 +3888,23 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     }
   };
 
+  // 同一批数据内，先发起的慢请求不能覆盖已呈现的新记录。单独刷新书库和今日互不取消。
+  let refreshSequence = 0;
+  let libraryPublished = 0;
+  let growthPublished = 0;
+  let fullPublished = 0;
+
+  const growthFields = (snapshot: TodayStateSnapshot, weeklyGrowthReport: WeeklyGrowthReport | null) => {
+    const { date, ...fields } = snapshot;
+    return { ...fields, todayDate: date, lastLoadedDate: date, weeklyGrowthReport };
+  };
+
   const refreshTodayAndGrowth = async (
     dateOverride?: LocalDateString,
-    shuffleSeedOverride?: number
+    shuffleSeedOverride?: number,
+    sharedKnowledge = getServices().knowledge.listKnowledge()
   ) => {
+    const seq = ++refreshSequence;
     const capturedEpoch = datasetEpoch;
     const services = getServices();
     const targetDate = dateOverride ?? get().todayDate;
@@ -3869,45 +3912,25 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       shuffleSeedOverride !== undefined
         ? shuffleSeedOverride
         : get().studyShuffleSeed;
-    const todayState = await services.checkin.loadTodayState(targetDate, {
-      shuffleSeed,
-    });
-    if (capturedEpoch !== datasetEpoch) {
+    const [todayState, knowledgeItems] = await Promise.all([
+      services.checkin.loadTodayState(targetDate, { shuffleSeed, sharedKnowledge }),
+      sharedKnowledge,
+    ]);
+    if (capturedEpoch !== datasetEpoch || seq < growthPublished) {
       return;
     }
     const weeklyGrowthReport = await computeWeeklyGrowthReport(
       todayState.date,
-      todayState.xpTotals
+      todayState.xpTotals,
+      knowledgeItems
     );
-    if (capturedEpoch !== datasetEpoch) {
+    if (capturedEpoch !== datasetEpoch || seq < growthPublished) {
       return;
     }
-    const libraryUpdate =
-      allKnowledgeItemsSnapshot.length > 0
-        ? deriveLibraryState(
-            allKnowledgeItemsSnapshot,
-            todayState.date,
-            get().lastStudiedCardId,
-            get().favoriteReplies.length,
-            get().readingProgressByBook,
-            get().bookCoversByBookId,
-            getCatalogCoverLookup()
-          )
-        : null;
-    set({
-      todayDate: todayState.date,
-      lastLoadedDate: todayState.date,
-      todayCheckin: todayState.todayCheckin,
-      recommendedAction: todayState.recommendedAction,
-      xpTotals: todayState.xpTotals,
-      radarScores: todayState.radarScores,
-      streak: todayState.streak,
-      recentThoughts: todayState.recentThoughts,
-      dailyStudyQueue: todayState.dailyStudyQueue,
-      weeklyGrowthReport,
-      upcomingReminders: todayState.upcomingReminders,
-      ...(libraryUpdate ? { libraryStats: libraryUpdate.libraryStats } : {}),
-    });
+    const latestItems = seq < libraryPublished ? allKnowledgeItemsSnapshot : knowledgeItems;
+    const libraryStats = deriveLibraryStats(latestItems, todayState.date, get().favoriteReplies.length);
+    growthPublished = seq;
+    set({ ...growthFields(todayState, weeklyGrowthReport), libraryStats });
   };
 
   const getCatalogCoverLookup = (
@@ -4006,14 +4029,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     // 不因同章存在另一张 localOnly 兄弟卡就误杀允许联网的 C1（在线指令与工具检索均会过滤兄弟 localOnly 卡）。
     if (params.cardId) {
       const card = items.find((item) => item.id === params.cardId);
-      if (card) {
+      if (card && (!params.bookId || shelfGroupId(card) === params.bookId)) {
         return card.localOnly === true;
       }
     }
     if (params.bookId && params.chapterId) {
       const chapterCards = items.filter(
         (item) =>
-          item.bookId === params.bookId && item.chapterId === params.chapterId
+          shelfGroupId(item) === params.bookId && item.chapterId?.trim() === params.chapterId
       );
       if (
         chapterCards.length > 0 &&
@@ -4024,7 +4047,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       return false;
     }
     if (params.bookId && !params.chapterId && !params.cardId) {
-      const bookCards = items.filter((item) => item.bookId === params.bookId);
+      const bookCards = items.filter((item) => shelfGroupId(item) === params.bookId);
       if (
         bookCards.length > 0 &&
         bookCards.every((item) => item.localOnly === true)
@@ -4106,8 +4129,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const localItem = itemById.get(cid);
       const bookId =
         (typeof raw.bookId === 'string' && raw.bookId.trim()) ||
-        localItem?.bookId ||
-        null;
+        bookOwnerId(localItem);
       const bookTitle =
         (typeof raw.bookTitle === 'string' && raw.bookTitle.trim()) ||
         localItem?.bookTitle?.trim() ||
@@ -4125,7 +4147,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         (typeof raw.rawExcerpt === 'string' && raw.rawExcerpt.trim()) ||
         (typeof raw.summary === 'string' && raw.summary.trim()) ||
         (typeof raw.coreMechanism === 'string' && raw.coreMechanism.trim()) ||
-        localItem?.rawSourceText?.trim().slice(0, 220) ||
+        readingPracticeText(localItem?.rawSourceText).slice(0, 220) ||
         localItem?.summary?.trim() ||
         '';
       extracted.push({
@@ -4146,13 +4168,13 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       if (!localItem) continue;
       extracted.push({
         cardId: localItem.id,
-        bookId: localItem.bookId ?? null,
+        bookId: bookOwnerId(localItem),
         bookTitle:
           localItem.bookTitle?.trim() || localItem.sourceLabel?.trim() || '',
         chapterTitle: localItem.chapterTitle?.trim() || '',
         cardTitle: localItem.title?.trim() || '知识卡',
         excerpt: (
-          localItem.rawSourceText?.trim() ||
+          readingPracticeText(localItem.rawSourceText) ||
           localItem.coreMechanism?.trim() ||
           localItem.summary?.trim() ||
           ''
@@ -4401,29 +4423,22 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     return task;
   };
 
-  const refreshKnowledge = async () => {
+  const refreshKnowledge = async (sharedKnowledge = getServices().knowledge.listKnowledge()) => {
+    const seq = ++refreshSequence;
     const capturedEpoch = datasetEpoch;
     const services = getServices();
-    const { knowledgeFilter, knowledgeQuery } = get();
-    const filterActive = hasActiveKnowledgeFilter(
-      knowledgeFilter,
-      knowledgeQuery
-    );
-    const [knowledgeItems, fullKnowledgeItems, curriculumProgress] =
-      await Promise.all([
-        services.knowledge.listKnowledge({
-          filter: knowledgeFilter,
-          query: knowledgeQuery,
-        }),
-        filterActive ? services.knowledge.listKnowledge() : Promise.resolve(null),
-        services.knowledge.listCurriculumProgress(),
-      ]);
-    if (capturedEpoch !== datasetEpoch) {
+    const [allItems, curriculumProgress] = await Promise.all([
+      sharedKnowledge, services.knowledge.listCurriculumProgress(),
+    ]);
+    if (capturedEpoch !== datasetEpoch || seq < libraryPublished) {
       return;
     }
-    const allItems = fullKnowledgeItems ?? knowledgeItems;
+    libraryPublished = seq;
     allKnowledgeItemsSnapshot = [...allItems];
     const currentState = get();
+    const knowledgeItems = selectKnowledgeItems(allItems, {
+      filter: currentState.knowledgeFilter, query: currentState.knowledgeQuery,
+    });
     const libraryDerived = deriveLibraryState(
       allItems,
       currentState.todayDate,
@@ -4444,6 +4459,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         reason: '检测到知识卡已设为仅本机使用，已自动断开或清理在线上下文以防内容重传',
       });
     }
+  };
+
+  const refreshLibraryAndGrowth = async (today?: LocalDateString) => {
+    const sharedKnowledge = getServices().knowledge.listKnowledge();
+    await Promise.all([
+      refreshKnowledge(sharedKnowledge),
+      refreshTodayAndGrowth(today, undefined, sharedKnowledge),
+    ]);
   };
 
   const refreshVoiceHistory = async (dateOverride?: LocalDateString) => {
@@ -7582,7 +7605,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const resolvedBookId =
         effectiveBookId ??
         (hasBookContextRequest
-          ? (started.loadedKnowledge[0]?.bookId ?? null)
+          ? bookOwnerId(started.loadedKnowledge[0])
           : null);
       const resolvedChapterId =
         effectiveChapterId ??
@@ -8071,7 +8094,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       ) ||
       Boolean(
         cur.voiceBookId &&
-          revokedIds.some((id) => itemById.get(id)?.bookId === cur.voiceBookId)
+          revokedIds.some((id) => {
+            const item = itemById.get(id);
+            return item && shelfGroupId(item) === cur.voiceBookId;
+          })
       );
 
     if (affectsCurrentTarget) {
@@ -8272,8 +8298,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     async refreshAll(date, initialSources) {
+      const seq = ++refreshSequence;
       const capturedEpoch = datasetEpoch;
       const pendingPrefs = readerPrefsWrites;
+      const pendingNotes = noteWrites;
+      const pendingReading = Promise.all([...pendingReadingWrites.values()]);
+      const start = get();
       const services = getServices();
       lastObservedWallDate = resolveTodayLocalDate();
       if (date !== undefined) {
@@ -8282,16 +8312,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         datePinnedByExplicitArg = false;
       }
       const targetDate = date ?? lastObservedWallDate;
-      const { knowledgeFilter, knowledgeQuery, studyShuffleSeed } = get();
-      const filterActive = hasActiveKnowledgeFilter(
-        knowledgeFilter,
-        knowledgeQuery
-      );
+      const { studyShuffleSeed } = get();
+      const sharedKnowledge = services.knowledge.listKnowledge();
 
       const [
         todayState,
-        knowledgeItems,
-        fullKnowledgeItems,
+        allKnowledgeItems,
         curriculumProgress,
         careProfiles,
         coachSessions,
@@ -8315,12 +8341,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       ] = await Promise.all([
         services.checkin.loadTodayState(targetDate, {
           shuffleSeed: studyShuffleSeed,
+          sharedKnowledge,
         }),
-        services.knowledge.listKnowledge({
-          filter: knowledgeFilter,
-          query: knowledgeQuery,
-        }),
-        filterActive ? services.knowledge.listKnowledge() : Promise.resolve(null),
+        sharedKnowledge,
         services.knowledge.listCurriculumProgress(),
         services.care.listCareProfiles({ includeArchived: false }),
         services.coach.listCoachSessions(),
@@ -8332,10 +8355,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         initialSources
           ? initialSources.then((ready) => ready ? null : services.bookSource.listBookSources())
           : services.bookSource.listBookSources(),
-        readStoredReadingProgress(),
+        pendingReading.then(readStoredReadingProgress),
         pendingPrefs.then(readStoredReaderPrefs),
-        readStoredReadingNotes(),
-        readStoredFavoriteReplies(),
+        pendingNotes.then(readStoredReadingNotes),
+        pendingReading.then(readStoredFavoriteReplies),
         readStoredUserInterests(),
         readStoredBookCovers(),
         readStoredBookCovers(true),
@@ -8345,12 +8368,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         readStoredWebnovelDirectories(),
       ]);
 
-      if (capturedEpoch !== datasetEpoch) {
+      if (capturedEpoch !== datasetEpoch || seq < fullPublished) {
         return;
       }
-
-      const allKnowledgeItems = fullKnowledgeItems ?? knowledgeItems;
-      allKnowledgeItemsSnapshot = [...allKnowledgeItems];
 
       const weeklyGrowthReport = await computeWeeklyGrowthReport(
         todayState.date,
@@ -8359,23 +8379,29 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         voiceSessions
       );
 
-      if (capturedEpoch !== datasetEpoch) {
+      if (capturedEpoch !== datasetEpoch || seq < fullPublished) {
         return;
       }
 
       const currentState = get();
+      const keepLibrary = seq < libraryPublished;
+      const keepGrowth = seq < growthPublished;
+      const cards = keepLibrary ? allKnowledgeItemsSnapshot : allKnowledgeItems;
+      const knowledgeItems = selectKnowledgeItems(cards, {
+        filter: currentState.knowledgeFilter, query: currentState.knowledgeQuery,
+      });
       // 启动期间可能已经通过源管理增删过配置，不能用较早的结果回写。
       const bookSources = loadedSources ?? currentState.bookSources;
       const hydratedReadingProgress =
-        storedReadingProgress !== null
+        start.readingProgressByBook === currentState.readingProgressByBook && storedReadingProgress !== null
           ? storedReadingProgress
           : currentState.readingProgressByBook;
       const hydratedReadingNotes =
-        storedReadingNotes !== null
+        pendingNotes === noteWrites && start.readingNotes === currentState.readingNotes && storedReadingNotes !== null
           ? storedReadingNotes
           : currentState.readingNotes;
       const hydratedFavoriteReplies =
-        storedFavoriteReplies !== null
+        start.favoriteReplies === currentState.favoriteReplies && storedFavoriteReplies !== null
           ? storedFavoriteReplies
           : currentState.favoriteReplies;
       const hydratedUserInterests =
@@ -8409,8 +8435,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           : currentState.webnovelDirectoriesByBookId;
 
       const libraryDerived = deriveLibraryState(
-        allKnowledgeItems,
-        todayState.date,
+        cards,
+        keepGrowth ? currentState.todayDate : todayState.date,
         currentState.lastStudiedCardId,
         hydratedFavoriteReplies.length,
         hydratedReadingProgress,
@@ -8422,18 +8448,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         })
       );
 
+      fullPublished = seq;
+      if (!keepLibrary) {
+        libraryPublished = seq;
+        allKnowledgeItemsSnapshot = [...allKnowledgeItems];
+      }
+      if (!keepGrowth) growthPublished = seq;
       set({
-        todayDate: todayState.date,
-        lastLoadedDate: todayState.date,
-        todayCheckin: todayState.todayCheckin,
-        recommendedAction: todayState.recommendedAction,
-        xpTotals: todayState.xpTotals,
-        radarScores: todayState.radarScores,
-        streak: todayState.streak,
-        recentThoughts: todayState.recentThoughts,
-        dailyStudyQueue: todayState.dailyStudyQueue,
-        weeklyGrowthReport,
-        upcomingReminders: todayState.upcomingReminders,
+        ...(!keepGrowth && growthFields(todayState, weeklyGrowthReport)),
         favoriteReplies: hydratedFavoriteReplies,
         knowledgeItems,
         readingProgressByBook: hydratedReadingProgress,
@@ -8448,7 +8470,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         customCheckinTasks: hydratedCustomCheckinTasks,
         chapterScenariosCache: hydratedChapterScenarios,
         ...libraryDerived,
-        curriculumProgress,
+        curriculumProgress: keepLibrary ? currentState.curriculumProgress : curriculumProgress,
         careProfiles,
         coachSessions,
         voiceSessions,
@@ -8885,13 +8907,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             allKnowledgeItemsSnapshot.length > 0
               ? allKnowledgeItemsSnapshot
               : state.knowledgeItems;
-          const { libraryStats } = deriveLibraryState(
-            allItems,
-            state.todayDate,
-            state.lastStudiedCardId,
-            nextFavoriteReplies.length,
-            state.readingProgressByBook
-          );
+          const libraryStats = deriveLibraryStats(allItems, state.todayDate, nextFavoriteReplies.length);
           return {
             favoriteReplies: nextFavoriteReplies,
             libraryStats,
@@ -8923,13 +8939,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           allKnowledgeItemsSnapshot.length > 0
             ? allKnowledgeItemsSnapshot
             : state.knowledgeItems;
-        const { libraryStats } = deriveLibraryState(
-          allItems,
-          state.todayDate,
-          state.lastStudiedCardId,
-          nextFavoriteReplies.length,
-          state.readingProgressByBook
-        );
+        const libraryStats = deriveLibraryStats(allItems, state.todayDate, nextFavoriteReplies.length);
         return {
           favoriteReplies: nextFavoriteReplies,
           libraryStats,
@@ -8954,13 +8964,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           allKnowledgeItemsSnapshot.length > 0
             ? allKnowledgeItemsSnapshot
             : state.knowledgeItems;
-        const { libraryStats } = deriveLibraryState(
-          allItems,
-          state.todayDate,
-          state.lastStudiedCardId,
-          nextFavoriteReplies.length,
-          state.readingProgressByBook
-        );
+        const libraryStats = deriveLibraryStats(allItems, state.todayDate, nextFavoriteReplies.length);
         return {
           favoriteReplies: nextFavoriteReplies,
           libraryStats,
@@ -9090,16 +9094,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             ? input.scrollOffset
             : (existing?.scrollOffset ?? 0);
         const prevCompleted = existing?.completedCardIds ?? [];
-        const nextCompleted =
-          input.markRead === true
-            ? dedupeCleanStrings([...prevCompleted, cleanCardId])
-            : [...prevCompleted];
-        const isPureScrollOnly =
-          existing?.cardId === cleanCardId &&
-          existing?.chapterIndex === safeChapterIndex &&
-          input.markRead !== true;
-        const completedChanged =
-          nextCompleted.length !== prevCompleted.length;
+        const nextCompleted = input.markRead && !prevCompleted.includes(cleanCardId)
+          ? [...prevCompleted, cleanCardId] : prevCompleted;
         const nextEntry: PersistedBookReadingProgress = {
           bookId: cleanBookId,
           cardId: cleanCardId,
@@ -9111,7 +9107,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           ...listeningPosition(input.listeningParagraph ??
             (existing?.cardId === cleanCardId ? existing.listeningParagraph : undefined)),
           completedCardIds: nextCompleted,
-          bookmarkedCardIds: existing ? [...existing.bookmarkedCardIds] : [],
+          bookmarkedCardIds: existing?.bookmarkedCardIds ?? [],
           updatedAt: nowIso,
         };
         const nextMap: Record<string, PersistedBookReadingProgress> = {
@@ -9121,40 +9117,25 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
         // v4.1 关键性能优化与防草稿重置：纯滚动仅更新 readingProgressByBook 并持久化，绝不重建 bookShelf 对象引用
         if (
-          isPureScrollOnly ||
-          (existing?.cardId === cleanCardId &&
-            existing?.chapterIndex === safeChapterIndex &&
-            !completedChanged)
+          existing?.cardId === cleanCardId &&
+          existing?.chapterIndex === safeChapterIndex &&
+          nextCompleted === prevCompleted
         ) {
           return {
             readingProgressByBook: nextMap,
           };
         }
 
-        const allItems =
-          allKnowledgeItemsSnapshot.length > 0
-            ? allKnowledgeItemsSnapshot
-            : state.knowledgeItems;
-        const libraryDerived = deriveLibraryState(
-          allItems,
-          state.todayDate,
-          cleanCardId,
-          state.favoriteReplies.length,
-          nextMap,
-          state.bookCoversByBookId,
-          getCatalogCoverLookup()
-        );
         return {
-          readingProgressByBook: nextMap,
+          ...deriveReadingChange(state, cleanBookId, nextMap, cleanCardId),
           lastStudiedCardId: cleanCardId,
-          ...libraryDerived,
         };
       });
 
       await writeStoredReadingProgress(() => get().readingProgressByBook);
     },
 
-    async toggleBookCardBookmark(bookId, cardId) {
+    async toggleBookCardBookmark(bookId, cardId, desired) {
       const cleanBookId = bookId.trim();
       const cleanCardId = cardId.trim();
       const epoch = datasetEpoch;
@@ -9170,7 +9151,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             updatedAt: new Date(0).toISOString(),
           };
           const previous = entry.bookmarkedCardIds;
-          const adding = !previous.includes(cleanCardId);
+          const present = previous.includes(cleanCardId);
+          if (desired === present) return present;
+          const adding = !present;
           const bookmarkedCardIds = adding
             ? dedupeCleanStrings([...previous, cleanCardId])
             : previous.filter(id => id !== cleanCardId);
@@ -9202,10 +9185,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       set((state) => {
         const existing = state.readingProgressByBook[cleanBookId];
         const prevCompleted = existing?.completedCardIds ?? [];
-        const nextCompleted = dedupeCleanStrings([
-          ...prevCompleted,
-          cleanCardId,
-        ]);
+        if (prevCompleted.includes(cleanCardId)) return state;
+        const nextCompleted = [...prevCompleted, cleanCardId];
 
         // 仅追加 completedCardIds 并重算阅读进度，绝不改动 mastery / 不刷 XP
         const nextEntry: PersistedBookReadingProgress = {
@@ -9217,7 +9198,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           ...readingAnchor(existing?.readingAnchor),
           ...listeningPosition(existing?.listeningParagraph),
           completedCardIds: nextCompleted,
-          bookmarkedCardIds: existing ? [...existing.bookmarkedCardIds] : [],
+          bookmarkedCardIds: existing?.bookmarkedCardIds ?? [],
           updatedAt: existing?.updatedAt ?? new Date().toISOString(),
         };
         const nextMap: Record<string, PersistedBookReadingProgress> = {
@@ -9225,23 +9206,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           [cleanBookId]: nextEntry,
         };
 
-        const allItems =
-          allKnowledgeItemsSnapshot.length > 0
-            ? allKnowledgeItemsSnapshot
-            : state.knowledgeItems;
-        const libraryDerived = deriveLibraryState(
-          allItems,
-          state.todayDate,
-          state.lastStudiedCardId,
-          state.favoriteReplies.length,
-          nextMap,
-          state.bookCoversByBookId,
-          getCatalogCoverLookup()
-        );
-        return {
-          readingProgressByBook: nextMap,
-          ...libraryDerived,
-        };
+        return deriveReadingChange(state, cleanBookId, nextMap, state.lastStudiedCardId);
       });
 
       await writeStoredReadingProgress(() => get().readingProgressByBook);
@@ -9604,6 +9569,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       if (cleanNote.length > 4000 || input.passage.trim().length > 4000) {
         throw new Error('原文和笔记各限 4000 字，请缩短后再保存。');
       }
+      const highlight = noteHighlight(input.highlight);
       const nextNote: ReadingNoteItem = {
         id: `note_${Date.now()}_${++readingNoteSeq}`,
         bookId: cleanBookId,
@@ -9618,24 +9584,42 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         cardId: cleanCardId,
         passage: input.passage.trim(),
         note: cleanNote,
+        ...(highlight ? { highlight } : {}),
         createdAt: new Date().toISOString(),
       };
-      await changeNotes(notes => [nextNote, ...notes]);
+      // 回执迟到或同一划线连续保存时复用已提交的记录。只有精确位置、原文与样式都相同才合并。
+      let saved = nextNote;
+      await changeNotes(notes => {
+        const duplicate = highlight?.cfi && notes.find(n =>
+          n.cardId === cleanCardId && n.bookId === cleanBookId && n.passage === nextNote.passage &&
+          n.note === cleanNote && n.highlight?.cfi === highlight.cfi &&
+          n.highlight?.color === highlight.color && n.highlight.style === highlight.style
+        );
+        if (!duplicate) return [nextNote, ...notes];
+        saved = duplicate;
+        return notes;
+      });
       pushToast('读书笔记已保存', 'success');
-      return nextNote;
+      return saved;
     },
 
-    async editReadingNote(id, note, original) {
+    async editReadingNote(id, note, original, appearance) {
       const content = note.trim();
       if (!content || content.length > 4000) throw new Error('笔记需填写 1 至 4000 字。');
       await changeNotes(notes => {
         const previous = notes.find(row => row.id === id.trim());
         if (!previous) throw new Error('这条笔记已移除，请返回列表。');
+        const before = previous.highlight;
+        const highlight = noteHighlight(appearance && {
+          ...appearance, cfi: appearance.cfi ?? before?.cfi,
+        }) ?? before;
+        if (previous.note === content && highlight?.color === before?.color &&
+            highlight?.style === before?.style && highlight?.cfi === before?.cfi) return notes;
         if (original !== undefined && previous.note !== original) {
           throw new Error('这条笔记已变化，请重新打开后编辑。');
         }
-        if (previous.note === content) return notes;
-        return notes.map(row => row === previous ? { ...previous, note: content } : row);
+        const next = { ...previous, note: content, ...(highlight ? { highlight } : {}) };
+        return notes.map(row => row === previous ? next : row);
       });
     },
 
@@ -9749,6 +9733,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           input
         );
         if (
+          !input.signal?.aborted &&
           preview.bookId &&
           preview.bookCoverUri &&
           isSafeBookCoverUri(preview.bookCoverUri)
@@ -9757,7 +9742,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         }
         return preview;
       } catch (err) {
-        pushToast(extractErrorMessage(err), 'error');
+        if (!input.signal?.aborted) pushToast(extractErrorMessage(err), 'error');
         throw err;
       }
     },
@@ -9765,7 +9750,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     async commitDocumentImport(input, options) {
       try {
         const res = await getServices().knowledge.commitDocumentImport(input);
-        await Promise.all([refreshKnowledge(), refreshTodayAndGrowth()]);
+        await refreshLibraryAndGrowth();
         const resolvedBookId =
           res.createdItems[0]?.bookId ??
           (input.bookId?.trim() || null) ??
@@ -9808,11 +9793,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           // The import sheet already presents a detailed success summary.
           if (options?.showSuccessToast !== false || !resolvedBookId) {
             const skipSuffix =
-              res.skippedCount > 0 ? `（已跳过 ${res.skippedCount} 条重复章节）` : '';
+              res.skippedCount > 0 ? `（已跳过 ${res.skippedCount} 节重复内容）` : '';
             pushToast(`已导入 ${res.createdItems.length} 节${skipSuffix}`, 'success');
           }
         } else if (res.skippedCount > 0) {
-          pushToast(`已跳过 ${res.skippedCount} 条重复章节`, 'info');
+          pushToast(`已跳过 ${res.skippedCount} 节重复内容`, 'info');
         }
         return {
           ...res,
@@ -9826,7 +9811,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     async importKnowledgeNote(input) {
       const res = await getServices().knowledge.importKnowledgeNote(input);
-      await Promise.all([refreshKnowledge(), refreshTodayAndGrowth()]);
+      await refreshLibraryAndGrowth();
       set({ selectedKnowledgeId: res.item.id });
       pushToast(
         res.usedOfflineFallback
@@ -9863,23 +9848,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         };
       }
       const cleanBookIdSet = new Set(cleanBookIds);
-      const includesLooseNotes = cleanBookIdSet.has(LOOSE_NOTES_BOOK_ID);
       const deleteNotes = options?.deleteNotes !== false;
       await noteWrites;
 
       const runtime = getRuntime();
       const existingItems = await runtime.repository.knowledgeRepo.listItems();
-      const matchedItems = existingItems.filter((item) => {
-        const explicitBookId = item.bookId?.trim() || '';
-        const explicitGroupId = item.sourceGroupId?.trim() || '';
-        if (!explicitBookId && !explicitGroupId) {
-          return includesLooseNotes && item.source === 'user';
-        }
-        return (
-          (explicitBookId.length > 0 && cleanBookIdSet.has(explicitBookId)) ||
-          (explicitGroupId.length > 0 && cleanBookIdSet.has(explicitGroupId))
-        );
-      });
+      const matchedItems = existingItems.filter(item =>
+        (item.source === 'user' || item.bookId?.trim() || item.sourceGroupId?.trim()) &&
+        cleanBookIdSet.has(shelfGroupId(item)));
 
       const deletedCardIds = matchedItems.map((item) => item.id);
       const deletedCardIdSet = new Set(deletedCardIds);
@@ -9921,13 +9897,20 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         });
       }
 
-      // 1b. 同步清理本地漫画图片资产库（IndexedDB / 内存 ObjectURL），彻底不留残留缓存
+      // 同一个本地漫画资源可能被多个版本引用，最后一本移除后才清理。
       const comicAssetIdsToDelete = new Set<string>(cleanBookIds);
       for (const item of matchedItems) {
         const comicAssetBookId = parseComicChapterManifest(item.rawSourceText)?.assetBookId;
         if (comicAssetBookId) comicAssetIdsToDelete.add(comicAssetBookId);
       }
-      const assetCleanup = await Promise.allSettled([...comicAssetIdsToDelete].map(deleteComicAssetsForBook));
+      for (const item of existingItems) {
+        if (!comicAssetIdsToDelete.size) break;
+        if (deletedCardIdSet.has(item.id)) continue;
+        comicAssetIdsToDelete.delete(shelfGroupId(item));
+        const sharedId = parseComicChapterManifest(item.rawSourceText)?.assetBookId;
+        if (sharedId) comicAssetIdsToDelete.delete(sharedId);
+      }
+      const assetsCleaned = await deleteComicAssetsForBooks(comicAssetIdsToDelete).then(() => true, () => false);
 
       // 2. 一次性清理本机偏好存储中的阅读进度、封面映射与书源分类映射
       const curState = get();
@@ -10032,52 +10015,48 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       });
 
       const persistTasks: Promise<unknown>[] = [];
-      if (hadDirectory) persistTasks.push(writeStoredWebnovelDirectories(nextDirectories));
-      if (hadProgress) persistTasks.push(writeStoredReadingProgress(() => get().readingProgressByBook));
-      if (hadBookCover) persistTasks.push(writeStoredBookCovers(nextBookCovers));
+      if (hadDirectory) persistTasks.push(writeReadingPreference(WEBNOVEL_DIRECTORIES_STORAGE_KEY,
+        Object.keys(nextDirectories).length ? JSON.stringify(nextDirectories) : null));
+      if (hadProgress) persistTasks.push(writeStoredReadingProgress(() => get().readingProgressByBook, { throwOnError: true }));
+      if (hadBookCover) persistTasks.push(writeReadingPreference(BOOK_COVERS_STORAGE_KEY, JSON.stringify(nextBookCovers)));
       if (hadPersonalCover) {
-        persistTasks.push(
-          Promise.resolve(
-            writeReadingPreference(
-              PERSONAL_COVERS_KEY,
-              JSON.stringify(nextPersonalCovers)
-            )
-          ).catch(() => undefined)
-        );
+        persistTasks.push(writeReadingPreference(PERSONAL_COVERS_KEY, JSON.stringify(nextPersonalCovers)));
       }
-      if (hadBookCategory) persistTasks.push(writeStoredBookCategories(nextBookCategories));
+      if (hadBookCategory) persistTasks.push(writeReadingPreference(BOOK_CATEGORIES_STORAGE_KEY,
+        JSON.stringify(nextBookCategories)));
       if (clearsScopedTarget) {
         persistTasks.push(rememberDialogue(getPreferencesStorage(), null, '', []));
       }
-      await Promise.all(persistTasks);
+      const saved = await Promise.allSettled(persistTasks);
+      const warnings: string[] = [];
+      if (!assetsCleaned) warnings.push('部分漫画页图未能清理');
+      if (!removeComicPageProgress(cleanBookIdSet)) warnings.push('部分漫画页码未能清理');
+      if (saved.some(r => r.status === 'rejected')) warnings.push('部分阅读记录或封面信息未能清理');
 
-      // 3. 按需批量删除关联的划线笔记
+      // 3. 正文已经提交删除。附属存储失败时保留笔记，仍要刷新书架并报告实际结果。
       let deletedNoteCount = 0;
       if (deleteNotes) {
-        await changeNotes((notes) => {
-          const remaining = notes.filter(
-            (n) => !cleanBookIdSet.has(n.bookId) && !deletedCardIdSet.has(n.cardId)
-          );
-          deletedNoteCount = notes.length - remaining.length;
-          return remaining;
-        });
+        try {
+          await changeNotes((notes) => {
+            const remaining = notes.filter(
+              (n) => !cleanBookIdSet.has(n.bookId) && !deletedCardIdSet.has(n.cardId)
+            );
+            deletedNoteCount = notes.length - remaining.length;
+            return deletedNoteCount ? remaining : notes;
+          });
+        } catch {
+          deletedNoteCount = 0;
+          warnings.push('关联笔记未能删除，可在「笔记」中重试');
+        }
       }
 
       // 4. 刷新内存书架、统计与今日队列（书城同步恢复为未下载状态）
-      await Promise.all([refreshKnowledge(), refreshTodayAndGrowth()]);
+      await refreshLibraryAndGrowth();
 
-      const affectedBookKeys = new Set<string>();
-      for (const item of matchedItems) {
-        const key =
-          item.bookId?.trim() ||
-          item.sourceGroupId?.trim() ||
-          LOOSE_NOTES_BOOK_ID;
-        affectedBookKeys.add(key);
-      }
-      const deletedBookCount = affectedBookKeys.size;
+      const deletedBookCount = new Set(matchedItems.map(shelfGroupId)).size;
 
-      if (assetCleanup.some(r => r.status === 'rejected')) {
-        pushToast('已从书架删除，但部分本机漫画页图未能清理。', 'warning');
+      if (warnings.length) {
+        pushToast('正文已从书架删除。' + warnings.join('。') + '。', 'warning');
       } else if (deletedCardIds.length > 0 || deletedNoteCount > 0) {
         pushToast(
           cleanBookIds.length === 1
@@ -10130,7 +10109,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           knowledgeId,
           localOnly
         );
-        await Promise.all([refreshKnowledge(), refreshTodayAndGrowth()]);
+        await refreshLibraryAndGrowth();
 
         // The initial selection can predate the permission sheet. Refresh the
         // idle call gate from the committed card, never from an unrelated grant.
@@ -10212,7 +10191,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           cleanBookId,
           localOnly
         );
-        await Promise.all([refreshKnowledge(), refreshTodayAndGrowth()]);
+        await refreshLibraryAndGrowth();
 
         set((cur) => {
           if (cur.activeVoiceSessionId || cur.voiceStatus === 'connecting') {
@@ -10313,7 +10292,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
 
       const cacheKey = buildChapterScenarioCacheKey(
-        targetBookId || matchedCard?.bookId || matchedCard?.sourceGroupId || 'book',
+        targetBookId || bookOwnerId(matchedCard) || 'book',
         targetChapterId,
         targetCardId
       );
@@ -10429,13 +10408,21 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
     },
 
-    async markKnowledgeUnderstood(knowledgeId) {
+    async rescheduleReadingReview(current, nextReviewAt, selectedOn) {
+      const today = await ensureCurrentLocalDate();
+      if (selectedOn && selectedOn !== today) throw new Error('日期已更新，请重新选择。');
+      await getServices().knowledge.rescheduleReadingReview(current, nextReviewAt, today);
+      await refreshLibraryAndGrowth(today);
+    },
+
+    async markKnowledgeUnderstood(knowledgeId, expected) {
       const res = await getServices().knowledge.markKnowledgeUnderstood(
         knowledgeId,
-        get().todayDate
+        await ensureCurrentLocalDate(),
+        expected
       );
       set({ lastStudiedCardId: knowledgeId });
-      await Promise.all([refreshKnowledge(), refreshTodayAndGrowth()]);
+      await refreshLibraryAndGrowth();
       const nextReview = res.item.nextReviewAt;
       const plan = nextReview ? '下次复习 ' + nextReview : '已更新学习记录';
       pushToast(plan + (res.reward.awarded ? '  ·  +' + res.reward.totalXp + ' XP' : ''), 'success');
@@ -10463,71 +10450,20 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     async openKnowledgeQuiz(knowledgeId, options) {
       set({ selectedKnowledgeId: knowledgeId });
-      const previewMeta = get().getFirstQuizPreviewMeta(knowledgeId, {
-        quizId: options?.quizId,
-        attemptIndex: options?.attemptIndex,
-        mode: options?.mode,
-      });
-      return get().getDynamicQuizQuestion({
-        knowledgeId,
-        quizId: options?.quizId,
-        attemptIndex: options?.attemptIndex,
-        mode: options?.mode ?? previewMeta?.mode,
-        preferOffline: options?.preferOffline,
-        signal: options?.signal,
-      });
+      return get().getDynamicQuizQuestion({ ...options, knowledgeId });
     },
 
     async getDynamicQuizQuestion(params) {
-      const parsedFromQuizId = params.quizId
-        ? parseDynamicQuizId(params.quizId)
-        : null;
-      const attemptIndex =
-        params.attemptIndex !== undefined
-          ? params.attemptIndex
-          : parsedFromQuizId?.attemptIndex;
-
-      const card =
-        get().knowledgeItems.find((k) => k.id === params.knowledgeId) ?? null;
-      const resolvedMeta = card
-        ? getServices().knowledge.getFirstQuizPreviewMeta(card, {
-            quizId: params.quizId,
-            attemptIndex,
-            mode: params.mode ?? parsedFromQuizId?.mode,
-          })
-        : resolveFirstQuizQuestionMeta(
-            { id: params.knowledgeId, reviewCount: 0 },
-            {
-              quizId: params.quizId,
-              attemptIndex,
-              mode:
-                params.mode ??
-                parsedFromQuizId?.mode ??
-                resolvePrimaryQuizTypeForCard(
-                  { id: params.knowledgeId, reviewCount: 0 },
-                  attemptIndex ?? 0
-                ).mode,
-            }
-          );
-
-      return getServices().knowledge.getQuizQuestion({
-        knowledgeId: params.knowledgeId,
-        quizId: params.quizId,
-        attemptIndex,
-        mode: params.mode ?? parsedFromQuizId?.mode ?? resolvedMeta.mode,
-        preferOffline: params.preferOffline,
-        confirmedService: params.confirmedService,
-        signal: params.signal,
-      });
+      return getServices().knowledge.getQuizQuestion(params);
     },
 
     async submitKnowledgeQuiz(input, display) {
       const res = await getServices().knowledge.submitKnowledgeQuiz({
         ...input,
-        todayDate: input.todayDate ?? get().todayDate,
+        todayDate: input.todayDate ?? await ensureCurrentLocalDate(),
       });
       set({ lastQuizResult: res, lastStudiedCardId: input.knowledgeId });
-      await Promise.all([refreshKnowledge(), refreshTodayAndGrowth()]);
+      await refreshLibraryAndGrowth();
       if (display !== 'inline') {
         const alreadyAdvanced = res.alreadyAdvancedToday || res.evaluation.alreadyAdvancedToday;
         if (res.evaluation.inconclusive) {
@@ -10551,7 +10487,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     async completeScenarioAttempt(input) {
       const res = await getServices().knowledge.completeScenarioAttempt(input);
-      await Promise.all([refreshKnowledge(), refreshTodayAndGrowth()]);
+      await refreshLibraryAndGrowth();
       if (res.reward.awarded) {
         const label = res.scenarioReward.isFirstCompletion ? '首通' : '复练';
         pushToast(`情景${label}完成 +${res.reward.totalXp} XP`, 'success');
@@ -10760,8 +10696,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         });
         await Promise.all([
           refreshVoiceHistory(),
-          refreshTodayAndGrowth(),
-          refreshKnowledge(),
+          refreshLibraryAndGrowth(),
         ]);
         if (xpEarned > 0) {
           pushToast(`中断练习已复盘保存 +${xpEarned} XP`, 'success');
@@ -10924,7 +10859,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           : stateBefore.knowledgeItems;
       const cardBookById = new Map<string, string | null>();
       for (const item of allItems) {
-        cardBookById.set(item.id, item.bookId ?? null);
+        cardBookById.set(item.id, shelfGroupId(item));
       }
       const nextCitedIds = isNarrowingFromAll
         ? stateBefore.voiceCitedKnowledgeIds.filter(
@@ -11926,7 +11861,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           if (!targetBookId) {
             return false;
           }
-          const cardBookId = (card?.bookId ?? citation.bookId ?? '').trim();
+          const cardBookId = card ? shelfGroupId(card) : citation.bookId?.trim();
           if (cardBookId !== targetBookId) {
             return false;
           }
@@ -14016,7 +13951,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         stateBefore.voiceChapterId?.trim() ||
         stateBefore.lastScopedBookTarget?.chapterId?.trim() ||
         null;
-      const nextBookIdForSwitch = targetCard?.bookId?.trim() || null;
+      const nextBookIdForSwitch = bookOwnerId(targetCard);
       const nextChapterIdForSwitch = targetCard?.chapterId?.trim() || null;
       const switchedToDifferentBook = Boolean(
         prevBookIdForSwitch &&
@@ -14265,7 +14200,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         });
 
         // 第二步：以目标 localOnly 卡启动设备离线语音会话（device_speech）
-        const targetBookId = targetCard.bookId ?? null;
+        const targetBookId = bookOwnerId(targetCard);
         await startVoiceSessionInternal({
           voiceMode: prevMode === 'free_talk' ? 'doc_quiz' : prevMode,
           loadedKnowledgeIds: [cleanId],
@@ -14356,10 +14291,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           activeVoiceHandle ?? undefined
         );
         // 仅在 switchSessionDocument 成功后才写入 selectedKnowledgeId，保持与底层会话 100% 一致
+        const switchedBookId = bookOwnerId(res.knowledgeItem);
         const switchedBook = Boolean(
           prevBookIdForSwitch &&
-            res.knowledgeItem.bookId &&
-            prevBookIdForSwitch !== res.knowledgeItem.bookId
+            switchedBookId &&
+            prevBookIdForSwitch !== switchedBookId
         );
         const switchedChapterRes =
           (prevChapterIdForSwitch ?? null) !==
@@ -14369,17 +14305,17 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         set((state) => ({
           selectedKnowledgeId: cleanId,
           voiceLoadedKnowledgeIds: res.session.loadedKnowledgeIds,
-          voiceBookId: res.knowledgeItem.bookId ?? null,
+          voiceBookId: switchedBookId,
           voiceBookTitle: res.knowledgeItem.bookTitle?.trim() || null,
           voiceChapterId: res.knowledgeItem.chapterId ?? null,
           voiceChapterTitle: res.knowledgeItem.chapterTitle?.trim() || null,
-          voiceBookScope: res.knowledgeItem.bookId ? state.voiceBookScope : 'all',
+          voiceBookScope: switchedBookId ? state.voiceBookScope : 'all',
           voiceOpeningPrompt: null,
           voiceSubmitting: false,
-          ...(res.knowledgeItem.bookId
+          ...(switchedBookId
             ? {
                 lastScopedBookTarget: {
-                  bookId: res.knowledgeItem.bookId,
+                  bookId: switchedBookId,
                   bookTitle: res.knowledgeItem.bookTitle?.trim() || '',
                   chapterId: res.knowledgeItem.chapterId ?? null,
                   chapterTitle: res.knowledgeItem.chapterTitle?.trim() || null,
@@ -14866,8 +14802,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
           await Promise.all([
             refreshVoiceHistory(),
-            refreshTodayAndGrowth(),
-            refreshKnowledge(),
+            refreshLibraryAndGrowth(),
           ]);
 
           if (!isEpochStillCurrent()) {
@@ -15100,8 +15035,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
         await Promise.all([
           refreshVoiceHistory(),
-          refreshTodayAndGrowth(),
-          refreshKnowledge(),
+          refreshLibraryAndGrowth(),
         ]);
 
         if (!isEpochStillCurrent()) {
@@ -15947,6 +15881,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           cardId: validKnowledgeIds.has(note.cardId.trim()) ? note.cardId.trim() : '',
           passage: note.passage,
           note: note.note.trim(),
+          ...(note.highlight ? { highlight: note.highlight } : {}),
           createdAt: note.createdAt || new Date().toISOString(),
         }));
 
@@ -15989,8 +15924,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         const parsed = BackupWebnovelDirectorySchema.safeParse(sanitizeStoredWebnovelDirectory(raw));
         if (parsed.success) directories[bookId] = parsed.data;
       }
+      const comicPageProgress = exportComicPageProgress(dbItems);
       const readingState: BackupReadingState = {
         readingProgressByBook,
+        ...(comicPageProgress.length ? { comicPageProgress } : {}),
         ...(Object.keys(directories).length ? { webnovelDirectoriesByBookId: directories } : {}),
         readingNotes,
         favoriteReplies,
@@ -16783,6 +16720,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
       // 数据库已经提交。此后只重试界面读取，不再导入，更不能让清除流程提前退出。
       pendingLearningCleanup = undefined;
+      adoptComicProgressStore(prepared.comicProgress);
       set(prepared.patch);
       await rememberDialogue(getPreferencesStorage(), null, '', []);
       try {
@@ -19473,7 +19411,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           set({ readingNotes: mergedFreshNotes });
         }
 
-        await Promise.all([refreshKnowledge(), refreshTodayAndGrowth()]);
+        await refreshLibraryAndGrowth();
 
         // v5.3 P0-A-5：升级后同步刷新对话目标、选段与场景，杜绝继续指向已删除旧卡/旧章！
         const curAfterRefresh = get();
@@ -19712,7 +19650,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           set({ readingNotes: previousMemoryNotes });
         }
         if (dbBookCommitted) {
-          await Promise.all([refreshKnowledge(), refreshTodayAndGrowth()]).catch(
+          await refreshLibraryAndGrowth().catch(
             () => undefined
           );
         }

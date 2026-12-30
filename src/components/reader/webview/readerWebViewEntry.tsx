@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { applyReaderNotesChange, type ReaderNotesChange } from '../readerBridgeUpdates';
 import { createRoot } from 'react-dom/client';
 import {
   attachStorageBridge,
@@ -9,25 +10,17 @@ import {
   setWebViewHostThemeMode,
   type UiThemeMode,
 } from './readerWebViewThemeShim';
-import type { KnowledgeItem, UiPreset } from '../../../domain/types';
-import type {
-  EnhancedBookChapterSummary,
-  EnhancedBookShelfItem,
-} from '../../../domain/libraryEngine';
-import type { WebnovelDirectory } from '../../../domain/webnovelDirectory';
+import type { UiPreset } from '../../../domain/types';
+import { hydrateBookPayload, type BookPayload, type ReaderBookData } from '../readerBookData';
 import type {
   ReaderFontFamilyPreset,
   ReaderLineHeightPreset,
   ReadingNoteItem,
 } from '../../../state/useAppStore';
 import type {
-  WeReadFlatSection,
+  WeReadFoliateReaderProps,
   WeReadSearchLocateState,
 } from '../WeReadFoliateReader';
-import type {
-  HighlightColorKey,
-  HighlightStyleKey,
-} from '../readerVisualPrefs';
 
 // 安装内存 + 桥接同步的 localStorage 垫片（避免 Android WebView file:// 下 domStorage 缺失或抛异常）
 installWebViewLocalStorageShim();
@@ -44,70 +37,6 @@ import { Overlayer } from '../../../../public/vendor/foliate-js/overlayer.js';
 
 import { WeReadFoliateReader } from '../WeReadFoliateReader.web';
 
-interface SlimChapter {
-  chapterId: string;
-  chapterIndex: number;
-  chapterTitle: string;
-  cardIds: string[];
-}
-
-interface BookPayload {
-  book: Omit<EnhancedBookShelfItem, 'chapters'> & { chapters: SlimChapter[] };
-  flatSections: Array<{
-    card: KnowledgeItem;
-    chapterId: string;
-    globalIndex: number;
-    indexInChapter: number;
-  }>;
-  webnovelDirectory: WebnovelDirectory | null;
-}
-
-function hydrateBookPayload(payload: BookPayload): {
-  book: EnhancedBookShelfItem;
-  flatSections: WeReadFlatSection[];
-  webnovelDirectory: WebnovelDirectory | null;
-} {
-  const cardById = new Map<string, KnowledgeItem>();
-  for (const sec of payload.flatSections) {
-    cardById.set(sec.card.id, sec.card);
-  }
-  const chapterById = new Map<string, EnhancedBookChapterSummary>();
-  const chapters: EnhancedBookChapterSummary[] = payload.book.chapters.map((ch) => {
-    const cards = ch.cardIds
-      .map((id) => cardById.get(id))
-      .filter((c): c is KnowledgeItem => Boolean(c));
-    const hydrated = {
-      chapterId: ch.chapterId,
-      chapterIndex: ch.chapterIndex,
-      chapterTitle: ch.chapterTitle,
-      cards,
-    } as EnhancedBookChapterSummary;
-    chapterById.set(ch.chapterId, hydrated);
-    return hydrated;
-  });
-  const book = {
-    ...payload.book,
-    chapters,
-  } as EnhancedBookShelfItem;
-  const flatSections: WeReadFlatSection[] = payload.flatSections
-    .map((sec) => {
-      const chapter = chapterById.get(sec.chapterId);
-      if (!chapter) return null;
-      return {
-        card: sec.card,
-        chapter,
-        globalIndex: sec.globalIndex,
-        indexInChapter: sec.indexInChapter,
-      };
-    })
-    .filter((s): s is WeReadFlatSection => s !== null);
-  return {
-    book,
-    flatSections,
-    webnovelDirectory: payload.webnovelDirectory,
-  };
-}
-
 interface DynamicPropsPayload {
   activeCardId: string;
   activeChapterId: string;
@@ -122,6 +51,7 @@ interface DynamicPropsPayload {
   bookmarkedCardIds: string[];
   completedCardIds: string[];
   bookReadingNotes: ReadingNoteItem[];
+  notesRevision?: number;
   audiobookOpen: boolean;
   audiobookParagraphIndex: number;
   audiobookSpeaking: boolean;
@@ -130,7 +60,9 @@ interface DynamicPropsPayload {
   searchLocate: WeReadSearchLocateState | null;
   initialTocOpen?: boolean;
   initialReadingAnchor?: import('../../../domain/readingAnchor').ReadingAnchor;
+  initialNoteId?: string;
   canRefineChapter: boolean;
+  reviewPlan?: WeReadFoliateReaderProps['reviewPlan'];
   distillingChapter: boolean;
   webnovelContinuation?: {
     loadedChapters: number;
@@ -145,11 +77,7 @@ interface DynamicPropsPayload {
 }
 
 interface BridgeState {
-  bookData: {
-    book: EnhancedBookShelfItem;
-    flatSections: WeReadFlatSection[];
-    webnovelDirectory: WebnovelDirectory | null;
-  } | null;
+  bookData: ReaderBookData | null;
   dyn: DynamicPropsPayload | null;
 }
 
@@ -174,6 +102,7 @@ type HostMessage =
   | {
       type: 'patchDyn';
       patch: Partial<DynamicPropsPayload>;
+      notesChange?: ReaderNotesChange<ReadingNoteItem>;
     }
   | {
       type: 'resolvePromise';
@@ -205,10 +134,19 @@ function postToHost(payload: Record<string, unknown>): void {
 
 attachStorageBridge(postToHost);
 
-function callHostAsync<T>(event: string, args: Record<string, unknown>): Promise<T> {
+// 保存回执丢失时恢复编辑，忽略超时后迟到的回执。重试沿用同一条笔记或同一精确划线。
+function callHostAsync<T>(event: string, args: Record<string, unknown>, failure: T): Promise<T> {
   const requestId = reqSeq++;
   return new Promise<T>((resolve) => {
-    pendingRequests.set(requestId, (val) => resolve(val as T));
+    const timeout = window.setTimeout(() => {
+      if (!pendingRequests.delete(requestId)) return;
+      sendHostEvent('showToast', { msg: '未收到保存结果，请先查看笔记再重试。', type: 'warning' });
+      resolve(failure);
+    }, 15_000);
+    pendingRequests.set(requestId, val => {
+      window.clearTimeout(timeout);
+      resolve(val as T);
+    });
     postToHost({ type: 'event', event, requestId, args });
   });
 }
@@ -220,25 +158,6 @@ function sendHostEvent(event: string, args?: Record<string, unknown>): void {
 let stateSetter: ((next: BridgeState) => void) | null = null;
 let latestState: BridgeState = { bookData: null, dyn: null };
 let hasMountedReader = false;
-
-function hasVisibleOverlay(): boolean {
-  const selectors = [
-    'button[aria-label="关闭排版面板"]',
-    'button[aria-label="关闭写想法"]',
-    'button[aria-label="关闭查找条"]',
-    'button[aria-label="关闭"]',
-  ];
-  for (const sel of selectors) {
-    const el = document.querySelector<HTMLElement>(sel);
-    if (!el) continue;
-    const style = window.getComputedStyle(el);
-    if (style.visibility !== 'hidden' && style.display !== 'none' && el.offsetParent !== null) {
-      return true;
-    }
-  }
-  const sel = window.getSelection();
-  return Boolean(sel && !sel.isCollapsed);
-}
 
 function applyHostMessage(raw: HostMessage): void {
   if (!raw || typeof raw !== 'object') return;
@@ -253,18 +172,10 @@ function applyHostMessage(raw: HostMessage): void {
   }
 
   if (raw.type === 'handleBack') {
-    const overlayOpen = hasVisibleOverlay();
-    // 复用 WeReadFoliateReader 内置 Escape 逻辑，一次性干净关闭排版/目录/气泡/查找/写想法
-    if (overlayOpen) {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      const sel = window.getSelection();
-      if (sel && !sel.isCollapsed) sel.removeAllRanges();
-    }
-    postToHost({
-      type: 'backHandled',
-      requestId: raw.requestId,
-      handled: overlayOpen,
-    });
+    // 由阅读器按当前交互状态决定是否消费返回键，避免依赖按钮文案或 DOM 布局。
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    const handled = !window.dispatchEvent(escape);
+    postToHost({ type: 'backHandled', requestId: raw.requestId, handled });
     return;
   }
 
@@ -293,16 +204,28 @@ function applyHostMessage(raw: HostMessage): void {
 
   if (raw.type === 'patchDyn' && latestState.dyn) {
     if (raw.patch.hostThemeMode) setWebViewHostThemeMode(raw.patch.hostThemeMode, raw.patch.hostPreset);
-    latestState = {
-      bookData: latestState.bookData,
-      dyn: { ...latestState.dyn, ...raw.patch },
-    };
+    const previous = latestState.dyn;
+    const dyn = { ...previous, ...raw.patch };
+    if (raw.notesChange) {
+      const notes = applyReaderNotesChange(previous.bookReadingNotes, previous.notesRevision ?? 0, raw.notesChange);
+      if (notes) dyn.bookReadingNotes = notes;
+      else {
+        // 进程重载或消息缺失时，不在过期列表上应用下标。
+        dyn.notesRevision = previous.notesRevision;
+        postToHost({ type: 'refreshNotes' });
+      }
+    }
+    latestState = { bookData: latestState.bookData, dyn };
     stateSetter?.(latestState);
   }
 }
 
 function ReaderWebViewHost(): React.JSX.Element {
   const [state, setState] = useState<BridgeState>(() => latestState);
+  const bookmarks = state.dyn?.bookmarkedCardIds;
+  const completed = state.dyn?.completedCardIds;
+  const bookmarkedCardIds = useMemo(() => new Set(bookmarks), [bookmarks]);
+  const completedCardIds = useMemo(() => new Set(completed), [completed]);
 
   useEffect(() => {
     hasMountedReader = true;
@@ -336,18 +259,16 @@ function ReaderWebViewHost(): React.JSX.Element {
   const { book, flatSections, webnovelDirectory } = state.bookData;
   const { dyn } = state;
 
-  const activeSection =
-    flatSections.find((s) => s.card.id === dyn.activeCardId) ??
-    flatSections[Math.min(Math.max(0, dyn.activeGlobalIndex), Math.max(0, flatSections.length - 1))];
+  const atIndex = flatSections[Math.min(Math.max(0, dyn.activeGlobalIndex), Math.max(0, flatSections.length - 1))];
+  const activeSection = atIndex?.card.id === dyn.activeCardId
+    ? atIndex : flatSections.find(s => s.card.id === dyn.activeCardId) ?? atIndex;
 
   if (!activeSection) {
     return <div style={{ width: '100%', height: '100%' }} />;
   }
 
-  const activeCard: KnowledgeItem = activeSection.card;
-  const activeChapter: EnhancedBookChapterSummary = activeSection.chapter;
-  const bookmarkedCardIds = new Set(dyn.bookmarkedCardIds);
-  const completedCardIds = new Set(dyn.completedCardIds);
+  const activeCard = activeSection.card;
+  const activeChapter = activeSection.chapter;
 
   return (
     <WeReadFoliateReader
@@ -374,7 +295,10 @@ function ReaderWebViewHost(): React.JSX.Element {
       searchLocate={dyn.searchLocate}
       initialTocOpen={dyn.initialTocOpen}
       initialReadingAnchor={dyn.initialReadingAnchor}
+      initialNoteId={dyn.initialNoteId}
       canRefineChapter={dyn.canRefineChapter}
+      reviewPlan={dyn.reviewPlan}
+      onReviewSection={() => sendHostEvent('reviewSection', { cardId: activeCard.id, date: dyn.reviewPlan?.date })}
       distillingChapter={dyn.distillingChapter}
       onBack={() => sendHostEvent('back')}
       onNavigateSection={(sec, opts) =>
@@ -386,8 +310,8 @@ function ReaderWebViewHost(): React.JSX.Element {
           markPreviousCardId: markPreviousCardId ?? null,
         })
       }
-      onVisibleParagraphChange={(cardId, paragraphIndex, offset) =>
-        sendHostEvent('visibleParagraphChange', { cardId, paragraphIndex, offset })
+      onVisibleParagraphChange={(cardId, paragraphIndex, offset, pagePercent) =>
+        sendHostEvent('visibleParagraphChange', { cardId, paragraphIndex, offset, pagePercent })
       }
       onSpeakingVisibilityChange={(inView) =>
         sendHostEvent('speakingVisibilityChange', { inView })
@@ -415,6 +339,7 @@ function ReaderWebViewHost(): React.JSX.Element {
       }}
       onToggleNightMode={() => sendHostEvent('toggleNightMode')}
       onToggleBookmark={() => sendHostEvent('toggleBookmark')}
+      onRemoveBookmark={cardId => sendHostEvent('removeBookmark', { cardId })}
       onOpenSearch={() => sendHostEvent('openSearch')}
       onStepSearchHit={(delta) => sendHostEvent('stepSearchHit', { delta })}
       onClearSearchLocate={() => sendHostEvent('clearSearchLocate')}
@@ -424,18 +349,11 @@ function ReaderWebViewHost(): React.JSX.Element {
       }
       onAskAi={(passage, paraIdx) => sendHostEvent('askAi', { passage, paraIdx })}
       onPractice={(passage, paraIdx) => sendHostEvent('practice', { passage, paraIdx })}
-      onSaveHighlightNote={(input: {
-        cardId: string;
-        passage: string;
-        note: string;
-        color: HighlightColorKey;
-        style: HighlightStyleKey;
-      }) => callHostAsync<ReadingNoteItem | null>('saveHighlightNote', { input })}
-      onUpdateHighlightNote={(item, nextNote, color, style) =>
-        callHostAsync<void>('updateHighlightNote', { item, nextNote, color, style })
+      onSaveHighlightNote={input => callHostAsync<ReadingNoteItem | null>('saveHighlightNote', { input }, null)}
+      onUpdateHighlightNote={(item, nextNote, highlight) =>
+        callHostAsync<boolean>('updateHighlightNote', { item, nextNote, highlight }, false)
       }
-      onDeleteHighlightNote={(item) => callHostAsync<void>('deleteHighlightNote', { item })}
-      onEditNoteInModal={(item) => sendHostEvent('editNoteInModal', { item })}
+      onEditNoteInModal={(item, confirmDelete) => sendHostEvent('editNoteInModal', { item, confirmDelete })}
       onToggleLocalOnly={() => sendHostEvent('toggleLocalOnly')}
       onRequestDistillChapter={() => sendHostEvent('requestDistillChapter')}
       onOpenQuiz={() => sendHostEvent('openQuiz')}

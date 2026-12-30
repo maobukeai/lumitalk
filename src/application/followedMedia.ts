@@ -11,6 +11,7 @@ import type {
 } from '../infrastructure/video/dramaFavorites';
 import type { MacCmsVideo } from '../infrastructure/video/macCmsClient';
 import type { VideoWatchRecord } from '../infrastructure/video/videoWatchHistory';
+import { localMatcher } from './librarySearch';
 
 export interface FollowedMediaSourceRef {
   readonly id: string;
@@ -115,7 +116,7 @@ export function buildFollowedMediaEntries(params: {
     }
   }
   const filterKind = params.kind && params.kind !== 'all' ? params.kind : null;
-  const q = params.query?.trim().toLowerCase() ?? '';
+  const match = localMatcher(params.query);
 
   const entries: FollowedMediaEntry[] = [];
   for (const record of params.favorites) {
@@ -129,20 +130,8 @@ export function buildFollowedMediaEntries(params: {
     const watchRecord = watchByKey.get(record.key) ?? null;
     const progress = formatFollowedMediaProgress(watchRecord, record);
 
-    if (q) {
-      const hay = [
-        record.title,
-        record.category,
-        record.remarks,
-        record.actors,
-        sourceName,
-        watchRecord?.episodeTitle,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      if (!hay.includes(q)) continue;
-    }
+    if (match && !match(record.title, record.category, record.remarks, record.actors,
+      sourceName, watchRecord?.episodeTitle, record.kind === 'drama' ? '短剧' : '影视')) continue;
 
     const sortTimestamp = Math.max(record.updatedAt, watchRecord?.updatedAt ?? 0);
     entries.push({

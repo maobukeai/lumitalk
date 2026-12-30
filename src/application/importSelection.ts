@@ -6,12 +6,25 @@ export function matchingEdition<T extends Edition>(
   cards: readonly Section[], books: readonly T[], hidden: ReadonlySet<string>
 ): T | undefined {
   if (!cards.length || !cards.every(card => card.isDuplicate)) return;
+  // 同文小节共享一份命中列表。长列表只构造一次索引，单一命中仍直接比较。
+  const byIds = new Map<readonly string[], Set<string>>();
   return books.find(book => {
     if (hidden.has(book.id)) return false;
     let position = 0;
     for (const chapter of book.chapters) {
       for (const section of chapter.cards) {
-        if (!cards[position]?.duplicateOfIds.includes(section.id)) return false;
+        const ids = cards[position]?.duplicateOfIds;
+        if (!ids) return false;
+        if (ids.length < 16) {
+          if (!ids.includes(section.id)) return false;
+        } else {
+          let matches = byIds.get(ids);
+          if (!matches) {
+            matches = new Set(ids);
+            byIds.set(ids, matches);
+          }
+          if (!matches.has(section.id)) return false;
+        }
         position++;
       }
     }

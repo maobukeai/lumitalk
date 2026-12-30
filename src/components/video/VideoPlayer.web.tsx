@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { colors, radius, resolveTouchHitSlop, spacing, typography } from '../../theme/tokens';
 import { classifyVideoDimensions, HD_QUALITY_ERROR, selectBestHlsLevel, selectHdHlsLevels } from '../../infrastructure/video/videoResolution';
 import type { VideoFrameResolution, VideoPlayerProps } from './videoPlayerTypes';
+import { isVideoSpace, videoKeyTarget } from './videoKeyboard';
 import { declaredBitrate, selectedQualityChoice, webQualityChoices, type VideoQualityInfo } from './videoQuality';
 import { VideoLoadingOverlay } from './VideoLoadingOverlay';
 import { HlsVodBuffer } from './hlsVodBuffer';
@@ -23,8 +24,8 @@ import {
   getCachedHlsConstructor,
   isEncryptedHlsLevelDetails,
   MAX_HLS_MEDIA_RECOVERIES,
-  MAX_HLS_NETWORK_RECOVERIES,
   NEXT_EPISODE_PREFETCH_RATIO,
+  planHlsNetworkRecovery,
   preconnectStreamOrigin,
   prefetchNextEpisodeManifest,
   preloadHlsModule,
@@ -87,17 +88,6 @@ function formatClock(sec: number): string {
   const mm = String(mins).padStart(2, '0');
   const ss = String(secs).padStart(2, '0');
   return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
-}
-
-function hasOwnKeyboardControls({ target, key }: KeyboardEvent): boolean {
-  if (!target || typeof HTMLElement === 'undefined') return false;
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  if (target instanceof HTMLVideoElement) return target.controls;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (target.isContentEditable) return true;
-  const controlKey = key === ' ' || key === 'Enter' || key.startsWith('Arrow');
-  return controlKey && Boolean(target.closest('button, a[href], [role="button"], [role="tab"], [role="slider"]'));
 }
 
 export function VideoPlayer(props: VideoPlayerProps) {
@@ -240,6 +230,9 @@ function WebPlaybackSession({
   const outroCountdownActiveRef = useRef(false);
   const hasTriedSlowProxyRef = useRef(false);
   const slowSwitchFromDirectRef = useRef(false);
+  const hasTriedProxyFallbackRef = useRef(false);
+  const hasTriedDirectFallbackRef = useRef(false);
+  const lastSilentRebuildAtRef = useRef(0);
   const lastProgressSentAtRef = useRef(0);
   const lastSnapshotSentAtRef = useRef(0);
   const lastKnownTimeRef = useRef(0);
@@ -388,9 +381,15 @@ function WebPlaybackSession({
   const ready = status === 'ready';
   useEffect(() => {
     const video = videoRef.current;
-    setEnhancementStatus('');
-    if (!enhance || !integratedControls || !video || !ready || !hasFirstFrame || !canEnhanceVideo() ||
-        pipActive || isLive || preserveRange || buffering || localRate > 1.25) return;
+    if (!enhance || !integratedControls || !video || !ready || !hasFirstFrame || !canEnhanceVideo()) {
+      setEnhancementStatus('');
+      return;
+    }
+    const original = pipActive ? '画中画使用原画' : isLive ? '直播使用原画' :
+      preserveRange ? '保留原始色彩或高帧率' : localRate > 1.25 ? '当前倍速使用原画' :
+        buffering ? '缓冲结束后按需增强' : '';
+    setEnhancementStatus(original);
+    if (original) return;
     let cancelled = false;
     let dispose: (() => void) | undefined;
     const timer = setTimeout(() => {
@@ -398,7 +397,9 @@ function WebPlaybackSession({
         if (!cancelled && videoRef.current === video) {
           dispose = enhancePlayback(video, localAspectMode, anime, setEnhancementStatus, detailRenderer);
         }
-      }).catch(() => { /* retain hardware playback */ });
+      }).catch(() => {
+        if (!cancelled) setEnhancementStatus('原画 · 增强模块加载失败');
+      });
     }, DRAMA_PREVIEW_MS);
     return () => {
       cancelled = true;
@@ -441,7 +442,9 @@ function WebPlaybackSession({
     let openingSegmentReady = false;
     let refreshController: AbortController | undefined;
     let networkRecoveries = 0;
+    let manifestRecoveries = 0;
     let mediaRecoveries = 0;
+    let networkRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
     let failed = false;
     let qualityRejected = false;
     let qualityVerified = false;
@@ -452,6 +455,25 @@ function WebPlaybackSession({
     let firstFragLoadedBytes = 0;
     let switchingSlowRoute = false;
     let autoplayAttempted = false;
+
+    const clearNetworkRecoveryTimer = () => {
+      if (networkRecoveryTimer !== null) {
+        clearTimeout(networkRecoveryTimer);
+        networkRecoveryTimer = null;
+      }
+    };
+
+    const snapshotPositionForRecovery = () => {
+      if (isLiveRef.current) return;
+      const cur = Number.isFinite(video.currentTime) && video.currentTime > 0
+        ? video.currentTime
+        : lastKnownTimeRef.current;
+      if (cur > 1) {
+        lastKnownTimeRef.current = cur;
+        initialPositionRef.current = cur;
+        hasSeekedInitialRef.current = false;
+      }
+    };
 
     const clearSlowDirectStallTimer = () => {
       if (slowDirectStallTimer !== null) {
@@ -510,6 +532,7 @@ function WebPlaybackSession({
 
     const failPlayback = (message: string) => {
       failed = true;
+      clearNetworkRecoveryTimer();
       vodBuffer?.clear();
       if (qualityTimeout !== null) clearTimeout(qualityTimeout);
       clearBufferingIndicator();
@@ -644,6 +667,10 @@ function WebPlaybackSession({
     const handlePlaying = () => {
       if (cancelled || failed) return;
       firstFrameSeen = true;
+      networkRecoveries = 0;
+      manifestRecoveries = 0;
+      mediaRecoveries = 0;
+      clearNetworkRecoveryTimer();
       slowSwitchFromDirectRef.current = false;
       clearSlowDirectStallTimer();
       setHasFirstFrame(true);
@@ -932,6 +959,10 @@ function WebPlaybackSession({
         hls.on(Hls.Events.FRAG_LOADED, (_, { frag }) => {
           vodBuffer?.onLoaded(frag);
           clearSlowDirectStallTimer();
+          // 只要有任意分片成功落地，说明当前网络通路已恢复，清零连续失败计数，避免长剧集累计 3 次后误弹窗。
+          networkRecoveries = 0;
+          manifestRecoveries = 0;
+          clearNetworkRecoveryTimer();
         });
 
         // 检测到 AES-128/256 等整片加密清单时，在首个分片与 Transmuxer 初始化前关闭 progressive：
@@ -1044,50 +1075,94 @@ function WebPlaybackSession({
           if (!data.fatal) return;
 
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            // 立即中止后台多路预取并冷静退避 30s，避免并发争抢把免费 CDN 限流节点继续打挂。
+            vodBuffer?.backoff(30_000);
             const httpStatus = data.response?.code;
-            if (supportsNativeHls && !canProxy && !firstFrameSeen && !httpStatus) {
-              // 无跨域响应头的源仍可能允许浏览器用原生媒体元素播放。
+            const action = planHlsNetworkRecovery({
+              httpStatus,
+              supportsNativeHls,
+              canProxy,
+              useProxy,
+              firstFrameSeen,
+              hasLevels: hls.levels.length > 0,
+              slowSwitchFromDirect: slowSwitchFromDirectRef.current,
+              networkRecoveries,
+              manifestRecoveries,
+              hasTriedProxyFallback: hasTriedProxyFallbackRef.current,
+              hasTriedDirectFallback: hasTriedDirectFallbackRef.current,
+              hasAutoRebuilt: Date.now() - lastSilentRebuildAtRef.current < 45_000,
+            });
+
+            if (action.kind === 'prefer_native') {
+              clearNetworkRecoveryTimer();
               setPreferNative(true);
               return;
             }
-            // 直连遇到跨域 / ORB / 防盗链 403 时立即切至本地开发代理并立刻记住该域名，
-            // 避免空等多次 startLoad 重试浪费 5~8 秒，并让预热与下一集一步直达代理。
-            if (
-              !useProxy &&
-              canProxy &&
-              (!httpStatus || httpStatus === 0 || httpStatus === 403 || httpStatus === 451)
-            ) {
-              rememberProxyPreferredHost(mediaUrl);
+            if (action.kind === 'switch_to_proxy') {
+              clearNetworkRecoveryTimer();
+              snapshotPositionForRecovery();
+              hasTriedProxyFallbackRef.current = true;
+              if (action.rememberHost) rememberProxyPreferredHost(mediaUrl);
               hls.destroy();
               hlsInstance = null;
               setUseProxy(true);
               return;
             }
-            if (useProxy && slowSwitchFromDirectRef.current) {
-              // 若因直连偏慢切到代理后，代理反而失败（如直连专用 CDN），自动无感回切直连并撤销记忆
+            if (action.kind === 'switch_to_direct') {
+              clearNetworkRecoveryTimer();
+              snapshotPositionForRecovery();
               slowSwitchFromDirectRef.current = false;
-              forgetProxyPreferredHost(mediaUrl);
+              hasTriedDirectFallbackRef.current = true;
+              if (action.forgetHost) forgetProxyPreferredHost(mediaUrl);
               hls.destroy();
               hlsInstance = null;
               setUseProxy(false);
               return;
             }
-            if (httpStatus === 401 || httpStatus === 403 || httpStatus === 429 || httpStatus === 451) {
-              if (useProxy) forgetProxyPreferredHost(mediaUrl);
-              hls.destroy();
-              hlsInstance = null;
-              failPlayback(`视频源限制了播放请求（HTTP ${httpStatus}）。`);
+            if (action.kind === 'retry_load') {
+              if (action.reloadManifest) manifestRecoveries += 1;
+              else networkRecoveries += 1;
+              clearNetworkRecoveryTimer();
+              if (firstFrameSeen && !cancelled) setBuffering(true);
+              networkRecoveryTimer = setTimeout(() => {
+                networkRecoveryTimer = null;
+                if (cancelled || failed || hlsInstance !== hls) return;
+                if (action.reloadManifest) {
+                  hls.loadSource(activeUrl);
+                } else {
+                  const resumePos = !isLiveRef.current && Number.isFinite(video.currentTime) && video.currentTime > 0
+                    ? video.currentTime
+                    : -1;
+                  hls.startLoad(resumePos);
+                }
+              }, action.delayMs);
               return;
             }
-            if (hls.levels.length && networkRecoveries < MAX_HLS_NETWORK_RECOVERIES) {
-              networkRecoveries += 1;
-              hls.startLoad();
+            if (action.kind === 'silent_rebuild') {
+              clearNetworkRecoveryTimer();
+              snapshotPositionForRecovery();
+              lastSilentRebuildAtRef.current = Date.now();
+              if (firstFrameSeen && !cancelled) setBuffering(true);
+              networkRecoveryTimer = setTimeout(() => {
+                networkRecoveryTimer = null;
+                if (cancelled || failed) return;
+                if (hlsInstance === hls) {
+                  try {
+                    hls.destroy();
+                  } catch {
+                    // ignore destroy error
+                  }
+                  hlsInstance = null;
+                }
+                setAttempt((count) => count + 1);
+              }, action.delayMs);
               return;
             }
-            if (useProxy) forgetProxyPreferredHost(mediaUrl);
+
+            if (action.forgetProxyHost) forgetProxyPreferredHost(mediaUrl);
             hls.destroy();
             hlsInstance = null;
-            failPlayback('视频流加载失败，可能存在网络波动或跨域限制。');
+            failPlayback(action.message);
             return;
           }
 
@@ -1128,6 +1203,7 @@ function WebPlaybackSession({
     return () => {
       cancelled = true;
       applyQualityRef.current = null;
+      clearNetworkRecoveryTimer();
       vodBuffer?.clear();
       refreshController?.abort();
       clearSlowDirectStallTimer();
@@ -1298,16 +1374,16 @@ function WebPlaybackSession({
   useEffect(() => () => onDisplayControlsChange?.(null), [onDisplayControlsChange]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    // Integrated players own the shortcuts, including the decision to defer a key to a menu.
+    if (typeof window === 'undefined' || integratedControls) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (hasOwnKeyboardControls(event)) return;
+      if (videoKeyTarget(event) !== 'player') return;
 
       const video = videoRef.current;
       if (!video) return;
 
       const key = event.key;
-      if (key === ' ' || event.code === 'Space') {
+      if (isVideoSpace(event)) {
         if (event.repeat || (video.controls && (video.ownerDocument.activeElement === video || event.composedPath().includes(video)))) return;
         event.preventDefault();
         togglePlayback();
@@ -1332,7 +1408,7 @@ function WebPlaybackSession({
         return;
       }
 
-      if (!integratedControls && (key === 'f' || key === 'F')) {
+      if (key === 'f' || key === 'F') {
         event.preventDefault();
         if (typeof document === 'undefined') return;
         if (document.fullscreenElement) {
@@ -1356,6 +1432,9 @@ function WebPlaybackSession({
   const handleRetry = useCallback(() => {
     hasTriedSlowProxyRef.current = false;
     slowSwitchFromDirectRef.current = false;
+    hasTriedProxyFallbackRef.current = false;
+    hasTriedDirectFallbackRef.current = false;
+    lastSilentRebuildAtRef.current = 0;
     setUseProxy(false);
     setPreferNative(false);
     setAttempt((count) => count + 1);

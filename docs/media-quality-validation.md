@@ -16,7 +16,7 @@
 ### 保护首屏与连续播放
 
 - 首帧始终由已有播放器提供。Web 在首帧后延迟载入渲染器，按已提交的视频帧绘制。视频像素已有足够覆盖、超高清、已知高帧率或 HDR、快放、画中画、直播、后台及不允许读像素的跨域源保留原画。
-- Web 普通视频放大上限为 2.5 倍和约 369 万输出像素。动漫模型只在两个方向均需放大超过 20%、输入不超过 160 万像素且 GPU 支持时尝试。绘制慢、提交跟不上或丢帧超预算会撤掉渲染层，30 秒内限制再次启动。
+- Web 普通视频放大上限为 2.5 倍和约 369 万输出像素。动漫模型只在两个方向均需放大超过 20%、输入不超过 160 万像素且 GPU 支持时尝试。绘制慢、提交跟不上或丢帧超预算时回到原画，首次约 2 秒后自动尝试轻量增强。持续过载时逐步延长间隔，最长 30 秒。
 - 漫画不为增强再请求一次原图。Web 超过约 419 万输出像素或 1200 万源像素的页保留原图。Android 省电、发热或帧间隔异常时跳过或移除视频滤镜。低配设备可关掉增强。
 
 ## 画质对照
@@ -95,6 +95,20 @@ PNG 和 JPEG 质量 0.75 在 1.5、2 和 3 倍的六组整图测试均有提升�
 
 项目类型检查通过。196 个测试文件中 1967 项通过，未启用需要访问线上 MacCMS 的集成测试 1 项。Web 生产导出及版本、许可检查通过，Android、iOS 均已导出 Hermes 应用代码。Windows 桌面路径以 Chrome 和模拟桌面桥验证，未跑实际 WebView2 安装包。iOS 未构建或运行原生安装包，Android 未测实体手机。现有安装包需重新构建后才能使用新增原生模块。
 
+## 5.23.0 桌面播放修复验证
+
+旧版有两种可独立复现的现象。电影画质面板中，增强开关获得焦点后按空格会触发正片暂停，开关仍为关闭。另一次测试向播放器注入一次模拟丢帧计数，进度前进了 36.01 秒，实际暂停事件为零，增强层却始终未恢复。原实现把渲染器彻底销毁，未在冷却结束时重新调度，且多集共用冷却时间。
+
+改动后，面板内的空格交给控件。过载只撤下增强画面，保留本次播放的监听和定时重试。若动漫模式过载，恢复时先用轻量增强。用户关闭增强、停播或切集后不会复活旧画面。恢复逻辑不会调用正片的播放或暂停接口。
+
+Edge 生产包和本机合成 HLS 回归中，影视与短剧都通过了以下检查。
+
+- 开关聚焦时用空格切换增强、鼠标切换动漫超分，正片收到的意外暂停事件均为零。Esc 关闭菜单后空格仍可控制视频。
+- 注入 5 帧的丢帧计数增量后，影视约 2.06 秒、短剧约 2.02 秒恢复增强。模拟的是计数器突变，未将其计作设备真实丢帧。
+- 停止向增强层投递新视频帧，原视频进度继续前进约 1.25 秒，两组旧画面均已隐藏。手动暂停保持有效，用户继续播放后增强恢复。
+
+结果见[复测记录](./media-quality-results/desktop-pause.json)。Windows 修复版已编译，自动化测试运行在 Edge 中。未替换现有安装、未测试用户的实际播放线路。
+
 ## 复测方法
 
 需要本机 Chrome、可用的 playwright-core 和带 libx264 的 FFmpeg。可通过 NODE_PATH 指向独立安装的 playwright-core。before 和 after 为同一工作区改造前后各自的 Expo Web 生产导出目录。画面测试只依赖 after。
@@ -107,6 +121,9 @@ node scripts/benchmark-android-detail.mjs android-qa
 node scripts/benchmark-quality-switch.mjs after all
 node scripts/benchmark-quality-switch.mjs after video-desktop --sample-seconds 5
 node scripts/benchmark-quality-switch.mjs after drama-desktop --sample-seconds 5
+$env:BROWSER_CHANNEL = 'msedge'
+node scripts/benchmark-quality-switch.mjs after video-desktop --recovery --sample-seconds 3
+node scripts/benchmark-quality-switch.mjs after drama-desktop --recovery --sample-seconds 3
 node scripts/benchmark-playback.mjs after 3 video before
 node scripts/benchmark-playback.mjs after 7 drama before
 node scripts/benchmark-playback.mjs after 3 comic-test before

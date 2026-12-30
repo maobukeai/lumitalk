@@ -505,6 +505,66 @@ const REPO_FACTORIES: readonly RepoFactory[] = [
 // 1. 双端统一契约测试套件
 // ---------------------------------------------------------------------------
 
+it('IndexedDB 后续批次遇到不可复制的数据时回滚先前请求，下一次写入仍可完成', async () => {
+  const repo = new IndexedDbRepository({dbName:'batch-rollback', indexedDB:new IDBFactory()});
+  try {
+    await repo.initialize();
+    const original = makeKnowledgeItem({id:'existing'});
+    await repo.knowledgeRepo.upsertItem(original);
+    const rows = Array.from({length:275}, (_, i) => makeKnowledgeItem({id:'before-error-' + i}));
+    const invalid = {...makeKnowledgeItem(), unsupported: () => undefined};
+    await expect(repo.knowledgeRepo.upsertItems([
+      {...original, title:'不应保留'}, ...rows, invalid,
+    ])).rejects.toMatchObject({name:'DataCloneError'});
+    expect(await repo.knowledgeRepo.listItems()).toMatchObject([original]);
+    await repo.knowledgeRepo.upsertItems(rows);
+    expect(await repo.knowledgeRepo.listItems()).toHaveLength(rows.length + 1);
+  } finally {
+    await repo.close();
+  }
+});
+
+it('SQLite 大书批量操作限制往返次数和每条语句的绑定数量', async () => {
+  const driver = createNodeSqliteDriver(new DatabaseSync(':memory:'));
+  const repo = new SqliteRepository(driver);
+  const run = driver.run.bind(driver);
+  let writes = 0, deletes = 0, maxParams = 0;
+  driver.run = (sql, params) => {
+    if (sql.includes('INSERT INTO knowledge_items')) writes++;
+    if (sql.includes('DELETE FROM knowledge_items')) deletes++;
+    maxParams = Math.max(maxParams, params?.length ?? 0);
+    return run(sql, params);
+  };
+  try {
+    await repo.initialize();
+    const count = process.env.QY_KNOWLEDGE_BATCH ? 3000 : 600;
+    const items = Array.from({length:count}, (_, i) => makeKnowledgeItem({
+      id: 'key-' + i, rawSourceText: ('信件 ' + i + '，船已经离岸。').repeat(20),
+    }));
+    const ids = items.map(item => item.id);
+    const runs = process.env.QY_KNOWLEDGE_BATCH ? 5 : 1;
+    for (let round = 0; round < runs; round++) {
+      writes = deletes = maxParams = 0;
+      const begin = performance.now();
+      await repo.knowledgeRepo.upsertItems(items);
+      const saved = performance.now();
+      await repo.knowledgeRepo.deleteItems!(ids);
+      const end = performance.now();
+      if (process.env.QY_KNOWLEDGE_BATCH) console.log('QY_KNOWLEDGE_BATCH', JSON.stringify({
+        count, writes, deletes, maxParams,
+        saveMs:Number((saved-begin).toFixed(2)), deleteMs:Number((end-saved).toFixed(2)),
+      }));
+    }
+    expect(writes).toBeGreaterThan(0);
+    expect(deletes).toBeGreaterThan(0);
+    expect(writes).toBeLessThanOrEqual(Math.ceil(count / 20));
+    expect(deletes).toBeLessThanOrEqual(Math.ceil(count / 128));
+    expect(maxParams).toBeLessThanOrEqual(999);
+  } finally {
+    await repo.close();
+  }
+}, 30000);
+
 describe.each(REPO_FACTORIES)('AppRepository 双端契约测试: $label', (factory) => {
   const openRepos: AppRepository[] = [];
 
@@ -519,6 +579,51 @@ describe.each(REPO_FACTORIES)('AppRepository 双端契约测试: $label', (facto
       const repo = openRepos.pop()!;
       await repo.close?.();
     }
+  });
+
+  it('整书分批写入、覆盖、同事务读取和跨批次删除保持原顺序与全部字段', async () => {
+    const repo = await createTrackedRepo();
+    const rows = Array.from({length: 535}, (_, i) => makeKnowledgeItem({
+      id: "batch-'" + i,
+      title: '小节 ? ' + i,
+      chapterIndex: i + 1, sectionIndex: i + 1,
+      bookId: '书', chapterId: 'chapter-' + i,
+      bookTitle: '风向笔记', bookAuthor: '纸船', bookCoverColor: '#458678',
+      chapterTitle: '第' + (i + 1) + '章', lifeCase: '信箱',
+      rawSourceText: '这是一封信。\n' + i + '📮', sectionTitle: '信件', contentHash: 'h-' + i,
+      sourceGroupId: 'g', localOnly: i % 2 === 0,
+      aiRefinedAt: NOW, lastReviewedDate: '2026-12-12',
+    }));
+    const lastVersion = {...rows[0]!, title:'最后一版', localOnly:false, bookmarked:false};
+    await repo.runInTransaction(async tx => {
+      await tx.knowledgeRepo.upsertItems([]);
+      await tx.knowledgeRepo.upsertItems([rows[0]!, ...rows, lastVersion]);
+      expect(await tx.knowledgeRepo.getItem(rows[0]!.id)).toMatchObject(lastVersion);
+      for (const i of [1, 29, 30, 127, 128, 255, 256, 534]) {
+        expect(await tx.knowledgeRepo.getItem(rows[i]!.id)).toMatchObject(rows[i]!);
+      }
+    });
+    expect(await repo.knowledgeRepo.listItems()).toHaveLength(rows.length);
+    await repo.knowledgeRepo.deleteItems!([]);
+    await repo.knowledgeRepo.deleteItems!([...rows.slice(1).map(row => row.id), 'missing', rows[4]!.id]);
+    expect(await repo.knowledgeRepo.listItems()).toMatchObject([lastVersion]);
+  });
+
+  it('末批校验失败不保留前面的新章节，写入和删除后发生异常整笔回滚', async () => {
+    const repo = await createTrackedRepo();
+    const before = makeKnowledgeItem({id:'keep'});
+    await repo.knowledgeRepo.upsertItem(before);
+    const rows = Array.from({length: 321}, (_, i) => makeKnowledgeItem({id:'bk-' + i}));
+    await expect(repo.knowledgeRepo.upsertItems([
+      {...before, title:'临时覆盖'}, ...rows, makeKnowledgeItem({reviewCount:-1}),
+    ])).rejects.toThrow();
+    expect(await repo.knowledgeRepo.listItems()).toMatchObject([before]);
+    await expect(repo.runInTransaction(async tx => {
+      await tx.knowledgeRepo.upsertItems(rows);
+      await tx.knowledgeRepo.deleteItems!([before.id, ...rows.slice(0, 280).map(row => row.id)]);
+      throw new Error('主动回滚');
+    })).rejects.toThrow('主动回滚');
+    expect(await repo.knowledgeRepo.listItems()).toMatchObject([before]);
   });
 
   it('重启只归档上个进程中的通话，保留上次落盘的语音、时间和复盘', async () => {

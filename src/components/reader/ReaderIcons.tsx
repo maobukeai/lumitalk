@@ -179,6 +179,15 @@ export function IconSpark({ size = 14, strokeWidth = 1.7, style }: IconProps) {
   );
 }
 
+export function IconCalendar({ size = 15, strokeWidth = 1.75, style }: IconProps) {
+  return (
+    <svg {...baseProps(size, strokeWidth, style)}>
+      <rect x="3" y="5" width="18" height="16" rx="3" />
+      <path d="M7.5 3v4M16.5 3v4M3 10h18m-13 5 2.3 2.3 4.2-4.2" />
+    </svg>
+  );
+}
+
 export function IconQuiz({ size = 15, strokeWidth = 1.7, style }: IconProps) {
   return (
     <svg {...baseProps(size, strokeWidth, style)}>

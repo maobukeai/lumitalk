@@ -10,10 +10,21 @@
  *   3. 动态按需解析（MangaDex `/at-home/server/{chapterId}`，遵守官方 15 分钟节点时效规范）
  */
 
-import type { ComicReadingHint, KnowledgeItem } from '../../domain/types';
-import type { EnhancedBookShelfItem } from '../../domain/libraryEngine';
+import {
+  type BackupComicPageProgress, type ComicReadingHint, type KnowledgeItem,
+} from '../../domain/types';
+import { shelfGroupId, type EnhancedBookShelfItem } from '../../domain/libraryEngine';
+import { COMIC_MANIFEST_PREFIX, isComicManifestText } from '../../domain/readingText';
+import { clampComicPageIndex, readComicProgressStore, type ComicPageProgressRecord } from '../../infrastructure/storage/comicPageProgress';
 
-export const COMIC_MANIFEST_PREFIX = '<!--LUMITALK_COMIC_V1-->';
+export { MAX_COMIC_PAGE_PROGRESS_BOOKS } from '../../domain/types';
+export {
+  adoptComicProgressStore, clampComicPageIndex, clearComicPageProgress, COMIC_PAGE_PROGRESS_STORAGE_KEY,
+  comicProgressStoreForRestore, loadComicPageProgress, removeComicPageProgress, saveComicPageProgress,
+  subscribeComicPageProgress, type ComicPageProgressRecord,
+} from '../../infrastructure/storage/comicPageProgress';
+
+export { COMIC_MANIFEST_PREFIX, isComicManifestText };
 
 export type ComicReadingMode = 'webtoon' | 'single' | 'spread';
 export type ComicReadingDirection = 'rtl' | 'ltr';
@@ -135,14 +146,6 @@ export function serializeComicChapterManifest(
     pages: cleanPages,
   };
   return `${COMIC_MANIFEST_PREFIX}\n${JSON.stringify(payload)}`;
-}
-
-/**
- * 判断一段文本是否为晴语漫画章节清单。
- */
-export function isComicManifestText(rawText: string | null | undefined): boolean {
-  if (!rawText) return false;
-  return rawText.trimStart().startsWith(COMIC_MANIFEST_PREFIX);
 }
 
 /**
@@ -345,256 +348,63 @@ export function findSpreadIndexForPage(
   return found >= 0 ? found : spreads.length - 1;
 }
 
-export const COMIC_PAGE_PROGRESS_STORAGE_KEY = 'lumitalk.comic.pageProgress.v1';
-export const MAX_COMIC_PAGE_PROGRESS_BOOKS = 80;
-const MAX_COMIC_PAGE_PROGRESS_CHAPTERS_PER_BOOK = 300;
-
 export const MANGADEX_CHAPTER_CACHE_TTL_MS = 12 * 60 * 1000;
 export const MANGADEX_CHAPTER_CACHE_MAX_ENTRIES = 24;
 
-export interface ComicPageProgressRecord {
-  pageIndex: number;
-  totalPages: number;
-  updatedAt: number;
-}
-
-interface StoredComicChapterProgress extends ComicPageProgressRecord {
-  seq: number;
-}
-
-interface StoredComicBookProgress {
-  updatedAt: number;
-  seq: number;
-  chapters: Record<string, StoredComicChapterProgress>;
-}
-
-type ComicProgressStoreMap = Record<string, StoredComicBookProgress>;
-
-const memoryProgressFallback = new Map<string, StoredComicBookProgress>();
-let memoryProgressSeq = 0;
-
-/**
- * 将页码钳制到合法 0-based 范围内。
- */
-export function clampComicPageIndex(pageIndex: number, totalPages: number): number {
-  if (!Number.isFinite(pageIndex)) return 0;
-  const idx = Math.floor(pageIndex);
-  if (!Number.isFinite(totalPages) || totalPages <= 0) {
-    return Math.max(0, idx);
-  }
-  return Math.max(0, Math.min(Math.floor(totalPages) - 1, idx));
-}
-
-import { getNativePrefsStorage } from '../../infrastructure/storage/nativePrefsStorage';
-
-function getSafeLocalStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      return window.localStorage;
-    }
-  } catch {
-    // 忽略受限环境访问 localStorage 抛出的安全异常
-  }
-  try {
-    if (typeof globalThis !== 'undefined' && globalThis.localStorage) {
-      return globalThis.localStorage;
-    }
-  } catch {
-    // 忽略受限环境访问 localStorage 抛出的安全异常
-  }
-  return getNativePrefsStorage();
-}
-
-function isValidStoredChapterProgress(value: unknown): value is StoredComicChapterProgress {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as Partial<StoredComicChapterProgress>;
-  return (
-    typeof candidate.pageIndex === 'number' &&
-    Number.isFinite(candidate.pageIndex) &&
-    typeof candidate.totalPages === 'number' &&
-    Number.isFinite(candidate.totalPages) &&
-    typeof candidate.updatedAt === 'number' &&
-    Number.isFinite(candidate.updatedAt)
-  );
-}
-
-function cloneStoreFromMemory(): ComicProgressStoreMap {
-  const out: ComicProgressStoreMap = {};
-  for (const [bookId, entry] of memoryProgressFallback.entries()) {
-    out[bookId] = {
-      updatedAt: entry.updatedAt,
-      seq: entry.seq,
-      chapters: { ...entry.chapters },
-    };
-  }
-  return out;
-}
-
-function readComicProgressStore(): ComicProgressStoreMap {
-  const storage = getSafeLocalStorage();
-  if (!storage) {
-    return cloneStoreFromMemory();
-  }
-  try {
-    const raw = storage.getItem(COMIC_PAGE_PROGRESS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {};
-    }
-    const clean: ComicProgressStoreMap = {};
-    for (const [bookId, rawBook] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!bookId || !rawBook || typeof rawBook !== 'object' || Array.isArray(rawBook)) {
-        continue;
-      }
-      const bookObj = rawBook as Partial<StoredComicBookProgress>;
-      if (!bookObj.chapters || typeof bookObj.chapters !== 'object' || Array.isArray(bookObj.chapters)) {
-        continue;
-      }
-      const chapters: Record<string, StoredComicChapterProgress> = {};
-      for (const [chId, rawCh] of Object.entries(bookObj.chapters)) {
-        if (!chId || !isValidStoredChapterProgress(rawCh)) continue;
-        chapters[chId] = {
-          pageIndex: rawCh.pageIndex,
-          totalPages: Math.max(0, Math.floor(rawCh.totalPages)),
-          updatedAt: rawCh.updatedAt,
-          seq: typeof rawCh.seq === 'number' && Number.isFinite(rawCh.seq) ? rawCh.seq : 0,
-        };
-      }
-      clean[bookId] = {
-        updatedAt:
-          typeof bookObj.updatedAt === 'number' && Number.isFinite(bookObj.updatedAt)
-            ? bookObj.updatedAt
-            : 0,
-        seq: typeof bookObj.seq === 'number' && Number.isFinite(bookObj.seq) ? bookObj.seq : 0,
-        chapters,
-      };
-    }
-    return clean;
-  } catch {
-    return cloneStoreFromMemory();
-  }
-}
-
-function pruneComicProgressStore(store: ComicProgressStoreMap): ComicProgressStoreMap {
-  const sortedBooks = Object.entries(store).sort(
-    ([, a], [, b]) => b.updatedAt - a.updatedAt || b.seq - a.seq
-  );
-  const kept = sortedBooks.slice(0, MAX_COMIC_PAGE_PROGRESS_BOOKS);
-  const pruned: ComicProgressStoreMap = {};
-  for (const [bookId, entry] of kept) {
-    const chapterEntries = Object.entries(entry.chapters);
-    if (chapterEntries.length <= MAX_COMIC_PAGE_PROGRESS_CHAPTERS_PER_BOOK) {
-      pruned[bookId] = entry;
-      continue;
-    }
-    const keptChapters = chapterEntries
-      .sort(([, a], [, b]) => b.updatedAt - a.updatedAt || b.seq - a.seq)
-      .slice(0, MAX_COMIC_PAGE_PROGRESS_CHAPTERS_PER_BOOK);
-    pruned[bookId] = {
-      ...entry,
-      chapters: Object.fromEntries(keptChapters),
-    };
-  }
-  return pruned;
-}
-
-function writeComicProgressStore(store: ComicProgressStoreMap): void {
-  const pruned = pruneComicProgressStore(store);
-  const storage = getSafeLocalStorage();
-  if (storage) {
-    try {
-      storage.setItem(COMIC_PAGE_PROGRESS_STORAGE_KEY, JSON.stringify(pruned));
-      return;
-    } catch {
-      // 存储配额满或隐私模式禁止写入时平滑回落到内存 Map
-    }
-  }
-  memoryProgressFallback.clear();
-  for (const [bookId, entry] of Object.entries(pruned)) {
-    memoryProgressFallback.set(bookId, entry);
-  }
-}
-
-/**
- * 读取指定漫画章节上次保存的页码进度（自动钳制到合法范围）。
- */
-export function loadComicPageProgress(
-  bookId: string,
-  chapterCardId: string
-): ComicPageProgressRecord | null {
-  if (!bookId || !chapterCardId) return null;
+/** 按最近阅读顺序保留有效章节。在线下载库、失效章节和已经删掉的书不进入学习备份。 */
+export function exportComicPageProgress(items: readonly KnowledgeItem[]): BackupComicPageProgress[] {
   const store = readComicProgressStore();
-  const record = store[bookId]?.chapters?.[chapterCardId];
-  if (!record) return null;
-  const totalPages = Math.max(0, Math.floor(record.totalPages));
-  return {
-    pageIndex: clampComicPageIndex(record.pageIndex, totalPages),
-    totalPages,
-    updatedAt: record.updatedAt,
-  };
-}
-
-/**
- * 持久化指定漫画章节的当前页码进度（按最近阅读保留最多 80 本书，支持 RN / Node / SSR 内存回落）。
- */
-export function saveComicPageProgress(
-  bookId: string,
-  chapterCardId: string,
-  pageIndex: number,
-  totalPages: number
-): void {
-  if (!bookId || !chapterCardId) return;
-  const store = readComicProgressStore();
-  let maxSeq = memoryProgressSeq;
-  for (const entry of Object.values(store)) {
-    if (entry.seq > maxSeq) maxSeq = entry.seq;
-    for (const ch of Object.values(entry.chapters)) {
-      if (ch.seq > maxSeq) maxSeq = ch.seq;
+  if (!Object.keys(store).length) return [];
+  const chapters = new Map(items.filter(isComicKnowledgeItem).map(card => [card.id, card]));
+  const positions: (BackupComicPageProgress & { seq: number })[] = [];
+  for (const [bookId, book] of Object.entries(store)) {
+    for (const [cardId, saved] of Object.entries(book.chapters)) {
+      const card = chapters.get(cardId);
+      if (!card || shelfGroupId(card) !== bookId) continue;
+      const manifest = parseComicChapterManifest(card.rawSourceText);
+      if (!manifest) continue;
+      const totalPages = manifest.pages.length || saved.totalPages;
+      if (!Number.isSafeInteger(totalPages) || totalPages <= 0) continue;
+      positions.push({
+        bookId, cardId, totalPages,
+        pageIndex: clampComicPageIndex(saved.pageIndex, totalPages),
+        updatedAt: Number.isSafeInteger(saved.updatedAt) && saved.updatedAt > 0 ? saved.updatedAt : 0,
+        seq: saved.seq,
+      });
     }
   }
-  const nextSeq = maxSeq + 1;
-  memoryProgressSeq = nextSeq;
-
-  const safeTotal = Number.isFinite(totalPages) ? Math.max(0, Math.floor(totalPages)) : 0;
-  const clampedPage = clampComicPageIndex(pageIndex, safeTotal);
-  const now = Date.now();
-  const existingBook = store[bookId];
-  const nextChapters: Record<string, StoredComicChapterProgress> = existingBook
-    ? { ...existingBook.chapters }
-    : {};
-  nextChapters[chapterCardId] = {
-    pageIndex: clampedPage,
-    totalPages: safeTotal,
-    updatedAt: now,
-    seq: nextSeq,
-  };
-  store[bookId] = {
-    updatedAt: now,
-    seq: nextSeq,
-    chapters: nextChapters,
-  };
-  writeComicProgressStore(store);
+  return positions.sort((a, b) => a.updatedAt - b.updatedAt || a.seq - b.seq)
+    .map(({ seq: _seq, ...position }) => position);
 }
 
-/**
- * 清空漫画页码进度存储（本地缓存与内存回落）。
- */
-export function clearComicPageProgress(): void {
-  memoryProgressFallback.clear();
-  memoryProgressSeq = 0;
-  const storage = getSafeLocalStorage();
-  if (!storage) return;
-  try {
-    storage.removeItem(COMIC_PAGE_PROGRESS_STORAGE_KEY);
-  } catch {
-    // 忽略清理异常
+/** 按书架当前卡片取页码，排序和每行渲染不再反复读取本机存储。 */
+export function loadShelfComicPositions(
+  books: readonly EnhancedBookShelfItem[],
+  active: Readonly<Record<string, { cardId: string }>>
+) {
+  const results = new Map<string, ComicPageProgressRecord & { sectionIndex: number }>();
+  const store = readComicProgressStore();
+  if (!Object.keys(store).length) return results;
+  for (const book of books) {
+    const cardId = active[book.id]?.cardId;
+    const position = cardId && store[book.id]?.chapters?.[cardId];
+    if (!position || !position.totalPages) continue;
+    let index = 0;
+    for (const chapter of book.chapters) {
+      const offset = chapter.cards.findIndex(card => card.id === cardId);
+      if (offset >= 0) {
+        if (isComicKnowledgeItem(chapter.cards[offset])) {
+          results.set(book.id, { ...position, sectionIndex: index + offset });
+        }
+        break;
+      }
+      index += chapter.cards.length;
+    }
   }
+  return results;
 }
 
-/**
- * 判断当前阅读位置是否已到达下一话预加载阈值（>= 70% 或最后 3 页）。
- */
+/** 阅读到 70% 或最后 3 页时可预加载下一话。 */
 export function shouldPreloadNextChapter(
   currentPageIndex: number,
   totalPages: number

@@ -8,6 +8,8 @@ import {
   type MediaKind,
   type SavedMedia,
 } from '../../infrastructure/offline/model';
+import type { QueueAction } from '../../infrastructure/offline/queue';
+import { localMatcher } from '../../application/librarySearch';
 
 export type DownloadsFilter = 'all' | MediaKind;
 
@@ -25,6 +27,7 @@ export interface DownloadWorkGroup {
 
 export interface DownloadsScreenModel {
   readonly tasks: readonly DownloadRow[];
+  readonly taskKeys: Readonly<Record<QueueAction, readonly string[]>>;
   readonly works: readonly DownloadWorkGroup[];
   readonly savedKeys: readonly string[];
   readonly totalBytes: number;
@@ -41,6 +44,34 @@ export interface SelectedRemovalSummary {
   readonly count: number;
   readonly totalBytes: number;
   readonly sizeLabel: string;
+}
+
+export type DownloadListEntry =
+  | { kind: 'task'; id: string; task: DownloadRow }
+  | { kind: 'work'; id: string; group: DownloadWorkGroup; workIndex: number }
+  | { kind: 'parts'; id: string; group: DownloadWorkGroup; workIndex: number; offset: number; items: readonly SavedMedia[] };
+
+/** 把长目录拆成小组交给同一个 FlatList 回收。短目录保留整组展开的动效。 */
+export function downloadListEntries(
+  tasks: readonly DownloadRow[],
+  works: readonly DownloadWorkGroup[],
+  expanded: ReadonlySet<string>,
+): DownloadListEntry[] {
+  const entries: DownloadListEntry[] = tasks.map(task => ({
+    kind: 'task', id: 'task:' + partKey(task.part), task,
+  }));
+  const pageSize = 8;
+  works.forEach((group, workIndex) => {
+    entries.push({ kind: 'work', id: 'work:' + group.id, group, workIndex });
+    if (group.items.length < 2 || !expanded.has(group.id)) return;
+    for (let offset = 0; offset < group.items.length; offset += pageSize) {
+      entries.push({
+        kind: 'parts', id: 'parts:' + group.id + ':' + offset, group, workIndex, offset,
+        items: group.items.slice(offset, offset + pageSize),
+      });
+    }
+  });
+  return entries;
 }
 
 /** 提取用于 28x38 微缩精装书封薄片的首字印记，过滤书名号与括号 */
@@ -87,10 +118,13 @@ export function formatTaskStatusLabel(row: DownloadRow): string {
 export function buildDownloadsScreenModel(
   rows: ReadonlyMap<string, DownloadRow>,
   filter: DownloadsFilter,
-  showRestricted: boolean
+  showRestricted: boolean,
+  query = ''
 ): DownloadsScreenModel {
+  const match = localMatcher(query);
   const groups = new Map<string, SavedMedia[]>();
   const tasks: DownloadRow[] = [];
+  const taskKeys: Record<QueueAction, string[]> = { pause: [], resume: [], retry: [] };
   const savedKeys: string[] = [];
   const workSets: Record<MediaKind, Set<string>> = {
     comic: new Set<string>(),
@@ -101,8 +135,12 @@ export function buildDownloadsScreenModel(
 
   rows.forEach((row, key) => {
     if (row.part.rating === 'adult') {
-      hasRestricted = true;
+      if (filter === 'all' || row.part.kind === filter) hasRestricted = true;
       if (!showRestricted) return;
+    }
+    if (match) {
+      const { title, partTitle, author, sourceName, lineName } = row.part;
+      if (!match(title, partTitle, author, sourceName, lineName)) return;
     }
     const wId = workKey(row.part);
     workSets[row.part.kind].add(wId);
@@ -112,6 +150,9 @@ export function buildDownloadsScreenModel(
 
     if (!row.saved) {
       tasks.push(row);
+      if (row.status === 'waiting' || row.status === 'running') taskKeys.pause.push(key);
+      else if (row.status === 'paused') taskKeys.resume.push(key);
+      else if (row.status === 'error') taskKeys.retry.push(key);
       return;
     }
 
@@ -123,10 +164,10 @@ export function buildDownloadsScreenModel(
 
   const works: DownloadWorkGroup[] = [...groups]
     .map(([id, rawItems]) => {
-      const items = [...rawItems].sort(compareSavedParts);
+      const items = rawItems.sort(compareSavedParts);
       const first = items[0]!;
       const sizeBytes = items.reduce((sum, item) => sum + item.bytes, 0);
-      const latestSavedAt = Math.max(...items.map((item) => item.savedAt));
+      const latestSavedAt = items.reduce((latest, item) => Math.max(latest, item.savedAt), first.savedAt);
       return {
         id,
         first,
@@ -146,6 +187,7 @@ export function buildDownloadsScreenModel(
 
   return {
     tasks,
+    taskKeys,
     works,
     savedKeys,
     totalBytes,

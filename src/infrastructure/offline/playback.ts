@@ -56,10 +56,10 @@ export async function openSavedVideo(
   entry: SavedMedia, signal: AbortSignal, disk = getMediaDisk(),
 ): Promise<LocalUri> {
   ensureActive(signal);
-  if (entry.format === 'progressive') return disk.open(entry.id, entry.files[0]!);
+  if (entry.format === 'progressive') return openFile(entry, entry.files[0]!, signal, disk);
   const index = entry.files.find(file => file.name === 'index.m3u8');
   if (!index || !entry.playlists?.length) throw new DownloadIssue('离线播放列表不完整，请重新下载。');
-  const local = await disk.open(entry.id, index);
+  const local = await openFile(entry, index, signal, disk);
   if (local.url.startsWith('file:')) {
     if ((require('react-native') as typeof import('react-native')).Platform.OS === 'ios') {
       return openIOSPlaylist(entry);
@@ -68,6 +68,15 @@ export async function openSavedVideo(
   }
   local.release();
   return openBlobPlaylist(entry, signal, disk);
+}
+
+async function openFile(entry: SavedMedia, file: SavedMedia['files'][number], signal: AbortSignal, disk: MediaDisk) {
+  const local = await disk.open(entry.id, file);
+  if (signal.aborted) {
+    local.release();
+    ensureActive(signal);
+  }
+  return local;
 }
 
 async function openIOSPlaylist(entry: SavedMedia): Promise<LocalUri> {
@@ -91,9 +100,19 @@ async function openBlobPlaylist(entry: SavedMedia, signal: AbortSignal, disk: Me
   try {
     // IndexedDB 保存的是 Blob，组合本地 URL 不需要把整部影片展开为 JS 字节数组。
     const parts = entry.files.filter(f => !f.name.endsWith('.m3u8'));
-    for (let offset = 0; offset < parts.length; offset += 24) {
+    const names = [...parts, ...entry.playlists ?? []].map(file => file.name);
+    if (new Set(names).size !== names.length) throw new DownloadIssue('离线播放列表包含重复文件，请重新下载。');
+    const perBatch = disk.readBlobs ? 96 : 24;
+    for (let offset = 0; offset < parts.length; offset += perBatch) {
       ensureActive(signal);
-      const batch = await Promise.allSettled(parts.slice(offset, offset + 24).map(async file => {
+      const files = parts.slice(offset, offset + perBatch);
+      if (disk.readBlobs) {
+        const blobs = await disk.readBlobs(entry.id, files);
+        ensureActive(signal);
+        files.forEach((file, i) => handles.set(file.name, blobUri(blobs[i]!)));
+        continue;
+      }
+      const batch = await Promise.allSettled(files.map(async file => {
         handles.set(file.name, await disk.open(entry.id, file));
       }));
       const error = batch.find(v => v.status === 'rejected');

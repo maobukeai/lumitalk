@@ -97,6 +97,8 @@ describe('followedComics cross-source shelf & sheet aggregation', () => {
     ];
 
     expect(buildFollowedComicEntries({ records, sources, query: 'pepper' }).map((e) => e.record.bookId)).toEqual(['2']);
+    expect(buildFollowedComicEntries({ records, sources, query: '萝卜头　Ｐｅｐｐｅｒ  david' })
+      .map(e => e.record.bookId)).toEqual(['2']);
     expect(buildFollowedComicEntries({ records, sources, query: '王小立' }).map((e) => e.record.bookId)).toEqual(['1']);
     expect(buildFollowedComicEntries({ records, sources, query: '不存在' })).toEqual([]);
   });

@@ -105,7 +105,201 @@ function addNote(note: string) {
   });
 }
 
+describe('自己对照后调整下次复习', () => {
+  const cardId = 'card-web-1';
+  const current = () => get().knowledgeItems.find(c => c.id === cardId)!;
+
+  it('旧阅读窗口加入复习时核对当前原文，避免给同编号的新章节排期', async () => {
+    const { repository } = await setup();
+    const selected = current();
+    const replacement = { ...selected, rawSourceText: '刚重新导入的章节。' };
+    await repository.knowledgeRepo.upsertItem(replacement);
+    const before = await repository.exportSnapshot();
+    await expect(get().markKnowledgeUnderstood(cardId, selected)).rejects.toThrow(/章节已更新/);
+    expect(await repository.knowledgeRepo.getItem(cardId)).toEqual(replacement);
+    expect((await repository.exportSnapshot()).tables.xp_ledger).toEqual(before.tables.xp_ledger);
+  });
+
+  it('复习刷新只读取一次完整书库，筛选结果、队列和书架保持各自的范围', async () => {
+    const { repository } = await setup();
+    const source = current();
+    const n = process.env.QY_REVIEW_STORE_BENCH ? 2000 : 12;
+    const items = Array.from({ length: n }, (_, i) => ({
+      ...source, id: 'scheduled-' + i, chapterIndex: i + 2, chapterId: 'ch-' + i,
+      title: '沉静海湾' + i, rawSourceText: '清晨的海面和小船。'.repeat(85),
+      mastery: 'learning' as const, nextReviewAt: i % 2 ? '2026-12-24' : '2026-12-20',
+      bookmarked: i === 0,
+    }));
+    await repository.knowledgeRepo.upsertItems(items);
+    await get().reloadKnowledge();
+    await get().markKnowledgeUnderstood(cardId, current());
+    const listing = vi.spyOn(repository.knowledgeRepo, 'listItems');
+    const elapsed = [];
+    const reads = [];
+    for (let i = 0; i < (process.env.QY_REVIEW_STORE_BENCH ? 5 : 1); i++) {
+      listing.mockClear();
+      const start = performance.now();
+      await get().rescheduleReadingReview(current(), i % 2 ? '2026-12-27' : '2026-12-28');
+      elapsed.push(+(performance.now() - start).toFixed(1));
+      reads.push(listing.mock.calls.length);
+      expect(get().libraryStats.dueReviewCount).toBe(n / 2);
+      expect(get().dailyStudyQueue.some(r => r.kind === 'review' && r.item.id.startsWith('scheduled-'))).toBe(true);
+    }
+    const reviewed = current();
+    await get().setKnowledgeFilter({ bookmarked: true });
+    listing.mockClear();
+    await get().rescheduleReadingReview(reviewed, '2027-01-01');
+    expect(get().knowledgeItems.map(item => item.id)).toEqual(['scheduled-0']);
+    expect(get().libraryStats.totalCards).toBe(n + 1);
+    expect(get().bookShelf.find(b => b.id === bookId)!.chapters.flatMap(c => c.cards)
+      .find(item => item.id === cardId)?.nextReviewAt).toBe('2027-01-01');
+    expect(get().libraryStats.dueReviewCount).toBe(n / 2);
+    const filteredReads = listing.mock.calls.length;
+    if (process.env.QY_REVIEW_STORE_BENCH) console.log(JSON.stringify({ n, elapsed, reads, filteredReads }));
+    expect(new Set(reads)).toEqual(new Set([1]));
+    expect(filteredReads).toBe(1);
+  });
+
+  it('只调整复习时间，保留批注、掌握度、积分、阅读位置和备份', async () => {
+    const { repository } = await setup();
+    await expect(get().rescheduleReadingReview(current(), '2026-12-26')).rejects.toThrow(/加入复习/);
+    await get().markKnowledgeUnderstood(cardId);
+    await get().saveBookReadingPosition({
+      bookId, cardId, chapterIndex: 1, chapterTitle: '第1章 开篇', readingAnchor: { paragraphIndex: 2, offset: 19 },
+    });
+    const progress = get().readingProgressByBook[bookId];
+    const old = current();
+    expect(old.nextReviewAt).toBe('2026-12-24');
+    const snapshot = await repository.exportSnapshot();
+    await repository.knowledgeRepo.upsertItem({ ...old, bookmarked: true, userNote: '刚刚写下的批注' });
+    await get().rescheduleReadingReview(old, '2026-12-30');
+    expect(current()).toMatchObject({
+      mastery: old.mastery, reviewCount: old.reviewCount, lastReviewedDate: old.lastReviewedDate,
+      bookmarked: true, userNote: '刚刚写下的批注', nextReviewAt: '2026-12-30',
+    });
+    expect(get().readingProgressByBook[bookId]).toEqual(progress);
+    const { snapshot: updated, json } = await get().exportBackup();
+    expect(updated.tables.xp_ledger).toEqual(snapshot.tables.xp_ledger);
+    expect(updated.tables.reward_events).toEqual(snapshot.tables.reward_events);
+    expect((await get().importBackup(json)).ok).toBe(true);
+    expect(current().nextReviewAt).toBe('2026-12-30');
+    expect(get().readingProgressByBook[bookId]?.readingAnchor).toEqual(progress?.readingAnchor);
+  });
+
+  it.each(['reloadKnowledge', 'refreshAll'] as const)('较慢的 %s 不能覆盖后来保存的复习日期和队列', async action => {
+    const { repository } = await setup();
+    await repository.knowledgeRepo.upsertItem({
+      ...current(), mastery: 'learning', nextReviewAt: '2026-12-23',
+    });
+    await get().refreshAll('2026-12-23');
+    const original = current();
+    const staleRows = await repository.knowledgeRepo.listItems();
+    let wake!: () => void;
+    let start!: () => void;
+    const block = new Promise<void>(resolve => { wake = resolve; });
+    const reading = new Promise<void>(resolve => { start = resolve; });
+    vi.spyOn(repository.knowledgeRepo, 'listItems').mockImplementationOnce(async () => {
+      start();
+      await block;
+      return staleRows;
+    });
+    const stale = action === 'reloadKnowledge' ? get().reloadKnowledge() : get().refreshAll('2026-12-23');
+    await reading;
+    try {
+      await get().rescheduleReadingReview(original, '2026-12-28');
+      expect(current().nextReviewAt).toBe('2026-12-28');
+    } finally {
+      wake();
+      await stale;
+    }
+    expect(current().nextReviewAt).toBe('2026-12-28');
+    expect(get().dailyStudyQueue.some(r => r.kind === 'review')).toBe(false);
+    expect(get().libraryStats.dueReviewCount).toBe(0);
+  });
+
+  it('待复习卡改期后立即从今日复习队列移出，跨年后按新日期重新出现', async () => {
+    const { repository } = await setup();
+    await repository.knowledgeRepo.upsertItem({
+      ...current(), mastery: 'mastered', reviewCount: 4, lastReviewedDate: '2026-11-22', nextReviewAt: '2026-12-22',
+    });
+    await get().refreshAll('2026-12-23');
+    const due = () => get().dailyStudyQueue.some(r => r.kind === 'review' && r.item.id === cardId);
+    expect(due()).toBe(true);
+    const old = current();
+    await get().rescheduleReadingReview(old, '2027-01-06');
+    expect(current()).toMatchObject({ mastery: 'mastered', reviewCount: 4, lastReviewedDate: '2026-11-22' });
+    expect(due()).toBe(false);
+    await get().refreshAll('2027-01-05');
+    expect(due()).toBe(false);
+    await get().refreshAll('2027-01-06');
+    expect(due()).toBe(true);
+  });
+
+  it('拒绝过期页面、无效日期和变更后的原文，旧界面不能覆盖其他设备的新计划', async () => {
+    const { repository } = await setup();
+    await get().markKnowledgeUnderstood(cardId);
+    const old = current();
+    for (const invalid of ['2026-12-23', '2026-12-21', '2027-02-29', '2027-01-01T12:00']) {
+      await expect(get().rescheduleReadingReview(old, invalid)).rejects.toThrow(/日期/);
+    }
+    await expect(get().rescheduleReadingReview(old, '2026-12-25', '2026-12-22')).rejects.toThrow(/日期已更新/);
+    expect(current().nextReviewAt).toBe(old.nextReviewAt);
+    await get().rescheduleReadingReview(old, '2026-12-26');
+    await expect(get().rescheduleReadingReview(old, '2027-01-06')).rejects.toThrow(/已更新/);
+    const latest = current();
+    await repository.knowledgeRepo.upsertItem({ ...latest, rawSourceText: '替换后的正文' });
+    await expect(get().rescheduleReadingReview(latest, '2027-01-06')).rejects.toThrow(/已更新/);
+    expect((await repository.knowledgeRepo.getItem(cardId))?.nextReviewAt).toBe('2026-12-26');
+  });
+});
+
 describe('阅读数据应在删除与恢复时保持一致', () => {
+  it('同一次精确划线重试只保存一次，重复段落的另一处和新想法各自保留', async () => {
+    await setup();
+    const input = {
+      bookId, bookTitle, chapterIndex: 1, chapterTitle: '第1章 开篇',
+      cardId: 'card-web-1', passage: '第1章正文。', note: '海边',
+      highlight: { cfi: 'epubcfi(/6/2!/4/2/1:0)', color: 'mint', style: 'highlight' } as const,
+    };
+    const [first, retry] = await Promise.all([get().addReadingNote(input), get().addReadingNote(input)]);
+    expect(retry.id).toBe(first.id);
+    await get().addReadingNote({ ...input, highlight: { ...input.highlight, cfi: 'epubcfi(/6/2!/4/4/1:0)' } });
+    await get().addReadingNote({ ...input, note: '另一条想法' });
+    expect(get().readingNotes).toHaveLength(3);
+    await get().editReadingNote(first.id, '新记录', '海边', input.highlight);
+    await get().editReadingNote(first.id, '新记录', '海边', input.highlight);
+    await expect(get().editReadingNote(first.id, '旧修改', '海边', input.highlight)).rejects.toThrow(/已变化/);
+    await get().refreshAll('2026-12-23');
+    expect(get().readingNotes.find(n => n.id === first.id)?.note).toBe('新记录');
+  });
+
+  it('整库刷新晚到也保留期间保存的原文位置和新笔记', async () => {
+    const { repository } = await setup();
+    await addNote('先前的想法');
+    const list = repository.knowledgeRepo.listItems.bind(repository.knowledgeRepo);
+    let wake!: () => void;
+    const block = new Promise<void>(resolve => { wake = resolve; });
+    vi.spyOn(repository.knowledgeRepo, 'listItems').mockImplementationOnce(async () => {
+      const rows = await list();
+      await block;
+      return rows;
+    });
+    const reading = get().refreshAll('2026-12-23');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    try {
+      await addNote('边读边写');
+      await get().saveBookReadingPosition({
+        bookId, cardId: 'card-web-1', chapterIndex: 1, chapterTitle: '第1章 开篇',
+        readingAnchor: { paragraphIndex: 3, offset: 8 },
+      });
+    } finally {
+      wake();
+      await reading;
+    }
+    expect(get().readingNotes.map(n => n.note)).toEqual(['边读边写', '先前的想法']);
+    expect(get().readingProgressByBook[bookId]?.readingAnchor).toMatchObject({ paragraphIndex: 3, offset: 8 });
+  });
+
   it('用户明确保留的划线笔记在删书后仍可经备份迁移', async () => {
     await setup();
     await addNote('保留我的笔记');

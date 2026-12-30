@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { HIGHLIGHT_COLOR_KEYS, HIGHLIGHT_STYLE_KEYS, isNoteCfi } from './noteHighlight';
 import { COMIC_LANGUAGE_TAG_PATTERN } from './comicSourceMetadata';
 import { openAIRealtimeEndpointIssue } from './serviceAddress';
 import {
@@ -14,6 +15,8 @@ import {
   BOOK_SOURCE_PARSE_STATUSES,
   BOOK_SOURCE_PROTOCOLS,
   COMIC_READING_HINTS,
+  MAX_COMIC_PAGE_PROGRESS_BOOKS,
+  MAX_COMIC_PAGE_PROGRESS_CHAPTERS_PER_BOOK,
   CARE_NOTE_TYPES,
   CHAT_ROLES,
   COACH_SESSION_MODES,
@@ -725,6 +728,8 @@ export const BackupBookReadingProgressSchema = z
     readingAnchor: z.object({
       paragraphIndex: z.number().int().min(0).max(100_000),
       offset: z.number().int().min(0).max(10_000_000),
+      pagePercent: z.number().int().min(1).max(100).optional(),
+      sectionCount: z.number().int().min(1).max(1_000_000).optional(),
     }).optional(),
     listeningParagraph: z.number().int().min(0).max(100_000).optional(),
     completedCardIds: z.array(z.string().trim().min(1).max(120)).max(20_000),
@@ -735,6 +740,11 @@ export const BackupBookReadingProgressSchema = z
 
 export const BackupReadingNoteItemSchema = z
   .object({
+    highlight: z.object({
+      color: z.enum(HIGHLIGHT_COLOR_KEYS),
+      style: z.enum(HIGHLIGHT_STYLE_KEYS),
+      cfi: z.string().refine(isNoteCfi).optional(),
+    }).strict().optional(),
     id: z.string().trim().min(1).max(120),
     bookId: z.string().trim().min(1).max(120),
     bookTitle: z.string().max(200),
@@ -811,6 +821,14 @@ export const BackupReadingStateSchema = z
       z.string().trim().min(1).max(120),
       BackupBookReadingProgressSchema
     ),
+    comicPageProgress: z.array(z.object({
+      bookId: z.string().trim().min(1).max(120),
+      cardId: z.string().trim().min(1).max(200),
+      pageIndex: z.number().int().nonnegative(),
+      totalPages: z.number().int().positive(),
+      updatedAt: z.number().int().nonnegative(),
+    }).strict().refine(p => p.pageIndex < p.totalPages, '漫画续读页码超出总页数'))
+      .max(MAX_COMIC_PAGE_PROGRESS_BOOKS * MAX_COMIC_PAGE_PROGRESS_CHAPTERS_PER_BOOK).optional(),
     readingNotes: z.array(BackupReadingNoteItemSchema).max(50_000),
     webnovelDirectoriesByBookId: z.record(
       z.string().trim().min(1).max(120),

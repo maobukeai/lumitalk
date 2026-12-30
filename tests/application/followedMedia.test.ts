@@ -209,6 +209,10 @@ describe('影视收藏与短剧追剧全链路存储与编排（followedMedia + 
         query: '星际',
       }).map((e) => e.record.videoId)
     ).toEqual(['movie-42']);
+    expect(buildFollowedMediaEntries({
+      favorites, watchRecords, sources: [{ id: 'src-movie', name: '极速影院', enabled: true }],
+      query: 'ＨＤ　星际  极速 影视',
+    }).map(e => e.record.videoId)).toEqual(['movie-42']);
   });
 
   it('formatFollowedMediaProgress 与 resolveVideoItemFromFavorite 覆盖完播、缓存优先与快照回退', () => {

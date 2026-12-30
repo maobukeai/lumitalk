@@ -201,6 +201,69 @@ describe('offline comics', () => {
 });
 
 describe('offline video', () => {
+  it('groups local reads, preserves playlist order and releases URLs when changing episodes mid-read', async () => {
+    const { disk, queue } = setup();
+    const list = '#EXTM3U\n#EXT-X-TARGETDURATION:4\n' +
+      Array.from({ length: 200 }, (_, i) => '#EXTINF:4,\n' + i + '.ts\n').join('') + '#EXT-X-ENDLIST\n';
+    const req = episodeRequest(video('film.m3u8'), 0, {
+      fetchMedia: async url => {
+        if (url.endsWith('m3u8')) return reply(list);
+        const copy = segment.slice();
+        copy[copy.length - 1] = parseInt(url.slice(origin.length), 10);
+        return reply(copy);
+      }, proxy: null,
+    });
+    await queue.enqueue([req]);
+    const saved = (await status(queue, req)).saved!;
+    const readBlobs = vi.fn(disk.readBlobs!);
+    const local = await openSavedVideo(saved, signal(), { ...disk, readBlobs });
+    expect(readBlobs.mock.calls.length).toBeGreaterThan(1);
+    expect(readBlobs.mock.calls.length).toBeLessThan(10);
+    const lines = (await (await fetch(local.url)).text()).split('\n').filter(l => l.startsWith('blob:'));
+    expect(lines).toHaveLength(200);
+    for (const n of [0, 2, 10, 96, 199]) {
+      expect(new Uint8Array(await (await fetch(lines[n]!)).arrayBuffer()).at(-1)).toBe(n);
+    }
+    local.release();
+    const controller = new AbortController();
+    let total = 0;
+    const create = vi.spyOn(URL, 'createObjectURL');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL');
+    try {
+      await expect(openSavedVideo(saved, controller.signal, {
+        ...disk,
+        async readBlobs(id, files) {
+          const blobs = await disk.readBlobs!(id, files);
+          if (++total === 2) controller.abort();
+          return blobs;
+        },
+      })).rejects.toThrow('取消');
+      expect(total).toBe(2);
+      expect(create.mock.calls.length).toBeGreaterThan(1);
+      expect(revoke.mock.calls.map(([url]) => url).sort()).toEqual(create.mock.results.map(r => r.value).sort());
+    } finally {
+      create.mockRestore();
+      revoke.mockRestore();
+    }
+  });
+
+  it('rejects wrong sizes, missing segments and duplicate entries before playback', async () => {
+    const { disk, queue } = setup();
+    const req = episodeRequest(video('film.m3u8'), 0, {
+      fetchMedia: async url => reply(url.endsWith('m3u8') ? manifest : segment), proxy: null,
+    });
+    await queue.enqueue([req]);
+    const saved = (await status(queue, req)).saved!;
+    const file = saved.files[0]!;
+    await expect(disk.readBlobs!(saved.id, [file, { ...file, size: file.size + 1 }])).rejects.toThrow('不完整');
+    await expect(disk.readBlobs!(saved.id, [file, { ...file, name: 's42.ts' }])).rejects.toThrow('不完整');
+    await expect(openSavedVideo({ ...saved, files: [...saved.files, file] }, signal(), disk))
+      .rejects.toThrow('重复文件');
+    const legacy = await openSavedVideo(saved, signal(), { ...disk, readBlobs: undefined });
+    expect(await (await fetch(legacy.url)).text()).toContain('blob:');
+    legacy.release();
+  });
+
   it('keeps the chosen rendition across restarts without replacing an existing download when preferences change', async () => {
     const { queue, disk } = setup();
     const target = video('master.m3u8');
@@ -396,6 +459,243 @@ describe('offline video', () => {
 });
 
 describe('download queue and local storage', () => {
+  it('keeps peer downloads when a local commit overlaps an ongoing library refresh', async () => {
+    const { disk, queue } = setup();
+    const local = episodeRequest(video(), 0, { fetchMedia: direct, proxy: null });
+    const remote = episodeRequest(video(), 1, { fetchMedia: direct, proxy: null });
+    await queue.load();
+    const peer = new MediaDownloads(() => disk);
+    await peer.enqueue([remote]);
+    await status(peer, remote);
+    const snapshot = await disk.list();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const list = vi.spyOn(disk, 'list').mockImplementationOnce(async () => { await gate; return snapshot; });
+    const refresh = queue.refreshBrowserLibrary();
+    await vi.waitFor(() => expect(list).toHaveBeenCalledOnce(), { interval: 5 });
+    await queue.enqueue([local]);
+    await status(queue, local);
+    release();
+    await refresh;
+    expect(queue.localParts(local.part).map(item => item.partId)).toEqual(['a', 'b']);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('combines overlapping peer broadcasts and restores a peer copy when a paused job is cancelled', async () => {
+    const { disk, queue } = setup();
+    const peer = new MediaDownloads(() => disk);
+    const req = episodeRequest(video(), 0, { fetchMedia: direct, proxy: null });
+    await peer.load();
+    await queue.enqueue([req]);
+    const key = partKey(req.part);
+    queue.pause(key);
+    await peer.enqueue([req]);
+    const saved = await status(peer, req);
+    const list = vi.spyOn(disk, 'list');
+    await Promise.all(Array.from({ length: 25 }, () => queue.refreshBrowserLibrary()));
+    expect(list.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(queue.snapshot().rows.get(key)?.status).toBe('paused');
+    await queue.remove(key);
+    expect(queue.snapshot().rows.get(key)?.saved?.id).toEqual(saved.saved?.id);
+    expect(queue.localParts(req.part)).toHaveLength(1);
+  });
+
+  it('removes completed downloads in batches without hiding other works or restarting active jobs', async () => {
+    const { disk, queue } = setup();
+    const requests = Array.from({ length: 69 }, (_, i) =>
+      episodeRequest(video('film.mp4', String(i)), 0, { fetchMedia: direct, proxy: null }));
+    await queue.enqueue(requests);
+    await vi.waitFor(() => expect(queue.localParts(requests[0]!.part)).toHaveLength(69), { interval: 10 });
+    const rows = [...queue.snapshot().rows.values()];
+    const listener = vi.fn();
+    const unsubscribe = queue.subscribe(listener);
+    const progress = vi.fn();
+    const removeMany = vi.spyOn(disk, 'removeMany');
+    const removing = queue.removeSaved([...rows.slice(1), rows[1]!], progress);
+    expect(queue.localParts(requests[0]!.part)).toHaveLength(1);
+    const concurrent = queue.remove(partKey(rows[1]!.part), rows[1]);
+    expect(await removing).toEqual([]);
+    await concurrent;
+    expect(progress).toHaveBeenLastCalledWith(68);
+    expect(removeMany).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect((await disk.list()).map(item => item.id)).toEqual([rows[0]!.saved!.id]);
+    unsubscribe();
+  });
+
+  it('keeps only failed files after a batch fails, and retries only those files', async () => {
+    let busy = '';
+    const { disk, queue } = setup(original => ({
+      ...original,
+      removeMany: async () => { throw new Error('rolled back'); },
+      remove: async id => {
+        if (id === busy) throw new Error('busy');
+        await original.remove(id);
+      },
+    }));
+    const requests = ['a', 'b', 'c'].map(id =>
+      episodeRequest(video('film.mp4', id), 0, { fetchMedia: direct, proxy: null }));
+    await queue.enqueue(requests);
+    const rows = await Promise.all(requests.map(req => status(queue, req)));
+    busy = rows[1]!.saved!.id;
+    const failed = await queue.removeSaved(rows);
+    expect(failed).toEqual([rows[1]]);
+    expect([...queue.snapshot().rows.values()]).toEqual([rows[1]]);
+    expect((await disk.list()).map(item => item.id)).toEqual([busy]);
+    busy = '';
+    const remove = vi.spyOn(disk, 'remove');
+    expect(await queue.removeSaved(failed)).toEqual([]);
+    expect(remove).toHaveBeenCalledOnce();
+    expect(queue.snapshot().rows.size).toBe(0);
+  });
+
+  it('leaves newer replacements and unrelated jobs intact when confirming an old batch', async () => {
+    const { disk, queue } = setup();
+    const req = episodeRequest(video(), 0, { fetchMedia: direct, proxy: null });
+    const other = episodeRequest(video(), 1, { fetchMedia: direct, proxy: null });
+    await queue.enqueue([req, other]);
+    const prompt = [await status(queue, req), await status(queue, other)];
+    await queue.remove(partKey(req.part));
+    await queue.enqueue([req]);
+    const current = await status(queue, req);
+    expect(await queue.removeSaved(prompt)).toEqual([]);
+    expect((await disk.list()).map(item => item.id)).toEqual([current.saved!.id]);
+  });
+
+  it('pauses a batch before scheduling the next item and resumes only selected tasks', async () => {
+    const begin = vi.fn();
+    const { queue } = setup(disk => ({
+      ...disk, begin: async id => { begin(id); await disk.begin(id); },
+    }), 1);
+    const requests = ['a', 'b', 'c', 'd'].map(id =>
+      episodeRequest(video('film.mp4', id), 0, { fetchMedia: direct, proxy: null }));
+    const keys = requests.map(req => partKey(req.part));
+    await queue.enqueue(requests);
+    const changed = vi.fn();
+    const unsubscribe = queue.subscribe(changed);
+    expect(queue.applyToTasks('pause', [...keys, keys[0]!, 'missing'])).toBe(4);
+    expect(changed).toHaveBeenCalledOnce();
+    expect(begin).toHaveBeenCalledOnce();
+    expect(queue.applyToTasks('retry', keys)).toBe(0);
+    expect(queue.applyToTasks('resume', keys.slice(2))).toBe(2);
+    await status(queue, requests[3]!);
+    expect(begin).toHaveBeenCalledTimes(3);
+    expect([...queue.snapshot().rows.values()].map(row => row.status))
+      .toEqual(['paused', 'paused', 'saved', 'saved']);
+    expect(queue.applyToTasks('resume', keys)).toBe(2);
+    await status(queue, requests[1]!);
+    expect(begin).toHaveBeenCalledTimes(4);
+    unsubscribe();
+  });
+
+  it('retries failures separately and never cancels a new attempt from an old prompt', async () => {
+    const { queue } = setup();
+    let calls = 0;
+    const req = episodeRequest(video(), 0, {
+      proxy: null, fetchMedia: async () => (++calls === 1 ? reply('', { status: 503 }) : reply(mp4())),
+    });
+    const key = partKey(req.part);
+    await queue.enqueue([req]);
+    const failed = await status(queue, req, 'error');
+    expect(queue.applyToTasks('resume', [key])).toBe(0);
+    expect(queue.applyToTasks('retry', [key])).toBe(1);
+    await queue.remove(key, failed);
+    expect((await status(queue, req)).saved?.bytes).toBe(mp4().length);
+    expect(calls).toBe(2);
+  });
+
+  it('batches burst progress while publishing the latest paused and final state immediately', async () => {
+    const { queue } = setup();
+    const req = episodeRequest(video(), 0, { fetchMedia: direct, proxy: null });
+    const original = req.run;
+    const key = partKey(req.part);
+    let paused = 0;
+    req.run = async ctx => {
+      for (let i = 1; i <= 10_000; i++) ctx.update({ finished: i, total: 10_000 });
+      queue.pause(key);
+      paused = queue.snapshot().rows.get(key)!.finished;
+      queue.resume(key);
+      return original(ctx);
+    };
+    const changed = vi.fn();
+    const unsubscribe = queue.subscribe(changed);
+    await queue.enqueue([req]);
+    const row = await status(queue, req);
+    expect(paused).toBe(10_000);
+    expect(row.received).toBe(mp4().length);
+    expect(row.finished).toBe(1);
+    expect(changed.mock.calls.length).toBeLessThan(12);
+    unsubscribe();
+  });
+
+  it('keeps a completed episode when the cancel prompt outlives the download', async () => {
+    const { queue, disk } = setup();
+    const req = episodeRequest(video(), 0, { fetchMedia: direct, proxy: null });
+    const key = partKey(req.part);
+    await queue.enqueue([req]);
+    const prompt = queue.snapshot().rows.get(key)!;
+    expect(prompt.status).toBe('running');
+    const saved = (await status(queue, req)).saved!;
+    await queue.remove(key, prompt);
+    expect(queue.localParts(req.part).map(item => item.id)).toEqual([saved.id]);
+    expect((await disk.list()).map(item => item.id)).toEqual([saved.id]);
+  });
+
+  it('ignores a stale delete prompt after another window replaced an episode', async () => {
+    const { queue, disk } = setup();
+    const peer = new MediaDownloads(() => disk);
+    const req = episodeRequest(video(), 0, { fetchMedia: direct, proxy: null });
+    await peer.load();
+    await queue.enqueue([req]);
+    const prompt = await status(queue, req);
+    await peer.enqueue([req]);
+    const replacement = (await status(peer, req)).saved!;
+    await queue.refreshBrowserLibrary();
+    await queue.remove(partKey(req.part), prompt);
+    expect((await disk.list()).map(item => item.id)).toEqual([replacement.id]);
+    expect(queue.localParts(req.part)[0]?.id).toBe(replacement.id);
+  });
+
+  it('waits for a shared removal and reports the same failure to both callers', async () => {
+    let fail!: (err: Error) => void;
+    const deferred = new Promise<void>((_, reject) => { fail = reject; });
+    const remove = vi.fn(() => deferred);
+    const { queue } = setup(disk => ({ ...disk, remove }));
+    const req = episodeRequest(video(), 0, { fetchMedia: direct, proxy: null });
+    await queue.enqueue([req]);
+    const prompt = await status(queue, req);
+    const key = partKey(req.part);
+    const removing = Promise.allSettled([queue.remove(key, prompt), queue.remove(key, prompt)]);
+    fail(new Error('busy'));
+    expect((await removing).map(result => result.status)).toEqual(['rejected', 'rejected']);
+    expect(remove).toHaveBeenCalledOnce();
+    expect(queue.snapshot().rows.get(key)?.status).toBe('saved');
+  });
+
+  it('skips damaged index rows without hiding intact downloads', async () => {
+    const { queue, disk } = setup();
+    const req = episodeRequest(video(), 0, { fetchMedia: direct, proxy: null });
+    await queue.enqueue([req]);
+    const saved = (await status(queue, req)).saved!;
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open('offline-test-' + dbIndex);
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    try {
+      const tx = db.transaction('items', 'readwrite');
+      const items = tx.objectStore('items');
+      items.put(null, 'dbroken001');
+      items.put({ ...saved, id: 'dbroken002', lineId: 123 }, 'dbroken002');
+      items.put({ ...saved, id: 'dbroken003', format: 'hls', playlists: [null] }, 'dbroken003');
+      await new Promise<void>((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error);
+      });
+      expect((await disk.list()).map(item => item.id)).toEqual([saved.id]);
+    } finally { db.close(); }
+  });
+
   it('pauses, admits the next item, resumes and finishes only after writing the last bytes', async () => {
     const { queue, disk } = setup(undefined, 1);
     let release!: () => void;

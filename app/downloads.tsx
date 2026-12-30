@@ -1,23 +1,27 @@
 import { useMemo, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, type Href } from 'expo-router';
-import { BackIcon } from '../src/components/Icons';
+import { BackIcon, SearchIcon } from '../src/components/Icons';
 import { SheetModal } from '../src/components/ScreenShell';
 import { useAppTheme } from '../src/components/useAppTheme';
 import { useDownloads } from '../src/components/downloads/useDownloads';
+import { BrowserShellNotice } from '../src/components/downloads/BrowserShellNotice';
 import { OfflineViewer, type OfflineSelection } from '../src/components/downloads/OfflineViewer';
 import {
   AnimatedEmptyVault,
   AnimatedSlimTaskRow,
   AnimatedWorkRow,
+  ExpandedPartsList,
   DownloadsTabBar,
   FloatingManagePillDock,
 } from '../src/components/downloads/DownloadsMotion';
 import {
   buildDownloadsScreenModel,
   computeSelectedRemoval,
+  downloadListEntries,
   toggleKeysSelection,
+  type DownloadListEntry,
   type DownloadsFilter,
   type DownloadWorkGroup,
 } from '../src/components/downloads/downloadsScreenLogic';
@@ -25,9 +29,11 @@ import { mediaDownloads } from '../src/infrastructure/offline/queue';
 import { partKey, type DownloadRow } from '../src/infrastructure/offline/model';
 import { resolveTouchHitSlop } from '../src/theme/tokens';
 
-type ListEntry =
-  | { kind: 'task'; id: string; task: DownloadRow }
-  | { kind: 'work'; id: string; group: DownloadWorkGroup; workIndex: number };
+const taskActions = [
+  { action: 'pause', label: '暂停' },
+  { action: 'resume', label: '继续' },
+  { action: 'retry', label: '重试' },
+] as const;
 
 export default function DownloadsScreen() {
   const router = useRouter();
@@ -35,30 +41,26 @@ export default function DownloadsScreen() {
   const { rows, error, loaded } = useDownloads();
 
   const [filter, setFilter] = useState<DownloadsFilter>('all');
+  const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [editing, setEditing] = useState(false);
   const [showRestricted, setShowRestricted] = useState(false);
   const [session, setSession] = useState<OfflineSelection>();
-  const [confirm, setConfirm] = useState<{ keys: string[]; task?: boolean }>();
+  const [confirm, setConfirm] = useState<{ items: DownloadRow[]; task?: boolean }>();
   const [removing, setRemoving] = useState(false);
+  const [removedCount, setRemovedCount] = useState(0);
   const [notice, setNotice] = useState('');
 
   const model = useMemo(
-    () => buildDownloadsScreenModel(rows, filter, showRestricted),
-    [rows, filter, showRestricted]
+    () => buildDownloadsScreenModel(rows, filter, showRestricted, query),
+    [rows, filter, showRestricted, query]
   );
 
-  const listData = useMemo<ListEntry[]>(() => {
-    const entries: ListEntry[] = [];
-    model.tasks.forEach((task) => {
-      entries.push({ kind: 'task', id: `task:${partKey(task.part)}`, task });
-    });
-    model.works.forEach((group, workIndex) => {
-      entries.push({ kind: 'work', id: `work:${group.id}`, group, workIndex });
-    });
-    return entries;
-  }, [model.tasks, model.works]);
+  const listData = useMemo(
+    () => downloadListEntries(model.tasks, model.works, expanded),
+    [model.tasks, model.works, expanded]
+  );
 
   const removalSummary = useMemo(
     () => computeSelectedRemoval(selected, rows),
@@ -89,15 +91,24 @@ export default function DownloadsScreen() {
   const handleRemoveConfirmed = async () => {
     if (!confirm || removing) return;
     setRemoving(true);
+    setRemovedCount(0);
     setNotice('');
     try {
-      for (const key of confirm.keys) {
-        await mediaDownloads.remove(key);
+      if (confirm.task) {
+        const task = confirm.items[0]!;
+        await mediaDownloads.remove(partKey(task.part), task);
       }
-      setManage(false);
-      setConfirm(undefined);
+      const failed = confirm.task ? [] : await mediaDownloads.removeSaved(confirm.items, setRemovedCount);
+      if (failed.length) {
+        setSelected(new Set(failed.map(item => partKey(item.part))));
+        setConfirm({ ...confirm, items: failed });
+        setNotice(`还有 ${failed.length} 项未能移除，请关闭播放或阅读后重试。`);
+      } else {
+        setManage(false);
+        setConfirm(undefined);
+      }
     } catch {
-      setNotice('有文件未能移除，请关闭播放或阅读后重试。');
+      setNotice('操作未完成，请检查本机存储后重试。');
     } finally {
       setRemoving(false);
     }
@@ -110,7 +121,16 @@ export default function DownloadsScreen() {
     }
   };
 
-  const renderItem = ({ item }: { item: ListEntry }) => {
+  const openWork = (group: DownloadWorkGroup, selected?: DownloadRow['saved']) => {
+    // 搜到单话时直接从命中项进入，仍允许连续阅读或播放同一作品的其他可见下载。
+    const parts = mediaDownloads.localParts(group.first)
+      .filter(item => showRestricted || item.rating !== 'adult');
+    if (!parts.length) return;
+    const start = selected ?? (query.trim() && group.items.length < parts.length ? group.first : undefined);
+    setSession({ items: parts, selected: start });
+  };
+
+  const renderItem = ({ item }: { item: DownloadListEntry }) => {
     if (item.kind === 'task') {
       const taskKey = partKey(item.task.part);
       const active = item.task.status === 'running' || item.task.status === 'waiting';
@@ -119,13 +139,28 @@ export default function DownloadsScreen() {
           row={item.task}
           palette={p}
           onTogglePause={() => (active ? mediaDownloads.pause(taskKey) : mediaDownloads.resume(taskKey))}
-          onCancel={() => setConfirm({ keys: [taskKey], task: true })}
+          onCancel={() => setConfirm({ items: [item.task], task: true })}
         />
       );
     }
 
     const { group, workIndex } = item;
     const isLast = workIndex === model.works.length - 1;
+    if (item.kind === 'parts') {
+      return (
+        <ExpandedPartsList
+          items={item.items}
+          first={item.offset === 0}
+          last={item.offset + item.items.length === group.items.length}
+          editing={editing}
+          selected={selected}
+          palette={p}
+          showBottomDivider={!isLast}
+          onSelectPart={key => handleToggleKeys([key])}
+          onOpenPart={part => openWork(group, part)}
+        />
+      );
+    }
     const isExpanded = expanded.has(group.id);
 
     return (
@@ -141,7 +176,7 @@ export default function DownloadsScreen() {
           if (editing) {
             handleToggleKeys(group.keys);
           } else {
-            setSession({ items: [...group.items] });
+            openWork(group);
           }
         }}
         onLongPressWork={() => {
@@ -158,13 +193,17 @@ export default function DownloadsScreen() {
             return next;
           });
         }}
-        onSelectPart={(key) => handleToggleKeys([key])}
-        onOpenPart={(part) => setSession({ items: [...group.items], selected: part })}
       />
     );
   };
 
   const dangerColor = p.isDark ? '#D94B67' : '#BA2E49';
+  const searching = Boolean(query.trim());
+  const hiddenOnly = model.hasRestricted && !showRestricted && !searching;
+  const clearSearch = () => {
+    setQuery('');
+    setManage(false);
+  };
 
   return (
     <SafeAreaView testID="downloads-screen" style={[s.root, { backgroundColor: p.canvas }]}>
@@ -205,7 +244,37 @@ export default function DownloadsScreen() {
           </View>
         </View>
 
-        {/* B1 纯文字筛选 + 跟手弹簧短圆指示点 + 右侧总体积 */}
+        <BrowserShellNotice />
+        {rows.size > 0 || query ? (
+          <View style={[s.search, { backgroundColor: p.surfaceSubtle }]}
+            {...(Platform.OS === 'web' ? { dataSet: { searchShell: 'downloads' } } as object : {})}>
+            <SearchIcon size={17} color={p.muted} />
+            <TextInput
+              testID="downloads-search"
+              accessibilityLabel="搜索离线下载"
+              placeholder="搜索作品、话数、集数或来源"
+              placeholderTextColor={p.muted}
+              style={[s.searchInput, { color: p.ink }]}
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="search"
+              maxLength={120}
+              value={query}
+              onChangeText={value => {
+                if (editing) setManage(false);
+                setQuery(value);
+              }}
+            />
+            {query ? (
+              <Pressable testID="downloads-clear-search" accessibilityRole="button"
+                accessibilityLabel="清空搜索" onPress={clearSearch}
+                style={({ pressed }) => [s.clearSearch, pressed && s.pressed]}>
+                <Text style={[s.actionLabel, { color: p.pine }]}>清空</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+
         <DownloadsTabBar
           filter={filter}
           counts={model.counts}
@@ -237,10 +306,31 @@ export default function DownloadsScreen() {
           </View>
         ) : null}
 
+        {model.tasks.length > 1 && !editing ? (
+          <View style={s.actions}>
+            <Text style={[s.taskCount, { color: p.muted }]}>
+              {searching ? '匹配任务' : '下载任务'} · {model.tasks.length}
+            </Text>
+            {taskActions.map(({ action, label }) => {
+              const keys = model.taskKeys[action];
+              if (!keys.length) return null;
+              return (
+                <Pressable key={action} testID={`downloads-${action}`}
+                  accessibilityRole="button" accessibilityLabel={`${label}当前列表中的 ${keys.length} 项任务`}
+                  onPress={() => mediaDownloads.applyToTasks(action, keys)}
+                  style={({ pressed }) => [s.action, pressed && s.pressed]}>
+                  <Text style={[s.actionLabel, { color: p.pine }]}>{label} {keys.length}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
+
         {/* 无框通透列表区 */}
         <FlatList
           key={filter}
           data={listData}
+          windowSize={7}
           keyExtractor={(item) => item.id}
           renderItem={renderItem}
           style={s.listFlex}
@@ -259,21 +349,25 @@ export default function DownloadsScreen() {
                 title={
                   error
                     ? '存储暂不可用'
-                    : model.hasRestricted && !showRestricted
+                    : searching
+                      ? '没有匹配的离线内容'
+                    : hiddenOnly
                       ? '分级内容已隐藏'
                       : '还没有离线内容'
                 }
                 description={
-                  error ||
-                  '在漫画或影视详情页点「缓存」选好集数，离线后在这里断网即看。'
+                  error || (searching
+                    ? '试试更短的关键词，或清空搜索查看当前分类。'
+                    : hiddenOnly ? '点「显示分级内容」查看本机已保存的作品。'
+                      : '在漫画或影视详情页选择要下载的内容，保存后即可离线查看。')
                 }
-                ctaLabel={error ? '重新读取' : '去书城'}
+                ctaLabel={error ? '重新读取' : searching ? '清空搜索' : '去书城'}
                 isError={Boolean(error)}
                 palette={p}
                 onPressCta={() =>
                   error
                     ? void mediaDownloads.load()
-                    : router.navigate('/(tabs)/store' as Href)
+                    : searching ? clearSearch() : router.navigate('/(tabs)/store' as Href)
                 }
               />
             )
@@ -289,7 +383,11 @@ export default function DownloadsScreen() {
             removing={removing}
             palette={p}
             onToggleSelectAll={() => handleToggleKeys(model.savedKeys)}
-            onDeleteSelected={() => setConfirm({ keys: [...selected] })}
+            onDeleteSelected={() => {
+              const items = [...selected].map(key => rows.get(key))
+                .filter((row): row is DownloadRow => row?.status === 'saved');
+              if (items.length) setConfirm({ items });
+            }}
           />
         ) : null}
       </View>
@@ -300,7 +398,7 @@ export default function DownloadsScreen() {
         title={
           confirm?.task
             ? '取消这项下载？'
-            : `移除 ${confirm?.keys.length ?? 0} 项离线内容？`
+            : `移除 ${confirm?.items.length ?? 0} 项离线内容？`
         }
       >
         <Text style={[s.modalBody, { color: p.muted }]}>
@@ -332,7 +430,9 @@ export default function DownloadsScreen() {
             ]}
           >
             <Text style={s.modalConfirmText}>
-              {removing ? '正在移除…' : confirm?.task ? '取消下载' : '确认移除'}
+              {removing
+                ? confirm && confirm.items.length > 1 ? `处理中 ${removedCount}/${confirm.items.length}` : '正在移除…'
+                : confirm?.task ? '取消下载' : '确认移除'}
             </Text>
           </Pressable>
         </View>
@@ -395,6 +495,36 @@ const s = StyleSheet.create({
     fontSize: 14,
     fontWeight: '600',
   },
+  search: {
+    flexDirection: 'row',
+    borderWidth: 1,
+    borderColor: 'transparent',
+    alignItems: 'center',
+    marginHorizontal: 20,
+    marginBottom: 10,
+    paddingHorizontal: 12,
+    gap: 8,
+    borderRadius: 14,
+    minHeight: 42,
+  },
+  searchInput: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 42,
+    paddingVertical: 6,
+    fontSize: 14,
+  },
+  clearSearch: { minHeight: 40, minWidth: 40, alignItems: 'center', justifyContent: 'center' },
+  actions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    marginHorizontal: 16,
+    marginBottom: 4,
+  },
+  taskCount: { marginLeft: 4, marginRight: 'auto', fontSize: 12.5, fontWeight: '500' },
+  action: { minHeight: 40, paddingHorizontal: 8, justifyContent: 'center' },
+  actionLabel: { fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'] },
   restrictedRow: {
     paddingHorizontal: 20,
     paddingBottom: 6,

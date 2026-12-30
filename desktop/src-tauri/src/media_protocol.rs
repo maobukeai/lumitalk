@@ -28,6 +28,7 @@ fn content_type_for_path(path: &Path) -> &'static str {
         Some("webp") => "image/webp",
         Some("gif") => "image/gif",
         Some("avif") => "image/avif",
+        Some("bmp") => "image/bmp",
         _ => "application/octet-stream",
     }
 }
@@ -172,6 +173,15 @@ pub fn handle_scheme_request(req: Request<Vec<u8>>, responder: UriSchemeResponde
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comic_image_types_survive_disk_reads() {
+        for ext in ["png", "webp", "gif", "avif", "bmp"] {
+            let path = format!("page.{ext}");
+            assert_eq!(content_type_for_path(Path::new(&path)), format!("image/{ext}"));
+        }
+        assert_eq!(content_type_for_path(Path::new("page.jpg")), "image/jpeg");
+    }
 
     #[test]
     fn parse_range_variants() {

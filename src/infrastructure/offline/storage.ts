@@ -13,16 +13,20 @@ export function assertPath(id: string, name?: string) {
 }
 
 function validEntry(item: SavedMedia, id: string) {
-  return item?.id === id && FOLDER.test(id) && typeof item.title === 'string' &&
+  return item?.id === id && typeof id === 'string' && FOLDER.test(id) && typeof item.title === 'string' &&
     typeof item.partId === 'string' && typeof item.partTitle === 'string' &&
     typeof item.sourceId === 'string' && typeof item.workId === 'string' &&
+    typeof item.sourceName === 'string' && Number.isFinite(item.savedAt) && Number.isFinite(item.index) &&
+    (item.lineId == null || typeof item.lineId === 'string') &&
+    (item.lineName == null || typeof item.lineName === 'string') &&
     (item.kind === 'comic' ? item.format === 'comic' :
       item.kind === 'video' && (item.format === 'hls' || item.format === 'progressive')) &&
     Number.isSafeInteger(item.bytes) && item.bytes > 0 &&
     Array.isArray(item.files) && item.files.length > 0 &&
-    item.files.every(f => f && FILE_NAME.test(f.name) && f.size > 0) &&
+    item.files.every(f => f && typeof f.name === 'string' && FILE_NAME.test(f.name) &&
+      typeof f.mime === 'string' && Number.isSafeInteger(f.size) && f.size > 0) &&
     (item.format !== 'hls' || (Array.isArray(item.playlists) && item.playlists.length > 0 &&
-      item.playlists.every(p => FILE_NAME.test(p.name) && typeof p.text === 'string')));
+      item.playlists.every(p => p && typeof p.name === 'string' && FILE_NAME.test(p.name) && typeof p.text === 'string')));
 }
 
 export interface MediaDisk {
@@ -31,7 +35,10 @@ export interface MediaDisk {
   write(id: string, name: string, mime: string, bytes: Uint8Array, offset?: number): Promise<void>;
   commit(item: SavedMedia): Promise<void>;
   open(id: string, file: SavedFile): Promise<LocalUri>;
+  /** 浏览器以一笔只读事务按传入顺序取得多份文件，不创建需要释放的 URL。 */
+  readBlobs?(id: string, files: readonly SavedFile[]): Promise<Blob[]>;
   remove(id: string): Promise<void>;
+  removeMany?(ids: readonly string[]): Promise<void>;
   clear(): Promise<void>;
 }
 
@@ -94,15 +101,45 @@ export function browserMediaDisk(dbName = DB): MediaDisk {
     return t.objectStore('items').delete(id);
   };
 
+  async function readBlobs(id: string, files: readonly SavedFile[]) {
+    if (!files.length) return [];
+    const requests: IDBRequest<Blob[]>[] = [];
+    await transact(['files'], 'readonly', t => {
+      const store = t.objectStore('files');
+      for (const { name } of files) {
+        assertPath(id, name);
+        const range = IDBKeyRange.bound([id, name], [id, name, Number.MAX_SAFE_INTEGER]);
+        requests.push(store.getAll(range));
+      }
+      return requests[0]!;
+    });
+    return files.map((file, i) => {
+      const chunks = requests[i]!.result;
+      const blob = chunks.length === 1 && chunks[0]?.type === file.mime
+        ? chunks[0] : new Blob(chunks, { type: file.mime });
+      if (blob.size !== file.size) throw missing();
+      return blob;
+    });
+  }
+
   const disk: MediaDisk = {
     async list() {
       const entries: (SavedMedia | { id: string; startedAt: number })[] =
         await transact(['items'], 'readonly', t => t.objectStore('items').getAll());
       const saved: SavedMedia[] = [];
       for (const entry of entries) {
+        if (!entry || typeof entry !== 'object') continue;
         if ('startedAt' in entry) {
-          // 其他标签页也可能正在写入，避免删除它们的在途文件。
-          if (FOLDER.test(entry.id) && Date.now() - entry.startedAt > 86400000) await disk.remove(entry.id);
+          if (typeof entry.id !== 'string' || !FOLDER.test(entry.id) || !Number.isFinite(entry.startedAt) ||
+              Date.now() - entry.startedAt <= 86400000) continue;
+          // 读取列表后另一个窗口可能刚好提交了文件。只在同一事务内复查并清理旧临时项。
+          await transact(['items', 'files'], 'readwrite', t => {
+            const pending = t.objectStore('items').get(entry.id);
+            pending.onsuccess = () => {
+              if (pending.result?.startedAt === entry.startedAt) removeIn(t, entry.id);
+            };
+            return pending;
+          });
         } else if (validEntry(entry, entry.id)) saved.push(entry);
       }
       return saved;
@@ -142,17 +179,20 @@ export function browserMediaDisk(dbName = DB): MediaDisk {
         return pending;
       });
     },
-    async open(id, file) {
-      assertPath(id, file.name);
-      const range = IDBKeyRange.bound([id, file.name], [id, file.name, Number.MAX_SAFE_INTEGER]);
-      const chunks = await transact(['files'], 'readonly', t => t.objectStore('files').getAll(range));
-      const blob = new Blob(chunks, { type: file.mime });
-      if (blob.size !== file.size) throw missing();
-      return blobUri(blob);
-    },
+    readBlobs,
+    async open(id, file) { return blobUri((await readBlobs(id, [file]))[0]!); },
     async remove(id) {
       assertPath(id);
       await transact(['items', 'files'], 'readwrite', t => removeIn(t, id));
+    },
+    async removeMany(ids) {
+      if (!ids.length) return;
+      ids.forEach(id => assertPath(id));
+      await transact(['items', 'files'], 'readwrite', t => {
+        let request!: IDBRequest<undefined>;
+        for (const id of ids) request = removeIn(t, id);
+        return request;
+      });
     },
     async clear() {
       await transact(['items', 'files'], 'readwrite', t => {

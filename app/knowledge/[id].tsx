@@ -1,4 +1,5 @@
-import { sectionExcerpt } from '../../src/domain/readingText';
+import { readingPracticeText, sectionExcerpt } from '../../src/domain/readingText';
+import { useReadingReview } from '../../src/components/ReadingReviewDateSheet';
 import { SwitchIndicator } from '../../src/components/SwitchIndicator';
 import { prepareSpokenReading } from '../../src/state/prepareSpokenReading';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -205,7 +206,6 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
   const saveKnowledgeNote = useAppStore((s) => s.saveKnowledgeNote);
   const toggleKnowledgeBookmark = useAppStore((s) => s.toggleKnowledgeBookmark);
   const setKnowledgeLocalOnly = useAppStore((s) => s.setKnowledgeLocalOnly);
-  const markKnowledgeUnderstood = useAppStore((s) => s.markKnowledgeUnderstood);
   const markCardStudied = useAppStore((s) => s.markCardStudied);
 
   useEffect(() => {
@@ -232,7 +232,7 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
   const [noteDraft, setNoteDraft] = useState(kb?.userNote ?? '');
   const [savingNote, setSavingNote] = useState(false);
   const [togglingLocalOnly, setTogglingLocalOnly] = useState(false);
-  const [markingRead, setMarkingRead] = useState(false);
+  const review = useReadingReview(kb);
   const [rawSourceExpanded, setRawSourceExpanded] = useState(false);
   const [noteSheetOpen, setNoteSheetOpen] = useState(false);
 
@@ -257,6 +257,7 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
     if (kb) {
       setNoteDraft(kb.userNote);
       setRawSourceExpanded(false);
+      review.close();
       setUnlockId(null);
       setSheetError('');
       setNoteSheetOpen(false);
@@ -347,18 +348,6 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
     void toggleKnowledgeBookmark(kb.id);
   };
 
-  const handleMarkUnderstood = async () => {
-    if (!kb || kb.mastery !== 'new') return;
-    setMarkingRead(true);
-    try {
-      await markKnowledgeUnderstood(kb.id);
-    } catch {
-      useAppStore.getState().showToast('复习计划未能更新，请稍后重试。', 'error');
-    } finally {
-      setMarkingRead(false);
-    }
-  };
-
   const handleVoiceQuiz = async () => {
     if (!kb) return;
     const target = await prepareSpokenReading(kb.id);
@@ -412,9 +401,10 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
     );
   }
 
-  const unread = kb.mastery === 'new';
+  const unread = !!review.plan && !review.plan.date;
   const masterySpec = getMasteryPillSpec(kb.mastery, palette);
-  const rawSourceText = kb.rawSourceText?.trim() ?? '';
+  const rawSourceText = readingPracticeText(kb.rawSourceText);
+  const canReschedule = !!review.plan?.date;
   const hasRawSource = rawSourceText.length > 0;
   const sectionTitle = kb.sectionTitle?.trim() ?? '';
   const bookId = kb.bookId?.trim() || null;
@@ -708,7 +698,7 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
                 {rawSourceExpanded ? (
                   <View style={styles.rawFoldBody}>
                     <Text selectable style={styles.rawFoldText}>
-                      {kb.rawSourceText}
+                      {rawSourceText}
                     </Text>
                   </View>
                 ) : null}
@@ -774,17 +764,18 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
           <View style={styles.bottomDockInner}>
             <View style={[styles.dockCapsule, webBlurStyle]}>
               <Pressable
-                onPress={() => void handleMarkUnderstood()}
-                disabled={!unread || markingRead}
+                onPress={() => void review.open()}
+                disabled={!review.plan || review.saving}
                 accessibilityRole="button"
                 accessibilityLabel={
-                  unread ? '加入复习' : kb.nextReviewAt ? '已安排复习' : '已学习'
+                  unread ? '加入复习' : canReschedule ? '调整复习日期，当前为 ' + kb.nextReviewAt :
+                    kb.nextReviewAt ? '已安排复习' : '已学习'
                 }
                 style={({ pressed }) => [
                   styles.dockBtn,
                   styles.dockBtnWide,
                   !unread && styles.dockBtnDone,
-                  pressed && unread && styles.tactilePressed,
+                  pressed && (unread || canReschedule) && styles.tactilePressed,
                 ]}
               >
                 <CheckIcon
@@ -798,7 +789,7 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
                   ]}
                   numberOfLines={1}
                 >
-                  {markingRead ? '记录中' : unread ? '加入复习' : kb.nextReviewAt ? '已安排' : '已学习'}
+                  {review.saving ? '记录中' : unread ? '加入复习' : canReschedule ? '调整日期' : kb.nextReviewAt ? '已安排' : '已学习'}
                 </Text>
               </Pressable>
 
@@ -853,6 +844,7 @@ export default function KnowledgeDetailScreen(): React.JSX.Element {
         </View>
       </Animated.View>
 
+      {review.sheet}
       <SheetModal
         visible={noteSheetOpen || Boolean(unlockPending)}
         onClose={closeNotes}

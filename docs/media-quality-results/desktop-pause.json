@@ -1,0 +1,266 @@
+{
+  "engine": "Microsoft Edge",
+  "fixture": "local HLS, 24fps",
+  "injectedDroppedFrameCount": 5,
+  "before": {
+    "keyboard": {
+      "checked": "false",
+      "paused": true
+    },
+    "recovery": {
+      "pauses": 0,
+      "waiting": 0,
+      "states": [
+        {
+          "ms": 80,
+          "mode": "original"
+        },
+        {
+          "ms": 1744,
+          "mode": "cubic"
+        },
+        {
+          "ms": 2504,
+          "mode": "original"
+        }
+      ],
+      "recovered": false,
+      "advanced": 36.01,
+      "paused": false,
+      "dropped": 0,
+      "label": " · 1280×720\n1.5 Mbps · avc1\n640×360\n450 kbps · avc1\n自动随网速调整。手选档位会在后续分片生效。\n清晰增强\n原画 · 流畅度保护\n动漫超分\n适合动画 / 漫剧，放大时生效"
+    }
+  },
+  "after": [
+    {
+      "key": "video-desktop",
+      "width": 1366,
+      "height": 900,
+      "samples": [
+        {
+          "mode": "off",
+          "outputs": {
+            "original": 12
+          },
+          "playedSeconds": 3.16,
+          "frames": 76,
+          "dropped": 0,
+          "source": [
+            640,
+            360
+          ]
+        },
+        {
+          "mode": "detail",
+          "outputs": {
+            "cubic 944 531": 12
+          },
+          "playedSeconds": 3.08,
+          "frames": 74,
+          "dropped": 0,
+          "source": [
+            640,
+            360
+          ]
+        },
+        {
+          "mode": "anime",
+          "outputs": {
+            "anime4k 944 531": 12
+          },
+          "playedSeconds": 3.09,
+          "frames": 74,
+          "dropped": 0,
+          "source": [
+            640,
+            360
+          ]
+        }
+      ],
+      "start": {
+        "size": [
+          1280,
+          720
+        ],
+        "time": 0.09,
+        "fit": "contain"
+      },
+      "low": {
+        "size": [
+          640,
+          360
+        ],
+        "time": 4.1,
+        "fit": "contain"
+      },
+      "hasEnhancement": true,
+      "keyboard": {
+        "checked": "true",
+        "paused": false
+      },
+      "recovery": {
+        "pauses": 0,
+        "waiting": 0,
+        "states": [
+          {
+            "ms": 82,
+            "mode": "original"
+          },
+          {
+            "ms": 1751,
+            "mode": "cubic"
+          },
+          {
+            "ms": 2529,
+            "mode": "original"
+          },
+          {
+            "ms": 4584,
+            "mode": "cubic"
+          }
+        ],
+        "recovered": true,
+        "retryMs": 2055,
+        "advanced": 4.58,
+        "paused": false,
+        "dropped": 0,
+        "label": "20\n1.5 Mbps · avc1\n640×360\n450 kbps · avc1\n自动随网速调整。手选档位会在后续分片生效。\n清晰增强\n细节增强 · 输出 944 × 531\n动漫超分\n适合动画 / 漫剧，放大时生效"
+      },
+      "stale": {
+        "hidden": true,
+        "advanced": 1.26
+      },
+      "manualPause": true,
+      "menuPauses": 0,
+      "high": {
+        "size": [
+          1280,
+          720
+        ],
+        "time": 32.09,
+        "fit": "contain"
+      },
+      "normalKeys": {
+        "paused": true,
+        "continued": true
+      },
+      "playButton": {
+        "clicked": true,
+        "resumed": true
+      }
+    },
+    {
+      "key": "drama-desktop",
+      "width": 1920,
+      "height": 1080,
+      "samples": [
+        {
+          "mode": "off",
+          "outputs": {
+            "original": 12
+          },
+          "playedSeconds": 3.09,
+          "frames": 74,
+          "dropped": 0,
+          "source": [
+            360,
+            640
+          ]
+        },
+        {
+          "mode": "detail",
+          "outputs": {
+            "cubic 606 1078": 12
+          },
+          "playedSeconds": 3.07,
+          "frames": 74,
+          "dropped": 0,
+          "source": [
+            360,
+            640
+          ]
+        },
+        {
+          "mode": "anime",
+          "outputs": {
+            "anime4k 606 1078": 12
+          },
+          "playedSeconds": 3.06,
+          "frames": 74,
+          "dropped": 0,
+          "source": [
+            360,
+            640
+          ]
+        }
+      ],
+      "start": {
+        "size": [
+          720,
+          1280
+        ],
+        "time": 0.04,
+        "fit": "cover"
+      },
+      "low": {
+        "size": [
+          360,
+          640
+        ],
+        "time": 4.09,
+        "fit": "cover"
+      },
+      "hasEnhancement": true,
+      "keyboard": {
+        "checked": "true",
+        "paused": false
+      },
+      "recovery": {
+        "pauses": 0,
+        "waiting": 0,
+        "states": [
+          {
+            "ms": 82,
+            "mode": "original"
+          },
+          {
+            "ms": 1723,
+            "mode": "cubic"
+          },
+          {
+            "ms": 2577,
+            "mode": "original"
+          },
+          {
+            "ms": 4597,
+            "mode": "cubic"
+          }
+        ],
+        "recovered": true,
+        "retryMs": 2020,
+        "advanced": 4.6,
+        "paused": false,
+        "dropped": 0,
+        "label": "0\n1.5 Mbps · avc1\n360×640\n450 kbps · avc1\n自动随网速调整。手选档位会在后续分片生效。\n清晰增强\n细节增强 · 输出 606 × 1078\n动漫超分\n适合动画 / 漫剧，放大时生效"
+      },
+      "stale": {
+        "hidden": true,
+        "advanced": 1.25
+      },
+      "manualPause": true,
+      "menuPauses": 0,
+      "high": {
+        "size": [
+          720,
+          1280
+        ],
+        "time": 32.09,
+        "fit": "cover"
+      },
+      "normalKeys": {
+        "paused": true,
+        "continued": true
+      }
+    }
+  ]
+}

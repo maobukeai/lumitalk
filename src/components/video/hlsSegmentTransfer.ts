@@ -33,17 +33,19 @@ export class HlsSegmentTransfer {
     this.result = this.download();
   }
 
-  private setDeadline(ms: number) {
+  private setDeadline(ms: number, fromNow = false) {
     clearTimeout(this.timer);
+    const remaining = fromNow ? Math.max(0, ms) : Math.max(0, this.start + ms - performance.now());
     this.timer = setTimeout(() => {
       this.timedOut = true;
       this.controller.abort();
-    }, Math.max(0, this.start + ms - performance.now()));
+    }, remaining);
   }
 
   attach(stats: LoaderStats, timeout?: number, mark?: number, send?: (data: ArrayBuffer) => void) {
     if (this.timer === undefined || this.controller.signal.aborted) return;
-    if (timeout && Number.isFinite(timeout)) this.setDeadline(timeout);
+    // 前台接管时给予从当前时刻起算的完整超时窗口，避免低优先级后台排队耗光前台超时预算。
+    if (timeout && Number.isFinite(timeout)) this.setDeadline(timeout, true);
     this.stats = stats;
     stats.loading.start = this.start;
     if (send && mark && mark > 0 && Number.isFinite(mark)) {

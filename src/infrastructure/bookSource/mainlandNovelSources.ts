@@ -9,6 +9,8 @@
  */
 
 import type { BookSourceBookItem, BookSourceCatalog } from '../../domain/types';
+import { MAINLAND_NOVEL_TRAILER_BLOCK_RE } from '../../domain/readingText';
+export { stripMainlandNovelTrailer } from '../../domain/readingText';
 import { decodeXmlEntities } from './opdsParser';
 import { getPublicWebnovelBookSource, getPublicWebnovelCatalogSource, isPublicWebnovelPage } from './publicWebnovelSources';
 
@@ -1128,9 +1130,6 @@ export async function fetchMainlandNovelFullDirectory(
   };
 }
 
-const MAINLAND_NOVEL_TRAILER_BLOCK_RE =
-  /\n*---\s*\n本次已抓取前\s*(\d+)\s*章(?:（全书共\s*(\d+)\s*章）)?，[^\n]*?(https:\/\/[^\s]+)\s*$/;
-
 export function parseMainlandNovelContinuationHint(
   text: string
 ): MainlandNovelContinuationHint | null {
@@ -1149,10 +1148,6 @@ export function parseMainlandNovelContinuationHint(
       ? { totalChapters }
       : {}),
   };
-}
-
-export function stripMainlandNovelTrailer(text: string): string {
-  return text.replace(MAINLAND_NOVEL_TRAILER_BLOCK_RE, '').trimEnd();
 }
 
 export function buildMainlandNovelContinuationTrailer(params: {

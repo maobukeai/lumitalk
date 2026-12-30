@@ -8,24 +8,20 @@ import {
   View,
 } from 'react-native';
 import { Directory, File, Paths } from 'expo-file-system';
+import { useFocusEffect } from 'expo-router';
 import type { DomWebViewProps, DomWebViewRef } from '@expo/dom-webview';
 import { useAppTheme } from '../useAppTheme';
+import { readerDynamicPatch, readerNotesChange } from './readerBridgeUpdates';
+import { packReaderBook, sameReaderBook, type ReaderBookData, type ReaderSection } from './readerBookData';
 import { getNativePrefsStorage } from '../../infrastructure/storage/nativePrefsStorage';
 import type { KnowledgeItem } from '../../domain/types';
-import type {
-  EnhancedBookChapterSummary,
-  EnhancedBookShelfItem,
-} from '../../domain/libraryEngine';
-import type { WebnovelDirectory } from '../../domain/webnovelDirectory';
+import type { EnhancedBookChapterSummary } from '../../domain/libraryEngine';
 import type {
   ReaderFontFamilyPreset,
   ReaderLineHeightPreset,
   ReadingNoteItem,
 } from '../../state/useAppStore';
-import type {
-  HighlightColorKey,
-  HighlightStyleKey,
-} from './readerVisualPrefs';
+import { noteHighlight, type NoteHighlightAppearance } from '../../domain/noteHighlight';
 import {
   READER_WEBVIEW_HTML,
   READER_WEBVIEW_HTML_HASH,
@@ -41,8 +37,11 @@ export interface WeReadFlatSection {
 export interface WeReadSearchLocateState {
   readonly cardId: string;
   readonly index: number;
+  readonly offset?: number;
+  readonly requestId?: number;
   readonly query: string;
   readonly totalHits: number;
+  readonly scanning?: boolean;
   readonly hitIndex: number;
 }
 
@@ -55,11 +54,11 @@ export interface WeReadWebnovelContinuation {
   readonly onLoadMore: () => void;
 }
 
-export interface WeReadFoliateReaderProps {
-  readonly book: EnhancedBookShelfItem;
-  readonly flatSections: readonly WeReadFlatSection[];
-  readonly activeCard: KnowledgeItem;
-  readonly activeChapter: EnhancedBookChapterSummary;
+export interface WeReadFoliateReaderProps<Section extends ReaderSection = WeReadFlatSection> {
+  readonly book: ReaderBookData['book'];
+  readonly flatSections: readonly Section[];
+  readonly activeCard: Section['card'];
+  readonly activeChapter: Section['chapter'];
   readonly activeGlobalIndex: number;
   readonly readerFontSize: number;
   readonly readerLineHeight: ReaderLineHeightPreset;
@@ -83,19 +82,22 @@ export interface WeReadFoliateReaderProps {
   readonly searchLocate: WeReadSearchLocateState | null;
   readonly initialTocOpen?: boolean;
   readonly initialReadingAnchor?: import('../../domain/readingAnchor').ReadingAnchor;
+  readonly initialNoteId?: string;
   readonly canRefineChapter: boolean;
+  readonly reviewPlan?: { readonly date: string | null; readonly saving: boolean } | null;
+  readonly onReviewSection?: () => void;
   readonly distillingChapter: boolean;
   readonly onBack: () => void;
   readonly onNavigateSection: (
-    section: WeReadFlatSection,
+    section: Section,
     options?: { markPreviousRead?: boolean }
   ) => void;
   readonly onSyncSectionFromEngine: (
-    section: WeReadFlatSection,
+    section: Section,
     markPreviousCardId?: string | null
   ) => void;
   /** 同步当前页面最上方可见的正文段落索引，供点「朗读」时从当前正在看的页面起读 */
-  readonly onVisibleParagraphChange?: (cardId: string, paragraphIndex: number, offset?: number) => void;
+  readonly onVisibleParagraphChange?: (cardId: string, paragraphIndex: number, offset?: number, pagePercent?: number) => void;
   /** 汇报当前朗读段落是否仍在屏幕可见区内（false 时提示「回到朗读处」） */
   readonly onSpeakingVisibilityChange?: (inView: boolean) => void;
   /** 汇报阅读器沉浸状态栏偏好与菜单显隐状态，供宿主控制原生/模拟状态栏 */
@@ -108,6 +110,7 @@ export interface WeReadFoliateReaderProps {
   readonly onSetFontFamily: (preset: ReaderFontFamilyPreset) => void;
   readonly onToggleNightMode: () => void;
   readonly onToggleBookmark: () => void;
+  readonly onRemoveBookmark?: (cardId: string) => void;
   readonly onOpenSearch: () => void;
   readonly onStepSearchHit: (delta: -1 | 1) => void;
   readonly onClearSearchLocate: () => void;
@@ -119,17 +122,14 @@ export interface WeReadFoliateReaderProps {
     cardId: string;
     passage: string;
     note: string;
-    color: HighlightColorKey;
-    style: HighlightStyleKey;
+    highlight: NoteHighlightAppearance;
   }) => Promise<ReadingNoteItem | null>;
   readonly onUpdateHighlightNote: (
     item: ReadingNoteItem,
     nextNote: string,
-    color: HighlightColorKey,
-    style: HighlightStyleKey
-  ) => Promise<void>;
-  readonly onDeleteHighlightNote: (item: ReadingNoteItem) => Promise<void>;
-  readonly onEditNoteInModal: (item: ReadingNoteItem) => void;
+    highlight: NoteHighlightAppearance
+  ) => Promise<boolean>;
+  readonly onEditNoteInModal: (item: ReadingNoteItem, confirmDelete?: boolean) => void;
   readonly onToggleLocalOnly: () => void;
   readonly onRequestDistillChapter: () => void;
   readonly onOpenQuiz: () => void;
@@ -137,7 +137,7 @@ export interface WeReadFoliateReaderProps {
   readonly onShowToast: (msg: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
   readonly webnovelContinuation?: WeReadWebnovelContinuation | null;
   /** 在线 TXT 网文的完整章节目录（仅元数据）；未提供时目录只列已载入章节 */
-  readonly webnovelDirectory?: WebnovelDirectory | null;
+  readonly webnovelDirectory?: ReaderBookData['webnovelDirectory'];
   /** 正在按目录懒加载的章节序号（1-based），用于高亮“加载中” */
   readonly webnovelPendingChapterIndex?: number | null;
   /** 点击目录中尚未载入的章节：按批懒加载并跳转 */
@@ -146,7 +146,6 @@ export interface WeReadFoliateReaderProps {
 
 const ALLOWED_READER_STORAGE_KEYS = new Set<string>([
   'lumitalk.reader.visualPrefs.v1',
-  'lumitalk.reader.noteHighlightStyles.v1',
 ]);
 
 const READER_HTML_FILE_PREFIX = 'lumitalk-reader-';
@@ -262,9 +261,11 @@ export function WeReadFoliateReader(
   const [webViewReady, setWebViewReady] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
 
-  const lastBookSignatureRef = useRef<string>('');
-  const lastDynSignatureRef = useRef<string>('');
-  const lastFastDynSignatureRef = useRef<string>('');
+  const lastSyncRef = useRef<{
+    source: ReaderBookData;
+    dyn: Record<string, unknown> & { bookReadingNotes: readonly ReadingNoteItem[] };
+    notesRevision: number;
+  } | null>(null);
   const pendingBackResolversRef = useRef<Map<number, (handled: boolean) => void>>(new Map());
   const backReqSeqRef = useRef(1);
 
@@ -284,40 +285,14 @@ export function WeReadFoliateReader(
 
   const pendingBackTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
 
-  useEffect(() => {
-    const timers = pendingBackTimersRef.current;
-    const resolvers = pendingBackResolversRef.current;
-    return () => {
-      for (const t of timers) clearTimeout(t);
-      timers.clear();
-      resolvers.clear();
-    };
-  }, []);
+  const source = useMemo<ReaderBookData>(() => ({
+    book: props.book, flatSections: props.flatSections, webnovelDirectory: props.webnovelDirectory,
+  }), [props.book, props.flatSections, props.webnovelDirectory]);
 
-  const buildBookPayload = useCallback(() => {
-    const p = propsRef.current;
-    // 去重压缩：每张 card 全文仅在 flatSections[].card 中序列化一次，chapter.cards 仅传 id 列表（减少 65%~85% IPC 体积）
-    const chapters = p.book.chapters.map((ch) => ({
-      chapterId: ch.chapterId,
-      chapterIndex: ch.chapterIndex,
-      chapterTitle: ch.chapterTitle,
-      cardIds: ch.cards.map((c) => c.id),
-    }));
-    const { chapters: _omitted, ...bookMeta } = p.book;
-    return {
-      book: { ...bookMeta, chapters },
-      flatSections: p.flatSections.map((sec) => ({
-        card: sec.card,
-        chapterId: sec.chapter.chapterId,
-        globalIndex: sec.globalIndex,
-        indexInChapter: sec.indexInChapter,
-      })),
-      webnovelDirectory: p.webnovelDirectory ?? null,
-    };
-  }, []);
-
-  const buildDynPayload = useCallback(() => {
-    const p = propsRef.current;
+  const bookmarked = useMemo(() => Array.from(props.bookmarkedCardIds), [props.bookmarkedCardIds]);
+  const completed = useMemo(() => Array.from(props.completedCardIds), [props.completedCardIds]);
+  const dynPayload = useMemo(() => {
+    const p = props;
     return {
       activeCardId: p.activeCard.id,
       activeChapterId: p.activeChapter.chapterId,
@@ -329,8 +304,8 @@ export function WeReadFoliateReader(
       safeAreaTop: p.safeAreaTop ?? 0,
       chromeSafeAreaTop: p.chromeSafeAreaTop ?? p.safeAreaTop ?? 0,
       safeAreaBottom: p.safeAreaBottom ?? 0,
-      bookmarkedCardIds: Array.from(p.bookmarkedCardIds),
-      completedCardIds: Array.from(p.completedCardIds),
+      bookmarkedCardIds: bookmarked,
+      completedCardIds: completed,
       bookReadingNotes: p.bookReadingNotes,
       audiobookOpen: p.audiobookOpen,
       audiobookParagraphIndex: p.audiobookParagraphIndex,
@@ -338,9 +313,8 @@ export function WeReadFoliateReader(
       locateSpeakingNonce: p.locateSpeakingNonce,
       modalOpen: p.modalOpen,
       searchLocate: p.searchLocate,
-      initialTocOpen: p.initialTocOpen,
-      initialReadingAnchor: p.initialReadingAnchor,
       canRefineChapter: p.canRefineChapter,
+      reviewPlan: p.reviewPlan ?? null,
       distillingChapter: p.distillingChapter,
       webnovelContinuation: p.webnovelContinuation
         ? {
@@ -355,7 +329,18 @@ export function WeReadFoliateReader(
       hostThemeMode,
       hostPreset,
     };
-  }, [hostThemeMode, hostPreset]);
+  }, [
+    props.activeCard.id, props.activeChapter.chapterId, props.activeGlobalIndex,
+    props.readerFontSize, props.readerLineHeight, props.readerFontFamily, props.readerNightMode,
+    props.safeAreaTop, props.chromeSafeAreaTop, props.safeAreaBottom,
+    bookmarked, completed, props.bookReadingNotes,
+    props.audiobookOpen, props.audiobookParagraphIndex, props.audiobookSpeaking,
+    props.locateSpeakingNonce, props.modalOpen, props.searchLocate, props.canRefineChapter, props.reviewPlan,
+    props.distillingChapter, props.webnovelContinuation?.loadedChapters,
+    props.webnovelContinuation?.totalChapters, props.webnovelContinuation?.hasMore,
+    props.webnovelContinuation?.loading, props.webnovelContinuation?.error,
+    props.webnovelPendingChapterIndex, hostThemeMode, hostPreset,
+  ]);
 
   const postToWebView = useCallback((message: Record<string, unknown>) => {
     const ref = webViewRef.current;
@@ -366,122 +351,46 @@ export function WeReadFoliateReader(
     );
   }, []);
 
-  const bookSignature = useMemo(() => {
-    const firstId = props.flatSections[0]?.card.id ?? '';
-    const lastId = props.flatSections[props.flatSections.length - 1]?.card.id ?? '';
-    const dirCount = props.webnovelDirectory?.chapters.length ?? 0;
-    return `${props.book.id}::${props.flatSections.length}::${firstId}::${lastId}::${dirCount}`;
-  }, [props.book.id, props.flatSections, props.webnovelDirectory?.chapters.length]);
-
-  // 高频增量字段（有声朗读段落索引、播放态、定位脉冲、搜索跳转）独立于重型书签/笔记载荷
-  const fastDynPayload = useMemo(
-    () => ({
-      audiobookOpen: props.audiobookOpen,
-      audiobookParagraphIndex: props.audiobookParagraphIndex,
-      audiobookSpeaking: props.audiobookSpeaking,
-      locateSpeakingNonce: props.locateSpeakingNonce,
-      searchLocate: props.searchLocate,
-    }),
-    [
-      props.audiobookOpen,
-      props.audiobookParagraphIndex,
-      props.audiobookSpeaking,
-      props.locateSpeakingNonce,
-      props.searchLocate,
-    ]
-  );
-  const fastDynSignature = useMemo(() => JSON.stringify(fastDynPayload), [fastDynPayload]);
-
-  const dynPayload = useMemo(() => buildDynPayload(), [
-    buildDynPayload,
-    props.activeCard.id,
-    props.activeChapter.chapterId,
-    props.activeGlobalIndex,
-    props.readerFontSize,
-    props.readerLineHeight,
-    props.readerFontFamily,
-    props.readerNightMode,
-    props.safeAreaTop,
-    props.chromeSafeAreaTop,
-    props.safeAreaBottom,
-    props.bookmarkedCardIds,
-    props.completedCardIds,
-    props.bookReadingNotes,
-    props.modalOpen,
-    props.initialTocOpen,
-    props.initialReadingAnchor,
-    props.canRefineChapter,
-    props.distillingChapter,
-    props.webnovelContinuation?.loadedChapters,
-    props.webnovelContinuation?.totalChapters,
-    props.webnovelContinuation?.hasMore,
-    props.webnovelContinuation?.loading,
-    props.webnovelContinuation?.error,
-    props.webnovelPendingChapterIndex,
-    hostThemeMode,
-    hostPreset,
-  ]);
-
-  const dynSignature = useMemo(() => JSON.stringify(dynPayload), [dynPayload]);
-
-  // WebView 就绪后推入初始化数据
   useEffect(() => {
     if (!webViewReady) return;
-    lastBookSignatureRef.current = bookSignature;
-    lastDynSignatureRef.current = dynSignature;
-    lastFastDynSignatureRef.current = fastDynSignature;
-    postToWebView({
-      type: 'init',
-      storageSeed: readSeededReaderStorage(),
-      hostThemeMode,
-      hostPreset,
-      bookData: buildBookPayload(),
-      dyn: { ...dynPayload, ...fastDynPayload },
-    });
-  }, [webViewReady, reloadKey]);
-
-  // 后续章节列表变化时增量同步书数据
-  useEffect(() => {
-    if (!webViewReady) return;
-    if (bookSignature === lastBookSignatureRef.current) return;
-    lastBookSignatureRef.current = bookSignature;
-    lastDynSignatureRef.current = dynSignature;
-    lastFastDynSignatureRef.current = fastDynSignature;
-    postToWebView({
-      type: 'syncBook',
-      bookData: buildBookPayload(),
-      dyn: { ...dynPayload, ...fastDynPayload },
-    });
-  }, [webViewReady, bookSignature, dynSignature, fastDynSignature, buildBookPayload, dynPayload, fastDynPayload, postToWebView]);
-
-  // 后续样式/书签/笔记变化时同步完整动态 props
-  useEffect(() => {
-    if (!webViewReady) return;
-    if (dynSignature === lastDynSignatureRef.current) return;
-    lastDynSignatureRef.current = dynSignature;
-    lastFastDynSignatureRef.current = fastDynSignature;
-    postToWebView({
-      type: 'syncProps',
-      dyn: { ...dynPayload, ...fastDynPayload },
-    });
-  }, [webViewReady, dynSignature, fastDynSignature, dynPayload, fastDynPayload, postToWebView]);
-
-  // 有声朗读段落切换 / 站内搜索定位：仅注入 ~120B 极小 patchDyn，避免重传整本 bookReadingNotes
-  useEffect(() => {
-    if (!webViewReady) return;
-    if (fastDynSignature === lastFastDynSignatureRef.current) return;
-    lastFastDynSignatureRef.current = fastDynSignature;
-    postToWebView({
-      type: 'patchDyn',
-      patch: fastDynPayload,
-    });
-  }, [webViewReady, fastDynSignature, fastDynPayload, postToWebView]);
+    const previous = lastSyncRef.current;
+    if (!previous || !sameReaderBook(previous.source, source)) {
+      lastSyncRef.current = { source, dyn: dynPayload, notesRevision: 0 };
+      // 阅读锚点、目录和笔记入口只用于打开书籍。进度回写时不应重新定位。
+      const { initialTocOpen, initialReadingAnchor, initialNoteId } = propsRef.current;
+      postToWebView({
+        ...(previous ? { type: 'syncBook' } : {
+          type: 'init', storageSeed: readSeededReaderStorage(), hostThemeMode, hostPreset,
+        }),
+        bookData: packReaderBook(source),
+        dyn: { ...dynPayload, initialTocOpen, initialReadingAnchor, initialNoteId },
+      });
+      return;
+    }
+    const patch = readerDynamicPatch(previous.dyn, dynPayload);
+    if (!patch) {
+      previous.source = source;
+      return;
+    }
+    let notesRevision = previous.notesRevision;
+    let notesChange;
+    if (patch.bookReadingNotes) {
+      notesChange = readerNotesChange(previous.dyn.bookReadingNotes, dynPayload.bookReadingNotes, notesRevision);
+      if (notesChange) delete patch.bookReadingNotes;
+      patch.notesRevision = ++notesRevision;
+    }
+    lastSyncRef.current = { source, dyn: dynPayload, notesRevision };
+    postToWebView({ type: 'patchDyn', patch, notesChange });
+  }, [webViewReady, source, dynPayload, postToWebView, hostThemeMode, hostPreset]);
 
   // Android 物理返回键：优先关闭阅读器内抽屉/排版浮层，再退回上一页
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     if (Platform.OS !== 'android') return;
+    const timers = pendingBackTimersRef.current;
+    const resolvers = pendingBackResolversRef.current;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (propsRef.current.modalOpen) return false;
+      if (resolvers.size > 0) return true;
       if (!webViewReady || !webViewRef.current) {
         propsRef.current.onBack();
         return true;
@@ -506,8 +415,13 @@ export function WeReadFoliateReader(
       postToWebView({ type: 'handleBack', requestId });
       return true;
     });
-    return () => sub.remove();
-  }, [webViewReady, postToWebView]);
+    return () => {
+      sub.remove();
+      for (const t of timers) clearTimeout(t);
+      timers.clear();
+      resolvers.clear();
+    };
+  }, [webViewReady, postToWebView]));
 
   const handleMessage = useCallback(
     (event: { nativeEvent: { data: string } }) => {
@@ -521,6 +435,14 @@ export function WeReadFoliateReader(
 
       if (msg.type === 'ready') {
         setWebViewReady(true);
+        return;
+      }
+
+      if (msg.type === 'refreshNotes') {
+        const latest = lastSyncRef.current;
+        if (latest) postToWebView({ type: 'patchDyn', patch: {
+          bookReadingNotes: latest.dyn.bookReadingNotes, notesRevision: latest.notesRevision,
+        } });
         return;
       }
 
@@ -604,7 +526,8 @@ export function WeReadFoliateReader(
         case 'visibleParagraphChange':
           if (typeof args.cardId === 'string' && typeof args.paragraphIndex === 'number') {
             p.onVisibleParagraphChange?.(args.cardId, args.paragraphIndex,
-              typeof args.offset === 'number' ? args.offset : 0);
+              typeof args.offset === 'number' ? args.offset : 0,
+              typeof args.pagePercent === 'number' ? args.pagePercent : undefined);
           }
           break;
         case 'speakingVisibilityChange':
@@ -642,6 +565,13 @@ export function WeReadFoliateReader(
         case 'toggleBookmark':
           p.onToggleBookmark();
           break;
+        case 'removeBookmark': {
+          const id = args.cardId;
+          if (typeof id === 'string' && p.bookmarkedCardIds.has(id) && p.flatSections.some(s => s.card.id === id)) {
+            p.onRemoveBookmark?.(id);
+          }
+          break;
+        }
         case 'openSearch':
           p.onOpenSearch();
           break;
@@ -700,40 +630,20 @@ export function WeReadFoliateReader(
           const requestId = typeof msg.requestId === 'number' ? msg.requestId : null;
           const item = args.item as ReadingNoteItem | undefined;
           const nextNote = typeof args.nextNote === 'string' ? args.nextNote : '';
-          const color = (args.color ?? 'amber') as HighlightColorKey;
-          const style = (args.style ?? 'squiggly') as HighlightStyleKey;
-          if (item && typeof item === 'object') {
-            void p
-              .onUpdateHighlightNote(item, nextNote, color, style)
-              .finally(() => {
-                if (requestId !== null) {
-                  postToWebView({ type: 'resolvePromise', requestId, result: null });
-                }
-              });
-          } else if (requestId !== null) {
-            postToWebView({ type: 'resolvePromise', requestId, result: null });
-          }
-          break;
-        }
-        case 'deleteHighlightNote': {
-          const requestId = typeof msg.requestId === 'number' ? msg.requestId : null;
-          const item = args.item as ReadingNoteItem | undefined;
-          if (item && typeof item === 'object') {
-            void p
-              .onDeleteHighlightNote(item)
-              .finally(() => {
-                if (requestId !== null) {
-                  postToWebView({ type: 'resolvePromise', requestId, result: null });
-                }
-              });
-          } else if (requestId !== null) {
-            postToWebView({ type: 'resolvePromise', requestId, result: null });
+          const highlight = noteHighlight(args.highlight);
+          const reply = (result: boolean) => {
+            if (requestId !== null) postToWebView({ type: 'resolvePromise', requestId, result });
+          };
+          if (item && typeof item === 'object' && highlight) {
+            void p.onUpdateHighlightNote(item, nextNote, highlight).then(reply, () => reply(false));
+          } else {
+            reply(false);
           }
           break;
         }
         case 'editNoteInModal':
           if (args.item && typeof args.item === 'object') {
-            p.onEditNoteInModal(args.item as ReadingNoteItem);
+            p.onEditNoteInModal(args.item as ReadingNoteItem, args.confirmDelete === true);
           }
           break;
         case 'toggleLocalOnly':
@@ -744,6 +654,12 @@ export function WeReadFoliateReader(
           break;
         case 'openQuiz':
           p.onOpenQuiz();
+          break;
+        case 'reviewSection':
+          if (p.reviewPlan && !p.reviewPlan.saving && args.cardId === p.activeCard.id &&
+              args.date === p.reviewPlan.date) {
+            p.onReviewSection?.();
+          }
           break;
         case 'markSectionRead':
           p.onMarkSectionRead();
@@ -775,8 +691,7 @@ export function WeReadFoliateReader(
 
   const handleProcessGone = useCallback(() => {
     setWebViewReady(false);
-    lastBookSignatureRef.current = '';
-    lastDynSignatureRef.current = '';
+    lastSyncRef.current = null;
     setReloadKey((k) => k + 1);
   }, []);
 

@@ -2898,7 +2898,8 @@ function OnlineComicSession({
               ]}
             >
               <Text style={styles.endChapterPrimaryText} numberOfLines={1}>
-                {showingAutoNext ? '立即下一话' : `继续下一话：${formatChapterName(nextCh)}`}
+                {showingAutoNext ? '立即下一话'
+                  : width < 380 ? '继续下一话' : `继续下一话：${formatChapterName(nextCh)}`}
               </Text>
               <ChevronIcon size={14} color="#FFFFFF" strokeWidth={2.2} />
             </Pressable>
@@ -3108,7 +3109,7 @@ function OnlineComicSession({
                     styles.webtoonScrollContent,
                     {
                       paddingTop: stripPaddingTop,
-                      paddingBottom: bottomSafePad + 132,
+                      paddingBottom: bottomSafePad + Math.max(132, bottomDockHeight + 20),
                     },
                   ]}
                   onScroll={handleWebtoonScroll}

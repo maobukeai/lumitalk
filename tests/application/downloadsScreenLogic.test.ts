@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDownloadsScreenModel,
   computeSelectedRemoval,
+  downloadListEntries,
   extractWorkMonogram,
   formatTaskStatusLabel,
   formatWorkSubtitle,
@@ -50,6 +51,60 @@ function makeRow(saved: SavedMedia): [string, DownloadRow] {
 }
 
 describe('downloadsScreenLogic', () => {
+  it('virtualizes long chapter lists in stable groups without changing ordering, selection or grouping', () => {
+    const count = 1003;
+    const chapters = Array.from({ length: count }, (_, i) => makeSaved('w1', 'p' + i, { index: i, savedAt: i + 1 }));
+    const other = makeSaved('w2', 'p0', { savedAt: 0 });
+    const rows = new Map([other, ...chapters.slice().reverse()].map(makeRow));
+    const model = buildDownloadsScreenModel(rows, 'all', false);
+    const { tasks, works } = model;
+    const collapsed = downloadListEntries(tasks, works, new Set());
+    expect(collapsed.map(item => item.kind)).toEqual(['work', 'work']);
+    const expanded = downloadListEntries(tasks, works, new Set(works.map(work => work.id)));
+    expect(expanded[0]?.id).toBe(collapsed[0]?.id);
+    expect(expanded.at(-1)?.id).toBe(collapsed[1]?.id);
+    expect(new Set(expanded.map(entry => entry.id)).size).toBe(expanded.length);
+    const groups = expanded.filter(entry => entry.kind === 'parts');
+    expect(groups.every(group => group.items.length <= 8 && group.workIndex === 0)).toBe(true);
+    expect(groups.flatMap(group => group.items)).toEqual(chapters);
+    expect(groups.at(-1)?.offset).toBe(1000);
+    expect(toggleKeysSelection(new Set(), works[0]!.keys).size).toBe(count);
+  });
+
+  it('matches separate title, part, author and source terms with normalized case and width', () => {
+    const rows = new Map([
+      makeRow(makeSaved('w', '1', { title: 'Sky', author: '小晴', partTitle: '第１２话', bytes: 100 })),
+      makeRow(makeSaved('w', '2', { title: 'Sky', author: '小晴', partTitle: '第13话', bytes: 200 })),
+      makeRow(makeSaved('secret', '1', { title: 'Sky', author: '小晴', partTitle: '第12话', rating: 'adult' })),
+    ]);
+    const filtered = buildDownloadsScreenModel(rows, 'all', false, '  小晴   ＳＫｙ　测试源  12话  ');
+    expect(filtered.counts).toEqual({ all: 1, comic: 1, video: 0 });
+    expect(filtered.works[0]?.items.map(item => item.partId)).toEqual(['1']);
+    expect(filtered.savedKeys).toHaveLength(1);
+    expect(filtered.totalBytes).toBe(100);
+    expect(buildDownloadsScreenModel(rows, 'video', false).hasRestricted).toBe(false);
+    expect(buildDownloadsScreenModel(rows, 'all', true, '12话').works).toHaveLength(2);
+  });
+
+  it('scopes bulk actions to matching tasks in the visible category without including hidden content', () => {
+    const rows = new Map<string, DownloadRow>();
+    const add = (id: string, status: DownloadRow['status'], opts: Partial<SavedMedia> = {}) => {
+      const part = makeSaved(id, '1', { kind: 'video', lineName: '高清', ...opts });
+      rows.set(id, { part, status, received: 0, finished: 0 });
+    };
+    add('a', 'running');
+    add('b', 'waiting');
+    add('c', 'paused');
+    add('d', 'error');
+    add('e', 'removing');
+    add('f', 'paused', { rating: 'adult' });
+    add('g', 'running', { kind: 'comic' });
+    add('h', 'error', { lineName: '标清' });
+    expect(buildDownloadsScreenModel(rows, 'video', false, '高清').taskKeys).toEqual({
+      pause: ['a', 'b'], resume: ['c'], retry: ['d'],
+    });
+  });
+
   it('extracts clean monograms by stripping brackets and uppercasing ascii', () => {
     expect(extractWorkMonogram('搜神')).toBe('搜');
     expect(extractWorkMonogram('《山村怪谈》')).toBe('山');

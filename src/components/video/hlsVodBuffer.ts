@@ -71,9 +71,10 @@ export class HlsVodBuffer {
       Date.now() < this.conserveUntil;
     const count = limit ? 1 : this.rate > 1 ? 3 : 2;
     // 收窄并发时让同一播放方向的请求自然收尾，不能丢掉已下载的片段再重取。
-    const next: Fragment[] = details.fragments.slice(index + 1, index + 4);
+    const next: readonly Fragment[] = details.fragments.slice(index + 1, index + 4);
+    const nextSet = new Set<Fragment>(next);
     for (const [segment, request] of this.pending) {
-      if (!next.includes(segment)) {
+      if (!nextSet.has(segment)) {
         this.pending.delete(segment);
         request.controller.abort();
       }
@@ -105,6 +106,12 @@ export class HlsVodBuffer {
     if (!request || request.url !== context.url) return;
     this.pending.delete(context.frag);
     return request;
+  }
+
+  /** 网络刚发生错误/抖动时立即中止全部后台预取并冷静退避，把全部连接让给主播放流。 */
+  backoff(ms = 30_000) {
+    this.retryAfter = Math.max(this.retryAfter, Date.now() + Math.max(0, ms));
+    this.clear();
   }
 
   clear() {

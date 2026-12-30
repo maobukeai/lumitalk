@@ -53,6 +53,8 @@ it('网页选最高档后仍展示正在播放的分辨率，只有启用增强�
   }));
   state.enhanced = false;
   expect(render()).not.toContain('动漫超分');
+  expect(render()).toContain('已关闭 · 使用原画');
+  expect(render()).not.toContain('自动暂停');
   state.enhanced = true;
   const html = render();
   expect(html).toContain('动漫超分');
@@ -74,5 +76,6 @@ it('原生端展示分辨率上限，弱网提示保留，隐藏网页专属开�
   }));
   expect(html).toContain('分辨率上限');
   expect(html).toContain('网络慢时仍可降档');
+  expect(html).toContain('播放稳定后按需增强');
   expect(html).not.toContain('动漫超分');
 });

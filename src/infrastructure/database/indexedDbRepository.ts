@@ -225,6 +225,34 @@ function requestToPromise<T>(req: IDBRequest<T>): Promise<T> {
   });
 }
 
+// 在同一事务中按序排入小批请求。末条成功才继续，避免每一节都等一次事件循环，
+// 也避免一次创建整本书的全部请求。保留默认错误传播，由外层事务统一回滚。
+function queueStoreWrites<T>(count: number, enqueue: (index: number) => IDBRequest<T>): Promise<void> {
+  if (!count) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    let index = 0;
+    let failed = false;
+    const fail = (error: unknown) => {
+      failed = true;
+      reject(error);
+    };
+    const nextBatch = () => {
+      if (failed) return;
+      try {
+        const end = Math.min(index + 128, count);
+        while (index < end) {
+          const request = enqueue(index++);
+          request.onerror = () => fail(request.error ?? new Error('IndexedDB 写入失败。'));
+          if (index === end) request.onsuccess = index === count ? () => resolve() : nextBatch;
+        }
+      } catch (error) {
+        fail(error);
+      }
+    };
+    nextBatch();
+  });
+}
+
 function scoreKnowledgeMatch(item: KnowledgeItem, terms: readonly string[]): number {
   let score = 0;
   const title = item.title.toLowerCase();
@@ -607,50 +635,14 @@ function createTransactionScopedRepository(
     },
 
     upsertItems(items: KnowledgeItem[]): Promise<void> {
-      if (items.length === 0) {
-        return Promise.resolve();
-      }
-      for (const item of items) {
-        validateKnowledgeItemConstraints(item);
-      }
+      for (const item of items) validateKnowledgeItemConstraints(item);
       const store = storeOf('knowledge_items');
-      return new Promise<void>((resolve, reject) => {
-        let idx = 0;
-        const putNext = (): void => {
-          if (idx >= items.length) {
-            resolve();
-            return;
-          }
-          const req = store.put(normalizeKnowledgeItem(items[idx]!));
-          idx += 1;
-          req.onerror = () =>
-            reject(req.error ?? new Error('批量写入 knowledge_items 失败。'));
-          req.onsuccess = () => putNext();
-        };
-        putNext();
-      });
+      return queueStoreWrites(items.length, i => store.put(normalizeKnowledgeItem(items[i]!)));
     },
 
     deleteItems(ids: readonly string[]): Promise<void> {
-      if (ids.length === 0) {
-        return Promise.resolve();
-      }
       const store = storeOf('knowledge_items');
-      return new Promise<void>((resolve, reject) => {
-        let idx = 0;
-        const deleteNext = (): void => {
-          if (idx >= ids.length) {
-            resolve();
-            return;
-          }
-          const req = store.delete(ids[idx]!);
-          idx += 1;
-          req.onerror = () =>
-            reject(req.error ?? new Error('批量删除 knowledge_items 失败。'));
-          req.onsuccess = () => deleteNext();
-        };
-        deleteNext();
-      });
+      return queueStoreWrites(ids.length, i => store.delete(ids[i]!));
     },
 
     searchByKeyword(query: string, limit = 10): Promise<KnowledgeItem[]> {

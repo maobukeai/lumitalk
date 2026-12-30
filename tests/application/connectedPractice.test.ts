@@ -1,7 +1,7 @@
 import { textDelivery } from '../../src/application/textReference';
 import { firstBookExercise, getScenariosForBook, pickNextScenarioForBook } from '../../src/content/dialogueScenarios';
 import { IDBFactory } from 'fake-indexeddb';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAppRuntime, type AppRuntime } from '../../src/bootstrap';
 import type { EndpointConfig, VoiceSession } from '../../src/domain/types';
 import { IndexedDbRepository } from '../../src/infrastructure/database/indexedDbRepository';
@@ -32,9 +32,11 @@ describe('connected practice in the shipped app', () => {
   let runtime: AppRuntime;
   let sent: string[];
   let unavailable: boolean;
+  let beforeResponse: (() => Promise<void>) | undefined;
   beforeEach(async () => {
     sent = [];
     unavailable = false;
+    beforeResponse = undefined;
     runtime = createAppRuntime({
       platform: 'web', // The default runtime must refuse simulated answers.
       repository: new IndexedDbRepository({ indexedDB: new IDBFactory(), dbName: 'strict' }),
@@ -49,6 +51,7 @@ describe('connected practice in the shipped app', () => {
         },
         async generateStructured(messages, schema) {
           sent.push(JSON.stringify(messages));
+          await beforeResponse?.();
           if (unavailable) throw new Error('offline');
           if (sent.at(-1)?.includes('DynamicScenarioTurnSchema')) {
             return schema.parse({
@@ -117,6 +120,59 @@ describe('connected practice in the shipped app', () => {
       '收到别人的反馈，先整理对方刚才表达的事实，用自己的话交代自己理解的内容。确认后，再给出建议。',
     ].join('\n\n'),
     userNote: '私人札记', requiresLocalReview,
+  });
+
+  it('本机预览可在分节中途停止，取消不会写入半本书或触发在线提炼', async () => {
+    const job = new AbortController();
+    const rawText = Array.from({length:1200}, (_, i) => '第' + (i + 1) + '章 读信\n\n今天邮局收到新信件。').join('\n\n');
+    const list = () => runtime.repository.knowledgeRepo.listItems();
+    const size = (await list()).length;
+    const partial: number[] = [];
+    await expect(runtime.services.knowledge.previewDocumentImport({
+      rawText, signal:job.signal, localOnly:true, onProgress: (done, total) => {
+        expect(total).toBe(1200);
+        if (done && done < total) {
+          partial.push(done);
+          job.abort();
+        }
+      },
+    })).rejects.toMatchObject({ name:'AbortError' });
+    expect(partial).toHaveLength(1);
+    expect(await list()).toHaveLength(size);
+    const progress: number[] = [];
+    const result = await runtime.services.knowledge.previewDocumentImport({
+      rawText, localOnly:true, onProgress: done => progress.push(done),
+    });
+    expect(result.cards).toHaveLength(1200);
+    expect(progress.at(-1)).toBe(1200);
+    expect(progress.every((n, i) => i === 0 || n > progress[i - 1]!)).toBe(true);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('已经取消的文件在解析和读取书库之前退出', async () => {
+    const job = new AbortController();
+    job.abort();
+    const list = vi.spyOn(runtime.repository.knowledgeRepo, 'listItems');
+    await expect(runtime.services.knowledge.previewDocumentImport({
+      bytes:new Uint8Array([1]), fileName:'bad.epub', signal:job.signal,
+    })).rejects.toMatchObject({ name:'AbortError' });
+    expect(list).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(0);
+  });
+
+  it('同文的多个小节共享一份只读的去重结果，保留原有版本顺序', async () => {
+    const rawText = ('附录\n\n信封上写着寄信人姓名。\n\n').repeat(100);
+    const knowledge = runtime.services.knowledge;
+    const first = await knowledge.previewDocumentImport({ rawText, localOnly:true });
+    const saved = await knowledge.commitDocumentImport({
+      cards:first.cards, skipDuplicates:false, sourceGroupId:first.sourceGroupId, localOnly:true,
+    });
+    const next = await knowledge.previewDocumentImport({ rawText, localOnly:true });
+    expect(saved.createdItems).toHaveLength(100);
+    expect(next.cards[0]!.duplicateOfIds).toHaveLength(100);
+    expect(next.cards.every(card => card.duplicateOfIds === next.cards[0]!.duplicateOfIds)).toBe(true);
+    expect(next.duplicateItems).toHaveLength(100);
+    expect(sent).toHaveLength(0);
   });
 
   const refineInput = async (risky = false) => {
@@ -240,6 +296,91 @@ describe('connected practice in the shipped app', () => {
     expect(res.evaluation).toMatchObject({passed:true,source:'ai'});
     expect(sent.at(-1)).toContain('朋友说起');
     expect(sent.join()).not.toMatch(/私人札记|13800138000|13912345678/);
+  });
+
+  it.each(['question', 'grade'] as const)('checks the section again before sending a %s', async stage => {
+    const k = runtime.services.knowledge;
+    const repo = runtime.repository.knowledgeRepo;
+    const {createdItems} = await k.commitDocumentImport({cards:(await importPreview()).cards});
+    const knowledgeId = createdItems[0]!.id;
+    await k.setKnowledgeLocalOnly(knowledgeId, false);
+    const question = await k.getQuizQuestion({knowledgeId, mode:'explain', preferOffline:true});
+    const run = (signal?: AbortSignal) => stage === 'question'
+      ? k.getQuizQuestion({knowledgeId, mode:'explain', confirmedService, signal})
+      : k.submitKnowledgeQuiz({knowledgeId, question, confirmedService, signal,
+          userAnswer:'我愿意听你讲讲最近发生了什么，今天下午五点你方便吗？'});
+    const endpointLookup = vi.spyOn(runtime.endpointConfigStore, 'getActiveEndpoint');
+    const ctrl = new AbortController();
+    endpointLookup.mockImplementationOnce(async () => { ctrl.abort(); return endpoint; });
+    await expect(run(ctrl.signal)).rejects.toThrow(/取消/);
+    expect(sent).toEqual([]);
+    endpointLookup.mockImplementationOnce(async () => {
+      await k.setKnowledgeLocalOnly(knowledgeId, true);
+      return endpoint;
+    });
+    await expect(run()).rejects.toThrow(/权限|仅限本机/);
+    expect(sent).toEqual([]);
+    await k.setKnowledgeLocalOnly(knowledgeId, false);
+    endpointLookup.mockImplementationOnce(async () => {
+      const item = (await repo.getItem(knowledgeId))!;
+      await repo.upsertItem({...item, bookId:'replacement', chapterId:'other-section'});
+      return endpoint;
+    });
+    await expect(run()).rejects.toThrow(/章节/);
+    expect(sent).toEqual([]);
+    expect((await repo.getItem(knowledgeId))?.mastery).toBe('new');
+  });
+
+  it.each(['question', 'grade'] as const)('ignores stale %s results and preserves ordinary note changes', async stage => {
+    const k = runtime.services.knowledge;
+    const repo = runtime.repository.knowledgeRepo;
+    const {createdItems} = await k.commitDocumentImport({cards:(await importPreview()).cards});
+    const knowledgeId = createdItems[0]!.id;
+    await k.setKnowledgeLocalOnly(knowledgeId, false);
+    const expectedMaterial = (await repo.getItem(knowledgeId))!;
+    const question = await k.getQuizQuestion({knowledgeId, mode:'explain', preferOffline:true});
+    const data = {knowledgeId, expectedMaterial, confirmedService};
+    const run = () => stage === 'question'
+      ? k.getQuizQuestion({...data, mode:'explain'})
+      : k.submitKnowledgeQuiz({...data, question, userAnswer:'你最近过得挺不容易的，明天午饭时一起聊吧。'});
+    beforeResponse = async () => {
+      await repo.upsertItem({...expectedMaterial, rawSourceText:'这是一段完全不同的材料。'});
+    };
+    await expect(run()).rejects.toThrow(/章节或权限/);
+    expect((await repo.getItem(knowledgeId))?.mastery).toBe('new');
+    await expect(run()).rejects.toThrow(/章节或权限/);
+    expect(sent).toHaveLength(1);
+    await repo.upsertItem(expectedMaterial);
+    beforeResponse = async () => {
+      await repo.upsertItem({...expectedMaterial, userNote:'独立写入的想法', bookmarked:true});
+    };
+    expect(await run()).toBeDefined();
+    expect(sent).toHaveLength(2);
+    expect(sent.join('')).not.toContain('独立写入的想法');
+    expect(await repo.getItem(knowledgeId)).toMatchObject({userNote:'独立写入的想法', bookmarked:true});
+  });
+
+  it('uses the passage around a later quote for both the question and the grade', async () => {
+    const k = runtime.services.knowledge;
+    const {createdItems} = await k.commitDocumentImport({cards:(await importPreview()).cards});
+    const item = createdItems[0]!;
+    const knowledgeId = item.id;
+    const rawSourceText = '开头只提到一座灯塔。' + '海边起风了，船还在很远的地方。'.repeat(165)
+      + '小鹿把最后一张船票让给了病人。她又回到邮局继续收信。';
+    await runtime.repository.knowledgeRepo.upsertItem({...item, rawSourceText, localOnly:false});
+    const args = {knowledgeId, mode:'explain' as const, attemptIndex:166};
+    const question = await k.getQuizQuestion({...args, preferOffline:true});
+    expect(question.scenario).toContain('船票');
+    const generated = await k.getQuizQuestion({...args, confirmedService});
+    for (const prompt of [question, generated]) {
+      await k.submitKnowledgeQuiz({knowledgeId, question:prompt, confirmedService,
+        userAnswer:'她愿意推迟自己的出行，先让需要帮助的人上船。'});
+    }
+    expect(sent).toHaveLength(3);
+    for (const request of sent) {
+      expect(request).toContain('继续收信');
+      expect(request).not.toContain('开头只提到');
+    }
   });
 
   it('does not credit uncited sections or retrieve an arbitrary second book for a scenario', async () => {

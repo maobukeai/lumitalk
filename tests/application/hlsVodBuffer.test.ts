@@ -311,4 +311,37 @@ describe('当前集的 HLS 点播缓冲', () => {
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([context(4).url]);
     queue.clear();
   });
+
+  it('网络报错退避期间中止所有在途预取并冷静退让带宽，交接前台时给予新鲜超时预算', async () => {
+    vi.useFakeTimers();
+    const { queue, load, play } = fixture();
+    const pendingBodies: PromiseWithResolvers<Response>[] = [];
+    const fetch = vi.fn((_url: string, { signal }: RequestInit) => {
+      const p = Promise.withResolvers<Response>();
+      signal?.addEventListener('abort', () => p.reject(new Error('aborted')));
+      pendingBodies.push(p);
+      return p.promise;
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    // 1. 后台预取排队 8.5s 后才被前台以 12s 超时接管，应从接管时刻重算完整 12s 预算，而不是 3.5s 就误超时
+    load(0);
+    await vi.advanceTimersByTimeAsync(8_500);
+    const player = play(1, false, 12_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(player.onTimeout).not.toHaveBeenCalled();
+    pendingBodies[0]!.resolve(bytes());
+    await vi.advanceTimersByTimeAsync(1);
+    expect(player.onSuccess).toHaveBeenCalledOnce();
+
+    // 2. 收到网络波动信号调用 backoff(30_000) 后，立停新预取，30s 冷静期满才恢复常规双路预取
+    queue.backoff(30_000);
+    fetch.mockClear();
+    load(2);
+    expect(fetch).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(30_005);
+    load(3);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    queue.clear();
+  });
 });

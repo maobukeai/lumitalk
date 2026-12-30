@@ -11,6 +11,7 @@
 
 import { hasDirectChapterMethod } from '../../content/dialogueScenarios';
 import { searchKnowledge } from '../../domain/knowledgeEngine';
+import { readingPracticeText } from '../../domain/readingText';
 import type {
   KnowledgeItem,
   VoiceAudioMimeType,
@@ -22,6 +23,7 @@ import {
   analyzePracticeUtterance,
   buildScenarioPracticeDemo,
   classifyUserUtteranceIntent,
+  filterKnowledgePoolByScope,
   formatKnowledgeCitationLabel,
   isConcatenatedTocSnippet,
   MAX_BOUND_PASSAGE_INJECTION_LENGTH,
@@ -31,6 +33,7 @@ import {
   type BoundPracticePassage,
   type UserUtteranceIntent,
   type VoiceBookScope,
+  type VoiceBookSelection,
 } from '../../domain/voiceSessionEngine';
 export {
   classifyUserUtteranceIntent,
@@ -97,12 +100,7 @@ export interface DeviceSpeechScenarioContext {
   sampleExpression?: string | null;
 }
 
-export interface DeviceSpeechScopeConfig {
-  bookScope: VoiceBookScope;
-  scopedBookId?: string | null;
-  scopedChapterId?: string | null;
-  scopedCardId?: string | null;
-}
+export type DeviceSpeechScopeConfig = VoiceBookSelection;
 
 export interface DeviceSpeechVoiceProviderOptions {
   /** 仅当明确指定角色扮演预设时使用，不再默认回退慢热破冰 */
@@ -338,7 +336,7 @@ function buildKnowledgeSearchHaystack(item: KnowledgeItem): string {
     item.lifeCase ?? '',
     item.commonPitfall,
     item.exampleDialogue,
-    item.rawSourceText,
+    readingPracticeText(item.rawSourceText),
     item.userNote,
   ]
     .join('\n')
@@ -658,37 +656,6 @@ function parseScenarioContextFromInstruction(
     null;
   if (!scenarioRole && !scenarioPrompt && !sampleExpression) return null;
   return { scenarioRole, scenarioPrompt, sampleExpression };
-}
-
-function filterKnowledgePoolByScope(
-  pool: readonly KnowledgeItem[],
-  scopeConfig: DeviceSpeechScopeConfig | null
-): { missingTarget: boolean; items: KnowledgeItem[] } {
-  if (!scopeConfig || scopeConfig.bookScope === 'all') {
-    return { missingTarget: false, items: [...pool] };
-  }
-  const scopedCardId = scopeConfig.scopedCardId?.trim() || null;
-  const scopedChapterId = scopeConfig.scopedChapterId?.trim() || null;
-  const scopedBookId = scopeConfig.scopedBookId?.trim() || null;
-
-  if (scopeConfig.bookScope === 'section_only') {
-    if (!scopedCardId && !scopedChapterId) {
-      return { missingTarget: true, items: [] };
-    }
-    const items = pool.filter((item) =>
-      scopedCardId
-        ? item.id === scopedCardId
-        : item.chapterId?.trim() === scopedChapterId
-    );
-    return { missingTarget: false, items };
-  }
-
-  // book_only
-  if (!scopedBookId) {
-    return { missingTarget: true, items: [] };
-  }
-  const items = pool.filter((item) => item.bookId?.trim() === scopedBookId);
-  return { missingTarget: false, items };
 }
 
 function locatePassageExcerptForReply(

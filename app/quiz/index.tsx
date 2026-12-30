@@ -2,14 +2,18 @@ import { ContentReport } from '../../src/components/ContentReport';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View, type ViewStyle } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
-import type { SubmitKnowledgeQuizResult } from '../../src/application';
+import { QuizMaterialChangedError, type SubmitKnowledgeQuizResult } from '../../src/application';
 import {
   Badge, BookIcon, CheckIcon, ChevronIcon, LockIcon, MasteryBadge, MicIcon, PrimaryButton,
   RefreshIcon, ScreenShell, SecondaryButton, SheetModal, SparkIcon, SubpageBar,
 } from '../../src/components';
 import { useAppTheme } from '../../src/components/useAppTheme';
+import { useReadingReview } from '../../src/components/ReadingReviewDateSheet';
+import { CalendarIcon } from '../../src/components/Icons';
+import { isComicManifestText, readingComparisonExcerpt, sectionExcerpt } from '../../src/domain/readingText';
 import { isBoilerplateContentCard } from '../../src/domain/bookMatter';
-import type { DynamicQuizQuestion } from '../../src/domain/knowledgeEngine';
+import { bookOwnerId, shelfGroupId } from '../../src/domain/libraryEngine';
+import { parseDynamicQuizId, type DynamicQuizQuestion } from '../../src/domain/knowledgeEngine';
 import { prepareSpokenReading } from '../../src/state/prepareSpokenReading';
 import { useAppStore } from '../../src/state/useAppStore';
 import type { AppSurfacePalette } from '../../src/theme/tokens';
@@ -19,13 +23,17 @@ type Busy = 'load' | 'local' | 'voice' | OnlineAction;
 const shortParam = (p?: string | string[]) => Array.isArray(p) ? p[0] : p;
 
 export default function QuizScreen() {
+  const params = useLocalSearchParams<{ kbId?: string; quizId?: string }>();
+  const entryQuiz = shortParam(params.quizId);
+  const entryId = shortParam(params.kbId);
+  return <QuizSession key={JSON.stringify([entryId, entryQuiz])} entryId={entryId} entryQuiz={entryQuiz}/>;
+}
+
+function QuizSession({ entryId, entryQuiz }: { entryId?: string; entryQuiz?: string }) {
   const router = useRouter();
   const { palette, isDark } = useAppTheme();
   const green = isDark ? palette.pine : '#10634E';
   const s = useMemo(() => createStyles(palette, isDark), [palette, isDark]);
-  const params = useLocalSearchParams<{ kbId?: string; quizId?: string }>();
-  const entryQuiz = shortParam(params.quizId);
-  const entryId = shortParam(params.kbId);
   const initialized = useAppStore(s => s.initialized);
   const loading = useAppStore(s => s.loading);
   const bootstrap = useAppStore(s => s.bootstrap);
@@ -38,6 +46,11 @@ export default function QuizScreen() {
   const submit = useAppStore(s => s.submitKnowledgeQuiz);
   const [selected, setSelected] = useState<string | undefined>(entryId);
   const [round, setRound] = useState(0);
+  const firstAttempt = useMemo(() => {
+    const saved = entryQuiz ? parseDynamicQuizId(entryQuiz) : null;
+    return saved && saved.knowledgeId === selected ? saved.attemptIndex : 0;
+  }, [entryQuiz, selected]);
+  const attemptIndex = firstAttempt + round;
   const [question, setQuestion] = useState<DynamicQuizQuestion | null>(null);
   const [busy, setBusy] = useState<Busy | null>(null);
   const [error, setError] = useState('');
@@ -45,21 +58,34 @@ export default function QuizScreen() {
   const [choice, setChoice] = useState<string>();
   const [answer, setAnswer] = useState('');
   const [switchPrompt, setSwitchPrompt] = useState(false);
+  const [fullText, setFullText] = useState(false);
   const [hint, setHint] = useState(false);
   const [result, setResult] = useState<SubmitKnowledgeQuizResult | null>(null);
   const request = useRef<AbortController | null>(null);
   const canConnect = service && (!service.requiresApiKey || hasKey);
   const card = useMemo(() => items.find(k => k.id === selected), [items, selected]);
+  const originalMaterial = useRef<typeof card>(undefined);
+  const review = useReadingReview(card);
   const personal = card?.source === 'user' && Boolean(card.rawSourceText);
+  const isComic = isComicManifestText(card?.rawSourceText);
+  const practiceText = useMemo(() => choice === 'compare' && card
+    ? sectionExcerpt(card, card.rawSourceText?.length ?? 0) : '', [choice, card]);
+  const excerpt = useMemo(() => readingComparisonExcerpt(practiceText, question?.scenario ?? ''),
+    [practiceText, question?.scenario]);
   const evaluation = result?.evaluation;
   const locked = !!card?.localOnly;
   const next = useMemo(() => {
     if (!card) return null;
-    const group = shelf.find(book => book.chapters.some(ch => ch.cards.some(c => c.id === card.id)));
-    const sections = group?.chapters.flatMap(ch => ch.cards) ?? [];
-    const i = sections.findIndex(c => c.id === card.id);
-    if (i < 0) return null;
-    return sections.slice(i + 1).find(c => !isBoilerplateContentCard(c)) ?? null;
+    const bookId = shelfGroupId(card);
+    const group = shelf.find(book => book.id === bookId);
+    let found = false;
+    for (const chapter of group?.chapters ?? []) {
+      for (const section of chapter.cards) {
+        if (!found) found = section.id === card.id;
+        else if (!isBoilerplateContentCard(section)) return section;
+      }
+    }
+    return null;
   }, [card, shelf]);
 
   useEffect(() => {
@@ -67,14 +93,12 @@ export default function QuizScreen() {
     if (initialized && !selected) setSelected(entryId || today[0]?.item.id || items[0]?.id);
   }, [entryId, initialized, loading, bootstrap, today, items, selected]);
 
-  useEffect(() => {
-    if (entryId) { setSelected(entryId); setRound(0); }
-  }, [entryId, entryQuiz]);
-
   const resetAnswer = () => {
     setError('');
     setHint(false);
     setSwitchPrompt(false);
+    setFullText(false);
+    review.close();
     setAnswer('');
     setChoice(undefined);
     setResult(null);
@@ -93,31 +117,45 @@ export default function QuizScreen() {
     resetAnswer();
     setQuestion(null);
     const job = new AbortController();
+    originalMaterial.current = card;
     setBusy('load');
     void generate({
       knowledgeId: card.id, quizId: round === 0 && card.id === entryId ? entryQuiz : undefined,
-      attemptIndex: round, preferOffline: true, signal: job.signal,
+      attemptIndex, preferOffline: true, signal: job.signal, expectedMaterial: card,
     }).then(q => {
       if (!job.signal.aborted) setQuestion(q);
     }).catch(() => {
       if (!job.signal.aborted) setError('这节内容暂时打不开，请返回原文重新选择。');
     }).finally(() => { if (!job.signal.aborted) setBusy(null); });
-    return () => job.abort();
-  }, [initialized, card?.id, entryId, entryQuiz, generate, round]);
+    return () => {
+      job.abort();
+      request.current?.abort();
+      request.current = null;
+    };
+  }, [initialized, card?.id, entryId, entryQuiz, generate, round, attemptIndex]);
 
   const back = () => router.canGoBack() ? router.back() : router.replace('/(tabs)/knowledge');
   const openReading = () => {
     if (!card) return;
-    const path = card.bookId ? `/book/${encodeURIComponent(card.bookId)}?cardId=${encodeURIComponent(card.id)}`
+    const owner = bookOwnerId(card);
+    const path = owner ? `/book/${encodeURIComponent(owner)}?cardId=${encodeURIComponent(card.id)}`
       : `/knowledge/${encodeURIComponent(card.id)}`;
     router.push(path as Href);
   };
   const voice = async () => {
-    if (!card || busy) return;
+    if (!card || busy || request.current) return;
+    const task = new AbortController();
+    request.current = task;
     setBusy('voice');
-    const target = await prepareSpokenReading(card.id);
-    setBusy(null);
-    if (target) router.dismissTo(target);
+    try {
+      const target = await prepareSpokenReading(card.id);
+      if (target && !task.signal.aborted) router.dismissTo(target);
+    } finally {
+      if (request.current === task) {
+        request.current = null;
+        setBusy(null);
+      }
+    }
   };
   const startOnline = (action: OnlineAction) => {
     Keyboard.dismiss();
@@ -136,6 +174,7 @@ export default function QuizScreen() {
     const task = new AbortController();
     request.current = task;
     const signal = task.signal;
+    const expectedMaterial = originalMaterial.current;
     setPreview(null);
     setError('');
     setBusy(action);
@@ -146,7 +185,7 @@ export default function QuizScreen() {
     try {
       if (action === 'generate') {
         const updated = await generate({
-          knowledgeId: card.id, mode: question.mode, attemptIndex: round,
+          knowledgeId: card.id, mode: question.mode, attemptIndex, expectedMaterial,
           preferOffline: false, confirmedService, signal,
         });
         if (signal.aborted) return;
@@ -155,7 +194,7 @@ export default function QuizScreen() {
         setQuestion(updated);
       } else {
         const outcome = await submit({
-          knowledgeId: card.id, quizId: question.id, question,
+          knowledgeId: card.id, quizId: question.id, question, expectedMaterial,
           ...(option ? {selectedOptionId: option} : {userAnswer: answer.trim()}),
           preferOffline: action === 'local', confirmedService, signal,
         }, 'inline');
@@ -163,8 +202,9 @@ export default function QuizScreen() {
         setChoice(option);
         setResult(outcome);
       }
-    } catch {
-      if (!signal.aborted) setError(action === 'generate' ? 'AI 未能生成题目。原题已保留，请检查服务设置或额度。'
+    } catch (cause) {
+      if (!signal.aborted) setError(cause instanceof QuizMaterialChangedError ? cause.message
+        : action === 'generate' ? 'AI 未能生成题目。原题已保留，请检查服务设置或额度。'
         : action === 'evaluate' ? '没有收到有效的 AI 点评。作答已保留，稍后可以再次提交。'
           : '本次作答未能保存，请重试。');
     } finally {
@@ -222,10 +262,10 @@ export default function QuizScreen() {
             <View style={s.stack}>
               <View style={s.paper}>
                 <View style={s.row}>
-                  <Text style={s.kicker}>{userExcerpt ? '原文练习' : question.source === 'ai' ? 'AI 出题' : '本机题库'} · 第 {round + 1} 轮</Text>
+                  <Text style={s.kicker}>{userExcerpt ? (isComic ? '看图练习' : '原文练习') : question.source === 'ai' ? 'AI 出题' : '本机题库'} · 第 {attemptIndex + 1} 轮</Text>
                   <Badge label={question.tag} tone="sage"/>
                 </View>
-                {question.scenario && !autoContext ?
+                {question.scenario && !autoContext && !(isComic && question.scenario === card.title) ?
                   <View style={s.excerpt}>
                     <Text selectable style={s.body}>{question.scenario}</Text>
                   </View> : null}
@@ -295,7 +335,7 @@ export default function QuizScreen() {
                   {hint && <Text style={s.muted}>{question.reason}</Text>}
                   <TextInput accessibilityLabel="你的真实回复" textAlignVertical="top" multiline
                     placeholder="试着用你平时说话的方式写下来…" placeholderTextColor={palette.subtle}
-                    maxLength={1800} value={answer} onChangeText={value => {setAnswer(value);setError('');}}
+                    maxLength={1800} value={answer} onChangeText={value => {setAnswer(value);setChoice(undefined);setError('');}}
                     editable={!busy} style={s.input}/>
                   <View style={s.answerActions}>
                     {personal ?
@@ -310,11 +350,32 @@ export default function QuizScreen() {
                   </View>
                   {choice === 'compare' ? (
                     <>
-                      <Text style={s.kicker}>对照原文 · 不计分</Text>
-                      <Text selectable style={s.body}>{card.rawSourceText}</Text>
-                      <Text style={s.muted}>有没有漏掉关键条件？再读一遍，看看哪些词能换成更自然的说法。</Text>
+                      <View style={s.row}>
+                        <Text style={s.kicker}>{isComic ? '回看画面' : '对照原文'} · 不计分</Text>
+                        {excerpt !== practiceText && <Pressable accessibilityRole="button" style={s.chip}
+                          onPress={() => setFullText(true)}><Text style={s.link}>查看本节全文</Text></Pressable>}
+                      </View>
+                      {!!excerpt && <View style={s.excerpt}><Text selectable style={s.body}>{excerpt}</Text></View>}
+                      <Text style={s.muted}>{isComic
+                        ? '画面里哪些动作或表情支持你的判断？回到漫画里找一处细节。'
+                        : '再读一遍，看看有没有漏掉关键条件，哪些词可以换成更自然的说法。'}</Text>
+                      {review.plan && (
+                        <Pressable accessibilityRole="button" disabled={!!busy || review.saving}
+                          accessibilityLabel={review.plan.date ? '调整复习日期，当前为 ' + review.plan.date : '将本节加入复习'}
+                          onPress={() => void review.open()} style={({ pressed }) => [s.plan, pressed && s.pressed]}>
+                          <CalendarIcon size={18} color={green}/>
+                          <View style={s.flex}>
+                            <Text style={s.tiny}>{review.plan.date ? '下次复习' : '本节尚未安排'}</Text>
+                            <Text style={s.book}>{review.plan.date || '明天再练'}</Text>
+                          </View>
+                          <Text style={s.link}>{review.saving ? '记录中' : review.plan.date ? '调整日期' : '加入复习'}</Text>
+                          <ChevronIcon size={14} color={green}/>
+                        </Pressable>
+                      )}
                     </>
-                  ) : locked && personal ? <Text style={s.tiny}>对照原文不会上传答案。在线练习可在阅读器里单独授权本节。</Text> : null}
+                  ) : locked && personal ? <Text style={s.tiny}>{isComic
+                    ? '自己对照不会上传画面或回答。'
+                    : '对照原文不会上传答案。在线练习可在阅读器里单独授权本节。'}</Text> : null}
                 </View>
               )}
               {result && evaluation && (
@@ -352,7 +413,7 @@ export default function QuizScreen() {
                   <PrimaryButton fullWidth={false} style={[s.solid,s.flex]} label={next ? '练下一节' : '回到原文'}
                     onPress={() => {
                       if (!next) openReading();
-                      else { setSelected(next.id); setRound(0); }
+                      else router.replace({ pathname: '/quiz', params: { kbId: next.id } } as Href);
                     }}/>
                 </View>
               ) : null}
@@ -360,6 +421,10 @@ export default function QuizScreen() {
           )}
           {(question?.source === 'ai' || evaluation?.source === 'ai') && <ContentReport area="quiz"/>}
           {!!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
+          {review.sheet}
+          <SheetModal visible={fullText} title={card.title} onClose={() => setFullText(false)}>
+            <Text style={s.body} selectable>{practiceText}</Text>
+          </SheetModal>
           <SheetModal visible={switchPrompt} title="换一道题？" onClose={() => setSwitchPrompt(false)}>
             <View style={s.stack}>
               <Text style={s.body}>你还没有提交回答。换题后，这段文字会被清空。</Text>
@@ -373,7 +438,9 @@ export default function QuizScreen() {
           <SheetModal visible={!!preview} title={preview === 'evaluate' ? '发送给 AI 点评？' : '让 AI 重新出题？'}
             subtitle={`${host} · ${service?.model ?? ''}`} onClose={() => setPreview(null)}>
             <View style={s.stack}>
-              <Text style={s.body}>{preview === 'evaluate'
+              <Text style={s.body}>{isComic ? (preview === 'evaluate'
+                ? '将发送章节标题、题目和你的回答。AI 只点评表达，不会收到漫画图片。'
+                : '将发送章节标题，不会发送漫画图片。生成成功后，新题会替换当前题目。') : preview === 'evaluate'
                 ? '将发送本节材料、题目和你的回答。' : '将发送本节材料。生成成功后，新题会替换当前题目。'}
                 仅调用一次，服务商可能收费。个人批注不会发送。</Text>
               <PrimaryButton style={s.solid} label="确认发送" disabled={!preview || !!busy}
@@ -451,6 +518,10 @@ function createStyles(palette: AppSurfacePalette, isDark: boolean) {
       borderRadius: 14,
     },
     row: { flexDirection: 'row', alignItems: 'center', gap: 10, justifyContent: 'space-between', flexWrap: 'wrap' },
+    plan: {
+      flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 12, minHeight: 54,
+      borderTopWidth: 1, borderTopColor: palette.hairline,
+    },
     actions: {
       flexDirection: 'row',
       alignItems: 'center',

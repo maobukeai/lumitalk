@@ -731,86 +731,63 @@ function createRawTransactionRepository(driver: SqlDriver, callAudio: SqliteCall
     },
   };
 
-  const upsertSingleKnowledgeItem = async (item: KnowledgeItem): Promise<void> => {
-    await driver.run(
-      `INSERT INTO knowledge_items (
-         id, title, dimension, source, source_label, summary, core_mechanism,
-         common_pitfall, mantra, example_dialogue, user_note, mastery,
-         next_review_at, review_count, bookmarked, created_at, updated_at,
-         raw_source_text, source_group_id, section_title, section_index,
-         content_hash, last_reviewed_date, local_only,
-         book_id, book_title, book_author, book_cover_color,
-         chapter_id, chapter_index, chapter_title, life_case, ai_refined_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         title = excluded.title,
-         dimension = excluded.dimension,
-         source = excluded.source,
-         source_label = excluded.source_label,
-         summary = excluded.summary,
-         core_mechanism = excluded.core_mechanism,
-         common_pitfall = excluded.common_pitfall,
-         mantra = excluded.mantra,
-         example_dialogue = excluded.example_dialogue,
-         user_note = excluded.user_note,
-         mastery = excluded.mastery,
-         next_review_at = excluded.next_review_at,
-         review_count = excluded.review_count,
-         bookmarked = excluded.bookmarked,
-         created_at = excluded.created_at,
-         updated_at = excluded.updated_at,
-         raw_source_text = excluded.raw_source_text,
-         source_group_id = excluded.source_group_id,
-         section_title = excluded.section_title,
-         section_index = excluded.section_index,
-         content_hash = excluded.content_hash,
-         last_reviewed_date = excluded.last_reviewed_date,
-         local_only = excluded.local_only,
-         book_id = excluded.book_id,
-         book_title = excluded.book_title,
-         book_author = excluded.book_author,
-         book_cover_color = excluded.book_cover_color,
-         chapter_id = excluded.chapter_id,
-         chapter_index = excluded.chapter_index,
-         chapter_title = excluded.chapter_title,
-         life_case = excluded.life_case,
-         ai_refined_at = excluded.ai_refined_at;`,
-      [
-        item.id,
-        item.title,
-        item.dimension,
-        item.source,
-        item.sourceLabel,
-        item.summary,
-        item.coreMechanism,
-        item.commonPitfall,
-        item.mantra,
-        item.exampleDialogue,
-        item.userNote,
-        item.mastery,
-        item.nextReviewAt,
-        item.reviewCount,
-        toIntBool(item.bookmarked),
-        item.createdAt,
-        item.updatedAt,
-        item.rawSourceText ?? '',
-        item.sourceGroupId ?? null,
-        item.sectionTitle ?? '',
-        item.sectionIndex ?? 0,
-        item.contentHash ?? null,
-        item.lastReviewedDate ?? null,
-        toIntBool(Boolean(item.localOnly)),
-        item.bookId ?? null,
-        item.bookTitle ?? '',
-        item.bookAuthor ?? '',
-        item.bookCoverColor ?? '',
-        item.chapterId ?? null,
-        item.chapterIndex ?? 0,
-        item.chapterTitle ?? '',
-        item.lifeCase ?? '',
-        item.aiRefinedAt ?? null,
-      ]
-    );
+  // 只拼接静态列名和占位符。将整条语句限制在 999 个参数以内，兼容较低参数上限的设备。
+  const itemColumns = [
+    'id', 'title', 'dimension', 'source', 'source_label', 'summary',
+    'core_mechanism', 'common_pitfall', 'mantra', 'example_dialogue', 'user_note', 'mastery',
+    'next_review_at', 'review_count', 'bookmarked', 'created_at', 'updated_at', 'raw_source_text',
+    'source_group_id', 'section_title', 'section_index', 'content_hash', 'last_reviewed_date', 'local_only',
+    'book_id', 'book_title', 'book_author', 'book_cover_color', 'chapter_id', 'chapter_index',
+    'chapter_title', 'life_case', 'ai_refined_at',
+  ];
+  const rowsPerInsert = Math.floor(999 / itemColumns.length);
+  const itemPlaceholders = '(' + itemColumns.map(() => '?').join(', ') + ')';
+  const itemAssignments = itemColumns.slice(1).map(name => name + ' = excluded.' + name).join(', ');
+  const itemParameters = (item: KnowledgeItem): SqlParam[] => [
+    item.id,
+    item.title,
+    item.dimension,
+    item.source,
+    item.sourceLabel,
+    item.summary,
+    item.coreMechanism,
+    item.commonPitfall,
+    item.mantra,
+    item.exampleDialogue,
+    item.userNote,
+    item.mastery,
+    item.nextReviewAt,
+    item.reviewCount,
+    toIntBool(item.bookmarked),
+    item.createdAt,
+    item.updatedAt,
+    item.rawSourceText ?? '',
+    item.sourceGroupId ?? null,
+    item.sectionTitle ?? '',
+    item.sectionIndex ?? 0,
+    item.contentHash ?? null,
+    item.lastReviewedDate ?? null,
+    toIntBool(Boolean(item.localOnly)),
+    item.bookId ?? null,
+    item.bookTitle ?? '',
+    item.bookAuthor ?? '',
+    item.bookCoverColor ?? '',
+    item.chapterId ?? null,
+    item.chapterIndex ?? 0,
+    item.chapterTitle ?? '',
+    item.lifeCase ?? '',
+    item.aiRefinedAt ?? null,
+  ];
+  const upsertKnowledgeItems = async (items: readonly KnowledgeItem[]): Promise<void> => {
+    for (let offset = 0; offset < items.length; offset += rowsPerInsert) {
+      const batch = items.slice(offset, offset + rowsPerInsert);
+      const placeholders = batch.map(() => itemPlaceholders).join(', ');
+      await driver.run(
+        `INSERT INTO knowledge_items (${itemColumns.join(', ')}) VALUES ${placeholders}
+         ON CONFLICT(id) DO UPDATE SET ${itemAssignments};`,
+        batch.flatMap(itemParameters)
+      );
+    }
   };
 
   const knowledgeRepo: KnowledgeRepository = {
@@ -849,20 +826,13 @@ function createRawTransactionRepository(driver: SqlDriver, callAudio: SqliteCall
       return rows.map(mapKnowledgeItemRow);
     },
 
-    upsertItem: upsertSingleKnowledgeItem,
-
-    async upsertItems(items: KnowledgeItem[]): Promise<void> {
-      for (const item of items) {
-        await upsertSingleKnowledgeItem(item);
-      }
-    },
+    upsertItem: item => upsertKnowledgeItems([item]),
+    upsertItems: upsertKnowledgeItems,
 
     async deleteItems(ids: readonly string[]): Promise<void> {
-      if (ids.length === 0) {
-        return;
-      }
-      for (const id of ids) {
-        await driver.run('DELETE FROM knowledge_items WHERE id = ?;', [id]);
+      for (let offset = 0; offset < ids.length; offset += 512) {
+        const batch = ids.slice(offset, offset + 512);
+        await driver.run(`DELETE FROM knowledge_items WHERE id IN (${batch.map(() => '?').join(', ')});`, batch);
       }
     },
 

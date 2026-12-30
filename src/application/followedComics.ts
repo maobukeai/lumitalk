@@ -13,6 +13,7 @@ import type {
   Dimension,
 } from '../domain/types';
 import type { ComicWatchRecord } from '../infrastructure/bookSource/comicWatchHistory';
+import { localMatcher } from './librarySearch';
 
 export interface FollowedComicEntry {
   readonly key: string;
@@ -78,7 +79,7 @@ export function buildFollowedComicEntries(params: {
   for (const src of params.sources) {
     if (!sourceById.has(src.id)) sourceById.set(src.id, src);
   }
-  const q = params.query?.trim().toLowerCase() ?? '';
+  const match = localMatcher(params.query);
 
   const followed = params.records
     .filter((rec) => rec.followed === true)
@@ -89,10 +90,7 @@ export function buildFollowedComicEntries(params: {
     const src = sourceById.get(record.sourceId);
     const sourceName = src?.name?.trim() || '在线漫源';
     const sourceAvailable = Boolean(src && src.enabled !== false);
-    if (q) {
-      const hay = `${record.title} ${record.author} ${sourceName} ${record.chapterTitle}`.toLowerCase();
-      if (!hay.includes(q)) continue;
-    }
+    if (match && !match(record.title, record.author, sourceName, record.chapterTitle)) continue;
     const progress = formatFollowedComicProgress(record);
     entries.push({
       key: record.key,

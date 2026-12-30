@@ -9,7 +9,7 @@ import { InCallControls, InCallHeader, ReadingScript } from '../../src/component
 import { TextReferencePanel } from '../../src/components/TextReferencePanel';
 import { textDelivery, type TextDelivery } from '../../src/application/textReference';
 import { sanitizeTextForExternal } from '../../src/domain/knowledgeEngine';
-import { sectionExcerpt } from '../../src/domain/readingText';
+import { readingPracticeText, sectionExcerpt } from '../../src/domain/readingText';
 import { voiceScenarioForPreset, exerciseForRole, pickReadingExercise, type SpokenExercise } from '../../src/content/spokenExercises';
 import { isComicBook } from '../../src/components/reader/comicManifest';
 import { DEFAULT_FEATURED_LIVE_VOICE, getVoicePaletteEntry } from '../../src/content/voicePalette';
@@ -3366,7 +3366,7 @@ export default function SpeakScreen(): React.JSX.Element {
   ) => {
     const kb = knowledgeItems.find((k) => k.id === cardId) ?? null;
     const snippet = lastAdvisorSnippets.find((s) => s.id === cardId) ?? null;
-    const rawImportedText = kb?.rawSourceText?.trim() ? kb.rawSourceText : null;
+    const rawImportedText = readingPracticeText(kb?.rawSourceText) || null;
     const lifeCaseText = kb?.lifeCase?.trim() ?? '';
     const curatedBookText =
       !rawImportedText && lifeCaseText

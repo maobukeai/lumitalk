@@ -8,6 +8,9 @@
  * 4. WebAudioBridge：统一生命周期管理
  */
 
+import { base64ToBytes, bytesToBase64 } from '../base64';
+export { base64ToBytes, bytesToBase64 };
+
 export const PCM_INPUT_SAMPLE_RATE = 16_000;
 export const PCM_OUTPUT_SAMPLE_RATE = 24_000;
 /** 单轮 PCM 原始字节拼接安全上限（1.2MB），防止单轮录音过长撑爆内存与 IndexedDB */
@@ -75,69 +78,6 @@ export interface AudioBridge {
 // ---------------------------------------------------------------------------
 // 1. 纯音频编解码与重采样工具（零浏览器全局依赖）
 // ---------------------------------------------------------------------------
-
-const BASE64_CHARS =
-  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-
-export function bytesToBase64(bytes: Uint8Array): string {
-  const g = globalThis as Record<string, unknown>;
-  if (typeof g.btoa === 'function') {
-    let binary = '';
-    const chunkSize = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      const sub = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
-      binary += String.fromCharCode(...sub);
-    }
-    return (g.btoa as (input: string) => string)(binary);
-  }
-
-  let output = '';
-  for (let i = 0; i < bytes.length; i += 3) {
-    const b0 = bytes[i] ?? 0;
-    const b1 = bytes[i + 1] ?? 0;
-    const b2 = bytes[i + 2] ?? 0;
-    const triple = (b0 << 16) | (b1 << 8) | b2;
-    output += BASE64_CHARS[(triple >> 18) & 0x3f]!;
-    output += BASE64_CHARS[(triple >> 12) & 0x3f]!;
-    output += i + 1 < bytes.length ? BASE64_CHARS[(triple >> 6) & 0x3f]! : '=';
-    output += i + 2 < bytes.length ? BASE64_CHARS[triple & 0x3f]! : '=';
-  }
-  return output;
-}
-
-export function base64ToBytes(base64: string): Uint8Array {
-  const cleaned = base64.replace(/[\r\n\s]/g, '');
-  if (!cleaned) return new Uint8Array(0);
-
-  const g = globalThis as Record<string, unknown>;
-  if (typeof g.atob === 'function') {
-    const binary = (g.atob as (input: string) => string)(cleaned);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
-  }
-
-  const padding = cleaned.endsWith('==') ? 2 : cleaned.endsWith('=') ? 1 : 0;
-  const outputLen = Math.max(0, Math.floor((cleaned.length * 3) / 4) - padding);
-  const bytes = new Uint8Array(outputLen);
-  let byteIdx = 0;
-
-  for (let i = 0; i < cleaned.length; i += 4) {
-    const c0 = BASE64_CHARS.indexOf(cleaned[i] ?? 'A');
-    const c1 = BASE64_CHARS.indexOf(cleaned[i + 1] ?? 'A');
-    const c2 = cleaned[i + 2] === '=' ? 0 : BASE64_CHARS.indexOf(cleaned[i + 2] ?? 'A');
-    const c3 = cleaned[i + 3] === '=' ? 0 : BASE64_CHARS.indexOf(cleaned[i + 3] ?? 'A');
-    const triple = ((c0 & 0x3f) << 18) | ((c1 & 0x3f) << 12) | ((c2 & 0x3f) << 6) | (c3 & 0x3f);
-
-    if (byteIdx < outputLen) bytes[byteIdx++] = (triple >> 16) & 0xff;
-    if (byteIdx < outputLen) bytes[byteIdx++] = (triple >> 8) & 0xff;
-    if (byteIdx < outputLen) bytes[byteIdx++] = triple & 0xff;
-  }
-
-  return bytes;
-}
 
 /**
  * 将 [-1, 1] Float32 PCM 转为 Little-Endian Int16 PCM

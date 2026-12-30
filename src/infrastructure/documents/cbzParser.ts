@@ -16,6 +16,7 @@ import {
   type ComicPageRef,
 } from '../../components/reader/comicManifest';
 import type { ComicBinaryAssetInput } from '../storage/comicAssetStore';
+import { bytesToBase64 } from '../base64';
 import type { ParsedDocumentChapter, ZipEntry } from './documentParser';
 
 export interface ComicVolumeDownloadChapter {
@@ -209,25 +210,6 @@ export function readImageDimensions(
   }
 
   return null;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  const alphabet =
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 3) {
-    const b0 = bytes[i]!;
-    const hasB1 = i + 1 < bytes.length;
-    const hasB2 = i + 2 < bytes.length;
-    const b1 = hasB1 ? bytes[i + 1]! : 0;
-    const b2 = hasB2 ? bytes[i + 2]! : 0;
-    const triplet = (b0 << 16) | (b1 << 8) | b2;
-    out += alphabet[(triplet >> 18) & 0x3f];
-    out += alphabet[(triplet >> 12) & 0x3f];
-    out += hasB1 ? alphabet[(triplet >> 6) & 0x3f] : '=';
-    out += hasB2 ? alphabet[triplet & 0x3f] : '=';
-  }
-  return out;
 }
 
 function extractXmlTagText(xml: string, tagName: string): string | undefined {

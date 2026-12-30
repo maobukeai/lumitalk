@@ -9,7 +9,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { IDBFactory, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
 import { createAppRuntime, resetAppRuntimeForTests, setAppRuntimeForTests } from '../../src/bootstrap';
 import { previewBackupImportSummary } from '../../src/application/settingsUseCases';
-import { parseComicChapterManifest } from '../../src/components/reader/comicManifest';
+import {
+  COMIC_PAGE_PROGRESS_STORAGE_KEY, clearComicPageProgress, loadComicPageProgress,
+  parseComicChapterManifest, saveComicPageProgress, serializeComicChapterManifest,
+} from '../../src/components/reader/comicManifest';
 import { LocalOfflineCoach } from '../../src/infrastructure/ai/offlineCoach';
 import { LocalBookSourceStore } from '../../src/infrastructure/bookSource';
 import { createNodeSqliteDriver, SqliteRepository } from '../../src/infrastructure/database/sqliteRepository';
@@ -52,6 +55,7 @@ afterEach(async () => {
   setAppPreferencesStorageForTests(null);
   await resetAppRuntimeForTests();
   await clearAllComicAssets();
+  clearComicPageProgress();
   vi.unstubAllGlobals();
 });
 
@@ -76,7 +80,7 @@ async function addBook(comic = false) {
 it('段内阅读与朗读进度相互独立，书签并发写入、刷新和备份恢复后都能保留', async () => {
   const { cardId, bookId } = await addBook();
   const position = { bookId, cardId, chapterIndex: 1, chapterTitle: '第一章' };
-  const readingAnchor = { paragraphIndex: 3, offset: 27 };
+  const readingAnchor = { paragraphIndex: 3, offset: 27, pagePercent: 43, sectionCount: 1 };
   await get().saveBookReadingPosition({ ...position, readingAnchor });
   await Promise.all([
     get().toggleBookCardBookmark(bookId, cardId),
@@ -195,6 +199,58 @@ it('Web 导入 CBZ 仅页图写入失败时，不应报告导入成功或提交�
     committed: saved.filter(row => row.bookId === preview.bookId).length,
     pageAvailableAfterRestart: !!page,
   }).toEqual({ created: 0, committed: 0, pageAvailableAfterRestart: false });
+});
+
+it('漫画按书与章节恢复到原页，数据库失败时回滚旧页码，删书时仅清理目标进度', async () => {
+  const { cardId, bookId } = await addBook(true);
+  const item = (await runtime.repository.knowledgeRepo.getItem(cardId))!;
+  const original = parseComicChapterManifest(item.rawSourceText)!;
+  const rawSourceText = serializeComicChapterManifest({
+    ...original, pages: Array.from({ length: 8 }, (_, index) => ({ ...original.pages[0]!, index })),
+  });
+  await runtime.repository.knowledgeRepo.upsertItems([{ ...item, rawSourceText }]);
+  await get().refreshAll();
+  saveComicPageProgress(bookId, cardId, 6, 8);
+  saveComicPageProgress('orphan', 'missing', 5, 9);
+  const { snapshot, json } = await get().exportBackup();
+  const positions = snapshot.readingState!.comicPageProgress!;
+  expect(positions).toHaveLength(1);
+  expect(positions[0]).toMatchObject({ bookId, cardId, pageIndex: 6, totalPages: 8 });
+  expect((await get().exportBackup({ omitComicAssets: true })).snapshot.readingState?.comicPageProgress).toEqual(positions);
+  const position = positions[0]!;
+  for (const comicPageProgress of [
+    [position, position], [{ ...position, bookId: 'wrong' }], [{ ...position, totalPages: 80 }],
+    [{ ...position, cardId: 'wrong' }], [{ ...position, pageIndex: 8 }], [{ ...position, pageIndex: -1 }],
+  ]) {
+    const result = previewBackupImportSummary({
+      ...snapshot, readingState: { ...snapshot.readingState!, comicPageProgress },
+    });
+    expect(result.ok).toBe(false);
+  }
+  saveComicPageProgress(bookId, cardId, 2, 8);
+  const previous = kv.getItem(COMIC_PAGE_PROGRESS_STORAGE_KEY);
+  vi.spyOn(runtime.repository, 'importSnapshot').mockRejectedValueOnce(new Error('模拟主库提交失败'));
+  expect((await get().importBackup(json)).ok).toBe(false);
+  expect(kv.getItem(COMIC_PAGE_PROGRESS_STORAGE_KEY)).toEqual(previous);
+  expect(loadComicPageProgress(bookId, cardId)?.pageIndex).toBe(2);
+  clearComicPageProgress();
+  expect((await get().importBackup(json)).ok).toBe(true);
+  expect(loadComicPageProgress(bookId, cardId)?.pageIndex).toBe(6);
+  saveComicPageProgress('other', 'other-1', 3, 6);
+  await get().deleteBookFromShelf(bookId);
+  expect(loadComicPageProgress(bookId, cardId)).toBeNull();
+  expect(loadComicPageProgress('other', 'other-1')?.pageIndex).toBe(3);
+});
+
+it('存储写满时仍能读取并导出刚翻到的页码，恢复可写后继续保存', async () => {
+  const { cardId, bookId } = await addBook(true);
+  const setItem = vi.spyOn(kv, 'setItem').mockImplementationOnce(() => { throw new Error('模拟空间不足'); });
+  saveComicPageProgress(bookId, cardId, 0, 1);
+  expect(loadComicPageProgress(bookId, cardId)?.pageIndex).toBe(0);
+  expect((await get().exportBackup()).snapshot.readingState?.comicPageProgress?.[0]?.cardId).toBe(cardId);
+  setItem.mockRestore();
+  saveComicPageProgress('other', 'new', 1, 4);
+  expect(await kv.getItem(COMIC_PAGE_PROGRESS_STORAGE_KEY)).toContain(cardId);
 });
 
 it('旧备份仅含漫画目录时，预览提示保留原件，恢复也保留本机匹配页图', async () => {

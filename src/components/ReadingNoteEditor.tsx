@@ -24,9 +24,6 @@ import { FrostedGlassBackdrop, useNativeGlassContainerBg } from './FrostedGlassB
 import { FROSTED_GLASS_THEMES, getFrostedSurfaceStyle } from './reader/frostedGlass';
 import {
   HIGHLIGHT_COLORS,
-  loadNoteHighlightStyles,
-  removeNoteHighlightStyle,
-  saveNoteHighlightStyle,
   type HighlightColorKey,
   type HighlightStyleKey,
 } from './reader/readerVisualPrefs';
@@ -38,7 +35,7 @@ import {
 import { useAppTheme } from './useAppTheme';
 import { useModalViewport } from './useSoftKeyboardVisible';
 
-type Props = { item: ReadingNoteItem; night?: boolean; onClose(): void };
+type Props = { item: ReadingNoteItem; night?: boolean; confirmDelete?: boolean; onClose(): void };
 
 const EXIT_DURATION_MS = 175;
 const NOTE_EDITOR_WEB_STYLE_ID = 'lt-note-editor-plan-c-css';
@@ -241,7 +238,7 @@ function TrashGlyph({ color, size = 14 }: { color: string; size?: number }) {
   );
 }
 
-export function ReadingNoteEditor({ item, night, onClose }: Props) {
+export function ReadingNoteEditor({ item, night, confirmDelete, onClose }: Props) {
   const { isDark: globalDark, palette: globalPalette } = useAppTheme();
   const effectiveDark = night ?? globalDark;
   const reduceMotion = useReduceMotion();
@@ -256,16 +253,20 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
   const tight = viewport.visibleHeight < 240;
 
   const initialAppearance = useMemo(() => {
-    const saved = loadNoteHighlightStyles()[item.id];
+    const saved = item.highlight;
     return {
       color: (saved?.color ?? 'amber') as HighlightColorKey,
       style: (saved?.style ?? 'squiggly') as HighlightStyleKey,
     };
-  }, [item.id]);
+  }, [item.highlight]);
 
   const [draft, setDraft] = useState(item.note);
   const [hlColor, setHlColor] = useState<HighlightColorKey>(initialAppearance.color);
-  const [confirm, setConfirm] = useState<'delete' | 'discard' | null>(null);
+  const [dialog, setDialog] = useState<'directDelete' | 'delete' | 'discard' | null>(
+    confirmDelete ? 'directDelete' : null
+  );
+  const directDelete = dialog === 'directDelete';
+  const confirm = directDelete ? 'delete' : dialog;
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
@@ -377,15 +378,17 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
   const review = useCallback((kind: 'delete' | 'discard' | null) => {
     Keyboard.dismiss();
     setFailure('');
-    setConfirm(kind);
+    setDialog(kind);
   }, []);
 
   const requestClose = useCallback(() => {
     if (working.current || closingRef.current) return;
+    // 从书页直接发起删除时，取消应回到原文。从编辑页发起时则保留草稿。
+    if (directDelete && !dirty) return performAnimatedClose();
     if (confirm) return review(null);
     if (dirty) return review('discard');
     performAnimatedClose();
-  }, [confirm, dirty, performAnimatedClose, review]);
+  }, [confirm, directDelete, dirty, performAnimatedClose, review]);
 
   const commit = useCallback(async () => {
     if (working.current || closingRef.current) return;
@@ -402,20 +405,12 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
       const state = useAppStore.getState();
       if (confirm === 'delete') {
         await state.deleteReadingNote(item.id, item.note);
-        removeNoteHighlightStyle(item.id);
         state.showToast('笔记已删除', 'success');
         performAnimatedClose();
         return;
       }
-      if (textDirty) {
-        await state.editReadingNote(item.id, draft, item.note);
-      }
-      if (colorDirty) {
-        saveNoteHighlightStyle(item.id, {
-          color: hlColor,
-          style: initialAppearance.style,
-        });
-      }
+      await state.editReadingNote(item.id, draft, item.note,
+        colorDirty ? { color: hlColor, style: initialAppearance.style } : undefined);
       setSavedFlash(true);
       state.showToast('笔记已更新', 'success');
       await new Promise<void>((resolve) => {
@@ -439,26 +434,27 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
     item.note,
     performAnimatedClose,
     reduceMotion,
-    textDirty,
   ]);
 
-  // Web 端键盘快捷键：Esc 关闭/取消确认，Cmd/Ctrl+Enter 快速保存
+  // 网页统一在 keydown 处理。Modal 另会在 keyup 调用 onRequestClose，只给原生端绑定它。
   const keyStateRef = useRef({ requestClose, commit, canSave, confirm });
   keyStateRef.current = { requestClose, commit, canSave, confirm };
 
   useEffect(() => {
     if (!isWeb || typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        keyStateRef.current.requestClose();
+        if (!e.repeat) keyStateRef.current.requestClose();
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-        if (!keyStateRef.current.confirm && !keyStateRef.current.canSave) return;
         e.preventDefault();
         e.stopPropagation();
+        // 保存快捷键不能触发删除或放弃修改，也不能透传给阅读器。
+        if (e.repeat || keyStateRef.current.confirm || !keyStateRef.current.canSave) return;
         void keyStateRef.current.commit();
       }
     };
@@ -889,7 +885,7 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
               <Pressable
                 testID="note-editor-secondary"
                 accessibilityRole="button"
-                accessibilityLabel={confirm ? '继续编辑' : '删除笔记'}
+                accessibilityLabel={directDelete ? '编辑笔记' : confirm ? '继续编辑' : '删除笔记'}
                 disabled={busy}
                 onPress={() => review(confirm ? null : 'delete')}
                 style={({ pressed }) => [
@@ -907,12 +903,12 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
                     { color: confirm ? glass.muted : red },
                   ]}
                 >
-                  {confirm ? '继续编辑' : '删除'}
+                  {directDelete ? '编辑笔记' : confirm ? '继续编辑' : '删除'}
                 </Text>
               </Pressable>
 
               <View style={s.footerRight}>
-                {!confirm ? (
+                {!confirm || directDelete ? (
                   <Pressable
                     testID="note-editor-cancel"
                     accessibilityRole="button"
@@ -987,7 +983,7 @@ export function ReadingNoteEditor({ item, night, onClose }: Props) {
       transparent
       statusBarTranslucent
       navigationBarTranslucent
-      onRequestClose={requestClose}
+      onRequestClose={isWeb ? undefined : requestClose}
     >
       <KeyboardAvoidingView behavior={isWeb ? undefined : 'padding'} style={[s.modalFlex, viewport.keyboardPadding]}>
         {useFramedWebMobile ? (

@@ -4,6 +4,7 @@
  */
 
 import { computeRadarScores, getWeakestDimensions } from './growthEngine';
+import { isComicManifestText, readingPracticeText } from './readingText';
 import { KnowledgeDraftSchema, QuizEvaluationSchema } from './schemas';
 import {
   DIMENSION_META,
@@ -149,7 +150,7 @@ function parseLocalDateToEpochDay(dateStr: LocalDateString): number {
   return Math.floor(utcMs / MS_PER_DAY);
 }
 
-function addDaysToLocalDate(
+export function addDaysToLocalDate(
   dateStr: LocalDateString,
   days: number
 ): LocalDateString {
@@ -699,7 +700,7 @@ const SEARCH_FIELDS: readonly WeightedField[] = [
   {
     name: 'rawSourceText',
     weight: 2.2,
-    getText: (item) => item.rawSourceText ?? '',
+    getText: (item) => readingPracticeText(item.rawSourceText),
   },
   { name: 'coreMechanism', weight: 2.0, getText: (item) => item.coreMechanism },
   {
@@ -835,19 +836,29 @@ export function searchKnowledge(
 // 3. 掌握度状态机与艾宾浩斯遗忘曲线排期
 // ---------------------------------------------------------------------------
 
+type ReviewTiming = Pick<KnowledgeItem, 'mastery' | 'nextReviewAt'>;
+
+/** 同一次扫描只校验一次相同的日期。固定宽度的合法 YYYY-MM-DD 可直接按字典序比较。 */
+export function createReviewDueCheck(today: LocalDateString) {
+  parseLocalDateToEpochDay(today);
+  const validDates = new Set([today]);
+  return (item: ReviewTiming) => {
+    const date = item.nextReviewAt;
+    if (item.mastery === 'new' || date === null) return false;
+    if (!validDates.has(date)) {
+      parseLocalDateToEpochDay(date);
+      validDates.add(date);
+    }
+    return date <= today;
+  };
+}
+
 /** 判断知识条目在指定本地日期是否真正到期（绝不把 new 卡片视为到期复习）。 */
 export function isDueForReview(
-  item: Pick<KnowledgeItem, 'mastery' | 'nextReviewAt'>,
+  item: ReviewTiming,
   todayDate: LocalDateString
 ): boolean {
-  parseLocalDateToEpochDay(todayDate);
-  if (item.mastery === 'new') {
-    return false;
-  }
-  if (item.nextReviewAt === null) {
-    return false;
-  }
-  return diffLocalDays(item.nextReviewAt, todayDate) >= 0;
+  return createReviewDueCheck(todayDate)(item);
 }
 
 /** 排期以知识条目的最新状态为准。推荐队列只改变到期项的优先级。 */
@@ -859,9 +870,10 @@ export function buildReviewSchedule<T extends Pick<KnowledgeItem, 'id' | 'master
   const priorities = new Map(priorityIds.map((id, index) => [id, index]));
   const due: T[] = [];
   const upcoming: T[] = [];
+  const isDue = createReviewDueCheck(today);
   for (const item of items) {
     if (item.mastery === 'new' || item.nextReviewAt === null) continue;
-    (isDueForReview(item, today) ? due : upcoming).push(item);
+    (isDue(item) ? due : upcoming).push(item);
   }
   const byDate = (a: T, b: T) =>
     a.nextReviewAt === b.nextReviewAt ? 0 : a.nextReviewAt! < b.nextReviewAt! ? -1 : 1;
@@ -1149,7 +1161,7 @@ export function resolveDailyStudyQueueWithDeckState(
     excludeDueIds = [],
     forceAdvance,
   } = options;
-  parseLocalDateToEpochDay(todayDate);
+  const isDue = createReviewDueCheck(todayDate);
 
   if (items.length === 0) {
     return { queue: [], deckState: null };
@@ -1524,56 +1536,28 @@ export function resolveDailyStudyQueueWithDeckState(
 
   // 槽位 2：仅选真正到期的复习项（mastery !== 'new' && nextReviewAt !== null && nextReviewAt <= todayDate）
   // 完全独立于新知牌堆调度
-  const dueItems = items.filter((item) => isDueForReview(item, todayDate));
-  if (dueItems.length > 0) {
-    const sortedDue = [...dueItems].sort((a, b) => {
-      const overdueA = a.nextReviewAt
-        ? diffLocalDays(a.nextReviewAt, todayDate)
-        : 0;
-      const overdueB = b.nextReviewAt
-        ? diffLocalDays(b.nextReviewAt, todayDate)
-        : 0;
-      if (overdueB !== overdueA) return overdueB - overdueA;
-      const rankDiff =
-        (dimRank.get(a.dimension) ?? 99) - (dimRank.get(b.dimension) ?? 99);
-      if (rankDiff !== 0) return rankDiff;
-      return a.id.localeCompare(b.id);
-    });
-
-    const cleanedExcludeDueIds = excludeDueIds
-      .filter((id) => typeof id === 'string')
-      .map((id) => id.trim())
-      .filter((id) => id.length > 0);
-    const excludeDueSet = new Set(cleanedExcludeDueIds);
-    const filteredDue = sortedDue.filter((item) => !excludeDueSet.has(item.id));
-
-    let pickedReview: KnowledgeItem;
-    if (filteredDue.length > 0) {
-      pickedReview = filteredDue[0]!;
-    } else if (sortedDue.length === 1) {
-      pickedReview = sortedDue[0]!;
-    } else {
-      // 本轮所有到期卡已轮完：保持不和刚展示的那一张（excludeDueIds 末项）相同，按最久未展示顺序重新循环
-      const lastShownDueId =
-        cleanedExcludeDueIds[cleanedExcludeDueIds.length - 1] ?? null;
-      const lastSeenIndex = new Map<string, number>();
-      for (let idx = 0; idx < cleanedExcludeDueIds.length; idx += 1) {
-        lastSeenIndex.set(cleanedExcludeDueIds[idx]!, idx);
-      }
-      const sortedIndex = new Map<string, number>(
-        sortedDue.map((item, idx) => [item.id, idx])
-      );
-      const wrapCandidates = sortedDue
-        .filter((item) => item.id !== lastShownDueId)
-        .sort((a, b) => {
-          const seenDiff =
-            (lastSeenIndex.get(a.id) ?? -1) - (lastSeenIndex.get(b.id) ?? -1);
-          if (seenDiff !== 0) return seenDiff;
-          return (sortedIndex.get(a.id) ?? 0) - (sortedIndex.get(b.id) ?? 0);
-        });
-      pickedReview = wrapCandidates[0] ?? sortedDue[0]!;
+  // 只取一张，无需对整个到期队列排序。未展示的卡优先，轮完后选上次展示最早的。
+  const lastSeenIndex = new Map<string, number>();
+  excludeDueIds.forEach((raw, idx) => {
+    const id = typeof raw === 'string' ? raw.trim() : '';
+    if (id) lastSeenIndex.set(id, idx);
+  });
+  const compareDue = (a: KnowledgeItem, b: KnowledgeItem) => {
+    if (a.nextReviewAt !== b.nextReviewAt) return a.nextReviewAt! < b.nextReviewAt! ? -1 : 1;
+    const rankDiff = (dimRank.get(a.dimension) ?? 99) - (dimRank.get(b.dimension) ?? 99);
+    return rankDiff || a.id.localeCompare(b.id);
+  };
+  let pickedReview: KnowledgeItem | undefined;
+  let pickedSeen = -1;
+  for (const item of items) {
+    if (!isDue(item)) continue;
+    const seen = lastSeenIndex.get(item.id) ?? -1;
+    if (!pickedReview || seen < pickedSeen || (seen === pickedSeen && compareDue(item, pickedReview) < 0)) {
+      pickedReview = item;
+      pickedSeen = seen;
     }
-
+  }
+  if (pickedReview) {
     const dimLabel = DIMENSION_META[pickedReview.dimension].label;
     const overdueDays = pickedReview.nextReviewAt
       ? diffLocalDays(pickedReview.nextReviewAt, todayDate)
@@ -3684,19 +3668,20 @@ export function parseDynamicQuizId(quizId: string): {
   mode: DynamicQuizMode;
 } | null {
   const parts = quizId.split(':');
-  if (parts.length !== 5 || parts[0] !== 'dyn') {
+  if (parts.length < 5 || parts[0] !== 'dyn') {
     return null;
   }
-  const knowledgeId = parts[1]!;
-  const reviewCount = Number(parts[2]);
-  const attemptIndex = Number(parts[3]);
-  const mode = parts[4] as DynamicQuizMode;
+  // 旧格式没有对条目编号转义，按固定的三个尾字段拆分即可兼容含冒号的编号。
+  const knowledgeId = parts.slice(1, -3).join(':');
+  const reviewText = parts[parts.length - 3]!;
+  const attemptText = parts[parts.length - 2]!;
+  const reviewCount = Number(reviewText);
+  const attemptIndex = Number(attemptText);
+  const mode = parts[parts.length - 1] as DynamicQuizMode;
   if (
-    !knowledgeId ||
-    !Number.isInteger(reviewCount) ||
-    reviewCount < 0 ||
-    !Number.isInteger(attemptIndex) ||
-    attemptIndex < 0 ||
+    !knowledgeId.trim() ||
+    !/^\d+$/.test(reviewText) || !Number.isSafeInteger(reviewCount) ||
+    !/^\d+$/.test(attemptText) || !Number.isSafeInteger(attemptIndex) ||
     !DYNAMIC_QUIZ_MODES.includes(mode)
   ) {
     return null;
@@ -3778,11 +3763,29 @@ export function resolvePrimaryQuizTypeForCard(
 export function generateReadingRecall(
   item: KnowledgeItem, attemptIndex: number, mode: DynamicQuizMode,
 ): DynamicQuizQuestion {
-  const fragments = (item.rawSourceText ?? '').split(/\n+|(?<=[。！？!?])/)
+  const openMode = mode === 'discriminate' ? 'explain' : mode;
+  if (isComicManifestText(item.rawSourceText)) {
+    const prompts: Record<DynamicQuizMode, [string, string]> = {
+      explain: ['看图讲述', '选一个印象最深的画面，用两句话告诉朋友发生了什么。'],
+      rewrite: ['对白改写', '选一句对白，用自己的说法表达同一种情绪。'],
+      scenario: ['换位表达', '如果你是画面里的一位人物，这一刻你想对谁说什么？'],
+      discriminate: ['辨别细节', '哪些信息是画面直接呈现的？哪些是你从表情和动作里推断的？'],
+    };
+    const [tag, question] = prompts[mode];
+    const reason = '先描述一个能看见的细节，再说说你的理解。';
+    return {
+      id: buildDynamicQuizId(item.id, item.reviewCount, attemptIndex, openMode),
+      knowledgeId: item.id, mode: openMode, type: 'open', tag, reason, question,
+      scenario: item.chapterTitle || item.title, keyPoints: [reason], source: 'offline_rule',
+      localOnlyBlockedOnline: item.localOnly === true,
+    };
+  }
+  const body = readingPracticeText(item.rawSourceText);
+  const fragments = body.split(/\n+|(?<=[。！？!?])/)
     .map(s => s.trim().replace(/^#{1,6}\s+/, ''))
     .filter(s => s.length >= 8 && ![item.bookTitle, item.title, item.chapterTitle, item.sectionTitle].includes(s));
   const pick = (item.reviewCount + attemptIndex) % Math.max(1, fragments.length);
-  const excerpt = clampTextForSchema(fragments[pick] || item.rawSourceText?.trim() || item.summary, 240);
+  const excerpt = clampTextForSchema(fragments[pick] || body || item.summary, 240);
   const tasks: Record<DynamicQuizMode, [string, string, string]> = {
     explain: ['一句话转述', '不照搬原话，你会怎样把这一句解释给朋友听？', '保留原意，把最重要的信息放在前面。'],
     rewrite: ['表达改写', '试着把这段内容换成更自然的口头表达。', '试着读出声，看看哪里可以少用几个词。'],
@@ -3790,7 +3793,6 @@ export function generateReadingRecall(
     discriminate: ['辨别原意', '哪些是原文明说的，哪些是你自己的理解？', '把原文信息和个人推断分开来讲。'],
   };
   const [tag, question, reason] = tasks[mode];
-  const openMode = mode === 'discriminate' ? 'explain' : mode;
   return {
     id: buildDynamicQuizId(item.id, item.reviewCount, attemptIndex, openMode),
     knowledgeId: item.id, mode: openMode, type: 'open', tag, reason,
@@ -4351,7 +4353,7 @@ export function buildKnowledgeCardPromptContext(
   };
 
   if (options.includeRawSourceText !== false && item.rawSourceText !== undefined) {
-    const cleanedRaw = cleanField(item.rawSourceText);
+    const cleanedRaw = cleanField(readingPracticeText(item.rawSourceText));
     result.rawSourceText =
       options.rawSourceMaxLength && options.rawSourceMaxLength > 0
         ? clampTextForSchema(cleanedRaw, options.rawSourceMaxLength)

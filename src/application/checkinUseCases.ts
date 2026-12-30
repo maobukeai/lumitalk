@@ -35,6 +35,7 @@ import type {
   Dimension,
   DimensionXpTotals,
   IsoUtcString,
+  KnowledgeItem,
   LocalDateString,
   MicroAction,
   MoodScore,
@@ -112,6 +113,8 @@ export interface SubmitThoughtRecordResult {
 }
 
 export interface LoadTodayStateOptions {
+  /** 与同一次书架刷新共用未筛选的全库读取，不缓存到下次请求。 */
+  sharedKnowledge?: Promise<readonly KnowledgeItem[]>;
   /** 当天推荐新知换卡种子（默认 0；常规刷新保持当前展示卡幂等不变） */
   shuffleSeed?: number;
   /** 显式排除的新知卡片 ID */
@@ -293,7 +296,7 @@ export function createCheckinUseCases(
         deps.repository.growthRepo.listCheckins(),
         deps.repository.growthRepo.getXpTotalsByDimension(),
         deps.repository.growthRepo.listThoughtRecords(10),
-        deps.repository.knowledgeRepo.listItems(),
+        options?.sharedKnowledge ?? deps.repository.knowledgeRepo.listItems(),
         deps.repository.careRepo.listProfiles({ includeArchived: false }),
         deps.repository.voiceRepo.listSessions({summary: true}),
         deps.repository.growthRepo.listRewardEvents(),

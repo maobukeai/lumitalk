@@ -19,8 +19,10 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
-import { matchingParagraphs, sectionReadingContent, type ParagraphHit } from '../domain/readingText';
-import type { KnowledgeItem } from '../domain/types';
+import {
+  bookSearchSections, createBookSearch, type BookSearchHit as Hit, type BookSearchPage, type BookSearchSection as Section,
+  type BookSearchSelection, type BookSearchScope,
+} from '../application/bookSearch';
 import { getNativePrefsStorage } from '../infrastructure/storage/nativePrefsStorage';
 import { resolveTouchHitSlop } from '../theme/tokens';
 import { FrostedGlassBackdrop, useNativeGlassContainerBg } from './FrostedGlassBackdrop';
@@ -34,28 +36,10 @@ import {
 import { useAppTheme } from './useAppTheme';
 import { useModalViewport } from './useSoftKeyboardVisible';
 
-export type BookSearchScope = 'book' | 'section';
-
-export interface BookSearchHitRef {
-  cardId: string;
-  index: number;
-  section: number;
-  title: string;
-}
-
-type Section = {
-  card: KnowledgeItem;
-  chapter: { chapterTitle: string; chapterIndex: number };
-  globalIndex: number;
-};
-
-type Hit = ParagraphHit & BookSearchHitRef;
-
 type Props<T extends Section> = {
   bookTitle: string;
   sections: readonly T[];
   currentCardId?: string | null;
-  heading(chapter: T['chapter']): string;
   initialQuery: string;
   initialScope?: BookSearchScope;
   night: boolean;
@@ -64,11 +48,7 @@ type Props<T extends Section> = {
     cardId: string,
     index: number,
     query: string,
-    meta: {
-      hits: readonly BookSearchHitRef[];
-      hitIndex: number;
-      scope: BookSearchScope;
-    }
+    meta: BookSearchSelection
   ): void;
 };
 
@@ -313,7 +293,7 @@ export function BookSearch<T extends Section>(p: Props<T>) {
   const [focused, setFocused] = useState(false);
   const [closing, setClosing] = useState(false);
   const [history, setHistory] = useState<string[]>(() => loadSearchHistory());
-  const [page, setPage] = useState<{ hits: Hit[]; more: boolean; query: string } | null>(null);
+  const [page, setPage] = useState<(BookSearchPage & { cursor: ReturnType<typeof createBookSearch> }) | null>(null);
   const [loading, setLoading] = useState(false);
   const nextPage = useRef<(() => void) | null>(null);
   const inputRef = useRef<{ focus?: () => void } | null>(null);
@@ -323,16 +303,11 @@ export function BookSearch<T extends Section>(p: Props<T>) {
   closeRef.current = p.onClose;
 
   const query = term.trim();
-  const { sections, bookTitle, heading, currentCardId } = p;
+  const { sections, bookTitle, currentCardId } = p;
   const hasSectionScope = Boolean(currentCardId);
 
-  const targetSections = useMemo(() => {
-    if (scope === 'section' && currentCardId) {
-      const onlyCurrent = sections.filter((sec) => sec.card.id === currentCardId);
-      if (onlyCurrent.length > 0) return onlyCurrent;
-    }
-    return sections;
-  }, [sections, scope, currentCardId]);
+  const targetSections = useMemo(() => bookSearchSections(sections, scope, currentCardId),
+    [sections, scope, currentCardId]);
 
   const glass = useDarkGlass ? FROSTED_GLASS_THEMES.dark : FROSTED_GLASS_THEMES.paper;
   const nativeCardBg = useNativeGlassContainerBg(glass.glassDrawerFallback);
@@ -492,65 +467,34 @@ export function BookSearch<T extends Section>(p: Props<T>) {
     });
   };
 
+  const cursor = useMemo(() => createBookSearch(targetSections, bookTitle, query),
+    [targetSections, bookTitle, query]);
   useEffect(() => {
     setPage(null);
     setLoading(false);
     nextPage.current = null;
     if (!query) return;
-    // Work a few milliseconds at a time. Large local books must not block
-    // typing, clearing, dismissing the overlay or switching scope.
-    let position = 0;
-    let timer: ReturnType<typeof setTimeout>;
-    let candidates: Generator<ParagraphHit> | undefined;
-    const hits: Hit[] = [];
+    let cancel: (() => void) | undefined;
+    let limit = 0;
     const more = () => {
       nextPage.current = null;
       setLoading(true);
-      const limit = Math.max(0, hits.length - 1) + BATCH_SIZE;
-      const step = () => {
-        const started = performance.now();
-        while (position < targetSections.length && hits.length <= limit) {
-          const { card, chapter, globalIndex } = targetSections[position]!;
-          if (!candidates) {
-            const body = sectionReadingContent(
-              card,
-              [bookTitle, card.title, chapter.chapterTitle, heading(chapter)],
-              false
-            );
-            candidates = matchingParagraphs(body.paragraphs, query);
-          }
-          const next = candidates.next();
-          if (next.done) {
-            position++;
-            candidates = undefined;
-          } else {
-            hits.push({
-              ...next.value,
-              cardId: card.id,
-              section: globalIndex + 1,
-              title: card.title || chapter.chapterTitle,
-            });
-          }
-          if (performance.now() - started >= 7) {
-            timer = setTimeout(step, 5);
-            return;
-          }
-        }
-        const hasMore = hits.length > limit;
-        setPage({ query, hits: hits.slice(0, limit), more: hasMore });
+      limit += BATCH_SIZE;
+      cancel = cursor.page(limit, (result) => {
+        setPage({ ...result, cursor });
         setLoading(false);
-        nextPage.current = hasMore ? more : null;
-      };
-      step();
+        nextPage.current = result.more ? more : null;
+      });
     };
-    timer = setTimeout(more, 140);
+    const timer = setTimeout(more, 140);
     return () => {
       clearTimeout(timer);
+      cancel?.();
       nextPage.current = null;
     };
-  }, [query, targetSections, bookTitle, heading]);
+  }, [cursor, query]);
 
-  const found = page?.query === query ? page : null;
+  const found = page?.cursor === cursor ? page : null;
   const webNoOutline: TextStyle | undefined = isWeb
     ? ({ outlineStyle: 'none', outlineWidth: 0 } as unknown as TextStyle)
     : undefined;
@@ -559,17 +503,7 @@ export function BookSearch<T extends Section>(p: Props<T>) {
     if (!found) return;
     rememberQuery(found.query);
     Keyboard.dismiss();
-    const hitRefs: BookSearchHitRef[] = found.hits.map((h) => ({
-      cardId: h.cardId,
-      index: h.index,
-      section: h.section,
-      title: h.title,
-    }));
-    p.onLocate(hit.cardId, hit.index, found.query, {
-      hits: hitRefs,
-      hitIndex: hitIdx,
-      scope,
-    });
+    p.onLocate(hit.cardId, hit.index, found.query, cursor.select(found, hitIdx, scope));
   };
 
   const formatHitTitle = (hit: Hit) => {

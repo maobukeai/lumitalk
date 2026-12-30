@@ -20,7 +20,9 @@ describe('unified mobile WebView foliate-js reader bundle', () => {
     expect(READER_WEBVIEW_HTML).toContain('__LUMITALK_READER_BRIDGE__');
     expect(READER_WEBVIEW_HTML).toContain('hostPreset');
     expect(READER_WEBVIEW_HTML).toContain('lumitalk.reader.visualPrefs.v1');
-    expect(READER_WEBVIEW_HTML).toContain('lumitalk.reader.noteHighlightStyles.v1');
+    // 只传本书笔记及对应的样式，不再向一个 WebView 同步全书架的划线位置。
+    expect(READER_WEBVIEW_HTML).toContain('updateHighlightNote');
+    expect(READER_WEBVIEW_HTML).not.toContain('lumitalk.reader.noteHighlightStyles.v1');
     expect(READER_WEBVIEW_HTML).toContain('开口练');
     expect(READER_WEBVIEW_HTML).toContain('排版');
     expect(READER_WEBVIEW_HTML).toContain('上一节');

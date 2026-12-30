@@ -531,6 +531,7 @@ interface ParsedBackupPreview {
   legacyWarning?: string;
   comicWarning?: string;
   comicPageCount: number;
+  comicPositionCount: number;
 }
 
 function buildBackupPreviewFromSnapshot(
@@ -579,6 +580,7 @@ function buildBackupPreviewFromSnapshot(
     legacyWarning: summary.legacyWarning,
     comicWarning: summary.comicWarning,
     comicPageCount: snapshot.comicAssets?.length ?? 0,
+    comicPositionCount: snapshot.readingState?.comicPageProgress?.length ?? 0,
   };
 }
 
@@ -5781,6 +5783,8 @@ export default function SettingsScreen(): React.JSX.Element {
             {omitComicAssets ? ' 未附带本机漫画页图，请另行保留原始 CBZ。'
               : exportResult?.snapshot.comicAssets?.length
                 ? ` 含本机导入的漫画页图 ${exportResult.snapshot.comicAssets.length} 张。` : ''}
+            {exportResult?.snapshot.readingState?.comicPageProgress?.length
+              ? ` 已记录 ${exportResult.snapshot.readingState.comicPageProgress.length} 个漫画章节的续读页码。` : ''}
           </Text>
         </View>
 
@@ -6016,6 +6020,7 @@ export default function SettingsScreen(): React.JSX.Element {
                 11 项成长记录校验通过（Schema v{importPreview.schemaVersion}）· 共{' '}
                 {importPreview.totalRows} 条记录
                 {importPreview.comicPageCount > 0 ? `，附带漫画页图 ${importPreview.comicPageCount} 张` : ''}
+                {importPreview.comicPositionCount > 0 ? `，可恢复 ${importPreview.comicPositionCount} 个漫画章节的页码` : ''}
               </Text>
             </View>
 

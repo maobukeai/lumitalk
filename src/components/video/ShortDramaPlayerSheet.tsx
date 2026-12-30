@@ -63,6 +63,7 @@ import {
 } from './videoFrostedTheme';
 import { VideoPlayer, type VideoPlayerDisplayControls } from './VideoPlayer';
 import { VideoQualityPanel } from './VideoQualityPanel';
+import { isVideoSpace, videoKeyTarget } from './videoKeyboard';
 import {
   isHuangguoPlaybackPlaceholder,
   peekResolvedHuangguoPlaybackUrl,
@@ -1799,24 +1800,19 @@ function ShortDramaSession({
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey) return;
-      if (ev.key === 'Escape') {
+      const target = videoKeyTarget(ev, Boolean(drawerRef.current));
+      if (target === 'escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
         if (drawerRef.current) setDrawer(null);
         else if (cleanModeRef.current) setCleanMode(false);
         else handleBack();
         return;
       }
-      if (drawerRef.current) return;
-      // When the slider has focus, arrows adjust time instead of changing the episode.
-      if (ev.key.startsWith('Arrow') && ev.target instanceof Element && ev.target.getAttribute('role') === 'slider') {
-        return;
-      }
+      if (target !== 'player') return;
       if (ev.key === 'f' || ev.key === 'F') {
-        const tag = (ev.target as HTMLElement | null)?.tagName;
-        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
-          ev.preventDefault();
-          if (!autoLandscape) toggleLandscapeMode();
-        }
+        ev.preventDefault();
+        if (!autoLandscape) toggleLandscapeMode();
         return;
       }
       if (ev.key === 'ArrowDown' || ev.key === 'PageDown') {
@@ -1826,23 +1822,21 @@ function ShortDramaSession({
         ev.preventDefault();
         performSwipeRef.current('prev');
       } else if (ev.key === 'ArrowLeft') {
-        const tag = (ev.target as HTMLElement | null)?.tagName;
-        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
-          ev.preventDefault();
-          triggerLandscapeStepSkipRef.current(-LANDSCAPE_SKIP_STEP_SEC, 'left');
-        }
+        ev.preventDefault();
+        triggerLandscapeStepSkipRef.current(-LANDSCAPE_SKIP_STEP_SEC, 'left');
       } else if (ev.key === 'ArrowRight') {
-        const tag = (ev.target as HTMLElement | null)?.tagName;
-        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
-          ev.preventDefault();
-          triggerLandscapeStepSkipRef.current(LANDSCAPE_SKIP_STEP_SEC, 'right');
-        }
-      } else if (ev.key === ' ') {
-        const tag = (ev.target as HTMLElement | null)?.tagName;
-        if (tag !== 'BUTTON' && tag !== 'INPUT') {
-          ev.preventDefault();
-          displayControlsRef.current?.togglePlayback();
-        }
+        ev.preventDefault();
+        triggerLandscapeStepSkipRef.current(LANDSCAPE_SKIP_STEP_SEC, 'right');
+      } else if (isVideoSpace(ev)) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!ev.repeat) displayControlsRef.current?.togglePlayback();
+      } else if (ev.key === 'm' || ev.key === 'M') {
+        ev.preventDefault();
+        if (!ev.repeat) displayControlsRef.current?.toggleMute();
+      } else if ((ev.key === 'n' || ev.key === 'N') && hasNextEpisode) {
+        ev.preventDefault();
+        if (!ev.repeat) performSwipeRef.current('next');
       }
     };
     const onWheel = (ev: WheelEvent) => {
@@ -1872,14 +1866,14 @@ function ShortDramaSession({
       const direction = wheelGesture.push(ev.timeStamp, ev.deltaY, ev.deltaMode);
       if (direction) performSwipeRef.current(direction);
     };
-    // 优先处理短剧手势对应的按键，避免方向键同时调节底层播放器的音量或快进两次。
+    // 短剧统一处理播放快捷键，给有焦点的控件保留原本的键盘操作。
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('wheel', onWheel, { passive: false });
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('wheel', onWheel);
     };
-  }, [autoLandscape, handleBack, toggleLandscapeMode, wheelGesture]);
+  }, [autoLandscape, handleBack, hasNextEpisode, toggleLandscapeMode, wheelGesture]);
 
   const handleTimeSnapshot = useCallback(
     (currentSec: number, durationSec: number) => {
@@ -2210,6 +2204,7 @@ function ShortDramaSession({
   });
 
   const webCinemaGlassProps = Platform.OS === 'web' ? ({ dataSet: { cinemaGlass: '1' } } as object) : {};
+  const webPlayProps = Platform.OS === 'web' ? ({ dataSet: { cinemaGlass: '1', videoPlayback: '1' } } as object) : {};
   const webCinemaDockProps =
     Platform.OS === 'web' ? ({ dataSet: { videoFrostedGrain: '1', cinemaGlass: '1' } } as object) : {};
   const pillBackdropProps = getCinemaNativeBackdropProps('pill');
@@ -3302,7 +3297,7 @@ function ShortDramaSession({
                   {...dockBackdropProps}
                 />
                 <Pressable
-                  {...webCinemaGlassProps}
+                  {...webPlayProps}
                   onPress={() => displayControls?.togglePlayback()}
                   accessibilityRole="button"
                   accessibilityLabel={isPaused ? '继续播放' : '暂停播放'}

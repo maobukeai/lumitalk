@@ -9,7 +9,7 @@ import { isBoilerplateContentCard } from './bookMatter';
  * 3. 解析「继续学习」优先入口、专题筛选与图书馆顶部统计指标。
  */
 
-import { isDueForReview } from './knowledgeEngine';
+import { createReviewDueCheck } from './knowledgeEngine';
 import type {
   BookCatalogChapterMeta,
   BookCatalogMeta,
@@ -486,6 +486,74 @@ function pickReadingContinueTarget(
   };
 }
 
+function bookReadingTargets(
+  chapters: readonly EnhancedBookChapterSummary[],
+  entry: BookReadingProgressEntry | undefined,
+  completed: ReadonlySet<string>,
+  practiceChapter: EnhancedBookChapterSummary | null,
+  practiceCard: KnowledgeItem | null,
+) {
+  const reading = pickReadingContinueTarget(chapters, entry, completed, {
+    continueChapter: practiceChapter, continueCard: practiceCard,
+  });
+  const explicit = entry?.cardId?.trim() && reading.readingContinueCard?.id === entry.cardId.trim();
+  return {
+    ...reading,
+    continueChapter: explicit ? reading.readingContinueChapter : practiceChapter,
+    continueCard: explicit ? reading.readingContinueCard : practiceCard,
+    practiceChapter,
+    practiceCard,
+  };
+}
+
+/** 换章或已读变化时沿用书架已有的分组、封面和学习状态。只替换统计发生变化的章节。 */
+export function updateBookReadingProgress(
+  book: EnhancedBookShelfItem,
+  entry: BookReadingProgressEntry,
+  previous?: BookReadingProgressEntry,
+): EnhancedBookShelfItem {
+  const saved = entry.cardId?.trim();
+  if (previous && entry.completedCardIds === previous.completedCardIds) {
+    if (saved === previous.cardId?.trim()) return book;
+    if (saved) {
+      for (const chapter of book.chapters) {
+        const card = chapter.cards.find(item => item.id === saved);
+        if (card) return {
+          ...book, continueChapter: chapter, continueCard: card,
+          readingContinueChapter: chapter, readingContinueCard: card,
+        };
+      }
+    }
+  }
+
+  const requested = new Set((entry.completedCardIds ?? []).map(id => id.trim()).filter(Boolean));
+  const completed = new Set<string>();
+  let chapters = book.chapters;
+  let practiceChapter = book.practiceChapter;
+  for (const [index, chapter] of book.chapters.entries()) {
+    let readCardsCount = 0;
+    for (const card of chapter.cards) {
+      if (!requested.has(card.id)) continue;
+      readCardsCount++;
+      completed.add(card.id);
+    }
+    if (readCardsCount === chapter.readCardsCount) continue;
+    if (chapters === book.chapters) chapters = [...chapters];
+    const next = {
+      ...chapter, readCardsCount,
+      readProgressPercent: computeProgressPercent(readCardsCount, chapter.totalCount),
+    };
+    chapters[index] = next;
+    if (chapter === practiceChapter) practiceChapter = next;
+  }
+  return {
+    ...book, chapters,
+    readCardsCount: completed.size,
+    readProgressPercent: computeProgressPercent(completed.size, book.totalCards),
+    ...bookReadingTargets(chapters, entry, completed, practiceChapter, book.practiceCard),
+  };
+}
+
 interface RawChapterBucket {
   readonly key: string;
   chapterId: string | null;
@@ -685,6 +753,19 @@ function buildChaptersForBook(
 // 3. 书架构建、继续学习、专题筛选与图书馆统计
 // ---------------------------------------------------------------------------
 
+/** 旧版导入可能只有来源分组，有独立书号时分组不再是另一个书号。 */
+export function bookOwnerId(
+  item: Pick<KnowledgeItem, 'bookId' | 'sourceGroupId'> | null | undefined
+): string | null {
+  return item?.bookId?.trim() || item?.sourceGroupId?.trim() || null;
+}
+
+/** 书架还将没有书号的卡片收进两个虚拟书目。 */
+export function shelfGroupId(item: KnowledgeItem): string {
+  return bookOwnerId(item) ??
+    (item.source === 'user' ? LOOSE_NOTES_BOOK_ID : BUILTIN_ESSENTIALS_BOOK_ID);
+}
+
 /**
  * 将知识卡聚合为书架列表：
  * - 优先按 `bookId` 归书，其次按 `sourceGroupId` 归书；
@@ -710,19 +791,7 @@ export function buildBookShelf(
   const groups = new Map<string, KnowledgeItem[]>();
 
   for (const item of items) {
-    const explicitBookId = item.bookId?.trim() || '';
-    const explicitGroupId = item.sourceGroupId?.trim() || '';
-
-    let bookKey: string;
-    if (explicitBookId.length > 0) {
-      bookKey = explicitBookId;
-    } else if (explicitGroupId.length > 0) {
-      bookKey = explicitGroupId;
-    } else if (item.source === 'user') {
-      bookKey = LOOSE_NOTES_BOOK_ID;
-    } else {
-      bookKey = BUILTIN_ESSENTIALS_BOOK_ID;
-    }
+    const bookKey = shelfGroupId(item);
 
     const existing = groups.get(bookKey);
     if (existing) {
@@ -769,24 +838,9 @@ export function buildBookShelf(
     );
 
     const practiceTarget = pickPracticeTarget(chapters);
-    const { readingContinueChapter, readingContinueCard } =
-      pickReadingContinueTarget(
-        chapters,
-        readingEntry,
-        completedCardIdSet,
-        practiceTarget
-      );
-    const hasExplicitReadingCard = Boolean(
-      readingEntry?.cardId &&
-        readingContinueCard &&
-        readingContinueCard.id === readingEntry.cardId.trim()
+    const targets = bookReadingTargets(
+      chapters, readingEntry, completedCardIdSet, practiceTarget.continueChapter, practiceTarget.continueCard
     );
-    const continueChapter = hasExplicitReadingCard
-      ? readingContinueChapter
-      : practiceTarget.continueChapter;
-    const continueCard = hasExplicitReadingCard
-      ? readingContinueCard
-      : practiceTarget.continueCard;
 
     const dimension =
       catalogMeta?.dimension ?? resolveDominantDimension(allCards);
@@ -878,12 +932,7 @@ export function buildBookShelf(
       masteryPercent,
       readCardsCount,
       readProgressPercent,
-      continueChapter,
-      continueCard,
-      readingContinueChapter,
-      readingContinueCard,
-      practiceChapter: practiceTarget.continueChapter,
-      practiceCard: practiceTarget.continueCard,
+      ...targets,
       lastUpdatedAt,
       recommendedOrder,
     });
@@ -901,6 +950,18 @@ export function buildBookShelf(
   });
 
   return shelf;
+}
+
+/** 忽略旧目录中已移除的卡片和重复 ID。只遍历一次目录，避免接近读完时逐条全书查找。 */
+function countCompletedCards(book: BookShelfItem, completedIds: readonly string[]): number {
+  const remaining = new Set(completedIds.map(id => id.trim()).filter(Boolean));
+  const total = remaining.size;
+  for (const chapter of book.chapters) {
+    for (const card of chapter.cards) {
+      if (remaining.delete(card.id) && !remaining.size) return total;
+    }
+  }
+  return total - remaining.size;
 }
 
 function formatContinueLabel(book: BookShelfItem): string {
@@ -958,16 +1019,7 @@ export function resolveContinueLearning(
           const completedIds = readingProgressMap?.[book.id]?.completedCardIds;
           const pct =
             completedIds && completedIds.length > 0
-              ? computeProgressPercent(
-                  new Set(
-                    completedIds.filter((id) =>
-                      book.chapters.some((ch) =>
-                        ch.cards.some((c) => c.id === id)
-                      )
-                    )
-                  ).size,
-                  book.totalCards
-                )
+              ? computeProgressPercent(countCompletedCards(book, completedIds), book.totalCards)
               : book.progressPercent;
           return {
             chapter,
@@ -1104,9 +1156,12 @@ export function computeLibraryStats(
   let dueReviewCount = 0;
   let bookmarkedInItems = 0;
   let learnedCards = 0;
+  const books = new Set<string>();
+  const isDue = createReviewDueCheck(today);
 
   for (const item of items) {
-    if (isDueForReview(item, today)) {
+    books.add(shelfGroupId(item));
+    if (isDue(item)) {
       dueReviewCount += 1;
     }
     if (item.bookmarked) {
@@ -1122,7 +1177,7 @@ export function computeLibraryStats(
     dueReviewCount,
     bookmarkedCount:
       favoriteCount !== undefined ? favoriteCount : bookmarkedInItems,
-    totalBooks: buildBookShelf(items).length,
+    totalBooks: books.size,
     learnedCards,
   };
 }

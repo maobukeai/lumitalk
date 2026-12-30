@@ -1,22 +1,13 @@
 import {
+  formatChapterHeading,
   normalizeHeadingForCompare,
+  readingTitleCandidates,
   sectionReadingContent,
 } from '../../domain/readingText';
-import type { KnowledgeItem } from '../../domain/types';
+import type { ReaderChapter, ReaderSection } from './readerBookData';
 
-export interface FoliateAdapterChapter {
-  readonly chapterId: string;
-  readonly chapterIndex: number;
-  readonly chapterTitle: string;
-  readonly cards: readonly KnowledgeItem[];
-}
-
-export interface FoliateAdapterSection {
-  readonly card: KnowledgeItem;
-  readonly chapter: FoliateAdapterChapter;
-  readonly globalIndex: number;
-  readonly indexInChapter: number;
-}
+export type FoliateAdapterChapter = ReaderChapter;
+export type FoliateAdapterSection = ReaderSection;
 
 export interface FoliateAdapterBookInput {
   readonly id: string;
@@ -68,15 +59,28 @@ function escapeXml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function formatChapterEyebrow(chapter: FoliateAdapterChapter): string {
-  const title = chapter.chapterTitle.trim();
-  if (/^第\s*[0-9一二三四五六七八九十百千零〇两]+\s*[章回节卷部篇]/.test(title)) {
-    return title;
+/** 把搜索或进度的 UTF-16 坐标还原到正文，也支持节号等内联标签里的文字。 */
+export function paragraphRange(paragraph: Element, start: number, length?: number): Range | null {
+  const doc = paragraph.ownerDocument;
+  if (!Number.isSafeInteger(start) || start < 0 || (length !== undefined && length <= 0)) return null;
+  const walker = doc.createTreeWalker(paragraph, 4 /* SHOW_TEXT */);
+  let range: Range | undefined;
+  let offset = 0;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const value = node.nodeValue ?? '';
+    const end = offset + value.length;
+    if (!range && start < end) {
+      range = doc.createRange();
+      range.setStart(node, start - offset);
+      length ??= (value.codePointAt(start - offset) ?? 0) > 0xffff ? 2 : 1;
+    }
+    if (range && length !== undefined && start + length <= end) {
+      range.setEnd(node, start + length - offset);
+      return range;
+    }
+    offset = end;
   }
-  if (/^(序|前言|引言|导读|导言|后记|结语|尾声|附录|番外|自序|译序)/.test(title)) {
-    return title;
-  }
-  return `第 ${chapter.chapterIndex} 章 · ${title}`;
+  return null;
 }
 
 /**
@@ -92,14 +96,14 @@ export function buildSectionXhtml(
   bookTitle = ''
 ): string {
   const { card, chapter, globalIndex } = section;
-  const titleCandidates = [bookTitle, chapter.chapterTitle, card.title].filter(Boolean);
-  const reading = sectionReadingContent(card, titleCandidates);
+  const titleCandidates = readingTitleCandidates(bookTitle, card.title, chapter);
+  const reading = sectionReadingContent(card, titleCandidates, false);
   const hasRawSource = reading.displayed.length > 0;
-  const chapterLine = formatChapterEyebrow(chapter);
+  const chapterLine = formatChapterHeading(chapter);
   const titleBase = card.title.split(/\s*·\s*第\s*\d+\s*\//)[0] ?? '';
-  const titleMatchesChapter =
-    normalizeHeadingForCompare(titleBase) ===
-    normalizeHeadingForCompare(chapter.chapterTitle);
+  const chapterKey = normalizeHeadingForCompare(chapter.chapterTitle);
+  const titleMatchesChapter = normalizeHeadingForCompare(titleBase) === chapterKey ||
+    normalizeHeadingForCompare(card.title) === chapterKey;
   const eyebrowText = titleMatchesChapter
     ? `${hasRawSource ? '原文' : '精读'} · 第 ${globalIndex + 1} / ${Math.max(1, totalSections)} 节`
     : `${chapterLine} · 第 ${globalIndex + 1} / ${Math.max(1, totalSections)} 节`;
@@ -111,7 +115,7 @@ export function buildSectionXhtml(
 
   const bodyParts: string[] = [
     `<div class="lt-kicker">${escapeXml(eyebrowText)}</div>`,
-    `<h1 class="lt-title">${heading}</h1>`,
+    `<h1 class="lt-title"${!hasRawSource && card.title.trim() ? ' id="p-0" data-para-idx="0"' : ''}>${heading}</h1>`,
   ];
 
   if (hasRawSource) {
@@ -337,7 +341,7 @@ export function buildVirtualFoliateBook(
   const toc: FoliateTocNode[] = input.chapters
     .filter((ch) => ch.cards.length > 0)
     .map((ch) => ({
-      label: formatChapterEyebrow(ch),
+      label: formatChapterHeading(ch),
       href: ch.cards[0]!.id,
       subitems:
         ch.cards.length > 1
@@ -372,14 +376,8 @@ export function buildVirtualFoliateBook(
           const match = /^(p-\d+):(\d+)$/.exec(fragPart);
           const paragraph = doc.getElementById(match?.[1] ?? fragPart);
           const offset = Number(match?.[2] ?? 0);
-          const text = paragraph?.firstChild;
-          if (!offset || text?.nodeType !== 3 || offset >= (text.textContent?.length ?? 0)) {
-            return paragraph ?? 0;
-          }
-          const range = doc.createRange();
-          range.setStart(text, offset);
-          range.setEnd(text, offset + 1);
-          return range;
+          if (!offset || !paragraph) return paragraph ?? 0;
+          return paragraphRange(paragraph, offset) ?? paragraph;
         },
       };
     },

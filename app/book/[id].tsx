@@ -3,12 +3,11 @@ import { chapterStart } from '../../src/domain/readingAnchor';
 import { useReaderAnchor } from '../../src/components/reader/useReaderAnchor';
 import { useSoftKeyboardVisible } from '../../src/components/useSoftKeyboardVisible';
 import { pickReadingExercise } from '../../src/content/spokenExercises';
-import { normalizeHeadingForCompare, sectionReadingContent } from '../../src/domain/readingText';
 import {
-  BookSearch,
-  type BookSearchHitRef,
-  type BookSearchScope,
-} from '../../src/components/BookSearch';
+  formatChapterHeading, normalizeHeadingForCompare, readingTitleCandidates, sectionReadingContent,
+} from '../../src/domain/readingText';
+import { BookSearch } from '../../src/components/BookSearch';
+import { nextBookHit, type BookSearchSelection } from '../../src/application/bookSearch';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -104,6 +103,7 @@ import {
 } from '../../src/components';
 import type { KnowledgeItem } from '../../src/domain/types';
 import { ReadingNoteEditor } from '../../src/components/ReadingNoteEditor';
+import { useReadingReview } from '../../src/components/ReadingReviewDateSheet';
 import {
   WeReadFoliateReader,
   isDomWebViewAvailable,
@@ -119,6 +119,7 @@ import { isComicBook } from '../../src/components/reader/comicManifest';
 import {
   loadReaderVisualPrefs,
   resolveReaderImmersiveStatusBar,
+  type NoteHighlightAppearance,
 } from '../../src/components/reader/readerVisualPrefs';
 import {
   resetReaderStatusBarState,
@@ -609,15 +610,6 @@ const ReaderProgressWire = React.memo(
   })
 );
 
-function formatChapterHeading(chapter: EnhancedBookChapterSummary): string {
-  const title = chapter.chapterTitle.trim();
-  if (!title) return `第 ${chapter.chapterIndex} 章`;
-  if (/^第\s*[0-9一二三四五六七八九十百千万]+\s*[章回节部篇]/.test(title)) {
-    return title;
-  }
-  return `第 ${chapter.chapterIndex} 章 · ${title}`;
-}
-
 export default function BookDetailScreen(): React.JSX.Element {
   const router = useRouter();
   const params = useLocalSearchParams<{
@@ -625,8 +617,10 @@ export default function BookDetailScreen(): React.JSX.Element {
     cardId?: string | string[];
     chapterIndex?: string | string[];
     openToc?: string | string[];
+    noteId?: string | string[];
   }>();
   const rawBookId = Array.isArray(params.id) ? params.id[0] : params.id;
+  const rawNoteId = Array.isArray(params.noteId) ? params.noteId[0] : params.noteId;
   const rawCardId = Array.isArray(params.cardId)
     ? params.cardId[0]
     : params.cardId;
@@ -669,14 +663,12 @@ export default function BookDetailScreen(): React.JSX.Element {
   const toggleReaderNightMode = useAppStore((s) => s.toggleReaderNightMode);
   const addReadingNote = useAppStore((s) => s.addReadingNote);
   const editReadingNote = useAppStore((s) => s.editReadingNote);
-  const deleteReadingNote = useAppStore((s) => s.deleteReadingNote);
-  const [editingNote, setEditingNote] = useState<ReadingNoteItem | null>(null);
+  const [editingNote, setEditingNote] = useState<(ReadingNoteItem & { confirmDelete?: boolean }) | null>(null);
   const askAboutBookPassage = useAppStore((s) => s.askAboutBookPassage);
   const distillSingleChapter = useAppStore((s) => s.distillSingleChapter);
   const setKnowledgeLocalOnly = useAppStore((s) => s.setKnowledgeLocalOnly);
   const setBookLocalOnly = useAppStore((s) => s.setBookLocalOnly);
   const saveKnowledgeNote = useAppStore((s) => s.saveKnowledgeNote);
-  const markKnowledgeUnderstood = useAppStore((s) => s.markKnowledgeUnderstood);
   const setVoiceMode = useAppStore((s) => s.setVoiceMode);
   const selectDialogueBookTarget = useAppStore(
     (s) => s.selectDialogueBookTarget
@@ -846,11 +838,12 @@ export default function BookDetailScreen(): React.JSX.Element {
     ]
   );
 
+  const chapters = book?.chapters;
   const flatSections = useMemo<FlatBookSection[]>(() => {
-    if (!book) return [];
+    if (!chapters) return [];
     const list: FlatBookSection[] = [];
     let globalIdx = 0;
-    for (const chapter of book.chapters) {
+    for (const chapter of chapters) {
       for (let i = 0; i < chapter.cards.length; i += 1) {
         list.push({
           card: chapter.cards[i]!,
@@ -862,11 +855,11 @@ export default function BookDetailScreen(): React.JSX.Element {
       }
     }
     return list;
-  }, [book]);
+  }, [chapters]);
 
   const webnovelTocEntries = useMemo(
-    () => (book ? buildWebnovelTocEntries(book.chapters, webnovelDirectory) : []),
-    [book, webnovelDirectory]
+    () => (chapters ? buildWebnovelTocEntries(chapters, webnovelDirectory) : []),
+    [chapters, webnovelDirectory]
   );
 
   const bookmarkedCardIdSet = useMemo(() => {
@@ -1102,17 +1095,35 @@ export default function BookDetailScreen(): React.JSX.Element {
   // ---- UI 弹窗与局部态 ----
   const [tocOpen, setTocOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [searchHit, setSearchHit] = useState<{
+  const searchRequest = useRef(0);
+  const [searchHit, setSearchHit] = useState<BookSearchSelection & {
     bookId: string;
+    requestId: number;
     cardId: string;
     index: number;
     query: string;
-    hits: readonly BookSearchHitRef[];
-    hitIndex: number;
-    scope: BookSearchScope;
   } | null>(null);
   const activeBookSearch =
     searchHit && searchHit.bookId === book?.id ? searchHit : null;
+  const finishSearch = activeBookSearch?.complete;
+  useEffect(() => {
+    if (!finishSearch) return;
+    return finishSearch(hits => setSearchHit(prev =>
+      prev?.complete === finishSearch ? { ...prev, hits, complete: undefined } : prev));
+  }, [finishSearch]);
+  const searchIndex = (delta: -1 | 1) => activeBookSearch ? nextBookHit(
+    activeBookSearch.hitIndex, activeBookSearch.hits.length, delta, Boolean(activeBookSearch.complete)
+  ) : null;
+  const readerSearchLocate = useMemo(() => activeBookSearch ? {
+    cardId: activeBookSearch.cardId,
+    requestId: activeBookSearch.requestId,
+    index: activeBookSearch.index,
+    offset: activeBookSearch.hits[activeBookSearch.hitIndex]?.offset ?? 0,
+    query: activeBookSearch.query,
+    totalHits: activeBookSearch.hits.length,
+    scanning: Boolean(activeBookSearch.complete),
+    hitIndex: activeBookSearch.hitIndex,
+  } : null, [activeBookSearch]);
   const located =
     activeBookSearch && activeBookSearch.cardId === activeCard?.id
       ? activeBookSearch
@@ -1139,13 +1150,15 @@ export default function BookDetailScreen(): React.JSX.Element {
   const [noteDraft, setNoteDraft] = useState('');
   const [savingNote, setSavingNote] = useState(false);
   const [noteSavedHintVisible, setNoteSavedHintVisible] = useState(false);
-  const [markingUnderstood, setMarkingUnderstood] = useState(false);
+  const review = useReadingReview(activeCard);
   const [markingSectionRead, setMarkingSectionRead] = useState(false);
   const [togglingLocalOnly, setTogglingLocalOnly] = useState(false);
   const [unlockSectionId, setUnlockSectionId] = useState<string | null>(null);
   const [restoreHintVisible, setRestoreHintVisible] = useState(false);
 
-  // 接线首页 ?openToc=1 自动打开章节目录抽屉（每次导航仅触发一次；独立漫画/Web Foliate 引擎由 initialTocOpen 接管，避免双目录叠加）
+  // 漫画、浏览器及内嵌阅读器各自处理 initialTocOpen，只有原生备用阅读器需要外层目录。
+  const isWebPlatform = Platform.OS === 'web';
+  const useUnifiedFoliateReader = isWebPlatform || isDomWebViewAvailable();
   useEffect(() => {
     if (!book) return;
     if (rawOpenToc === '1') {
@@ -1154,14 +1167,14 @@ export default function BookDetailScreen(): React.JSX.Element {
         lastHandledOpenTocKeyRef.current = tocKey;
         setTypographyOpen(false);
         setImmersiveMode(false);
-        if (!isComicBook(book) && Platform.OS !== 'web') {
+        if (!isComicBook(book) && !useUnifiedFoliateReader) {
           setTocOpen(true);
         }
       }
     } else {
       lastHandledOpenTocKeyRef.current = null;
     }
-  }, [book, rawCardId, rawOpenToc]);
+  }, [book, rawCardId, rawOpenToc, useUnifiedFoliateReader]);
 
   // ---- 按章 AI 精炼状态 ----
   const [distillingChapter, setDistillingChapter] = useState(false);
@@ -1258,12 +1271,12 @@ export default function BookDetailScreen(): React.JSX.Element {
     cardId: string;
     index: number;
   } | null>(null);
-  const saveAnchor = useReaderAnchor(book?.id);
+  const saveAnchor = useReaderAnchor(book?.id, flatSections.length);
   const handleVisibleParagraphChange = useCallback(
-    (cardId: string, paragraphIndex: number, offset = 0) => {
+    (cardId: string, paragraphIndex: number, offset = 0, pagePercent?: number) => {
       if (!Number.isFinite(paragraphIndex) || paragraphIndex < 0) return;
       const safeIdx = Math.floor(paragraphIndex);
-      saveAnchor(cardId, safeIdx, offset);
+      saveAnchor(cardId, safeIdx, offset, pagePercent);
       const prev = visiblePageParagraphRef.current;
       if (prev && prev.cardId === cardId && prev.index === safeIdx) return;
       const next = { cardId, index: safeIdx };
@@ -1354,7 +1367,7 @@ export default function BookDetailScreen(): React.JSX.Element {
     useMemo(() => {
       if (!book || !activeCard || !activeChapter) return { displayed: [], core: [], paragraphs: [] };
       return sectionReadingContent(activeCard,
-        [book.title, activeCard.title, activeChapter.chapterTitle, formatChapterHeading(activeChapter)]);
+        readingTitleCandidates(book.title, activeCard.title, activeChapter));
     }, [book?.title, activeCard, activeChapter]);
   const hasRawSourceText = displayRawParagraphs.length > 0;
 
@@ -2026,11 +2039,7 @@ export default function BookDetailScreen(): React.JSX.Element {
     cardId: string,
     index: number,
     query: string,
-    meta: {
-      hits: readonly BookSearchHitRef[];
-      hitIndex: number;
-      scope: BookSearchScope;
-    }
+    meta: BookSearchSelection
   ) => {
     const section = flatSections.find(entry => entry.card.id === cardId);
     setSearchOpen(false);
@@ -2042,19 +2051,18 @@ export default function BookDetailScreen(): React.JSX.Element {
     following.restore();
     setSearchHit({
       bookId: book.id,
+      requestId: ++searchRequest.current,
       cardId,
       index,
       query,
-      hits: meta.hits,
-      hitIndex: meta.hitIndex,
-      scope: meta.scope,
+      ...meta,
     });
   };
 
   const stepSearchHit = (delta: -1 | 1) => {
     if (!book || !activeBookSearch || activeBookSearch.hits.length === 0) return;
-    const total = activeBookSearch.hits.length;
-    const nextIdx = (activeBookSearch.hitIndex + delta + total) % total;
+    const nextIdx = searchIndex(delta);
+    if (nextIdx === null) return;
     const targetHit = activeBookSearch.hits[nextIdx];
     if (!targetHit) return;
     const section = flatSections.find((entry) => entry.card.id === targetHit.cardId);
@@ -2068,6 +2076,7 @@ export default function BookDetailScreen(): React.JSX.Element {
     following.restore();
     setSearchHit({
       ...activeBookSearch,
+      requestId: ++searchRequest.current,
       cardId: targetHit.cardId,
       index: targetHit.index,
       hitIndex: nextIdx,
@@ -2108,7 +2117,7 @@ export default function BookDetailScreen(): React.JSX.Element {
         }),
       ]).start();
     }
-    const nowBookmarked = await toggleBookCardBookmark(book.id, activeCard.id).catch(() => null);
+    const nowBookmarked = await toggleBookCardBookmark(book.id, activeCard.id, !isActiveCardBookmarked).catch(() => null);
     if (nowBookmarked === null) return;
     showToast(nowBookmarked ? '已添加本节书签' : '已取消本节书签', 'info');
   };
@@ -3065,18 +3074,6 @@ export default function BookDetailScreen(): React.JSX.Element {
     }
   };
 
-  const handleMarkUnderstood = async () => {
-    if (!activeCard || activeCard.mastery !== 'new' || markingUnderstood) return;
-    setMarkingUnderstood(true);
-    try {
-      await markKnowledgeUnderstood(activeCard.id);
-    } catch {
-      showToast('复习计划未能更新，请稍后重试。', 'error');
-    } finally {
-      setMarkingUnderstood(false);
-    }
-  };
-
   const handleToggleImmersiveMode = () => {
     setTypographyOpen(false);
     setImmersiveMode((prev) => !prev);
@@ -3084,7 +3081,7 @@ export default function BookDetailScreen(): React.JSX.Element {
 
   const bookReadingNotes = useMemo(
     () => (book ? readingNotes.filter((n) => n.bookId === book.id) : []),
-    [readingNotes, book]
+    [readingNotes, book?.id]
   );
 
   const handleSyncSectionFromEngine = useCallback(
@@ -3118,6 +3115,7 @@ export default function BookDetailScreen(): React.JSX.Element {
       cardId: string;
       passage: string;
       note: string;
+      highlight: NoteHighlightAppearance;
     }): Promise<ReadingNoteItem | null> => {
       if (!book) return null;
       const sec = flatSections.find((s) => s.card.id === input.cardId);
@@ -3132,6 +3130,7 @@ export default function BookDetailScreen(): React.JSX.Element {
           cardId: input.cardId,
           passage: input.passage,
           note: input.note,
+          highlight: input.highlight,
         });
       } catch (err) {
         showToast(
@@ -3145,34 +3144,21 @@ export default function BookDetailScreen(): React.JSX.Element {
   );
 
   const handleUpdateHighlightNoteFromEngine = useCallback(
-    async (item: ReadingNoteItem, nextNote: string): Promise<void> => {
+    async (item: ReadingNoteItem, nextNote: string, appearance: NoteHighlightAppearance): Promise<boolean> => {
       const clean = nextNote.trim();
-      if (!clean || clean === item.note) return;
       try {
-        await editReadingNote(item.id, clean, item.note);
-        showToast('想法已更新', 'success');
+        await editReadingNote(item.id, clean, item.note, appearance);
+        if (clean !== item.note) showToast('想法已更新', 'success');
+        return true;
       } catch (err) {
         showToast(
           err instanceof Error ? err.message : '更新想法失败',
           'error'
         );
+        return false;
       }
     },
     [editReadingNote, showToast]
-  );
-
-  const handleDeleteHighlightNoteFromEngine = useCallback(
-    async (item: ReadingNoteItem): Promise<void> => {
-      try {
-        await deleteReadingNote(item.id, item.note);
-      } catch (err) {
-        showToast(
-          err instanceof Error ? err.message : '删除划线失败',
-          'error'
-        );
-      }
-    },
-    [deleteReadingNote, showToast]
   );
 
   const readerFrosted = useMemo(
@@ -3218,7 +3204,6 @@ export default function BookDetailScreen(): React.JSX.Element {
     Platform.OS === 'web' ? safeInsets.top : stableSafeTopRef.current.top;
 
   const isBookComic = Boolean(book && isComicBook(book));
-  const useUnifiedFoliateEarly = Platform.OS === 'web' || isDomWebViewAvailable();
   const useFramedWebMobileEarly =
     Platform.OS === 'web' && rawWindowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
   const hostModalOpen = Boolean(
@@ -3228,10 +3213,11 @@ export default function BookDetailScreen(): React.JSX.Element {
       askAiVisible ||
       unlockSectionId ||
       confirmRefineId ||
+      review.sheet ||
       editingNote
   );
   const readerStatusBarPolicy = resolveReaderImmersiveStatusBar({
-    onBookRoute: Boolean(book && activeCard && activeChapter && useUnifiedFoliateEarly),
+    onBookRoute: Boolean(book && activeCard && activeChapter && useUnifiedFoliateReader),
     isComic: isBookComic,
     hideStatusBarPref: readerHideStatusBarPref,
     chromeVisible: readerChromeVisible || hostModalOpen,
@@ -3241,7 +3227,7 @@ export default function BookDetailScreen(): React.JSX.Element {
   });
 
   useEffect(() => {
-    if (!book || !activeCard || !activeChapter || isBookComic || !useUnifiedFoliateEarly) {
+    if (!book || !activeCard || !activeChapter || isBookComic || !useUnifiedFoliateReader) {
       resetReaderStatusBarState();
       return;
     }
@@ -3255,7 +3241,7 @@ export default function BookDetailScreen(): React.JSX.Element {
     activeCard,
     activeChapter,
     isBookComic,
-    useUnifiedFoliateEarly,
+    useUnifiedFoliateReader,
     readerStatusBarPolicy.hidden,
     readerHideStatusBarPref,
   ]);
@@ -3574,8 +3560,6 @@ export default function BookDetailScreen(): React.JSX.Element {
     );
   };
 
-  const isWebPlatform = Platform.OS === 'web';
-  const useUnifiedFoliateReader = isWebPlatform || isDomWebViewAvailable();
   const useFramedWebMobile =
     isWebPlatform && rawWindowWidth > MOBILE_WEB_FRAME_BREAKPOINT;
   const webTopSafePad = useFramedWebMobile ? 38 : 0;
@@ -3839,6 +3823,7 @@ export default function BookDetailScreen(): React.JSX.Element {
             completedCardIds={completedCardIdSet}
             initialTocOpen={rawOpenToc === '1'}
             onBack={handleBack}
+            onOpenQuiz={handleOpenQuizForSection}
             onNavigateSection={handleNavigateToSection}
             onToggleBookmark={() => void handleToggleBookmark()}
             onMarkSectionRead={() => void handleMarkCurrentSectionRead()}
@@ -3868,26 +3853,10 @@ export default function BookDetailScreen(): React.JSX.Element {
             audiobookParagraphIndex={audiobookParagraphIndex}
             audiobookSpeaking={audiobookState === 'playing' || audiobookState === 'paused'}
             locateSpeakingNonce={locateSpeakingNonce}
-            modalOpen={Boolean(
-              readOptions ||
-                connectForReading ||
-                searchOpen ||
-                askAiVisible ||
-                unlockSectionId ||
-                confirmRefineId ||
-                editingNote
-            )}
-            searchLocate={
-              activeBookSearch
-                ? {
-                    cardId: activeBookSearch.cardId,
-                    index: activeBookSearch.index,
-                    query: activeBookSearch.query,
-                    totalHits: activeBookSearch.hits.length,
-                    hitIndex: activeBookSearch.hitIndex,
-                  }
-                : null
-            }
+            modalOpen={hostModalOpen}
+            reviewPlan={review.plan}
+            onReviewSection={() => void review.open()}
+            searchLocate={readerSearchLocate}
             initialTocOpen={rawOpenToc === '1'}
             canRefineChapter={canRefine && showDistillChapterAction}
             distillingChapter={distillingChapter}
@@ -3895,6 +3864,7 @@ export default function BookDetailScreen(): React.JSX.Element {
             onNavigateSection={handleNavigateToSection}
             onSyncSectionFromEngine={handleSyncSectionFromEngine}
             initialReadingAnchor={savedBookProgress?.cardId === activeCard.id ? savedBookProgress.readingAnchor : undefined}
+            initialNoteId={rawNoteId}
             onVisibleParagraphChange={handleVisibleParagraphChange}
             onSpeakingVisibilityChange={(inView) => setWebSpeakingOffPage(!inView)}
             onSetFontSize={(sz) => void setReaderFontSize(sz)}
@@ -3902,6 +3872,12 @@ export default function BookDetailScreen(): React.JSX.Element {
             onSetFontFamily={(ff) => void setReaderFontFamily(ff)}
             onToggleNightMode={() => void toggleReaderNightMode()}
             onToggleBookmark={() => void handleToggleBookmark()}
+            onRemoveBookmark={cardId => {
+              if (!bookmarkedCardIdSet.has(cardId)) return;
+              void toggleBookCardBookmark(book.id, cardId, false)
+                .then(() => showToast('已取消书签', 'info'))
+                .catch(() => undefined);
+            }}
             onOpenSearch={openBookSearch}
             onStepSearchHit={stepSearchHit}
             onClearSearchLocate={() => setSearchHit(null)}
@@ -3916,11 +3892,8 @@ export default function BookDetailScreen(): React.JSX.Element {
               )
             }
             onSaveHighlightNote={handleSaveHighlightNoteFromEngine}
-            onUpdateHighlightNote={(item, nextNote) =>
-              handleUpdateHighlightNoteFromEngine(item, nextNote)
-            }
-            onDeleteHighlightNote={handleDeleteHighlightNoteFromEngine}
-            onEditNoteInModal={(item) => setEditingNote(item)}
+            onUpdateHighlightNote={handleUpdateHighlightNoteFromEngine}
+            onEditNoteInModal={(item, confirmDelete) => setEditingNote({ ...item, confirmDelete })}
             onToggleLocalOnly={() =>
               activeCard.localOnly
                 ? setUnlockSectionId(activeCard.id)
@@ -4317,8 +4290,8 @@ export default function BookDetailScreen(): React.JSX.Element {
 
               {activeCard.mastery === 'new' && !hasRawSourceText ? (
                 <Pressable
-                  onPress={() => void handleMarkUnderstood()}
-                  accessibilityRole="button" disabled={markingUnderstood}
+                  onPress={() => void review.open()}
+                  accessibilityRole="button" disabled={review.saving}
                   accessibilityHint="把本节加入复习计划，阅读进度单独记录"
                   style={[
                     styles.smallMetaPill,
@@ -4335,7 +4308,7 @@ export default function BookDetailScreen(): React.JSX.Element {
                       { color: palette.accent },
                     ]}
                   >
-                    {markingUnderstood ? '记录中…' : '加入复习'}
+                    {review.saving ? '记录中…' : '加入复习'}
                   </Text>
                 </Pressable>
               ) : null}
@@ -5600,7 +5573,7 @@ export default function BookDetailScreen(): React.JSX.Element {
                 ]}
               >
                 {activeBookSearch.hits.length > 0
-                  ? `${activeBookSearch.hitIndex + 1}/${activeBookSearch.hits.length}`
+                  ? `${activeBookSearch.hitIndex + 1}/${activeBookSearch.hits.length}${finishSearch ? '+' : ''}`
                   : `第 ${activeBookSearch.index + 1} 段`}
               </Text>
             </Pressable>
@@ -5615,13 +5588,13 @@ export default function BookDetailScreen(): React.JSX.Element {
             <View style={styles.floatingFindNavGroup}>
               <Pressable
                 onPress={() => stepSearchHit(-1)}
-                disabled={activeBookSearch.hits.length <= 1}
+                disabled={searchIndex(-1) === null}
                 hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
                 accessibilityLabel="上一处搜索结果"
                 style={({ pressed }) => [
                   styles.floatingFindIconBtn,
-                  activeBookSearch.hits.length <= 1 && { opacity: 0.35 },
+                  searchIndex(-1) === null && { opacity: 0.35 },
                   pressed && { backgroundColor: palette.accentSoft },
                 ]}
               >
@@ -5636,13 +5609,13 @@ export default function BookDetailScreen(): React.JSX.Element {
               </Pressable>
               <Pressable
                 onPress={() => stepSearchHit(1)}
-                disabled={activeBookSearch.hits.length <= 1}
+                disabled={searchIndex(1) === null}
                 hitSlop={resolveTouchHitSlop(36)}
                 accessibilityRole="button"
                 accessibilityLabel="下一处搜索结果"
                 style={({ pressed }) => [
                   styles.floatingFindIconBtn,
-                  activeBookSearch.hits.length <= 1 && { opacity: 0.35 },
+                  searchIndex(1) === null && { opacity: 0.35 },
                   pressed && { backgroundColor: palette.accentSoft },
                 ]}
               >
@@ -6084,7 +6057,6 @@ export default function BookDetailScreen(): React.JSX.Element {
           bookTitle={book.title}
           sections={flatSections}
           currentCardId={activeCard?.id ?? null}
-          heading={formatChapterHeading}
           initialQuery={activeBookSearch?.query ?? ''}
           initialScope={activeBookSearch?.scope ?? 'book'}
           night={readerNightMode}
@@ -6093,7 +6065,8 @@ export default function BookDetailScreen(): React.JSX.Element {
         />
       ) : null}
 
-      {editingNote ? <ReadingNoteEditor key={editingNote.id} item={editingNote}
+      {review.sheet}
+      {editingNote ? <ReadingNoteEditor key={editingNote.id} item={editingNote} confirmDelete={editingNote.confirmDelete}
         night={readerNightMode} onClose={() => setEditingNote(null)} /> : null}
 
       {/* 10. 划词 / 选段问 AI 弹窗（严格读取冻结来源 askAiSource，零越权零漂移） */}

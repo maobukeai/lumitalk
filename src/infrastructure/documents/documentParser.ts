@@ -2,7 +2,7 @@
  * 晴语（LumiTalk）v3.0 零原生依赖纯 TypeScript 文档解析器
  *
  * 跨平台通用（Web / Node / React Native Hermes），支持：
- * - `.txt` / `.md` / `.markdown`：UTF-8 / UTF-16 BOM 自动解码
+ * - `.txt` / `.md` / `.markdown`：UTF-8 / UTF-16 / GB18030 自动识别，可在预览中手动指定
  * - `.docx`：纯 TS 解析 ZIP Central Directory / Local File Header，优先使用内建
  *   `DecompressionStream('deflate-raw')` 并内置 RFC 1951 纯 TS inflate 兜底，
  *   解压 `word/document.xml` 并完整提取 `<w:p>` / `<w:t>` 段落正文
@@ -15,6 +15,7 @@
  */
 
 import type { ComicReadingHint } from '../../domain/types';
+import { decodeBookText, decodeUtf8, type BookTextEncoding } from './bookTextEncoding';
 import type { ComicBinaryAssetInput } from '../storage/comicAssetStore';
 import {
   parseCbzArchiveBytes,
@@ -68,6 +69,7 @@ export interface StructuredChapterSplitResult {
 
 export interface ParseDocumentInput {
   fileName: string;
+  textEncoding?: BookTextEncoding;
   mimeType?: string;
   /** 二进制内容（Uint8Array 或 ArrayBuffer），适用于 .docx / .pdf / .epub / .txt / .md */
   bytes?: Uint8Array | ArrayBuffer;
@@ -79,6 +81,7 @@ export interface ParseDocumentInput {
 
 export interface ParsedDocumentResult {
   format: SupportedDocumentFormat;
+  textEncoding?: BookTextEncoding;
   title: string;
   text: string;
   charCount: number;
@@ -122,7 +125,7 @@ export function detectDocumentFormat(
   mimeType?: string
 ): SupportedDocumentFormat {
   const lowerName = fileName.trim().toLowerCase();
-  const lowerMime = (mimeType ?? '').trim().toLowerCase();
+  const lowerMime = (mimeType ?? '').split(';', 1)[0]!.trim().toLowerCase();
 
   if (
     lowerName.endsWith('.cbz') ||
@@ -183,51 +186,6 @@ function stripFileExtension(fileName: string): string {
   return stripped || '导入文档';
 }
 
-function decodeUtf8(bytes: Uint8Array): string {
-  if (bytes.length === 0) return '';
-  if (typeof TextDecoder !== 'undefined') {
-    try {
-      return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-    } catch {
-      // fall through to manual UTF-8 decoder
-    }
-  }
-  let out = '';
-  let i = 0;
-  while (i < bytes.length) {
-    const b0 = bytes[i++]!;
-    if (b0 < 0x80) {
-      out += String.fromCharCode(b0);
-    } else if ((b0 & 0xe0) === 0xc0 && i < bytes.length) {
-      const b1 = bytes[i++]!;
-      out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
-    } else if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length) {
-      const b1 = bytes[i++]!;
-      const b2 = bytes[i++]!;
-      out += String.fromCharCode(
-        ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f)
-      );
-    } else if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length) {
-      const b1 = bytes[i++]!;
-      const b2 = bytes[i++]!;
-      const b3 = bytes[i++]!;
-      const cp =
-        ((b0 & 0x07) << 18) |
-        ((b1 & 0x3f) << 12) |
-        ((b2 & 0x3f) << 6) |
-        (b3 & 0x3f);
-      const offset = cp - 0x10000;
-      out += String.fromCharCode(
-        0xd800 + (offset >> 10),
-        0xdc00 + (offset & 0x3ff)
-      );
-    } else {
-      out += '\uFFFD';
-    }
-  }
-  return out;
-}
-
 function decodeUtf16Be(bytes: Uint8Array): string {
   let out = '';
   const start =
@@ -239,42 +197,8 @@ function decodeUtf16Be(bytes: Uint8Array): string {
   return out;
 }
 
-function decodeUtf16Le(bytes: Uint8Array): string {
-  let out = '';
-  const start =
-    bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe ? 2 : 0;
-  for (let i = start; i + 1 < bytes.length; i += 2) {
-    const code = bytes[i]! | (bytes[i + 1]! << 8);
-    out += String.fromCharCode(code);
-  }
-  return out;
-}
-
 function decodeTextBytes(bytes: Uint8Array): string {
-  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
-    return decodeUtf16Be(bytes);
-  }
-  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
-    return decodeUtf16Le(bytes);
-  }
-  const hasUtf8Bom =
-    bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
-  if (!hasUtf8Bom && typeof TextDecoder !== 'undefined') {
-    try {
-      const strictUtf8 = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-      return strictUtf8.startsWith('\uFEFF') ? strictUtf8.slice(1) : strictUtf8;
-    } catch {
-      // 非合法 UTF-8（常见于国内 GBK / GB18030 编码 TXT 书源），尝试用 gb18030 自动解码
-      try {
-        const gbText = new TextDecoder('gb18030', { fatal: false }).decode(bytes);
-        return gbText.startsWith('\uFEFF') ? gbText.slice(1) : gbText;
-      } catch {
-        // 运行环境不支持 gb18030 时回退宽松 UTF-8
-      }
-    }
-  }
-  const text = decodeUtf8(bytes);
-  return text.startsWith('\uFEFF') ? text.slice(1) : text;
+  return decodeBookText(bytes).text;
 }
 
 function normalizeNewlines(text: string): string {
@@ -6390,113 +6314,154 @@ export async function parseEpubBytes(
 // ---------------------------------------------------------------------------
 
 const CHAPTER_CN_EXPLICIT_REGEX =
-  /^\s*(?:#{1,3}\s+)?(第[零一二三四五六七八九十百千万0-9]+[章回篇部卷](?:[：:·\s\-—].{0,80})?)\s*$/;
+  /^第\s*[〇零一二两三四五六七八九十百千万０-９0-9]+\s*[章回篇部卷](?:[：:·、\s\-—].{0,80})?$/;
 const CHAPTER_EN_EXPLICIT_REGEX =
-  /^\s*(?:#{1,3}\s+)?((?:Chapter|Part)\s+(?:\d+|[IVXLCDM]+)(?:[：:·\s\-—].{0,80})?)\s*$/i;
+  /^(?:Chapter|Part)\s+(?:[0-9０-９]+|[IVXLCDM]+)(?:[：:·\s\-—].{0,80})?$/i;
 const CHAPTER_CN_SECTION_REGEX =
-  /^\s*(?:#{1,3}\s+)?(第[零一二三四五六七八九十百千万0-9]+节(?:[：:·\s\-—].{0,80})?)\s*$/;
-const CHAPTER_MD_H1_REGEX = /^\s{0,3}#\s+(.+?)\s*#*\s*$/;
-const CHAPTER_MD_H2_REGEX = /^\s{0,3}##\s+(.+?)\s*#*\s*$/;
-const CHAPTER_MD_H3_REGEX = /^\s{0,3}###\s+(.+?)\s*#*\s*$/;
+  /^第\s*[〇零一二两三四五六七八九十百千万０-９0-9]+\s*节(?:[：:·、\s\-—].{0,80})?$/;
 const CHAPTER_CN_NUMERAL_REGEX =
   /^\s*([一二三四五六七八九十]+、\s*\S.{0,48})\s*$/;
 const CHAPTER_ARABIC_SECTION_REGEX =
   /^\s*(\d{1,2}\.\s+[^\s].{0,48})\s*$/;
 const CHAPTER_SPECIAL_HEADING_REGEX =
-  /^\s*(?:#{1,3}\s+)?((?:引言|引子|前言|序言|序章|自序|导言|导读|绪论|楔子|总序|译者序|推荐序|再版序|中文版序|序|后记|尾声|结语|终章|附录|附注|致谢|鸣谢|番外|跋|参考文献|Prologue|Preface|Foreword|Introduction|Appendix|Epilogue|Conclusion|Afterword|Acknowledgments?)(?:[：:·\s\-—][^\n]{0,40})?)\s*$/i;
+  /^(?:引言|引子|前言|序言|序章|自序|导言|导读|绪论|楔子|总序|译者序|推荐序|再版序|中文版序|序|后记|尾声|结语|终章|附录|附注|致谢|鸣谢|番外|跋|参考文献|Prologue|Preface|Foreword|Introduction|Appendix|Epilogue|Conclusion|Afterword|Acknowledgments?)(?:[：:·\s\-—][^\n]{0,40})?$/i;
 const SENTENCE_ENDING_PUNCT_REGEX = /[。！？!?；;，,]$/;
+
+/** 代码围栏内的标题示例只保留在正文。长度更短或种类不同的围栏不能提前关闭。 */
+function createCodeFenceFilter() {
+  let fence = '';
+  return (line: string) => {
+    const match = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (!match) return !!fence;
+    const token = match[1]!;
+    const rest = line.slice(match[0].length);
+    if (fence) {
+      if (token.startsWith(fence) && !rest.trim()) fence = '';
+    } else {
+      if (token[0] === '`' && rest.includes('`')) return false;
+      fence = token;
+    }
+    return true;
+  };
+}
+
+function markdownHeading(line: string) {
+  const prefix = /^\s{0,3}(#{1,3})\s+/.exec(line);
+  if (!prefix) return;
+  const label = line.slice(prefix[0].length).trim();
+  // 只有前面有空白的井号才是可选的闭合符号，如「## C# ##」。
+  let last = label.length;
+  while (last && label[last - 1] === '#') --last;
+  const heading = last < label.length && /\s/.test(label[last - 1] ?? ' ')
+    ? label.slice(0, last).trimEnd() : label;
+  if (heading) return { level: prefix[1]!.length, heading };
+}
+
+function isChapterHeading(label: string) {
+  return CHAPTER_CN_EXPLICIT_REGEX.test(label) || CHAPTER_EN_EXPLICIT_REGEX.test(label);
+}
 
 /** A single opening H1 is a useful book title. Repeated H1s are chapter
  * markers. Preserve the full original text in either case. */
 function firstDocumentTitle(text: string): string | undefined {
+  if (!/^#\s/.test(text)) return;
   const lines = text.split('\n');
-  const candidate = lines[0]?.match(CHAPTER_MD_H1_REGEX)?.[1]?.trim();
-  if (!candidate || candidate.length > 96 || CHAPTER_CN_EXPLICIT_REGEX.test(candidate) ||
-      CHAPTER_EN_EXPLICIT_REGEX.test(candidate) || CHAPTER_CN_SECTION_REGEX.test(candidate) ||
-      CHAPTER_SPECIAL_HEADING_REGEX.test(candidate) || /^\d+$/.test(candidate)) return;
-  if (lines.slice(1).some(line => CHAPTER_MD_H1_REGEX.test(line))) return;
+  const candidate = markdownHeading(lines[0]!)?.heading;
+  if (!candidate || candidate.length > 96 || isChapterHeading(candidate) ||
+      CHAPTER_CN_SECTION_REGEX.test(candidate) || CHAPTER_SPECIAL_HEADING_REGEX.test(candidate) ||
+      /^[0-9０-９]+$/.test(candidate)) return;
+  const insideCode = createCodeFenceFilter();
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (!insideCode(line) && markdownHeading(line)?.level === 1) return;
+  }
   return candidate;
+}
+
+function previousCodePoint(text: string, end: number) {
+  const last = text.charCodeAt(end - 1);
+  return end - (last >= 0xdc00 && last <= 0xdfff && end > 1 ? 2 : 1);
+}
+
+function wholeCharacterEnd(text: string, start: number, end: number) {
+  if (end >= text.length) return text.length;
+  if (text.charCodeAt(end) >= 0xdc00 && text.charCodeAt(end) <= 0xdfff) end--;
+  const scalarEnd = end;
+  const regional = (cp: number) => cp >= 0x1f1e6 && cp <= 0x1f1ff;
+  while (end > start) {
+    const prev = previousCodePoint(text, end);
+    const next = text.codePointAt(end)!;
+    if (next === 0x200d || text.charCodeAt(end - 1) === 0x200d ||
+        (next >= 0x1f3fb && next <= 0x1f3ff) || /\p{M}/u.test(String.fromCodePoint(next))) {
+      end = prev;
+      continue;
+    }
+    if (regional(next)) {
+      let count = 0;
+      for (let i = prev; i >= start && regional(text.codePointAt(i)!); i -= 2) ++count;
+      if (count % 2) end = prev;
+    }
+    break;
+  }
+  // 单个异常长的组合序列超过整节预算时仍按完整码点前进。
+  return end > start ? end : scalarEnd;
 }
 
 function truncateChapterTitle(text: string, maxLen: number): string {
   const cleaned = text.replace(/\s+/g, ' ').trim();
   if (cleaned.length <= maxLen) return cleaned;
-  return `${cleaned.slice(0, Math.max(1, maxLen - 1))}…`;
+  return cleaned.slice(0, wholeCharacterEnd(cleaned, 0, maxLen - 1)) + '…';
 }
 
-function splitParagraphIntoSentences(para: string): string[] {
-  const sentences: string[] = [];
-  let start = 0;
-  for (let i = 0; i < para.length; i += 1) {
-    const ch = para[i]!;
-    if (
-      ch === '。' ||
-      ch === '！' ||
-      ch === '？' ||
-      ch === '；' ||
-      ch === '!' ||
-      ch === '?'
-    ) {
-      const piece = para.slice(start, i + 1).trim();
-      if (piece.length > 0) sentences.push(piece);
-      start = i + 1;
-    }
+function sectionEnd(text: string, start: number, maxChars: number) {
+  const limit = start + maxChars;
+  if (limit >= text.length) return text.length;
+  // 只搜索本节可容纳的范围。在无换行的长篇中也不会反复扫描已处理的前缀。
+  const region = text.slice(start, limit);
+  const line = region.lastIndexOf('\n');
+  if (line >= maxChars / 3 || text[limit] === '\n') {
+    return text[limit] === '\n' ? limit : start + line;
   }
-  if (start < para.length) {
-    const tail = para.slice(start).trim();
-    if (tail.length > 0) sentences.push(tail);
+  let space = -1;
+  const trailing = '”’」』）】〉》"\'…!?！？';
+  // 反向遍历时记住连续标点的右边界，避免对每个问号都向右重扫整串。
+  let after = trailing.includes(text[limit]!) ? limit + 1 : limit;
+  for (let i = limit - 1; i >= start + maxChars / 2; i--) {
+    const ch = text[i]!;
+    if (after <= limit && ('。！？!?；;'.includes(ch) || (ch === '.' && /\s/.test(text[i + 1]!)))) return after;
+    if (!trailing.includes(ch)) after = i;
+    if (space < 0 && (ch === ' ' || ch === '\t' || ch === '\u3000')) space = i;
   }
-  return sentences.length > 0 ? sentences : [para];
+  return space > start ? space : limit;
 }
 
-function splitLongChapterContentPreservingAll(
-  text: string,
-  maxChars: number
-): string[] {
-  const trimmed = normalizeNewlines(text).trim();
-  if (trimmed.length === 0) return [];
-  if (trimmed.length <= maxChars) return [trimmed];
-
-  const rawParagraphs = trimmed.includes('\n\n')
-    ? trimmed.split(/\n{2,}/)
-    : trimmed.split(/\n/);
-
-  const units: string[] = [];
-  for (const para of rawParagraphs) {
-    const cleanPara = para.trim();
-    if (!cleanPara) continue;
-    if (cleanPara.length <= maxChars) {
-      units.push(cleanPara);
-    } else {
-      const sentences = splitParagraphIntoSentences(cleanPara);
-      for (const sentence of sentences) {
-        if (sentence.length <= maxChars) {
-          units.push(sentence);
-        } else {
-          for (let i = 0; i < sentence.length; i += maxChars) {
-            units.push(sentence.slice(i, i + maxChars));
-          }
-        }
-      }
-    }
-  }
-
+function splitLongChapterContentPreservingAll(text: string, maxChars: number): string[] {
+  if (text.length <= maxChars) return text ? [text] : [];
   const chunks: string[] = [];
-  let current = '';
-  for (const unit of units) {
-    if (!current) {
-      current = unit;
-    } else if (current.length + 2 + unit.length <= maxChars) {
-      current = `${current}\n\n${unit}`;
-    } else {
-      chunks.push(current);
-      current = unit;
-    }
-  }
-  if (current) {
-    chunks.push(current);
+  for (let start = 0; start < text.length;) {
+    const end = wholeCharacterEnd(text, start, sectionEnd(text, start, maxChars));
+    const chunk = text.slice(start, end).trim();
+    if (chunk) chunks.push(chunk);
+    start = end;
+    while (start < text.length && /\s/.test(text[start]!)) start++;
   }
   return chunks;
+}
+
+function hasChapterBody(lines: string[], start: number, end: number) {
+  let length = 0;
+  for (let i = start; i < end; ++i) {
+    const line = length ? lines[i]! : lines[i]!.trimStart();
+    if (!line && !length) continue;
+    const throughContent = line.trimEnd().length;
+    if (throughContent && length + throughContent >= 6) return true;
+    length += line.length + 1;
+  }
+  return false;
+}
+
+function safeSectionSize(value: number) {
+  return Number.isFinite(value) ? Math.max(200, Math.floor(value)) : 1800;
 }
 
 /**
@@ -6508,7 +6473,7 @@ export function splitRawChaptersIntoCards(
   rawChapters: readonly RawRealChapterInput[],
   maxCharsPerSection = 1800
 ): StructuredChapterSplitResult {
-  const safeMax = Math.max(200, Math.floor(maxCharsPerSection));
+  const safeMax = safeSectionSize(maxCharsPerSection);
   const validChapters = rawChapters
     .map((ch) => ({
       chapterIndex: ch.chapterIndex,
@@ -6518,22 +6483,28 @@ export function splitRawChaptersIntoCards(
     .filter((ch) => ch.content.length > 0);
 
   const chapters: ParsedDocumentChapter[] = [];
-  const usedChapterIndices = new Set<number>();
+  // 已用编号指向下一个候选空位。遇到重复的上游编号时合并查找路径。
+  const nextIndex = new Map<number, number>();
   let realChapterCounter = 0;
 
   for (const rawCh of validChapters) {
     realChapterCounter += 1;
     const requestedIndex =
       typeof rawCh.chapterIndex === 'number' &&
-      Number.isInteger(rawCh.chapterIndex) &&
+      Number.isSafeInteger(rawCh.chapterIndex) &&
+      rawCh.chapterIndex <= Number.MAX_SAFE_INTEGER - validChapters.length &&
       rawCh.chapterIndex >= 1
         ? rawCh.chapterIndex
         : realChapterCounter;
     let chapterIndex = requestedIndex;
-    while (usedChapterIndices.has(chapterIndex)) {
-      chapterIndex += 1;
+    while (nextIndex.has(chapterIndex)) chapterIndex = nextIndex.get(chapterIndex)!;
+    let index = requestedIndex;
+    while (index < chapterIndex) {
+      const next = nextIndex.get(index)!;
+      nextIndex.set(index, chapterIndex + 1);
+      index = next;
     }
-    usedChapterIndices.add(chapterIndex);
+    nextIndex.set(chapterIndex, chapterIndex + 1);
     const chapterTitle = rawCh.chapterTitle || `第 ${chapterIndex} 章`;
     const pieces = splitLongChapterContentPreservingAll(rawCh.content, safeMax);
     const subSectionTotal = pieces.length;
@@ -6585,7 +6556,7 @@ export function splitDocumentTextIntoChapters(
     return { chapters: [], totalRealChapters: 0 };
   }
 
-  const safeMax = Math.max(200, Math.floor(maxCharsPerSection));
+  const safeMax = safeSectionSize(maxCharsPerSection);
   const lines = normalized.split('\n');
   const firstNonEmptyLine =
     lines.find((line) => line.trim().length > 0)?.replace(/^#+\s*/, '').trim() ??
@@ -6598,110 +6569,66 @@ export function splitDocumentTextIntoChapters(
   interface HeadingMarker {
     lineIdx: number;
     heading: string;
+    level?: number;
   }
 
   const explicitChapterMarkers: HeadingMarker[] = [];
   const cnSectionMarkers: HeadingMarker[] = [];
-  const h1Markers: HeadingMarker[] = [];
-  const h2Markers: HeadingMarker[] = [];
-  const h3Markers: HeadingMarker[] = [];
+  const markdownLevels: HeadingMarker[][] = [[], [], []];
   const specialHeadingMarkers: HeadingMarker[] = [];
   const secondaryMarkers: HeadingMarker[] = [];
+  const standaloneLineIndicesByText = new Map<string, number[]>();
+  const insideCode = createCodeFenceFilter();
 
-  const isPrecededByBoundary = (idx: number): boolean =>
+  const isPrecededByBoundary = (idx: number) =>
     idx === 0 || (lines[idx - 1]?.trim().length ?? 0) === 0;
-  const hasBodyFollowing = (idx: number): boolean => {
-    for (let j = idx + 1; j < lines.length; j += 1) {
-      if ((lines[j]?.trim().length ?? 0) > 0) return true;
-    }
-    return false;
-  };
+  // normalized 已去掉首尾空白，末行一定有内容。
+  const hasBodyFollowing = (idx: number) => idx + 1 < lines.length;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
-    const cnChap = CHAPTER_CN_EXPLICIT_REGEX.exec(line);
-    if (cnChap?.[1]) {
-      explicitChapterMarkers.push({ lineIdx: i, heading: cnChap[1].trim() });
-      continue;
-    }
-    const enChap = CHAPTER_EN_EXPLICIT_REGEX.exec(line);
-    if (enChap?.[1]) {
-      explicitChapterMarkers.push({ lineIdx: i, heading: enChap[1].trim() });
-      continue;
-    }
-    const cnSec = CHAPTER_CN_SECTION_REGEX.exec(line);
-    if (cnSec?.[1]) {
-      cnSectionMarkers.push({ lineIdx: i, heading: cnSec[1].trim() });
-      continue;
-    }
-    const h1 = CHAPTER_MD_H1_REGEX.exec(line);
-    if (h1?.[1]) {
-      h1Markers.push({ lineIdx: i, heading: h1[1].trim() });
-      continue;
-    }
-    const h2 = CHAPTER_MD_H2_REGEX.exec(line);
-    if (h2?.[1]) {
-      h2Markers.push({ lineIdx: i, heading: h2[1].trim() });
-      continue;
-    }
-    const h3 = CHAPTER_MD_H3_REGEX.exec(line);
-    if (h3?.[1]) {
-      h3Markers.push({ lineIdx: i, heading: h3[1].trim() });
-      continue;
-    }
-    const specialHeading = CHAPTER_SPECIAL_HEADING_REGEX.exec(line);
-    if (
-      specialHeading?.[1] &&
-      isPrecededByBoundary(i) &&
-      hasBodyFollowing(i) &&
-      !SENTENCE_ENDING_PUNCT_REGEX.test(specialHeading[1].trim())
+    if (!line || insideCode(line)) continue;
+    const md = markdownHeading(line);
+    const heading = md?.heading ?? line.trim();
+    if (!heading) continue;
+    const marker = { lineIdx: i, heading, level: md?.level };
+    if (md) markdownLevels[md.level - 1]!.push(marker);
+    if (heading.length > 160) continue;
+    if (isChapterHeading(heading)) {
+      explicitChapterMarkers.push(marker);
+    } else if (CHAPTER_CN_SECTION_REGEX.test(heading)) {
+      cnSectionMarkers.push(marker);
+    } else if (
+      CHAPTER_SPECIAL_HEADING_REGEX.test(heading) &&
+      (md || isPrecededByBoundary(i)) && hasBodyFollowing(i) &&
+      !SENTENCE_ENDING_PUNCT_REGEX.test(heading)
     ) {
-      specialHeadingMarkers.push({
-        lineIdx: i,
-        heading: specialHeading[1].trim(),
-      });
-      continue;
-    }
-    const cnNum = CHAPTER_CN_NUMERAL_REGEX.exec(line);
-    if (cnNum?.[1]) {
-      secondaryMarkers.push({ lineIdx: i, heading: cnNum[1].trim() });
-      continue;
-    }
-    const arabic = CHAPTER_ARABIC_SECTION_REGEX.exec(line);
-    if (arabic?.[1]) {
-      secondaryMarkers.push({ lineIdx: i, heading: arabic[1].trim() });
+      specialHeadingMarkers.push(marker);
+    } else if (!md) {
+      if (CHAPTER_CN_NUMERAL_REGEX.test(heading) || CHAPTER_ARABIC_SECTION_REGEX.test(heading)) {
+        secondaryMarkers.push(marker);
+      }
+      // 在没有明确章节时尝试识别重复的独立短标题，围栏内的短句不能参与猜测。
+      if (heading.length >= 2 && heading.length <= 36 &&
+          !SENTENCE_ENDING_PUNCT_REGEX.test(heading) && !/[:：]$/.test(heading) &&
+          !/^[-*•]\s+/.test(heading) && isPrecededByBoundary(i) &&
+          hasBodyFollowing(i + 1) && !lines[i + 1]!.trim()) {
+        const list = standaloneLineIndicesByText.get(heading) ?? [];
+        list.push(i);
+        standaloneLineIndicesByText.set(heading, list);
+      }
     }
   }
 
-  // 检测重复出现的独立非数字短标题行（例如两章同名“特别篇”或从 EPUB 转纯文本后的同名非数字章名）
   const repeatedStandaloneHeadingMarkers: HeadingMarker[] = [];
-  const standaloneLineIndicesByText = new Map<string, number[]>();
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i]!.trim();
-    if (
-      trimmed.length < 2 ||
-      trimmed.length > 36 ||
-      SENTENCE_ENDING_PUNCT_REGEX.test(trimmed) ||
-      /[:：]$/.test(trimmed) ||
-      /^[-*•]\s+/.test(trimmed)
-    ) {
-      continue;
-    }
-    const nextIsBlank = i + 1 < lines.length && lines[i + 1]!.trim().length === 0;
-    if (isPrecededByBoundary(i) && nextIsBlank && hasBodyFollowing(i + 1)) {
-      const list = standaloneLineIndicesByText.get(trimmed) ?? [];
-      list.push(i);
-      standaloneLineIndicesByText.set(trimmed, list);
-    }
-  }
   for (const [headingText, indices] of standaloneLineIndicesByText.entries()) {
     if (indices.length < 2) continue;
     let hasSubstantialBody = true;
     for (let k = 0; k < indices.length; k += 1) {
       const startLine = indices[k]! + 1;
       const endLine = k + 1 < indices.length ? indices[k + 1]! : lines.length;
-      const bodyBetween = lines.slice(startLine, endLine).join('\n').trim();
-      if (bodyBetween.length < 6) {
+      // 只需判断正文是否达到六个字符，不必为每种重复标题复制中间的整本书。
+      if (!hasChapterBody(lines, startLine, endLine)) {
         hasSubstantialBody = false;
         break;
       }
@@ -6717,26 +6644,29 @@ export function splitDocumentTextIntoChapters(
   }
   repeatedStandaloneHeadingMarkers.sort((a, b) => a.lineIdx - b.lineIdx);
 
+  // 明确章名属于同一级 Markdown 时收齐同级的非数字标题，排除下级的「引言」等。
+  // 纯文本则合并前言、后记和章名，按原文排序。
+  const numbered = explicitChapterMarkers.length >= 2 ? explicitChapterMarkers :
+    cnSectionMarkers.length >= 2 ? cnSectionMarkers : undefined;
+  const siblings = markdownLevels.find(level => level.length >= 2);
   let splitMarkers: HeadingMarker[] = [];
-  if (explicitChapterMarkers.length >= 2) {
-    splitMarkers = explicitChapterMarkers;
-  } else if (cnSectionMarkers.length >= 2) {
-    splitMarkers = cnSectionMarkers;
-  } else if (h1Markers.length >= 2) {
-    splitMarkers = h1Markers;
-  } else if (h2Markers.length >= 2) {
-    splitMarkers = h2Markers;
-  } else if (h3Markers.length >= 2) {
-    splitMarkers = h3Markers;
-  } else if (specialHeadingMarkers.length >= 2) {
-    splitMarkers = specialHeadingMarkers;
-  } else if (
-    explicitChapterMarkers.length + specialHeadingMarkers.length >=
-    2
-  ) {
-    splitMarkers = [...explicitChapterMarkers, ...specialHeadingMarkers].sort(
-      (a, b) => a.lineIdx - b.lineIdx
-    );
+  if (numbered) {
+    const first = numbered[0]!;
+    const intro = specialHeadingMarkers[0];
+    if (first.level && numbered.every(marker => marker.level === first.level)) {
+      splitMarkers = markdownLevels[first.level - 1]!;
+    } else if (specialHeadingMarkers.length === 0 ||
+        // 单独一段短序沿用书源下载的导语合并规则，避免已加载的章数和续读位置错位。
+        (specialHeadingMarkers.length === 1 && intro && !intro.level && intro.lineIdx < first.lineIdx &&
+          first.lineIdx <= 80 && lines.slice(0, first.lineIdx).join('\n').trim().length <= 80)) {
+      splitMarkers = numbered;
+    } else {
+      splitMarkers = [...numbered, ...specialHeadingMarkers].sort((a, b) => a.lineIdx - b.lineIdx);
+    }
+  } else if (siblings) {
+    splitMarkers = siblings;
+  } else if (explicitChapterMarkers.length + specialHeadingMarkers.length >= 2) {
+    splitMarkers = [...explicitChapterMarkers, ...specialHeadingMarkers].sort((a, b) => a.lineIdx - b.lineIdx);
   } else if (repeatedStandaloneHeadingMarkers.length >= 2) {
     splitMarkers = repeatedStandaloneHeadingMarkers;
   } else if (
@@ -6784,8 +6714,7 @@ export function splitDocumentTextIntoChapters(
     const singleTitle =
       explicitChapterMarkers[0]?.heading ??
       cnSectionMarkers[0]?.heading ??
-      h1Markers[0]?.heading ??
-      h2Markers[0]?.heading ??
+      markdownLevels.find(level => level.length)?.[0]?.heading ??
       baseTitle;
     rawBuckets.push({
       chapterTitle: singleTitle,
@@ -6809,10 +6738,12 @@ export async function parseDocument(
 
   if (format === 'txt' || format === 'md') {
     let rawText = '';
+    let decoded: ReturnType<typeof decodeBookText> | undefined;
     if (typeof input.text === 'string') {
       rawText = input.text;
     } else if (input.bytes) {
-      rawText = decodeTextBytes(toUint8Array(input.bytes));
+      decoded = decodeBookText(toUint8Array(input.bytes), input.textEncoding, input.mimeType);
+      rawText = decoded.text;
     } else {
       throw new Error('请提供文档文本内容或二进制字节数据。');
     }
@@ -6823,6 +6754,7 @@ export async function parseDocument(
       normalized.length === 0
         ? ['文件内容为空，请检查所选文档是否包含正文。']
         : [];
+    if (decoded?.damaged) warnings.push('部分字符无法识别，文件可能损坏或编码不符。请核对正文或切换编码。');
     const structured =
       normalized.length > 0
         ? splitDocumentTextIntoChapters(bookTitle || title, normalized, maxCharsPerSection)
@@ -6831,6 +6763,8 @@ export async function parseDocument(
       format,
       title: bookTitle || title,
       bookTitle,
+      ...(decoded && { textEncoding: decoded.encoding }),
+      ...(decoded?.damaged && { requiresLocalReview: true }),
       text: normalized,
       charCount: normalized.length,
       warnings,

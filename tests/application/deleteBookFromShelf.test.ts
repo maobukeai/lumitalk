@@ -23,7 +23,9 @@ import {
   setAppPreferencesStorageForTests,
   useAppStore,
 } from '../../src/state/useAppStore';
-import { seedSampleKnowledgeItems } from '../helpers/sampleBooks';
+import { seedSampleKnowledgeItems, TEST_SAMPLE_KNOWLEDGE_ITEMS } from '../helpers/sampleBooks';
+import { serializeComicChapterManifest } from '../../src/components/reader/comicManifest';
+import { deleteComicAssetsForBook, getComicAssetRecord, saveComicAssets } from '../../src/infrastructure/storage/comicAssetStore';
 
 function createRuntime(options?: { db?: DatabaseSync; kv?: KeyValueStorage }) {
   const db = options?.db ?? new DatabaseSync(':memory:');
@@ -50,6 +52,77 @@ afterEach(async () => {
   setAppPreferencesStorageForTests(null);
   resetAppStoreForTests();
   await resetAppRuntimeForTests();
+});
+
+describe('书架删除范围和异常恢复', () => {
+  const get = useAppStore.getState;
+  const sample = TEST_SAMPLE_KNOWLEDGE_ITEMS[0]!;
+  const books = [
+    { ...sample, id: 'primary-1', bookId: 'primary', bookTitle: '第一本', sourceGroupId: 'primary' },
+    { ...sample, id: 'other-1', bookId: 'other', bookTitle: '另一本', sourceGroupId: 'other' },
+  ];
+
+  it('有独立 bookId 时只按该书归属删除，保留同一来源分组中的其他书和笔记', async () => {
+    const { repository } = createRuntime();
+    await get().bootstrap('2026-12-20');
+    await repository.knowledgeRepo.upsertItems([
+      books[0]!, { ...books[1]!, sourceGroupId: 'primary' },
+      { ...books[0]!, id: 'group-only', bookId: undefined, sourceGroupId: 'primary' },
+    ]);
+    await get().reloadKnowledge();
+    expect(get().getBookById('primary')?.totalCards).toBe(2);
+    expect(get().getBookById('other')?.totalCards).toBe(1);
+    await get().addReadingNote({ bookId: 'other', bookTitle: '另一本', cardId: 'other-1',
+      chapterIndex: 1, chapterTitle: '第一章', passage: '另一本的原文', note: '另一本的想法' });
+    const result = await get().deleteBooksFromShelf(['primary']);
+    expect(result.deletedCardCount).toBe(2);
+    expect(result.deletedBookCount).toBe(1);
+    expect(result.deletedNoteCount).toBe(0);
+    expect(await repository.knowledgeRepo.getItem('other-1')).toBeTruthy();
+    expect(get().getBookById('other')?.totalCards).toBe(1);
+    expect(get().readingNotes[0]?.note).toBe('另一本的想法');
+  });
+
+  it('共享本地漫画页的图书删至最后一本时才释放图片', async () => {
+    const { repository } = createRuntime();
+    await get().bootstrap('2026-12-20');
+    const assetBookId = 'comic-assets-shared';
+    const rawSourceText = serializeComicChapterManifest({ v: 1, assetBookId,
+      pages: [{ assetKey: 'cover', index: 0 }] });
+    await repository.knowledgeRepo.upsertItems(books.map(item => ({ ...item, rawSourceText })));
+    await get().reloadKnowledge();
+    await saveComicAssets(assetBookId, [{ mimeType: 'image/png', assetKey: 'cover', bytes: new Uint8Array([1, 2, 3]) }]);
+    try {
+      await get().deleteBookFromShelf('primary');
+      expect((await getComicAssetRecord(assetBookId, 'cover'))?.bytes.byteLength).toBe(3);
+      await get().deleteBookFromShelf('other');
+      expect(await getComicAssetRecord(assetBookId, 'cover')).toBeNull();
+    } finally {
+      await deleteComicAssetsForBook(assetBookId);
+    }
+  });
+
+  it('正文已删除但笔记存储失败时刷新书架并准确告知保留的笔记', async () => {
+    const kv = createMemoryKeyValueStorage();
+    let fail = false;
+    const { repository } = createRuntime({ kv: { ...kv, setItem: async (key, value) => {
+      if (fail && key.includes('reading_notes')) throw new Error('full');
+      return kv.setItem(key, value);
+    } } });
+    await get().bootstrap('2026-12-20');
+    await repository.knowledgeRepo.upsertItems(books);
+    await get().reloadKnowledge();
+    await get().addReadingNote({ bookId: 'primary', bookTitle: '第一本', cardId: 'primary-1',
+      chapterIndex: 1, chapterTitle: '第一章', passage: '一段文字', note: '我希望删除的笔记' });
+    fail = true;
+    const result = await get().deleteBookFromShelf('primary');
+    expect(result.deletedCardCount).toBe(1);
+    expect(result.deletedNoteCount).toBe(0);
+    expect(get().getBookById('primary')).toBeNull();
+    expect(get().getBookById('other')).toBeTruthy();
+    expect(get().readingNotes[0]?.note).toBe('我希望删除的笔记');
+    expect(get().toast).toMatchObject({ type: 'warning', message: expect.stringMatching(/笔记.*保留|笔记.*未能/) });
+  });
 });
 
 describe('deleteBookFromShelf 单本彻底删除', () => {

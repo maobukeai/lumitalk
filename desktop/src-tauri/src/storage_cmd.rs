@@ -15,6 +15,8 @@ fn mime_to_image_ext(mime: &str) -> &'static str {
         "gif"
     } else if lower.contains("avif") {
         "avif"
+    } else if lower.contains("bmp") {
+        "bmp"
     } else {
         "jpg"
     }
@@ -65,7 +67,7 @@ pub async fn comic_asset_get_path(
 ) -> Result<Option<String>, String> {
     let dir = paths::comic_assets_dir().join(paths::sanitize_segment(&book_id));
     let base = paths::sanitize_segment(&asset_key);
-    for ext in ["jpg", "png", "webp", "gif", "avif"] {
+    for ext in ["jpg", "png", "webp", "gif", "avif", "bmp"] {
         let candidate = dir.join(format!("{base}.{ext}"));
         if let Ok(meta) = tokio::fs::metadata(&candidate).await {
             if meta.is_file() && meta.len() > 0 {

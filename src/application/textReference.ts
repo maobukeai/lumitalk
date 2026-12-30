@@ -1,7 +1,7 @@
 import type { AdvisorKnowledgeSnippet } from '../ports/coach';
 import type { EndpointConfig, KnowledgeItem } from '../domain/types';
 import { sanitizeTextForExternal } from '../domain/knowledgeEngine';
-import { sectionExcerpt } from '../domain/readingText';
+import { COMIC_DISCUSSION_GUIDE, isComicManifestText, sectionExcerpt } from '../domain/readingText';
 
 export type TextDestination = Pick<EndpointConfig, 'id' | 'model' | 'baseUrl'>;
 export interface TextDelivery {
@@ -12,6 +12,9 @@ export interface TextDelivery {
 /** One projection for approval and dispatch. Deliberately excludes personal annotations. */
 export function onlineReference(item: KnowledgeItem): AdvisorKnowledgeSnippet {
   if (item.localOnly) throw new Error('本节仅限本机，请重新选择参考内容。');
+  if (isComicManifestText(item.rawSourceText)) {
+    return { id: item.id, title: '所选漫画章节', summary: COMIC_DISCUSSION_GUIDE, mantra: '' };
+  }
   if (item.source === 'user' && item.rawSourceText?.trim()) {
     return {
       id: item.id,

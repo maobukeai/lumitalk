@@ -23,6 +23,9 @@ export function writeOfflineShell(dist) {
   }
   collect(join(dist, '_expo', 'static'));
   collect(join(dist, 'styles'));
+  // Only packaged interface assets and the modules loaded by the local book reader.
+  collect(join(dist, 'assets'));
+  collect(join(dist, 'vendor', 'foliate-js'));
   assets.sort();
   const worker = readFileSync(template, 'utf8');
   const hash = createHash('sha256').update(worker);

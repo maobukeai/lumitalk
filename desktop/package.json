@@ -1,6 +1,6 @@
 {
   "name": "lumitalk-desktop",
-  "version": "5.23.0",
+  "version": "5.24.0",
   "private": true,
   "scripts": {
     "predev": "node scripts/ensure-cli.mjs",

@@ -349,14 +349,16 @@ export function AnimatedSlimTaskRow({
             {part.partTitle}
           </Text>
         </Text>
+        {failed ? (
+          <Text style={[styles.taskFailure, { color: dangerInk }]}>{statusText}</Text>
+        ) : null}
       </View>
 
-      <Text
-        numberOfLines={1}
-        style={[styles.taskStatusText, { color: failed ? dangerInk : palette.pine }]}
-      >
-        {statusText}
-      </Text>
+      {!failed ? (
+        <Text numberOfLines={1} style={[styles.taskStatusText, { color: palette.pine }]}>
+          {statusText}
+        </Text>
+      ) : null}
 
       <Pressable
         testID={`task-${status}`}
@@ -380,6 +382,7 @@ export function AnimatedSlimTaskRow({
       <Pressable
         testID="task-cancel"
         accessibilityRole="button"
+        disabled={status === 'removing'}
         accessibilityLabel={`取消下载${part.partTitle}`}
         hitSlop={resolveTouchHitSlop(28)}
         onPress={onCancel}
@@ -399,8 +402,10 @@ export function AnimatedSlimTaskRow({
 }
 
 /** 多话展开时的紧凑子行（严格与主标题左轴对齐） */
-function ExpandedPartsList({
+export function ExpandedPartsList({
   items,
+  first,
+  last,
   editing,
   selected,
   palette,
@@ -409,6 +414,8 @@ function ExpandedPartsList({
   onOpenPart,
 }: {
   items: readonly SavedMedia[];
+  first: boolean;
+  last: boolean;
   editing: boolean;
   selected: ReadonlySet<string>;
   palette: AppSurfacePalette;
@@ -417,10 +424,11 @@ function ExpandedPartsList({
   onOpenPart: (part: SavedMedia) => void;
 }) {
   const reduceMotion = useReduceMotion();
-  const enterAnim = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current;
+  const animate = first && !reduceMotion;
+  const enterAnim = useRef(new Animated.Value(animate ? 0 : 1)).current;
 
   useEffect(() => {
-    if (reduceMotion) {
+    if (!animate) {
       enterAnim.setValue(1);
       return;
     }
@@ -433,7 +441,7 @@ function ExpandedPartsList({
     });
     spring.start();
     return () => spring.stop();
-  }, [reduceMotion, enterAnim]);
+  }, [animate, enterAnim]);
 
   const translateY = enterAnim.interpolate({ inputRange: [0, 1], outputRange: [-6, 0] });
 
@@ -441,7 +449,8 @@ function ExpandedPartsList({
     <Animated.View
       style={[
         styles.partsWrap,
-        showBottomDivider
+        !last && styles.partsContinued,
+        last && showBottomDivider
           ? { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.hairline }
           : null,
         { opacity: enterAnim, transform: [{ translateY }] },
@@ -457,7 +466,7 @@ function ExpandedPartsList({
             testID="offline-part"
             accessibilityRole={editing ? 'checkbox' : 'button'}
             aria-checked={editing ? checked : undefined}
-            accessibilityLabel={quality ? part.partTitle + '，' + quality : part.partTitle}
+            accessibilityLabel={[part.partTitle, quality, part.lineName].filter(Boolean).join('，')}
             onPress={() => (editing ? onSelectPart(key) : onOpenPart(part))}
             style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
               styles.partRow,
@@ -497,8 +506,6 @@ export function AnimatedWorkRow({
   onPressWork,
   onLongPressWork,
   onToggleExpand,
-  onSelectPart,
-  onOpenPart,
 }: {
   group: DownloadWorkGroup;
   index: number;
@@ -510,8 +517,6 @@ export function AnimatedWorkRow({
   onPressWork: () => void;
   onLongPressWork: () => void;
   onToggleExpand: () => void;
-  onSelectPart: (key: string) => void;
-  onOpenPart: (part: SavedMedia) => void;
 }): React.JSX.Element {
   const reduceMotion = useReduceMotion();
   const isComic = group.first.kind === 'comic';
@@ -704,17 +709,6 @@ export function AnimatedWorkRow({
         ) : null}
       </View>
 
-      {hasMulti && expanded ? (
-        <ExpandedPartsList
-          items={group.items}
-          editing={editing}
-          selected={selected}
-          palette={palette}
-          showBottomDivider={!isLast}
-          onSelectPart={onSelectPart}
-          onOpenPart={onOpenPart}
-        />
-      ) : null}
     </Animated.View>
   );
 }
@@ -1021,6 +1015,11 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
     flexShrink: 0,
   },
+  taskFailure: {
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 3,
+  },
   taskActionBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1147,6 +1146,7 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
     gap: 2,
   },
+  partsContinued: { paddingBottom: 2 },
   partRow: {
     minHeight: 40,
     paddingHorizontal: 8,

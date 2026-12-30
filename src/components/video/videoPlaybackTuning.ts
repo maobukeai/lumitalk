@@ -20,8 +20,124 @@ export function hasPlaybackTimeline(wasReady: boolean, hadFrame: boolean, durati
 }
 
 /** HLS.js 致命网络 / 解码错误最大自动恢复次数 */
-export const MAX_HLS_NETWORK_RECOVERIES = 3;
+export const MAX_HLS_NETWORK_RECOVERIES = 4;
+export const MAX_HLS_MANIFEST_RECOVERIES = 2;
 export const MAX_HLS_MEDIA_RECOVERIES = 3;
+
+const HLS_NETWORK_RECOVERY_DELAYS_MS = [600, 1400, 2800, 4500] as const;
+
+export function computeHlsNetworkRecoveryDelayMs(attemptIndex: number): number {
+  const idx = Math.max(0, Math.min(HLS_NETWORK_RECOVERY_DELAYS_MS.length - 1, Math.floor(attemptIndex)));
+  return HLS_NETWORK_RECOVERY_DELAYS_MS[idx] ?? 2800;
+}
+
+export type HlsNetworkRecoveryAction =
+  | { readonly kind: 'prefer_native' }
+  | { readonly kind: 'switch_to_proxy'; readonly rememberHost: boolean }
+  | { readonly kind: 'switch_to_direct'; readonly forgetHost: boolean }
+  | { readonly kind: 'retry_load'; readonly delayMs: number; readonly reloadManifest: boolean }
+  | { readonly kind: 'silent_rebuild'; readonly delayMs: number }
+  | { readonly kind: 'fail'; readonly message: string; readonly forgetProxyHost: boolean };
+
+/**
+ * 统一编排 Web 端 HLS.js 遇到致命网络错误时的阶梯自愈策略：
+ * 1. 直连遇到跨域 / 0 / 403 / 451 立即切本地代理；
+ * 2. 临时波动 / 429 限流 / 5xx 先按退避重试（含无 levels 时重拉清单），配合暂停后台并发预取；
+ * 3. 单路重试耗尽后自动尝试切换另一通道（直连 ↔ 代理）或执行 1 次断点静默重建，彻底避免播一半频繁弹「重试播放」。
+ */
+export function planHlsNetworkRecovery(input: {
+  readonly httpStatus?: number;
+  readonly supportsNativeHls: boolean;
+  readonly canProxy: boolean;
+  readonly useProxy: boolean;
+  readonly firstFrameSeen: boolean;
+  readonly hasLevels: boolean;
+  readonly slowSwitchFromDirect: boolean;
+  readonly networkRecoveries: number;
+  readonly manifestRecoveries: number;
+  readonly hasTriedProxyFallback: boolean;
+  readonly hasTriedDirectFallback: boolean;
+  readonly hasAutoRebuilt: boolean;
+}): HlsNetworkRecoveryAction {
+  const status = input.httpStatus;
+
+  if (input.supportsNativeHls && !input.canProxy && !input.firstFrameSeen && !status) {
+    return { kind: 'prefer_native' };
+  }
+
+  // 直连遇到跨域 / ORB / 防盗链 403 / 451 时优先切本地代理
+  if (
+    !input.useProxy &&
+    input.canProxy &&
+    !input.hasTriedProxyFallback &&
+    (!status || status === 0 || status === 403 || status === 451)
+  ) {
+    return { kind: 'switch_to_proxy', rememberHost: true };
+  }
+
+  // 因直连偏慢切到代理后若代理反而报错，立即无感切回直连
+  if (input.useProxy && input.slowSwitchFromDirect) {
+    return { kind: 'switch_to_direct', forgetHost: true };
+  }
+
+  // 明确的权限拒绝（非限流 429）：若走代理且尚未试过直连，先给直连一次机会；否则直接报错
+  if (status === 401 || status === 403 || status === 451) {
+    if (input.useProxy && !input.hasTriedDirectFallback) {
+      return { kind: 'switch_to_direct', forgetHost: true };
+    }
+    return {
+      kind: 'fail',
+      message: `视频源限制了播放请求（HTTP ${status}）。`,
+      forgetProxyHost: input.useProxy,
+    };
+  }
+
+  // 已有可用清单（播中分片超时/断流/429 限流）：带退避从断点续拉
+  if (input.hasLevels && input.networkRecoveries < MAX_HLS_NETWORK_RECOVERIES) {
+    return {
+      kind: 'retry_load',
+      delayMs: computeHlsNetworkRecoveryDelayMs(input.networkRecoveries),
+      reloadManifest: false,
+    };
+  }
+
+  // 起播/切集阶段清单瞬间抖动（levels 为空）：给 2 次带退避的重拉清单机会，不再一抖即死
+  if (!input.hasLevels && input.manifestRecoveries < MAX_HLS_MANIFEST_RECOVERIES) {
+    return {
+      kind: 'retry_load',
+      delayMs: computeHlsNetworkRecoveryDelayMs(input.manifestRecoveries),
+      reloadManifest: true,
+    };
+  }
+
+  // 当前路径退避重试耗尽：若存在另一路径（直连 ↔ 代理）尚未尝试，自动切换并断点续播
+  if (input.useProxy && !input.hasTriedDirectFallback) {
+    return { kind: 'switch_to_direct', forgetHost: true };
+  }
+  if (!input.useProxy && input.canProxy && !input.hasTriedProxyFallback) {
+    return { kind: 'switch_to_proxy', rememberHost: false };
+  }
+
+  // 429 限流在耗尽重试且换路无果后给出明确提示
+  if (status === 429) {
+    return {
+      kind: 'fail',
+      message: '视频源请求过于频繁（HTTP 429），请稍后重试。',
+      forgetProxyHost: input.useProxy,
+    };
+  }
+
+  // 最后一道无感自愈：重建一次 HLS 实例并从断点续播（等价于自动帮用户点一次「重试播放」）
+  if (!input.hasAutoRebuilt) {
+    return { kind: 'silent_rebuild', delayMs: 900 };
+  }
+
+  return {
+    kind: 'fail',
+    message: '视频流加载失败，可能存在网络波动或跨域限制。',
+    forgetProxyHost: input.useProxy,
+  };
+}
 
 /** 连滑时仅缓冲足够起播和短暂停留的片段。慢速连接、直播仍沿用播放器原配置。 */
 export const DRAMA_PREVIEW_MS = 1200;
@@ -170,6 +286,8 @@ export function buildHlsTuningConfig(
   isLive: boolean,
   options?: { progressive?: boolean }
 ): Partial<HlsConfig> {
+  const fragTtfbMs = isLive ? 10_000 : 15_000;
+  const fragTotalMs = isLive ? 25_000 : 60_000;
   return {
     enableWorker: true,
     lowLatencyMode: Boolean(isLive),
@@ -182,15 +300,65 @@ export function buildHlsTuningConfig(
     nudgeOffset: 0.2,
     nudgeMaxRetry: 8,
     abrEwmaDefaultEstimate: 3_000_000,
-    fragLoadingTimeOut: 12_000,
-    fragLoadingMaxRetry: 4,
-    fragLoadingRetryDelay: 250,
-    manifestLoadingTimeOut: 8_000,
+    // 显式声明 hls.js v1.7+ 现代 LoadPolicy，防止弃用 fragLoadingTimeOut 被映射到 maxLoadTimeMs 把整片传输上限砍成 12s
+    fragLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: fragTtfbMs,
+        maxLoadTimeMs: fragTotalMs,
+        timeoutRetry: {
+          maxNumRetry: 4,
+          retryDelayMs: 500,
+          maxRetryDelayMs: 4000,
+        },
+        errorRetry: {
+          maxNumRetry: 6,
+          retryDelayMs: 800,
+          maxRetryDelayMs: 8000,
+        },
+      },
+    },
+    manifestLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: 12_000,
+        maxLoadTimeMs: 25_000,
+        timeoutRetry: {
+          maxNumRetry: 3,
+          retryDelayMs: 400,
+          maxRetryDelayMs: 3000,
+        },
+        errorRetry: {
+          maxNumRetry: 3,
+          retryDelayMs: 800,
+          maxRetryDelayMs: 4000,
+        },
+      },
+    },
+    playlistLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: 12_000,
+        maxLoadTimeMs: 25_000,
+        timeoutRetry: {
+          maxNumRetry: 3,
+          retryDelayMs: 400,
+          maxRetryDelayMs: 3000,
+        },
+        errorRetry: {
+          maxNumRetry: 3,
+          retryDelayMs: 800,
+          maxRetryDelayMs: 4000,
+        },
+      },
+    },
+    // 保留旧字段兼容外部读取与历史单测（hls.js 1.7+ 在 policy 已存在时会自动忽略这些字段）
+    fragLoadingTimeOut: fragTotalMs,
+    fragLoadingMaxRetry: 6,
+    fragLoadingRetryDelay: 800,
+    manifestLoadingTimeOut: 12_000,
     manifestLoadingMaxRetry: 3,
-    manifestLoadingRetryDelay: 200,
-    levelLoadingTimeOut: 8_000,
+    manifestLoadingRetryDelay: 400,
+    levelLoadingTimeOut: 12_000,
     levelLoadingMaxRetry: 3,
-    levelLoadingRetryDelay: 200,
+    levelLoadingRetryDelay: 400,
   };
 }
 
@@ -957,8 +1125,8 @@ export function createPrefetchAwareHlsLoader(
         const endMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
         const stats = this.stats;
         // 保留实际传输时间，避免 ABR 把内存交接速度误认为可用网络带宽。
-        stats.loading.start = hit.transferMs !== undefined ? endMs - hit.transferMs : startMs;
-        stats.loading.first = hit.firstByteMs !== undefined ? stats.loading.start + hit.firstByteMs : endMs;
+        stats.loading.start = typeof hit.transferMs === 'number' ? endMs - hit.transferMs : startMs;
+        stats.loading.first = typeof hit.firstByteMs === 'number' ? stats.loading.start + hit.firstByteMs : endMs;
         stats.loading.end = endMs;
         stats.loaded = hit.bytes;
         stats.total = hit.bytes;

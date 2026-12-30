@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as readerStyles from '../../src/components/reader/readerVisualPrefs';
 import {
   createAppRuntime,
   resetAppRuntimeForTests,
@@ -289,6 +290,15 @@ describe('v4.0 useAppStore 阅读持久化、隐私/语音隔离、书源清理�
       .toggleBookCardBookmark(book.id, fourthCard.id);
     expect(addedFourth).toBe(true);
 
+    // 不同窗口或桥接重复投递“添加”和“取消”时，结果取决于指定状态。
+    const setBookmark = useAppStore.getState().toggleBookCardBookmark;
+    await Promise.all([
+      setBookmark(book.id, firstCard.id, true), setBookmark(book.id, firstCard.id, true),
+      setBookmark(book.id, firstCard.id, false), setBookmark(book.id, firstCard.id, false),
+      setBookmark(book.id, fourthCard.id, true),
+    ]);
+    expect(useAppStore.getState().readingProgressByBook[book.id]!.bookmarkedCardIds).toEqual([fourthCard.id]);
+
     resetAppStoreForTests();
     setupStoreRuntime({ db: bundle.db, kvStorage: bundle.kvStorage });
     await useAppStore.getState().bootstrap('2026-12-18');
@@ -300,6 +310,63 @@ describe('v4.0 useAppStore 阅读持久化、隐私/语音隔离、书源清理�
     expect(progress.scrollOffset).toBe(360);
     expect(progress.listeningParagraph).toBe(7);
   });
+
+  it('长篇后段连续换章和标记已读，续读位置和每章进度保持一致', async () => {
+    const { repository } = setupStoreRuntime();
+    const get = useAppStore.getState;
+    await get().bootstrap('2026-12-18');
+    const bookId = 'long-reading';
+    const n = process.env.QY_LIBRARY_BENCH ? 10000 : 96;
+    const template = get().bookShelf[0]!.chapters[0]!.cards[0]!;
+    const cards = Array.from({ length: n }, (_, i) => ({
+      ...template, id: 'long-card-' + i, bookId, bookTitle: '长篇回归', sourceGroupId: bookId,
+      title: '第' + (i + 1) + '节', chapterId: 'chapter-' + Math.floor(i / 2),
+      chapterIndex: Math.floor(i / 2) + 1, chapterTitle: '第' + (Math.floor(i / 2) + 1) + '章',
+      sectionIndex: (i % 2) + 1, contentHash: null,
+    }));
+    await repository.knowledgeRepo.upsertItems(cards);
+    const start = Math.floor(n * 0.8);
+    const completed = cards.slice(0, start).map(c => c.id);
+    useAppStore.setState({ readingProgressByBook: {
+      [bookId]: { bookId, cardId: cards[start - 1]!.id, chapterIndex: cards[start - 1]!.chapterIndex,
+        chapterTitle: cards[start - 1]!.chapterTitle, scrollOffset: 4, completedCardIds: completed,
+        bookmarkedCardIds: [cards[0]!.id], updatedAt: '2026-12-18T11:00:00.000Z' },
+    } });
+    await get().reloadKnowledge();
+    const unrelated = get().bookShelf.find(book => book.id !== bookId)!;
+    const originalBook = get().getBookById(bookId)!;
+    const stats = get().libraryStats;
+    const turns: number[] = [];
+    const marks: number[] = [];
+    for (let i = start; i < start + 7; i++) {
+      const card = cards[i]!;
+      const before = performance.now();
+      await get().saveBookReadingPosition({ bookId, cardId: card.id, chapterIndex: card.chapterIndex,
+        chapterTitle: card.chapterTitle, scrollOffset: 0 });
+      const markedAt = performance.now();
+      await get().markBookCardRead(bookId, card.id);
+      turns.push(Math.round((markedAt - before) * 100) / 100);
+      marks.push(Math.round((performance.now() - markedAt) * 100) / 100);
+      const current = get().getBookById(bookId)!;
+      expect(get().continueLearning?.card?.id).toBe(card.id);
+      expect(current.readingContinueCard?.id).toBe(card.id);
+      expect(current.readingContinueChapter).toBe(current.chapters[Math.floor(i / 2)]);
+      expect(current.readingContinueChapter?.readCardsCount).toBe(i % 2 + 1);
+      expect(current.readCardsCount).toBe(i + 1);
+      expect(get().readingProgressByBook[bookId]?.bookmarkedCardIds).toEqual([cards[0]!.id]);
+      expect(get().getBookById(unrelated.id)).toBe(unrelated);
+      expect(get().libraryStats).toBe(stats);
+      expect(current.chapters[0]).toBe(originalBook.chapters[0]);
+    }
+    const progress = get().readingProgressByBook[bookId]!;
+    const shelf = get().bookShelf;
+    await get().saveBookReadingPosition({ ...progress, scrollOffset: 60 });
+    await get().markBookCardRead(bookId, progress.cardId);
+    expect(get().bookShelf).toBe(shelf);
+    expect(get().readingProgressByBook[bookId]!.bookmarkedCardIds).toBe(progress.bookmarkedCardIds);
+    expect(get().readingProgressByBook[bookId]!.completedCardIds).toBe(progress.completedCardIds);
+    if (process.env.QY_LIBRARY_BENCH) console.log(JSON.stringify({ cards: n, turns, marks }));
+  }, 60000);
 
   it('edits the comment without losing the source and rejects stale deletion', async () => {
     const { db, kvStorage } = setupStoreRuntime();
@@ -328,6 +395,71 @@ describe('v4.0 useAppStore 阅读持久化、隐私/语音隔离、书源清理�
     expect(useAppStore.getState().readingNotes).toHaveLength(0);
   });
 
+  it('划线和想法一次写入，换颜色保留原句位置，备份可恢复并拒绝损坏的样式', async () => {
+    const { db, kvStorage } = setupStoreRuntime();
+    await useAppStore.getState().bootstrap('2026-12-18');
+    const state = useAppStore.getState();
+    const book = state.bookShelf[0]!;
+    const chapter = book.chapters[0]!;
+    const cfi = 'epubcfi(/6/2!/4/6/1,:6,:7)';
+    const note = await state.addReadingNote({
+      bookId: book.id, bookTitle: book.title, chapterIndex: 1, chapterTitle: chapter.chapterTitle,
+      cardId: chapter.cards[0]!.id, passage: '重复句子', note: '记下这一处',
+      highlight: { color: 'blue', style: 'underline', cfi },
+    });
+    expect(note.highlight?.cfi).toBe(cfi);
+    await state.editReadingNote(note.id, note.note, note.note, { color: 'mint', style: 'underline' });
+    await state.editReadingNote(note.id, '第二处', note.note);
+    const expected = { ...note, note: '第二处', highlight: { color: 'mint', style: 'underline', cfi } };
+    expect(useAppStore.getState().readingNotes).toEqual([expected]);
+    const { json } = await useAppStore.getState().exportBackup();
+    const backup = JSON.parse(json);
+    expect(backup.readingState.readingNotes).toEqual([expected]);
+    await state.deleteReadingNote(note.id);
+    for (const malformed of [{ color: 'teal' }, { style: 'other' }, { cfi: 'other' }, { cfi: 'epubcfi(' + 'a'.repeat(1024) + ')' }]) {
+      backup.readingState.readingNotes[0].highlight = { ...expected.highlight, ...malformed };
+      expect((await state.importBackup(JSON.stringify(backup))).ok).toBe(false);
+      expect(useAppStore.getState().readingNotes).toEqual([]);
+    }
+    expect((await state.importBackup(json)).ok).toBe(true);
+    expect(useAppStore.getState().readingNotes).toEqual([expected]);
+    resetAppStoreForTests();
+    setupStoreRuntime({ db, kvStorage });
+    await useAppStore.getState().bootstrap('2026-12-19');
+    expect(useAppStore.getState().readingNotes).toEqual([expected]);
+  });
+
+  it('旧版分开存储的划线可迁移，导入不带样式的同 ID 笔记时不继承旧数据', async () => {
+    const { db, kvStorage } = setupStoreRuntime();
+    await useAppStore.getState().bootstrap('2026-12-18');
+    const state = useAppStore.getState();
+    const book = state.bookShelf[0]!;
+    const chapter = book.chapters[0]!;
+    const note = await state.addReadingNote({
+      bookId: book.id, bookTitle: book.title, chapterIndex: 1, chapterTitle: chapter.chapterTitle,
+      cardId: chapter.cards[0]!.id, passage: '旧版摘录', note: '迁移后保留',
+    });
+    const { json } = await useAppStore.getState().exportBackup();
+    await kvStorage.setItem('lumitalk.v4.reading_notes.v1', JSON.stringify([note]));
+    const highlight = { color: 'pink', style: 'highlight', cfi: 'epubcfi(/6/2!/4/6/1,:6,:7)' } as const;
+    const legacy = vi.spyOn(readerStyles, 'loadNoteHighlightStyles').mockReturnValue({ [note.id]: highlight });
+    try {
+      resetAppStoreForTests();
+      setupStoreRuntime({ db, kvStorage });
+      await useAppStore.getState().bootstrap('2026-12-19');
+      expect(useAppStore.getState().readingNotes).toEqual([{ ...note, highlight }]);
+      expect(JSON.parse((await useAppStore.getState().exportBackup()).json)
+        .readingState.readingNotes[0].highlight).toEqual(highlight);
+      expect((await useAppStore.getState().importBackup(json)).ok).toBe(true);
+      resetAppStoreForTests();
+      setupStoreRuntime({ db, kvStorage });
+      await useAppStore.getState().bootstrap('2026-12-20');
+      expect(useAppStore.getState().readingNotes).toEqual([note]);
+    } finally {
+      legacy.mockRestore();
+    }
+  });
+
   it('keeps the last committed note on quota failure and serializes later edits', async () => {
     const { kvStorage } = setupStoreRuntime();
     await useAppStore.getState().bootstrap('2026-12-18');
@@ -349,6 +481,9 @@ describe('v4.0 useAppStore 阅读持久化、隐私/语音隔离、书源清理�
       },
     });
     await expect(state.editReadingNote(item.id, '无法保存')).rejects.toThrow('可用空间');
+    await expect(state.editReadingNote(item.id, item.note, item.note, {
+      color: 'pink', style: 'highlight',
+    })).rejects.toThrow('可用空间');
     await expect(state.deleteReadingNote(item.id)).rejects.toThrow('可用空间');
     await expect(state.addReadingNote(source)).rejects.toThrow('可用空间');
     expect(useAppStore.getState().readingNotes).toEqual([item]);

@@ -22,6 +22,8 @@ import { BUILTIN_BOOK_MAP, BUILTIN_BOOKS } from '../content/knowledgeBase';
 import { validateRewriteOriginals } from '../domain/coachEngine';
 import { calculateReward } from '../domain/growthEngine';
 import { advanceMastery, searchKnowledge } from '../domain/knowledgeEngine';
+import { bookOwnerId, shelfGroupId } from '../domain/libraryEngine';
+import { readingPracticeText } from '../domain/readingText';
 import {
   KnowledgeItemSchema,
   ProsodyMetricsSchema,
@@ -59,11 +61,13 @@ import {
   buildPermittedBookOutline,
   buildVoiceSystemInstruction,
   classifyUserUtteranceIntent,
+  filterKnowledgePoolByScope,
   formatKnowledgeCitationLabel,
   getVoiceToolDeclarations,
   hasRealUserSpeech,
   isConversationalPracticeUtterance,
   MAX_BOUND_PASSAGE_INJECTION_LENGTH,
+  MAX_CHAPTER_PROMPT_CARDS,
   splitCoachingTipFromText,
   type BoundPracticePassage,
   type BuildOfflineVoiceReviewInput,
@@ -74,6 +78,7 @@ import {
   type TurnGroundingStatus,
   type UserUtteranceIntent,
   type VoiceBookScope,
+  type VoiceBookSelection,
   type VoiceToolDeclarationSpec,
 } from '../domain/voiceSessionEngine';
 
@@ -142,12 +147,7 @@ export interface VoiceSessionBookScopeState {
   scopedCardId?: string | null;
 }
 
-export interface SetSessionBookScopeInput {
-  bookScope: VoiceBookScope;
-  scopedBookId?: string | null;
-  scopedChapterId?: string | null;
-  scopedCardId?: string | null;
-}
+export type SetSessionBookScopeInput = VoiceBookSelection;
 
 export interface SyncSessionContextResult {
   updated: boolean;
@@ -867,7 +867,7 @@ export function sanitizeKnowledgeItemForExternal(
     mantra: sanitizeTextForExternal(item.mantra),
     exampleDialogue: sanitizeTextForExternal(item.exampleDialogue),
     sectionTitle: sanitizeTextForExternal(item.sectionTitle ?? ''),
-    rawSourceText: sanitizeTextForExternal(item.rawSourceText ?? ''),
+    rawSourceText: sanitizeTextForExternal(readingPracticeText(item.rawSourceText)),
     bookTitle: sanitizeTextForExternal(item.bookTitle ?? ''),
     bookAuthor: sanitizeTextForExternal(item.bookAuthor ?? ''),
     chapterTitle: sanitizeTextForExternal(item.chapterTitle ?? ''),
@@ -1040,7 +1040,7 @@ export function extractRelevantRawExcerptWithLocation(
   query: string,
   cardTitle = ''
 ): RelevantRawExcerptWithLocation {
-  const normalized = (rawSourceText ?? '')
+  const normalized = readingPracticeText(rawSourceText)
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .trim();
@@ -1268,60 +1268,13 @@ function normalizeVoiceBookScope(
 
 function filterItemsByBookScopeFailClosed(
   items: readonly KnowledgeItem[],
-  scope: {
-    bookScope: VoiceBookScope;
-    scopedBookId?: string | null;
-    scopedChapterId?: string | null;
-    scopedCardId?: string | null;
+  scope: VoiceBookSelection
+) {
+  const result = filterKnowledgePoolByScope(items, scope);
+  if (result.missingTarget) {
+    return { ok: false as const, message: BOOK_SCOPE_TARGET_MISSING_MESSAGE, items: result.items };
   }
-):
-  | { ok: true; items: KnowledgeItem[] }
-  | {
-      ok: false;
-      code: 'BOOK_SCOPE_TARGET_MISSING';
-      message: string;
-      items: KnowledgeItem[];
-    } {
-  const bookScope = normalizeVoiceBookScope(scope.bookScope);
-  const scopedBookId = scope.scopedBookId?.trim() || null;
-  const scopedChapterId = scope.scopedChapterId?.trim() || null;
-  const scopedCardId = scope.scopedCardId?.trim() || null;
-
-  if (bookScope === 'section_only') {
-    if (!scopedCardId && !scopedChapterId) {
-      return {
-        ok: false,
-        code: 'BOOK_SCOPE_TARGET_MISSING',
-        message: BOOK_SCOPE_TARGET_MISSING_MESSAGE,
-        items: [],
-      };
-    }
-    return {
-      ok: true,
-      items: items.filter((item) =>
-        scopedCardId
-          ? item.id === scopedCardId
-          : item.chapterId?.trim() === scopedChapterId
-      ),
-    };
-  }
-
-  if (bookScope === 'book_only') {
-    if (!scopedBookId) {
-      return {
-        ok: false,
-        code: 'BOOK_SCOPE_TARGET_MISSING',
-        message: BOOK_SCOPE_TARGET_MISSING_MESSAGE,
-        items: [],
-      };
-    }
-    return {
-      ok: true,
-      items: items.filter((item) => item.bookId?.trim() === scopedBookId),
-    };
-  }
-
-  return { ok: true, items: [...items] };
+  return { ok: true as const, items: result.items };
 }
 
 function extractGroundingContentChunks(query: string): string[] {
@@ -1364,7 +1317,7 @@ function buildGroundingCardHaystack(item: KnowledgeItem): string {
     item.commonPitfall,
     item.exampleDialogue,
     item.lifeCase ?? '',
-    item.rawSourceText ?? '',
+    readingPracticeText(item.rawSourceText),
   ]
     .join('\n')
     .toLowerCase();
@@ -1382,7 +1335,7 @@ function toTurnGroundingCitation(
         isOnline: true,
       }) ?? item;
   const sourceText =
-    safeItem.rawSourceText?.trim() ||
+    readingPracticeText(safeItem.rawSourceText) ||
     safeItem.summary?.trim() ||
     safeItem.coreMechanism?.trim() ||
     safeItem.mantra?.trim() ||
@@ -1392,7 +1345,7 @@ function toTurnGroundingCitation(
     sourceText.slice(0, 280);
   return {
     cardId: safeItem.id,
-    bookId: safeItem.bookId ?? null,
+    bookId: bookOwnerId(safeItem),
     bookTitle: safeItem.bookTitle?.trim() || safeItem.sourceLabel?.trim() || '',
     chapterTitle:
       safeItem.chapterTitle?.trim() || safeItem.sectionTitle?.trim() || '',
@@ -1574,6 +1527,86 @@ export function createVoiceUseCases(
     return state ? { ...state } : null;
   };
 
+  // 切换书籍范围和调整陪练设置必须使用同一份、按当前范围过滤过的内容。
+  // 需要目录或设备检索库时复用整库快照，避免再逐张回读装载卡和开场卡。
+  const rebuildInstruction = async (
+    sessionId: string,
+    session: VoiceSession | null,
+    transport: VoiceTransport,
+    allowUserNote: boolean,
+    settings: { topicId: VoiceConversationTopicId; enableLiveCoachingTips: boolean },
+    options?: { clearBoundPassage?: boolean; refreshDeviceLibrary?: boolean }
+  ) => {
+    const context = activeSessionContexts.get(sessionId) ?? sessionReviewContexts.get(sessionId);
+    const currentScope = activeSessionBookScopes.get(sessionId) ??
+      sessionReviewBookScopes.get(sessionId) ?? context ?? null;
+    const bookScope = currentScope?.bookScope ?? 'all';
+    const online = transport !== 'device_speech';
+    const loadedIds = session?.loadedKnowledgeIds ?? [];
+    const chapterIds = context?.chapterCardIds ?? [];
+    const requested = new Set([...loadedIds, ...chapterIds]);
+    const needsLibrary = options?.refreshDeviceLibrary || bookScope === 'book_only';
+    const candidates = needsLibrary
+      ? await deps.repository.knowledgeRepo.listItems()
+      : (await Promise.all([...requested].map(id => deps.repository.knowledgeRepo.getItem(id))))
+          .filter((card): card is KnowledgeItem => Boolean(card));
+    const { items: scopedCards } = filterKnowledgePoolByScope(candidates, currentScope);
+    const byId = new Map<string, KnowledgeItem>();
+    for (const card of scopedCards) {
+      if (requested.has(card.id) && (!online || !card.localOnly)) byId.set(card.id, card);
+    }
+    const resolveCards = (ids: string[]) => prepareLoadedKnowledgeForInstruction(
+      ids.map(id => byId.get(id)).filter((card): card is KnowledgeItem => Boolean(card)),
+      online,
+      allowUserNote
+    );
+    const loaded = resolveCards(loadedIds);
+    const chapterCards = resolveCards(chapterIds);
+    const bookOutline = bookScope === 'book_only'
+      ? buildPermittedBookOutline(scopedCards, online)
+      : '';
+    const rawPassage = options?.clearBoundPassage
+      ? null
+      : sessionBoundPassages.get(sessionId) ?? context?.boundPassage ?? null;
+    const passageMatches = rawPassage && (bookScope === 'all' || (
+      (!currentScope?.scopedBookId || rawPassage.bookId === currentScope.scopedBookId) &&
+      (bookScope !== 'section_only' || (currentScope?.scopedCardId
+        ? rawPassage.cardId === currentScope.scopedCardId
+        : rawPassage.chapterId === currentScope?.scopedChapterId))
+    ));
+    const safePreservedPassage = passageMatches && (!online || !rawPassage.localOnly) ? rawPassage : null;
+    const preservedBookTitle = context?.bookTitle?.trim() || safePreservedPassage?.bookTitle?.trim() ||
+      loaded[0]?.bookTitle?.trim() || undefined;
+    const preservedChapterTitle = context?.chapterTitle?.trim() || safePreservedPassage?.chapterTitle?.trim() ||
+      loaded[0]?.chapterTitle?.trim() || undefined;
+    const preservedPracticeScenario = context?.practiceScenario?.trim() || undefined;
+    const preservedScenarioRole = context?.scenarioRole?.trim() || undefined;
+    const preservedScenarioPrompt = context?.scenarioPrompt?.trim() || undefined;
+    const instruction = buildVoiceSystemInstruction(
+      session?.voiceMode ?? 'doc_quiz',
+      loaded,
+      allowUserNote,
+      {
+        transport,
+        ...settings,
+        bookScope,
+        ...(bookOutline ? { bookOutline } : {}),
+        ...(currentScope?.scopedCardId ? { scopedCardId: currentScope.scopedCardId } : {}),
+        ...(preservedBookTitle ? { bookTitle: preservedBookTitle } : {}),
+        ...(preservedChapterTitle ? { chapterTitle: preservedChapterTitle } : {}),
+        ...(preservedPracticeScenario ? { practiceScenario: preservedPracticeScenario } : {}),
+        ...(chapterCards.length > 0 ? { chapterCards } : {}),
+        ...(safePreservedPassage ? { boundPassage: safePreservedPassage } : {}),
+        ...(preservedScenarioRole ? { scenarioRole: preservedScenarioRole } : {}),
+        ...(preservedScenarioPrompt ? { scenarioPrompt: preservedScenarioPrompt } : {}),
+      }
+    );
+    return {
+      instruction, scopedCards, currentScope, safePreservedPassage, preservedBookTitle,
+      preservedChapterTitle, preservedPracticeScenario, preservedScenarioRole, preservedScenarioPrompt,
+    };
+  };
+
   const rebuildAndSyncSessionContext = async (
     cleanSessionId: string,
     explicitHandle?: VoiceSessionHandle | null,
@@ -1600,121 +1633,13 @@ export function createVoiceUseCases(
       topicId: 'free_chat' as VoiceConversationTopicId,
       enableLiveCoachingTips: true,
     };
-    const preservedCtx =
-      activeSessionContexts.get(cleanSessionId) ??
-      sessionReviewContexts.get(cleanSessionId) ??
-      null;
-    const currentScope =
-      activeSessionBookScopes.get(cleanSessionId) ??
-      sessionReviewBookScopes.get(cleanSessionId) ??
-      null;
-    const preservedBookScope: VoiceBookScope =
-      currentScope?.bookScope ?? preservedCtx?.bookScope ?? 'all';
-    const preservedScopedCardId =
-      currentScope?.scopedCardId ?? preservedCtx?.scopedCardId ?? null;
-    const rawPreservedPassage = syncOptions?.clearBoundPassage
-      ? null
-      : sessionBoundPassages.get(cleanSessionId) ??
-        preservedCtx?.boundPassage ??
-        null;
-    const safePreservedPassage =
-      rawPreservedPassage &&
-      (!isOnlineTransport || rawPreservedPassage.localOnly !== true)
-        ? rawPreservedPassage
-        : null;
-
-    const loadedIds = existingSession?.loadedKnowledgeIds ?? [];
-    const loadedItems: KnowledgeItem[] = [];
-    for (const id of loadedIds) {
-      const item = await deps.repository.knowledgeRepo.getItem(id);
-      if (item) loadedItems.push(item);
-    }
-    const effectiveLoadedKnowledge = isOnlineTransport
-      ? loadedItems.filter((item) => item.localOnly !== true)
-      : loadedItems;
-    const instructionKnowledge = prepareLoadedKnowledgeForInstruction(
-      effectiveLoadedKnowledge,
-      isOnlineTransport,
-      allowUserNote
-    );
-
-    const preservedBookTitle =
-      preservedCtx?.bookTitle?.trim() ||
-      safePreservedPassage?.bookTitle?.trim() ||
-      effectiveLoadedKnowledge[0]?.bookTitle?.trim() ||
-      undefined;
-    const preservedChapterTitle =
-      preservedCtx?.chapterTitle?.trim() ||
-      safePreservedPassage?.chapterTitle?.trim() ||
-      effectiveLoadedKnowledge[0]?.chapterTitle?.trim() ||
-      undefined;
-    const preservedPracticeScenario =
-      preservedCtx?.practiceScenario?.trim() || undefined;
-    const preservedScenarioRole =
-      preservedCtx?.scenarioRole?.trim() || undefined;
-    const preservedScenarioPrompt =
-      preservedCtx?.scenarioPrompt?.trim() || undefined;
-
-    let instructionChapterCards: KnowledgeItem[] | undefined;
-    if (preservedCtx && preservedCtx.chapterCardIds.length > 0) {
-      const chapterItems: KnowledgeItem[] = [];
-      for (const cid of preservedCtx.chapterCardIds) {
-        const card = await deps.repository.knowledgeRepo.getItem(cid);
-        if (card && (!isOnlineTransport || card.localOnly !== true)) {
-          chapterItems.push(card);
-        }
-      }
-      if (chapterItems.length > 0) {
-        instructionChapterCards = prepareLoadedKnowledgeForInstruction(
-          chapterItems,
-          isOnlineTransport,
-          allowUserNote
-        );
-      }
-    }
-
-    let syncBookOutline = '';
-    const syncScopedBookId = currentScope?.scopedBookId?.trim() || null;
-    if (preservedBookScope === 'book_only' && syncScopedBookId) {
-      const allCardsForOutline = await deps.repository.knowledgeRepo.listItems();
-      const sameBookCards = allCardsForOutline.filter(
-        (c) => c.bookId?.trim() === syncScopedBookId || c.sourceGroupId?.trim() === syncScopedBookId
-      );
-      syncBookOutline = buildPermittedBookOutline(sameBookCards, isOnlineTransport);
-    }
-
-    const nextInstruction = buildVoiceSystemInstruction(
-      existingSession?.voiceMode ?? 'doc_quiz',
-      instructionKnowledge,
-      allowUserNote,
+    const {
+      instruction: nextInstruction, currentScope, safePreservedPassage, scopedCards,
+    } = await rebuildInstruction(
+      cleanSessionId, existingSession, transport ?? 'device_speech', allowUserNote, prevSettings,
       {
-        transport: transport ?? 'device_speech',
-        topicId: prevSettings.topicId,
-        enableLiveCoachingTips: prevSettings.enableLiveCoachingTips,
-        bookScope: preservedBookScope,
-        ...(syncBookOutline ? { bookOutline: syncBookOutline } : {}),
-        ...(preservedScopedCardId
-          ? { scopedCardId: preservedScopedCardId }
-          : {}),
-        ...(preservedBookTitle ? { bookTitle: preservedBookTitle } : {}),
-        ...(preservedChapterTitle
-          ? { chapterTitle: preservedChapterTitle }
-          : {}),
-        ...(preservedPracticeScenario
-          ? { practiceScenario: preservedPracticeScenario }
-          : {}),
-        ...(instructionChapterCards
-          ? { chapterCards: instructionChapterCards }
-          : {}),
-        ...(safePreservedPassage
-          ? { boundPassage: safePreservedPassage }
-          : {}),
-        ...(preservedScenarioRole
-          ? { scenarioRole: preservedScenarioRole }
-          : {}),
-        ...(preservedScenarioPrompt
-          ? { scenarioPrompt: preservedScenarioPrompt }
-          : {}),
+        clearBoundPassage: syncOptions?.clearBoundPassage,
+        refreshDeviceLibrary: activeProvider instanceof DeviceSpeechVoiceProvider,
       }
     );
 
@@ -1727,9 +1652,7 @@ export function createVoiceUseCases(
       if (currentScope) {
         activeProvider.setBookScopeConfig(currentScope);
       }
-      const scopedKnowledgeItems =
-        await loadKnowledgeBaseForSession(cleanSessionId);
-      activeProvider.setKnowledgeBase(scopedKnowledgeItems);
+      activeProvider.setKnowledgeBase(scopedCards);
       activeProvider.setKnowledgeBaseLoader(() =>
         loadKnowledgeBaseForSession(cleanSessionId)
       );
@@ -2433,9 +2356,8 @@ export function createVoiceUseCases(
         score: number;
       }> = [];
       for (const hit of hits) {
-        const latestCard =
-          (await deps.repository.knowledgeRepo.getItem(hit.item.id)) ??
-          hit.item;
+        const latestCard = await deps.repository.knowledgeRepo.getItem(hit.item.id);
+        if (!latestCard) continue;
         // 回包二次断言校验：限定当前节或当前书时绝不放行任何范围外卡片
         if (isSectionOnlyScope) {
           const matchesSection = effectiveScopedCardId
@@ -2446,8 +2368,9 @@ export function createVoiceUseCases(
           }
         }
         if (
-          isBookOnlyScope &&
-          latestCard.bookId?.trim() !== effectiveScopedBookId
+          (isBookOnlyScope || isSectionOnlyScope) &&
+          effectiveScopedBookId &&
+          shelfGroupId(latestCard) !== effectiveScopedBookId
         ) {
           continue;
         }
@@ -2514,7 +2437,7 @@ export function createVoiceUseCases(
             commonPitfall: sanitized.commonPitfall,
             exampleDialogue: sanitized.exampleDialogue,
             lifeCase: sanitized.lifeCase ?? '',
-            bookId: sanitized.bookId ?? null,
+            bookId: bookOwnerId(sanitized),
             bookTitle: sanitized.bookTitle ?? '',
             chapterIndex: sanitized.chapterIndex ?? 0,
             chapterTitle: sanitized.chapterTitle ?? '',
@@ -3914,32 +3837,32 @@ export function createVoiceUseCases(
 
       if (hasBookContextRequest) {
         const allItems = await getAllKnowledgeItemsOnce();
-        const effectiveSearchBookId =
-          requestedBookId ?? focusCard?.bookId?.trim() ?? null;
+        const restrictToBook = input.bookScope !== 'all';
+        if (restrictToBook && requestedBookId && (
+          (incomingBoundPassage?.bookId && incomingBoundPassage.bookId !== requestedBookId) ||
+          (focusCard && shelfGroupId(focusCard) !== requestedBookId)
+        )) {
+          if (explicitFocusId) {
+            throw new Error('选中的内容已不属于当前书籍，请重新选择章节。');
+          }
+          focusCard = null;
+        }
+        const effectiveSearchBookId = requestedBookId ?? bookOwnerId(focusCard);
         const effectiveSearchBookTitle =
           requestedBookTitle ?? focusCard?.bookTitle?.trim() ?? null;
+        const matchesBook = (item: KnowledgeItem) => {
+          if (effectiveSearchBookId) return shelfGroupId(item) === effectiveSearchBookId;
+          if (effectiveSearchBookTitle) return item.bookTitle?.trim() === effectiveSearchBookTitle;
+          return Boolean(requestedChapterId && item.chapterId?.trim() === requestedChapterId);
+        };
 
-        bookPool = allItems
-          .filter((item) => {
-            if (effectiveSearchBookId && item.bookId === effectiveSearchBookId)
-              return true;
-            if (
-              effectiveSearchBookTitle &&
-              item.bookTitle?.trim() === effectiveSearchBookTitle
-            ) {
-              return true;
-            }
-            if (
-              !effectiveSearchBookId &&
-              !effectiveSearchBookTitle &&
-              requestedChapterId &&
-              item.chapterId === requestedChapterId
-            ) {
-              return true;
-            }
-            return false;
-          })
-          .sort(sortBookCards);
+        bookPool = allItems.filter(matchesBook).sort(sortBookCards);
+        if (restrictToBook && !effectiveSearchBookId && bookPool.length > 1) {
+          const firstBook = shelfGroupId(bookPool[0]!);
+          if (bookPool.some(card => shelfGroupId(card) !== firstBook)) {
+            throw new Error('找到多本同名或同章节的书，请从书架选择具体书籍。');
+          }
+        }
 
         const effectiveChapterId =
           requestedChapterId ?? focusCard?.chapterId?.trim() ?? null;
@@ -3948,13 +3871,8 @@ export function createVoiceUseCases(
 
         if (effectiveChapterId) {
           chapterPool = bookPool.filter(
-            (item) => item.chapterId === effectiveChapterId
+            (item) => item.chapterId?.trim() === effectiveChapterId
           );
-          if (chapterPool.length === 0) {
-            chapterPool = allItems
-              .filter((item) => item.chapterId === effectiveChapterId)
-              .sort(sortBookCards);
-          }
         }
         if (
           chapterPool.length === 0 &&
@@ -3967,7 +3885,7 @@ export function createVoiceUseCases(
             (item) => item.chapterIndex === focusCard!.chapterIndex
           );
         }
-        if (chapterPool.length === 0 && effectiveChapterTitle) {
+        if (chapterPool.length === 0 && effectiveChapterTitle && !requestedChapterId) {
           chapterPool = bookPool.filter(
             (item) => item.chapterTitle?.trim() === effectiveChapterTitle
           );
@@ -3981,12 +3899,17 @@ export function createVoiceUseCases(
         if (focusCard) {
           loadedKnowledgeMap.set(focusCard.id, focusCard);
         }
-        for (const id of requestedIds) {
+        const requestedSet = new Set(requestedIds.filter(id => !loadedKnowledgeMap.has(id)));
+        const requestedCards = new Map<string, KnowledgeItem>();
+        if (requestedSet.size > 0) {
+          for (const card of restrictToBook ? bookPool : allItems) {
+            if (requestedSet.has(card.id)) requestedCards.set(card.id, card);
+            if (requestedCards.size === requestedSet.size) break;
+          }
+        }
+        for (const id of requestedSet) {
           if (loadedKnowledgeMap.size >= 50) break;
-          if (loadedKnowledgeMap.has(id)) continue;
-          const matched =
-            allItems.find((item) => item.id === id) ??
-            (await deps.repository.knowledgeRepo.getItem(id));
+          const matched = requestedCards.get(id);
           if (matched) loadedKnowledgeMap.set(matched.id, matched);
         }
         for (const card of chapterPool) {
@@ -3996,9 +3919,12 @@ export function createVoiceUseCases(
           }
         }
 
-        const remainingBookCards = bookPool.filter(
-          (card) => !loadedKnowledgeMap.has(card.id)
-        );
+        // 指定章节或已装满时，跳过其余书卡的全文检索和排序。
+        const shouldFillOtherBookCards =
+          !requestedChapterId && !requestedChapterTitle && loadedKnowledgeMap.size < 50;
+        const remainingBookCards = shouldFillOtherBookCards
+          ? bookPool.filter((card) => !loadedKnowledgeMap.has(card.id))
+          : [];
         let rankedRemainingBookCards = remainingBookCards;
         if (remainingBookCards.length > 0 && (focusCard || chapterPool[0])) {
           const anchor = focusCard ?? chapterPool[0]!;
@@ -4033,14 +3959,9 @@ export function createVoiceUseCases(
           });
         }
 
-        // 若未指定具体章节（按整书发起），把按相关度排序的同书卡装入上下文；若指定章节则优先只装本章卡（若还有空余也保留同章完整）
-        const shouldFillOtherBookCards =
-          !requestedChapterId && !requestedChapterTitle;
-        if (shouldFillOtherBookCards) {
-          for (const card of rankedRemainingBookCards) {
-            if (loadedKnowledgeMap.size >= 50) break;
-            loadedKnowledgeMap.set(card.id, card);
-          }
+        for (const card of rankedRemainingBookCards) {
+          if (loadedKnowledgeMap.size >= 50) break;
+          loadedKnowledgeMap.set(card.id, card);
         }
 
         // bookMatchedCards 同样把 focusCard 置顶，确保 openingPrompt 与 systemInstruction 主聚焦正确
@@ -4055,21 +3976,11 @@ export function createVoiceUseCases(
           bookMatchedCards = primaryBookCards;
         }
 
-        const effectiveBookId =
-          requestedBookId ??
-          focusCard?.bookId ??
-          bookMatchedCards[0]?.bookId ??
-          null;
-        const catalogBook =
-          (effectiveBookId ? BUILTIN_BOOK_MAP[effectiveBookId] : undefined) ??
-          (requestedBookTitle
-            ? BUILTIN_BOOKS.find((b) => b.title === requestedBookTitle)
-            : undefined) ??
-          (bookMatchedCards[0]?.bookTitle
-            ? BUILTIN_BOOKS.find(
-                (b) => b.title === bookMatchedCards[0]!.bookTitle
-              )
-            : undefined);
+        const effectiveBookId = effectiveSearchBookId ?? bookOwnerId(bookMatchedCards[0]);
+        const catalogTitle = requestedBookTitle ?? bookMatchedCards[0]?.bookTitle;
+        const catalogBook = effectiveBookId
+          ? BUILTIN_BOOK_MAP[effectiveBookId]
+          : catalogTitle ? BUILTIN_BOOKS.find((b) => b.title === catalogTitle) : undefined;
 
         if (!resolvedBookTitle) {
           resolvedBookTitle =
@@ -4235,13 +4146,62 @@ export function createVoiceUseCases(
       if (deps.requireConnectedAI && !isOnlineTransport) {
         throw new Error('当前未连接语音 AI，请在语音设置中检查连接。');
       }
+      const firstLoadedBookId = bookOwnerId(loadedKnowledge[0]);
+      const resolvedScopedBookId =
+        requestedBookId ||
+        bookOwnerId(focusCard) ||
+        bookOwnerId(bookMatchedCards[0]) ||
+        bookOwnerId(bookPool[0]) ||
+        (firstLoadedBookId && loadedKnowledge.every(card => bookOwnerId(card) === firstLoadedBookId)
+          ? firstLoadedBookId
+          : null);
+      const resolvedScopedChapterId =
+        requestedChapterId || focusCard?.chapterId?.trim() || null;
+      const initialBookScope: VoiceBookScope =
+        input.bookScope === 'section_only'
+          ? 'section_only'
+          : input.bookScope === 'all'
+            ? 'all'
+            : input.bookScope === 'book_only'
+              ? 'book_only'
+              : hasBookContextRequest && resolvedScopedBookId
+                ? 'book_only'
+                : 'all';
+      const initialScopedBookId: string | null =
+        initialBookScope === 'book_only' ||
+        initialBookScope === 'section_only' ||
+        input.bookScope === 'all'
+          ? resolvedScopedBookId
+          : null;
+      const shouldIncludeScopedCardId =
+        initialBookScope === 'section_only' ||
+        input.scopedCardId !== undefined ||
+        Boolean(incomingBoundPassage?.cardId);
+      const initialScopedCardId: string | null =
+        explicitScopedCardId ||
+        incomingBoundPassage?.cardId ||
+        (initialBookScope === 'section_only'
+          ? explicitFocusId || focusCard?.id || null
+          : null);
+
+      const initialScopeState: VoiceSessionBookScopeState = {
+        bookScope: initialBookScope,
+        scopedBookId: initialScopedBookId,
+        scopedChapterId: resolvedScopedChapterId,
+        ...(shouldIncludeScopedCardId
+          ? { scopedCardId: initialScopedCardId }
+          : {}),
+      };
+
       // 在线通道强制过滤 localOnly 卡片，确保混合权限书中私有章节/卡片正文与章名零外发
-      const effectiveLoadedKnowledge = isOnlineTransport
-        ? loadedKnowledge.filter((item) => item.localOnly !== true)
-        : loadedKnowledge;
-      const effectiveBookCards = isOnlineTransport
-        ? bookMatchedCards.filter((item) => item.localOnly !== true)
-        : bookMatchedCards;
+      const selectAllowed = (items: KnowledgeItem[]) => {
+        const scoped = filterKnowledgePoolByScope(items, initialScopeState).items;
+        return isOnlineTransport ? scoped.filter(card => !card.localOnly) : scoped;
+      };
+      const effectiveLoadedKnowledge = selectAllowed(loadedKnowledge);
+      const permittedBookCards = selectAllowed(bookMatchedCards);
+      // 开场和提示最多引用四张。整章的其他卡仍可检索，不必反复读取未使用的正文。
+      const effectiveBookCards = permittedBookCards.slice(0, MAX_CHAPTER_PROMPT_CARDS);
       const effectiveFocusCard =
         focusCard && (!isOnlineTransport || focusCard.localOnly !== true)
           ? focusCard
@@ -4263,7 +4223,7 @@ export function createVoiceUseCases(
               .map((c) => c.chapterTitle!.trim())
           );
           const publicChapterTitleSet = new Set(
-            effectiveBookCards
+            permittedBookCards
               .filter((c) => c.chapterTitle?.trim())
               .map((c) => c.chapterTitle!.trim())
           );
@@ -4313,47 +4273,6 @@ export function createVoiceUseCases(
         (!isOnlineTransport || incomingBoundPassage.localOnly !== true)
           ? incomingBoundPassage
           : null;
-
-      const resolvedScopedBookId =
-        requestedBookId ||
-        focusCard?.bookId?.trim() ||
-        bookMatchedCards[0]?.bookId?.trim() ||
-        bookPool[0]?.bookId?.trim() ||
-        (loadedKnowledge.length > 0 &&
-        loadedKnowledge[0]?.bookId?.trim() &&
-        loadedKnowledge.every(
-          (card) => card.bookId?.trim() === loadedKnowledge[0]!.bookId?.trim()
-        )
-          ? loadedKnowledge[0]!.bookId!.trim()
-          : null);
-      const resolvedScopedChapterId =
-        requestedChapterId || focusCard?.chapterId?.trim() || null;
-      const initialBookScope: VoiceBookScope =
-        input.bookScope === 'section_only'
-          ? 'section_only'
-          : input.bookScope === 'all'
-            ? 'all'
-            : input.bookScope === 'book_only'
-              ? 'book_only'
-              : hasBookContextRequest && resolvedScopedBookId
-                ? 'book_only'
-                : 'all';
-      const initialScopedBookId: string | null =
-        initialBookScope === 'book_only' ||
-        initialBookScope === 'section_only' ||
-        input.bookScope === 'all'
-          ? resolvedScopedBookId
-          : null;
-      const shouldIncludeScopedCardId =
-        initialBookScope === 'section_only' ||
-        input.scopedCardId !== undefined ||
-        Boolean(incomingBoundPassage?.cardId);
-      const initialScopedCardId: string | null =
-        explicitScopedCardId ||
-        incomingBoundPassage?.cardId ||
-        (initialBookScope === 'section_only'
-          ? explicitFocusId || focusCard?.id || null
-          : null);
 
       const openingPrompt =
         (hasBookContextRequest && safeBookTitle) ||
@@ -4423,15 +4342,6 @@ export function createVoiceUseCases(
         }
       );
       const tools = getVoiceToolDeclarations();
-
-      const initialScopeState: VoiceSessionBookScopeState = {
-        bookScope: initialBookScope,
-        scopedBookId: initialScopedBookId,
-        scopedChapterId: resolvedScopedChapterId,
-        ...(shouldIncludeScopedCardId
-          ? { scopedCardId: initialScopedCardId }
-          : {}),
-      };
 
       // 预备本地设备语音提供器的初始知识库快照（建连前会按 sessionId 绑定动态范围加载闭包，严格遵循 Fail-Closed）
       let initialDeviceSpeechKnowledgeBase: KnowledgeItem[] | null = null;
@@ -5118,7 +5028,7 @@ export function createVoiceUseCases(
       );
 
       // 同步更新该会话的书籍检索范围：切到另一本书时更新 scopedBookId；切到无书卡片则解除 book_only / section_only
-      const nextBookId = item.bookId?.trim() || null;
+      const nextBookId = bookOwnerId(item);
       const nextChapterId = item.chapterId?.trim() || null;
       const prevBookScope = activeSessionBookScopes.get(cleanSessionId);
       const nextSwitchedScope: VoiceSessionBookScopeState = nextBookId
@@ -5453,129 +5363,15 @@ export function createVoiceUseCases(
         enableLiveCoachingTips: nextEnableLiveCoachingTips,
       });
 
-      const isOnlineTransport = existingSession.transport !== 'device_speech';
-      const allowUserNote = voicePrefs.allowUserNoteInVoiceTools === true;
-      const loadedItems: KnowledgeItem[] = [];
-      for (const id of existingSession.loadedKnowledgeIds) {
-        const item = await deps.repository.knowledgeRepo.getItem(id);
-        if (item) loadedItems.push(item);
-      }
-      const effectiveLoadedKnowledge = isOnlineTransport
-        ? loadedItems.filter((item) => item.localOnly !== true)
-        : loadedItems;
-
-      const instructionKnowledge = prepareLoadedKnowledgeForInstruction(
-        effectiveLoadedKnowledge,
-        isOnlineTransport,
-        allowUserNote
-      );
-
-      // 完整复用会话启动上下文（角色、情景设定、书籍/章节范围、绑定选段、书名/章名），切换「边聊边指正」或主题时绝不丢失！
-      const preservedCtx =
-        activeSessionContexts.get(cleanSessionId) ??
-        sessionReviewContexts.get(cleanSessionId) ??
-        null;
-      const currentScope =
-        activeSessionBookScopes.get(cleanSessionId) ??
-        sessionReviewBookScopes.get(cleanSessionId) ??
-        null;
-      const preservedBookScope: VoiceBookScope =
-        currentScope?.bookScope ?? preservedCtx?.bookScope ?? 'all';
-      const preservedScopedCardId =
-        currentScope?.scopedCardId ?? preservedCtx?.scopedCardId ?? null;
-      const rawPreservedPassage =
-        sessionBoundPassages.get(cleanSessionId) ??
-        preservedCtx?.boundPassage ??
-        null;
-      const safePreservedPassage =
-        rawPreservedPassage &&
-        (!isOnlineTransport || rawPreservedPassage.localOnly !== true)
-          ? rawPreservedPassage
-          : null;
-      const preservedBookTitle =
-        preservedCtx?.bookTitle?.trim() ||
-        safePreservedPassage?.bookTitle?.trim() ||
-        effectiveLoadedKnowledge[0]?.bookTitle?.trim() ||
-        undefined;
-      const preservedChapterTitle =
-        preservedCtx?.chapterTitle?.trim() ||
-        safePreservedPassage?.chapterTitle?.trim() ||
-        effectiveLoadedKnowledge[0]?.chapterTitle?.trim() ||
-        undefined;
-      const preservedPracticeScenario =
-        preservedCtx?.practiceScenario?.trim() || undefined;
-      const preservedScenarioRole =
-        preservedCtx?.scenarioRole?.trim() || undefined;
-      const preservedScenarioPrompt =
-        preservedCtx?.scenarioPrompt?.trim() || undefined;
-
-      let instructionChapterCards: KnowledgeItem[] | undefined;
-      if (preservedCtx && preservedCtx.chapterCardIds.length > 0) {
-        const chapterItems: KnowledgeItem[] = [];
-        for (const cid of preservedCtx.chapterCardIds) {
-          const card = await deps.repository.knowledgeRepo.getItem(cid);
-          if (card && (!isOnlineTransport || card.localOnly !== true)) {
-            chapterItems.push(card);
-          }
-        }
-        if (chapterItems.length > 0) {
-          instructionChapterCards = prepareLoadedKnowledgeForInstruction(
-            chapterItems,
-            isOnlineTransport,
-            allowUserNote
-          );
-        }
-      }
-
-      let settingsBookOutline = '';
-      const settingsScopedBookId =
-        activeSessionBookScopes.get(cleanSessionId)?.scopedBookId?.trim() || null;
-      if (preservedBookScope === 'book_only' && settingsScopedBookId) {
-        const allCardsForOutline = await deps.repository.knowledgeRepo.listItems();
-        const sameBookCards = allCardsForOutline.filter(
-          (c) =>
-            c.bookId?.trim() === settingsScopedBookId ||
-            c.sourceGroupId?.trim() === settingsScopedBookId
-        );
-        settingsBookOutline = buildPermittedBookOutline(
-          sameBookCards,
-          isOnlineTransport
-        );
-      }
-
-      const newInstruction = buildVoiceSystemInstruction(
-        existingSession.voiceMode,
-        instructionKnowledge,
-        allowUserNote,
-        {
-          transport: existingSession.transport,
-          topicId: nextTopicId,
-          enableLiveCoachingTips: nextEnableLiveCoachingTips,
-          bookScope: preservedBookScope,
-          ...(settingsBookOutline ? { bookOutline: settingsBookOutline } : {}),
-          ...(preservedScopedCardId
-            ? { scopedCardId: preservedScopedCardId }
-            : {}),
-          ...(preservedBookTitle ? { bookTitle: preservedBookTitle } : {}),
-          ...(preservedChapterTitle
-            ? { chapterTitle: preservedChapterTitle }
-            : {}),
-          ...(preservedPracticeScenario
-            ? { practiceScenario: preservedPracticeScenario }
-            : {}),
-          ...(instructionChapterCards
-            ? { chapterCards: instructionChapterCards }
-            : {}),
-          ...(safePreservedPassage
-            ? { boundPassage: safePreservedPassage }
-            : {}),
-          ...(preservedScenarioRole
-            ? { scenarioRole: preservedScenarioRole }
-            : {}),
-          ...(preservedScenarioPrompt
-            ? { scenarioPrompt: preservedScenarioPrompt }
-            : {}),
-        }
+      const {
+        instruction: newInstruction, currentScope, safePreservedPassage, preservedBookTitle,
+        preservedChapterTitle, preservedPracticeScenario, preservedScenarioRole, preservedScenarioPrompt,
+      } = await rebuildInstruction(
+        cleanSessionId,
+        existingSession,
+        existingSession.transport,
+        voicePrefs.allowUserNoteInVoiceTools === true,
+        { topicId: nextTopicId, enableLiveCoachingTips: nextEnableLiveCoachingTips }
       );
 
       const activeProvider = activeProviders.get(cleanSessionId);

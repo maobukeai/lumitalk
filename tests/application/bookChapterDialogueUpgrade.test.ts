@@ -12,6 +12,9 @@ import {
   MAX_DOC_QUIZ_INSTRUCTION_LENGTH,
 } from '../../src/domain/voiceSessionEngine';
 import type { KnowledgeItem } from '../../src/domain/types';
+import { buildKnowledgeCardPromptContext, generateReadingRecall, parseDynamicQuizId, searchKnowledge } from '../../src/domain/knowledgeEngine';
+import { extractRelevantRawExcerptWithLocation, sanitizeKnowledgeItemForExternal } from '../../src/application/voiceUseCases';
+import { onlineReference } from '../../src/application/textReference';
 import { LocalOfflineCoach } from '../../src/infrastructure/ai/offlineCoach';
 import type { LLMProvider } from '../../src/ports/coach';
 import { LocalBookSourceStore } from '../../src/infrastructure/bookSource';
@@ -56,6 +59,46 @@ function createCard(overrides: Partial<KnowledgeItem>): KnowledgeItem {
     ...overrides,
   };
 }
+
+describe('练习、检索与预览使用同一份可读原文', () => {
+  const body = '天亮前，远处传来汽笛声，渔船驶入海湾。';
+  const comic = '  <!--LUMITALK_COMIC_V1-->\n{"pages":[{"url":"https://assets.invalid/markerxyz.png"}]}';
+  const serialized = body + '\n\n---\n本次已抓取前 12 章（全书共 56 章），继续阅读 https://example.invalid/markerxyz';
+  it.each([['漫画', comic, ''], ['连载章节', serialized, body]])('%s的原始数据保留在本地，图片清单和下载提示不参与查询', (_, rawSourceText, expected) => {
+    const card = createCard({ rawSourceText, localOnly: false, userNote: '仅供自己参考' });
+    expect(searchKnowledge([card], 'markerxyz')).toHaveLength(0);
+    expect(extractRelevantRawExcerptWithLocation(rawSourceText, '海湾').rawExcerpt).toBe(expected);
+    const external = sanitizeKnowledgeItemForExternal(card, { allowUserNote: false, isOnline: true });
+    expect(external?.rawSourceText).toBe(expected);
+    expect(external?.userNote).toBe('');
+    const prompt = buildKnowledgeCardPromptContext(card);
+    const instruction = buildVoiceSystemInstruction('doc_quiz', [card], false, { transport: 'gemini_live' });
+    const reference = onlineReference(card);
+    if (!expected) {
+      expect(instruction).toContain('未提供画面');
+      expect(instruction).not.toContain('默认机制');
+      expect(reference.summary).toContain('未提供画面');
+    }
+    for (const value of [prompt, instruction, reference]) {
+      expect(JSON.stringify(value)).not.toMatch(/markerxyz|LUMITALK_COMIC|本次已抓取前/);
+      expect(JSON.stringify(value)).not.toContain('仅供自己参考');
+      if (expected) expect(JSON.stringify(value)).toContain(expected);
+    }
+    expect(card.rawSourceText).toBe(rawSourceText);
+    expect(sanitizeKnowledgeItemForExternal({ ...card, localOnly: true }, { allowUserNote: false, isOnline: true })).toBeNull();
+  });
+
+  it('漫画四种角度均为开放问题，题号也不能触发选择题评分', () => {
+    const card = createCard({ rawSourceText: comic, chapterTitle: '灯塔', localOnly: true });
+    for (const mode of ['explain', 'rewrite', 'scenario', 'discriminate'] as const) {
+      const question = generateReadingRecall(card, 0, mode);
+      expect(question).toMatchObject({ type: 'open', scenario: '灯塔', localOnlyBlockedOnline: true });
+      expect(question.mode).not.toBe('discriminate');
+      expect(parseDynamicQuizId(question.id)?.mode).toBe(question.mode);
+      expect(JSON.stringify(question)).not.toMatch(/markerxyz|LUMITALK_COMIC/);
+    }
+  });
+});
 
 interface EnvOptions {
   llmGenerateStructured?: LLMProvider['generateStructured'];
@@ -212,6 +255,7 @@ describe('v5.10 书/章权限、全书目录提纲与按章 AI 场景升级', ()
       createCard({
         id: 'book-b-ch1',
         bookId: 'book-b',
+        sourceGroupId: 'book-a',
         bookTitle: '另一本隐私书',
         chapterId: 'book-b::ch1',
         chapterTitle: '第一章 · 隐私笔记',
@@ -370,6 +414,112 @@ describe('v5.10 书/章权限、全书目录提纲与按章 AI 场景升级', ()
     expect(Object.keys(useAppStore.getState().chapterScenariosCache)).toHaveLength(0);
   });
 
+  it('指定长书末章时只装入该章内容，保留聚焦节的顺序', async () => {
+    const env = await setupEnv();
+    await env.runtime.initialize();
+    const size = process.env.QY_LIBRARY_BENCH ? 10000 : 120;
+    const cards = Array.from({ length: size }, (_, index) => {
+      const chapter = Math.floor(index / 4) + 1;
+      return createCard({
+        id: 'c-' + index,
+        bookId: 'test-long',
+        bookTitle: '练习集',
+        title: '和同事沟通的场景 ' + index,
+        chapterId: 'ch-' + chapter,
+        chapterIndex: chapter,
+        chapterTitle: '第' + chapter + '章 表达',
+        sectionIndex: index % 4 + 1,
+        rawSourceText: '先听取对方意见，充分表达各自的需求，再达成共识。'.repeat(15),
+        localOnly: true,
+      });
+    });
+    vi.spyOn(env.repository.knowledgeRepo, 'listItems').mockResolvedValue(cards);
+    const timings: number[] = [];
+    for (let i = 0; i < (process.env.QY_LIBRARY_BENCH ? 7 : 1); i++) {
+      const before = performance.now();
+      const started = await env.runtime.services.voice.startVoiceCoachSession({
+        voiceMode: 'doc_quiz',
+        loadedKnowledgeIds: [cards[size - 1]!.id],
+        bookScope: 'book_only',
+        bookId: 'test-long',
+        chapterId: 'ch-' + size / 4,
+        transport: 'device_speech',
+        callbacks: {
+          onAudioOut: () => undefined,
+          onTranscript: () => undefined,
+          onError: () => undefined,
+        },
+      });
+      timings.push(Math.round((performance.now() - before) * 100) / 100);
+      expect(started.session.loadedKnowledgeIds).toEqual([
+        cards[size - 1]!.id, ...cards.slice(-4, -1).map(c => c.id),
+      ]);
+    }
+    if (process.env.QY_LIBRARY_BENCH) console.log(JSON.stringify({ size, timings }));
+  });
+
+  it('从跨书收窄到本书并调整提示时，不再把旧范围的卡片放回指令', async () => {
+    const env = await setupEnv();
+    await env.runtime.initialize();
+    const { voice } = env.runtime.services;
+    await env.repository.knowledgeRepo.upsertItems([
+      createCard({ id: 'ctx-a', bookId: 'ctx-1', bookTitle: '练习', title: '保留材料', localOnly: true }),
+      createCard({ id: 'ctx-b', bookId: 'ctx-2', bookTitle: '练习', title: '其他版本材料', localOnly: true }),
+    ]);
+    const started = await voice.startVoiceCoachSession({
+      voiceMode: 'doc_quiz',
+      loadedKnowledgeIds: ['ctx-b', 'ctx-a'],
+      bookId: 'ctx-1',
+      bookScope: 'all',
+      transport: 'device_speech',
+      callbacks: { onAudioOut: () => undefined, onTranscript: () => undefined, onError: () => undefined },
+    });
+    expect(started.systemInstruction).toContain('其他版本材料');
+    const sessionId = started.session.id;
+    const getItem = vi.spyOn(env.repository.knowledgeRepo, 'getItem');
+    const listItems = vi.spyOn(env.repository.knowledgeRepo, 'listItems');
+    await voice.updateSessionBookScope(sessionId, { bookScope: 'book_only', scopedBookId: 'ctx-1' });
+    expect(voice.getActiveSystemInstruction(sessionId)).toContain('保留材料');
+    expect(voice.getActiveSystemInstruction(sessionId)).not.toContain('其他版本材料');
+    await voice.updateVoiceSessionSettings(sessionId, { enableLiveCoachingTips: false });
+    expect(voice.getActiveSystemInstruction(sessionId)).not.toContain('其他版本材料');
+    expect(listItems).toHaveBeenCalledTimes(2);
+    expect(getItem).not.toHaveBeenCalled();
+  });
+
+  it('同源书籍和重复章节号不会扩大生成场景、精炼的选区', async () => {
+    const env = await setupEnv({ withOnlineEndpoint: true });
+    await env.runtime.initialize();
+    const common = {
+      bookTitle: '夜晚',
+      chapterTitle: '月光',
+      chapterId: 'same',
+      sourceGroupId: 'moons',
+      rawSourceText: '仰望夜空，观察月亮在不同日期的光亮和轮廓，记下自己的发现。',
+    };
+    await env.repository.knowledgeRepo.upsertItems([
+      createCard({ ...common, id: 'moon-a', bookId: 'moons', localOnly: true }),
+      createCard({ ...common, id: 'moon-old', localOnly: true }),
+      createCard({ ...common, id: 'moon-b', bookId: 'other', localOnly: false }),
+    ]);
+    const { knowledge } = env.runtime.services;
+    const scope = { bookId: 'moons', chapterId: 'same' };
+    for (const input of [
+      scope,
+      { bookId: '', chapterId: 'same', cardId: 'moon-a' },
+      { bookId: 'moons', chapterId: 'missing', cardId: 'moon-b' },
+    ]) {
+      const result = await knowledge.generateChapterScenarios(input);
+      expect(result.usedOnlineModel).toBe(false);
+      expect(env.generateStructuredMock).not.toHaveBeenCalled();
+    }
+    const distilled = await knowledge.distillSingleChapter(scope);
+    expect(distilled.fallbackReason).toContain('仅本机');
+    expect(env.generateStructuredMock).not.toHaveBeenCalled();
+    const unlocked = await knowledge.setBookLocalOnly('moons', false);
+    expect(unlocked.updatedIds.sort()).toEqual(['moon-a', 'moon-old']);
+  });
+
   it('4. 仅本书（book_only）解锁整本书后，开聊系统指令含全书目录且可跨章检索本书其他章节（不串到 B 书）', async () => {
     const env = await setupEnv();
     await env.runtime.initialize();
@@ -387,7 +537,7 @@ describe('v5.10 书/章权限、全书目录提纲与按章 AI 场景升级', ()
       }),
       createCard({
         id: 'think-2',
-        bookId: 'book-think',
+        sourceGroupId: 'book-think',
         bookTitle: '思考，快与慢',
         chapterId: 'think-ch-2',
         chapterTitle: '第二章 · 峰终定律记忆',
@@ -399,8 +549,9 @@ describe('v5.10 书/章权限、全书目录提纲与按章 AI 场景升级', ()
       createCard({
         id: 'other-1',
         bookId: 'book-other',
-        bookTitle: '无关书籍',
-        chapterId: 'other-ch-1',
+        sourceGroupId: 'book-think',
+        bookTitle: '思考，快与慢',
+        chapterId: 'think-ch-1',
         chapterTitle: '第一章 · 峰终定律伪干扰',
         chapterIndex: 1,
         sectionIndex: 1,
@@ -413,7 +564,7 @@ describe('v5.10 书/章权限、全书目录提纲与按章 AI 场景升级', ()
 
     const started = await env.runtime.services.voice.startVoiceCoachSession({
       voiceMode: 'doc_quiz',
-      loadedKnowledgeIds: ['think-1'],
+      loadedKnowledgeIds: ['think-1', 'other-1'],
       bookScope: 'book_only',
       bookId: 'book-think',
       bookTitle: '思考，快与慢',
@@ -428,6 +579,8 @@ describe('v5.10 书/章权限、全书目录提纲与按章 AI 场景升级', ()
     });
 
     expect(started.systemInstruction).toContain('第二章 · 峰终定律记忆');
+    expect(started.systemInstruction).not.toContain('伪干扰');
+    expect(started.session.loadedKnowledgeIds).toEqual(['think-1']);
 
     const toolRes = await env.runtime.services.voice.handleVoiceToolCall(
       {
@@ -444,6 +597,45 @@ describe('v5.10 书/章权限、全书目录提纲与按章 AI 场景升级', ()
     expect(toolRes.ok).toBe(true);
     expect(toolRes.citedKnowledgeIds).toContain('think-2');
     expect(toolRes.citedKnowledgeIds).not.toContain('other-1');
+
+    const section = await env.runtime.services.voice.handleVoiceToolCall(
+      {
+        id: 'tc-section-only-same-ch',
+        name: 'search_knowledge_base',
+        args: { query: '峰终定律', limit: 5 },
+      },
+      {
+        sessionId: started.session.id,
+        bookScope: 'section_only',
+        scopedBookId: 'book-think',
+        scopedChapterId: 'think-ch-1',
+        scopedCardId: null,
+      }
+    );
+    expect(section.citedKnowledgeIds).not.toContain('other-1');
+    expect(section.citedKnowledgeIds).not.toContain('think-2');
+
+    await env.repository.knowledgeRepo.upsertItems([
+      createCard({
+        id: 'think-1b',
+        title: '同章其他节',
+        bookId: 'book-think',
+        chapterId: 'think-ch-1',
+        sectionIndex: 2,
+      }),
+    ]);
+    const narrow = await env.runtime.services.voice.startVoiceCoachSession({
+      voiceMode: 'doc_quiz',
+      loadedKnowledgeIds: ['think-1', 'think-1b', 'other-1'],
+      bookScope: 'section_only',
+      bookId: 'book-think',
+      chapterId: 'think-ch-1',
+      scopedCardId: 'think-1',
+      transport: 'device_speech',
+      callbacks: { onAudioOut: () => undefined, onTranscript: () => undefined, onError: () => undefined },
+    });
+    expect(narrow.session.loadedKnowledgeIds).toEqual(['think-1']);
+    expect(narrow.systemInstruction).not.toContain('同章其他节');
   });
 
   it('5. 容错解析（LLM 漏写 sampleExpression 或 tag 超长仍成功）且冷启动 bootstrap 优先恢复缓存的本章 AI 场景', async () => {

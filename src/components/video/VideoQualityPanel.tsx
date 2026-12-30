@@ -87,8 +87,9 @@ export function VideoQualityPanel({ controls, preference, onSelect, dark = true,
         <View style={[styles.enhance, { borderTopColor: border }]}>
           <View style={styles.flex}>
             <Text style={[styles.title, { color: ink }]}>清晰增强</Text>
-            <Text style={[styles.note, { color: muted }]}>{enhanced && controls?.enhancementStatus ||
-              '停稳后增强细节，卡顿时自动暂停'}</Text>
+            <Text style={[styles.note, { color: muted }]}>{enhanced
+              ? controls?.enhancementStatus || '播放稳定后按需增强'
+              : '已关闭 · 使用原画'}</Text>
           </View>
           <SwitchControl accessibilityLabel="清晰增强" testID="video-quality-enhance" value={enhanced}
             trackColor={{ true: '#1FB97D' }} onValueChange={setEnhanced} />

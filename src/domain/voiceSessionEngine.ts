@@ -11,6 +11,8 @@ import {
 } from './growthEngine';
 import { readingInstruction } from '../content/spokenExercises';
 import { sanitizeTextForExternal } from './knowledgeEngine';
+import { shelfGroupId } from './libraryEngine';
+import { COMIC_DISCUSSION_GUIDE, isComicManifestText, readingPracticeText } from './readingText';
 import { RoleplayReviewSchema } from './schemas';
 import { openAIRealtimeEndpointIssue } from './serviceAddress';
 import {
@@ -45,10 +47,45 @@ import {
 // ---------------------------------------------------------------------------
 
 export const MAX_DOC_QUIZ_INSTRUCTION_LENGTH = 1500;
+export const MAX_CHAPTER_PROMPT_CARDS = 4;
 export const MAX_BOUND_PASSAGE_INJECTION_LENGTH = 1200;
 const MAX_COACHING_TIP_LENGTH = 400;
 
 export type VoiceBookScope = 'section_only' | 'book_only' | 'all';
+
+export interface VoiceBookSelection {
+  bookScope: VoiceBookScope;
+  scopedBookId?: string | null;
+  scopedChapterId?: string | null;
+  scopedCardId?: string | null;
+}
+
+/** 设备回答、逐轮引用和语音工具共用同一选区。章节号可能在不同书中重复。 */
+export function filterKnowledgePoolByScope(
+  pool: readonly KnowledgeItem[],
+  scope: VoiceBookSelection | null
+): { missingTarget: boolean; items: KnowledgeItem[] } {
+  if (!scope || scope.bookScope === 'all') return { missingTarget: false, items: [...pool] };
+  const bookId = scope.scopedBookId?.trim();
+  const chapterId = scope.scopedChapterId?.trim();
+  const cardId = scope.scopedCardId?.trim();
+  if (scope.bookScope === 'book_only') {
+    if (!bookId) return { missingTarget: true, items: [] };
+    return { missingTarget: false, items: pool.filter(card => shelfGroupId(card) === bookId) };
+  }
+  if (!cardId && !chapterId) return { missingTarget: true, items: [] };
+  const items = pool.filter(card =>
+    (!bookId || shelfGroupId(card) === bookId) &&
+    (cardId ? card.id === cardId : card.chapterId?.trim() === chapterId)
+  );
+  if (!bookId && !cardId && items.length > 1) {
+    const owner = shelfGroupId(items[0]!);
+    if (items.some(card => shelfGroupId(card) !== owner)) {
+      return { missingTarget: true, items: [] };
+    }
+  }
+  return { missingTarget: false, items };
+}
 
 export interface BoundPracticePassage {
   passage: string;
@@ -891,7 +928,7 @@ export function buildVoiceSystemInstruction(
     : `书目陪练闭环：结合《${cleanBookTitle || '当前书目'}》${cleanChapterTitle ? `· ${cleanChapterTitle}` : ''}的原理与案例点评易引发防御之处，给出一句更自然示范并附带「📖 关联知识：《${cleanBookTitle || '当前书目'}》${cleanChapterTitle ? `· ${cleanChapterTitle}` : ''} · 知识点」，随后邀请「🎙️ 现在换你用自己的方式再说一次」。`;
 
   const chapterCardHighlights = safeChapterCards
-    .slice(0, 4)
+    .slice(0, MAX_CHAPTER_PROMPT_CARDS)
     .map((card, idx) => {
       const parts = [
         `${idx + 1}. ${truncateToMax(cleanText(card.title), 40)}（口诀：${truncateToMax(cleanText(card.mantra), 50)}）`,
@@ -1002,7 +1039,8 @@ export function buildVoiceSystemInstruction(
     const quizRulesWithPriority = priorityText
       ? `${baseQuizRules}\n${priorityText}`
       : baseQuizRules;
-    if (isOnline && doc.source === 'user' && doc.rawSourceText?.trim()) {
+    const body = isOnline ? readingPracticeText(doc.rawSourceText) : '';
+    if (doc.source === 'user' && body) {
       // A locally split book can contain placeholder teaching fields. Send the
       // permitted excerpt instead, and never pass those placeholders as evidence.
       const sourceHead = [
@@ -1043,26 +1081,23 @@ export function buildVoiceSystemInstruction(
       }
       const budget = Math.max(80, MAX_DOC_QUIZ_INSTRUCTION_LENGTH - prefix.length);
       return truncateToMax(
-        prefix + truncateToMax(cleanText(doc.rawSourceText), budget),
+        prefix + truncateToMax(cleanText(body), budget),
         MAX_DOC_QUIZ_INSTRUCTION_LENGTH
       );
     }
 
+    const comic = isComicManifestText(doc.rawSourceText);
     const headerPart = [
       quizRulesWithPriority,
       docMetaLine,
       ...(docBookHint ? [docBookHint] : []),
-      summaryLine,
-      mantraLine,
-      pitfallLine,
-      exampleLine,
+      ...(comic ? [COMIC_DISCUSSION_GUIDE] : [summaryLine, mantraLine, pitfallLine, exampleLine]),
     ].join('\n');
 
     // 隐私硬门禁：仅当 allowUserNote === true 时才可拼接个人批注，在线通道同样执行 PII 脱敏
     const userNoteClean = includeUserNote ? cleanText(doc.userNote) : '';
-    const coreClean = cleanText(
-      isOnline && doc.rawSourceText?.trim() && !hasBoundPassage
-        ? doc.rawSourceText : doc.coreMechanism
+    const coreClean = comic ? '先请读者描述一个画面，再用自己的话复述。' : cleanText(
+      body && !hasBoundPassage ? body : doc.coreMechanism
     );
     const lifeCaseClean = !scenarioContextBlock && doc.lifeCase?.trim() ? cleanText(doc.lifeCase) : '';
 

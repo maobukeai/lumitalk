@@ -3,6 +3,7 @@ import {
   buildHlsTuningConfig,
   buildNativeBufferOptions,
   buildNativeSeekTolerance,
+  computeHlsNetworkRecoveryDelayMs,
   computeLongPressBoostRate,
   computeScrubSecondsFromDelta,
   computeVideoSuggestionLayout,
@@ -11,9 +12,11 @@ import {
   isEncryptedHlsFragmentContext,
   isEncryptedHlsLevelDetails,
   LONG_PRESS_BOOST_DELAY_MS,
+  MAX_HLS_MANIFEST_RECOVERIES,
   MAX_HLS_MEDIA_RECOVERIES,
   MAX_HLS_NETWORK_RECOVERIES,
   NEXT_EPISODE_PREFETCH_RATIO,
+  planHlsNetworkRecovery,
   resolveOverlaySafeInsets,
   resolveRotatedCanvasDimensions,
   resolveVideoLayoutMode,
@@ -499,5 +502,111 @@ describe('videoPlaybackTuning', () => {
       {},
     );
     expect(seenHighWaterMarks).toEqual([131072, Infinity]);
+  });
+
+  it('configures modern hls.js LoadPolicy with generous VOD fragment total transfer budget', () => {
+    const vod = buildHlsTuningConfig(false);
+    expect(vod.fragLoadPolicy?.default.maxTimeToFirstByteMs).toBeGreaterThanOrEqual(12_000);
+    expect(vod.fragLoadPolicy?.default.maxLoadTimeMs).toBeGreaterThanOrEqual(45_000);
+    expect(vod.fragLoadPolicy?.default.timeoutRetry?.retryDelayMs).toBeGreaterThan(0);
+    expect(vod.manifestLoadPolicy?.default.maxLoadTimeMs).toBeGreaterThanOrEqual(20_000);
+    expect(vod.playlistLoadPolicy?.default.maxLoadTimeMs).toBeGreaterThanOrEqual(20_000);
+
+    const live = buildHlsTuningConfig(true);
+    expect(live.fragLoadPolicy?.default.maxLoadTimeMs).toBeLessThan(
+      vod.fragLoadPolicy!.default.maxLoadTimeMs,
+    );
+  });
+
+  it('plans progressive backoff, manifest retry, route fallback, and 1 silent rebuild before failing', () => {
+    const base = {
+      supportsNativeHls: false,
+      canProxy: true,
+      useProxy: false,
+      firstFrameSeen: true,
+      hasLevels: true,
+      slowSwitchFromDirect: false,
+      networkRecoveries: 0,
+      manifestRecoveries: 0,
+      hasTriedProxyFallback: false,
+      hasTriedDirectFallback: false,
+      hasAutoRebuilt: false,
+    };
+
+    // 1. Direct CORS/0/403 switches immediately to local proxy
+    expect(planHlsNetworkRecovery({ ...base, httpStatus: 0 })).toEqual({
+      kind: 'switch_to_proxy',
+      rememberHost: true,
+    });
+    expect(planHlsNetworkRecovery({ ...base, httpStatus: 403 })).toEqual({
+      kind: 'switch_to_proxy',
+      rememberHost: true,
+    });
+
+    // 2. Mid-playback 5xx/timeout/429 uses progressive backoff retries when levels exist
+    expect(planHlsNetworkRecovery({ ...base, httpStatus: 502, networkRecoveries: 0 })).toEqual({
+      kind: 'retry_load',
+      delayMs: computeHlsNetworkRecoveryDelayMs(0),
+      reloadManifest: false,
+    });
+    expect(planHlsNetworkRecovery({ ...base, httpStatus: 429, networkRecoveries: 1 })).toEqual({
+      kind: 'retry_load',
+      delayMs: computeHlsNetworkRecoveryDelayMs(1),
+      reloadManifest: false,
+    });
+
+    // 3. Initial manifest hiccup (hasLevels=false) gets manifest reload retries instead of failing immediately
+    expect(
+      planHlsNetworkRecovery({ ...base, useProxy: true, hasLevels: false, httpStatus: 504, manifestRecoveries: 0 }),
+    ).toEqual({
+      kind: 'retry_load',
+      delayMs: computeHlsNetworkRecoveryDelayMs(0),
+      reloadManifest: true,
+    });
+
+    // 4. Exhausted proxy retries auto-fallback to direct before surfacing error
+    expect(
+      planHlsNetworkRecovery({
+        ...base,
+        useProxy: true,
+        httpStatus: 502,
+        networkRecoveries: MAX_HLS_NETWORK_RECOVERIES,
+        manifestRecoveries: MAX_HLS_MANIFEST_RECOVERIES,
+      }),
+    ).toEqual({
+      kind: 'switch_to_direct',
+      forgetHost: true,
+    });
+
+    // 5. After both routes tried, performs one silent rebuild before failing
+    expect(
+      planHlsNetworkRecovery({
+        ...base,
+        httpStatus: 502,
+        networkRecoveries: MAX_HLS_NETWORK_RECOVERIES,
+        hasTriedProxyFallback: true,
+        hasTriedDirectFallback: true,
+        hasAutoRebuilt: false,
+      }),
+    ).toEqual({
+      kind: 'silent_rebuild',
+      delayMs: 900,
+    });
+
+    // 6. Only fails after every self-healing step is exhausted
+    expect(
+      planHlsNetworkRecovery({
+        ...base,
+        httpStatus: 502,
+        networkRecoveries: MAX_HLS_NETWORK_RECOVERIES,
+        hasTriedProxyFallback: true,
+        hasTriedDirectFallback: true,
+        hasAutoRebuilt: true,
+      }),
+    ).toEqual({
+      kind: 'fail',
+      message: '视频流加载失败，可能存在网络波动或跨域限制。',
+      forgetProxyHost: false,
+    });
   });
 });

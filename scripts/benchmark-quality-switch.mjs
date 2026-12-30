@@ -2,6 +2,7 @@
  * 用全新 Chrome 上下文、合成 HLS 和应用的真实书城入口验证画质菜单。
  * node scripts/benchmark-quality-switch.mjs dist [all|video-desktop|video-phone|video-landscape|drama-phone|drama-small|drama-desktop]
  * 可追加 --screenshots <目录> 保存截图，--sample-seconds 3 对低清档的原画、细节增强和动漫超分分别采样。
+ * --recovery 在桌面低清档注入模拟掉帧和回调中断，检查正片与增强恢复。
  * 依赖本机 Chrome、带 libx264 的 FFmpeg 和 playwright-core（可设 NODE_PATH）。
  * 仅验证客户端链路。短样片与模拟视口不能代表手机硬件、实际网络或长时间发热表现。
  */
@@ -16,7 +17,8 @@ import { parseArgs } from 'node:util';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { screenshots: { type: 'string' }, 'sample-seconds': { type: 'string', default: '0' } },
+  options: { screenshots: { type: 'string' }, 'sample-seconds': { type: 'string', default: '0' },
+    recovery: { type: 'boolean' } },
 });
 const root = resolve(positionals[0] ?? 'dist');
 const selected = positionals[1] ?? 'all';
@@ -69,7 +71,7 @@ async function fixtures(browser, channel) {
       writeFileSync(join(scratch, id + '.png'), Buffer.from(image, 'base64'));
       execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', [
         '-y', '-v', 'error', '-loop', '1', '-framerate', '24', '-i', id + '.png',
-        '-t', String(32 + 3 * sampleSeconds), '-an', '-c:v', 'libx264', '-threads', '1',
+        '-t', String(32 + 3 * sampleSeconds + (values.recovery ? 45 : 0)), '-an', '-c:v', 'libx264', '-threads', '1',
         '-preset', 'veryfast', '-crf', '18', '-profile:v', 'main', '-level:v', '3.1',
         '-pix_fmt', 'yuv420p', '-g', '24', '-sc_threshold', '0',
         '-f', 'hls', '-hls_time', '1', '-hls_playlist_type', 'vod', id + '.m3u8',
@@ -151,6 +153,56 @@ async function sample(page, mode) {
   return { mode, ...result };
 }
 
+// The player gets a synthetic counter increment, but playback, frame delivery
+// and pause events still come from a real video in the production bundle.
+async function checkRecovery(page) {
+  return page.evaluate(async () => {
+    const video = document.querySelector('video');
+    const panel = document.querySelector('[data-testid="video-quality-panel"]');
+    const active = () => {
+      const c = document.querySelector('canvas[data-video-detail]');
+      return c && getComputedStyle(c).visibility === 'visible' ? c.dataset.videoDetail : 'original';
+    };
+    const start = video.currentTime;
+    const report = { pauses: 0, waiting: 0, states: [], recovered: false };
+    const pause = () => report.pauses++;
+    const wait = () => report.waiting++;
+    video.addEventListener('pause', pause);
+    video.addEventListener('waiting', wait);
+    const quality = video.getVideoPlaybackQuality.bind(video);
+    const before = quality().droppedVideoFrames;
+    const at = performance.now();
+    let injected, protecting, last;
+    try {
+      do {
+        await new Promise(resolve => setTimeout(resolve, 80));
+        const elapsed = Math.round(performance.now() - at);
+        const mode = active();
+        if (mode !== last) {
+          report.states.push({ ms: elapsed, mode });
+          last = mode;
+        }
+        if (mode !== 'original' && !injected) {
+          injected = elapsed;
+          video.getVideoPlaybackQuality = () => ({ droppedVideoFrames: quality().droppedVideoFrames + 5 });
+        } else if (injected && mode === 'original') {
+          protecting ??= elapsed;
+        } else if (protecting && mode !== 'original') {
+          report.recovered = true;
+          report.retryMs = elapsed - protecting;
+          break;
+        }
+      } while (performance.now() - at < 36_000);
+      return { ...report, advanced: +(video.currentTime - start).toFixed(2), paused: video.paused,
+        dropped: quality().droppedVideoFrames - before, label: panel.innerText.slice(-110) };
+    } finally {
+      delete video.getVideoPlaybackQuality;
+      video.removeEventListener('pause', pause);
+      video.removeEventListener('waiting', wait);
+    }
+  });
+}
+
 async function check(browser, key, master) {
   const [width, height] = scenarios[key];
   const channel = key.split('-')[0];
@@ -207,8 +259,58 @@ async function check(browser, key, master) {
     assert.equal(report.hasEnhancement, supportsEnhancement, '画质开关与浏览器的增强能力不一致');
     if (sampleSeconds) report.samples.push(await sample(page, 'off'));
     if (report.hasEnhancement) {
+      if (!mobile) {
+        const playingVideo = page.locator('video').first();
+        await playingVideo.evaluate(el => {
+          el.dataset.menuPauses = '0';
+          el.addEventListener('pause', () => { el.dataset.menuPauses = String(Number(el.dataset.menuPauses) + 1); });
+        });
+        await enhance.press('Space');
+        await delay(180);
+        report.keyboard = { checked: await enhance.getAttribute('aria-checked'),
+          paused: await playingVideo.evaluate(el => el.paused) };
+        assert.deepEqual(report.keyboard, { checked: 'true', paused: false }, '空格应切换增强，不应控制正片');
+        await enhance.press('Space');
+        await anime.waitFor({ state: 'detached' });
+      }
       await click(enhance);
       await anime.waitFor();
+      if (values.recovery && !mobile) {
+        report.recovery = await checkRecovery(page);
+        const r = report.recovery;
+        assert(!r.paused && !r.pauses && r.advanced > 0, '增强保护意外中断播放');
+        assert(r.recovered && r.retryMs < 12_000, '增强层未在本集内自动恢复');
+        // Hold the last enhanced frame while the real video clock keeps moving.
+        // A stalled callback must uncover the decoder, not freeze the picture.
+        report.stale = await page.evaluate(async () => {
+          const video = document.querySelector('video');
+          const request = video.requestVideoFrameCallback.bind(video);
+          const start = video.currentTime;
+          video.requestVideoFrameCallback = () => 0;
+          try {
+            await new Promise(done => setTimeout(done, 1250));
+            const canvas = document.querySelector('canvas[data-video-detail]');
+            return { hidden: !canvas || getComputedStyle(canvas).visibility === 'hidden',
+              advanced: +(video.currentTime - start).toFixed(2) };
+          } finally {
+            video.requestVideoFrameCallback = request;
+          }
+        });
+        assert(report.stale.hidden && report.stale.advanced > 0.5, '增强层冻结时没有让出原画');
+        const visible = () => page.waitForFunction(() => {
+          const c = document.querySelector('canvas[data-video-detail]');
+          return c && getComputedStyle(c).visibility === 'visible';
+        });
+        await visible();
+        const player = page.locator('video').first();
+        assert.equal(await player.getAttribute('data-menu-pauses'), '0');
+        await player.evaluate(el => el.pause());
+        await delay(750);
+        report.manualPause = await player.evaluate(el => el.paused);
+        assert(report.manualPause, '增强层不应覆盖手动暂停');
+        await player.evaluate(el => { el.dataset.menuPauses = '0'; return el.play(); });
+        await visible();
+      }
       if (sampleSeconds) report.samples.push(await sample(page, 'detail'));
       await click(anime);
       assert.equal(await anime.getAttribute('aria-checked'), 'true');
@@ -217,6 +319,10 @@ async function check(browser, key, master) {
       await click(enhance);
       await anime.waitFor({ state: 'detached' });
       await page.locator('canvas[data-video-detail]').waitFor({ state: 'detached' });
+      if (!mobile) {
+        report.menuPauses = Number(await page.locator('video').first().getAttribute('data-menu-pauses'));
+        assert.equal(report.menuPauses, 0, '操作画质开关时正片收到暂停事件');
+      }
     }
     await click(byId('video-quality-highest'));
     report.high = await waitForSize(high);
@@ -230,6 +336,32 @@ async function check(browser, key, master) {
       await click(byId('video-quality-auto'));
       await capture('rotated');
       report.rotated = true;
+    }
+    if (!mobile) {
+      const player = page.locator('video').first();
+      const isPaused = async () => {
+        await delay(270);
+        return player.evaluate(el => el.paused);
+      };
+      await page.keyboard.press('Escape');
+      await panel.waitFor({ state: 'detached' });
+      await page.evaluate(() => document.activeElement?.blur());
+      await page.keyboard.press('Space');
+      const paused = await isPaused();
+      await page.keyboard.press('Space');
+      const continued = !(await isPaused());
+      report.normalKeys = { paused, continued };
+      assert(paused && continued, '面板收起后空格暂停和恢复失败');
+      if (!drama) {
+        await page.mouse.move(380, 210);
+        await page.mouse.move(440, 230);
+        await page.locator('[data-video-playback][role="button"][aria-label="暂停"]').first().click({ timeout: 2500 });
+        const clicked = await isPaused();
+        await page.keyboard.press('Space');
+        const resumed = !(await isPaused());
+        report.playButton = { clicked, resumed };
+        assert(clicked && resumed, '点击暂停按钮后空格恢复失败');
+      }
     }
     assert.deepEqual(errors, []);
     console.log(JSON.stringify(report));

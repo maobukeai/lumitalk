@@ -1,14 +1,24 @@
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
-import { finishedSection, resumeLocation } from '../../domain/readingAnchor';
+import { finishedSection, readerPagePercent, resumeLocation } from '../../domain/readingAnchor';
+import { foldSearchWidth } from '../../domain/readingText';
+import { nextBookHit } from '../../application/bookSearch';
+import { findNoteRange } from './noteRange';
+import { NoteHighlights, type AnnotationOverlay } from './noteHighlights';
+import { ReaderNotePanel } from './ReaderNotePanel';
+import { ReaderTocRows } from './ReaderTocRows';
+import { ReaderBookmarkPanel } from './ReaderBookmarkPanel';
+import { sameReaderSections, type ReaderSection } from './readerBookData';
 import { useReadingProgress } from './useReadingProgress';
 import {
   buildVirtualFoliateBook,
+  paragraphRange,
   type FoliateVirtualBook,
 } from './foliateBookAdapter';
 import {
@@ -22,17 +32,13 @@ import {
   computeAutoScrollPxPerSec,
   computeAutoSweepPxPerSec,
   isNightPaperTheme,
-  loadNoteHighlightStyles,
   loadReaderVisualPrefs,
-  removeNoteHighlightStyle,
   resolveWeReadTheme,
-  saveNoteHighlightStyle,
   saveReaderVisualPrefs,
   type AutoReadMode,
   type DesktopReaderLayout,
   type HighlightColorKey,
   type HighlightStyleKey,
-  type NoteHighlightAppearance,
   type ReaderExtendedFontFamily,
   type ReaderVisualPrefs,
   type WeReadPaperTheme,
@@ -44,7 +50,7 @@ import type {
 import { buildWebnovelTocEntries } from '../../domain/webnovelDirectory';
 import { ReaderAaIsland } from './ReaderAaIsland';
 import { selectionPopoverLayout } from './selectionGeometry';
-import type { WeReadFoliateReaderProps } from './WeReadFoliateReader';
+import type { WeReadFoliateReaderProps, WeReadSearchLocateState } from './WeReadFoliateReader';
 import {
   IconAutoPlay,
   IconBack,
@@ -65,6 +71,7 @@ import {
   IconPause,
   IconPlay,
   IconQuiz,
+  IconCalendar,
   IconSearch,
   IconShield,
   IconSpark,
@@ -122,7 +129,7 @@ interface FoliateRendererLike {
   setAttribute: (name: string, value: string) => void;
   removeAttribute: (name: string) => void;
   setStyles?: (css: string) => void;
-  getContents?: () => Array<{ doc?: Document; index: number; overlayer?: unknown }>;
+  getContents?: () => Array<{ doc?: Document; index: number; overlayer?: AnnotationOverlay }>;
   scrollToAnchor?: (anchor: unknown, select?: boolean) => void;
   page?: number;
   pages?: number;
@@ -175,8 +182,6 @@ interface FoliateViewElement extends HTMLElement {
   getCFI: (index: number, range?: Range) => string;
   resolveCFI: (cfi: string) => { index: number; anchor: (doc: Document) => Range };
   deselect: () => void;
-  addAnnotation: (annotation: Record<string, unknown>, remove?: boolean) => Promise<unknown>;
-  deleteAnnotation: (annotation: Record<string, unknown>) => Promise<unknown>;
 }
 
 interface ActiveSelectionState {
@@ -255,66 +260,33 @@ function loadFoliateModules(): Promise<{ Overlayer: FoliateOverlayerStatic }> {
   return foliateLoaderPromise;
 }
 
-function findTextRangeInDoc(doc: Document, phrase: string): Range | null {
-  const clean = phrase.trim();
-  if (!clean || !doc.body) return null;
-  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
-  const nodes: Text[] = [];
-  let full = '';
-  const offsets: Array<{ node: Text; start: number; end: number }> = [];
-  let n: Node | null;
-  while ((n = walker.nextNode())) {
-    const t = n as Text;
-    const val = t.nodeValue ?? '';
-    if (!val) continue;
-    const start = full.length;
-    full += val;
-    offsets.push({ node: t, start, end: full.length });
-    nodes.push(t);
-  }
-  if (nodes.length === 0) return null;
-
-  let hitIdx = full.indexOf(clean);
-  let matchLen = clean.length;
-  if (hitIdx < 0 && clean.length > 18) {
-    const prefix = clean.slice(0, 18);
-    hitIdx = full.indexOf(prefix);
-    matchLen = Math.min(clean.length, full.length - Math.max(0, hitIdx));
-  }
-  if (hitIdx < 0) return null;
-
-  const endIdx = hitIdx + matchLen;
-  const startEntry = offsets.find((o) => hitIdx >= o.start && hitIdx < o.end);
-  const endEntry = offsets.find((o) => endIdx > o.start && endIdx <= o.end);
-  if (!startEntry || !endEntry) return null;
-
-  try {
-    const range = doc.createRange();
-    range.setStart(startEntry.node, hitIdx - startEntry.start);
-    range.setEnd(endEntry.node, endIdx - endEntry.start);
-    return range;
-  } catch {
-    return null;
-  }
+function searchLocation(hit: WeReadSearchLocateState) {
+  return `${hit.cardId}#p-${hit.index}:${hit.offset ?? 0}`;
 }
 
-function findNoteRange(
-  view: FoliateViewElement,
-  doc: Document,
-  sectionIndex: number,
-  passage: string,
-  cfi?: string,
-): Range | null {
-  if (cfi) {
-    try {
-      const location = view.resolveCFI(cfi);
-      const range = location.index === sectionIndex ? location.anchor(doc) : null;
-      if (range && range.toString().replace(/\s+/g, ' ').trim() === passage.trim()) return range;
-    } catch {
-      // The chapter may have been reimported or reformatted.
-    }
-  }
-  return findTextRangeInDoc(doc, passage);
+const paintedSearches = new WeakMap<Document, { element: Element; hit: WeReadSearchLocateState }>();
+
+/** 在章节 iframe 内标亮关键词。保留原始文本节点，书签、选区和批注的位置不随搜索改变。 */
+function paintSearchMatch(doc: Document, hit?: WeReadSearchLocateState | null) {
+  const previous = paintedSearches.get(doc);
+  if (!hit && !previous) return;
+  if (hit && previous?.element.isConnected && previous.hit.index === hit.index &&
+      previous.hit.offset === hit.offset && previous.hit.query === hit.query) return;
+  const win = doc.defaultView;
+  const registry = win?.CSS?.highlights;
+  registry?.delete('lt-search-match');
+  previous?.element.classList.remove('lt-search-active', 'lt-search-exact');
+  paintedSearches.delete(doc);
+  if (!hit) return;
+  const paragraph = doc.getElementById(`p-${hit.index}`);
+  if (!paragraph) return;
+  paragraph.classList.add('lt-search-active');
+  paintedSearches.set(doc, { element: paragraph, hit });
+  if (!registry || !win?.Highlight) return;
+  const range = paragraphRange(paragraph, hit.offset ?? 0, hit.query.length);
+  if (!range || foldSearchWidth(range.toString()).toLowerCase() !== foldSearchWidth(hit.query).toLowerCase()) return;
+  registry.set('lt-search-match', new win.Highlight(range));
+  paragraph.classList.add('lt-search-exact');
 }
 
 function getRangeViewportRect(range: Range): ActiveSelectionState['rect'] {
@@ -1015,25 +987,17 @@ function ensureReaderStyleTag(): void {
 .lt-drawer-search-inner {
   overflow: hidden;
 }
-.lt-toc-accordion-body {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  transition: grid-template-rows 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
-}
-.lt-toc-accordion-body.open {
-  grid-template-rows: 1fr;
-  opacity: 1;
-}
-.lt-toc-accordion-inner {
-  overflow: hidden;
-}
 .lt-toc-chev {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   transition: transform 0.24s cubic-bezier(0.22, 1.25, 0.36, 1), opacity 0.18s ease;
 }
+.lt-note-filter:focus-within {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+button.lt-toc-row:not(:hover) { background-color: transparent; }
 .lt-toc-row {
   transition:
     transform 0.16s cubic-bezier(0.22, 1.28, 0.36, 1),
@@ -1392,7 +1356,6 @@ function ensureReaderStyleTag(): void {
   .lt-drawer-prog-fill,
   .lt-drawer-tab-thumb,
   .lt-drawer-search-wrap,
-  .lt-toc-accordion-body,
   .lt-toc-chev,
   .lt-toc-row,
   .lt-drawer-close-btn,
@@ -1503,7 +1466,7 @@ ${FROSTED_GLASS_SHARED_CSS}
 }
 
 export function WeReadFoliateReader(
-  props: WeReadFoliateReaderProps
+  props: WeReadFoliateReaderProps<ReaderSection>
 ): React.JSX.Element {
   const {
     book,
@@ -1529,6 +1492,7 @@ export function WeReadFoliateReader(
     searchLocate,
     initialTocOpen,
     initialReadingAnchor,
+    initialNoteId,
     canRefineChapter,
     distillingChapter,
     onBack,
@@ -1551,11 +1515,12 @@ export function WeReadFoliateReader(
     onPractice,
     onSaveHighlightNote,
     onUpdateHighlightNote,
-    onDeleteHighlightNote,
     onEditNoteInModal,
     onToggleLocalOnly,
     onRequestDistillChapter,
     onOpenQuiz,
+    reviewPlan,
+    onReviewSection,
     onMarkSectionRead,
     onShowToast,
     webnovelContinuation,
@@ -1629,9 +1594,7 @@ export function WeReadFoliateReader(
   const [visualPrefs, setVisualPrefs] = useState<ReaderVisualPrefs>(() =>
     loadReaderVisualPrefs()
   );
-  const [noteStyles, setNoteStyles] = useState<
-    Record<string, NoteHighlightAppearance>
-  >(() => loadNoteHighlightStyles());
+  const pendingNoteRef = useRef(false);
 
   const updateVisualPrefs = useCallback(
     (patch: Partial<ReaderVisualPrefs>) => {
@@ -1722,19 +1685,16 @@ export function WeReadFoliateReader(
   );
 
   // ---- UI 局部交互态 ----
-  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState<boolean>(() =>
-    Boolean(initialTocOpen)
-  );
-  const [mobileDrawerOpen, setMobileDrawerOpen] = useState<boolean>(() =>
-    Boolean(initialTocOpen)
-  );
-  const [mobileDrawerMounted, setMobileDrawerMounted] = useState<boolean>(() =>
-    Boolean(initialTocOpen)
-  );
+  // 抽屉在宽窄布局之间保持同一份组件树，避免键盘、旋转或分屏丢失筛选词和焦点。
+  const [drawerOpen, setDrawerOpen] = useState(() => Boolean(initialTocOpen));
+  const desktopSidebarOpen = isDesktop && drawerOpen;
+  const mobileDrawerOpen = !isDesktop && drawerOpen;
+  const [mobileDrawerMounted, setMobileDrawerMounted] = useState(mobileDrawerOpen);
   const [panelTab, setPanelTab] = useState<'toc' | 'notes' | 'bookmarks' | 'tools'>('toc');
   const [panelTabDir, setPanelTabDir] = useState<'left' | 'right' | null>(null);
   const [panelTabSeq, setPanelTabSeq] = useState(0);
-  const [tocExpandedChapters, setTocExpandedChapters] = useState<Record<string, boolean>>({});
+  const [tocExpandedChapters, setTocExpandedChapters] = useState<Record<string, boolean>>(() =>
+    activeChapter.cards.length > 1 ? { [activeChapter.chapterId]: true } : {});
   const [tocReversed, setTocReversed] = useState(false);
   const [tocOrderSeq, setTocOrderSeq] = useState(0);
   const [tocSearchOpen, setTocSearchOpen] = useState(false);
@@ -1804,7 +1764,11 @@ export function WeReadFoliateReader(
   );
   const [thoughtOpen, setThoughtOpen] = useState(false);
   const [thoughtDraft, setThoughtDraft] = useState('');
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const initialThought = useRef({ text: '', color: hlColor });
+  const dismissLayer = useRef<() => boolean>(() => false);
   const [savingThought, setSavingThought] = useState(false);
+  const [unconfirmedThought, setUnconfirmedThought] = useState(false);
   const [thoughtSnapshot, setThoughtSnapshot] = useState<ActiveSelectionState | null>(null);
   const [thoughtClosing, setThoughtClosing] = useState(false);
   const [thoughtSeq, setThoughtSeq] = useState(0);
@@ -1813,6 +1777,16 @@ export function WeReadFoliateReader(
   const [thoughtDotPulseKey, setThoughtDotPulseKey] = useState('');
   const [thoughtSavedFlash, setThoughtSavedFlash] = useState(false);
   const thoughtTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const thoughtCaret = useRef<Pick<HTMLTextAreaElement,
+    'selectionStart' | 'selectionEnd' | 'selectionDirection' | 'scrollTop'> | null>(null);
+  useLayoutEffect(() => {
+    const input = thoughtTextareaRef.current;
+    const caret = thoughtCaret.current;
+    if (!input || !caret || !thoughtOpen || confirmDiscard) return;
+    input.setSelectionRange(caret.selectionStart, caret.selectionEnd, caret.selectionDirection);
+    input.scrollTop = caret.scrollTop;
+    thoughtCaret.current = null;
+  }, [thoughtOpen, thoughtSnapshot, confirmDiscard]);
   const thoughtWasOpenRef = useRef(false);
   const [popoverSnapshot, setPopoverSnapshot] = useState<ActiveSelectionState | null>(null);
   const [popoverClosing, setPopoverClosing] = useState(false);
@@ -1891,7 +1865,7 @@ export function WeReadFoliateReader(
   const viewRef = useRef<FoliateViewElement | null>(null);
   const overlayerStaticRef = useRef<FoliateOverlayerStatic | null>(null);
   const virtualBookRef = useRef<FoliateVirtualBook | null>(null);
-  const renderedCfiToNoteIdRef = useRef<Map<string, string>>(new Map());
+  const noteHighlightsRef = useRef(new NoteHighlights());
   const engineCurrentCardIdRef = useRef<string>(activeCard.id);
   const isDesktopRef = useRef(isDesktop);
   isDesktopRef.current = isDesktop;
@@ -2000,11 +1974,9 @@ export function WeReadFoliateReader(
   handleDirectionalTurnRef.current = handleDirectionalTurn;
   const bookReadingNotesRef = useRef(bookReadingNotes);
   bookReadingNotesRef.current = bookReadingNotes;
-  const noteStylesRef = useRef(noteStyles);
-  noteStylesRef.current = noteStyles;
+  const openedNoteRef = useRef<string | undefined>(undefined);
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
-  const justHitAnnotationRef = useRef(false);
   const onSyncSectionRef = useRef(onSyncSectionFromEngine);
   onSyncSectionRef.current = onSyncSectionFromEngine;
   const onVisibleParagraphChangeRef = useRef(onVisibleParagraphChange);
@@ -2020,7 +1992,6 @@ export function WeReadFoliateReader(
   const engineInitializedRef = useRef(false);
   const pendingGoToCardIdRef = useRef<string | null>(null);
   const lastScrolledSpeakKeyRef = useRef<string | null>(null);
-  const lastScrolledSearchKeyRef = useRef<string | null>(null);
   const prevAudiobookOpenRef = useRef(audiobookOpen);
 
   // 监测纸书卡片实际宽度，准确控制双栏书脊显隐（与 foliate-paginator 断行宽度同步）
@@ -2091,9 +2062,14 @@ export function WeReadFoliateReader(
         background: ${t.isDark ? 'rgba(92, 224, 174, 0.10)' : 'rgba(20, 108, 86, 0.07)'} !important;
         box-shadow: -6px 0 0 ${t.isDark ? 'rgba(92, 224, 174, 0.10)' : 'rgba(20, 108, 86, 0.07)'}, 6px 0 0 ${t.isDark ? 'rgba(92, 224, 174, 0.10)' : 'rgba(20, 108, 86, 0.07)'};
       }
-      [data-para-idx].lt-search-active {
+      [data-para-idx].lt-search-active:not(.lt-search-exact) {
         background: rgba(242, 178, 86, 0.28) !important;
         box-shadow: -6px 0 0 rgba(242, 178, 86, 0.28), 6px 0 0 rgba(242, 178, 86, 0.28);
+      }
+      ::highlight(lt-search-match) {
+        background-color: #ffcf67;
+        color: #322009;
+        text-decoration: underline;
       }
       a:link { color: ${t.accent} !important; }
       ::selection {
@@ -2247,10 +2223,9 @@ export function WeReadFoliateReader(
       doc.querySelectorAll('.lt-speaking-active').forEach((el) =>
         el.classList.remove('lt-speaking-active')
       );
-      doc.querySelectorAll('.lt-search-active').forEach((el) =>
-        el.classList.remove('lt-search-active')
-      );
       const st = activeHighlightStateRef.current;
+      paintSearchMatch(doc, sec.card.id === st.activeCardId && st.searchLocate?.cardId === sec.card.id
+        ? st.searchLocate : null);
       doc.documentElement.classList.toggle(
         'lt-audiobook-mode',
         Boolean(st.audiobookOpen && sec.card.id === st.activeCardId)
@@ -2270,78 +2245,60 @@ export function WeReadFoliateReader(
           }
         }
       }
-      if (st.searchLocate && st.searchLocate.cardId === st.activeCardId) {
-        const hitEl = doc.getElementById(`p-${st.searchLocate.index}`);
-        if (hitEl) {
-          hitEl.classList.add('lt-search-active');
-          const searchKey = `${sec.card.id}::${st.searchLocate.index}::${st.searchLocate.query}`;
-          if (lastScrolledSearchKeyRef.current !== searchKey) {
-            lastScrolledSearchKeyRef.current = searchKey;
-            viewRef.current?.renderer?.scrollToAnchor?.(hitEl, false);
-          }
-        }
-      }
     },
     [isElementInVisibleRange]
   );
+
+  const revealNote = useCallback(async (view: FoliateViewElement, note: ReadingNoteItem) => {
+    const entry = view.renderer?.getContents?.()[0];
+    if (!entry?.doc || view !== viewRef.current || flatSectionsRef.current[entry.index]?.card.id !== note.cardId) return;
+    const range = findNoteRange(view, entry.doc, entry.index, note.passage, note.highlight?.cfi);
+    if (!range) {
+      onShowToast('本节原文可能已更新，未能定位到这条摘录。', 'info');
+      return;
+    }
+    try {
+      if (await view.goTo(view.getCFI(entry.index, range))) return;
+    } catch {
+      // 旧版引擎不识别的位置仍可通过当前文档的原生选区滚动。
+    }
+    if (view.renderer?.getContents?.()[0]?.doc === entry.doc) {
+      view.renderer?.scrollToAnchor?.(range, false);
+    }
+  }, [onShowToast]);
 
   const paintHighlightsForSection = useCallback((sectionIndex: number): Promise<void> => {
     const task = highlightPaintQueueRef.current.then(async () => {
       const view = viewRef.current;
       if (!view?.renderer?.getContents) return;
       const entry = view.renderer.getContents().find((c) => c.index === sectionIndex);
-      if (!entry?.doc) return;
+      const painters = overlayerStaticRef.current;
+      if (!entry?.doc || !entry.overlayer || !painters) return;
       const section = flatSectionsRef.current[sectionIndex];
       if (!section) return;
-
-      // 先清理该节旧的注释映射
-      for (const [cfi, noteId] of Array.from(renderedCfiToNoteIdRef.current.entries())) {
-        const note = bookReadingNotesRef.current.find((n) => n.id === noteId);
-        if (!note || note.cardId === section.card.id) {
-          try {
-            await view.deleteAnnotation({ value: cfi });
-          } catch {
-            // ignore
-          }
-          renderedCfiToNoteIdRef.current.delete(cfi);
-        }
-      }
-
-      const sectionNotes = bookReadingNotesRef.current.filter(
-        (n) => n.cardId === section.card.id && n.passage.trim().length > 0
+      await noteHighlightsRef.current.sync(
+        view,
+        { doc: entry.doc, index: sectionIndex, overlayer: entry.overlayer },
+        section.card.id,
+        bookReadingNotesRef.current,
+        { color: visualPrefsRef.current.defaultHlColor, style: visualPrefsRef.current.defaultHlStyle },
+        ({ style, color }) => createHitWrappedDraw(painters, style, HIGHLIGHT_COLORS[color].hex),
+        () => viewRef.current === view && !!view.renderer?.getContents?.().some(
+          c => c.doc === entry.doc && c.overlayer === entry.overlayer
+        ),
       );
-      for (const note of sectionNotes) {
-        const range = findNoteRange(
-          view, entry.doc, sectionIndex, note.passage, noteStylesRef.current[note.id]?.cfi
-        );
-        if (!range) continue;
-        try {
-          const cfi = view.getCFI(sectionIndex, range);
-          const app = noteStylesRef.current[note.id] ?? {
-            color: visualPrefsRef.current.defaultHlColor,
-            style: visualPrefsRef.current.defaultHlStyle,
-          };
-          renderedCfiToNoteIdRef.current.set(cfi, note.id);
-          await view.addAnnotation({
-            value: cfi,
-            noteId: note.id,
-            color: app.color,
-            style: app.style,
-          });
-        } catch {
-          // ignore unresolvable range
-        }
-      }
     });
     highlightPaintQueueRef.current = task.catch(() => undefined);
     return task;
   }, []);
 
   // ---- 挂载并打开真实 foliate-js 引擎 ----
-  const bookStructureKey = useMemo(
-    () => `${book.id}::${flatSections.length}`,
-    [book.id, flatSections.length]
+  const previousSections = useRef(flatSections);
+  const renderedSections = useMemo(
+    () => sameReaderSections(previousSections.current, flatSections) ? previousSections.current : flatSections,
+    [flatSections]
   );
+  useEffect(() => { previousSections.current = renderedSections; }, [renderedSections]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2370,7 +2327,7 @@ export function WeReadFoliateReader(
           virtualBookRef.current.destroy();
           virtualBookRef.current = null;
         }
-        renderedCfiToNoteIdRef.current.clear();
+        noteHighlightsRef.current = new NoteHighlights();
 
         const vBook = buildVirtualFoliateBook({
           id: book.id,
@@ -2388,6 +2345,7 @@ export function WeReadFoliateReader(
 
         let wheelLock = 0;
 
+        let hitAnnotation = false;
         view.addEventListener('load', (ev: Event) => {
           const { doc, index } = (ev as CustomEvent<{ doc: Document; index: number }>).detail;
           if (!doc) return;
@@ -2450,14 +2408,14 @@ export function WeReadFoliateReader(
                   : null;
               const cfi = view.getCFI(index, range);
               const rect = getRangeViewportRect(range);
-              const renderedId = renderedCfiToNoteIdRef.current.get(cfi);
+              const renderedId = noteHighlightsRef.current.noteId(doc, range);
               const existingNote =
                 bookReadingNotesRef.current.find(
                   (n) => n.cardId === section.card.id &&
-                    (renderedId ? n.id === renderedId : noteStylesRef.current[n.id]?.cfi === cfi)
+                    (renderedId ? n.id === renderedId : n.highlight?.cfi === cfi)
                 ) ?? null;
               if (existingNote) {
-                const app = noteStylesRef.current[existingNote.id];
+                const app = existingNote.highlight;
                 if (app) {
                   setHlColor(app.color);
                   setHlStyle(app.style);
@@ -2465,6 +2423,7 @@ export function WeReadFoliateReader(
               }
               setDesktopAaOpen(false);
               setMobileAaOpen(false);
+              setMobileChromeOpen(false);
               setSelection({
                 touchSelection,
                 cardId: section.card.id,
@@ -2488,8 +2447,14 @@ export function WeReadFoliateReader(
           doc.addEventListener('pointercancel', () => { draggingMouse = false; });
           doc.addEventListener('touchend', () => readSelection(60));
 
-          doc.addEventListener('click', (e: MouseEvent) => {
-            if (justHitAnnotationRef.current) return;
+          // foliate 在 document 冒泡阶段命中划线，先让它决定是否消费本次点击。
+          // 随后的窗口冒泡再处理翻页和菜单，不会吞掉紧接着的另一次点击。
+          doc.addEventListener('click', () => { hitAnnotation = false; }, true);
+          doc.defaultView?.addEventListener('click', (e: MouseEvent) => {
+            if (cancelled || hitAnnotation || modalOpenRef.current) {
+              down = null;
+              return;
+            }
             const target = e.target as HTMLElement | null;
             if (target?.closest?.('a[href]')) return;
 
@@ -2641,7 +2606,11 @@ export function WeReadFoliateReader(
           );
 
           doc.addEventListener('keydown', (e: KeyboardEvent) => {
-            if (modalOpenRef.current) return;
+            if (modalOpenRef.current || e.isComposing || e.defaultPrevented) return;
+            if (e.key === 'Escape') {
+              if (dismissLayer.current()) e.preventDefault();
+              return;
+            }
             const isScroll = isDesktopRef.current
               ? visualPrefsRef.current.desktopLayout === 'scroll'
               : visualPrefsRef.current.mobileFlow === 'scrolled';
@@ -2672,22 +2641,6 @@ export function WeReadFoliateReader(
                 setSelection(null);
                 handleDirectionalTurnRef.current(-1);
               }
-            } else if (e.key === 'Escape') {
-              const closedMenu =
-                desktopAaOpenRef.current ||
-                mobileAaOpenRef.current ||
-                mobileChromeOpenRef.current ||
-                mobileDrawerOpenRef.current ||
-                thoughtOpenRefLocal.current ||
-                hasSelectionRef.current;
-              setSelection(null);
-              setDesktopAaOpen(false);
-              setMobileAaOpen(false);
-              setMobileChromeOpen(false);
-              setThoughtOpen(false);
-              if (!closedMenu && autoReadActiveRef.current) {
-                stopAutoReadRef.current();
-              }
             }
           });
         });
@@ -2699,33 +2652,22 @@ export function WeReadFoliateReader(
           });
         });
 
-        view.addEventListener('draw-annotation', (ev: Event) => {
-          const { draw, annotation } = (
-            ev as CustomEvent<{
-              draw: (fn: unknown, opts?: Record<string, unknown>) => void;
-              annotation: { color?: HighlightColorKey; style?: HighlightStyleKey };
-            }>
-          ).detail;
-          const colorKey = annotation.color ?? 'amber';
-          const styleKey = annotation.style ?? 'squiggly';
-          const colorHex = HIGHLIGHT_COLORS[colorKey]?.hex ?? HIGHLIGHT_COLORS.amber.hex;
-          draw(createHitWrappedDraw(Overlayer, styleKey, colorHex), {});
-        });
-
         view.addEventListener('show-annotation', (ev: Event) => {
           const { value, range, index } = (
             ev as CustomEvent<{ value: string; range: Range; index: number }>
           ).detail;
-          const noteId = renderedCfiToNoteIdRef.current.get(value);
+          const noteId = noteHighlightsRef.current.noteId(range.startContainer.ownerDocument, value);
           const existingNote = noteId
             ? bookReadingNotesRef.current.find((n) => n.id === noteId) ?? null
             : null;
           if (!existingNote) return;
-          justHitAnnotationRef.current = true;
-          setTimeout(() => {
-            justHitAnnotationRef.current = false;
-          }, 140);
-          const app = noteStylesRef.current[existingNote.id] ?? {
+          hitAnnotation = true;
+          if (cancelled || modalOpenRef.current || thoughtOpenRef.current) return;
+          setMobileChromeOpen(false);
+          setMobileAaOpen(false);
+          setDesktopAaOpen(false);
+          if (autoReadActiveRef.current) setAutoReadPaused(true);
+          const app = existingNote.highlight ?? {
             color: visualPrefsRef.current.defaultHlColor,
             style: visualPrefsRef.current.defaultHlStyle,
           };
@@ -2737,12 +2679,13 @@ export function WeReadFoliateReader(
             sectionIndex: index,
             paraIdx: null,
             text: existingNote.passage,
-            cfi: value,
+            cfi: view.getCFI(index, range),
             rect,
             existingNote,
           });
         });
 
+        let lastVisibleDoc: Document | undefined;
         view.addEventListener('relocate', (ev: Event) => {
           // 引擎尚未完成初始定位前忽略早期 0 号节 relocate，防止把外部恢复好的目标章节反向拉回第一章
           if (!engineInitializedRef.current) return;
@@ -2818,10 +2761,20 @@ export function WeReadFoliateReader(
               activeContent?.doc
             );
             if (visibleParaIdx !== null) {
-              onVisibleParagraphChangeRef.current?.(targetSec.card.id, visibleParaIdx, visibleOffset(detail.range, visibleParaIdx));
+              onVisibleParagraphChangeRef.current?.(targetSec.card.id, visibleParaIdx,
+                visibleOffset(detail.range, visibleParaIdx), readerPagePercent(detail.fraction));
             }
             // 同步当前朗读段是否仍在当前可见页内，用户手翻离页时显示「回到朗读处」
             const hlSt = activeHighlightStateRef.current;
+            // 提前加载的相邻章节在切入时不会再发 load。切换后同步实际可见的 iframe。
+            if (activeContent?.doc) {
+              if (lastVisibleDoc !== activeContent.doc) {
+                lastVisibleDoc = activeContent.doc;
+                void paintHighlightsForSection(secIdx);
+              }
+              paintSearchMatch(activeContent.doc, hlSt.searchLocate?.cardId === targetSec.card.id
+                ? hlSt.searchLocate : null);
+            }
             if (
               hlSt.audiobookOpen &&
               hlSt.audiobookSpeaking &&
@@ -2874,19 +2827,31 @@ export function WeReadFoliateReader(
         engineInitializedRef.current = false;
         const initial = activeHighlightStateRef.current;
         await view.init({
-          lastLocation: resumeLocation(targetInitCardId, initial.searchLocate ? undefined : initial.initialReadingAnchor),
+          lastLocation: initial.searchLocate?.cardId === targetInitCardId
+            ? searchLocation(initial.searchLocate)
+            : resumeLocation(targetInitCardId, initial.initialReadingAnchor),
         });
+        if (!cancelled && initialNoteId && initialNoteId !== openedNoteRef.current && !initial.searchLocate) {
+          const note = bookReadingNotesRef.current.find(item => item.id === initialNoteId && item.cardId === targetInitCardId);
+          if (note) {
+            await revealNote(view, note);
+            if (!cancelled) openedNoteRef.current = initialNoteId;
+          }
+        }
         if (!cancelled) {
           engineInitializedRef.current = true;
           setEngineReady(true);
           setSectionPage(readSectionPageInfo(view.renderer));
           const initLoc = (
-            view as unknown as { lastLocation?: { range?: Range } }
+            view as unknown as { lastLocation?: { range?: Range; fraction?: number } }
           ).lastLocation;
+          const fraction = initLoc?.fraction;
+          if (typeof fraction === 'number' && fraction > 0 && fraction <= 1) setBookFraction(fraction);
           const initDoc = view.renderer?.getContents?.()[0]?.doc;
           const initPara = extractVisibleParagraphIndex(initLoc?.range, initDoc);
           if (initPara !== null) {
-            onVisibleParagraphChangeRef.current?.(targetInitCardId, initPara, visibleOffset(initLoc?.range, initPara));
+            onVisibleParagraphChangeRef.current?.(targetInitCardId, initPara,
+              visibleOffset(initLoc?.range, initPara), readerPagePercent(initLoc?.fraction));
           }
         }
       } catch (err) {
@@ -2917,9 +2882,9 @@ export function WeReadFoliateReader(
         virtualBookRef.current = null;
       }
     };
-    // 仅在切换书或章节总数变化时重建引擎，绝不在翻页/书签/样式切换时销毁重建
+    // 仅在内容或目录发生变化时重建，翻页、书签、工具和配色不会销毁版面。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bookStructureKey]);
+  }, [book.id, book.title, book.author, renderedSections]);
 
   // ---- 排版样式、纸张色、双栏/单栏/滚动变化时热更新 ----
   useEffect(() => {
@@ -2928,12 +2893,14 @@ export function WeReadFoliateReader(
   }, [engineReady, syncFoliateLayoutAndStyles]);
 
   // ---- 外部切换章节（目录/搜索/上一章下一章）时通知 foliate-js 跳转 ----
+  // WebView 每次接收同步消息都会生成新对象。只在地址改变或用户再次选中时定位。
+  const searchHref = searchLocate?.cardId === activeCard.id ? searchLocation(searchLocate) : null;
+  const canStepSearch = (delta: -1 | 1) => searchLocate && nextBookHit(
+    searchLocate.hitIndex, searchLocate.totalHits, delta, Boolean(searchLocate.scanning)
+  ) !== null;
   useEffect(() => {
     if (!engineReady || !viewRef.current) return;
-    const targetHref =
-      searchLocate && searchLocate.cardId === activeCard.id
-        ? `${activeCard.id}#p-${searchLocate.index}`
-        : activeCard.id;
+    const targetHref = searchHref ?? activeCard.id;
     if (engineCurrentCardIdRef.current !== activeCard.id) {
       const prevIdx = flatSectionsRef.current.findIndex(
         (s) => s.card.id === engineCurrentCardIdRef.current
@@ -2946,7 +2913,7 @@ export function WeReadFoliateReader(
       pendingGoToCardIdRef.current = targetId;
       const renderer = viewRef.current.renderer;
       const canAnimateAdjacent =
-        !searchLocate &&
+        !searchHref &&
         prevIdx >= 0 &&
         nextIdx >= 0 &&
         Math.abs(nextIdx - prevIdx) === 1 &&
@@ -2961,10 +2928,10 @@ export function WeReadFoliateReader(
           pendingGoToCardIdRef.current = null;
         }
       });
-    } else if (searchLocate && searchLocate.cardId === activeCard.id) {
+    } else if (searchHref) {
       void viewRef.current.goTo(targetHref);
     }
-  }, [engineReady, activeCard.id, searchLocate]);
+  }, [engineReady, activeCard.id, searchHref, searchLocate?.requestId]);
 
   // ---- 自动阅读控制与驱动引擎（扫描覆盖 / 整页定时 / 上下匀速滚动） ----
   const resetAutoReadProgress = useCallback((cancelSweep = true) => {
@@ -3002,8 +2969,6 @@ export function WeReadFoliateReader(
     }
     resetAutoReadProgress(true);
   }, [resetAutoReadProgress]);
-  const stopAutoReadRef = useRef(stopAutoRead);
-  stopAutoReadRef.current = stopAutoRead;
 
   const nudgeAutoReadSpeed = useCallback(
     (delta: -1 | 1) => {
@@ -3067,7 +3032,7 @@ export function WeReadFoliateReader(
         setDesktopAaOpen(false);
         setMobileAaOpen(false);
         setMobileChromeOpen(false);
-        setMobileDrawerOpen(false);
+        setDrawerOpen(false);
       }
       if (!autoReadActiveRef.current) {
         if (audiobookOpen && audiobookSpeaking) {
@@ -3088,13 +3053,8 @@ export function WeReadFoliateReader(
   // 同步暂停态给扫描线（定格时柔光呼吸，恢复时复归稳态），并驱动悬浮岛平滑退场后再卸载
   const autoDockOpen = autoReadActive && autoReadPaused;
   const effectiveChromeTop = chromeSafeAreaTop ?? safeAreaTop;
-  const readerChromeVisible =
-    mobileChromeOpen ||
-    mobileAaOpen ||
-    mobileDrawerOpen ||
-    autoDockOpen ||
-    modalOpen ||
-    Boolean(searchLocate);
+  const mobileToolsVisible = mobileChromeOpen || mobileAaOpen || mobileDrawerOpen || autoDockOpen;
+  const readerChromeVisible = mobileToolsVisible || modalOpen || Boolean(searchLocate);
 
   useEffect(() => {
     onStatusBarPreferenceChange?.({
@@ -3386,7 +3346,7 @@ export function WeReadFoliateReader(
     for (const c of contents) {
       void paintHighlightsForSection(c.index);
     }
-  }, [engineReady, bookReadingNotes, noteStyles, paintHighlightsForSection]);
+  }, [engineReady, bookReadingNotes, paintHighlightsForSection]);
 
   // ---- 听书伴读 & 搜索高亮段落同步 ----
   useEffect(() => {
@@ -3397,9 +3357,6 @@ export function WeReadFoliateReader(
       lastScrolledSpeakKeyRef.current = null;
       onSpeakingVisibilityChangeRef.current?.(true);
     }
-    if (!searchLocate) {
-      lastScrolledSearchKeyRef.current = null;
-    }
     const syncOnce = (forceScrollToSpeak: boolean) => {
       const contents = viewRef.current?.renderer?.getContents?.() ?? [];
       for (const c of contents) {
@@ -3409,9 +3366,8 @@ export function WeReadFoliateReader(
         doc.querySelectorAll('.lt-speaking-active').forEach((el) =>
           el.classList.remove('lt-speaking-active')
         );
-        doc.querySelectorAll('.lt-search-active').forEach((el) =>
-          el.classList.remove('lt-search-active')
-        );
+        paintSearchMatch(doc, sec.card.id === activeCard.id && searchLocate?.cardId === sec.card.id
+          ? searchLocate : null);
         doc.documentElement.classList.toggle(
           'lt-audiobook-mode',
           Boolean(audiobookOpen && sec.card.id === activeCard.id)
@@ -3432,17 +3388,6 @@ export function WeReadFoliateReader(
                 onSpeakingVisibilityChangeRef.current?.(true);
               } else {
                 onSpeakingVisibilityChangeRef.current?.(inView);
-              }
-            }
-          }
-          if (searchLocate && searchLocate.cardId === activeCard.id) {
-            const hitEl = doc.getElementById(`p-${searchLocate.index}`);
-            if (hitEl) {
-              hitEl.classList.add('lt-search-active');
-              const searchKey = `${sec.card.id}::${searchLocate.index}::${searchLocate.query}`;
-              if (lastScrolledSearchKeyRef.current !== searchKey) {
-                lastScrolledSearchKeyRef.current = searchKey;
-                viewRef.current?.renderer?.scrollToAnchor?.(hitEl, false);
               }
             }
           }
@@ -3491,14 +3436,57 @@ export function WeReadFoliateReader(
     }
   }, [engineReady, locateSpeakingNonce, audiobookOpen, activeCard.id, audiobookParagraphIndex]);
 
+  const closeThought = () => {
+    if (savingThought || pendingNoteRef.current || thoughtClosing) return;
+    if (confirmDiscard) {
+      setConfirmDiscard(false);
+    } else if (thoughtDraft !== initialThought.current.text || hlColor !== initialThought.current.color) {
+      const input = thoughtTextareaRef.current;
+      if (input) {
+        const { selectionStart, selectionEnd, selectionDirection, scrollTop } = input;
+        thoughtCaret.current = { selectionStart, selectionEnd, selectionDirection, scrollTop };
+      }
+      setConfirmDiscard(true);
+    } else {
+      setThoughtOpen(false);
+    }
+  };
+  const discardThought = () => {
+    if (savingThought || pendingNoteRef.current) return;
+    setHlColor(initialThought.current.color);
+    setThoughtDraft(initialThought.current.text);
+    setThoughtOpen(false);
+  };
+
+  // WebView、书页 iframe 和浏览器共用一次只关闭一层的返回顺序。
+  dismissLayer.current = () => {
+    if (modalOpenRef.current) return false;
+    if (thoughtOpen || thoughtSnapshot) closeThought();
+    else if (selection) {
+      viewRef.current?.deselect();
+      setSelection(null);
+    } else if (isDesktop && desktopAaOpen) setDesktopAaOpen(false);
+    else if (!isDesktop && mobileAaOpen) setMobileAaOpen(false);
+    else if (drawerOpen) setDrawerOpen(false);
+    else if (!isDesktop && mobileChromeOpen) setMobileChromeOpen(false);
+    else if (searchLocate) onClearSearchLocate();
+    else if (autoReadActive) stopAutoRead();
+    else return false;
+    return true;
+  };
+
   // ---- 全局键盘快捷键 ----
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.defaultPrevented || modalOpenRef.current) return;
+      if (e.key === 'Escape') {
+        if (dismissLayer.current()) e.preventDefault();
+        return;
+      }
       const targetEl = e.target as HTMLElement | null;
       const tag = targetEl?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-        if (e.key === 'Escape') setThoughtOpen(false);
         return;
       }
       // 弹窗开启或焦点停在按钮上时不拦截空格/方向键，避免穿透背景翻页或抢走按钮操作
@@ -3537,23 +3525,6 @@ export function WeReadFoliateReader(
         e.preventDefault();
         setSelection(null);
         handleDirectionalTurnRef.current(-1);
-      } else if (e.key === 'Escape') {
-        const closedMenu =
-          desktopAaOpenRef.current ||
-          mobileAaOpenRef.current ||
-          mobileChromeOpenRef.current ||
-          mobileDrawerOpenRef.current ||
-          thoughtOpenRefLocal.current ||
-          hasSelectionRef.current;
-        setSelection(null);
-        setDesktopAaOpen(false);
-        setMobileAaOpen(false);
-        setMobileChromeOpen(false);
-        setThoughtOpen(false);
-        setMobileDrawerOpen(false);
-        if (!closedMenu && autoReadActiveRef.current) {
-          stopAutoReadRef.current();
-        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -3581,66 +3552,48 @@ export function WeReadFoliateReader(
     }, 185);
   };
 
+  const saveSelectionNote = async (note: string, color: HighlightColorKey, style: HighlightStyleKey) => {
+    if (!selection || pendingNoteRef.current) return null;
+    pendingNoteRef.current = true;
+    try {
+      const highlight = { color, style, cfi: selection.cfi };
+      const existing = selection.existingNote;
+      if (existing) {
+        const ok = await onUpdateHighlightNote(existing, note, highlight);
+        return ok ? { ...existing, note, highlight } : null;
+      }
+      return await onSaveHighlightNote({
+        cardId: selection.cardId, passage: selection.text, note, highlight,
+      });
+    } finally {
+      pendingNoteRef.current = false;
+    }
+  };
+
   const applyHighlightStyleLive = async (
     nextColor: HighlightColorKey,
     nextStyle: HighlightStyleKey,
     keepPopover: boolean
   ) => {
+    if (!selection || pendingNoteRef.current) return;
+    const saved = await saveSelectionNote(
+      selection.existingNote?.note ?? '原文划线摘录', nextColor, nextStyle,
+    );
+    if (!saved) return;
     setHlColor(nextColor);
     setHlStyle(nextStyle);
     updateVisualPrefs({ defaultHlColor: nextColor, defaultHlStyle: nextStyle });
-    if (!selection) return;
-
-    if (selection.existingNote) {
-      const nextMap = saveNoteHighlightStyle(selection.existingNote.id, {
-        color: nextColor,
-        style: nextStyle,
-        cfi: selection.cfi,
-      });
-      setNoteStyles(nextMap);
-      await onUpdateHighlightNote(
-        selection.existingNote,
-        selection.existingNote.note,
-        nextColor,
-        nextStyle
-      );
-      if (!keepPopover) setSelection(null);
-    } else {
-      const created = await onSaveHighlightNote({
-        cardId: selection.cardId,
-        passage: selection.text,
-        note: '原文划线摘录',
-        color: nextColor,
-        style: nextStyle,
-      });
-      viewRef.current?.deselect();
-      if (created) {
-        const nextMap = saveNoteHighlightStyle(created.id, {
-          color: nextColor,
-          style: nextStyle,
-          cfi: selection.cfi,
-        });
-        setNoteStyles(nextMap);
-        if (keepPopover) {
-          setSelection((prev) => (prev ? { ...prev, existingNote: created } : null));
-        } else {
-          setSelection(null);
-        }
-      } else if (!keepPopover) {
-        setSelection(null);
-      }
-    }
+    if (!selection.existingNote) viewRef.current?.deselect();
+    setSelection(prev => prev?.cfi !== selection.cfi ? prev
+      : keepPopover && prev ? { ...prev, existingNote: saved } : null);
   };
 
   const handleToggleHighlight = async () => {
-    if (!selection) return;
+    if (!selection || pendingNoteRef.current) return;
     if (selection.existingNote) {
-      const target = selection.existingNote;
-      const nextMap = removeNoteHighlightStyle(target.id);
-      setNoteStyles(nextMap);
+      viewRef.current?.deselect();
       setSelection(null);
-      await onDeleteHighlightNote(target);
-      onShowToast('已删除划线', 'info');
+      onEditNoteInModal(selection.existingNote, true);
     } else {
       await applyHighlightStyleLive(hlColor, hlStyle, false);
     }
@@ -3653,41 +3606,26 @@ export function WeReadFoliateReader(
       selection.existingNote && selection.existingNote.note !== '原文划线摘录'
         ? selection.existingNote.note
         : '';
+    initialThought.current = { text: existingText, color: hlColor };
+    thoughtCaret.current = null;
+    setUnconfirmedThought(false);
+    setConfirmDiscard(false);
     setThoughtDraft(existingText);
     setThoughtOpen(true);
   };
 
   const handleSaveThought = async () => {
-    if (!selection || savingThought) return;
+    if (!selection || savingThought || confirmDiscard || pendingNoteRef.current) return;
+    setUnconfirmedThought(false);
     setSavingThought(true);
     try {
       const finalNote = thoughtDraft.trim() || '原文划线摘录';
-      if (selection.existingNote) {
-        const nextMap = saveNoteHighlightStyle(selection.existingNote.id, {
-          color: hlColor,
-          style: hlStyle,
-          cfi: selection.cfi,
-        });
-        setNoteStyles(nextMap);
-        await onUpdateHighlightNote(
-          selection.existingNote,
-          finalNote,
-          hlColor,
-          hlStyle
-        );
-      } else {
-        const created = await onSaveHighlightNote({
-          cardId: selection.cardId,
-          passage: selection.text,
-          note: finalNote,
-          color: hlColor,
-          style: hlStyle,
-        });
-        if (!created) return;
-        setNoteStyles(
-          saveNoteHighlightStyle(created.id, { color: hlColor, style: hlStyle, cfi: selection.cfi })
-        );
+      const saved = await saveSelectionNote(finalNote, hlColor, hlStyle);
+      if (!saved) {
+        setUnconfirmedThought(true);
+        return;
       }
+      if (hlColor !== initialThought.current.color) updateVisualPrefs({ defaultHlColor: hlColor });
       setThoughtSavedFlash(true);
       await new Promise<void>((resolve) => {
         window.setTimeout(resolve, 210);
@@ -3702,7 +3640,6 @@ export function WeReadFoliateReader(
 
   const handleThoughtColorPick = (nextColor: HighlightColorKey) => {
     setHlColor(nextColor);
-    updateVisualPrefs({ defaultHlColor: nextColor });
     setThoughtDotPulseKey(`${nextColor}-${Date.now()}`);
   };
 
@@ -3785,8 +3722,8 @@ export function WeReadFoliateReader(
       setAttr('page-head', activeChapter.chapterTitle);
       setAttr('page-head-right', mobileHeaderRightText);
       setAttr('page-head-bm', isBookmarked ? '1' : '');
-      setAttr('page-foot-left', `第 ${activeGlobalIndex + 1} / ${flatSections.length} 节`);
-      setAttr('page-foot-right', `${displayPct}%`);
+      setAttr('page-foot-left', searchLocate ? '' : `第 ${activeGlobalIndex + 1} / ${flatSections.length} 节`);
+      setAttr('page-foot-right', searchLocate ? '' : `${displayPct}%`);
       setAttr('page-chrome-ink', theme.inkSubtle);
     } else {
       setAttr('page-head', '');
@@ -3798,6 +3735,7 @@ export function WeReadFoliateReader(
   }, [
     engineReady,
     mobileFullBleedPaged,
+    searchLocate,
     activeChapter.chapterTitle,
     mobileHeaderRightText,
     isBookmarked,
@@ -3819,25 +3757,20 @@ export function WeReadFoliateReader(
   );
   const pendingChapterBusy = Boolean(webnovelPendingChapterIndex) || Boolean(webnovelContinuation?.loading);
 
-  // 手机悬浮抽屉平滑退场后再卸载（200ms 弹性滑出 + 遮罩淡出）
+  // 手机浮层退场后再卸载。转屏不重播打开时的进度动画。
   useEffect(() => {
     if (mobileDrawerOpen) {
       setMobileDrawerMounted(true);
-      setDrawerOpenSeq((n) => n + 1);
       return;
     }
     if (!mobileDrawerMounted) return;
-    const timer = window.setTimeout(() => {
-      setMobileDrawerMounted(false);
-    }, 200);
+    const timer = window.setTimeout(() => setMobileDrawerMounted(false), 200);
     return () => window.clearTimeout(timer);
   }, [mobileDrawerOpen, mobileDrawerMounted]);
 
   useEffect(() => {
-    if (desktopSidebarOpen) {
-      setDrawerOpenSeq((n) => n + 1);
-    }
-  }, [desktopSidebarOpen]);
+    if (drawerOpen) setDrawerOpenSeq(n => n + 1);
+  }, [drawerOpen]);
 
   // 自动展开当前所在的多节章节
   useEffect(() => {
@@ -3850,8 +3783,7 @@ export function WeReadFoliateReader(
 
   // 抽屉打开时自动把当前正在读的章节平滑滚动到可视区中段
   useEffect(() => {
-    const isOpen = isDesktop ? desktopSidebarOpen : mobileDrawerOpen;
-    if (!isOpen || panelTab !== 'toc') return;
+    if (!drawerOpen || panelTab !== 'toc' || tocSearchOpen) return;
     const timer = window.setTimeout(() => {
       const activeEl = tocScrollRef.current?.querySelector?.('[data-toc-active="1"]') as
         | HTMLElement
@@ -3859,13 +3791,14 @@ export function WeReadFoliateReader(
       activeEl?.scrollIntoView?.({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' });
     }, 140);
     return () => window.clearTimeout(timer);
-  }, [isDesktop, desktopSidebarOpen, mobileDrawerOpen, panelTab, reduceMotion]);
+  }, [drawerOpen, panelTab, reduceMotion, tocSearchOpen]);
 
   // 搜索框展开后自动聚焦
   useEffect(() => {
     if (!tocSearchOpen) return;
     const timer = window.setTimeout(() => {
-      tocSearchInputRef.current?.focus();
+      if (tocScrollRef.current) tocScrollRef.current.scrollTop = 0;
+      tocSearchInputRef.current?.focus({ preventScroll: true });
     }, 120);
     return () => window.clearTimeout(timer);
   }, [tocSearchOpen]);
@@ -3895,37 +3828,6 @@ export function WeReadFoliateReader(
     }, 60);
   };
 
-  const resolveSingleChapterTitle = (chapterTitle: string, cardTitle: string) => {
-    const ch = chapterTitle.trim();
-    const cd = cardTitle.trim();
-    if (!ch) return cd;
-    if (!cd) return ch;
-    if (ch === cd) return ch;
-    if (/^第\s*1\s*(?:\/\s*1\s*)?节$/.test(cd)) return ch;
-    if (cd.startsWith(ch)) {
-      const tail = cd.slice(ch.length).replace(/^[\s·:：\-—]+/, '').trim();
-      if (!tail || /^第\s*1\s*(?:\/\s*1\s*)?节$/.test(tail)) return ch;
-      return cd;
-    }
-    if (ch.includes(cd)) return ch;
-    return ch;
-  };
-
-  const resolveSubSectionTitle = (
-    chapterTitle: string,
-    cardTitle: string,
-    idx: number,
-    total: number
-  ) => {
-    const ch = chapterTitle.trim();
-    let cd = cardTitle.trim();
-    if (ch && cd.startsWith(ch)) {
-      const stripped = cd.slice(ch.length).replace(/^[\s·:：\-—]+/, '').trim();
-      if (stripped) cd = stripped;
-    }
-    return cd || `第 ${idx + 1} / ${total} 节`;
-  };
-
   const drawerRim = theme.isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(46, 38, 30, 0.09)';
   const drawerDivider = theme.isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(46, 38, 30, 0.075)';
   const drawerSubtleBg = theme.isDark ? 'rgba(255, 255, 255, 0.068)' : 'rgba(46, 38, 30, 0.055)';
@@ -3952,42 +3854,29 @@ export function WeReadFoliateReader(
       };
 
   const renderSidebarBody = (closeOnSelect: boolean) => {
+    const navigateToSection = (section: ReaderSection) => {
+      const targetId = section.card.id;
+      engineCurrentCardIdRef.current = targetId;
+      pendingGoToCardIdRef.current = targetId;
+      void viewRef.current?.goTo(targetId).catch(() => {
+        if (pendingGoToCardIdRef.current === targetId) onShowToast('未能打开这一节，请重试。', 'info');
+      }).finally(() => {
+        if (pendingGoToCardIdRef.current === targetId) pendingGoToCardIdRef.current = null;
+      });
+      onNavigateSection(section);
+      if (closeOnSelect) setDrawerOpen(false);
+    };
     if (panelTab === 'toc') {
-      const normalizedQuery = tocSearchQuery.trim().toLowerCase();
-      const filteredEntries = normalizedQuery
-        ? tocEntries.filter((entry) => {
-            if (entry.kind === 'pending') {
-              return entry.title.toLowerCase().includes(normalizedQuery);
-            }
-            const ch = entry.chapter;
-            return (
-              ch.chapterTitle.toLowerCase().includes(normalizedQuery) ||
-              ch.cards.some((c) => c.title.toLowerCase().includes(normalizedQuery))
-            );
-          })
-        : tocEntries;
-      const orderedEntries = tocReversed ? [...filteredEntries].reverse() : filteredEntries;
-
       const navigateToCard = (cardId: string) => {
         const sec = flatSections.find((s) => s.card.id === cardId);
-        if (sec) {
-          const targetId = sec.card.id;
-          engineCurrentCardIdRef.current = targetId;
-          pendingGoToCardIdRef.current = targetId;
-          void viewRef.current?.goTo(targetId).finally(() => {
-            if (pendingGoToCardIdRef.current === targetId) {
-              pendingGoToCardIdRef.current = null;
-            }
-          });
-          onNavigateSection(sec);
-        }
-        if (closeOnSelect) setMobileDrawerOpen(false);
+        if (sec) navigateToSection(sec);
       };
 
       return (
         <div style={{ display: 'flex', flexDirection: 'column' }}>
           {/* 可折叠章节快速筛选输入（平滑 grid-template-rows 展开） */}
-          <div className={`lt-drawer-search-wrap${tocSearchOpen ? ' open' : ''}`}>
+          <div data-search-shell="reader-toc" inert={!tocSearchOpen}
+            className={`lt-drawer-search-wrap${tocSearchOpen ? ' open' : ''}`}>
             <div className="lt-drawer-search-inner">
               <div
                 style={{
@@ -4007,7 +3896,7 @@ export function WeReadFoliateReader(
                   type="text"
                   value={tocSearchQuery}
                   onChange={(e) => setTocSearchQuery(e.target.value)}
-                  placeholder="快速筛章节名…"
+                  placeholder="筛选章节或小节"
                   aria-label="输入关键词筛选章节"
                   style={{
                     flex: 1,
@@ -4023,7 +3912,10 @@ export function WeReadFoliateReader(
                   <button
                     type="button"
                     aria-label="清空章节筛选"
-                    onClick={() => setTocSearchQuery('')}
+                    onClick={() => {
+                      setTocSearchQuery('');
+                      tocSearchInputRef.current?.focus({ preventScroll: true });
+                    }}
                     style={{
                       width: 24,
                       height: 24,
@@ -4045,7 +3937,7 @@ export function WeReadFoliateReader(
             </div>
           </div>
 
-          {webnovelDirectory ? (
+          {webnovelDirectory && !tocSearchQuery.trim() ? (
             <div
               style={{
                 fontSize: 12,
@@ -4064,409 +3956,34 @@ export function WeReadFoliateReader(
             </div>
           ) : null}
 
-          {orderedEntries.length === 0 ? (
-            <div
-              style={{
-                textAlign: 'center',
-                padding: '40px 14px',
-                fontSize: 13,
-                color: glass.muted,
-              }}
-            >
-              没有找到包含「{tocSearchQuery.trim()}」的章节
-            </div>
-          ) : (
-            <div
-              key={`toc-order-${tocOrderSeq}`}
-              className={tocOrderSeq > 0 ? 'lt-toc-list-settle' : undefined}
-              style={{ display: 'flex', flexDirection: 'column', gap: 3 }}
-            >
-              {orderedEntries.map((entry) => {
-                if (entry.kind === 'pending') {
-                  const isOpening = webnovelPendingChapterIndex === entry.index;
-                  return (
-                    <button
-                      key={`pending-ch-${entry.index}`}
-                      type="button"
-                      className="lt-toc-row"
-                      disabled={pendingChapterBusy || !onOpenWebnovelChapter}
-                      onClick={() => {
-                        onOpenWebnovelChapter?.(entry.index);
-                        if (closeOnSelect) setMobileDrawerOpen(false);
-                      }}
-                      title="点击实时加载这一章"
-                      style={
-                        {
-                          width: '100%',
-                          minHeight: 44,
-                          border: '1px solid transparent',
-                          textAlign: 'left',
-                          padding: '9px 12px',
-                          borderRadius: 12,
-                          background: 'transparent',
-                          color: glass.muted,
-                          fontWeight: 500,
-                          fontSize: 13,
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 8,
-                          cursor: pendingChapterBusy ? 'wait' : 'pointer',
-                          opacity: isOpening ? 0.62 : 0.86,
-                          '--lt-toc-hover-bg': drawerHoverBg,
-                        } as React.CSSProperties
-                      }
-                    >
-                      <span
-                        style={{
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {entry.title}
-                      </span>
-                      <span
-                        style={{
-                          flexShrink: 0,
-                          fontSize: 11.5,
-                          padding: '2px 7px',
-                          borderRadius: 999,
-                          background: drawerSubtleBg,
-                          color: glass.muted,
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {isOpening ? '加载中…' : '在线'}
-                      </span>
-                    </button>
-                  );
-                }
-
-                const chapter = entry.chapter;
-                const isMultiSection = chapter.cards.length > 1;
-
-                // ---- 单节章节：彻底去重，合并为干净单行，消除「双标题重复」与「0/1 噪音」 ----
-                if (!isMultiSection) {
-                  const card = chapter.cards[0];
-                  if (!card) return null;
-                  const isCur = card.id === activeCard.id;
-                  const isBm = bookmarkedCardIds.has(card.id);
-                  const isDone = completedCardIds.has(card.id);
-                  const rowTitle = resolveSingleChapterTitle(chapter.chapterTitle, card.title);
-                  return (
-                    <button
-                      key={`${card.id}-${isCur ? tocLocateFlashSeq : 0}`}
-                      type="button"
-                      data-toc-active={isCur ? '1' : undefined}
-                      className={`lt-toc-row${isCur && tocLocateFlashSeq > 0 ? ' lt-toc-locate-flash' : ''}`}
-                      onClick={() => navigateToCard(card.id)}
-                      style={
-                        {
-                          width: '100%',
-                          minHeight: 44,
-                          border: `1px solid ${isCur ? glass.accentBorder : 'transparent'}`,
-                          textAlign: 'left',
-                          padding: '10px 12px',
-                          borderRadius: 12,
-                          cursor: 'pointer',
-                          background: isCur ? glass.accentSoft : 'transparent',
-                          color: isCur ? drawerAccentInk : glass.ink,
-                          fontWeight: isCur ? 700 : 500,
-                          fontSize: 13.5,
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 8,
-                          '--lt-toc-hover-bg': isCur ? glass.accentSoft : drawerHoverBg,
-                          '--lt-toc-dot-ring': drawerDotRing,
-                        } as React.CSSProperties
-                      }
-                    >
-                      <span
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 8,
-                          minWidth: 0,
-                          flex: 1,
-                        }}
-                      >
-                        {isCur ? (
-                          <span
-                            className="lt-toc-cur-dot"
-                            aria-hidden="true"
-                            style={
-                              {
-                                width: 6,
-                                height: 6,
-                                borderRadius: 999,
-                                background: drawerAccentInk,
-                                flexShrink: 0,
-                                '--lt-toc-dot-ring': drawerDotRing,
-                              } as React.CSSProperties
-                            }
-                          />
-                        ) : null}
-                        <span
-                          style={{
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {rowTitle}
-                        </span>
-                      </span>
-                      {isBm || isDone ? (
-                        <span
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 5,
-                            flexShrink: 0,
-                          }}
-                        >
-                          {isBm ? (
-                            <IconBookmark size={13} filled style={{ color: glass.amber }} />
-                          ) : null}
-                          {isDone ? (
-                            <IconCheck size={13} style={{ color: drawerAccentInk, opacity: 0.85 }} />
-                          ) : null}
-                        </span>
-                      ) : null}
-                    </button>
-                  );
-                }
-
-                // ---- 多节章节：带平滑折叠动画与左侧竖导引线的手风琴分组 ----
-                const containsCur = chapter.cards.some((c) => c.id === activeCard.id);
-                const isExpanded = Boolean(normalizedQuery) || Boolean(tocExpandedChapters[chapter.chapterId]);
-                const totalSecCount = chapter.cards.length;
-                const readSecCount = chapter.cards.filter((c) => completedCardIds.has(c.id)).length;
-                const sectionBadgeText =
-                  readSecCount > 0
-                    ? `${readSecCount}/${totalSecCount}节`
-                    : `${totalSecCount}节`;
-
-                return (
-                  <div
-                    key={chapter.chapterId}
-                    style={{
-                      borderRadius: 14,
-                      background: isExpanded || containsCur ? drawerCardBg : 'transparent',
-                      border: `1px solid ${isExpanded || containsCur ? drawerDivider : 'transparent'}`,
-                      transition: 'background-color 0.2s ease, border-color 0.2s ease',
-                      marginBottom: 2,
-                    }}
-                  >
-                    <button
-                      type="button"
-                      className="lt-toc-row"
-                      aria-expanded={isExpanded}
-                      onClick={() =>
-                        setTocExpandedChapters((prev) => ({
-                          ...prev,
-                          [chapter.chapterId]: !prev[chapter.chapterId],
-                        }))
-                      }
-                      style={
-                        {
-                          width: '100%',
-                          minHeight: 44,
-                          border: 'none',
-                          textAlign: 'left',
-                          padding: '10px 12px',
-                          borderRadius: 13,
-                          background: 'transparent',
-                          color: containsCur ? drawerAccentInk : glass.ink,
-                          fontWeight: 600,
-                          fontSize: 13.5,
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 8,
-                          cursor: 'pointer',
-                          '--lt-toc-hover-bg': drawerHoverBg,
-                        } as React.CSSProperties
-                      }
-                    >
-                      <span
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 7,
-                          minWidth: 0,
-                          flex: 1,
-                        }}
-                      >
-                        <span
-                          style={{
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {chapter.chapterTitle}
-                        </span>
-                        <span
-                          style={{
-                            fontSize: 11,
-                            fontWeight: 600,
-                            padding: '2px 7px',
-                            borderRadius: 999,
-                            background: containsCur ? glass.accentSoft : drawerSubtleBg,
-                            color: containsCur ? drawerAccentInk : glass.muted,
-                            fontVariantNumeric: 'tabular-nums',
-                            flexShrink: 0,
-                          }}
-                        >
-                          {sectionBadgeText}
-                        </span>
-                      </span>
-                      <span
-                        className="lt-toc-chev"
-                        style={{
-                          color: glass.muted,
-                          opacity: isExpanded ? 0.9 : 0.62,
-                          transform: isExpanded ? 'rotate(90deg)' : 'rotate(0deg)',
-                          flexShrink: 0,
-                        }}
-                      >
-                        <IconChevronRight size={14} />
-                      </span>
-                    </button>
-
-                    <div className={`lt-toc-accordion-body${isExpanded ? ' open' : ''}`}>
-                      <div className="lt-toc-accordion-inner">
-                        <div style={{ padding: '0 8px 8px 16px' }}>
-                          <div
-                            style={{
-                              paddingLeft: 10,
-                              borderLeft: `1.5px solid ${
-                                containsCur ? glass.accentBorder : drawerDivider
-                              }`,
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: 2,
-                            }}
-                          >
-                            {chapter.cards.map((card, idx) => {
-                              const isCur = card.id === activeCard.id;
-                              const isBm = bookmarkedCardIds.has(card.id);
-                              const isDone = completedCardIds.has(card.id);
-                              const subLabel = resolveSubSectionTitle(
-                                chapter.chapterTitle,
-                                card.title,
-                                idx,
-                                chapter.cards.length
-                              );
-                              return (
-                                <button
-                                  key={`${card.id}-${isCur ? tocLocateFlashSeq : 0}`}
-                                  type="button"
-                                  data-toc-active={isCur ? '1' : undefined}
-                                  className={`lt-toc-row${
-                                    isCur && tocLocateFlashSeq > 0 ? ' lt-toc-locate-flash' : ''
-                                  }`}
-                                  onClick={() => navigateToCard(card.id)}
-                                  style={
-                                    {
-                                      width: '100%',
-                                      minHeight: 38,
-                                      border: `1px solid ${
-                                        isCur ? glass.accentBorder : 'transparent'
-                                      }`,
-                                      textAlign: 'left',
-                                      padding: '8px 10px',
-                                      borderRadius: 10,
-                                      cursor: 'pointer',
-                                      background: isCur ? glass.accentSoft : 'transparent',
-                                      color: isCur ? drawerAccentInk : glass.muted,
-                                      fontWeight: isCur ? 700 : 500,
-                                      fontSize: 12.5,
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      justifyContent: 'space-between',
-                                      gap: 8,
-                                      '--lt-toc-hover-bg': isCur
-                                        ? glass.accentSoft
-                                        : drawerHoverBg,
-                                      '--lt-toc-dot-ring': drawerDotRing,
-                                    } as React.CSSProperties
-                                  }
-                                >
-                                  <span
-                                    style={{
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      gap: 7,
-                                      minWidth: 0,
-                                      flex: 1,
-                                    }}
-                                  >
-                                    {isCur ? (
-                                      <span
-                                        className="lt-toc-cur-dot"
-                                        aria-hidden="true"
-                                        style={
-                                          {
-                                            width: 5,
-                                            height: 5,
-                                            borderRadius: 999,
-                                            background: drawerAccentInk,
-                                            flexShrink: 0,
-                                            '--lt-toc-dot-ring': drawerDotRing,
-                                          } as React.CSSProperties
-                                        }
-                                      />
-                                    ) : null}
-                                    <span
-                                      style={{
-                                        overflow: 'hidden',
-                                        textOverflow: 'ellipsis',
-                                        whiteSpace: 'nowrap',
-                                      }}
-                                    >
-                                      {subLabel}
-                                    </span>
-                                  </span>
-                                  {isBm || isDone ? (
-                                    <span
-                                      style={{
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: 4,
-                                        flexShrink: 0,
-                                      }}
-                                    >
-                                      {isBm ? (
-                                        <IconBookmark
-                                          size={12}
-                                          filled
-                                          style={{ color: glass.amber }}
-                                        />
-                                      ) : null}
-                                      {isDone ? (
-                                        <IconCheck
-                                          size={12}
-                                          style={{ color: drawerAccentInk, opacity: 0.85 }}
-                                        />
-                                      ) : null}
-                                    </span>
-                                  ) : null}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                );
+          <div key={tocOrderSeq} className={tocOrderSeq > 0 ? 'lt-toc-list-settle' : undefined}>
+            <ReaderTocRows
+              entries={tocEntries}
+              expanded={tocExpandedChapters}
+              bookmarks={bookmarkedCardIds}
+              completed={completedCardIds}
+              cardId={activeCard.id}
+              chapterId={activeChapter.chapterId}
+              open={drawerOpen}
+              locate={tocLocateFlashSeq}
+              query={tocSearchQuery}
+              searching={tocSearchOpen}
+              reversed={tocReversed}
+              loading={pendingChapterBusy}
+              pendingIndex={webnovelPendingChapterIndex}
+              navigate={navigateToCard}
+              toggle={id => setTocExpandedChapters(prev => ({ ...prev, [id]: !prev[id] }))}
+              load={onOpenWebnovelChapter && (index => {
+                onOpenWebnovelChapter(index);
+                if (closeOnSelect) setDrawerOpen(false);
               })}
-            </div>
-          )}
+              colors={{
+                ink: glass.ink, muted: glass.muted, amber: glass.amber, accent: drawerAccentInk,
+                soft: glass.accentSoft, border: glass.accentBorder, dot: drawerDotRing, card: drawerCardBg,
+                subtle: drawerSubtleBg, hover: drawerHoverBg, divider: drawerDivider,
+              }}
+            />
+          </div>
 
           {webnovelContinuation?.hasMore && !webnovelDirectory ? (
             <div style={{ padding: '10px 4px 12px' }}>
@@ -4507,210 +4024,59 @@ export function WeReadFoliateReader(
     }
 
     if (panelTab === 'notes') {
-      if (bookReadingNotes.length === 0) {
-        return (
-          <div style={{ textAlign: 'center', padding: '44px 16px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
-            <div
-              style={{
-                width: 44,
-                height: 44,
-                borderRadius: 14,
-                background: drawerSubtleBg,
-                color: glass.muted,
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <IconSpark size={18} />
-            </div>
-            <div style={{ fontSize: 13.5, fontWeight: 700, color: glass.ink }}>还没有划线或想法</div>
-            <div style={{ fontSize: 12, color: glass.muted, lineHeight: 1.6, maxWidth: 220 }}>
-              在正文拖动选中任意一句话，即可划线高亮或记录阅读想法。
-            </div>
-          </div>
-        );
-      }
       return (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {bookReadingNotes.map((item) => {
-            const app = noteStyles[item.id];
-            const barColor =
-              HIGHLIGHT_COLORS[app?.color ?? 'amber']?.hex ?? glass.amber;
-            const sec = flatSections.find((s) => s.card.id === item.cardId);
-            return (
-              <div
-                key={item.id}
-                className="lt-toc-row"
-                onClick={() => {
-                  if (sec) onNavigateSection(sec);
-                  if (closeOnSelect) setMobileDrawerOpen(false);
-                }}
-                style={
-                  {
-                    padding: '12px 13px',
-                    borderRadius: 14,
-                    background: drawerCardBg,
-                    border: `1px solid ${drawerRim}`,
-                    cursor: 'pointer',
-                    '--lt-toc-hover-bg': drawerHoverBg,
-                  } as React.CSSProperties
-                }
-              >
-                {item.passage ? (
-                  <div
-                    style={{
-                      fontSize: 12.5,
-                      lineHeight: 1.58,
-                      color: glass.muted,
-                      borderLeft: `2.5px solid ${barColor}`,
-                      paddingLeft: 8,
-                      marginBottom: 6,
-                    }}
-                  >
-                    {item.passage}
-                  </div>
-                ) : null}
-                <div style={{ fontSize: 13, color: glass.ink, lineHeight: 1.55 }}>
-                  {item.note}
-                </div>
-                <div
-                  style={{
-                    marginTop: 7,
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    fontSize: 12,
-                    color: glass.muted,
-                  }}
-                >
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {item.chapterTitle}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onEditNoteInModal(item);
-                    }}
-                    style={{
-                      border: 'none',
-                      background: 'transparent',
-                      color: drawerAccentInk,
-                      fontWeight: 700,
-                      fontSize: 12,
-                      minHeight: 36,
-                      padding: '4px 8px',
-                      cursor: 'pointer',
-                      flexShrink: 0,
-                    }}
-                  >
-                    编辑
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        <ReaderNotePanel
+          notes={bookReadingNotes}
+          sections={flatSections}
+          colors={{
+            ink: glass.ink, muted: glass.muted, accent: drawerAccentInk, rim: drawerRim,
+            card: drawerCardBg, subtle: drawerSubtleBg, hover: drawerHoverBg,
+          }}
+          onEdit={onEditNoteInModal}
+          onSelect={(note, section) => {
+            if (closeOnSelect) setDrawerOpen(false);
+            const view = viewRef.current;
+            if (!view) return;
+            const targetId = section.card.id;
+            const current = view.renderer?.getContents?.()[0];
+            const inSection = current && flatSectionsRef.current[current.index]?.card.id === targetId;
+            engineCurrentCardIdRef.current = targetId;
+            pendingGoToCardIdRef.current = targetId;
+            onNavigateSection(section);
+            const navigate = async () => {
+              if (!inSection) await view.goTo(targetId);
+              if (engineCurrentCardIdRef.current === targetId && note.passage.trim()) {
+                await revealNote(view, note);
+              }
+            };
+            void navigate().catch(() => {
+              onShowToast('未能定位到这条笔记，请重新打开章节。', 'info');
+            }).finally(() => {
+              if (pendingGoToCardIdRef.current === targetId) pendingGoToCardIdRef.current = null;
+            });
+          }}
+        />
       );
     }
 
     if (panelTab === 'bookmarks') {
-      if (bookmarkedSections.length === 0) {
-        return (
-          <div style={{ textAlign: 'center', padding: '44px 16px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
-            <div
-              style={{
-                width: 44,
-                height: 44,
-                borderRadius: 14,
-                background: drawerSubtleBg,
-                color: glass.amber,
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <IconBookmark size={18} />
-            </div>
-            <div style={{ fontSize: 13.5, fontWeight: 700, color: glass.ink }}>还没有书签</div>
-            <div style={{ fontSize: 12, color: glass.muted, lineHeight: 1.6, maxWidth: 220 }}>
-              阅读时点击右上角书签图标，即可把重要章节收入这里。
-            </div>
-          </div>
-        );
-      }
       return (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {bookmarkedSections.map((sec) => {
-            const single = sec.chapter.cards.length <= 1;
-            const mainTitle = single
-              ? resolveSingleChapterTitle(sec.chapter.chapterTitle, sec.card.title)
-              : sec.chapter.chapterTitle;
-            return (
-              <button
-                key={sec.card.id}
-                type="button"
-                className="lt-toc-row"
-                onClick={() => {
-                  onNavigateSection(sec);
-                  if (closeOnSelect) setMobileDrawerOpen(false);
-                }}
-                style={
-                  {
-                    width: '100%',
-                    minHeight: 48,
-                    textAlign: 'left',
-                    padding: '11px 13px',
-                    borderRadius: 14,
-                    background: drawerCardBg,
-                    border: `1px solid ${drawerRim}`,
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                    '--lt-toc-hover-bg': drawerHoverBg,
-                  } as React.CSSProperties
-                }
-              >
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div
-                    style={{
-                      fontSize: 13,
-                      fontWeight: 700,
-                      color: glass.ink,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {mainTitle}
-                  </div>
-                  {!single ? (
-                    <div
-                      style={{
-                        fontSize: 12,
-                        color: glass.muted,
-                        marginTop: 3,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {sec.card.title}
-                    </div>
-                  ) : null}
-                </div>
-                <IconBookmark size={14} filled style={{ color: glass.amber, flexShrink: 0 }} />
-              </button>
-            );
-          })}
-        </div>
+        <ReaderBookmarkPanel
+          bookmarks={bookmarkedSections}
+          activeId={activeCard.id}
+          open={drawerOpen}
+          onSelect={navigateToSection}
+          onRemove={props.onRemoveBookmark}
+          colors={{
+            ink: glass.ink, muted: glass.muted, amber: glass.amber, accent: drawerAccentInk, rim: drawerRim,
+            card: drawerCardBg, subtle: drawerSubtleBg, hover: drawerHoverBg,
+            soft: glass.accentSoft, border: glass.accentBorder,
+          }}
+        />
       );
     }
 
-    // 本节工具（AI 精炼 / 隐私权限 / 抽一题 / 标已读）
+    // 本节工具
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div
@@ -4770,7 +4136,7 @@ export function WeReadFoliateReader(
           }}
         >
           <div style={{ fontSize: 13, fontWeight: 700, color: glass.ink }}>
-            晴语伴读闭环
+            阅读与练习
           </div>
           <button
             type="button"
@@ -4810,7 +4176,7 @@ export function WeReadFoliateReader(
             type="button"
             className="lt-drawer-dock-btn"
             onClick={() => {
-              if (closeOnSelect) setMobileDrawerOpen(false);
+              if (closeOnSelect) setDrawerOpen(false);
               onMarkSectionRead();
             }}
             style={{
@@ -4831,12 +4197,34 @@ export function WeReadFoliateReader(
             <IconCheck size={14} />
             <span>{isCompleted ? '本节已标记为已读' : '标记本节已读'}</span>
           </button>
+          {reviewPlan && onReviewSection && (
+            <button
+              type="button"
+              className="lt-drawer-dock-btn"
+              disabled={reviewPlan.saving}
+              aria-label={reviewPlan.date ? '调整复习日期，当前为 ' + reviewPlan.date : '将本节加入复习'}
+              onClick={() => {
+                if (reviewPlan.date && closeOnSelect) setDrawerOpen(false);
+                onReviewSection();
+              }}
+              style={{
+                minHeight: 44, borderRadius: 12, border: `1px solid ${drawerRim}`,
+                background: drawerSubtleBg, color: reviewPlan.date ? drawerAccentInk : glass.ink,
+                fontSize: 12.5, fontWeight: 600, cursor: reviewPlan.saving ? 'wait' : 'pointer',
+                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+              }}
+            >
+              <IconCalendar size={15} />
+              <span>{reviewPlan.saving ? '记录中…' : reviewPlan.date
+                ? reviewPlan.date + ' 复习 · 调整日期' : '加入复习'}</span>
+            </button>
+          )}
           <button
             type="button"
             className="lt-drawer-dock-btn"
             disabled={distillingChapter}
             onClick={() => {
-              if (closeOnSelect) setMobileDrawerOpen(false);
+              if (closeOnSelect) setDrawerOpen(false);
               onRequestDistillChapter();
             }}
             style={{
@@ -4868,7 +4256,7 @@ export function WeReadFoliateReader(
             type="button"
             className="lt-drawer-dock-btn"
             onClick={() => {
-              if (closeOnSelect) setMobileDrawerOpen(false);
+              if (closeOnSelect) setDrawerOpen(false);
               onOpenQuiz();
             }}
             style={{
@@ -4893,7 +4281,7 @@ export function WeReadFoliateReader(
             type="button"
             className="lt-drawer-dock-btn"
             onClick={() => {
-              if (closeOnSelect) setMobileDrawerOpen(false);
+              if (closeOnSelect) setDrawerOpen(false);
               onPractice();
             }}
             style={{
@@ -5221,10 +4609,8 @@ export function WeReadFoliateReader(
                 aria-label={tocSearchOpen ? '收起章节筛选' : '打开章节筛选'}
                 aria-pressed={tocSearchOpen}
                 onClick={() => {
-                  setTocSearchOpen((prev) => {
-                    if (prev) setTocSearchQuery('');
-                    return !prev;
-                  });
+                  if (tocSearchOpen) setTocSearchQuery('');
+                  setTocSearchOpen(!tocSearchOpen);
                 }}
                 style={{
                   width: 36,
@@ -5339,21 +4725,45 @@ export function WeReadFoliateReader(
         />
       ) : null}
 
-      {/* ============ 形态一：桌面网页端左侧方案 A 轻雾悬浮书架边栏 ============ */}
-      {isDesktop ? (
+      {/* 使用同一个 aside，在桌面参与排版，在手机覆盖于阅读舞台。 */}
+      {!isDesktop && (mobileDrawerMounted || drawerOpen) ? (
+        <div
+          className={drawerOpen ? 'lt-drawer-backdrop-in' : 'lt-drawer-backdrop-out'}
+          onClick={() => setDrawerOpen(false)}
+          aria-hidden="true"
+          style={{
+            position: 'absolute', inset: 0, zIndex: 42, pointerEvents: drawerOpen ? 'auto' : 'none',
+            background: theme.isDark ? 'rgba(0, 0, 0, 0.46)' : 'rgba(28, 22, 14, 0.22)',
+          }}
+        />
+      ) : null}
+      {isDesktop || mobileDrawerMounted || drawerOpen ? (
         <aside
-          id="lt-wr-desktop-toc"
-          aria-label="目录与笔记"
-          inert={!desktopSidebarOpen}
-          data-toc-drawer="desktop"
-          className={`lt-wr-sidebar lt-frosted-grain${desktopSidebarOpen ? '' : ' collapsed'}`}
+          id={isDesktop ? 'lt-wr-desktop-toc' : undefined}
+          role={isDesktop ? undefined : 'dialog'}
+          aria-label={isDesktop ? '目录与笔记' : '目录与阅读工具'}
+          inert={!drawerOpen}
+          data-toc-drawer={isDesktop ? 'desktop' : 'mobile'}
+          data-drawer-state={isDesktop ? undefined : drawerOpen ? 'open' : 'closing'}
+          className={isDesktop
+            ? `lt-wr-sidebar lt-frosted-grain${drawerOpen ? '' : ' collapsed'}`
+            : `lt-frosted-grain ${drawerOpen ? 'lt-drawer-panel-in' : 'lt-drawer-panel-out'}`}
           style={{
             ...drawerSurfaceCss,
             color: glass.ink,
             border: `1px solid ${drawerRim}`,
+            ...(!isDesktop ? {
+              position: 'absolute', zIndex: 45,
+              top: 'calc(10px + var(--lt-reader-top))',
+              bottom: 'calc(10px + var(--lt-reader-bottom))',
+              left: 'calc(10px + env(safe-area-inset-left, 0px))',
+              width: 'min(338px, calc(100% - 44px - env(safe-area-inset-left, 0px)))',
+              borderRadius: 24, overflow: 'hidden', display: 'flex', flexDirection: 'column',
+              pointerEvents: drawerOpen ? 'auto' : 'none',
+            } as React.CSSProperties : {}),
           }}
         >
-          {renderBookshelfDrawerContent(false, () => setDesktopSidebarOpen(false))}
+          {renderBookshelfDrawerContent(!isDesktop, () => setDrawerOpen(false))}
         </aside>
       ) : null}
 
@@ -5403,7 +4813,7 @@ export function WeReadFoliateReader(
               <button
                 type="button"
                 className="lt-wr-pill-btn"
-                onClick={() => setDesktopSidebarOpen((prev) => !prev)}
+                onClick={() => setDrawerOpen((prev) => !prev)}
                 aria-label="展开或收起目录栏"
                 aria-expanded={desktopSidebarOpen}
                 aria-controls="lt-wr-desktop-toc"
@@ -5566,7 +4976,7 @@ export function WeReadFoliateReader(
                   fontSize: 12,
                   color: theme.inkSubtle,
                   userSelect: 'none',
-                  opacity: readerChromeVisible ? 0 : 1,
+                  opacity: mobileToolsVisible || modalOpen ? 0 : 1,
                   transition: 'opacity 0.2s ease',
                 }}
               >
@@ -5783,7 +5193,7 @@ export function WeReadFoliateReader(
                         pointerEvents: 'none',
                       }
                     : { flexShrink: 0 }),
-                  height: 32,
+                  height: searchLocate && !mobileFullBleedPaged ? 52 : 32,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
@@ -5791,7 +5201,7 @@ export function WeReadFoliateReader(
                   fontSize: 12,
                   color: theme.inkSubtle,
                   userSelect: 'none',
-                  opacity: autoDockOpen || mobileChromeOpen || mobileAaOpen ? 0 : 1,
+                  opacity: searchLocate || autoDockOpen || mobileChromeOpen || mobileAaOpen ? 0 : 1,
                   transition: 'opacity 0.2s ease',
                 }}
               >
@@ -5854,7 +5264,7 @@ export function WeReadFoliateReader(
                   <span>上一页</span>
                 </button>
 
-                <div style={{ flex: 1, maxWidth: 460, display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div style={{ flex: 1, maxWidth: 460, display: searchLocate ? 'none' : 'flex', alignItems: 'center', gap: 10 }}>
                   <span
                     style={{
                       whiteSpace: 'nowrap',
@@ -6087,7 +5497,7 @@ export function WeReadFoliateReader(
                       onClick={() => {
                         setMobileChromeOpen(false);
                         setPanelTab('tools');
-                        setMobileDrawerOpen(true);
+                        setDrawerOpen(true);
                       }}
                       aria-label="更多选项"
                       style={{
@@ -6252,7 +5662,7 @@ export function WeReadFoliateReader(
                       onClick={() => {
                         setMobileChromeOpen(false);
                         setPanelTab('toc');
-                        setMobileDrawerOpen(true);
+                        setDrawerOpen(true);
                       }}
                       style={{
                         border: 'none',
@@ -6425,70 +5835,22 @@ export function WeReadFoliateReader(
                   onShowToast={onShowToast}
                 />
 
-                {/* 手机左侧方案 A 轻雾悬浮书架抽屉（四周留白圆角 + 物理弹簧滑入滑出） */}
-                {mobileDrawerMounted ? (
-                  <>
-                    <div
-                      className={
-                        mobileDrawerOpen ? 'lt-drawer-backdrop-in' : 'lt-drawer-backdrop-out'
-                      }
-                      onClick={() => {
-                        if (mobileDrawerOpen) setMobileDrawerOpen(false);
-                      }}
-                      aria-hidden="true"
-                      style={{
-                        position: 'absolute',
-                        inset: 0,
-                        background: theme.isDark
-                          ? 'rgba(0, 0, 0, 0.46)'
-                          : 'rgba(28, 22, 14, 0.22)',
-                        zIndex: 42,
-                        pointerEvents: mobileDrawerOpen ? 'auto' : 'none',
-                      }}
-                    />
-                    <div
-                      role="dialog"
-                      aria-label="目录与阅读工具"
-                      data-toc-drawer="mobile"
-                      data-drawer-state={mobileDrawerOpen ? 'open' : 'closing'}
-                      className={`lt-frosted-grain ${
-                        mobileDrawerOpen ? 'lt-drawer-panel-in' : 'lt-drawer-panel-out'
-                      }`}
-                      style={{
-                        position: 'absolute',
-                        top: 'calc(10px + var(--lt-reader-top))',
-                        bottom: 'calc(10px + var(--lt-reader-bottom))',
-                        left: 'calc(10px + env(safe-area-inset-left, 0px))',
-                        width: 'min(338px, calc(100% - 44px - env(safe-area-inset-left, 0px)))',
-                        borderRadius: 24,
-                        overflow: 'hidden',
-                        ...drawerSurfaceCss,
-                        color: glass.ink,
-                        border: `1px solid ${drawerRim}`,
-                        zIndex: 45,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        pointerEvents: mobileDrawerOpen ? 'auto' : 'none',
-                      }}
-                    >
-                      {renderBookshelfDrawerContent(true, () => setMobileDrawerOpen(false))}
-                    </div>
-                  </>
-                ) : null}
               </>
             ) : null}
 
             {/* 冰透悬浮查找条（从 BookSearch 定位回来后出现） */}
-            {searchLocate ? (
+            {searchLocate && !mobileToolsVisible ? (
               <div
+                data-lt-search-dock="1"
                 className="lt-frosted-grain lt-wr-float-island"
                 data-liquid-island="1"
                 style={{
                   position: 'absolute',
-                  bottom: isDesktop ? 76 : 'calc(46px + var(--lt-reader-bottom))',
+                  bottom: isDesktop ? 13 : 'calc(5px + var(--lt-reader-bottom))',
                   left: '50%',
                   transform: 'translateX(-50%)',
-                  maxWidth: 'calc(100% - 20px)',
+                  maxWidth: isDesktop ? 'calc(100% - 240px)' : 'calc(100% - 20px)',
+                  boxSizing: 'border-box',
                   zIndex: 28,
                   ...getFloatingIslandGlassCss(glass, 'pill'),
                   border: `1px solid ${islandRim}`,
@@ -6503,23 +5865,27 @@ export function WeReadFoliateReader(
                   overflow: 'hidden',
                 }}
               >
-                <span
+                <button
+                  type="button"
+                  aria-label={`搜索本书，${searchLocate.query}，第 ${searchLocate.hitIndex + 1} 处，共 ${searchLocate.totalHits}${searchLocate.scanning ? ' 处以上' : ' 处'}`}
+                  onClick={onOpenSearch}
                   style={{
-                    fontWeight: 600,
-                    minWidth: 0,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
+                    cursor: 'pointer', font: 'inherit', background: 'none', border: 0, color: 'inherit', padding: 0,
+                    display: 'flex', alignItems: 'center', gap: 6, minHeight: 44,
+                    fontWeight: 600, minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap',
                   }}
                 >
-                  「{searchLocate.query}」{' '}
-                  {searchLocate.totalHits > 0
-                    ? `${searchLocate.hitIndex + 1}/${searchLocate.totalHits}`
-                    : `第 ${searchLocate.index + 1} 段`}
-                </span>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>「{searchLocate.query}」</span>
+                  <span style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
+                    {searchLocate.totalHits > 0
+                      ? `${searchLocate.hitIndex + 1}/${searchLocate.totalHits}${searchLocate.scanning ? '+' : ''}`
+                      : `第 ${searchLocate.index + 1} 段`}
+                  </span>
+                </button>
                 <button
                   type="button"
                   onClick={() => onStepSearchHit(-1)}
-                  disabled={searchLocate.totalHits <= 1}
+                  disabled={!canStepSearch(-1)}
                   aria-label="上一处搜索结果"
                   style={{
                     width: 44,
@@ -6533,7 +5899,7 @@ export function WeReadFoliateReader(
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    opacity: searchLocate.totalHits <= 1 ? 0.35 : 1,
+                    opacity: canStepSearch(-1) ? 1 : 0.35,
                   }}
                 >
                   <IconChevronUp size={16} />
@@ -6541,7 +5907,7 @@ export function WeReadFoliateReader(
                 <button
                   type="button"
                   onClick={() => onStepSearchHit(1)}
-                  disabled={searchLocate.totalHits <= 1}
+                  disabled={!canStepSearch(1)}
                   aria-label="下一处搜索结果"
                   style={{
                     width: 44,
@@ -6555,7 +5921,7 @@ export function WeReadFoliateReader(
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    opacity: searchLocate.totalHits <= 1 ? 0.35 : 1,
+                    opacity: canStepSearch(1) ? 1 : 0.35,
                   }}
                 >
                   <IconChevronDown size={16} />
@@ -6649,9 +6015,7 @@ export function WeReadFoliateReader(
                       <div
                         data-testid="thought-composer-scrim"
                         className={thoughtClosing ? 'lt-thought-scrim-out' : 'lt-thought-scrim-in'}
-                        onClick={() => {
-                          if (!savingThought) setThoughtOpen(false);
-                        }}
+                        onClick={closeThought}
                         style={{
                           position: 'absolute',
                           inset: 0,
@@ -6664,9 +6028,12 @@ export function WeReadFoliateReader(
 
                       <div
                         key={thoughtSeq}
-                        role="dialog"
+                        role={confirmDiscard ? 'alertdialog' : 'dialog'}
                         aria-modal="true"
-                        aria-label="写下你的想法"
+                        aria-label={confirmDiscard ? '放弃未保存的想法？' : '写下你的想法'}
+                        onKeyDown={e => {
+                          if (confirmDiscard && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) e.preventDefault();
+                        }}
                         data-testid="thought-composer-island"
                         data-theme-mode={darkIsland ? 'dark' : 'light'}
                         className={`lt-frosted-grain ${
@@ -6699,6 +6066,29 @@ export function WeReadFoliateReader(
                           gap: compactEditor ? 6 : 10,
                         }}
                       >
+                        {confirmDiscard ? (
+                          <div style={{
+                            display: 'flex', flexDirection: inlineEditor ? 'row' : 'column', flex: 1,
+                            gap: 12, alignItems: 'center', justifyContent: 'space-between',
+                            padding: inlineEditor ? '2px 6px' : '6px 2px 2px',
+                          }}>
+                            <strong style={{ fontSize: 14, lineHeight: 1.5 }}>
+                              {inlineEditor ? '放弃修改？' : '放弃未保存的想法？'}
+                            </strong>
+                            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                              <button type="button" onClick={discardThought}
+                                style={{ minHeight: 40, border: 0, background: cancelBg, color: glass.ink,
+                                  borderRadius: 999, padding: '0 13px', cursor: 'pointer', fontSize: 13 }}>
+                                放弃修改
+                              </button>
+                              <button type="button" autoFocus onClick={() => setConfirmDiscard(false)}
+                                style={{ minHeight: 40, border: 0, background: saveBg, color: saveInk,
+                                  borderRadius: 999, padding: '0 15px', cursor: 'pointer', fontSize: 13, fontWeight: 700 }}>
+                                继续编辑
+                              </button>
+                            </div>
+                          </div>
+                        ) : <>
                         {/* 1. 紧凑顶栏：呼吸色点 + 标题 | 四色标 + 关闭 */}
                         <div
                           className="lt-thought-stagger-1"
@@ -6781,7 +6171,7 @@ export function WeReadFoliateReader(
                             })}
                             <button
                               type="button"
-                              onClick={() => setThoughtOpen(false)}
+                              onClick={closeThought}
                               aria-label="关闭写想法"
                               className="lt-thought-close-btn"
                               style={{
@@ -6886,18 +6276,16 @@ export function WeReadFoliateReader(
                             ref={thoughtTextareaRef}
                             data-testid="thought-composer-input"
                             aria-label="阅读想法"
+                            readOnly={savingThought}
                             rows={oneLine ? 1 : compactEditor ? 2 : 3}
                             value={thoughtDraft}
                             onFocus={() => setThoughtInputFocused(true)}
                             onBlur={() => setThoughtInputFocused(false)}
                             onChange={(e) => setThoughtDraft(e.target.value)}
                             onKeyDown={(e) => {
-                              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                              if (!e.nativeEvent.isComposing && !e.repeat && (e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                                 e.preventDefault();
                                 void handleSaveThought();
-                              } else if (e.key === 'Escape') {
-                                e.preventDefault();
-                                setThoughtOpen(false);
                               }
                             }}
                             placeholder={inlineEditor ? '写下想法…' : '记下读到这里时的启发，或打算怎么用在下次沟通里…'}
@@ -6993,12 +6381,13 @@ export function WeReadFoliateReader(
                               color: glass.muted,
                             }}
                           >
-                            {inlineEditor ? null : isDesktop ? '⌘ / Ctrl + Enter 快速保存 · Esc 关闭' : '自动附带当前划线'}
+                            {unconfirmedThought ? <span role="alert">{inlineEditor ? '请重试' : '未确认保存，草稿已保留'}</span>
+                              : inlineEditor ? null : isDesktop ? '⌘ / Ctrl + Enter 快速保存 · Esc 关闭' : '自动附带当前划线'}
                           </span>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                             <button
                               type="button"
-                              onClick={() => setThoughtOpen(false)}
+                              onClick={closeThought}
                               className="lt-thought-cancel-btn"
                               style={{
                                 border: 'none',
@@ -7052,6 +6441,7 @@ export function WeReadFoliateReader(
                             </button>
                           </div>
                         </div>
+                        </>}
                       </div>
                     </>
                   );
@@ -7073,7 +6463,7 @@ export function WeReadFoliateReader(
                 aria-controls="lt-wr-desktop-toc"
                 onClick={() => {
                   setDesktopAaOpen(false);
-                  setDesktopSidebarOpen((prev) => !prev);
+                  setDrawerOpen((prev) => !prev);
                 }}
                 style={{
                   ...getFloatingIslandGlassCss(glass, 'pill'),

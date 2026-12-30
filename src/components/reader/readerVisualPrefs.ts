@@ -1,3 +1,9 @@
+import {
+  isHlColor, isHlStyle, noteHighlight,
+  type HighlightColorKey, type HighlightStyleKey, type NoteHighlightAppearance,
+} from '../../domain/noteHighlight';
+export type { HighlightColorKey, HighlightStyleKey, NoteHighlightAppearance } from '../../domain/noteHighlight';
+
 export type WeReadDayTheme =
   | 'white'
   | 'sepia'
@@ -16,8 +22,6 @@ export type PaperTexturePreset = 'none' | 'xuan' | 'linen';
 export type DesktopReaderLayout = 'spread' | 'single' | 'scroll';
 export type MobileReaderFlow = 'paginated' | 'scrolled';
 export type ReaderExtendedFontFamily = 'sans' | 'serif' | 'kai';
-export type HighlightColorKey = 'amber' | 'pink' | 'mint' | 'blue';
-export type HighlightStyleKey = 'squiggly' | 'highlight' | 'underline';
 
 export interface CustomThemeColors {
   paperBg: string;
@@ -562,13 +566,6 @@ export interface ReaderVisualPrefs {
   defaultHlStyle: HighlightStyleKey;
 }
 
-export interface NoteHighlightAppearance {
-  color: HighlightColorKey;
-  style: HighlightStyleKey;
-  /** Exact selection within a section, absent on notes created before range tracking. */
-  cfi?: string;
-}
-
 export const DEFAULT_READER_VISUAL_PREFS: ReaderVisualPrefs = {
   dayPaperTheme: 'sepia',
   nightPaperTheme: 'night',
@@ -742,14 +739,6 @@ function isAutoPageSeconds(v: unknown): v is AutoPageSeconds {
   return v === 6 || v === 10 || v === 15 || v === 22;
 }
 
-function isHlColor(v: unknown): v is HighlightColorKey {
-  return v === 'amber' || v === 'pink' || v === 'mint' || v === 'blue';
-}
-
-function isHlStyle(v: unknown): v is HighlightStyleKey {
-  return v === 'squiggly' || v === 'highlight' || v === 'underline';
-}
-
 export function loadReaderVisualPrefs(): ReaderVisualPrefs {
   const storage = getSafeWebStorage();
   if (!storage) return { ...DEFAULT_READER_VISUAL_PREFS };
@@ -847,15 +836,10 @@ export function loadNoteHighlightStyles(): Record<string, NoteHighlightAppearanc
     const raw = storage.getItem(NOTE_STYLES_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const out: Record<string, NoteHighlightAppearance> = {};
+    const out: Record<string, NoteHighlightAppearance> = Object.create(null);
     for (const [k, v] of Object.entries(parsed)) {
-      if (!v || typeof v !== 'object') continue;
-      const obj = v as Record<string, unknown>;
-      if (isHlColor(obj.color) && isHlStyle(obj.style)) {
-        const cfi = typeof obj.cfi === 'string' && obj.cfi.length <= 1024 &&
-          obj.cfi.startsWith('epubcfi(') && obj.cfi.endsWith(')') ? obj.cfi : undefined;
-        out[k] = { color: obj.color, style: obj.style, ...(cfi ? { cfi } : {}) };
-      }
+      const highlight = noteHighlight(v);
+      if (highlight) out[k] = highlight;
     }
     return out;
   } catch {

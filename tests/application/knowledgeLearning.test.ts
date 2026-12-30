@@ -1310,6 +1310,96 @@ describe('unified study queue, 4-mode dynamic quiz & active learning streak', ()
     }
   });
 
+  it('跨卡提交时拒绝旧题，当前卡的掌握度、日期与经验流水不变', async () => {
+    const { repository, services } = await createHarness();
+    try {
+      const old = await services.knowledge.getQuizQuestion({
+        knowledgeId: 'kb-2', mode: 'discriminate', preferOffline: true,
+      });
+      const active = await services.knowledge.getQuizQuestion({
+        knowledgeId: 'kb-3', mode: 'discriminate', preferOffline: true,
+      });
+      const before = await repository.exportSnapshot();
+      const option = old.options!.find(o => o.isCorrect)!.id;
+      for (const [quizId, question] of [
+        [old.id, old], [active.id, old], [old.id, active],
+        [active.id, { ...old, knowledgeId: 'kb-3' }],
+      ] as const) {
+        await expect(services.knowledge.submitQuizAttempt({
+          knowledgeId: 'kb-3', quizId, question, selectedOptionId: option, preferOffline: true,
+        })).rejects.toThrow(/题目.*当前/);
+      }
+      const after = await repository.exportSnapshot();
+      expect(after.tables.knowledge_items).toEqual(before.tables.knowledge_items);
+      expect(after.tables.xp_ledger).toEqual(before.tables.xp_ledger);
+    } finally {
+      await repository.close?.();
+    }
+  });
+
+  it('重开同一道动态题时保留题号、轮次和选项，其他卡的题号不参与出题', async () => {
+    const { repository, services } = await createHarness();
+    try {
+      const item = (await repository.knowledgeRepo.getItem('kb-2'))!;
+      const original = await services.knowledge.getQuizQuestion({
+        knowledgeId: item.id, attemptIndex: 7, mode: 'discriminate', preferOffline: true,
+      });
+      await repository.knowledgeRepo.upsertItem({ ...item, reviewCount: item.reviewCount + 1 });
+      const reopened = await services.knowledge.getQuizQuestion({
+        knowledgeId: item.id, quizId: original.id, preferOffline: true,
+      });
+      expect(reopened).toEqual(original);
+      const other = { knowledgeId: 'kb-3', preferOffline: true };
+      expect(await services.knowledge.getQuizQuestion({ ...other, quizId: original.id }))
+        .toEqual(await services.knowledge.getQuizQuestion(other));
+    } finally {
+      await repository.close?.();
+    }
+  });
+
+  it.each(['cancel', 'replace'] as const)('等候成绩写入期间发生 %s 则不改写当前文章或奖励', async action => {
+    const { repository, services } = await createHarness();
+    try {
+      const knowledgeId = 'kb-2';
+      const question = await services.knowledge.getQuizQuestion({ knowledgeId, preferOffline: true, mode: 'discriminate' });
+      const before = await repository.exportSnapshot();
+      const abort = new AbortController();
+      const original = (await repository.knowledgeRepo.getItem(knowledgeId))!;
+      const current = action === 'cancel' ? original : { ...original, rawSourceText: '同编号新导入的章节' };
+      const run = repository.runInTransaction.bind(repository);
+      vi.spyOn(repository, 'runInTransaction').mockImplementationOnce(async work => {
+        if (action === 'cancel') abort.abort();
+        else await repository.knowledgeRepo.upsertItem(current);
+        return run(work);
+      });
+      await expect(services.knowledge.submitQuizAttempt({
+        knowledgeId, quizId: question.id, question, selectedOptionId: question.options!.find(o => o.isCorrect)!.id,
+        preferOffline: true, signal: abort.signal,
+      })).rejects.toThrow(action === 'cancel' ? /取消/ : /章节/);
+      expect(await repository.knowledgeRepo.getItem(knowledgeId)).toEqual(current);
+      expect((await repository.exportSnapshot()).tables.xp_ledger).toEqual(before.tables.xp_ledger);
+    } finally {
+      await repository.close?.();
+    }
+  });
+
+  it('条目编号包含冒号时仍可以只凭动态题号复现并提交选择题', async () => {
+    const { repository, services } = await createHarness();
+    try {
+      const item = (await repository.knowledgeRepo.getItem('kb-2'))!;
+      const knowledgeId = 'source:vol:002';
+      await repository.knowledgeRepo.upsertItem({ ...item, id: knowledgeId });
+      const q = await services.knowledge.getQuizQuestion({ knowledgeId, mode: 'discriminate', preferOffline: true });
+      const result = await services.knowledge.submitQuizAttempt({
+        knowledgeId, quizId: q.id, selectedOptionId: q.options!.find(o => o.isCorrect)!.id, preferOffline: true,
+      });
+      expect(result.evaluation.passed).toBe(true);
+      expect(result.item.id).toBe(knowledgeId);
+    } finally {
+      await repository.close?.();
+    }
+  });
+
   it('counts quiz-only active learning day into Today streak even with zero daily checkins', async () => {
     const { repository, services } = await createHarness({
       clockIso: '2026-12-15T10:00:00.000Z',

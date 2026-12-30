@@ -20,6 +20,7 @@ import { formatClockHHMM } from '../reader/frostedGlass';
 import { resolveTouchHitSlop } from '../../theme/tokens';
 import { computeSoftwareDimmerOpacity } from '../../platform/windowBrightness';
 import type { VideoPlayerDisplayControls } from './videoPlayerTypes';
+import { isVideoSpace, videoKeyTarget } from './videoKeyboard';
 import {
   ensureVideoFrostedWebCss,
   formatPlaybackRateLabel,
@@ -672,10 +673,10 @@ export function VideoPlayerOverlay({
   }, [applyBoostRate]);
 
   useEffect(() => {
-    if (!playing || screenLocked || internalPaneActive || isLive) {
+    if (!playing || screenLocked || pane || isLive) {
       endBoost();
     }
-  }, [playing, screenLocked, internalPaneActive, isLive, endBoost]);
+  }, [playing, screenLocked, pane, isLive, endBoost]);
 
   useEffect(() => {
     if (Platform.OS !== 'web' || !isBoosting) return;
@@ -698,7 +699,7 @@ export function VideoPlayerOverlay({
     playing,
     isLive,
     screenLocked,
-    internalPaneActive,
+    pane,
     current,
     duration,
     muted,
@@ -713,7 +714,7 @@ export function VideoPlayerOverlay({
     playing,
     isLive,
     screenLocked,
-    internalPaneActive,
+    pane,
     current,
     duration,
     muted,
@@ -727,29 +728,22 @@ export function VideoPlayerOverlay({
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined' || hideControls) return;
 
-    const isEditable = (target: EventTarget | null) => {
-      const el = target as HTMLElement | null;
-      return Boolean(el?.isContentEditable || el?.closest?.('input, textarea, select'));
-    };
-
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.ctrlKey || event.metaKey || event.altKey || isEditable(event.target)) return;
       const st = kbStateRef.current;
-      if (!st.ready || !st.controls) return;
-      const key = event.key;
-
-      if (key === 'Escape' && st.internalPaneActive) {
+      const target = videoKeyTarget(event, Boolean(st.pane));
+      if (target === 'escape' && st.pane) {
         event.preventDefault();
         event.stopPropagation();
         st.closePane();
         return;
       }
-      if (st.screenLocked) return;
+      if (target !== 'player' || !st.ready || !st.controls || st.screenLocked) return;
+      const key = event.key;
 
-      if (key === ' ' || key === 'k' || key === 'K') {
-        if (event.repeat) return;
+      if (isVideoSpace(event) || key === 'k' || key === 'K') {
         event.preventDefault();
         event.stopPropagation();
+        if (event.repeat) return;
         st.controls.togglePlayback();
         emitOsd({ kind: 'badge', label: st.playing ? '已暂停' : '继续播放' });
         return;
@@ -853,7 +847,8 @@ export function VideoPlayerOverlay({
       if (keyRightHoldTimerRef.current) {
         clearTimeout(keyRightHoldTimerRef.current);
         keyRightHoldTimerRef.current = null;
-        if (st.ready && st.controls && !st.isLive && st.duration > 0 && !st.screenLocked) {
+        if (st.ready && st.controls && !st.isLive && st.duration > 0 && !st.screenLocked &&
+            videoKeyTarget(event, Boolean(st.pane)) === 'player') {
           const target = Math.max(0, Math.min(st.duration, st.current + 5));
           st.controls.seekTo(target);
           setTime({ currentSec: target, durationSec: st.duration });
@@ -1021,9 +1016,10 @@ export function VideoPlayerOverlay({
 
   const close = () => onPane(null);
   const webCtrlProps = Platform.OS === 'web' ? ({ dataSet: { txCtrl: '1' } } as object) : {};
+  const webPlayProps = Platform.OS === 'web' ? ({ dataSet: { txCtrl: '1', videoPlayback: '1' } } as object) : {};
   const webGearCtrlProps = Platform.OS === 'web' ? ({ dataSet: { txCtrl: '1', txGear: '1' } } as object) : {};
   const webExpandCtrlProps = Platform.OS === 'web' ? ({ dataSet: { txCtrl: '1', txExpand: '1' } } as object) : {};
-  const webOrbProps = Platform.OS === 'web' ? ({ dataSet: { txOrb: '1' } } as object) : {};
+  const webOrbProps = Platform.OS === 'web' ? ({ dataSet: { txOrb: '1', videoPlayback: '1' } } as object) : {};
   const webGrainProps = Platform.OS === 'web' ? ({ dataSet: { videoFrostedGrain: '1', cinemaGlass: '1' } } as object) : {};
   const webCinemaGlassProps = Platform.OS === 'web' ? ({ dataSet: { cinemaGlass: '1' } } as object) : {};
   const pillBackdropProps = getCinemaNativeBackdropProps('pill');
@@ -1548,7 +1544,7 @@ export function VideoPlayerOverlay({
                   {/* Left: Play/Pause | Next | 02:52 / 07:37 */}
                   <View pointerEvents="box-none" style={styles.barLeft}>
                     <Pressable
-                      {...webCtrlProps}
+                      {...webPlayProps}
                       hitSlop={resolveTouchHitSlop(small ? 32 : 36)}
                       accessibilityRole="button"
                       accessibilityLabel={playing ? '暂停' : '播放'}

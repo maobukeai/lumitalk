@@ -4,6 +4,7 @@ import {
   ActivityIndicator,
   Animated,
   Easing,
+  FlatList,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -384,6 +385,14 @@ export interface ScreenShellProps {
   /** 'workspace' 宽屏展开至 1140px，'reading' 宽屏收敛至 760px */
   maxWidthVariant?: 'workspace' | 'reading';
   scrollable?: boolean;
+  /** 等高行与页面标题共用一个滚动容器，children 作为列表头部。 */
+  rows?: {
+    count: number;
+    render: (index: number) => React.ReactElement;
+    testID?: string;
+    /** 列数改变时，保留用户正在看的条目或列表末尾。 */
+    grid?: { columns: number; itemCount: number };
+  };
   /** 可滚动时也让内容容器撑满视口高度，便于居中/底对齐排版 */
   fillContent?: boolean;
   safeEdges?: readonly Edge[];
@@ -401,6 +410,7 @@ export function ScreenShell({
   children,
   maxWidthVariant = 'workspace',
   scrollable = true,
+  rows,
   fillContent = false,
   safeEdges = ['top', 'left', 'right'],
   footer,
@@ -440,6 +450,68 @@ export function ScreenShell({
     ...(fillContent ? { flexGrow: 1 } : null),
   };
 
+  const rowCount = rows?.count ?? 0;
+  const indices = React.useMemo(() => Array.from({ length: rowCount }, (_, i) => i), [rowCount]);
+  const [rowHeight, setRowHeight] = useState(0);
+  const [headerHeight, setHeaderHeight] = useState(0);
+  const scrollContent = [
+    styles.scrollContent,
+    {
+      paddingHorizontal: horizontalPadding,
+      paddingTop: isWide ? 24 : 12,
+      paddingBottom: isWide ? 48 : 32,
+    },
+    contentContainerStyle,
+  ];
+  // 没有精确位置时 FlatList 只保留已测量区域的滚动距离。测量首行以适配缩放和系统字号。
+  const { paddingTop, paddingBottom } = rows ? StyleSheet.flatten(contentContainerStyle) ?? {} : {};
+  const headerOffset = headerHeight + (typeof paddingTop === 'number' ? paddingTop : isWide ? 24 : 12);
+  const bottomInset = typeof paddingBottom === 'number' ? paddingBottom : isWide ? 48 : 32;
+  const listRef = useRef<FlatList<number>>(null);
+  const [{ width: viewportWidth, height: viewportHeight }, setViewport] = useState({ width: 0, height: 0 });
+  const columns = rows?.grid?.columns ?? 0;
+  const itemCount = rows?.grid?.itemCount ?? 0;
+  const anchor = useRef<{ item: number; end: boolean } | null>(null);
+  const restoring = useRef(false);
+  const previousGrid = useRef({ columns, itemCount });
+  const rememberPosition = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (!columns || !rowHeight || restoring.current) return;
+    const { contentOffset, layoutMeasurement, contentSize } = event.nativeEvent;
+    // 旋转时浏览器会先按旧列数滚动一次，不能用新视口和旧行高覆盖上次用户位置。
+    if (Math.abs(layoutMeasurement.width - viewportWidth) > 1 ||
+        Math.abs(layoutMeasurement.height - viewportHeight) > 1) return;
+    const y = contentOffset.y;
+    const height = layoutMeasurement.height;
+    const center = (y + height / 2 - headerOffset) / rowHeight;
+    anchor.current = y <= 1 || center < 0 ? null : {
+      item: Math.min(itemCount - 1, Math.floor(center) * columns + Math.floor(columns / 2)),
+      end: y + height >= contentSize.height - 3,
+    };
+  };
+  React.useLayoutEffect(() => {
+    const prev = previousGrid.current;
+    previousGrid.current = { columns, itemCount };
+    if (!columns || !rowHeight || !viewportHeight || prev.itemCount !== itemCount) {
+      anchor.current = null;
+      restoring.current = false;
+      return;
+    }
+    const saved = anchor.current;
+    if (!saved || (prev.columns === columns && !restoring.current)) return;
+    restoring.current = true;
+    // 等到新行数生效再定位。旋转期间若标题或行高重测，使用同一条目重新计算。
+    let frame = requestAnimationFrame(() => {
+      if (saved.end) {
+        // FlatList 的估算不含底部导航留白。用滚动容器此刻的实际高度，避免旋转时读到旧视口。
+        listRef.current?.getNativeScrollRef()?.scrollToEnd({ animated: false });
+      } else {
+        const center = headerOffset + (Math.floor(saved.item / columns) + 0.5) * rowHeight;
+        listRef.current?.scrollToOffset({ offset: Math.max(0, center - viewportHeight / 2), animated: false });
+      }
+      frame = requestAnimationFrame(() => { restoring.current = false; });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [columns, itemCount, rowCount, rowHeight, headerOffset, bottomInset, viewportWidth, viewportHeight]);
   return (
     <SafeAreaView
       edges={safeEdges}
@@ -457,18 +529,49 @@ export function ScreenShell({
       ]}
       testID={testID}
     >
-      {scrollable ? (
+      {scrollable && rows ? (
+        <FlatList
+          ref={listRef}
+          style={columns && Platform.OS === 'web'
+            ? [styles.scrollFlex, { overflowAnchor: 'none' } as ViewStyle] : styles.scrollFlex}
+          testID={rows.testID}
+          data={indices}
+          keyExtractor={String}
+          getItemLayout={rowHeight > 0 ? (_, index) => ({
+            length: rowHeight, offset: headerOffset + rowHeight * index, index,
+          }) : undefined}
+          initialNumToRender={6}
+          maxToRenderPerBatch={5}
+          windowSize={5}
+          contentContainerStyle={scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={refreshControl}
+          onLayout={columns ? e => {
+            const { width, height } = e.nativeEvent.layout;
+            setViewport(prev => prev.width === width && prev.height === height ? prev : { width, height });
+          } : undefined}
+          onScroll={columns ? e => { rememberPosition(e); onScroll?.(e); } : onScroll}
+          // 原生端节流可能略过最后一次滚动，在手指抬起和惯性停止时都核对最终位置。
+          onScrollEndDrag={columns ? rememberPosition : undefined}
+          onMomentumScrollEnd={columns ? rememberPosition : undefined}
+          scrollEventThrottle={columns ? 32 : onScroll ? (scrollEventThrottle ?? 200) : undefined}
+          ListHeaderComponent={
+            <View style={innerStyle} onLayout={e => setHeaderHeight(e.nativeEvent.layout.height)}>
+              {children}
+            </View>
+          }
+          renderItem={({ item }) => (
+            <View style={innerStyle}
+              onLayout={item === 0 ? e => setRowHeight(e.nativeEvent.layout.height) : undefined}>
+              {rows.render(item)}
+            </View>
+          )}
+        />
+      ) : scrollable ? (
         <ScrollView
           style={styles.scrollFlex}
-          contentContainerStyle={[
-            styles.scrollContent,
-            {
-              paddingHorizontal: horizontalPadding,
-              paddingTop: isWide ? 24 : 12,
-              paddingBottom: isWide ? 48 : 32,
-            },
-            contentContainerStyle,
-          ]}
+          contentContainerStyle={scrollContent}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
           refreshControl={refreshControl}

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { expect, it, vi } from 'vitest';
 import { ModuleKind, ScriptTarget, transpileModule } from 'typescript';
+import * as base64 from '../../src/infrastructure/base64';
 
 const page = { assetKey: 'p0001', mimeType: 'image/jpeg', bytes: new Uint8Array([1, 2, 3]) };
 
@@ -24,6 +25,7 @@ function createNativeStore(write: () => Promise<void>) {
     navigator: { product: 'ReactNative' },
     require(name: string) {
       if (name === 'expo-file-system') return fs;
+      if (name === '../base64') return base64;
       if (name === '../../platform/desktopRuntime') return { isTauriDesktop: () => false };
       throw new Error('未声明的外部依赖 ' + name);
     },
@@ -57,4 +59,14 @@ it('原生写入失败时报告错误，重试前不返回未写完的图片路�
   expect(await api.getComicAssetUrl('book', page.assetKey)).toBeNull();
   await expect(api.saveComicAssets('book', [page])).resolves.toBe(1);
   expect(await api.getComicAssetUrl('book', page.assetKey)).toBe('file:///fake/page.jpg');
+});
+
+it('恢复本机大图时将编码文本直接交给文件层，保留原顺序并等待整批完成', async () => {
+  const write = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+  const api = createNativeStore(write);
+  const pages = ['AA==', 'AQI=', 'AwQF'].map((base64, index) => ({
+    assetKey: 'p' + index, mimeType: 'image/png', base64,
+  }));
+  await expect(api.saveComicAssets('book', pages)).resolves.toBe(3);
+  expect(write.mock.calls).toEqual(pages.map(p => [p.base64, { encoding: 'base64' }]));
 });

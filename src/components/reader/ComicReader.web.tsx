@@ -15,6 +15,9 @@
  */
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { ReaderWindow } from './ReaderWindow';
+import { comicDirectoryLabel, useComicDirectory, type ComicDirectoryProps } from './useComicDirectory';
 import { useAppTheme } from '../useAppTheme';
 import { Animated } from 'react-native';
 import { useComicPageSwipe } from './useComicPageSwipe';
@@ -64,6 +67,7 @@ import {
   IconDirectionLtr,
   IconDirectionRtl,
   IconMoon,
+  IconQuiz,
   IconRefresh,
   IconScrollVertical,
   IconShield,
@@ -975,6 +979,93 @@ function ComicWebVerticalPillar({
   );
 }
 
+function ComicDirectory(props: ComicDirectoryProps & { title: string; drawerStyle: React.CSSProperties }) {
+  const { glass, activeCard, onNavigateSection, onClose, onOpenQuiz, completedCardIds, bookmarkedCardIds } = props;
+  const { rows, focusIndex, query, setQuery, marked, setMarked, searchable, empty,
+    locateCurrent, locate, filterKey } = useComicDirectory(props);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const chip: React.CSSProperties = {
+    display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5, borderRadius: 20,
+    border: '1px solid ' + glass.border, background: glass.cardBg, color: glass.ink, minHeight: 40,
+    padding: '0 11px', cursor: 'pointer', fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap',
+  };
+  const accent = { color: glass.accentBright, background: glass.accentSoft, borderColor: glass.accentBorder };
+  useLayoutEffect(() => { closeButton.current?.focus({ preventScroll: true }); }, []);
+  return (
+    <div className="lt-comic-drawer-backdrop" style={{ background: glass.backdrop }} onClick={onClose}>
+      <aside className="lt-comic-drawer lt-frosted-grain" role="dialog" aria-modal="true" aria-label="漫画目录"
+        style={props.drawerStyle} onClick={e => e.stopPropagation()} onKeyDown={e => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            if (query) setQuery('');
+            else onClose();
+          } else if (e.key === 'Tab') {
+            const controls = e.currentTarget.querySelectorAll<HTMLElement>('button, input');
+            const first = controls[0];
+            const last = controls[controls.length - 1];
+            if (e.shiftKey && e.target === first) { e.preventDefault(); last?.focus(); }
+            if (!e.shiftKey && e.target === last) { e.preventDefault(); first?.focus(); }
+          }
+        }}>
+        <div style={{ padding:'14px 12px 10px', borderBottom:'1px solid ' + glass.border }}>
+          <div style={{ display:'flex', alignItems:'center', gap:8 }}>
+            <div style={{ flex:1, minWidth:0 }}>
+              <div style={{ color:glass.ink, fontSize:15, fontWeight:700, overflow:'hidden', textOverflow:'ellipsis',
+                whiteSpace:'nowrap' }} title={props.title}>{props.title}</div>
+              <div style={{ fontSize:12, color:glass.muted, marginTop:4 }} aria-live="polite">
+                {filterKey ? '找到 ' + rows.length + ' 项' : '共 ' + rows.length + ' 话 / 卷'}
+              </div>
+            </div>
+            <button type="button" onClick={() => { onClose(); onOpenQuiz(); }} style={{ ...chip, ...accent }}>
+              <IconQuiz size={16} />看图练习
+            </button>
+            <button type="button" className="lt-comic-icon-btn" ref={closeButton} aria-label="关闭目录"
+              onClick={onClose} style={chip}><IconClose size={16} /></button>
+          </div>
+          {searchable && (
+            <div style={{ display:'flex', alignItems:'center', marginTop:12, gap:6 }}>
+              <input type="search" placeholder="话数或标题" value={query} maxLength={100} autoComplete="off"
+                aria-label="搜索漫画章节" onChange={e => setQuery(e.target.value)}
+                style={{ ...chip, display:'block', minWidth:0, flex:1, width:0, cursor:'text', fontWeight:400 }} />
+              <button type="button" onClick={() => setMarked(v => !v)} aria-pressed={marked}
+                aria-label="仅看书签" title="仅看书签" style={{ ...chip, ...(marked ? accent : {}) }}>
+                <IconBookmark size={15} filled={marked} />
+              </button>
+              <button type="button" style={chip} onClick={locateCurrent} aria-label="定位当前章节">当前</button>
+            </div>
+          )}
+        </div>
+        <div className="lt-wr-scroll" style={{ flex:1, minHeight:0, overflowY:'auto', padding:10, overscrollBehavior:'contain' }}>
+          {rows.length === 0 ? <p style={{ textAlign:'center', color:glass.muted, fontSize:14 }}>{empty}</p> : (
+            <ReaderWindow rows={rows} rowHeight={50} label="漫画章节" locate={locate} query={filterKey}
+              focusIndex={focusIndex} open keyOf={s => s.card.id} render={sec => {
+                const id = sec.card.id;
+                const active = id === activeCard.id;
+                const label = comicDirectoryLabel(sec);
+                return (
+                  <button type="button" aria-current={active ? 'true' : undefined} title={label}
+                    onClick={() => { onClose(); if (!active) onNavigateSection(sec); }}
+                    style={{ ...chip, ...(active ? accent : {}), width:'100%', height:44, borderRadius:12,
+                      fontWeight:active ? 700 : 500, justifyContent:'space-between', gap:8 }}>
+                    <span style={{ overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{label}</span>
+                    <span style={{ display:'inline-flex', alignItems:'center', gap:5, flexShrink:0,
+                      color:active ? glass.accentBright : glass.muted }}>
+                      {bookmarkedCardIds.has(id) ? <span role="img" aria-label="书签"><IconBookmark size={13} filled /></span> : null}
+                      {completedCardIds.has(id) ? <span role="img" aria-label="已读"><IconCheck size={14} /></span> : null}
+                      {active ? <IconChevronDown size={13} /> : null}
+                    </span>
+                  </button>
+                );
+              }} />
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}
+
 export function ComicReader({
   book,
   flatSections,
@@ -984,6 +1075,7 @@ export function ComicReader({
   completedCardIds,
   initialTocOpen,
   onBack,
+  onOpenQuiz,
   onNavigateSection,
   onToggleBookmark,
   onMarkSectionRead,
@@ -1019,6 +1111,11 @@ export function ComicReader({
   const [visualState, setVisualState] = useState(() => loadComicVisualSettings());
   const [chromeVisible, setChromeVisible] = useState(true);
   const [tocOpen, setTocOpen] = useState(Boolean(initialTocOpen));
+  const tocButton = useRef<HTMLButtonElement>(null);
+  const closeToc = useCallback(() => {
+    setTocOpen(false);
+    tocButton.current?.focus({ preventScroll:true });
+  }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const updateVisual = useCallback(
@@ -1093,7 +1190,15 @@ export function ComicReader({
   }, []);
 
   useEffect(() => {
+    // 浏览器可能直接冻结页面，不保证执行卸载回调或尚未触发的 150ms 定时器。
+    const saveWhenHidden = () => {
+      if (document.visibilityState === 'hidden') flushPendingProgressSave();
+    };
+    document.addEventListener('visibilitychange', saveWhenHidden);
+    window.addEventListener('pagehide', flushPendingProgressSave);
     return () => {
+      document.removeEventListener('visibilitychange', saveWhenHidden);
+      window.removeEventListener('pagehide', flushPendingProgressSave);
       flushPendingProgressSave();
       if (programmaticScrollTimerRef.current !== null && typeof window !== 'undefined') {
         window.clearTimeout(programmaticScrollTimerRef.current);
@@ -1531,16 +1636,22 @@ export function ComicReader({
   ]);
 
   // 键盘导航（完全尊重 RTL / LTR 阅读方向：日漫按 ← 翻下一页、按 → 翻上一页）
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     if (typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
       if (tocOpen || settingsOpen) {
         if (e.key === 'Escape') {
-          setTocOpen(false);
+          e.preventDefault();
+          if (tocOpen) closeToc();
           setSettingsOpen(false);
         }
         return;
       }
+      const target = e.target;
+      if (target instanceof HTMLElement && (target.isContentEditable ||
+          target.closest('input,textarea,select,[role="dialog"]') ||
+          (e.key === ' ' && target.closest('button,[role="button"]')))) return;
       if (e.key === 'Escape') {
         setChromeVisible((v) => !v);
         return;
@@ -1576,7 +1687,8 @@ export function ComicReader({
     prefs.direction,
     settingsOpen,
     tocOpen,
-  ]);
+    closeToc,
+  ]));
 
   const prevScrollTopRef = useRef(0);
   const chapterEnteredAtRef = useRef(Date.now());
@@ -2060,6 +2172,9 @@ export function ComicReader({
           <button
             type="button"
             className="lt-comic-icon-btn"
+            ref={tocButton}
+            aria-expanded={tocOpen}
+            aria-haspopup="dialog"
             onClick={() => {
               setSettingsOpen(false);
               setTocOpen(true);
@@ -3214,113 +3329,15 @@ export function ComicReader({
 
       {/* 磨砂玻璃章节目录抽屉（非模糊轻遮罩，后方漫图于玻璃边缘自然折射） */}
       {tocOpen ? (
-        <div
-          className="lt-comic-drawer-backdrop"
-          style={{ background: glass.backdrop }}
-          onClick={() => setTocOpen(false)}
-        >
-          <aside
-            className="lt-comic-drawer lt-frosted-grain"
-            style={{
-              ...getWebFrostedSurfaceCss(glass, 'sideDrawer'),
-              ...webGlassBlur,
-              color: glass.ink,
-              borderRight: `1px solid ${chromeRim}`,
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div
-              style={{
-                padding: '16px 16px 12px',
-                borderBottom: `1px solid ${appPalette.hairline}`,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-              }}
-            >
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 15, fontWeight: 700, color: glass.ink }}>{book.title}</div>
-                <div style={{ fontSize: 12, color: glass.muted, marginTop: 2 }}>
-                  共 {flatSections.length} 话 / 卷
-                </div>
-              </div>
-              <button
-                type="button"
-                className="lt-comic-icon-btn"
-                onClick={() => setTocOpen(false)}
-                aria-label="关闭目录"
-                style={{
-                  background: glass.cardBg,
-                  border: `1px solid ${appPalette.hairline}`,
-                  color: glass.ink,
-                }}
-              >
-                <IconClose size={16} />
-              </button>
-            </div>
-
-            <div style={{ flex: 1, overflowY: 'auto', padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {flatSections.map((sec, idx) => {
-                const isActive = sec.card.id === activeCard.id;
-                const done = completedCardIds.has(sec.card.id);
-                const mark = bookmarkedCardIds.has(sec.card.id);
-                return (
-                  <button
-                    key={sec.card.id}
-                    type="button"
-                    onClick={() => {
-                      setTocOpen(false);
-                      onNavigateSection(sec);
-                    }}
-                    style={{
-                      width: '100%',
-                      minHeight: 44,
-                      textAlign: 'left',
-                      border: isActive
-                        ? `1.5px solid ${glass.accentBorder}`
-                        : `1px solid ${appPalette.hairline}`,
-                      background: isActive ? glass.accentSoft : glass.cardBg,
-                      color: isActive ? glass.accentBright : glass.ink,
-                      borderRadius: 12,
-                      padding: '11px 12px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                      cursor: 'pointer',
-                      fontSize: 13,
-                      fontWeight: isActive ? 700 : 500,
-                    }}
-                  >
-                    <span
-                      style={{
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {sec.card.chapterTitle || sec.card.title || `第 ${idx + 1} 话`}
-                    </span>
-                    <span
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        flexShrink: 0,
-                        color: isActive ? glass.accentBright : glass.muted,
-                        fontSize: 12,
-                      }}
-                    >
-                      {mark ? <IconBookmark size={13} filled /> : null}
-                      {done ? <IconCheck size={14} /> : null}
-                      {isActive ? <IconChevronDown size={13} /> : null}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </aside>
-        </div>
+        <ComicDirectory
+          flatSections={flatSections} activeCard={activeCard} activeGlobalIndex={activeGlobalIndex}
+          bookmarkedCardIds={bookmarkedCardIds} completedCardIds={completedCardIds}
+          glass={glass} onClose={closeToc} onNavigateSection={onNavigateSection} onOpenQuiz={onOpenQuiz}
+          title={book.title} drawerStyle={{
+            ...getWebFrostedSurfaceCss(glass, 'sideDrawer'), ...webGlassBlur,
+            color: glass.ink, borderRight: `1px solid ${chromeRim}`,
+          }}
+        />
       ) : null}
     </div>
   );
